@@ -1,10 +1,10 @@
-import {createRequire} from 'node:module';
-import {fileURLToPath} from 'node:url';
-import {getIcons} from '@iconify/utils';
-import {DEFAULT_LOCALE} from './packages/i18n-core/localeCodes';
-import {LOCALE_DEFINITIONS} from './packages/i18n-core/localeDefinitions';
-import {BROWSER_WASM_IMMUTABLE_CACHE} from './scripts/stage-browser-wasm.mjs';
-import {isVercelBuildOutput, nuxtOutputDirectory, readBuildEnvironment, resolveBuildGitSha} from './scripts/lib/build-environment.mjs';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { getIcons } from '@iconify/utils';
+import { DEFAULT_LOCALE } from './packages/i18n-core/localeCodes';
+import { LOCALE_DEFINITIONS } from './packages/i18n-core/localeDefinitions';
+import { BROWSER_WASM_IMMUTABLE_CACHE } from './scripts/stage-browser-wasm.mjs';
+import { isVercelBuildOutput, nuxtOutputDirectory, readBuildEnvironment, resolveBuildGitSha } from './scripts/lib/build-environment.mjs';
 
 const requireFromConfig = createRequire(import.meta.url);
 
@@ -70,7 +70,7 @@ function buildIconBundles(iconNames: string[]) {
                 dir: './app/assets/icons',
             },
         ],
-        serverBundle: {collections},
+        serverBundle: { collections },
         clientBundle: {
             icons: [...iconNames, ...EVB_CUSTOM_ICON_NAMES],
             includeCustomCollections: true,
@@ -94,7 +94,7 @@ function isInvalidNuxtUiResizableImport(entry: unknown) {
 }
 
 const buildEnv = readBuildEnvironment(process.env);
-const packageJson = requireFromConfig('./package.json') as {version?: unknown};
+const packageJson = requireFromConfig('./package.json') as { version?: unknown };
 // Release builds stamp package.json from their tag. A hosted deploy builds an
 // untagged main commit, so scripts/deployVercelPrivate.mjs names it instead, and
 // a hosted build without that name would report a stale version.
@@ -111,7 +111,7 @@ const emitSourceMaps = Boolean(buildEnv.SENTRY_AUTH_TOKEN);
 const nitroOutputDir = nuxtOutputDirectory(buildEnv);
 const nitroOutput = isVercelBuildOutput(buildEnv)
     ? // Let Nitro's Vercel preset keep Build Output API directories as static/ and functions/.
-      {dir: nitroOutputDir}
+      { dir: nitroOutputDir }
     : {
           dir: nitroOutputDir,
           publicDir: `${nitroOutputDir}/public`,
@@ -209,18 +209,18 @@ function isKnownSourcemapWarning(log: IRollupLog) {
 }
 
 export default defineNuxtConfig({
-    ...(isolatedNuxtBuildDir ? {buildDir: isolatedNuxtBuildDir} : {}),
-    ...(enableNuxtCompatibilityV5 ? {future: {compatibilityVersion: 5 as const}} : {}),
+    ...(isolatedNuxtBuildDir ? { buildDir: isolatedNuxtBuildDir } : {}),
+    ...(enableNuxtCompatibilityV5 ? { future: { compatibilityVersion: 5 as const } } : {}),
 
     app: {
-        ...(isBrowserExtensionBuild ? {buildAssetsDir: '/assets/'} : {}),
+        ...(isBrowserExtensionBuild ? { buildAssetsDir: '/assets/' } : {}),
         head: {
             meta: [
-                {charset: 'utf-8'},
-                {name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover'},
-                {name: 'theme-color', content: '#ffffff', media: '(prefers-color-scheme: light)'},
-                {name: 'theme-color', content: '#1a1a1a', media: '(prefers-color-scheme: dark)'},
-                {name: 'format-detection', content: 'telephone=no'},
+                { charset: 'utf-8' },
+                { name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover' },
+                { name: 'theme-color', content: '#ffffff', media: '(prefers-color-scheme: light)' },
+                { name: 'theme-color', content: '#1a1a1a', media: '(prefers-color-scheme: dark)' },
+                { name: 'format-detection', content: 'telephone=no' },
             ],
             link: [
                 {
@@ -314,16 +314,16 @@ export default defineNuxtConfig({
     // An extension page runs no inline script, and an inline import map counts as one.
     ...(isBrowserExtensionBuild
         ? {
-              experimental: {entryImportMap: false},
+              experimental: { entryImportMap: false },
           }
         : {}),
 
     // Disable SPA loading template - causes jerky size changes due to scrollbar appearance
     spaLoadingTemplate: false,
 
-    devtools: {enabled: false},
+    devtools: { enabled: false },
 
-    devServer: {port: 3235},
+    devServer: { port: 3235 },
 
     ignore: [
         'resources/djvulibre/**',
@@ -399,8 +399,8 @@ export default defineNuxtConfig({
               },
           }
         : {
-              '/robots.txt': {prerender: true, headers: withAppSecurityHeaders()},
-              '/sitemap.xml': {prerender: true, headers: withAppSecurityHeaders()},
+              '/robots.txt': { prerender: true, headers: withAppSecurityHeaders() },
+              '/sitemap.xml': { prerender: true, headers: withAppSecurityHeaders() },
               '/electron': {
                   prerender: true,
                   ssr: false,
@@ -436,7 +436,7 @@ export default defineNuxtConfig({
                   headers: withAppSecurityHeaders(appShellCacheHeaders),
               },
               '/wasm/by-content/**': {
-                  headers: withAppSecurityHeaders({'cache-control': BROWSER_WASM_IMMUTABLE_CACHE}),
+                  headers: withAppSecurityHeaders({ 'cache-control': BROWSER_WASM_IMMUTABLE_CACHE }),
               },
               '/_nuxt/builds/**': {
                   headers: withAppSecurityHeaders(appShellCacheHeaders),
@@ -444,7 +444,7 @@ export default defineNuxtConfig({
               '/workspace': {
                   // Compatibility entry only. Keep the browser workspace SSR/SSG surface
                   // canonical at `/` so refresh does not hit a SPA-only shell.
-                  redirect: {to: '/', statusCode: 302},
+                  redirect: { to: '/', statusCode: 302 },
                   headers: withAppSecurityHeaders({
                       ...appShellCacheHeaders,
                       'X-Robots-Tag': 'noindex, nofollow',
@@ -473,7 +473,7 @@ export default defineNuxtConfig({
     // Remove when `vite/client` resolves in the main app type environment (a
     // declared root `vite` dependency, or Nuxt emitting the style declarations
     // itself); then this lane inherits the TS6 default again.
-    typescript: {tsConfig: {compilerOptions: {noUncheckedSideEffectImports: false}}},
+    typescript: { tsConfig: { compilerOptions: { noUncheckedSideEffectImports: false } } },
 
     i18n: {
         restructureDir: 'app',
@@ -634,7 +634,7 @@ export default defineNuxtConfig({
     ]),
 
     vite: {
-        ...(isolatedNuxtViteCacheDir ? {cacheDir: isolatedNuxtViteCacheDir} : {}),
+        ...(isolatedNuxtViteCacheDir ? { cacheDir: isolatedNuxtViteCacheDir } : {}),
         plugins: [
             {
                 // In development Vite serves /_nuxt/, worker scripts included,
@@ -664,7 +664,7 @@ export default defineNuxtConfig({
             },
         ],
         // Scan Cleanup provenance names the source revision, as desktop does.
-        define: {__EVB_BUILD_GIT_SHA__: JSON.stringify(resolveBuildGitSha(buildEnv))},
+        define: { __EVB_BUILD_GIT_SHA__: JSON.stringify(resolveBuildGitSha(buildEnv)) },
         $client: {
             build: {
                 rollupOptions: {
@@ -673,7 +673,7 @@ export default defineNuxtConfig({
                         // Sentry can only name a frame's function after its
                         // minified identifier. Keeping function and class names
                         // lets symbolicated stacks show the original function.
-                        minify: {mangle: {keepNames: {function: true, class: true}}},
+                        minify: { mangle: { keepNames: { function: true, class: true } } },
                     },
                 },
             },
@@ -689,7 +689,7 @@ export default defineNuxtConfig({
                 },
             ],
             rolldownOptions: {
-                output: {sourcemapExcludeSources: emitSourceMaps},
+                output: { sourcemapExcludeSources: emitSourceMaps },
             },
         },
         css: {
@@ -747,7 +747,7 @@ export default defineNuxtConfig({
             ],
         },
         server: {
-            watch: {usePolling: false},
+            watch: { usePolling: false },
             warmup: {
                 // Pre-transform the initial route/module graph to reduce Electron cold-start blank time in dev.
                 clientFiles: [
@@ -763,7 +763,7 @@ export default defineNuxtConfig({
     nitro: {
         sourceMap: false,
         // Nitro's ES2019 default cannot represent the BigInt literals used during prerendering.
-        esbuild: {options: {target: 'esnext'}},
+        esbuild: { options: { target: 'esnext' } },
         // Vercel's Nuxt builder only recognizes Build Output API artifacts from
         // `.vercel/output`; local desktop flows still consume `nuxt-output`.
         output: nitroOutput,
@@ -771,12 +771,12 @@ export default defineNuxtConfig({
             ? {
                   // Vercel's file tracer can omit modules re-exported only by this
                   // package's barrel, which leaves the server function unable to boot.
-                  externals: {inline: ['@iconify/utils']},
+                  externals: { inline: ['@iconify/utils'] },
                   // Canonical filenames are staging inputs and desktop worker resources.
                   ignore: ['**/wasm/evb-*'],
               }
             : {}),
-        ...(isDesktopOnlyBuild ? {preset: 'static'} : {}),
+        ...(isDesktopOnlyBuild ? { preset: 'static' } : {}),
         prerender: {
             routes: isDesktopOnlyBuild
                 ? ['/electron']

@@ -1,10 +1,10 @@
-import type {IpcRenderer} from 'electron';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {DOCUMENTS_CHANNELS} from '@electron/features/documents/contract';
-import {DOCX_EXPORT_STREAM_CHANNELS, DOCX_EXPORT_STREAM_MAX_CHUNK_BYTES} from '@contracts/docxExport';
-import {createDocumentsPreloadStreams} from '@electron/features/documents/createDocumentsPreloadStreams';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import type { IpcRenderer } from 'electron';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DOCUMENTS_CHANNELS } from '@electron/features/documents/contract';
+import { DOCX_EXPORT_STREAM_CHANNELS, DOCX_EXPORT_STREAM_MAX_CHUNK_BYTES } from '@contracts/docxExport';
+import { createDocumentsPreloadStreams } from '@electron/features/documents/createDocumentsPreloadStreams';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 
 class FakeMessagePort {
     readonly close = vi.fn();
@@ -13,7 +13,7 @@ class FakeMessagePort {
     readonly postedMessages: unknown[] = [];
     readonly postedTransfers: Transferable[][] = [];
     shouldThrowOnChunk = false;
-    onPostMessage?: (message: {type?: unknown}) => void;
+    onPostMessage?: (message: { type?: unknown }) => void;
 
     addEventListener(_type: 'message', listener: (event: MessageEvent) => void) {
         this.listeners.add(listener);
@@ -23,7 +23,7 @@ class FakeMessagePort {
         this.listeners.delete(listener);
     }
 
-    postMessage(message: {type?: unknown}, transfer?: Transferable[]) {
+    postMessage(message: { type?: unknown }, transfer?: Transferable[]) {
         if (this.shouldThrowOnChunk && message.type === 'chunk') {
             throw new Error('chunk post failed');
         }
@@ -34,7 +34,7 @@ class FakeMessagePort {
 
     emit(data: unknown) {
         for (const listener of this.listeners) {
-            listener({data} as MessageEvent);
+            listener({ data } as MessageEvent);
         }
     }
 }
@@ -53,7 +53,7 @@ describe('createDocumentsPreloadStreams', () => {
         const ipcRenderer = {
             invoke: vi.fn(async (channel: string) => {
                 if (channel === DOCX_EXPORT_STREAM_CHANNELS.begin) {
-                    return {sessionId: 'docx-session'};
+                    return { sessionId: 'docx-session' };
                 }
                 return true;
             }),
@@ -87,7 +87,7 @@ describe('createDocumentsPreloadStreams', () => {
         const ipcRenderer = {
             invoke: vi.fn(async (channel: string) => {
                 if (channel === DOCX_EXPORT_STREAM_CHANNELS.begin) {
-                    return {sessionId: 'docx-session'};
+                    return { sessionId: 'docx-session' };
                 }
                 if (channel === DOCX_EXPORT_STREAM_CHANNELS.writeChunk) {
                     resolveWriteStarted?.();
@@ -133,7 +133,7 @@ describe('createDocumentsPreloadStreams', () => {
         const ipcRenderer = {
             invoke: vi.fn(async (channel: string) => {
                 if (channel === DOCUMENTS_CHANNELS.fileSavePdfDataBegin) {
-                    return {sessionId: 'session-1'};
+                    return { sessionId: 'session-1' };
                 }
                 throw new Error(`Unexpected invoke: ${channel}`);
             }),
@@ -141,7 +141,7 @@ describe('createDocumentsPreloadStreams', () => {
             postMessage: vi.fn((channel: string) => {
                 expect(channel).toBe(DOCUMENTS_CHANNELS.fileSavePdfDataPort);
                 queueMicrotask(() => {
-                    port1.emit({type: 'ready'});
+                    port1.emit({ type: 'ready' });
                 });
             }),
         } satisfies Pick<IpcRenderer, 'invoke' | 'postMessage' | 'send'>;

@@ -1,6 +1,6 @@
-import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import type {TScanCleanupLog} from '@evb/scan-cleanup/core/types';
+import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import type { TScanCleanupLog } from '@evb/scan-cleanup/core/types';
 
 /**
  * Residency state of one page inside the window. `staging` reserves a slot for
@@ -338,7 +338,7 @@ export function createStagedRasterWindow(dependencies: IStagedRasterWindowDepend
          * Close the window. A successful run hands resident rasters to the
          * cache; a failed or canceled run drops every raster it admitted.
          */
-        async dispose({retainStaged} = {retainStaged: false}) {
+        async dispose({ retainStaged } = { retainStaged: false }) {
             closed = true;
             notifySlotWaiters();
             const outcomes = await Promise.allSettled([...inFlight.values(), ...(prefetchTask === null ? [] : [prefetchTask])]);

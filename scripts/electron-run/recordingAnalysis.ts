@@ -1,10 +1,10 @@
-import {execFile} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {createReadStream} from 'node:fs';
-import {mkdir, mkdtemp, readFile, realpath, unlink, writeFile} from 'node:fs/promises';
-import {basename, dirname, join, resolve, sep} from 'node:path';
-import {promisify} from 'node:util';
-import {inspectRecordingVideo} from '@scripts/electron-run/recordingVideo';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { mkdir, mkdtemp, readFile, realpath, unlink, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
+import { inspectRecordingVideo } from '@scripts/electron-run/recordingVideo';
 
 const run = promisify(execFile);
 interface IReviewEvent extends Record<string, unknown> {
@@ -96,7 +96,7 @@ async function ffmpeg(args: string[]) {
 }
 
 /** Tiny numeric labels avoid platform fonts and optional FFmpeg drawtext builds. */
-export function recordingContactSheet(frames: Array<{seconds: number}>, first: number, tiles: Buffer) {
+export function recordingContactSheet(frames: Array<{ seconds: number }>, first: number, tiles: Buffer) {
     const glyphs: Record<string, string> = {
         '0': '111101101101111',
         '1': '010110010010111',
@@ -191,7 +191,7 @@ export async function prepareRecordingReview(path: string, options: IReviewOptio
                 atMs: value.atMs,
             };
         });
-    await mkdir(join(directory, 'reviews'), {recursive: true});
+    await mkdir(join(directory, 'reviews'), { recursive: true });
     const output = await mkdtemp(join(directory, 'reviews', 'review-'));
     const results = [];
     for (const [index, track] of tracks.entries()) {
@@ -241,7 +241,7 @@ export async function prepareRecordingReview(path: string, options: IReviewOptio
         for (let first = 0; first < frames.length; first += 12) {
             const count = Math.min(12, frames.length - first);
             const sheet = `sheet-${String(sheets.length + 1).padStart(3, '0')}.jpg`;
-            const {stdout: tiles} = await run(
+            const { stdout: tiles } = await run(
                 process.env.FFMPEG_PATH ?? 'ffmpeg',
                 [
                     '-hide_banner',

@@ -1,4 +1,4 @@
-import type {ShallowRef} from 'vue';
+import type { ShallowRef } from 'vue';
 
 function getSelectionRange<T extends string | number>(id: T, allIds: T[], anchorId: T | null) {
     if (anchorId === null) {

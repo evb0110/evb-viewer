@@ -1,5 +1,5 @@
-import type {TPageNumber} from '@contracts/pageNumbers';
-import {getErrorMessage} from '@app/utils/error';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import { getErrorMessage } from '@app/utils/error';
 import type {
     IPageRenderStallPayload,
     IPageRenderTimeoutError,
@@ -9,7 +9,7 @@ import {
     createPdfRenderSupervisor,
     type IPdfRenderSupervisor,
 } from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 
 function createPageRenderTimeoutError(pageNumber: TPageNumber, stage: TPageRenderStallStage, timeoutMs: number): IPageRenderTimeoutError {
     const error = new Error(`Timed out waiting for ${stage} on page ${pageNumber} after ${timeoutMs}ms`) as IPageRenderTimeoutError;
@@ -27,7 +27,7 @@ export function isPageRenderTimeoutError(error: unknown): error is IPageRenderTi
         'name' in error &&
         'stage' in error &&
         'timeoutMs' in error &&
-        (error as {name?: unknown}).name === 'PdfPageRenderTimeoutError',
+        (error as { name?: unknown }).name === 'PdfPageRenderTimeoutError',
     );
 }
 
@@ -176,7 +176,7 @@ export async function withPageStageTimeout<T>(
             signal?.removeEventListener('abort', handleAbort);
             reject(createAbortError());
         };
-        signal?.addEventListener('abort', handleAbort, {once: true});
+        signal?.addEventListener('abort', handleAbort, { once: true });
 
         promise.then(
             (value) => {

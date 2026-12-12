@@ -1,6 +1,6 @@
-import type {Ref} from 'vue';
-import {useEventListener} from '@vueuse/core';
-import {getEventCurrentTarget} from '@app/utils/getEventCurrentTarget';
+import type { Ref } from 'vue';
+import { useEventListener } from '@vueuse/core';
+import { getEventCurrentTarget } from '@app/utils/getEventCurrentTarget';
 
 export interface IListDragSlot {
     top: number;

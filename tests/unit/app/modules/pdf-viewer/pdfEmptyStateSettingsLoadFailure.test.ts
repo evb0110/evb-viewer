@@ -2,17 +2,17 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {TStartSection} from '@app/types/startSection';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TStartSection } from '@app/types/startSection';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 async function mountEmptyState(initialSection: TStartSection) {
     const vue = await import('vue');
-    const {default: PdfEmptyState} = await import('@app/modules/pdf-viewer/components/PdfEmptyState.vue');
+    const { default: PdfEmptyState } = await import('@app/modules/pdf-viewer/components/PdfEmptyState.vue');
     const host = document.createElement('div');
     document.body.append(host);
     const parentErrors: unknown[] = [];
@@ -37,29 +37,29 @@ async function mountEmptyState(initialSection: TStartSection) {
             },
         }),
     );
-    app.component('UIcon', vue.defineComponent({setup: () => () => vue.h('span')}));
+    app.component('UIcon', vue.defineComponent({ setup: () => () => vue.h('span') }));
     app.component(
         'UButton',
         vue.defineComponent({
-            props: {label: String},
+            props: { label: String },
             emits: ['click'],
             setup:
-                (props, {emit}) =>
+                (props, { emit }) =>
                 () =>
-                    vue.h('button', {onClick: () => emit('click')}, props.label),
+                    vue.h('button', { onClick: () => emit('click') }, props.label),
         }),
     );
-    app.component('UInput', vue.defineComponent({setup: () => () => vue.h('input')}));
+    app.component('UInput', vue.defineComponent({ setup: () => () => vue.h('input') }));
     app.component(
         'AppTooltip',
         vue.defineComponent({
             setup:
-                (_, {slots}) =>
+                (_, { slots }) =>
                 () =>
                     vue.h('span', slots.default?.()),
         }),
     );
-    app.component('UModal', vue.defineComponent({setup: () => () => null}));
+    app.component('UModal', vue.defineComponent({ setup: () => () => null }));
     app.mount(host);
     await vue.nextTick();
     return {
@@ -101,7 +101,7 @@ describe('PdfEmptyState async Settings loading failure', () => {
             },
         });
 
-        const {activeSection, host, parentErrors, unmount, vue} = await mountEmptyState('recent');
+        const { activeSection, host, parentErrors, unmount, vue } = await mountEmptyState('recent');
         try {
             // Open Settings while offline -> error stays inside PdfEmptyState, never propagates to parent error boundary.
             activeSection.value = 'settings';

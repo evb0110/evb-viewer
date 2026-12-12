@@ -1,18 +1,18 @@
-import {createHash} from 'node:crypto';
-import {chmod, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile} from 'node:fs/promises';
-import {existsSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {Worker} from 'node:worker_threads';
-import {build as buildWithEsbuild} from 'esbuild';
-import {encode as encodePng} from 'fast-png';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import type {IScanCleanupOptions, TScanCleanupProgress} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
-import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {JobBroker} from '@electron/resources/jobBroker';
+import { createHash } from 'node:crypto';
+import { chmod, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { build as buildWithEsbuild } from 'esbuild';
+import { encode as encodePng } from 'fast-png';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IScanCleanupOptions, TScanCleanupProgress } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';
+import type { IScanCleanupRuntimePolicy } from '@contracts/resourcePolicies';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { JobBroker } from '@electron/resources/jobBroker';
 import {
     computeScanCleanupCheckpointWitness,
     computeScanCleanupRasterRecipeDigest,
@@ -21,9 +21,9 @@ import {
     reclaimScanCleanupCheckpointOwner,
     resolveScanCleanupCheckpointNativeToolIdentity,
 } from '@evb/scan-cleanup/core/conversionCheckpoint';
-import {createFileBackedScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/fileBackedResultStore';
-import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {resolveStreamingRasterHandoffBudget} from '@evb/scan-cleanup/core/resolveRasterHandoff';
+import { createFileBackedScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/fileBackedResultStore';
+import { createArrayBackedPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { resolveStreamingRasterHandoffBudget } from '@evb/scan-cleanup/core/resolveRasterHandoff';
 import {
     publishValidatedScanCleanupPdf,
     registerScanCleanupRetainedAnalysisRasterClaimer,
@@ -31,7 +31,7 @@ import {
     type IRunScanCleanupPipelineDependencies,
     type IScanCleanupWorkerPaths,
 } from '@evb/scan-cleanup/core/runScanCleanupConversion';
-import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
+import { runBoundedRasterProducerConsumer } from '@evb/scan-cleanup/core/streamingRasterHandoff';
 import {
     SCAN_CLEANUP_HOST_RASTER_SENTINEL,
     type IPdfPageSize,
@@ -43,11 +43,11 @@ import {
     retainScanCleanupRasterWithReceipt,
     scanCleanupRasterRetention,
 } from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
-import {resolveScanCleanupHostRasterProducerIdentity} from '@electron/features/scan-cleanup/scanCleanupHostRaster';
-import {readFileIdentity} from '@electron/utils/fileIdentity';
-import {createScanCleanupDetectionTestContext} from '@tests/unit/electron/scanCleanupDetectionTestHarness';
-import {type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf} from '@tests/helpers/scanCleanupTestPorts';
-import {loadScanCleanupPipelineWithBatchPages} from '@tests/helpers/loadScanCleanupPipelineWithBatchPages';
+import { resolveScanCleanupHostRasterProducerIdentity } from '@electron/features/scan-cleanup/scanCleanupHostRaster';
+import { readFileIdentity } from '@electron/utils/fileIdentity';
+import { createScanCleanupDetectionTestContext } from '@tests/unit/electron/scanCleanupDetectionTestHarness';
+import { type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf } from '@tests/helpers/scanCleanupTestPorts';
+import { loadScanCleanupPipelineWithBatchPages } from '@tests/helpers/loadScanCleanupPipelineWithBatchPages';
 
 const roots: string[] = [];
 
@@ -194,7 +194,7 @@ interface ITestManifestPage {
     inputPath: string;
     analysisInputPath?: string;
     pageMetadataPath: string;
-    options: {excluded: boolean};
+    options: { excluded: boolean };
     outputs: Array<{
         outputPath: string;
         metadataPath: string;
@@ -218,17 +218,17 @@ async function createStreamingFixture(config: {
     const scratchDir = config.useScratchDir === false ? undefined : join(root, 'scratch');
     const checkpointDir = config.useCheckpointDir ? join(root, 'checkpoints') : undefined;
     if (scratchDir !== undefined) {
-        await mkdir(scratchDir, {recursive: true});
+        await mkdir(scratchDir, { recursive: true });
     }
     await writeFile(sourcePdfPath, '%PDF-1.7-streaming-source-bytes');
 
     const ppmPayload = config.ppmBytes ?? SMALL_PPM;
     const rasterWidth = config.rasterWidth ?? 1;
     const rasterHeight = config.rasterHeight ?? 1;
-    const pageSizes = Array.from({length: config.pageCount}, (_, index) => pageGeometry(index + 1));
+    const pageSizes = Array.from({ length: config.pageCount }, (_, index) => pageGeometry(index + 1));
 
     const writeDefaultSidecarOutputs = async (
-        manifest: {pages: ITestManifestPage[]},
+        manifest: { pages: ITestManifestPage[] },
         onProgress: Parameters<IRunScanCleanupPipelineDependencies['runSidecar']>[4],
         options: {
             spreadPages?: ReadonlySet<number>;
@@ -291,7 +291,7 @@ async function createStreamingFixture(config: {
             await writeFile(outputPath, ppmPayload);
         }),
         runSidecar: vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
-            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: ITestManifestPage[] };
             await writeDefaultSidecarOutputs(manifest, onProgress);
         }),
         runCommand: vi.fn<IRunScanCleanupPipelineDependencies['runCommand']>(async (_binary, args) => {
@@ -306,7 +306,7 @@ async function createStreamingFixture(config: {
         }),
         runPageOps: pageOpsPort(vi.fn<TPageOpsTestDouble>(writingPageOps())),
         runQpdf: vi.fn<IRunScanCleanupPipelineDependencies['runQpdf']>(writingQpdf),
-        ...(config.streamingHandoff === undefined ? {} : {streamingHandoff: config.streamingHandoff}),
+        ...(config.streamingHandoff === undefined ? {} : { streamingHandoff: config.streamingHandoff }),
     };
 
     const workerPaths: IScanCleanupWorkerPaths = {
@@ -317,8 +317,8 @@ async function createStreamingFixture(config: {
         pdfPageOpsBinary: '/pdf-page-ops.wasm',
         tempDir: root,
         provenanceStampSupport: false,
-        ...(scratchDir === undefined ? {} : {scratchDir}),
-        ...(checkpointDir === undefined ? {} : {checkpointDir}),
+        ...(scratchDir === undefined ? {} : { scratchDir }),
+        ...(checkpointDir === undefined ? {} : { checkpointDir }),
     };
 
     return {
@@ -389,9 +389,9 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             }
         });
         fixture.dependencies.runSidecar = vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
-            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: ITestManifestPage[] };
             sidecarBatches.push(manifest.pages.map((page) => page.sourcePageIndex + 1));
-            await fixture.writeDefaultSidecarOutputs(manifest, onProgress, {spreadPages});
+            await fixture.writeDefaultSidecarOutputs(manifest, onProgress, { spreadPages });
         });
         const baseRunCommand = fixture.dependencies.runCommand;
         fixture.dependencies.runCommand = vi.fn(async (binary, args, commandOptions) => {
@@ -526,7 +526,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                     perOwnerLimit: 1,
                     memoryAdmissionTimeoutMs: null,
                     resources: singleSlotResources,
-                    ...(signal === undefined ? {} : {signal}),
+                    ...(signal === undefined ? {} : { signal }),
                 },
                 async () => {
                     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -547,7 +547,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                 },
                 async () => {
                     await new Promise<void>((resolve) => setImmediate(resolve));
-                    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+                    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: ITestManifestPage[] };
                     await fixture.writeDefaultSidecarOutputs(manifest, onProgress);
                 },
             );
@@ -595,7 +595,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                     perOwnerLimit: 1,
                     memoryAdmissionTimeoutMs: null,
                     resources: singleSlotResources,
-                    ...(signal === undefined ? {} : {signal}),
+                    ...(signal === undefined ? {} : { signal }),
                 },
                 async () => {
                     signal?.throwIfAborted();
@@ -620,7 +620,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                         abortController.abort(new DOMException('User canceled conversion', 'AbortError'));
                         signal.throwIfAborted();
                     }
-                    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+                    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: ITestManifestPage[] };
                     await cancelFixture.writeDefaultSidecarOutputs(manifest, onProgress);
                 },
             );
@@ -670,7 +670,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             await writeFile(outputPath, SMALL_PPM);
         });
         fixture.dependencies.runSidecar = vi.fn(async (_binary, manifestPath, signal, _log, onProgress) => {
-            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: ITestManifestPage[] };
             run1Chunks += 1;
             if (run1Chunks === 3) {
                 abortRun1.abort(new DOMException('Interrupted after chunk 2', 'AbortError'));
@@ -714,7 +714,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             await writeFile(outputPath, SMALL_PPM);
         });
         fixture.dependencies.runSidecar = vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
-            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: ITestManifestPage[] };
             for (const page of manifest.pages) {
                 run2SidecarPages.push(page.sourcePageIndex + 1);
             }
@@ -771,7 +771,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             let run1Chunks = 0;
 
             fixture.dependencies.runSidecar = vi.fn(async (_binary, manifestPath, signal, _log, onProgress) => {
-                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: ITestManifestPage[] };
                 run1Chunks += 1;
                 if (run1Chunks === 2) {
                     abortRun1.abort(new DOMException('Interrupted mid-conversion', 'AbortError'));
@@ -820,7 +820,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                 if (currentEntries.includes(staleEntryName) || currentEntries.includes('orphan.tmp')) {
                     observedStaleEntryStillPresent = true;
                 }
-                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: ITestManifestPage[] };
                 for (const page of manifest.pages) {
                     run2SidecarPages.push(page.sourcePageIndex + 1);
                 }
@@ -917,9 +917,9 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         const scratchB = join(root, 'scratch-b');
         const scratchRestore = join(root, 'scratch-restore');
         await Promise.all([
-            mkdir(scratchA, {recursive: true}),
-            mkdir(scratchB, {recursive: true}),
-            mkdir(scratchRestore, {recursive: true}),
+            mkdir(scratchA, { recursive: true }),
+            mkdir(scratchB, { recursive: true }),
+            mkdir(scratchRestore, { recursive: true }),
         ]);
         const sourcePdfPath = join(root, 'source.pdf');
         await writeFile(sourcePdfPath, '%PDF-1.7-concurrent');
@@ -1078,7 +1078,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                 abort1.abort(new DOMException('Stop after chunk 0', 'AbortError'));
                 sig.throwIfAborted();
             }
-            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: ITestManifestPage[] };
             await spoofFixture.writeDefaultSidecarOutputs(manifest, onProgress);
         });
         await expect(
@@ -1105,7 +1105,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         await writeFile(spoofFixture.sourcePdfPath, '%PDF-1.7-mutated-on-disk');
         const spoofRun2Pages: number[] = [];
         spoofFixture.dependencies.runSidecar = vi.fn(async (_binary, manifestPath, _sig, _log, onProgress) => {
-            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: ITestManifestPage[] };
             spoofRun2Pages.push(...manifest.pages.map((page) => page.sourcePageIndex + 1));
             await spoofFixture.writeDefaultSidecarOutputs(manifest, onProgress);
         });
@@ -1147,7 +1147,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                 abortTool.abort(new DOMException('Stop tool run', 'AbortError'));
                 sig.throwIfAborted();
             }
-            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: ITestManifestPage[] };
             await toolFixture.writeDefaultSidecarOutputs(manifest, onProgress);
         });
         await expect(
@@ -1169,7 +1169,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         toolFixture.dependencies.hashNativeBinary = vi.fn(async () => '2'.repeat(64));
         const toolRun2Pages: number[] = [];
         toolFixture.dependencies.runSidecar = vi.fn(async (_binary, manifestPath, _sig, _log, onProgress) => {
-            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: ITestManifestPage[] };
             toolRun2Pages.push(...manifest.pages.map((page) => page.sourcePageIndex + 1));
             await toolFixture.writeDefaultSidecarOutputs(manifest, onProgress);
         });
@@ -1232,7 +1232,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                 abortDetect.abort(new DOMException('Stop detect run', 'AbortError'));
                 sig.throwIfAborted();
             }
-            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: ITestManifestPage[] };
             await detectFixture.writeDefaultSidecarOutputs(manifest, onProgress);
         });
         const storeRun1 = await makeDetectionStore('bw');
@@ -1261,7 +1261,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         try {
             const detectRun2Pages: number[] = [];
             detectFixture.dependencies.runSidecar = vi.fn(async (_binary, manifestPath, _sig, _log, onProgress) => {
-                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: ITestManifestPage[] };
                 detectRun2Pages.push(...manifest.pages.map((page) => page.sourcePageIndex + 1));
                 await detectFixture.writeDefaultSidecarOutputs(manifest, onProgress);
             });
@@ -1303,7 +1303,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                 abortRun1.abort(new DOMException('Stop before chunk 3', 'AbortError'));
                 sig.throwIfAborted();
             }
-            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: ITestManifestPage[] };
             await fixture.writeDefaultSidecarOutputs(manifest, onProgress);
         });
         await expect(
@@ -1336,10 +1336,10 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         // 2. Missing required output raster on page 3 (even removed from the
         // manifest's artifact list so only metadata completeness catches it).
         const page3PngPath = await resolveStoredPageArtifactPath(entryDir, 3, 'clean-3-0.png');
-        await rm(page3PngPath, {force: true});
+        await rm(page3PngPath, { force: true });
         const manifestPath = join(entryDir, 'checkpoint.json');
         const manifestObj = JSON.parse(await readFile(manifestPath, 'utf8')) as {
-            completedPages: Record<string, {artifacts: Array<{fileName: string}>}>;
+            completedPages: Record<string, { artifacts: Array<{ fileName: string }> }>;
         };
         manifestObj.completedPages['3']!.artifacts = manifestObj.completedPages['3']!.artifacts.filter(
             (artifact) => artifact.fileName !== 'clean-3-0.png',
@@ -1348,7 +1348,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
 
         const run2Pages: number[] = [];
         fixture.dependencies.runSidecar = vi.fn(async (_binary, mPath, _sig, _log, onProgress) => {
-            const manifest = JSON.parse(await readFile(mPath, 'utf8')) as {pages: ITestManifestPage[]};
+            const manifest = JSON.parse(await readFile(mPath, 'utf8')) as { pages: ITestManifestPage[] };
             run2Pages.push(...manifest.pages.map((page) => page.sourcePageIndex + 1));
             await fixture.writeDefaultSidecarOutputs(manifest, onProgress);
         });
@@ -1379,7 +1379,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         });
         const abortBatch = new AbortController();
         batchFixture.dependencies.runSidecar = vi.fn(async (_binary, mPath, sig, _log, onProgress) => {
-            const manifest = JSON.parse(await readFile(mPath, 'utf8')) as {pages: ITestManifestPage[]};
+            const manifest = JSON.parse(await readFile(mPath, 'utf8')) as { pages: ITestManifestPage[] };
             const pages = manifest.pages.map((page) => page.sourcePageIndex + 1);
             if (pages.includes(3)) {
                 abortBatch.abort(new DOMException('Stop before batch 1', 'AbortError'));
@@ -1430,7 +1430,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
 
         const batchRun2Pages: number[] = [];
         batchFixture.dependencies.runSidecar = vi.fn(async (_binary, mPath, _sig, _log, onProgress) => {
-            const manifest = JSON.parse(await readFile(mPath, 'utf8')) as {pages: ITestManifestPage[]};
+            const manifest = JSON.parse(await readFile(mPath, 'utf8')) as { pages: ITestManifestPage[] };
             batchRun2Pages.push(...manifest.pages.map((page) => page.sourcePageIndex + 1));
             await batchFixture.writeDefaultSidecarOutputs(manifest, onProgress);
         });
@@ -1456,7 +1456,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         roots.push(root);
         const outsideDir = join(root, 'outside');
         const sentinelPath = join(outsideDir, 'sentinel.txt');
-        await mkdir(outsideDir, {recursive: true});
+        await mkdir(outsideDir, { recursive: true });
         await writeFile(sentinelPath, 'outside-secret-payload');
 
         const sourcePdfPath = join(root, 'source.pdf');
@@ -1483,7 +1483,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
 
         // Case 1: Symlinked entry directory.
         const ckpt1 = join(root, 'ckpt-1');
-        await mkdir(ckpt1, {recursive: true});
+        await mkdir(ckpt1, { recursive: true });
         await symlink(outsideDir, join(ckpt1, `entry-${witness.witnessId}`));
         await expect(
             openScanCleanupConversionCheckpoint({
@@ -1530,7 +1530,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         const ckpt3 = join(root, 'ckpt-3');
         const scratch3 = join(root, 'scratch-3');
         const restoreScratch3 = join(root, 'restore-3');
-        await Promise.all([mkdir(scratch3, {recursive: true}), mkdir(restoreScratch3, {recursive: true})]);
+        await Promise.all([mkdir(scratch3, { recursive: true }), mkdir(restoreScratch3, { recursive: true })]);
         const handle3 = await openScanCleanupConversionCheckpoint({
             checkpointDir: ckpt3,
             sourcePdfPath,
@@ -1572,7 +1572,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         // Making sentinelPath 0o000 verifies restore rejects via O_NOFOLLOW without
         // opening/reading the symlink target or writing anything to restoreScratch3.
         const storedPngPath = await resolveStoredPageArtifactPath(handle3.entryDir, 1, 'clean-1-0.png');
-        await rm(storedPngPath, {force: true});
+        await rm(storedPngPath, { force: true });
         await symlink(sentinelPath, storedPngPath);
         await chmod(sentinelPath, 0o000);
         try {
@@ -1631,11 +1631,11 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         roots.push(root);
         const outsideDir = join(root, 'outside');
         const sentinelPath = join(outsideDir, 'sentinel.txt');
-        await mkdir(outsideDir, {recursive: true});
+        await mkdir(outsideDir, { recursive: true });
         await writeFile(sentinelPath, 'outside-lock-sentinel');
 
         const ckptDir = join(root, 'checkpoints');
-        await mkdir(ckptDir, {recursive: true});
+        await mkdir(ckptDir, { recursive: true });
         await symlink(sentinelPath, join(ckptDir, '.checkpoint.lock'));
 
         const sourcePdfPath = join(root, 'source.pdf');
@@ -1766,7 +1766,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
 
         try {
             const holding = Promise.withResolvers<void>();
-            worker.on('message', (message: {kind?: string}) => {
+            worker.on('message', (message: { kind?: string }) => {
                 if (message.kind === 'holding-lock-and-lease') {
                     holding.resolve();
                 }
@@ -2012,7 +2012,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                     return waiter.promise;
                 },
                 release(stage: string) {
-                    worker.postMessage({release: stage});
+                    worker.postMessage({ release: stage });
                 },
             };
         };
@@ -2063,7 +2063,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         // Contender 2 reclaims it and holds a fresh 0-byte `.checkpoint.lock`
         // right after `open(..., O_CREAT | O_EXCL)`, then Contender 1 resumes.
         const ckptDir1 = join(root, 'ckpt-race-lstat-vs-fresh-zero');
-        await mkdir(ckptDir1, {recursive: true});
+        await mkdir(ckptDir1, { recursive: true });
         const lockPath1 = join(ckptDir1, '.checkpoint.lock');
         await writeFile(
             lockPath1,
@@ -2146,7 +2146,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         // `currentTarget.mtimeMs` under the exclusive reclaim lock prevents
         // unlinking a live successor's fresh 0-byte lock.
         const ckptDir2 = join(root, 'ckpt-race-reclaim-corrupt-recheck');
-        await mkdir(ckptDir2, {recursive: true});
+        await mkdir(ckptDir2, { recursive: true });
         const lockPath2 = join(ckptDir2, '.checkpoint.lock');
         await writeFile(lockPath2, '');
         await utimes(lockPath2, oldDate, oldDate);
@@ -2217,9 +2217,9 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         const scratchV2 = join(root, 'scratch-v2');
         const restoreScratch = join(root, 'restore');
         await Promise.all([
-            mkdir(scratchV1, {recursive: true}),
-            mkdir(scratchV2, {recursive: true}),
-            mkdir(restoreScratch, {recursive: true}),
+            mkdir(scratchV1, { recursive: true }),
+            mkdir(scratchV2, { recursive: true }),
+            mkdir(restoreScratch, { recursive: true }),
         ]);
         const sourcePdfPath = join(root, 'source.pdf');
         await writeFile(sourcePdfPath, '%PDF-1.7-generations');
@@ -2254,7 +2254,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             fileSystem: {
                 rename: async (oldPath, newPath) => {
                     if (failManifestRename && String(newPath).endsWith('checkpoint.json')) {
-                        throw Object.assign(new Error('Simulated replacement manifest rename failure'), {code: 'EIO'});
+                        throw Object.assign(new Error('Simulated replacement manifest rename failure'), { code: 'EIO' });
                     }
                     await rename(oldPath, newPath);
                 },
@@ -2381,17 +2381,17 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         const scratchP2 = join(root, 'scratch-p2');
         const restoreScratch = join(root, 'restore');
         await Promise.all([
-            mkdir(checkpointDir, {recursive: true}),
-            mkdir(scratchP1, {recursive: true}),
-            mkdir(scratchP2, {recursive: true}),
-            mkdir(restoreScratch, {recursive: true}),
+            mkdir(checkpointDir, { recursive: true }),
+            mkdir(scratchP1, { recursive: true }),
+            mkdir(scratchP2, { recursive: true }),
+            mkdir(restoreScratch, { recursive: true }),
         ]);
         const sourcePdfPath = join(root, 'source.pdf');
         await writeFile(sourcePdfPath, '%PDF-1.7-unreadable-checkpoint');
         const sourceSha256 = createHash('sha256').update('%PDF-1.7-unreadable-checkpoint').digest('hex');
         const witnessA = computeScanCleanupCheckpointWitness({
             sourceSha256,
-            request: {sourcePdfPath, outputPdfPath: join(root, 'out-a.pdf'), options: baseOptions},
+            request: { sourcePdfPath, outputPdfPath: join(root, 'out-a.pdf'), options: baseOptions },
             resolvedOptions: baseOptions,
             pageScope: [1, 2],
             documentPageCount: 2,
@@ -2400,8 +2400,8 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         });
         const witnessB = computeScanCleanupCheckpointWitness({
             sourceSha256,
-            request: {sourcePdfPath, outputPdfPath: join(root, 'out-b.pdf'), options: {...baseOptions, thickness: 1}},
-            resolvedOptions: {...baseOptions, thickness: 1},
+            request: { sourcePdfPath, outputPdfPath: join(root, 'out-b.pdf'), options: { ...baseOptions, thickness: 1 } },
+            resolvedOptions: { ...baseOptions, thickness: 1 },
             pageScope: [1, 2],
             documentPageCount: 2,
             documentCanvas: null,
@@ -2421,9 +2421,9 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             await writeFile(oMeta, JSON.stringify(outputMetadata()));
             await writeFile(oPng, payloadText);
             return [
-                {scratchPath: pMeta, fileName: `clean-${pageNumber}-page.json`},
-                {scratchPath: oMeta, fileName: `clean-${pageNumber}-0.json`},
-                {scratchPath: oPng, fileName: `clean-${pageNumber}-0.png`},
+                { scratchPath: pMeta, fileName: `clean-${pageNumber}-page.json` },
+                { scratchPath: oMeta, fileName: `clean-${pageNumber}-0.json` },
+                { scratchPath: oPng, fileName: `clean-${pageNumber}-0.png` },
             ];
         };
 
@@ -2431,7 +2431,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         let failManifestOpenCode: string | null = null;
         const manifestOpenHook: typeof open = async (targetPath, flags, mode) => {
             if (failManifestOpenCode !== null && String(targetPath).endsWith('checkpoint.json')) {
-                throw Object.assign(new Error(`Simulated ${failManifestOpenCode}`), {code: failManifestOpenCode});
+                throw Object.assign(new Error(`Simulated ${failManifestOpenCode}`), { code: failManifestOpenCode });
             }
             return open(targetPath, flags, mode);
         };
@@ -2443,17 +2443,17 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             documentPageCount: 2,
             mode: 'streaming',
             log: () => undefined,
-            fileSystem: {open: manifestOpenHook},
+            fileSystem: { open: manifestOpenHook },
         });
         await handleA.commitCompletedPages(
-            [{pageNumber: 1, artifacts: await writePageSet(scratchP1, 1, 'page-1-committed')}],
+            [{ pageNumber: 1, artifacts: await writePageSet(scratchP1, 1, 'page-1-committed') }],
             planSignature,
         );
 
         // 1. Manifest merge refuses to overwrite committed page 1 when checkpoint.json open fails with EBUSY.
         failManifestOpenCode = 'EBUSY';
         await expect(
-            handleA.commitCompletedPages([{pageNumber: 2, artifacts: await writePageSet(scratchP2, 2, 'page-2-blocked')}], planSignature),
+            handleA.commitCompletedPages([{ pageNumber: 2, artifacts: await writePageSet(scratchP2, 2, 'page-2-blocked') }], planSignature),
         ).rejects.toThrow('Scan cleanup checkpoint manifest is unreadable');
         failManifestOpenCode = null;
 
@@ -2466,7 +2466,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         let failArtifactSuffix: string | null = 'clean-1-page.json';
         const artifactOpenHook: typeof open = async (targetPath, flags, mode) => {
             if (failArtifactSuffix !== null && String(targetPath).includes(failArtifactSuffix)) {
-                throw Object.assign(new Error('Simulated artifact lock'), {code: 'EBUSY'});
+                throw Object.assign(new Error('Simulated artifact lock'), { code: 'EBUSY' });
             }
             return open(targetPath, flags, mode);
         };
@@ -2477,7 +2477,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             documentPageCount: 2,
             mode: 'streaming',
             log: () => undefined,
-            fileSystem: {open: artifactOpenHook},
+            fileSystem: { open: artifactOpenHook },
         });
         await expect(handleLockedRestore.restoreCompletedPages(restoreScratch, [1, 2], planSignature)).rejects.toThrow(
             'Scan cleanup checkpoint artifact is unreadable for page 1',
@@ -2500,7 +2500,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             documentPageCount: 2,
             mode: 'streaming',
             log: () => undefined,
-            fileSystem: {open: manifestOpenHook},
+            fileSystem: { open: manifestOpenHook },
         });
         expect(existsSync(join(handleA.entryDir, 'checkpoint.json'))).toBe(true);
         await handleB.complete();
@@ -2515,7 +2515,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                 documentPageCount: 2,
                 mode: 'streaming',
                 log: () => undefined,
-                fileSystem: {open: manifestOpenHook},
+                fileSystem: { open: manifestOpenHook },
             }),
         ).rejects.toThrow('Scan cleanup checkpoint manifest is unreadable');
         expect(existsSync(join(handleA.entryDir, 'checkpoint.json'))).toBe(true);
@@ -2543,17 +2543,17 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         const scratchRestore1 = join(root, 'scratch-restore-1');
         const scratchRestore2 = join(root, 'scratch-restore-2');
         await Promise.all([
-            mkdir(checkpointDir, {recursive: true}),
-            mkdir(scratchCommit, {recursive: true}),
-            mkdir(scratchRestore1, {recursive: true}),
-            mkdir(scratchRestore2, {recursive: true}),
+            mkdir(checkpointDir, { recursive: true }),
+            mkdir(scratchCommit, { recursive: true }),
+            mkdir(scratchRestore1, { recursive: true }),
+            mkdir(scratchRestore2, { recursive: true }),
         ]);
         const sourcePdfPath = join(root, 'source.pdf');
         await writeFile(sourcePdfPath, '%PDF-1.7-single-pass');
         const sourceSha256 = createHash('sha256').update('%PDF-1.7-single-pass').digest('hex');
         const witness = computeScanCleanupCheckpointWitness({
             sourceSha256,
-            request: {sourcePdfPath, outputPdfPath: join(root, 'out.pdf'), options: baseOptions},
+            request: { sourcePdfPath, outputPdfPath: join(root, 'out.pdf'), options: baseOptions },
             resolvedOptions: baseOptions,
             pageScope: [1, 2],
             documentPageCount: 2,
@@ -2578,9 +2578,9 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                 writeFile(oPng, payload),
             ]);
             return [
-                {scratchPath: pMeta, fileName: `clean-${pageNumber}-page.json`},
-                {scratchPath: oMeta, fileName: `clean-${pageNumber}-0.json`},
-                {scratchPath: oPng, fileName: `clean-${pageNumber}-0.png`},
+                { scratchPath: pMeta, fileName: `clean-${pageNumber}-page.json` },
+                { scratchPath: oMeta, fileName: `clean-${pageNumber}-0.json` },
+                { scratchPath: oPng, fileName: `clean-${pageNumber}-0.png` },
             ];
         };
 
@@ -2598,15 +2598,15 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             documentPageCount: 2,
             mode: 'streaming',
             log: () => undefined,
-            fileSystem: {open: countingOpen},
+            fileSystem: { open: countingOpen },
         });
         const page1Artifacts = await writePageFiles(1, pngBytesPage1);
         const page2Artifacts = await writePageFiles(2, pngBytesPage2);
         openCounts.clear();
         await cpWrite.commitCompletedPages(
             [
-                {pageNumber: 1, artifacts: page1Artifacts},
-                {pageNumber: 2, artifacts: page2Artifacts},
+                { pageNumber: 1, artifacts: page1Artifacts },
+                { pageNumber: 2, artifacts: page2Artifacts },
             ],
             planSignature,
         );
@@ -2629,7 +2629,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             documentPageCount: 2,
             mode: 'streaming',
             log: () => undefined,
-            fileSystem: {open: countingOpen},
+            fileSystem: { open: countingOpen },
         });
         openCounts.clear();
         const restored1 = await cpRestore1.restoreCompletedPages(scratchRestore1, [1, 2], planSignature);
@@ -2704,7 +2704,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                 allowSameVolumeHandoff: true,
                 fileSystem: {
                     link: linkSpySetgid as unknown as typeof import('node:fs/promises').link,
-                    stat: vi.fn(async () => ({mode: 0o042775})) as unknown as typeof import('node:fs/promises').stat,
+                    stat: vi.fn(async () => ({ mode: 0o042775 })) as unknown as typeof import('node:fs/promises').stat,
                 },
             });
             expect(modeSetgid).toBe('cross-volume-copy');
@@ -2744,7 +2744,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             allowSameVolumeHandoff: true,
             fileSystem: {
                 link: vi.fn(async () => {
-                    throw Object.assign(new Error('operation not permitted'), {code: 'EPERM'});
+                    throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
                 }),
                 copyFile: copySpy2 as unknown as typeof import('node:fs/promises').copyFile,
             },
@@ -2762,7 +2762,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             allowSameVolumeHandoff: true,
             fileSystem: {
                 link: vi.fn(async () => {
-                    throw Object.assign(new Error('cross-device link'), {code: 'EXDEV'});
+                    throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
                 }),
             },
         });
@@ -2782,7 +2782,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                 allowSameVolumeHandoff: true,
                 fileSystem: {
                     rename: vi.fn(async () => {
-                        throw Object.assign(new Error('resource busy'), {code: 'EBUSY'});
+                        throw Object.assign(new Error('resource busy'), { code: 'EBUSY' });
                     }),
                 },
             }),
@@ -2822,7 +2822,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             availableScratchBytes: 4 * 1024 * 1024 * 1024,
             rasterConcurrency: 4,
             totalPages: 24,
-            overrides: {maxChunkPages: 6},
+            overrides: { maxChunkPages: 6 },
         });
         expect(explicitOverride.maxChunkPages).toBe(6);
         expect(explicitOverride.minChunkPages).toBeUndefined();
@@ -2856,7 +2856,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                 if (producedCount === 8) {
                     page8Produced.resolve();
                 }
-                return {staged: item, actualBytes: 1024};
+                return { staged: item, actualBytes: 1024 };
             },
             consumeChunk: async (chunk, chunkIndex) => {
                 consumedChunks.push([...chunk]);
@@ -2882,8 +2882,8 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
     });
 
     it('claims matching retained 150-DPI analysis rasters via hard-link during conversion, skips the second render, preserves retained files, and releases claims on success and failure', async () => {
-        const fixture = await createStreamingFixture({pageCount: 1, rasterWidth: 300, rasterHeight: 300});
-        const {deps: retentionDeps} = await createScanCleanupDetectionTestContext(roots);
+        const fixture = await createStreamingFixture({ pageCount: 1, rasterWidth: 300, rasterHeight: 300 });
+        const { deps: retentionDeps } = await createScanCleanupDetectionTestContext(roots);
         const producerIdentity: IScanCleanupRasterProducerIdentity = {
             recipeVersion: 3,
             policyVersion: 2,
@@ -2934,7 +2934,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                     backend: 'exact-scan',
                     pageNumber: 1,
                     grid: 'cropbox',
-                    box: {xPoints: 0, yPoints: 0, widthPoints: 72, heightPoints: 72},
+                    box: { xPoints: 0, yPoints: 0, widthPoints: 72, heightPoints: 72 },
                     rotation: 0,
                     userUnit: 1,
                     physicalDpi: 150,
@@ -2960,7 +2960,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
                     height: dim,
                     backend: 'exact-scan' as const,
                     grid: 'cropbox' as const,
-                    box: {xPoints: 0, yPoints: 0, widthPoints: 72, heightPoints: 72},
+                    box: { xPoints: 0, yPoints: 0, widthPoints: 72, heightPoints: 72 },
                     rotation: 0 as const,
                     userUnit: 1,
                     physicalDpi: req.physicalDpi,
@@ -2973,7 +2973,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             fixture.dependencies.resolveExpectedRasterBackend = async () => expectedBackend;
             fixture.dependencies.runSidecar = vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
                 observedPinnedDuringSidecar = doc.pinned;
-                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: ITestManifestPage[] };
                 expect(await readFile(manifest.pages[0]!.analysisInputPath!)).toEqual(analysisPpm);
                 await fixture.writeDefaultSidecarOutputs(manifest, onProgress);
             });
@@ -3051,7 +3051,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
             renderedDpis.length = 0;
             expectedBackend = 'host';
             fixture.dependencies.runSidecar = vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
-                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: ITestManifestPage[]};
+                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: ITestManifestPage[] };
                 await fixture.writeDefaultSidecarOutputs(manifest, onProgress);
             });
             await runScanCleanupConversion(
@@ -3084,8 +3084,8 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         roots.push(dir);
         const bundleDir = join(dir, 'pdf-raster');
         const wasmDir = join(dir, 'wasm');
-        await mkdir(bundleDir, {recursive: true});
-        await mkdir(wasmDir, {recursive: true});
+        await mkdir(bundleDir, { recursive: true });
+        await mkdir(wasmDir, { recursive: true });
         await writeFile(join(bundleDir, 'entry.js'), 'entry-v1');
         await writeFile(join(bundleDir, 'rangePdf.worker.js'), 'range-worker-v1');
         await writeFile(join(bundleDir, 'sink.worker.js'), 'sink-worker-v1');
@@ -3117,7 +3117,7 @@ describe('scan-cleanup bounded streaming handoff and witness-bound checkpoints',
         expect(tileChanged.tileWasmSha256).toBe(createHash('sha256').update('tile-wasm-v2').digest('hex'));
         expect(computeScanCleanupRasterRecipeDigest(tileChanged)).not.toBe(computeScanCleanupRasterRecipeDigest(base));
 
-        const fixture = await createStreamingFixture({pageCount: 1, rasterWidth: 100, rasterHeight: 100});
+        const fixture = await createStreamingFixture({ pageCount: 1, rasterWidth: 100, rasterHeight: 100 });
         const hostPaths: IScanCleanupWorkerPaths = {
             ...fixture.workerPaths,
             rasterBackend: 'host',

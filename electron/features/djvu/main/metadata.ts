@@ -1,20 +1,20 @@
-import {open} from 'node:fs/promises';
-import {basename, dirname, resolve} from 'node:path';
-import {DEFAULT_DJVU_SOURCE_DPI} from '@contracts/djvuConversionPolicy';
-import {resolveHostTimeoutScale} from '@contracts/hostResourceProfile';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {buildDjvuPageComponentMap, normalizeDjvuOutlineTree} from '@djvu-core/djvuOutline';
-import {runDjvuEngine} from '@electron/features/djvu/main/djvuEnginePool';
-import {getCachedDjvuHasText} from '@electron/features/djvu/main/getCachedDjvuHasText';
-import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
+import { open } from 'node:fs/promises';
+import { basename, dirname, resolve } from 'node:path';
+import { DEFAULT_DJVU_SOURCE_DPI } from '@contracts/djvuConversionPolicy';
+import { resolveHostTimeoutScale } from '@contracts/hostResourceProfile';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { buildDjvuPageComponentMap, normalizeDjvuOutlineTree } from '@djvu-core/djvuOutline';
+import { runDjvuEngine } from '@electron/features/djvu/main/djvuEnginePool';
+import { getCachedDjvuHasText } from '@electron/features/djvu/main/getCachedDjvuHasText';
+import { getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
 import {
     isJobBrokerLowMemoryAdmissionError,
     JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
     type IJobBrokerRunContext,
 } from '@electron/resources/jobBroker';
-import {createLogger} from '@electron/utils/createLogger';
-import {isAbortError} from '@electron/utils/abort';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import { createLogger } from '@electron/utils/createLogger';
+import { isAbortError } from '@electron/utils/abort';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 
 const logger = createLogger('djvu-metadata');
 export const DJVU_METADATA_TIMEOUT_MS = 20_000;
@@ -45,11 +45,11 @@ export async function getDjvuPageCount(filePath: string, options: IDjvuMetadataO
             djvuPath: filePath,
         },
         {
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
             ...(options.brokerRun
-                ? {brokerRun: options.brokerRun}
-                : {memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS}),
+                ? { brokerRun: options.brokerRun }
+                : { memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS }),
             timeoutMs: resolveDjvuMetadataTimeoutMs(),
         },
     );
@@ -66,7 +66,7 @@ export async function getDjvuOutlineBookmarks(filePath: string, options: IDjvuMe
             djvuPath: filePath,
         },
         {
-            ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
             timeoutMs: resolveDjvuMetadataTimeoutMs(),
             memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
         },
@@ -85,7 +85,7 @@ export async function getDjvuPageComponentMap(filePath: string, options: IDjvuMe
             djvuPath: filePath,
         },
         {
-            ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
             timeoutMs: resolveDjvuMetadataTimeoutMs(),
             memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
         },
@@ -101,7 +101,7 @@ export async function getDjvuMetadata(filePath: string, options: IDjvuMetadataOp
                 djvuPath: filePath,
             },
             {
-                ...(options.signal ? {signal: options.signal} : {}),
+                ...(options.signal ? { signal: options.signal } : {}),
                 timeoutMs: resolveDjvuMetadataTimeoutMs(),
                 memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
             },
@@ -110,7 +110,7 @@ export async function getDjvuMetadata(filePath: string, options: IDjvuMetadataOp
         if (isAbortError(error) || isJobBrokerLowMemoryAdmissionError(error)) {
             throw error;
         }
-        logger.debug('Failed to read DjVu metadata', {filePath, error: String(error)});
+        logger.debug('Failed to read DjVu metadata', { filePath, error: String(error) });
         return {};
     }
 }
@@ -138,7 +138,7 @@ export async function getDjvuIndirectComponentPaths(filePath: string, options: I
             djvuPath: filePath,
         },
         {
-            ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
             timeoutMs: resolveDjvuMetadataTimeoutMs(),
             memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
         },
@@ -158,7 +158,7 @@ export async function getDjvuResolution(filePath: string, options: IDjvuMetadata
                 djvuPath: filePath,
             },
             {
-                ...(options.signal ? {signal: options.signal} : {}),
+                ...(options.signal ? { signal: options.signal } : {}),
                 timeoutMs: resolveDjvuMetadataTimeoutMs(),
                 memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
             },
@@ -168,7 +168,7 @@ export async function getDjvuResolution(filePath: string, options: IDjvuMetadata
         if (isAbortError(error) || isJobBrokerLowMemoryAdmissionError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
             throw error;
         }
-        logger.debug('Failed to read DjVu resolution', {filePath, error: String(error)});
+        logger.debug('Failed to read DjVu resolution', { filePath, error: String(error) });
         return DEFAULT_DJVU_SOURCE_DPI;
     }
 }
@@ -182,7 +182,7 @@ export async function getDjvuHasText(filePath: string, options: IDjvuMetadataOpt
         if (isAbortError(error) || isJobBrokerLowMemoryAdmissionError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
             throw error;
         }
-        logger.debug('Failed to detect DjVu text layer', {filePath, error: String(error)});
+        logger.debug('Failed to detect DjVu text layer', { filePath, error: String(error) });
         return false;
     }
 }

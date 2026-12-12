@@ -1,9 +1,9 @@
 import type * as ChildProcessModule from 'child_process';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {requireTabId} from '@contracts/windowTabs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { requireTabId } from '@contracts/windowTabs';
 
 const boundary = vi.hoisted(() => ({
     root: '',
@@ -18,7 +18,7 @@ const boundary = vi.hoisted(() => ({
     }),
 }));
 vi.mock('@electron/te', async () => {
-    const {default: en} = await import('@i18n-app/messages/en');
+    const { default: en } = await import('@i18n-app/messages/en');
     return {
         te: (key: string, params: Record<string, unknown> = {}) => {
             const text: unknown = key.split('.').reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], en);
@@ -39,16 +39,16 @@ vi.mock('electron', () => ({
         getName: () => 'EVB Viewer',
         isPackaged: false,
     },
-    shell: {openExternal: vi.fn()},
-    BrowserWindow: {getFocusedWindow: () => null},
+    shell: { openExternal: vi.fn() },
+    BrowserWindow: { getFocusedWindow: () => null },
 }));
 vi.mock('child_process', async (importOriginal) => ({
     ...(await importOriginal<typeof ChildProcessModule>()),
     spawn: boundary.spawn,
     execFile: boundary.execFile,
 }));
-vi.mock('@anthropic-ai/claude-agent-sdk', () => ({query: boundary.query}));
-vi.mock('@electron/settings', () => ({loadSettings: async () => ({assistantPanelEnabled: false})}));
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: boundary.query }));
+vi.mock('@electron/settings', () => ({ loadSettings: async () => ({ assistantPanelEnabled: false }) }));
 vi.mock('@electron/window/registry', () => ({
     getAllRegisteredAppWindows: () => [],
     getWindowByIdFromRegistry: () => null,
@@ -75,7 +75,7 @@ afterEach(async () => {
 
 describe('assistant opt-in at the service boundary', () => {
     it('refuses a send while disabled and starts no provider process', async () => {
-        const {sendAgentAssistantMessage} = await import('@electron/features/agent/assistantService');
+        const { sendAgentAssistantMessage } = await import('@electron/features/agent/assistantService');
         expect(
             await sendAgentAssistantMessage(
                 {
@@ -93,12 +93,12 @@ describe('assistant opt-in at the service boundary', () => {
                         speedMode: 'standard',
                     },
                 },
-                {windowId: 1},
+                { windowId: 1 },
             ),
         ).toMatchObject({
             ok: false,
-            state: {enabled: false},
-            error: {message: 'Enable EVB Assistant in Settings to use assistant chat.'},
+            state: { enabled: false },
+            error: { message: 'Enable EVB Assistant in Settings to use assistant chat.' },
         });
         expect(boundary.spawn).not.toHaveBeenCalled();
         expect(boundary.execFile).not.toHaveBeenCalled();

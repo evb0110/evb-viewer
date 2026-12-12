@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
-import {readFile} from 'node:fs/promises';
-import {resolve} from 'node:path';
-import {isDeepStrictEqual} from 'node:util';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 function parseArgs(argv) {
     const options = {

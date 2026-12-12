@@ -78,7 +78,7 @@ export function resolveScanCleanupZoneBounds(polygon: IScanCleanupNormalizedZone
 
 export function cloneScanCleanupZonePolygon(polygon: IScanCleanupNormalizedZonePolygon): IScanCleanupNormalizedZonePolygon {
     return {
-        points: polygon.points.map((point) => ({...point})),
+        points: polygon.points.map((point) => ({ ...point })),
         rotationDegrees: polygon.rotationDegrees,
     };
 }

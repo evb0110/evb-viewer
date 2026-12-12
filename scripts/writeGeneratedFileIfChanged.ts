@@ -1,4 +1,4 @@
-import {mkdir, readFile, writeFile} from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
@@ -11,7 +11,7 @@ export async function writeGeneratedFileIfChanged(filePath: string, content: str
     if (existing === content) {
         return false;
     }
-    await mkdir(path.dirname(filePath), {recursive: true});
+    await mkdir(path.dirname(filePath), { recursive: true });
     await writeFile(filePath, content, 'utf8');
     return true;
 }

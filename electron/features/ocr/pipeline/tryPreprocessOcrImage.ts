@@ -1,5 +1,5 @@
-import {open, readFile, rm, stat, writeFile} from 'fs/promises';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { open, readFile, rm, stat, writeFile } from 'fs/promises';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import {
     decodeOcrOrientationPrediction,
     decodeOcrPageLayoutAnalysis,
@@ -9,12 +9,12 @@ import {
     type IOcrTableGridAnalysis,
     type IOcrTableWordBox,
 } from '@contracts/ocrPageLayout';
-import {cropPnmBytes, rotatePnmQuarterTurns, type TQuarterTurnDegrees} from '@ocr-core/ppmRaster';
-import type {IOcrPageRaster} from '@ocr-core/recognizeOcrPages';
-import type {IOcrEngineImageFile} from '@electron/features/ocr/main/ocrEngineHostProtocol';
-import {readOcrPnmRasterSize} from '@electron/features/ocr/main/ocrEngineImage';
-import {resolveOcrPreprocessResources} from '@electron/features/ocr/main/ocrRuntimePolicy';
-import type {TWorkerLog} from '@electron/features/ocr/pipeline/types';
+import { cropPnmBytes, rotatePnmQuarterTurns, type TQuarterTurnDegrees } from '@ocr-core/ppmRaster';
+import type { IOcrPageRaster } from '@ocr-core/recognizeOcrPages';
+import type { IOcrEngineImageFile } from '@electron/features/ocr/main/ocrEngineHostProtocol';
+import { readOcrPnmRasterSize } from '@electron/features/ocr/main/ocrEngineImage';
+import { resolveOcrPreprocessResources } from '@electron/features/ocr/main/ocrRuntimePolicy';
+import type { TWorkerLog } from '@electron/features/ocr/pipeline/types';
 import {
     getScanCleanupEngineIdentity,
     isScanCleanupEngineError,
@@ -25,16 +25,16 @@ import {
     type IScanCleanupEngineRequest,
     type TScanCleanupEngineVariant,
 } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
-import {mainJobBroker, type IJobBrokerRunContext, type JobBroker} from '@electron/resources/jobBroker';
-import {isAbortError} from '@electron/utils/abort';
-import {getErrorMessage} from '@electron/utils/error';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
-import type {IOcrDiagnostic} from '@contracts/electronApiOcr';
-import {ocrAffineFromMatrix} from '@contracts/ocrStructuredPageLayer';
-import {decodeNativeScanCleanupOutputMetadataJson} from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import {decodeScanCleanupRenderPageOrientationDetails} from '@contracts/scan-cleanup/browserScanCleanupWasm';
-import type {IScanCleanupPreviewAffine} from '@contracts/scan-cleanup/geometry';
+import { mainJobBroker, type IJobBrokerRunContext, type JobBroker } from '@electron/resources/jobBroker';
+import { isAbortError } from '@electron/utils/abort';
+import { getErrorMessage } from '@electron/utils/error';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
+import type { IOcrDiagnostic } from '@contracts/electronApiOcr';
+import { ocrAffineFromMatrix } from '@contracts/ocrStructuredPageLayer';
+import { decodeNativeScanCleanupOutputMetadataJson } from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import { decodeScanCleanupRenderPageOrientationDetails } from '@contracts/scan-cleanup/browserScanCleanupWasm';
+import type { IScanCleanupPreviewAffine } from '@contracts/scan-cleanup/geometry';
 import {
     createOcrPreprocessingGeometryDiagnostic,
     createOcrScanCleanupOptions,
@@ -121,7 +121,7 @@ function emitUnavailableFallback(
         severity: 'warning',
         message,
     });
-    return {path: inputPath};
+    return { path: inputPath };
 }
 
 function emitFailedFallback(
@@ -136,7 +136,7 @@ function emitFailedFallback(
         severity: 'warning',
         message: 'OCR preprocessing failed; using raw page render',
     });
-    return {path: inputPath};
+    return { path: inputPath };
 }
 
 export async function tryPreprocessOcrImage(
@@ -175,11 +175,11 @@ export async function tryPreprocessOcrImage(
             sourcePageIndex: 0,
             canvasScope: 'page',
             renderMode: 'preview',
-            ...(detectOrientation ? {detectOrientation: true} : {}),
+            ...(detectOrientation ? { detectOrientation: true } : {}),
         }),
-        attachments: [{role: 'input', path: inputPath}],
-        outputs: [{outputIndex: 0, role: 'composite', path: outputPath, encoding: 'pnm'}],
-        ...(resolvedPixelCount === undefined ? {} : {memoryHint: {pixelCount: resolvedPixelCount, layeredFinalOutput: false}}),
+        attachments: [{ role: 'input', path: inputPath }],
+        outputs: [{ outputIndex: 0, role: 'composite', path: outputPath, encoding: 'pnm' }],
+        ...(resolvedPixelCount === undefined ? {} : { memoryHint: { pixelCount: resolvedPixelCount, layeredFinalOutput: false } }),
     };
 
     const effectiveCpuTokens = Math.min(
@@ -230,7 +230,7 @@ export async function tryPreprocessOcrImage(
         if (singleComposite && (await isNonEmptyFile(outputPath))) {
             const parsed = parsePreprocessMetadataResult(outputPath, output.metadataJson, log, onDiagnostic);
             if (parsed === null) {
-                return {path: inputPath};
+                return { path: inputPath };
             }
             const orientation = detectOrientation ? decodeScanCleanupRenderPageOrientationDetails(result.detailsJson) : undefined;
             log(
@@ -239,7 +239,7 @@ export async function tryPreprocessOcrImage(
             );
             return {
                 ...parsed,
-                ...(orientation === undefined ? {} : {orientation}),
+                ...(orientation === undefined ? {} : { orientation }),
                 variant: result.variant,
             };
         }
@@ -279,7 +279,7 @@ export async function readOcrRasterDimensions(path: string): Promise<{
     const handle = await open(path, 'r');
     try {
         const header = Buffer.alloc(RASTER_HEADER_PROBE_BYTES);
-        const {bytesRead} = await handle.read(header, 0, header.length, 0);
+        const { bytesRead } = await handle.read(header, 0, header.length, 0);
         return readOcrPnmRasterSize(header.subarray(0, bytesRead), path);
     } finally {
         await handle.close();
@@ -312,7 +312,7 @@ interface IPrepareOcrPageRasterInput {
 async function runPreprocessWithBrokerLease(input: {
     renderedPath: string;
     cleanedPath: string;
-    renderedSize: {width: number; height: number};
+    renderedSize: { width: number; height: number };
     dpi: number;
     cleanupMode: TOcrScanCleanupMode;
     cleanupThreads?: number;
@@ -412,11 +412,11 @@ export async function prepareOcrPageRaster(input: IPrepareOcrPageRasterInput): P
             renderedSize,
             dpi: input.dpi,
             cleanupMode: input.cleanupMode,
-            ...(input.cleanupThreads === undefined ? {} : {cleanupThreads: input.cleanupThreads}),
-            ...(input.exclusivePage === undefined ? {} : {exclusivePage: input.exclusivePage}),
-            ...(input.detectOrientation === undefined ? {} : {detectOrientation: input.detectOrientation}),
-            ...(input.broker === undefined ? {} : {broker: input.broker}),
-            ...(input.brokerOwnerId === undefined ? {} : {brokerOwnerId: input.brokerOwnerId}),
+            ...(input.cleanupThreads === undefined ? {} : { cleanupThreads: input.cleanupThreads }),
+            ...(input.exclusivePage === undefined ? {} : { exclusivePage: input.exclusivePage }),
+            ...(input.detectOrientation === undefined ? {} : { detectOrientation: input.detectOrientation }),
+            ...(input.broker === undefined ? {} : { broker: input.broker }),
+            ...(input.brokerOwnerId === undefined ? {} : { brokerOwnerId: input.brokerOwnerId }),
             log: input.log,
             signal: input.signal,
             onDiagnostic: (reported) => {
@@ -430,7 +430,7 @@ export async function prepareOcrPageRaster(input: IPrepareOcrPageRasterInput): P
             const rendered = await readOcrRasterFile(input.renderedPath);
             return {
                 ...rendered,
-                ...(diagnostic ? {diagnostic} : {}),
+                ...(diagnostic ? { diagnostic } : {}),
             };
         }
         const page = await readOcrRasterFile(cleaned.path);
@@ -445,16 +445,16 @@ export async function prepareOcrPageRaster(input: IPrepareOcrPageRasterInput): P
             width: renderedSize.width,
             height: renderedSize.height,
             image: page.image,
-            ...(cleaned.inverseTransform ? {preprocessInverse: ocrAffineFromMatrix(cleaned.inverseTransform.matrix)} : {}),
-            ...(cleaned.orientation === undefined ? {} : {orientation: cleaned.orientation}),
-            ...(cleaned.variant ? {preprocessVariant: cleaned.variant} : {}),
+            ...(cleaned.inverseTransform ? { preprocessInverse: ocrAffineFromMatrix(cleaned.inverseTransform.matrix) } : {}),
+            ...(cleaned.orientation === undefined ? {} : { orientation: cleaned.orientation }),
+            ...(cleaned.variant ? { preprocessVariant: cleaned.variant } : {}),
         };
     } catch (error) {
         failure = error;
         throw error;
     } finally {
         if (getUnprovenNativeTerminationDetail(failure) === undefined) {
-            await rm(cleanedPath, {force: true}).catch(() => undefined);
+            await rm(cleanedPath, { force: true }).catch(() => undefined);
         }
     }
 }
@@ -489,11 +489,11 @@ export async function prepareOcrPageRasterFile(input: IPrepareOcrPageRasterInput
             renderedSize,
             dpi: input.dpi,
             cleanupMode: input.cleanupMode,
-            ...(input.cleanupThreads === undefined ? {} : {cleanupThreads: input.cleanupThreads}),
-            ...(input.exclusivePage === undefined ? {} : {exclusivePage: input.exclusivePage}),
-            ...(input.detectOrientation === undefined ? {} : {detectOrientation: input.detectOrientation}),
-            ...(input.broker === undefined ? {} : {broker: input.broker}),
-            ...(input.brokerOwnerId === undefined ? {} : {brokerOwnerId: input.brokerOwnerId}),
+            ...(input.cleanupThreads === undefined ? {} : { cleanupThreads: input.cleanupThreads }),
+            ...(input.exclusivePage === undefined ? {} : { exclusivePage: input.exclusivePage }),
+            ...(input.detectOrientation === undefined ? {} : { detectOrientation: input.detectOrientation }),
+            ...(input.broker === undefined ? {} : { broker: input.broker }),
+            ...(input.brokerOwnerId === undefined ? {} : { brokerOwnerId: input.brokerOwnerId }),
             log: input.log,
             signal: input.signal,
             onDiagnostic: (reported) => {
@@ -511,7 +511,7 @@ export async function prepareOcrPageRasterFile(input: IPrepareOcrPageRasterInput
                     path: input.renderedPath,
                     ...renderedSize,
                 },
-                ...(diagnostic ? {diagnostic} : {}),
+                ...(diagnostic ? { diagnostic } : {}),
             };
         }
         const cleanedSize = await readOcrRasterDimensions(cleaned.path);
@@ -527,7 +527,7 @@ export async function prepareOcrPageRasterFile(input: IPrepareOcrPageRasterInput
             };
         }
         keepCleanedPath = true;
-        await rm(input.renderedPath, {force: true}).catch(() => undefined);
+        await rm(input.renderedPath, { force: true }).catch(() => undefined);
         return {
             ...renderedSize,
             image: {
@@ -535,16 +535,16 @@ export async function prepareOcrPageRasterFile(input: IPrepareOcrPageRasterInput
                 path: cleaned.path,
                 ...cleanedSize,
             },
-            ...(cleaned.inverseTransform ? {preprocessInverse: ocrAffineFromMatrix(cleaned.inverseTransform.matrix)} : {}),
-            ...(cleaned.orientation === undefined ? {} : {orientation: cleaned.orientation}),
-            ...(cleaned.variant ? {preprocessVariant: cleaned.variant} : {}),
+            ...(cleaned.inverseTransform ? { preprocessInverse: ocrAffineFromMatrix(cleaned.inverseTransform.matrix) } : {}),
+            ...(cleaned.orientation === undefined ? {} : { orientation: cleaned.orientation }),
+            ...(cleaned.variant ? { preprocessVariant: cleaned.variant } : {}),
         };
     } catch (error) {
         failure = error;
         throw error;
     } finally {
         if (!keepCleanedPath && getUnprovenNativeTerminationDetail(failure) === undefined) {
-            await rm(cleanedPath, {force: true}).catch(() => undefined);
+            await rm(cleanedPath, { force: true }).catch(() => undefined);
         }
     }
 }
@@ -558,11 +558,11 @@ async function runOcrAnalysis<T>(options: {
     signal: AbortSignal;
     brokerOwnerId: string;
     operation: 'analyze-ocr-layout' | 'analyze-table-grid' | 'detect-orientation';
-    table?: {tableBbox: readonly [number, number, number, number]; words: readonly IOcrTableWordBox[]};
+    table?: { tableBbox: readonly [number, number, number, number]; words: readonly IOcrTableWordBox[] };
     decode: (value: unknown) => T | null;
     unavailableMessage: string;
 }): Promise<T | null> {
-    const {inputPath, pageNumber, log, signal, brokerOwnerId} = options;
+    const { inputPath, pageNumber, log, signal, brokerOwnerId } = options;
     const identity = await getScanCleanupEngineIdentity();
     if (identity === null) {
         return null;
@@ -570,8 +570,8 @@ async function runOcrAnalysis<T>(options: {
     const request: IScanCleanupEngineRequest = {
         operation: options.operation,
         planesMode: 'raw',
-        requestJson: JSON.stringify({sourcePageIndex: Math.max(0, pageNumber - 1), ...options.table}),
-        attachments: [{role: 'input', path: inputPath}],
+        requestJson: JSON.stringify({ sourcePageIndex: Math.max(0, pageNumber - 1), ...options.table }),
+        attachments: [{ role: 'input', path: inputPath }],
     };
     try {
         const result = await mainJobBroker.run(
@@ -666,7 +666,7 @@ export async function tryAnalyzeOcrTableGrid(
         signal,
         brokerOwnerId,
         operation: 'analyze-table-grid',
-        table: {tableBbox, words},
+        table: { tableBbox, words },
         decode: decodeOcrTableGridAnalysis,
         unavailableMessage: 'OCR table grid analysis unavailable; keeping plain table lines',
     });
@@ -680,7 +680,7 @@ export async function cropOcrPnmFile(
     inputPath: string,
     cropPx: readonly [number, number, number, number],
     outputPath: string,
-): Promise<{image: IOcrEngineImageFile; left: number; top: number} | null> {
+): Promise<{ image: IOcrEngineImageFile; left: number; top: number } | null> {
     const raw = await readFile(inputPath);
     const cropped = cropPnmBytes(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength), cropPx);
     if (cropped === null) {
@@ -731,7 +731,7 @@ export async function rotateOcrPnmFile(
     inputPath: string,
     clockwiseDegrees: TQuarterTurnDegrees,
     outputPath: string,
-): Promise<{image: IOcrEngineImageFile; width: number; height: number} | null> {
+): Promise<{ image: IOcrEngineImageFile; width: number; height: number } | null> {
     const raw = await readFile(inputPath);
     const rotated = rotatePnmQuarterTurns(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength), clockwiseDegrees);
     if (rotated === null) {

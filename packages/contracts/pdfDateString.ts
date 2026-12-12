@@ -1,4 +1,4 @@
-import type {TBrand} from '@contracts/brand';
+import type { TBrand } from '@contracts/brand';
 
 export const PDF_NATIVE_DATE_PATTERN = /^D:\d{14}(?:Z|[+-]\d{2}'\d{2}')?$/u;
 

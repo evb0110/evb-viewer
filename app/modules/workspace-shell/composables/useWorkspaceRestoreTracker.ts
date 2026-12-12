@@ -1,4 +1,4 @@
-import {omit} from 'es-toolkit/object';
+import { omit } from 'es-toolkit/object';
 
 export interface IWorkspaceRestoreTrackerLike {
     has: (tabId: string) => boolean;

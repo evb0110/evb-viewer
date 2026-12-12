@@ -1,5 +1,5 @@
-import {afterEach, describe, expect, it, onTestFinished} from 'vitest';
-import {readFile, rm, symlink} from 'node:fs/promises';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
+import { readFile, rm, symlink } from 'node:fs/promises';
 import {
     createMultiPageTextFixturePdf,
     createOutlinePageLabelFixturePdf,
@@ -21,13 +21,13 @@ import {
     setAnnotationColor,
     selectAllFocusedAnnotationText,
 } from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {callWorkspaceCommand, readWorkspaceStateValues, requireWorkspaceCommand} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import type {KeyInput} from 'puppeteer-core';
-import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
-import type {TAnnotationResizeHandle} from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
+import { callWorkspaceCommand, readWorkspaceStateValues, requireWorkspaceCommand } from '@tests/e2e/electron/helpers/workspaceExpose';
+import { startElectronE2ESession, type IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { evaluateInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import type { KeyInput } from 'puppeteer-core';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
+import type { TAnnotationResizeHandle } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
 
 const NATIVE_SAVE_REOPEN_TIMEOUT_MS = 120_000;
 
@@ -195,7 +195,7 @@ async function readCanonicalAnnotationSnapshot(page: Parameters<typeof evaluateI
             }
             return value;
         };
-        const state = api?.readActiveWorkspaceStateValues<{annotationComments?: unknown[]}>(['annotationComments']);
+        const state = api?.readActiveWorkspaceStateValues<{ annotationComments?: unknown[] }>(['annotationComments']);
         const shapeResult = await api?.callActiveWorkspaceCommand<unknown[]>('getAllShapes');
         const comments = Array.isArray(state?.annotationComments)
             ? state.annotationComments.flatMap((comment) => {
@@ -219,7 +219,7 @@ async function readCanonicalAnnotationSnapshot(page: Parameters<typeof evaluateI
 async function waitForTextBoxDisplay(page: Parameters<typeof evaluateInPage>[0]) {
     await page.waitForFunction(
         () => Boolean(document.querySelector('.editor-pane.is-active .page_container[data-page="1"] [data-annotation-kind="text-box"]')),
-        {timeout: 20_000},
+        { timeout: 20_000 },
     );
 }
 
@@ -244,7 +244,7 @@ function findTextBoxById(snapshot: ICanonicalAnnotationSnapshot, annotationId: s
 
 async function readPagePoint(page: Parameters<typeof evaluateInPage>[0], xRatio: number, yRatio: number) {
     return page.evaluate(
-        (ratios: {x: number; y: number}) => {
+        (ratios: { x: number; y: number }) => {
             const pageContainer = document.querySelector<HTMLElement>('.editor-pane.is-active .page_container[data-page="1"]');
             if (!pageContainer) {
                 return null;
@@ -335,7 +335,7 @@ async function readTextBoxPaintedStyle(page: Parameters<typeof evaluateInPage>[0
         return null;
     }
     const colorMatches = await page.evaluate(
-        (expected: {id: string; color: string}) => {
+        (expected: { id: string; color: string }) => {
             const textBox = Array.from(
                 document.querySelectorAll<HTMLElement>(
                     '.editor-pane.is-active .pdf-annotation-editor-text-box[data-annotation-kind="text-box"]',
@@ -397,11 +397,11 @@ async function increaseSelectedTextBoxFontSize(page: Parameters<typeof evaluateI
     }
     const currentSize = await fontSizeInput.evaluate((input) => Number((input as HTMLInputElement).value));
     expect(Number.isFinite(currentSize)).toBe(true);
-    await clickAsUser(page, fontSizeInput, {count: 3});
+    await clickAsUser(page, fontSizeInput, { count: 3 });
     await page.keyboard.type(String(currentSize + 1));
     await page.keyboard.press('Tab');
     await expect
-        .poll(() => fontSizeInput.evaluate((input) => Number((input as HTMLInputElement).value)), {timeout: 20_000})
+        .poll(() => fontSizeInput.evaluate((input) => Number((input as HTMLInputElement).value)), { timeout: 20_000 })
         .toBe(currentSize + 1);
 }
 
@@ -418,7 +418,7 @@ async function dragPointer(
 ) {
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
-    await page.mouse.move(end.x, end.y, {steps: 5});
+    await page.mouse.move(end.x, end.y, { steps: 5 });
     await page.mouse.up();
 }
 
@@ -435,7 +435,7 @@ async function runHistoryAction(page: Parameters<typeof evaluateInPage>[0], acti
 }
 
 async function readAnnotationDirtyState(page: Parameters<typeof evaluateInPage>[0]) {
-    const values = await readWorkspaceStateValues<{dirtyState?: IAnnotationDirtyState}>(page, ['dirtyState']);
+    const values = await readWorkspaceStateValues<{ dirtyState?: IAnnotationDirtyState }>(page, ['dirtyState']);
     return values.dirtyState;
 }
 
@@ -452,11 +452,11 @@ describe('Electron E2E - native save and reopen', () => {
         async () => {
             const sourcePath = await createMultiPageTextFixturePdf(`native-save-as-source-${Date.now()}.pdf`, 1);
             const destinationPath = sourcePath.replace(/\.pdf$/u, '-copy.pdf');
-            onTestFinished(() => rm(destinationPath, {force: true}));
+            onTestFinished(() => rm(destinationPath, { force: true }));
             const sourceBytes = await readFile(sourcePath);
             session = await startElectronE2ESession(`e2e-native-save-as-${Date.now()}`, {
                 clean: true,
-                extraEnv: {EVB_E2E_SAVE_DIALOG_PATH: destinationPath},
+                extraEnv: { EVB_E2E_SAVE_DIALOG_PATH: destinationPath },
                 initialOpenPaths: [sourcePath],
             });
             await waitForOpenedPdf(session, sourcePath);
@@ -470,12 +470,12 @@ describe('Electron E2E - native save and reopen', () => {
             });
             expect(await readFile(sourcePath)).toEqual(sourceBytes);
             expect(await readPdfTextAnnotationRecords(destinationPath)).toEqual(
-                expect.arrayContaining([expect.objectContaining({contents: 'Save As first text'})]),
+                expect.arrayContaining([expect.objectContaining({ contents: 'Save As first text' })]),
             );
             const activePath = process.platform === 'win32' ? destinationPath : `${destinationPath}.alias.pdf`;
             if (activePath !== destinationPath) {
                 await symlink(destinationPath, activePath);
-                onTestFinished(() => rm(activePath, {force: true}));
+                onTestFinished(() => rm(activePath, { force: true }));
             }
             await openPdfInApp(session.page, activePath);
             expect(await session.page.$$eval('.editor-pane.is-active .tab[data-tab-id]', (tabs) => tabs.length)).toBe(1);
@@ -495,8 +495,8 @@ describe('Electron E2E - native save and reopen', () => {
             await saveViaWindowHandle(session.page);
             expect(await readPdfTextAnnotationRecords(destinationPath)).toEqual(
                 expect.arrayContaining([
-                    expect.objectContaining({contents: 'Save As first text'}),
-                    expect.objectContaining({contents: 'Save As second text'}),
+                    expect.objectContaining({ contents: 'Save As first text' }),
+                    expect.objectContaining({ contents: 'Save As second text' }),
                 ]),
             );
             expect(await readFile(sourcePath)).toEqual(sourceBytes);
@@ -541,7 +541,7 @@ describe('Electron E2E - native save and reopen', () => {
                 throwawayTarget.box.top + throwawayTarget.box.height / 2,
             );
             await session.page.keyboard.press('Delete');
-            await expect.poll(async () => (await readCanonicalAnnotationSnapshot(session!.page)).comments, {timeout: 20_000}).toEqual([]);
+            await expect.poll(async () => (await readCanonicalAnnotationSnapshot(session!.page)).comments, { timeout: 20_000 }).toEqual([]);
             await clickAnnotationTool(session.page, 'Text');
             await session.page.mouse.click(creationPoint.x, creationPoint.y);
             await session.page.waitForSelector('.editor-pane.is-active .pdf-annotation-editor-text-box [contenteditable="true"]', {
@@ -566,7 +566,7 @@ describe('Electron E2E - native save and reopen', () => {
                                     '.editor-pane.is-active .pdf-annotation-editor-text-box [contenteditable="true"]',
                                 )?.textContent ?? null,
                         ),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toBe(typedText);
             await expect
@@ -580,7 +580,7 @@ describe('Electron E2E - native save and reopen', () => {
                                     )
                                     ?.textContent?.trim() ?? '',
                         ),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toBe(typedText);
             expect(
@@ -593,7 +593,7 @@ describe('Electron E2E - native save and reopen', () => {
                 .poll(
                     async () =>
                         stringField(findTextBoxComment(await readCanonicalAnnotationSnapshot(session!.page), typedText) ?? {}, 'text'),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toBe(typedText);
 
@@ -618,7 +618,7 @@ describe('Electron E2E - native save and reopen', () => {
                 .poll(
                     async () =>
                         stringField(findTextBoxById(await readCanonicalAnnotationSnapshot(session!.page), annotationId) ?? {}, 'text'),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toBe('');
             await runHistoryAction(session.page, 'redo');
@@ -626,7 +626,7 @@ describe('Electron E2E - native save and reopen', () => {
                 .poll(
                     async () =>
                         stringField(findTextBoxById(await readCanonicalAnnotationSnapshot(session!.page), annotationId) ?? {}, 'text'),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toBe(typedText);
 
@@ -645,7 +645,7 @@ describe('Electron E2E - native save and reopen', () => {
                     Array.from(
                         document.querySelectorAll<HTMLElement>('.pdf-annotation-editor-text-box[data-annotation-kind="text-box"]'),
                     ).some((entity) => entity.dataset.annotationId === id && entity.classList.contains('is-selected')),
-                {timeout: 20_000},
+                { timeout: 20_000 },
                 annotationId,
             );
 
@@ -655,7 +655,7 @@ describe('Electron E2E - native save and reopen', () => {
                 throw new Error('The selected text box did not expose its computed style');
             }
             await increaseSelectedTextBoxFontSize(session.page);
-            await expect.poll(() => readTextBoxComputedStyle(session!.page, annotationId), {timeout: 20_000}).not.toEqual(originalStyle);
+            await expect.poll(() => readTextBoxComputedStyle(session!.page, annotationId), { timeout: 20_000 }).not.toEqual(originalStyle);
             const resizedFontStyle = await readTextBoxComputedStyle(session.page, annotationId);
             expect(resizedFontStyle).not.toBeNull();
             if (!resizedFontStyle) {
@@ -668,7 +668,7 @@ describe('Electron E2E - native save and reopen', () => {
                 .poll(
                     async () =>
                         stringField(findTextBoxComment(await readCanonicalAnnotationSnapshot(session!.page), typedText) ?? {}, 'color'),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toBe('#ef4444');
             await runHistoryAction(session.page, 'undo');
@@ -676,7 +676,7 @@ describe('Electron E2E - native save and reopen', () => {
                 .poll(
                     async () =>
                         stringField(findTextBoxComment(await readCanonicalAnnotationSnapshot(session!.page), typedText) ?? {}, 'color'),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toBe(originalColor);
             await runHistoryAction(session.page, 'redo');
@@ -684,7 +684,7 @@ describe('Electron E2E - native save and reopen', () => {
                 .poll(
                     async () =>
                         stringField(findTextBoxComment(await readCanonicalAnnotationSnapshot(session!.page), typedText) ?? {}, 'color'),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toBe('#ef4444');
 
@@ -713,7 +713,7 @@ describe('Electron E2E - native save and reopen', () => {
                     async () =>
                         normalizedRect(findTextBoxComment(await readCanonicalAnnotationSnapshot(session!.page), typedText)?.markerRect)
                             ?.width ?? 0,
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toBeGreaterThan(beforeResizeRect.width);
             const resizedSnapshot = await readCanonicalAnnotationSnapshot(session.page);
@@ -732,7 +732,7 @@ describe('Electron E2E - native save and reopen', () => {
                 .poll(
                     async () =>
                         normalizedRect(findTextBoxComment(await readCanonicalAnnotationSnapshot(session!.page), typedText)?.markerRect),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toEqual(beforeResizeRect);
             expect((await readTextBoxComputedStyle(session.page))?.fontSize).toBe(fontSizeBeforeResize);
@@ -741,7 +741,7 @@ describe('Electron E2E - native save and reopen', () => {
                 .poll(
                     async () =>
                         normalizedRect(findTextBoxComment(await readCanonicalAnnotationSnapshot(session!.page), typedText)?.markerRect),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toEqual(resizedRect);
             expect((await readTextBoxComputedStyle(session.page))?.fontSize).toBe(fontSizeAfterResize);
@@ -769,7 +769,7 @@ describe('Electron E2E - native save and reopen', () => {
                     async () =>
                         normalizedRect(findTextBoxComment(await readCanonicalAnnotationSnapshot(session!.page), typedText)?.markerRect)
                             ?.left ?? 0,
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toBeLessThan(beforeMoveRect.left);
             const movedSnapshot = await readCanonicalAnnotationSnapshot(session.page);
@@ -783,7 +783,7 @@ describe('Electron E2E - native save and reopen', () => {
                 .poll(
                     async () =>
                         normalizedRect(findTextBoxComment(await readCanonicalAnnotationSnapshot(session!.page), typedText)?.markerRect),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toEqual(beforeMoveRect);
             await runHistoryAction(session.page, 'redo');
@@ -791,7 +791,7 @@ describe('Electron E2E - native save and reopen', () => {
                 .poll(
                     async () =>
                         normalizedRect(findTextBoxComment(await readCanonicalAnnotationSnapshot(session!.page), typedText)?.markerRect),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toEqual(movedRect);
 
@@ -803,7 +803,7 @@ describe('Electron E2E - native save and reopen', () => {
                 .poll(
                     async () =>
                         normalizedRect(findTextBoxComment(await readCanonicalAnnotationSnapshot(session!.page), typedText)?.markerRect),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toEqual(beforeMoveRect);
             await runHistoryAction(session.page, 'undo');
@@ -811,7 +811,7 @@ describe('Electron E2E - native save and reopen', () => {
                 .poll(
                     async () =>
                         normalizedRect(findTextBoxComment(await readCanonicalAnnotationSnapshot(session!.page), typedText)?.markerRect),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toEqual(beforeResizeRect);
             await runHistoryAction(session.page, 'undo');
@@ -819,46 +819,48 @@ describe('Electron E2E - native save and reopen', () => {
                 .poll(
                     async () =>
                         stringField(findTextBoxById(await readCanonicalAnnotationSnapshot(session!.page), annotationId) ?? {}, 'color'),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toBe(originalColor);
             await runHistoryAction(session.page, 'undo');
-            await expect.poll(async () => readTextBoxComputedStyle(session!.page, annotationId), {timeout: 20_000}).toEqual(originalStyle);
+            await expect
+                .poll(async () => readTextBoxComputedStyle(session!.page, annotationId), { timeout: 20_000 })
+                .toEqual(originalStyle);
             await runHistoryAction(session.page, 'undo');
             await expect
                 .poll(
                     async () =>
                         stringField(findTextBoxById(await readCanonicalAnnotationSnapshot(session!.page), annotationId) ?? {}, 'text'),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toBe('');
             await runHistoryAction(session.page, 'undo');
             await expect
-                .poll(async () => findTextBoxById(await readCanonicalAnnotationSnapshot(session!.page), annotationId), {timeout: 20_000})
+                .poll(async () => findTextBoxById(await readCanonicalAnnotationSnapshot(session!.page), annotationId), { timeout: 20_000 })
                 .toBeNull();
 
             await runHistoryAction(session.page, 'redo');
             await expect
-                .poll(async () => findTextBoxById(await readCanonicalAnnotationSnapshot(session!.page), annotationId), {timeout: 20_000})
+                .poll(async () => findTextBoxById(await readCanonicalAnnotationSnapshot(session!.page), annotationId), { timeout: 20_000 })
                 .not.toBeNull();
             await runHistoryAction(session.page, 'redo');
             await expect
                 .poll(
                     async () =>
                         stringField(findTextBoxById(await readCanonicalAnnotationSnapshot(session!.page), annotationId) ?? {}, 'text'),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toBe(typedText);
             await runHistoryAction(session.page, 'redo');
             await expect
-                .poll(async () => readTextBoxComputedStyle(session!.page, annotationId), {timeout: 20_000})
+                .poll(async () => readTextBoxComputedStyle(session!.page, annotationId), { timeout: 20_000 })
                 .toEqual(resizedFontStyle);
             await runHistoryAction(session.page, 'redo');
             await expect
                 .poll(
                     async () =>
                         stringField(findTextBoxById(await readCanonicalAnnotationSnapshot(session!.page), annotationId) ?? {}, 'color'),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toBe('#ef4444');
             await runHistoryAction(session.page, 'redo');
@@ -866,7 +868,7 @@ describe('Electron E2E - native save and reopen', () => {
                 .poll(
                     async () =>
                         normalizedRect(findTextBoxComment(await readCanonicalAnnotationSnapshot(session!.page), typedText)?.markerRect),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toEqual(resizedRect);
             await runHistoryAction(session.page, 'redo');
@@ -874,7 +876,7 @@ describe('Electron E2E - native save and reopen', () => {
                 .poll(
                     async () =>
                         normalizedRect(findTextBoxComment(await readCanonicalAnnotationSnapshot(session!.page), typedText)?.markerRect),
-                    {timeout: 20_000},
+                    { timeout: 20_000 },
                 )
                 .toEqual(movedRect);
 
@@ -886,11 +888,11 @@ describe('Electron E2E - native save and reopen', () => {
                 fontSize: fontSizeAfterResize,
             });
             await expect
-                .poll(() => readTextBoxPaintedStyle(session!.page, annotationId, finalStyle?.color ?? ''), {timeout: 20_000})
+                .poll(() => readTextBoxPaintedStyle(session!.page, annotationId, finalStyle?.color ?? ''), { timeout: 20_000 })
                 .toEqual(finalStyle);
             await saveViaWindowHandle(session.page, 60_000);
             await expect
-                .poll(() => readAnnotationDirtyState(session!.page), {timeout: 20_000})
+                .poll(() => readAnnotationDirtyState(session!.page), { timeout: 20_000 })
                 .toMatchObject({
                     annotationDirty: false,
                     fileDirty: false,
@@ -909,10 +911,10 @@ describe('Electron E2E - native save and reopen', () => {
             await waitForOpenedPdf(session, pdfPath);
             await waitForTextBoxDisplay(session.page);
             await expect
-                .poll(async () => canonicalAnnotationFingerprint(await readCanonicalAnnotationSnapshot(session!.page)), {timeout: 20_000})
+                .poll(async () => canonicalAnnotationFingerprint(await readCanonicalAnnotationSnapshot(session!.page)), { timeout: 20_000 })
                 .toBe(finalFingerprint);
             await expect
-                .poll(() => readTextBoxPaintedStyle(session!.page, annotationId, finalStyle?.color ?? ''), {timeout: 20_000})
+                .poll(() => readTextBoxPaintedStyle(session!.page, annotationId, finalStyle?.color ?? ''), { timeout: 20_000 })
                 .toEqual(finalStyle);
         },
         NATIVE_SAVE_REOPEN_TIMEOUT_MS,
@@ -944,7 +946,7 @@ describe('Electron E2E - native save and reopen', () => {
                             !entity.classList.contains('is-editing') &&
                             entity.getClientRects().length > 0,
                     ),
-                {timeout: 20_000},
+                { timeout: 20_000 },
                 annotationId,
             );
             expect((await readAnnotationDirtyState(session.page))?.annotationDirty).toBe(true);
@@ -955,7 +957,7 @@ describe('Electron E2E - native save and reopen', () => {
             });
             expect((await readAnnotationDirtyState(session.page))?.annotationDirty).toBe(false);
             expect(await readPdfTextAnnotationRecords(pdfPath)).toEqual(
-                expect.arrayContaining([expect.objectContaining({contents: 'Repair annotation survives'})]),
+                expect.arrayContaining([expect.objectContaining({ contents: 'Repair annotation survives' })]),
             );
             const repairedMetadata = await readPdfMetadataWithQpdf(pdfPath);
             expect(flattenQpdfOutlines(repairedMetadata.outlines).map((outline) => outline.title)).toEqual(['Parent', 'Child', 'Appendix']);
@@ -970,7 +972,7 @@ describe('Electron E2E - native save and reopen', () => {
             });
             await waitForOpenedPdf(session, pdfPath);
             expect(await readPdfTextAnnotationRecords(pdfPath)).toEqual(
-                expect.arrayContaining([expect.objectContaining({contents: 'Repair annotation survives'})]),
+                expect.arrayContaining([expect.objectContaining({ contents: 'Repair annotation survives' })]),
             );
             const reopenedMetadata = await readPdfMetadataWithQpdf(pdfPath);
             expect(flattenQpdfOutlines(reopenedMetadata.outlines).map((outline) => outline.title)).toEqual(['Parent', 'Child', 'Appendix']);

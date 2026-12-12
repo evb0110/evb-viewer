@@ -1,6 +1,6 @@
-import {spawnSync} from 'node:child_process';
-import {join} from 'node:path';
-import {describe, expect, it} from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
 
 const verifierPath = join(process.cwd(), 'scripts/diagnostics/verify-generated-pdf.py');
 
@@ -24,7 +24,7 @@ print(json.dumps({"expected": expected, "unexpected": unexpected}))
     const result = spawnSync(
         'python3',
         ['-c', source, verifierPath, JSON.stringify(messages), JSON.stringify(jpxPages), JSON.stringify(requestedPages)],
-        {encoding: 'utf8'},
+        { encoding: 'utf8' },
     );
     expect(result.status, result.stderr).toBe(0);
     return JSON.parse(result.stdout) as {

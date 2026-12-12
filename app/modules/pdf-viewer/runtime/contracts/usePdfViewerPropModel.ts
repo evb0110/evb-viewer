@@ -1,9 +1,9 @@
-import type {IAnnotationSettings, TAnnotationTool} from '@app/types/annotations';
-import {DETACHED_ZOOM_ACCESS, getZoomMode, type TFitMode, type TPdfViewRotation, type TPdfViewMode} from '@contracts/shared';
-import {parseDocumentRef} from '@contracts/documentRef';
-import type {IPdfPageMatches} from '@app/types/pdfUi';
-import type {IPdfViewerProps} from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';
-import {getPerformanceProfile} from '@app/utils/performanceProfile';
+import type { IAnnotationSettings, TAnnotationTool } from '@app/types/annotations';
+import { DETACHED_ZOOM_ACCESS, getZoomMode, type TFitMode, type TPdfViewRotation, type TPdfViewMode } from '@contracts/shared';
+import { parseDocumentRef } from '@contracts/documentRef';
+import type { IPdfPageMatches } from '@app/types/pdfUi';
+import type { IPdfViewerProps } from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';
+import { getPerformanceProfile } from '@app/utils/performanceProfile';
 
 const emptyAnnotationMatches = new Map<number, IPdfPageMatches>();
 

@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 
-import {FULL_SCAN_CLEANUP_SUPPORT} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import { FULL_SCAN_CLEANUP_SUPPORT } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {Ref} from 'vue';
-import {computed, createApp, defineComponent, h, nextTick, reactive, ref, shallowRef} from 'vue';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Ref } from 'vue';
+import { computed, createApp, defineComponent, h, nextTick, reactive, ref, shallowRef } from 'vue';
 import type {
     IScanCleanupCapability,
     IScanCleanupDocumentPrior,
@@ -17,13 +17,13 @@ import type {
     IScanCleanupPlacementAnchorSummary,
     TScanCleanupPreviewWireResult,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {requireRequestId} from '@contracts/shared';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { requireRequestId } from '@contracts/shared';
 import type * as scanCleanupPreviewCacheModule from '@app/modules/scan-cleanup/runtime/createScanCleanupPreviewCache';
-import type {IScanCleanupPreviewCache} from '@app/modules/scan-cleanup/runtime/createScanCleanupPreviewCache';
-import {useScanCleanupPreviewSession} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewSession';
-import type {TScanCleanupPlacementAnchorsByPage} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import type { IScanCleanupPreviewCache } from '@app/modules/scan-cleanup/runtime/createScanCleanupPreviewCache';
+import { useScanCleanupPreviewSession } from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewSession';
+import type { TScanCleanupPlacementAnchorsByPage } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 
 // M2 (U21), page 200 of the reference document, cold: one cleaned preview costs
 // 2412 ms. M1: its raw PNG is 1 056 837 B. The raster is modelled as free, the
@@ -33,15 +33,15 @@ const PREVIEW_MS = 2412;
 const PAGE_BYTES = 1_056_837;
 const TOTAL_PAGES = 392;
 
-const capability = vi.hoisted(() => ({value: null as IScanCleanupCapability | null}));
-const cacheProbe = vi.hoisted(() => ({instances: [] as IScanCleanupPreviewCache[]}));
+const capability = vi.hoisted(() => ({ value: null as IScanCleanupCapability | null }));
+const cacheProbe = vi.hoisted(() => ({ instances: [] as IScanCleanupPreviewCache[] }));
 
-vi.mock('@app/utils/getScanCleanupCapability', () => ({getScanCleanupCapability: () => capability.value}));
+vi.mock('@app/utils/getScanCleanupCapability', () => ({ getScanCleanupCapability: () => capability.value }));
 vi.mock('@app/composables/useTypedI18n', async (importOriginal_1) => ({
     ...(await importOriginal_1<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
         t: (key: string) => key,
-        locale: {value: 'en'},
+        locale: { value: 'en' },
     }),
 }));
 vi.mock('@app/modules/scan-cleanup/runtime/createScanCleanupPreviewCache', async (importOriginal) => {
@@ -116,7 +116,7 @@ const pixelRect = {
 function previewResult(pageNumber: number, requestId?: string): TScanCleanupPreviewWireResult {
     const bytes = new Uint8Array(new ArrayBuffer(PAGE_BYTES));
     return {
-        ...(requestId === undefined ? {} : {requestId: requireRequestId(requestId)}),
+        ...(requestId === undefined ? {} : { requestId: requireRequestId(requestId) }),
         pageNumber: requirePageNumber(pageNumber),
         totalPages: TOTAL_PAGES,
         rawWidthPx: 883,
@@ -245,7 +245,7 @@ function previewBackend() {
             // Cancellation answers the request; the service reports it as a
             // result so a page turn is not logged as a handler failure.
             reject: () => {
-                settled.resolve({canceled: true});
+                settled.resolve({ canceled: true });
             },
         };
         pending.push(entry);
@@ -335,17 +335,17 @@ function mountPreviewSession(
                     documentCanvasSignature: computed(() => ''),
                     getPreviewPageEvidence: (pageNumber) => {
                         const documentPrior = documentPriorByPage.get(pageNumber);
-                        return documentPrior === undefined ? undefined : {documentPrior};
+                        return documentPrior === undefined ? undefined : { documentPrior };
                     },
                     documentRevision: computed(() => 'revision-1'),
                     layoutDetectionComplete: computed(() => false),
                     lifecycleDocumentKey: computed(() => requireDocumentRef(`/docs/${lifecycleKey?.value ?? 'reference.pdf'}`)),
                     ownerId: 'owner-1',
-                    ...(placementAnchorSummary === undefined ? {} : {placementAnchorSummary}),
+                    ...(placementAnchorSummary === undefined ? {} : { placementAnchorSummary }),
                     detectionResultStoreId,
                     placementAnchorsByPage: computed(() => placementAnchorsByPage),
                     previewPage,
-                    ...(resolvePlacementAnchorsForPage === undefined ? {} : {resolvePlacementAnchorsForPage}),
+                    ...(resolvePlacementAnchorsForPage === undefined ? {} : { resolvePlacementAnchorsForPage }),
                     selectPage: (page) => {
                         previewPage.value = page;
                     },
@@ -440,7 +440,7 @@ describe('scan cleanup preview navigation', () => {
             shallowRef<IScanCleanupPlacementAnchorSummary | null>(null),
             vi.fn(async () => undefined),
             'ink',
-            new Map([[100, {full: {yNormalized: 0.1}}]]),
+            new Map([[100, { full: { yNormalized: 0.1 } }]]),
             ref<string | null>('retained-store'),
         );
         await backend.advanceBy(PREVIEW_MS + 500);
@@ -466,7 +466,7 @@ describe('scan cleanup preview navigation', () => {
         summary.value!.identity.detectionSignature = 'detection-new';
         oldCalibration.resolve({
             summary: placementAnchorSummary('detection-current'),
-            placementAnchors: {full: {yNormalized: 0.2}},
+            placementAnchors: { full: { yNormalized: 0.2 } },
         });
         for (let turn = 0; turn < 8; turn += 1) {
             await Promise.resolve();

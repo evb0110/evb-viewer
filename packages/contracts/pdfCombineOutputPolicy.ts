@@ -1,5 +1,5 @@
-import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
-import {findSerializableErrorEnvelope, SerializableError} from '@contracts/serializableError';
+import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
+import { findSerializableErrorEnvelope, SerializableError } from '@contracts/serializableError';
 
 /**
  * The maximum number of bytes returned across the native IPC boundary.

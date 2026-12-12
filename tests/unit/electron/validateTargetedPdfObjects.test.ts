@@ -1,24 +1,24 @@
-import {describe, expect, it, vi} from 'vitest';
-import {type TRunQpdfValidationCommand, validateTargetedPdfObjects} from '@electron/features/documents/main/validateTargetedPdfObjects';
+import { describe, expect, it, vi } from 'vitest';
+import { type TRunQpdfValidationCommand, validateTargetedPdfObjects } from '@electron/features/documents/main/validateTargetedPdfObjects';
 
 describe('validateTargetedPdfObjects', () => {
     it('inspects decimal references in order with separate capture and time bounds for every object', async () => {
-        const run = vi.fn<TRunQpdfValidationCommand>().mockResolvedValue({exitCode: 0, stdout: '<<>>', stderr: ''});
-        const limits = {timeoutMs: 60_000, maxStdoutBytes: 1024 ** 2, maxStderrBytes: 256 * 1024};
+        const run = vi.fn<TRunQpdfValidationCommand>().mockResolvedValue({ exitCode: 0, stdout: '<<>>', stderr: '' });
+        const limits = { timeoutMs: 60_000, maxStdoutBytes: 1024 ** 2, maxStderrBytes: 256 * 1024 };
 
         await validateTargetedPdfObjects('/staged.pdf', '/qpdf.wasm', ['00012 02 R', '9007199254740993 0 R'], run);
 
         expect(run.mock.calls).toEqual([
             [
                 '/qpdf.wasm',
-                {command: 'inspect', inspect: {kind: 'object', inputPath: '/staged.pdf', objectNumber: '00012', generation: '02'}},
+                { command: 'inspect', inspect: { kind: 'object', inputPath: '/staged.pdf', objectNumber: '00012', generation: '02' } },
                 limits,
             ],
             [
                 '/qpdf.wasm',
                 {
                     command: 'inspect',
-                    inspect: {kind: 'object', inputPath: '/staged.pdf', objectNumber: '9007199254740993', generation: '0'},
+                    inspect: { kind: 'object', inputPath: '/staged.pdf', objectNumber: '9007199254740993', generation: '0' },
                 },
                 limits,
             ],
@@ -37,7 +37,7 @@ describe('validateTargetedPdfObjects', () => {
     );
 
     it.each(['\n \t', ' \nnull\n'])('rejects missing xref output %j', async (stdout) => {
-        const run = vi.fn<TRunQpdfValidationCommand>().mockResolvedValue({exitCode: 0, stdout, stderr: ''});
+        const run = vi.fn<TRunQpdfValidationCommand>().mockResolvedValue({ exitCode: 0, stdout, stderr: '' });
         await expect(validateTargetedPdfObjects('/staged.pdf', '/qpdf.wasm', ['12 2 R'], run)).rejects.toThrow(
             'Changed PDF object 12 2 R is missing from the staged output xref',
         );

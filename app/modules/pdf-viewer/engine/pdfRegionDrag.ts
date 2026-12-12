@@ -1,4 +1,4 @@
-import type {IClientPoint, IClientRect, IOverlayRect} from '@app/modules/document-viewer/public';
+import type { IClientPoint, IClientRect, IOverlayRect } from '@app/modules/document-viewer/public';
 import {
     clampClientPointToRect,
     clampKeyboardSelection,

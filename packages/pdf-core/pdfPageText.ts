@@ -1,12 +1,12 @@
-import {isStaleRevisionError} from '@contracts/documentMutationErrors';
-import type {IDocumentTextPageLayout} from '@contracts/documentTextCatalog';
-import {createAbortError, isAbortError} from '@contracts/isAbortError';
-import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
-import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
-import type {IOcrWord} from '@contracts/shared';
-import {createSearchablePageTextSerializer, normalizeExtractedPageText} from '@pdf-core/pdfSearchAlgorithms';
-import {getPdfPageViewBox, type IPdfPageViewBox} from '@pdf-core/pdfTextGeometry';
-import {createPdfTextItemWordBoxBuilder} from '@pdf-core/pdfTextItemWordBoxes';
+import { isStaleRevisionError } from '@contracts/documentMutationErrors';
+import type { IDocumentTextPageLayout } from '@contracts/documentTextCatalog';
+import { createAbortError, isAbortError } from '@contracts/isAbortError';
+import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';
+import type { IPdfOcrPageTextVisibility } from '@contracts/pdfOcrTextVisibility';
+import type { IOcrWord } from '@contracts/shared';
+import { createSearchablePageTextSerializer, normalizeExtractedPageText } from '@pdf-core/pdfSearchAlgorithms';
+import { getPdfPageViewBox, type IPdfPageViewBox } from '@pdf-core/pdfTextGeometry';
+import { createPdfTextItemWordBoxBuilder } from '@pdf-core/pdfTextItemWordBoxes';
 import {
     createPositionedPdfGlyphMerger,
     pdfTextItemIntersectsBox,
@@ -222,9 +222,9 @@ function toPdfTextItem(item: IPdfRawTextItem): IPositionedPdfTextItem {
         text: item.str,
         dir: item.dir ?? 'ltr',
         separatorAfter: item.hasEOL ? 'line' : 'none',
-        ...(item.transform === undefined ? {} : {transform: item.transform}),
-        ...(item.width === undefined ? {} : {width: item.width}),
-        ...(item.fontName === undefined ? {} : {fontName: item.fontName}),
+        ...(item.transform === undefined ? {} : { transform: item.transform }),
+        ...(item.width === undefined ? {} : { width: item.width }),
+        ...(item.fontName === undefined ? {} : { fontName: item.fontName }),
     };
 }
 
@@ -370,18 +370,18 @@ function serializeCatalogBandItems(
 ): {
     text: string;
     after: IPreviousNonEmpty | null;
-    firstNonEmpty: {raw: IPdfRawTextItem; text: string} | null;
+    firstNonEmpty: { raw: IPdfRawTextItem; text: string } | null;
 } {
     const positionedItems = items.map(toPdfTextItem);
     const restored = restorePdfRtlItemTexts(positionedItems);
     const parts: string[] = [];
-    let previous: IPreviousNonEmpty | null = initialPrevious === null ? null : {...initialPrevious};
-    let firstNonEmpty: {raw: IPdfRawTextItem; text: string} | null = null;
+    let previous: IPreviousNonEmpty | null = initialPrevious === null ? null : { ...initialPrevious };
+    let firstNonEmpty: { raw: IPdfRawTextItem; text: string } | null = null;
     for (let index = 0; index < items.length; index += 1) {
         const raw = items[index]!;
         const text = raw.actualText === true ? raw.str : restored[index]!;
         if (firstNonEmpty === null && text.length > 0) {
-            firstNonEmpty = {raw, text};
+            firstNonEmpty = { raw, text };
         }
         previous = appendCatalogItem(raw, text, previous, parts);
     }
@@ -481,7 +481,7 @@ function createBoundedWholePageFinalizer(purpose: 'catalog' | 'ocr-probe'): IBou
             const rowItems = collectBandItemsInRowOrder(band);
             const beforeForBand: IPreviousNonEmpty | null =
                 pendingRowMajorBoundary !== null && previousNonEmpty !== null
-                    ? {...previousNonEmpty, endedWithLine: true}
+                    ? { ...previousNonEmpty, endedWithLine: true }
                     : previousNonEmpty;
             const colResult = serializeCatalogBandItems(colItems, beforeForBand);
             if (pendingRowMajorBoundary !== null && colResult.firstNonEmpty !== null) {
@@ -554,7 +554,7 @@ function createBoundedWholePageFinalizer(purpose: 'catalog' | 'ocr-probe'): IBou
  */
 const D12_STRUCT_TREE_MAX_PAGE_ITEMS = 100_000;
 
-type TPdfTextChunkAction<TStop> = {cancelReason: string; result: TStop} | undefined;
+type TPdfTextChunkAction<TStop> = { cancelReason: string; result: TStop } | undefined;
 
 async function consumePdfTextChunks<TStop>(
     page: IPdfPageTextSource,
@@ -565,7 +565,7 @@ async function consumePdfTextChunks<TStop>(
         onChunk: (chunk: IPdfRawTextContent) => TPdfTextChunkAction<TStop>;
     },
 ): Promise<TStop | undefined> {
-    const {signal, yieldControl, onChunk} = options;
+    const { signal, yieldControl, onChunk } = options;
     if (typeof page.streamTextContent === 'function') {
         const reader = page.streamTextContent(textContentOptions).getReader();
         const cancelReader = (reason: unknown) => {
@@ -575,11 +575,11 @@ async function consumePdfTextChunks<TStop>(
         const onAbort = () => {
             void cancelReader(signal?.reason instanceof Error ? signal.reason : createAbortError());
         };
-        signal?.addEventListener('abort', onAbort, {once: true});
+        signal?.addEventListener('abort', onAbort, { once: true });
         try {
             while (true) {
                 throwIfAborted(signal);
-                const {value, done} = await reader.read();
+                const { value, done } = await reader.read();
                 throwIfAborted(signal);
                 if (done) {
                     return undefined;
@@ -614,7 +614,7 @@ async function consumePdfTextChunks<TStop>(
         const action = onChunk({
             ...content,
             items: content.items.slice(index, end),
-            ...(index > 0 ? {styles: undefined, hasUnsupportedActualText: undefined, hasUnmappedText: undefined} : {}),
+            ...(index > 0 ? { styles: undefined, hasUnsupportedActualText: undefined, hasUnmappedText: undefined } : {}),
         });
         if (action) {
             return action.result;
@@ -634,15 +634,15 @@ async function resolveDeferredBandTableVetoes(
     primaryItemCount: number,
     maxOutputBytes: number | undefined,
     signal: AbortSignal | undefined,
-): Promise<{ok: true} | {ok: false; message: string}> {
+): Promise<{ ok: true } | { ok: false; message: string }> {
     if (deferredBands.length === 0 || typeof page.getStructTree !== 'function') {
-        return {ok: true};
+        return { ok: true };
     }
     if (primaryItemCount > D12_STRUCT_TREE_MAX_PAGE_ITEMS) {
         for (const segment of deferredBands) {
             segment.vetoed = true;
         }
-        return {ok: true};
+        return { ok: true };
     }
 
     let tableMcids: Map<string, number>;
@@ -655,11 +655,11 @@ async function resolveDeferredBandTableVetoes(
         if (isPropagatedFailure(error, signal)) {
             throw error;
         }
-        return {ok: true};
+        return { ok: true };
     }
 
     if (tableMcids.size === 0) {
-        return {ok: true};
+        return { ok: true };
     }
 
     const streamTargets: Array<{
@@ -675,11 +675,11 @@ async function resolveDeferredBandTableVetoes(
         if (segment.band.hasInlineMcids) {
             continue;
         }
-        streamTargets.push({segment, tracker});
+        streamTargets.push({ segment, tracker });
     }
 
     if (streamTargets.length === 0) {
-        return {ok: true};
+        return { ok: true };
     }
 
     const markedOptions: IPdfPageTextOptions = {
@@ -743,16 +743,16 @@ async function resolveDeferredBandTableVetoes(
     };
 
     try {
-        const consumed = await consumePdfTextChunks<{ok: true} | {ok: false; message: string}>(page, markedOptions, {
+        const consumed = await consumePdfTextChunks<{ ok: true } | { ok: false; message: string }>(page, markedOptions, {
             signal,
             onChunk(chunk) {
                 const step = inspectItems(chunk.items);
                 if (step === 'budget-exceeded') {
                     const message = formatOutputBudgetMessage('catalog', maxOutputBytes!);
-                    return {cancelReason: message, result: {ok: false, message}};
+                    return { cancelReason: message, result: { ok: false, message } };
                 }
                 if (step === 'done') {
-                    return {cancelReason: 'All tagged-table band vetoes resolved', result: {ok: true}};
+                    return { cancelReason: 'All tagged-table band vetoes resolved', result: { ok: true } };
                 }
                 return undefined;
             },
@@ -766,7 +766,7 @@ async function resolveDeferredBandTableVetoes(
         }
     }
 
-    return {ok: true};
+    return { ok: true };
 }
 
 const UNMAPPED_TEXT = {
@@ -784,9 +784,9 @@ const UNMAPPED_TEXT = {
 async function readWholePageText(
     page: IPdfPageTextSource,
     textContentOptions: IPdfPageTextOptions,
-    options: IReadPdfPageTextOptions & {purpose: 'catalog' | 'ocr-probe'},
+    options: IReadPdfPageTextOptions & { purpose: 'catalog' | 'ocr-probe' },
 ): Promise<TPdfPageTextResult> {
-    const {purpose, signal, yieldControl, maxOutputBytes} = options;
+    const { purpose, signal, yieldControl, maxOutputBytes } = options;
     const finalizer = createBoundedWholePageFinalizer(purpose);
     const readingOrder =
         purpose === 'catalog'
@@ -804,7 +804,7 @@ async function readWholePageText(
         yieldControl,
         onChunk(chunk) {
             if (chunk.hasUnmappedText) {
-                return {cancelReason: UNMAPPED_TEXT.message, result: UNMAPPED_TEXT};
+                return { cancelReason: UNMAPPED_TEXT.message, result: UNMAPPED_TEXT };
             }
             if (chunk.hasUnsupportedActualText === true) {
                 const message = 'Page contains /ActualText that cannot be associated with a source text span';
@@ -895,9 +895,9 @@ function visibleSearchItemIntersects(
         rawStyle === undefined
             ? undefined
             : {
-                  ...(rawStyle.vertical === undefined ? {} : {vertical: rawStyle.vertical}),
-                  ...(rawStyle.ascent === undefined ? {} : {ascent: rawStyle.ascent}),
-                  ...(rawStyle.descent === undefined ? {} : {descent: rawStyle.descent}),
+                  ...(rawStyle.vertical === undefined ? {} : { vertical: rawStyle.vertical }),
+                  ...(rawStyle.ascent === undefined ? {} : { ascent: rawStyle.ascent }),
+                  ...(rawStyle.descent === undefined ? {} : { descent: rawStyle.descent }),
               };
     return pdfTextItemIntersectsBox(
         visibleBox,
@@ -914,7 +914,7 @@ function visibleSearchItemIntersects(
 interface IBoundedVisibleSearchAccumulator {
     accept(item: IPdfRawTextItem): void;
     carryRejectedLineBreak(): void;
-    finish(): {readonly text: string; readonly hasVerticalText: boolean};
+    finish(): { readonly text: string; readonly hasVerticalText: boolean };
 }
 
 /**
@@ -1013,9 +1013,9 @@ export function isPureEvbOcrVisibility(
 }
 
 async function readVisibleSearchProjection(page: IPdfPageTextSource, options: IReadPdfPageTextOptions): Promise<TPdfPageTextResult> {
-    const {includeWordBoxes, visibility, evbLayer, cropStatus, maxOutputBytes, signal, yieldControl} = options;
+    const { includeWordBoxes, visibility, evbLayer, cropStatus, maxOutputBytes, signal, yieldControl } = options;
     const pageBox = getPdfPageViewBox(page);
-    const {pageWidth, pageHeight} = pageBox;
+    const { pageWidth, pageHeight } = pageBox;
 
     // Pure EVB OCR layers can only substitute unpositioned full lines when the
     // page is proven uncropped; an effective or unknown crop keeps clipped text.
@@ -1086,7 +1086,7 @@ async function readVisibleSearchProjection(page: IPdfPageTextSource, options: IR
         return consumed;
     }
 
-    const {text: assembledText, hasVerticalText} = accumulator.finish();
+    const { text: assembledText, hasVerticalText } = accumulator.finish();
     if (hasUnmappedText && !assembledText.trim()) {
         return UNMAPPED_TEXT;
     }
@@ -1108,7 +1108,7 @@ async function readVisibleSearchProjection(page: IPdfPageTextSource, options: IR
     return {
         status: 'available',
         text: assembledText,
-        ...(hasUnmappedText ? {incompleteText: true as const} : {}),
+        ...(hasUnmappedText ? { incompleteText: true as const } : {}),
         ...(attachedWordGeometry === undefined
             ? {}
             : {
@@ -1116,7 +1116,7 @@ async function readVisibleSearchProjection(page: IPdfPageTextSource, options: IR
                   pageWidth: attachedWordGeometry.pageWidth,
                   pageHeight: attachedWordGeometry.pageHeight,
               }),
-        ...(attachedWordGeometry?.croppedText || hiddenItems > 0 ? {croppedText: true as const} : {}),
+        ...(attachedWordGeometry?.croppedText || hiddenItems > 0 ? { croppedText: true as const } : {}),
     };
 }
 
@@ -1156,7 +1156,7 @@ export async function readPdfPageText(page: IPdfPageTextSource, options: IReadPd
             return {
                 status: 'available',
                 text: options.evbLayer.text,
-                ...(options.evbLayer.layout === undefined ? {} : {layout: options.evbLayer.layout}),
+                ...(options.evbLayer.layout === undefined ? {} : { layout: options.evbLayer.layout }),
             };
         }
 

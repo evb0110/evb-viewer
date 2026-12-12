@@ -33,7 +33,7 @@
             />
             <span
                 class="document-activity-label"
-                :class="{'document-activity-label-only': !activity.detail}"
+                :class="{ 'document-activity-label-only': !activity.detail }"
             >
                 {{ activity.label }}
             </span>
@@ -77,7 +77,7 @@
             <span
                 v-if="typeof activity.percent === 'number'"
                 class="document-activity-progress"
-                :style="{'--document-activity-progress': `${clamp(activity.percent, 0, 100)}%`}"
+                :style="{ '--document-activity-progress': `${clamp(activity.percent, 0, 100)}%` }"
                 aria-hidden="true"
             />
         </div>
@@ -85,37 +85,37 @@
             v-if="overflowCount > 0"
             class="document-activity-row document-activity-overflow"
         >
-            {{ t('activity.more', {count: overflowCount}) }}
+            {{ t('activity.more', { count: overflowCount }) }}
         </div>
     </div>
 </template>
 
 <script setup lang="ts">
-import {clamp} from 'es-toolkit/math';
+import { clamp } from 'es-toolkit/math';
 import AppSpinner from '@app/components/AppSpinner.vue';
 import {
     documentViewActivatePaneKey,
     type IDocumentActivity,
     type IDocumentActivityView,
 } from '@app/modules/workspace-shell/documentActivity';
-import {useDocumentContext} from '@app/modules/workspace-shell/documentContext';
-import {useDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
+import { useDocumentContext } from '@app/modules/workspace-shell/documentContext';
+import { useDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
 
 /** A row appears this long after its job starts, so an instant operation never flickers. */
 const DISPLAY_DELAY_MS = 400;
 const MAX_ROWS = 3;
 
-const {surfaceMode = 'reader'} = defineProps<{
+const { surfaceMode = 'reader' } = defineProps<{
     surfaceMode?: 'reader' | 'scan-cleanup';
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const documentContext = useDocumentContext();
-const {documentActivity} = documentContext;
+const { documentActivity } = documentContext;
 // Details activates this pane (for keyboard activation inside an inactive split pane)
 // and then opens the owner's dialog or workspace in this pane's view.
 const viewContext = useDocumentViewContext();
-const {view} = viewContext;
+const { view } = viewContext;
 const activatePane = inject(documentViewActivatePaneKey, null);
 
 const activityView: IDocumentActivityView = {
@@ -157,7 +157,7 @@ watch(
         const items = chipActivity.value;
         const current = new Set(items.map((activity) => activity.id));
         for (const activity of items) {
-            const {id} = activity;
+            const { id } = activity;
             if (!initialized || activity.immediate) {
                 const pending = pendingTimers.get(id);
                 if (pending) {
@@ -188,7 +188,7 @@ watch(
             }
         }
     },
-    {immediate: true},
+    { immediate: true },
 );
 
 onBeforeUnmount(() => {
@@ -208,7 +208,12 @@ const announcedStates = new Map<string, string>();
 
 watch(
     () =>
-        rows.value.map((activity) => ({id: activity.id, label: activity.label, detail: activity.detail, settled: activity.settled ?? ''})),
+        rows.value.map((activity) => ({
+            id: activity.id,
+            label: activity.label,
+            detail: activity.detail,
+            settled: activity.settled ?? '',
+        })),
     (nextRows) => {
         const currentIds = new Set(nextRows.map((row) => row.id));
         for (const id of [...announcedStates.keys()]) {
@@ -224,7 +229,7 @@ watch(
             }
         }
     },
-    {immediate: true},
+    { immediate: true },
 );
 </script>
 

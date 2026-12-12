@@ -1,15 +1,15 @@
-import type {TPdfPagePainter} from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
-import type {IPdfPage} from '@app/types/pdfDocument';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {AnnotationMode} from '@app/types/pdfDocument';
-import type {IPdfPageRasterScheduler} from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
-import {toPdfHiddenAnnotationIds} from '@app/modules/pdf-viewer/engine/toPdfHiddenAnnotationIds';
+import type { TPdfPagePainter } from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
+import type { IPdfPage } from '@app/types/pdfDocument';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { AnnotationMode } from '@app/types/pdfDocument';
+import type { IPdfPageRasterScheduler } from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
+import { toPdfHiddenAnnotationIds } from '@app/modules/pdf-viewer/engine/toPdfHiddenAnnotationIds';
 import type {
     IWorkspaceSurfaceBudgetController,
     IDocumentPageRenderRequest,
     IDocumentRenderLease,
 } from '@app/modules/document-viewer/public';
-import {resolveBoundedRasterDimensions} from '@app/modules/document-viewer/public';
+import { resolveBoundedRasterDimensions } from '@app/modules/document-viewer/public';
 import {
     isCanvasContextLost,
     isNativeCanvas2dContextLost,
@@ -42,7 +42,7 @@ export async function renderPdfDocumentThumbnail(options: {
     rotation: number | undefined;
     hiddenAnnotationIds: ReadonlySet<string>;
 }): Promise<IDocumentRenderLease> {
-    const {scheduler, sourceId, request} = options;
+    const { scheduler, sourceId, request } = options;
     const pageNumber = requirePageNumber(request.pageNumber);
     let lease: IDocumentRenderLease | null = null;
     let priority = request.priority;
@@ -92,7 +92,7 @@ export async function renderPdfDocumentThumbnail(options: {
             sourceId,
         });
     };
-    request.signal.addEventListener('abort', cancel, {once: true});
+    request.signal.addEventListener('abort', cancel, { once: true });
     try {
         const outcome = await scheduler.request<IPreparedPdfThumbnail>({
             sourceId,
@@ -109,7 +109,7 @@ export async function renderPdfDocumentThumbnail(options: {
             target: {
                 id: sourceId,
                 prepare(_demand, page) {
-                    const rotation = options.rotation === undefined ? {} : {rotation: options.rotation};
+                    const rotation = options.rotation === undefined ? {} : { rotation: options.rotation };
                     const baseViewport = page.getViewport({
                         scale: 1,
                         ...rotation,
@@ -162,12 +162,12 @@ export async function renderPdfDocumentThumbnail(options: {
                         canvas: prepared.canvas,
                         canvasContext: prepared.context,
                         viewport: prepared.viewport,
-                        ...(hiddenAnnotationIds ? {hiddenAnnotationIds} : {}),
+                        ...(hiddenAnnotationIds ? { hiddenAnnotationIds } : {}),
                     };
                     return options.paintPage?.(page, renderOptions) ?? page.render(renderOptions);
                 },
                 commit(prepared) {
-                    const {canvas, stopContextWatch} = prepared;
+                    const { canvas, stopContextWatch } = prepared;
                     lease = {
                         widthPx: canvas.width,
                         heightPx: canvas.height,

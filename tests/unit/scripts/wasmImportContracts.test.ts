@@ -1,13 +1,13 @@
-import {cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {describe, expect, it} from 'vitest';
-import {checkStagedWasmImportContracts} from '@scripts/check-wasm-import-contracts.mjs';
-import {computeWasmBuildIdentity} from '@scripts/ensure-wasm-artifacts.mjs';
-import {getCargoFingerprintEnvironment} from '@scripts/lib/build-environment.mjs';
-import {assertWasmImportContract, parseWasmImports} from '@scripts/lib/wasmImportContracts.mjs';
-import {BROWSER_WASM_ENGINES, TESSERACT_ENGINE_REVISION, WASM_ARTIFACTS} from '@scripts/wasm-artifacts.mjs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { checkStagedWasmImportContracts } from '@scripts/check-wasm-import-contracts.mjs';
+import { computeWasmBuildIdentity } from '@scripts/ensure-wasm-artifacts.mjs';
+import { getCargoFingerprintEnvironment } from '@scripts/lib/build-environment.mjs';
+import { assertWasmImportContract, parseWasmImports } from '@scripts/lib/wasmImportContracts.mjs';
+import { BROWSER_WASM_ENGINES, TESSERACT_ENGINE_REVISION, WASM_ARTIFACTS } from '@scripts/wasm-artifacts.mjs';
 
 const wasmHeader = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0];
 const i32 = 0x7f;
@@ -47,11 +47,11 @@ describe('WebAssembly binary imports', () => {
         );
         expect(WebAssembly.validate(wasm)).toBe(true);
         expect(parseWasmImports(wasm)).toEqual([
-            {module: 'env', name: 'run', kind: 'function', signature: {params: ['i64', 'f32'], results: ['i32', 'f64']}},
-            {module: 'env', name: 'table', kind: 'table', signature: {element: 'funcref', min: 2, max: 5}},
-            {module: 'env', name: 'refs', kind: 'table', signature: {element: 'externref', min: 0, max: null}},
-            {module: 'env', name: 'offset', kind: 'global', signature: {type: 'i64', mutable: true}},
-            {module: 'env', name: 'scale', kind: 'global', signature: {type: 'f32', mutable: false}},
+            { module: 'env', name: 'run', kind: 'function', signature: { params: ['i64', 'f32'], results: ['i32', 'f64'] } },
+            { module: 'env', name: 'table', kind: 'table', signature: { element: 'funcref', min: 2, max: 5 } },
+            { module: 'env', name: 'refs', kind: 'table', signature: { element: 'externref', min: 0, max: null } },
+            { module: 'env', name: 'offset', kind: 'global', signature: { type: 'i64', mutable: true } },
+            { module: 'env', name: 'scale', kind: 'global', signature: { type: 'f32', mutable: false } },
         ]);
     });
 });
@@ -98,7 +98,9 @@ describe('exact WASM import allowlists', () => {
             try {
                 for (const directory of ['public', 'resources']) {
                     mkdirSync(path.join(root, directory));
-                    cpSync(new URL(`../../../${directory}/wasm/`, import.meta.url), path.join(root, directory, 'wasm'), {recursive: true});
+                    cpSync(new URL(`../../../${directory}/wasm/`, import.meta.url), path.join(root, directory, 'wasm'), {
+                        recursive: true,
+                    });
                 }
                 const gluePath = path.join(root, 'public/wasm', name);
                 if (change === 'missing') {
@@ -113,7 +115,7 @@ describe('exact WASM import allowlists', () => {
                     );
                 }
             } finally {
-                rmSync(root, {force: true, recursive: true});
+                rmSync(root, { force: true, recursive: true });
             }
         },
     );
@@ -124,15 +126,15 @@ describe('exact WASM import allowlists', () => {
             'utf8',
         );
         const declaredKeys = [...declaration.matchAll(/'([^']+)':\s*IBrowserWasmAssetEntry/gu)].map((match) => match[1]).sort();
-        const manifestKeys = BROWSER_WASM_ENGINES.flatMap(({members}) => members.map((member) => path.posix.basename(member))).sort();
+        const manifestKeys = BROWSER_WASM_ENGINES.flatMap(({ members }) => members.map((member) => path.posix.basename(member))).sort();
         expect(declaredKeys).toEqual(manifestKeys);
     });
 
     it('keeps WASM build identities identical when Swatinem/rust-cache exports CARGO_INCREMENTAL=0', () => {
-        expect(getCargoFingerprintEnvironment({CARGO_INCREMENTAL: '0', RUSTFLAGS: '-C opt-level=3'})).toEqual({
+        expect(getCargoFingerprintEnvironment({ CARGO_INCREMENTAL: '0', RUSTFLAGS: '-C opt-level=3' })).toEqual({
             RUSTFLAGS: '-C opt-level=3',
         });
-        expect(getCargoFingerprintEnvironment({CARGO_INCREMENTAL: '1'})).toEqual({
+        expect(getCargoFingerprintEnvironment({ CARGO_INCREMENTAL: '1' })).toEqual({
             CARGO_INCREMENTAL: '1',
         });
         expect(
@@ -146,10 +148,10 @@ describe('exact WASM import allowlists', () => {
         });
 
         const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-        const baseEnv: NodeJS.ProcessEnv = {...process.env};
+        const baseEnv: NodeJS.ProcessEnv = { ...process.env };
         delete baseEnv.CARGO_INCREMENTAL;
         delete baseEnv.CARGO_PROFILE_RELEASE_INCREMENTAL;
-        const missEnv: NodeJS.ProcessEnv = {...baseEnv, CARGO_INCREMENTAL: '0'};
+        const missEnv: NodeJS.ProcessEnv = { ...baseEnv, CARGO_INCREMENTAL: '0' };
 
         for (const artifact of WASM_ARTIFACTS) {
             expect(computeWasmBuildIdentity(repoRoot, artifact, missEnv)).toBe(computeWasmBuildIdentity(repoRoot, artifact, baseEnv));

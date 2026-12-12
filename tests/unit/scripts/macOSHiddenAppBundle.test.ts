@@ -1,8 +1,8 @@
-import {existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {preparePackagedAutomationLaunch, removeMacOSAutomationCopyRecords} from '@scripts/release/preparePackagedAutomationLaunch';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { preparePackagedAutomationLaunch, removeMacOSAutomationCopyRecords } from '@scripts/release/preparePackagedAutomationLaunch';
 
 describe.skipIf(process.platform !== 'darwin')('macOS hidden bundle launch contract', () => {
     const roots: string[] = [];
@@ -20,10 +20,10 @@ describe.skipIf(process.platform !== 'darwin')('macOS hidden bundle launch contr
         const root = mkdtempSync(join(tmpdir(), 'evb-hidden-bundle-test-'));
         roots.push(root);
         // Record cleanup at prepare reads the home directory, so keep it inside this test's root.
-        mkdirSync(join(root, 'home', 'Library'), {recursive: true});
+        mkdirSync(join(root, 'home', 'Library'), { recursive: true });
         vi.stubEnv('HOME', join(root, 'home'));
         const sourceAppPath = join(root, 'source', 'Example.app');
-        mkdirSync(join(sourceAppPath, 'Contents', 'MacOS'), {recursive: true});
+        mkdirSync(join(sourceAppPath, 'Contents', 'MacOS'), { recursive: true });
         writeFileSync(join(sourceAppPath, 'Contents', 'MacOS', 'Example'), 'fixture executable');
         const infoPlistPath = join(sourceAppPath, 'Contents', 'Info.plist');
         writeFileSync(
@@ -79,7 +79,7 @@ describe('macOS copy records', () => {
     });
 
     function plantRecord(path: string) {
-        mkdirSync(dirname(path), {recursive: true});
+        mkdirSync(dirname(path), { recursive: true });
         writeFileSync(path, 'record');
     }
 
@@ -94,7 +94,7 @@ describe('macOS copy records', () => {
         );
         const copyIdentifier = 'com.evb.viewer.automation-44444444';
         const folderRecord = join(library, 'Caches', copyIdentifier);
-        mkdirSync(folderRecord, {recursive: true});
+        mkdirSync(folderRecord, { recursive: true });
         writeFileSync(join(folderRecord, 'cache.db'), 'record');
         const removed = [
             folderRecord,

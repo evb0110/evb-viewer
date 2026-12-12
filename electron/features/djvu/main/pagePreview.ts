@@ -1,12 +1,12 @@
-import {randomUUID} from 'node:crypto';
-import {stat} from 'node:fs/promises';
-import {join} from 'node:path';
-import type {IDjvuPagePreview, IDjvuPagePreviewOptions, IDjvuPageSize, IDjvuPageSourceInfo} from '@contracts/electronApiDjvu';
-import {createAbortError} from '@contracts/isAbortError';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {runDjvuEngine} from '@electron/features/djvu/main/djvuEnginePool';
-import {getDjvuPageCount} from '@electron/features/djvu/main/metadata';
-import {convertDjvuPageToImage, withDjvuNativeResourceLease} from '@electron/features/djvu/main/ddjvuConversion';
+import { randomUUID } from 'node:crypto';
+import { stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { IDjvuPagePreview, IDjvuPagePreviewOptions, IDjvuPageSize, IDjvuPageSourceInfo } from '@contracts/electronApiDjvu';
+import { createAbortError } from '@contracts/isAbortError';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { runDjvuEngine } from '@electron/features/djvu/main/djvuEnginePool';
+import { getDjvuPageCount } from '@electron/features/djvu/main/metadata';
+import { convertDjvuPageToImage, withDjvuNativeResourceLease } from '@electron/features/djvu/main/ddjvuConversion';
 import {
     clearDjvuPageSourceInfoCacheForTests,
     getCachedDjvuPageSizes,
@@ -14,12 +14,12 @@ import {
     readDjvuSourceRevision,
     storeDjvuPageSourceInfos,
 } from '@electron/features/djvu/main/djvuPageSourceInfoCache';
-import {DJVU_PREVIEW_MAX_PIXELS} from '@electron/features/djvu/main/djvuPreviewBudget';
-import type {IJobBrokerRunContext, TTerminationProofSink} from '@electron/resources/jobBroker';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {encodePngFromPpm} from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import { DJVU_PREVIEW_MAX_PIXELS } from '@electron/features/djvu/main/djvuPreviewBudget';
+import type { IJobBrokerRunContext, TTerminationProofSink } from '@electron/resources/jobBroker';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { encodePngFromPpm } from '@evb/scan-cleanup/core/rasterLayerDimensions';
 
 const DJVU_PAGE_SIZE_TIMEOUT_MS = 30_000;
 const DJVU_PAGE_SIZE_WINDOW_PAGES = 1024;
@@ -135,7 +135,7 @@ async function resolvePreviewRenderPlan(
     });
     const subsample = Math.max(requestedSubsample, getMinimumPreviewSubsample(pageSize));
     if (!pageSize || (requestedTargetWidth === undefined && requestedTargetHeight === undefined)) {
-        return {subsample};
+        return { subsample };
     }
 
     const renderedNativeWidth = Math.max(1, Math.ceil(pageSize.width / subsample));
@@ -147,7 +147,7 @@ async function resolvePreviewRenderPlan(
             ? Math.min(aspectHeightPx, renderedNativeHeight)
             : Math.min(aspectHeightPx, requestedTargetHeight, renderedNativeHeight);
     if (targetWidthPx >= renderedNativeWidth && targetHeightPx >= renderedNativeHeight) {
-        return {subsample};
+        return { subsample };
     }
 
     return {
@@ -213,9 +213,9 @@ export async function getDjvuPageSourceInfoForViewing(
                 pageCount = documentInfo.pageCount;
             } else {
                 pageCount = await getDjvuPageCount(djvuPath, {
-                    ...(options.signal ? {signal: options.signal} : {}),
-                    ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
-                    ...(onTerminationProof ? {onTerminationProof} : {}),
+                    ...(options.signal ? { signal: options.signal } : {}),
+                    ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
+                    ...(onTerminationProof ? { onTerminationProof } : {}),
                 });
             }
             throwIfAborted(options.signal);
@@ -230,16 +230,16 @@ export async function getDjvuPageSourceInfoForViewing(
                     pageNumbers: [effectivePageNumber],
                 },
                 {
-                    ...(options.signal ? {signal: options.signal} : {}),
-                    ...(onTerminationProof ? {onTerminationProof} : {}),
+                    ...(options.signal ? { signal: options.signal } : {}),
+                    ...(onTerminationProof ? { onTerminationProof } : {}),
                     ...(options.brokerRun
                         ? {
                               brokerRun: options.brokerRun,
                               ...(options.memoryAdmissionTimeoutMs === undefined
                                   ? {}
-                                  : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+                                  : { memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs }),
                           }
-                        : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+                        : { memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs }),
                     timeoutMs: DJVU_PAGE_SIZE_TIMEOUT_MS,
                 },
             );
@@ -262,7 +262,7 @@ export async function getDjvuPageSourceInfoForViewing(
         return withDjvuNativeResourceLease({
             jobId: `djvu-page-source-info:${djvuPath}`,
             kind: 'metadata',
-            ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
             memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs,
             task: (onTerminationProof) => runProbe(onTerminationProof),
         });
@@ -294,16 +294,16 @@ export async function getDjvuPageSizesForViewing(
             djvuPath,
         },
         {
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
             ...(options.brokerRun
                 ? {
                       brokerRun: options.brokerRun,
                       ...(options.memoryAdmissionTimeoutMs === undefined
                           ? {}
-                          : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+                          : { memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs }),
                   }
-                : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+                : { memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs }),
             timeoutMs: DJVU_PAGE_SIZE_TIMEOUT_MS,
         },
     );
@@ -340,7 +340,7 @@ async function* getDjvuPageSizeWindowsForViewingInternal(
 
     const runWindow = async (firstPage: number, lastPage: number) => {
         throwIfAborted(options.signal);
-        const pageNumbers = Array.from({length: lastPage - firstPage + 1}, (_, i) => firstPage + i);
+        const pageNumbers = Array.from({ length: lastPage - firstPage + 1 }, (_, i) => firstPage + i);
         const sizes = await runDjvuEngine(
             {
                 type: 'getPageSizes',
@@ -348,16 +348,16 @@ async function* getDjvuPageSizeWindowsForViewingInternal(
                 pageNumbers,
             },
             {
-                ...(options.signal ? {signal: options.signal} : {}),
-                ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+                ...(options.signal ? { signal: options.signal } : {}),
+                ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
                 ...(options.brokerRun
                     ? {
                           brokerRun: options.brokerRun,
                           ...(options.memoryAdmissionTimeoutMs === undefined
                               ? {}
-                              : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+                              : { memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs }),
                       }
-                    : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+                    : { memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs }),
                 timeoutMs: DJVU_PAGE_SIZE_TIMEOUT_MS,
             },
         );
@@ -416,7 +416,7 @@ export async function renderDjvuPagePreview(
         const processId = lifecycleOptions.cancelGroup ?? `djvu-preview-page-${pageNumber}-${randomUUID()}`;
         const result = await convertDjvuPageToImage(djvuPath, ppmPath, pageNumber, processId, {
             format: 'ppm',
-            ...(renderPlan.subsample > 1 ? {subsample: renderPlan.subsample} : {}),
+            ...(renderPlan.subsample > 1 ? { subsample: renderPlan.subsample } : {}),
             ...(renderPlan.targetWidthPx && renderPlan.targetHeightPx
                 ? {
                       targetHeightPx: renderPlan.targetHeightPx,
@@ -428,11 +428,11 @@ export async function renderDjvuPagePreview(
                       brokerRun: lifecycleOptions.brokerRun,
                       ...(lifecycleOptions.memoryAdmissionTimeoutMs === undefined
                           ? {}
-                          : {memoryAdmissionTimeoutMs: lifecycleOptions.memoryAdmissionTimeoutMs}),
+                          : { memoryAdmissionTimeoutMs: lifecycleOptions.memoryAdmissionTimeoutMs }),
                   }
-                : {memoryAdmissionTimeoutMs: lifecycleOptions.memoryAdmissionTimeoutMs}),
-            ...(lifecycleOptions.signal ? {signal: lifecycleOptions.signal} : {}),
-            ...(lifecycleOptions.onTerminationProof ? {onTerminationProof: lifecycleOptions.onTerminationProof} : {}),
+                : { memoryAdmissionTimeoutMs: lifecycleOptions.memoryAdmissionTimeoutMs }),
+            ...(lifecycleOptions.signal ? { signal: lifecycleOptions.signal } : {}),
+            ...(lifecycleOptions.onTerminationProof ? { onTerminationProof: lifecycleOptions.onTerminationProof } : {}),
         });
         if (getUnprovenNativeTerminationDetail(result.cause) !== undefined) {
             throw result.cause;
@@ -444,11 +444,11 @@ export async function renderDjvuPagePreview(
 
         await assertPreviewNetpbmReadSafe(ppmPath);
         throwIfAborted(lifecycleOptions.signal);
-        const {bytes, height, width} = await encodePngFromPpm(ppmPath, {
+        const { bytes, height, width } = await encodePngFromPpm(ppmPath, {
             maxDimensionPx: DJVU_PREVIEW_MAX_PIXELS,
             maxOutputBytes: DJVU_PREVIEW_MAX_NETPBM_BYTES,
             maxPixels: DJVU_PREVIEW_MAX_PIXELS,
-            ...(lifecycleOptions.signal ? {signal: lifecycleOptions.signal} : {}),
+            ...(lifecycleOptions.signal ? { signal: lifecycleOptions.signal } : {}),
         });
         throwIfAborted(lifecycleOptions.signal);
         return {

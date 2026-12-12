@@ -1,4 +1,4 @@
-import {readonly, shallowRef, type ShallowRef} from 'vue';
+import { readonly, shallowRef, type ShallowRef } from 'vue';
 import {
     BROWSER_EXTENSION_LAUNCHED_DOCUMENT_STATE_KEY,
     BROWSER_EXTENSION_OPEN_NATIVELY_MESSAGE,
@@ -6,9 +6,9 @@ import {
     removeBrowserExtensionDocumentUrl,
     type IBrowserExtensionOpenNativelyRequest,
 } from '@contracts/browserExtensionLaunch';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {getDocumentRefBaseName} from '@app/utils/documentRef';
-import {isBrowserExtensionPage} from '@app/utils/isBrowserExtensionPage';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { getDocumentRefBaseName } from '@app/utils/documentRef';
+import { isBrowserExtensionPage } from '@app/utils/isBrowserExtensionPage';
 
 const DJVU_FILE_EXTENSION_PATTERN = /\.djvu?$/iu;
 const PROGRESS_THROTTLE_MS = 100;
@@ -57,11 +57,11 @@ export interface IBrowserExtensionLaunchSession extends IBrowserExtensionLaunchH
     readonly isUserCancelled: () => boolean;
     readonly isOpeningInChromeRequested: () => boolean;
     readonly canAutoHandBack: () => boolean;
-    setMetadata(patch: {fileName?: string; isDjvu?: boolean; totalBytes?: number | null}): void;
+    setMetadata(patch: { fileName?: string; isDjvu?: boolean; totalBytes?: number | null }): void;
     setDownloading(downloading: boolean): void;
     reportProgress(receivedBytes: number, totalBytes: number | null, force?: boolean): void;
     setNewDocumentCleanup(cleanup: (ref: TDocumentRef) => Promise<void>): void;
-    resolveDocument(ref: TDocumentRef | null, options?: {createdByLaunch?: boolean}): void;
+    resolveDocument(ref: TDocumentRef | null, options?: { createdByLaunch?: boolean }): void;
     fail(error: unknown): void;
 }
 
@@ -81,7 +81,7 @@ function readHistoryStateRecord(): Record<string, unknown> {
         return {};
     }
     const state: unknown = history.state;
-    return typeof state === 'object' && state !== null ? {...state} : {};
+    return typeof state === 'object' && state !== null ? { ...state } : {};
 }
 
 export function readRememberedExtensionDocumentRef(): TDocumentRef | null {
@@ -311,7 +311,7 @@ export function createBrowserExtensionLaunchSession(options?: {
         }
         settled = true;
         clearLiveSlots(includePending);
-        updateSnapshot({isDownloading: false, isOpeningInChrome: false});
+        updateSnapshot({ isDownloading: false, isOpeningInChrome: false });
         deferred.resolve(ref);
     }
 
@@ -321,7 +321,7 @@ export function createBrowserExtensionLaunchSession(options?: {
         }
         settled = true;
         clearLiveSlots(includePending);
-        updateSnapshot({isDownloading: false, isOpeningInChrome: false});
+        updateSnapshot({ isDownloading: false, isOpeningInChrome: false });
         deferred.reject(error instanceof Error ? error : new Error(String(error)));
     }
 
@@ -364,7 +364,7 @@ export function createBrowserExtensionLaunchSession(options?: {
         },
         setDownloading(downloading) {
             if (snapshotState.value.isDownloading !== downloading) {
-                updateSnapshot({isDownloading: downloading});
+                updateSnapshot({ isDownloading: downloading });
             }
         },
         reportProgress(receivedBytes, totalBytes, force = false) {
@@ -413,7 +413,7 @@ export function createBrowserExtensionLaunchSession(options?: {
                 return Promise.resolve(false);
             }
             stopNetwork();
-            updateSnapshot({isOpeningInChrome: true});
+            updateSnapshot({ isOpeningInChrome: true });
             openInChromePromise = openBrowserExtensionUrlNatively(documentUrl).then((handedBack) => {
                 if (handedBack) {
                     settleResolve(null);
@@ -491,7 +491,7 @@ export function startBrowserExtensionLaunch(): IBrowserExtensionLaunchSession | 
         preservedLaunch.abort();
         preservedLaunch = null;
     }
-    const session = createBrowserExtensionLaunchSession({documentUrl, rememberedRef});
+    const session = createBrowserExtensionLaunchSession({ documentUrl, rememberedRef });
     pendingLaunch = session;
     activeLaunch = session;
     return session;
@@ -504,7 +504,7 @@ export function startBrowserExtensionLaunch(): IBrowserExtensionLaunchSession | 
  * recovery completes to make it claimable by a newly created dedicated tab, or
  * `discard()` if the shell unmounts before recovery finishes.
  */
-export function preserveBrowserExtensionLaunchForRecovery(): {resume(): boolean; discard(): void} | null {
+export function preserveBrowserExtensionLaunchForRecovery(): { resume(): boolean; discard(): void } | null {
     const current = activeLaunch ?? pendingLaunch;
     if (!current || !ownershipControls.get(current)?.isPreservable()) {
         return null;

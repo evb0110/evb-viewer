@@ -1,13 +1,21 @@
-import {readDocumentBytes} from '@tests/e2e/electron/helpers/electronApiHelpers';
-import {createHash} from 'node:crypto';
-import {readFile, writeFile} from 'node:fs/promises';
-import {PDFDocument, PDFName, PDFString} from 'pdf-lib';
-import {afterEach, describe, expect, it} from 'vitest';
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import type {IWorkspaceAutomationStateSnapshot} from '@app/types/workspaceExpose';
-import {createCompactPageLabelsFixturePdf, createMultiPageTextFixturePdf, readPdfPageSnapshots} from '@tests/e2e/electron/helpers/fixtures';
-import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {readWorkspaceStateValues, getWorkspaceToolbarSnapshot, requireWorkspaceCommand} from '@tests/e2e/electron/helpers/workspaceExpose';
+import { readDocumentBytes } from '@tests/e2e/electron/helpers/electronApiHelpers';
+import { createHash } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import type { IWorkspaceAutomationStateSnapshot } from '@app/types/workspaceExpose';
+import {
+    createCompactPageLabelsFixturePdf,
+    createMultiPageTextFixturePdf,
+    readPdfPageSnapshots,
+} from '@tests/e2e/electron/helpers/fixtures';
+import { startElectronE2ESession, type IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import {
+    readWorkspaceStateValues,
+    getWorkspaceToolbarSnapshot,
+    requireWorkspaceCommand,
+} from '@tests/e2e/electron/helpers/workspaceExpose';
 import {
     waitForPdfLoaded,
     waitForViewerInteractive,
@@ -16,8 +24,8 @@ import {
     clickToolbarButtonWhenEnabled,
     saveViaVisibleToolbar,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {clickAsUser, clickFoundAsUser, revealForPointer} from '@tests/e2e/electron/helpers/userInput';
-import {clickAnnotationTool} from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { clickAsUser, clickFoundAsUser, revealForPointer } from '@tests/e2e/electron/helpers/userInput';
+import { clickAnnotationTool } from '@tests/e2e/electron/helpers/viewerAnnotations';
 
 const PAGE_COUNT = 201;
 const TEST_TIMEOUT_MS = 10 * 60 * 1_000;
@@ -106,7 +114,7 @@ function labelForPage(page: number, ranges: readonly IPdfPageLabelRange[]) {
 }
 
 function labelsFromRanges(totalPages: number, ranges: readonly IPdfPageLabelRange[]) {
-    return Array.from({length: totalPages}, (_, index) => labelForPage(index + 1, ranges));
+    return Array.from({ length: totalPages }, (_, index) => labelForPage(index + 1, ranges));
 }
 
 async function waitForLabels(session: IElectronE2ESession, expected: readonly string[]) {
@@ -133,7 +141,7 @@ async function waitForLabels(session: IElectronE2ESession, expected: readonly st
                 const ranges = state.pageLabelRanges ?? [];
                 return labelsFromRanges(expected.length, ranges);
             },
-            {timeout: 60_000},
+            { timeout: 60_000 },
         )
         .toEqual(expected);
 }
@@ -163,7 +171,7 @@ async function waitForSemanticLabels(session: IElectronE2ESession, expected: rea
                     return false;
                 }
             },
-            {timeout: 60_000},
+            { timeout: 60_000 },
         )
         .toEqual(expected);
 }
@@ -174,13 +182,13 @@ async function waitForPageOperationComplete(session: IElectronE2ESession) {
             async () => {
                 try {
                     return (
-                        await readWorkspaceStateValues<{isPageOperationInProgress?: boolean}>(session.page, ['isPageOperationInProgress'])
+                        await readWorkspaceStateValues<{ isPageOperationInProgress?: boolean }>(session.page, ['isPageOperationInProgress'])
                     ).isPageOperationInProgress;
                 } catch {
                     return undefined;
                 }
             },
-            {timeout: 60_000},
+            { timeout: 60_000 },
         )
         .toBe(false);
 }
@@ -192,7 +200,7 @@ async function runPageOperation(
     expected: readonly string[],
     dispatch: () => Promise<unknown>,
 ) {
-    const {page} = session;
+    const { page } = session;
     const readState = () =>
         readWorkspaceStateValues<
             Pick<
@@ -228,7 +236,7 @@ async function runPageOperation(
                 }
                 return state.pageLabels === null ? labelsFromRanges(expected.length, state.pageLabelRanges ?? []) : state.pageLabels;
             },
-            {timeout: 60_000, message: `${operation} should present the new working revision and its labels`},
+            { timeout: 60_000, message: `${operation} should present the new working revision and its labels` },
         )
         .toEqual(expected);
     await waitForPdfLoaded(page, 60_000);
@@ -237,7 +245,7 @@ async function runPageOperation(
 
 async function insertOnePageThroughWorkspace(session: IElectronE2ESession, sourcePath: string, expected: string[]) {
     const afterPage = 200;
-    const {page} = session;
+    const { page } = session;
     await goToPageViaToolbar(page, afterPage);
     await openDocumentSidebarTab(page, 'Pages');
     const selector = `.editor-pane.is-active [data-thumbnail-page="${afterPage}"]`;
@@ -281,13 +289,13 @@ describe('Electron E2E, compact page labels through structural operations', () =
     let preserveFailureArtifacts = false;
 
     afterEach(async () => {
-        await session?.stop({preserveArtifacts: preserveFailureArtifacts});
+        await session?.stop({ preserveArtifacts: preserveFailureArtifacts });
         session = null;
         preserveFailureArtifacts = false;
     });
 
     // C4: a refused edit is told once; I1/A3: it keeps bytes, edits and Undo.
-    it('tells a refused page edit once and retains the document and pending edits', async ({onTestFailed}) => {
+    it('tells a refused page edit once and retains the document and pending edits', async ({ onTestFailed }) => {
         onTestFailed(async (failure) => {
             preserveFailureArtifacts = true;
             await session?.captureFailureArtifacts(failure.task.name);
@@ -301,7 +309,7 @@ describe('Electron E2E, compact page labels through structural operations', () =
                     pdf.context.obj({
                         Nums: [
                             0,
-                            pdf.context.obj({S: 'r'}),
+                            pdf.context.obj({ S: 'r' }),
                             0,
                             pdf.context.obj({
                                 S: 'r',
@@ -312,9 +320,9 @@ describe('Electron E2E, compact page labels through structural operations', () =
                 );
             } else {
                 // Malformed single entries are skipped tolerantly (L-30); exceeding the number-tree depth budget fails unreadable.
-                let deep = pdf.context.register(pdf.context.obj({Nums: [0, pdf.context.obj({S: 'r'})]}));
+                let deep = pdf.context.register(pdf.context.obj({ Nums: [0, pdf.context.obj({ S: 'r' })] }));
                 for (let depth = 0; depth < 260; depth += 1) {
-                    deep = pdf.context.register(pdf.context.obj({Kids: [deep]}));
+                    deep = pdf.context.register(pdf.context.obj({ Kids: [deep] }));
                 }
                 pdf.catalog.set(PDFName.of('PageLabels'), deep);
             }
@@ -324,9 +332,9 @@ describe('Electron E2E, compact page labels through structural operations', () =
             session = await startElectronE2ESession(`e2e-page-refusal-${variant}-${Date.now()}`, {
                 clean: true,
                 initialOpenPaths: [pdfPath],
-                extraEnv: {EVB_RECORD_SESSION: '1'},
+                extraEnv: { EVB_RECORD_SESSION: '1' },
             });
-            const {page} = session;
+            const { page } = session;
             await waitForPdfLoaded(page, 60_000);
             await waitForViewerInteractive(page, 60_000);
             const readState = () =>
@@ -334,7 +342,7 @@ describe('Electron E2E, compact page labels through structural operations', () =
                     workingCopyPath?: string;
                     pageLabelsResolved?: boolean;
                     totalPages?: number;
-                    dirtyState?: {hasPendingUnsavedChanges: boolean};
+                    dirtyState?: { hasPendingUnsavedChanges: boolean };
                 }>(page, ['workingCopyPath', 'pageLabelsResolved', 'totalPages', 'dirtyState']);
             if (variant === 'duplicate') {
                 await waitForSemanticLabels(session, ['x-i', 'x-ii', 'x-iii']);
@@ -347,7 +355,7 @@ describe('Electron E2E, compact page labels through structural operations', () =
             const workingBytes = await readDocumentBytes(page, workingPath!);
             const deleteSecondPage = async () => {
                 await openDocumentSidebarTab(page, 'Pages');
-                await clickAsUser(page, '.editor-pane.is-active [data-thumbnail-page="2"]', {button: 'right'});
+                await clickAsUser(page, '.editor-pane.is-active [data-thumbnail-page="2"]', { button: 'right' });
                 await clickFoundAsUser(
                     page,
                     () =>
@@ -355,13 +363,13 @@ describe('Electron E2E, compact page labels through structural operations', () =
                             (item) => item.textContent?.trim() === 'Delete Pages',
                         ),
                     null,
-                    {description: 'Delete page 2'},
+                    { description: 'Delete page 2' },
                 );
             };
             const readToasts = () => page.$$eval('.app-toast-failure', (nodes) => nodes.map((node) => node.textContent?.trim() ?? ''));
             await deleteSecondPage();
             if (variant === 'duplicate') {
-                await expect.poll(async () => (await readState()).totalPages, {timeout: 30_000}).toBe(2);
+                await expect.poll(async () => (await readState()).totalPages, { timeout: 30_000 }).toBe(2);
                 await waitForSemanticLabels(session, ['x-i', 'x-iii']);
                 expect(await readToasts()).toEqual([]);
                 await saveViaVisibleToolbar(page, 60_000);
@@ -385,14 +393,14 @@ describe('Electron E2E, compact page labels through structural operations', () =
                     workingUnchanged: workingBytes.equals(await readDocumentBytes(page, workingPath!)),
                 }),
             );
-            await expect.poll(readToasts, {timeout: 5_000}).toEqual([expect.stringContaining('Failed to delete pages')]);
+            await expect.poll(readToasts, { timeout: 5_000 }).toEqual([expect.stringContaining('Failed to delete pages')]);
             expect((await readToasts())[0]).toContain('Your edits remain open here.');
             expect((await readToasts())[0]).not.toContain('UnreadableStyle');
             expect((await readToasts())[0]).toContain('Error ID:');
             expect(await readFile(pdfPath)).toEqual(originalBytes);
             expect(await readDocumentBytes(page, workingPath!)).toEqual(workingBytes);
             await clickAsUser(page, '.app-toast-failure [data-slot="close"]');
-            await page.waitForSelector('.app-toast-failure', {hidden: true});
+            await page.waitForSelector('.app-toast-failure', { hidden: true });
 
             // Add a real pending mark, then repeat the refused edit. Preparation
             // must not publish it, discard it, or advance the user's history.
@@ -412,16 +420,16 @@ describe('Electron E2E, compact page labels through structural operations', () =
             ).toBe(true);
             await page.mouse.move(start.x, start.y);
             await page.mouse.down();
-            await page.mouse.move(start.x + 70, start.y + 45, {steps: 6});
+            await page.mouse.move(start.x + 70, start.y + 45, { steps: 6 });
             await page.mouse.up();
             await clickAnnotationTool(page, 'Select');
             const mark = '.editor-pane.is-active [data-annotation-kind="shape"] [data-annotation-visual]';
-            await page.waitForSelector(mark, {visible: true});
+            await page.waitForSelector(mark, { visible: true });
             await expect.poll(async () => (await readState()).dirtyState?.hasPendingUnsavedChanges).toBe(true);
             const dirtyHistory = await getWorkspaceToolbarSnapshot(page);
             const paintedMark = await page.$eval(mark, (element) => element.getBoundingClientRect().toJSON());
             await deleteSecondPage();
-            await expect.poll(readToasts, {timeout: 10_000}).toEqual([expect.stringContaining('Failed to delete pages')]);
+            await expect.poll(readToasts, { timeout: 10_000 }).toEqual([expect.stringContaining('Failed to delete pages')]);
             await waitForPageOperationComplete(session);
             const retainedState = await readState();
             expect(retainedState.totalPages).toBe(3);
@@ -444,9 +452,9 @@ describe('Electron E2E, compact page labels through structural operations', () =
             expect(await page.$eval(mark, (element) => element.getBoundingClientRect().toJSON())).toEqual(paintedMark);
             await clickAsUser(page, '.app-toast-failure [data-slot="close"]');
             await clickToolbarButtonWhenEnabled(page, 'Undo');
-            await page.waitForSelector(mark, {hidden: true});
+            await page.waitForSelector(mark, { hidden: true });
             await clickToolbarButtonWhenEnabled(page, 'Redo');
-            await page.waitForSelector(mark, {visible: true});
+            await page.waitForSelector(mark, { visible: true });
             expect((await readState()).totalPages).toBe(3);
         }
     });
@@ -480,7 +488,7 @@ describe('Electron E2E, compact page labels through structural operations', () =
             expect(denseCheckpoint.totalPages).toBe(200);
             expect(denseCheckpoint.pageLabels).not.toBeNull();
 
-            const reorder = Array.from({length: expected.length}, (_, index) => index + 1);
+            const reorder = Array.from({ length: expected.length }, (_, index) => index + 1);
             [reorder[29], reorder[30]] = [reorder[30]!, reorder[29]!];
             expected = reorder.map((page) => expected[page - 1]!);
             await runCommand('handlePageReorder', [reorder]);

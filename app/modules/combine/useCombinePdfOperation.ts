@@ -1,19 +1,19 @@
-import type {Ref} from 'vue';
-import type {IDocumentsBatchProgress, IOpenPdfResult, TOpenFileResult} from '@contracts/electronApiDocuments';
-import {combinePdfFiles, CombinePdfError, isCombineCancellationSupported} from '@app/modules/combine/combinePdfFiles';
-import {getDocumentFilesCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
+import type { Ref } from 'vue';
+import type { IDocumentsBatchProgress, IOpenPdfResult, TOpenFileResult } from '@contracts/electronApiDocuments';
+import { combinePdfFiles, CombinePdfError, isCombineCancellationSupported } from '@app/modules/combine/combinePdfFiles';
+import { getDocumentFilesCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 import {
     releaseDocumentOpenWorkingCopyRetention,
     retainDocumentOpenWorkingCopyForRetry,
 } from '@app/modules/workspace-shell/public/documentOpenWorkingCopyRetention';
-import {removeCompletedCombineSnapshot} from '@app/modules/combine/removeCompletedCombineSnapshot';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import type {TTranslateFn} from '@i18n-app';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
-import {DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA} from '@contracts/documentOpenErrors';
-import {findSerializableErrorEnvelope} from '@contracts/serializableError';
-import {hasElectronAPI} from '@app/utils/platform';
+import { removeCompletedCombineSnapshot } from '@app/modules/combine/removeCompletedCombineSnapshot';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { TTranslateFn } from '@i18n-app';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
+import { DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA } from '@contracts/documentOpenErrors';
+import { findSerializableErrorEnvelope } from '@contracts/serializableError';
+import { hasElectronAPI } from '@app/utils/platform';
 
 export const useCombinePdfOperation = <
     T extends {
@@ -28,7 +28,7 @@ export const useCombinePdfOperation = <
     emitOpenResult: (result: TOpenFileResult) => void;
     translate: TTranslateFn;
 }) => {
-    const {files, translate} = options;
+    const { files, translate } = options;
     // `combining` builds the PDF; `opening` hands the result to a tab and
     // cannot be canceled from here.
     const phase = ref<'idle' | 'combining' | 'opening'>('idle');
@@ -46,7 +46,7 @@ export const useCombinePdfOperation = <
         if (!files.value.length || isCombining.value) {
             return;
         }
-        const snapshot = Object.freeze(files.value.map((file) => Object.freeze({...file})));
+        const snapshot = Object.freeze(files.value.map((file) => Object.freeze({ ...file })));
         phase.value = pendingCombinedResult.value ? 'opening' : 'combining';
         abortController = new AbortController();
         clearError();
@@ -68,7 +68,7 @@ export const useCombinePdfOperation = <
                         progress.value = next;
                     },
                     signal: abortController.signal,
-                    ...(options.matchImagePageWidths?.value ? {matchImagePageWidths: true} : {}),
+                    ...(options.matchImagePageWidths?.value ? { matchImagePageWidths: true } : {}),
                 }));
             if (result.kind !== 'pdf') {
                 throw new Error('ERR_COMBINE_RESULT_OPEN_FAILED');
@@ -104,7 +104,7 @@ export const useCombinePdfOperation = <
             const envelope = expected && findSerializableErrorEnvelope(error.cause, DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA);
             combineError.value = expected
                 ? envelope && envelope.code === 'browser-byte-limit' && envelope.maxBytes !== undefined
-                    ? translate('errors.browser.documentTooLarge', {limitMiB: Math.round(envelope.maxBytes / (1024 * 1024))})
+                    ? translate('errors.browser.documentTooLarge', { limitMiB: Math.round(envelope.maxBytes / (1024 * 1024)) })
                     : !hasElectronAPI() && findSerializableErrorEnvelope(error.cause, NATIVE_ERROR_ENVELOPE_SCHEMA)?.code === 'too-large'
                       ? translate('errors.browser.notEnoughMemory')
                       : translate('errors.file.invalid')
@@ -135,8 +135,8 @@ export const useCombinePdfOperation = <
         activeSaveResults.add(pending);
         try {
             const documentFiles = getDocumentFilesCapability();
-            const {token} = await documentFiles.getDocumentRevision(pending.workingPath);
-            const savedPath = await documentFiles.savePdfAs(pending.workingPath, undefined, {expectedDocumentRevisionToken: token});
+            const { token } = await documentFiles.getDocumentRevision(pending.workingPath);
+            const savedPath = await documentFiles.savePdfAs(pending.workingPath, undefined, { expectedDocumentRevisionToken: token });
             if (replaced() || isCombining.value) {
                 return;
             }
@@ -165,7 +165,7 @@ export const useCombinePdfOperation = <
         void getDocumentWorkingCopyCapability()
             .cleanupFile(pending.workingPath)
             .catch((error: unknown) => {
-                BrowserLogger.warn('pdf-combine', 'Failed to remove a released combined PDF', {error});
+                BrowserLogger.warn('pdf-combine', 'Failed to remove a released combined PDF', { error });
             });
     }
 

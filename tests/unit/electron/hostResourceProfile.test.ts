@@ -1,6 +1,6 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {PROCESS_SAFE_MODE_ARGUMENT} from '@electron/processDeathRecovery';
-import {HOST_RESOURCE_PROFILE_ARGUMENT_PREFIX, decodeHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PROCESS_SAFE_MODE_ARGUMENT } from '@electron/processDeathRecovery';
+import { HOST_RESOURCE_PROFILE_ARGUMENT_PREFIX, decodeHostResourceProfileSnapshot } from '@contracts/hostResourceProfile';
 
 const GIB = 1024 ** 3;
 
@@ -10,17 +10,17 @@ describe('main host resource profile', () => {
     });
 
     it('captures CPU, RAM, safe mode, and frozen GPU state once', async () => {
-        const {encodeHostResourceProfileArgument, getHostResourceProfileSnapshot, initializeHostResourceProfile} =
+        const { encodeHostResourceProfileArgument, getHostResourceProfileSnapshot, initializeHostResourceProfile } =
             await import('@electron/resources/hostResourceProfile');
         const gpuStatus = {
             gpu_compositing: 'enabled',
             webgl: 'enabled',
         };
         const snapshot = initializeHostResourceProfile({
-            app: {getGPUFeatureStatus: vi.fn(() => gpuStatus)} as never,
+            app: { getGPUFeatureStatus: vi.fn(() => gpuStatus) } as never,
             argv: ['electron', PROCESS_SAFE_MODE_ARGUMENT],
             availableParallelism: vi.fn(() => 8),
-            cpus: vi.fn(() => Array.from({length: 2})),
+            cpus: vi.fn(() => Array.from({ length: 2 })),
             totalmem: vi.fn(() => 16 * GIB),
             performanceMode: 'auto',
         });
@@ -45,7 +45,7 @@ describe('main host resource profile', () => {
     });
 
     it('falls back to the CPU list and omits failed GPU capture', async () => {
-        const {initializeHostResourceProfile} = await import('@electron/resources/hostResourceProfile');
+        const { initializeHostResourceProfile } = await import('@electron/resources/hostResourceProfile');
         const snapshot = initializeHostResourceProfile({
             app: {
                 getGPUFeatureStatus: vi.fn(() => {
@@ -56,7 +56,7 @@ describe('main host resource profile', () => {
             availableParallelism: vi.fn(() => {
                 throw new Error('CPU count unavailable');
             }),
-            cpus: vi.fn(() => Array.from({length: 4})),
+            cpus: vi.fn(() => Array.from({ length: 4 })),
             totalmem: vi.fn(() => 24 * GIB),
             performanceMode: 'low',
         });
@@ -73,7 +73,7 @@ describe('main host resource profile', () => {
     });
 
     it('updates the frozen snapshot when gpu-info-update reports software compositing', async () => {
-        const {getHostResourceProfileSnapshot, initializeHostResourceProfile} = await import('@electron/resources/hostResourceProfile');
+        const { getHostResourceProfileSnapshot, initializeHostResourceProfile } = await import('@electron/resources/hostResourceProfile');
         let gpuStatus: Record<string, string> = {
             '2d_canvas': 'enabled',
             gpu_compositing: 'enabled',
@@ -109,7 +109,7 @@ describe('main host resource profile', () => {
     });
 
     it('awaits initial Electron GPU info settlement before Window 1 opens without stalling slow hosts', async () => {
-        const {awaitInitialHostGpuStatus, getHostResourceProfileSnapshot, initializeHostResourceProfile} =
+        const { awaitInitialHostGpuStatus, getHostResourceProfileSnapshot, initializeHostResourceProfile } =
             await import('@electron/resources/hostResourceProfile');
         let gpuStatus: Record<string, string> = {};
         const listeners = new Map<string, () => void>();

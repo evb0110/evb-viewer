@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {resolvePdfRasterResidencyPlan} from '@app/modules/pdf-viewer/runtime/rendering/resolvePdfRasterResidencyPlan';
+import { describe, expect, it } from 'vitest';
+import { resolvePdfRasterResidencyPlan } from '@app/modules/pdf-viewer/runtime/rendering/resolvePdfRasterResidencyPlan';
 
 describe('PDF raster residency planning', () => {
     it('uses spare aggregate pixels for farther pages only after nearer pairs', () => {

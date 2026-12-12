@@ -1,6 +1,6 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {describe, expect, it} from 'vitest';
-import {shouldShowPdfViewportPageSkeleton} from '@app/modules/pdf-viewer/runtime/navigation/shouldShowPdfViewportPageSkeleton';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import { shouldShowPdfViewportPageSkeleton } from '@app/modules/pdf-viewer/runtime/navigation/shouldShowPdfViewportPageSkeleton';
 
 describe('PDF viewport-session visual projection', () => {
     it('keeps the chassis as the sole skeleton owner during an exact opening frame', () => {

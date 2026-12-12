@@ -1,16 +1,16 @@
-import {execFileSync, spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {existsSync} from 'node:fs';
-import {copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
-import {createRequire} from 'node:module';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import esbuild from 'esbuild';
-import {PDFDocument, PDFHexString, PDFName, StandardFonts, beginText, endText, moveText, setFontAndSize, showText} from 'pdf-lib';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {readDesktopWasmPins} from '@scripts/desktopWasmManifest.mjs';
-import {buildElectronExecutablePath, sanitizeElectronLaunchEnv} from '@scripts/electron-run/electronRunLaunchConfig';
-import {buildNonEmbeddedCjkSearchFixtureBytes, NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY} from '@tests/e2e/electron/helpers/fixtures';
+import { PDFDocument, PDFHexString, PDFName, StandardFonts, beginText, endText, moveText, setFontAndSize, showText } from 'pdf-lib';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { readDesktopWasmPins } from '@scripts/desktopWasmManifest.mjs';
+import { buildElectronExecutablePath, sanitizeElectronLaunchEnv } from '@scripts/electron-run/electronRunLaunchConfig';
+import { buildNonEmbeddedCjkSearchFixtureBytes, NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY } from '@tests/e2e/electron/helpers/fixtures';
 
 // Packaged search and OCR probing read page text, OCR probes, and painted-text
 // boxes through the Rust `evb-pdf-page-ops.wasm` module unpacked beside
@@ -22,7 +22,7 @@ import {buildNonEmbeddedCjkSearchFixtureBytes, NON_EMBEDDED_CJK_SEARCH_FIXTURE_Q
 // working directory that holds no app or WASM files.
 
 // The `@electron` source alias would shadow this package name in an import.
-const {createPackage, listPackage} = createRequire(import.meta.url)('@electron/asar') as typeof import('@electron/asar');
+const { createPackage, listPackage } = createRequire(import.meta.url)('@electron/asar') as typeof import('@electron/asar');
 const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
 const HARNESS_ENTRY = join(import.meta.dirname, 'pdfTextPackagedAsarHarness.ts');
 const HARNESS_BUNDLE_NAME = 'pdf-text-packaged-asar-harness.mjs';
@@ -44,11 +44,11 @@ interface IHarnessReport {
     pageOpsWasmPath?: string | null;
     workerPath?: string;
     observedPdfjsAssetRoots?: unknown[];
-    textPages?: Array<{pageNumber: number; text: string}>;
-    cmapPages?: Array<{pageNumber: number; text: string}>;
-    cjkPages?: Array<{pageNumber: number; text: string}>;
-    rtlPages?: Array<{pageNumber: number; text: string}>;
-    probe?: {entries: Array<[number, {status: string; text?: string; message?: string}]>; warnings: string[]};
+    textPages?: Array<{ pageNumber: number; text: string }>;
+    cmapPages?: Array<{ pageNumber: number; text: string }>;
+    cjkPages?: Array<{ pageNumber: number; text: string }>;
+    rtlPages?: Array<{ pageNumber: number; text: string }>;
+    probe?: { entries: Array<[number, { status: string; text?: string; message?: string }]>; warnings: string[] };
     appendedBoxCount?: number;
     missingModulePathError?: string | null;
     corruptModulePathError?: string | null;
@@ -64,7 +64,7 @@ let rtlPdfPath = '';
 async function writeLatinTextPdf(path: string) {
     const doc = await PDFDocument.create();
     const font = await doc.embedFont(StandardFonts.Helvetica);
-    doc.addPage([612, 792]).drawText(LATIN_TEXT, {x: 72, y: 700, size: 24, font});
+    doc.addPage([612, 792]).drawText(LATIN_TEXT, { x: 72, y: 700, size: 24, font });
     await writeFile(path, await doc.save());
 }
 
@@ -76,7 +76,7 @@ async function writeLatinTextPdf(path: string) {
 async function writeCjkToUnicodePdf(path: string, query: string) {
     const doc = await PDFDocument.create();
     const latinFont = await doc.embedFont(StandardFonts.Helvetica);
-    doc.addPage([612, 792]).drawText('Latin page before the CJK page', {x: 70, y: 700, size: 20, font: latinFont});
+    doc.addPage([612, 792]).drawText('Latin page before the CJK page', { x: 70, y: 700, size: 20, font: latinFont });
     const characters = Array.from(query);
     const bfcharLines = characters
         .map(
@@ -103,7 +103,7 @@ async function writeCjkToUnicodePdf(path: string, query: string) {
         Type: 'Font',
         Subtype: 'CIDFontType2',
         BaseFont: 'NotoSansCJKsc-Regular',
-        CIDSystemInfo: {Registry: 'Adobe', Ordering: 'Identity', Supplement: 0},
+        CIDSystemInfo: { Registry: 'Adobe', Ordering: 'Identity', Supplement: 0 },
         DW: 1000,
     });
     const cjkFont = doc.context.register(
@@ -129,23 +129,23 @@ async function writeCjkToUnicodePdf(path: string, query: string) {
 }
 
 /** Builds `<root>/Resources/app.asar` (+ `.unpacked`) with zero PDF.js assets. */
-async function buildPackagedResources(root: string, options: {wasmMode?: 'valid' | 'missing' | 'corrupt'} = {}) {
+async function buildPackagedResources(root: string, options: { wasmMode?: 'valid' | 'missing' | 'corrupt' } = {}) {
     const wasmMode = options.wasmMode ?? 'valid';
     const staging = join(root, 'staging');
-    await mkdir(join(staging, 'dist-electron'), {recursive: true});
+    await mkdir(join(staging, 'dist-electron'), { recursive: true });
     await copyFile(join(workRoot, HARNESS_BUNDLE_NAME), join(staging, 'dist-electron', HARNESS_BUNDLE_NAME));
 
     const resourcesPath = join(root, 'Resources');
     const asarPath = join(resourcesPath, 'app.asar');
     const unpackedDistElectron = join(resourcesPath, 'app.asar.unpacked', 'dist-electron');
-    await mkdir(unpackedDistElectron, {recursive: true});
+    await mkdir(unpackedDistElectron, { recursive: true });
     await createPackage(staging, asarPath);
     await copyFile(join(REPO_ROOT, 'dist-electron', PDF_TEXT_WORKER), join(unpackedDistElectron, PDF_TEXT_WORKER));
     await copyFile(join(REPO_ROOT, 'dist-electron', 'package.json'), join(unpackedDistElectron, 'package.json'));
 
     if (wasmMode !== 'missing') {
         const unpackedWasmDir = join(resourcesPath, 'app.asar.unpacked', 'nuxt-output', 'public', 'wasm');
-        await mkdir(unpackedWasmDir, {recursive: true});
+        await mkdir(unpackedWasmDir, { recursive: true });
         const targetWasmPath = join(unpackedWasmDir, PDF_PAGE_OPS_WASM);
         if (wasmMode === 'valid') {
             await copyFile(STAGED_PAGE_OPS_WASM, targetWasmPath);
@@ -154,9 +154,9 @@ async function buildPackagedResources(root: string, options: {wasmMode?: 'valid'
         }
     }
 
-    await rm(staging, {recursive: true, force: true});
+    await rm(staging, { recursive: true, force: true });
 
-    const asarEntries = listPackage(asarPath, {isPack: false}).map((entry) => entry.replaceAll('\\', '/'));
+    const asarEntries = listPackage(asarPath, { isPack: false }).map((entry) => entry.replaceAll('\\', '/'));
     expect(asarEntries.some((entry) => /\/pdf(?:\/|$)|pdfjs/iu.test(entry))).toBe(false);
     expect(existsSync(join(resourcesPath, 'app.asar.unpacked', 'nuxt-output', 'public', 'pdf'))).toBe(false);
     return resourcesPath;
@@ -165,23 +165,23 @@ async function buildPackagedResources(root: string, options: {wasmMode?: 'valid'
 async function runHarness(
     resourcesPath: string,
     cwd: string,
-    pdfs: {textPdfPath?: string; cjkPdfPath?: string; cmapPdfPath?: string; rtlPdfPath?: string; runNegativeControls?: boolean},
+    pdfs: { textPdfPath?: string; cjkPdfPath?: string; cmapPdfPath?: string; rtlPdfPath?: string; runNegativeControls?: boolean },
 ) {
     const runDir = await mkdtemp(join(workRoot, 'run-'));
     const inputPath = join(runDir, 'input.json');
     const outputPath = join(runDir, 'output.json');
-    await writeFile(inputPath, JSON.stringify({resourcesPath, outputPath, ...pdfs}));
+    await writeFile(inputPath, JSON.stringify({ resourcesPath, outputPath, ...pdfs }));
     const env = sanitizeElectronLaunchEnv(process.env);
     // Keep test-only shims and host-level WASM overrides out of the packaged ASAR run.
     delete env.VITEST;
     delete env.NODE_ENV;
     delete env.EVB_PDF_PAGE_OPS_PATH;
     const run = spawnSync(
-        buildElectronExecutablePath({rootDir: REPO_ROOT}),
+        buildElectronExecutablePath({ rootDir: REPO_ROOT }),
         [join(resourcesPath, 'app.asar', 'dist-electron', HARNESS_BUNDLE_NAME), inputPath],
         {
             cwd,
-            env: {...env, ELECTRON_RUN_AS_NODE: '1'},
+            env: { ...env, ELECTRON_RUN_AS_NODE: '1' },
             encoding: 'utf8',
             // spawnSync blocks Vitest's own timer, so the child needs its own hang bound.
             timeout: 90_000,
@@ -223,14 +223,14 @@ beforeAll(async () => {
             format: 'esm',
             outfile: join(workRoot, HARNESS_BUNDLE_NAME),
             tsconfig: join(REPO_ROOT, 'tsconfig.base.json'),
-            define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(desktopWasmPins)},
+            define: { __EVB_DESKTOP_WASM_SHA256__: JSON.stringify(desktopWasmPins) },
             logLevel: 'error',
             plugins: [
                 {
                     name: 'packaged-electron-stub',
                     setup(build) {
-                        build.onResolve({filter: /^electron$/}, () => ({path: 'electron', namespace: 'packaged-electron-stub'}));
-                        build.onLoad({filter: /.*/, namespace: 'packaged-electron-stub'}, () => ({contents: ELECTRON_STUB, loader: 'js'}));
+                        build.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'packaged-electron-stub' }));
+                        build.onLoad({ filter: /.*/, namespace: 'packaged-electron-stub' }, () => ({ contents: ELECTRON_STUB, loader: 'js' }));
                     },
                 },
             ],
@@ -243,14 +243,14 @@ beforeAll(async () => {
 
 afterAll(async () => {
     if (workRoot) {
-        await rm(workRoot, {recursive: true, force: true});
+        await rm(workRoot, { recursive: true, force: true });
     }
 });
 
 describe('packaged Rust pdf-text worker in a real app.asar', () => {
     const cwdCases = [
-        {name: 'an empty directory', posixOnly: false},
-        {name: '/ (Finder and desktop launchers)', posixOnly: true},
+        { name: 'an empty directory', posixOnly: false },
+        { name: '/ (Finder and desktop launchers)', posixOnly: true },
     ] as const;
 
     for (const cwdCase of cwdCases) {
@@ -285,7 +285,7 @@ describe('packaged Rust pdf-text worker in a real app.asar', () => {
                 expect(report.textPages).toHaveLength(1);
                 expect(report.textPages?.[0]?.text).toContain(LATIN_TEXT);
                 expect(report.probe?.warnings).toEqual([]);
-                expect(report.probe?.entries).toEqual([[1, {status: 'available', text: expect.stringContaining(LATIN_TEXT)}]]);
+                expect(report.probe?.entries).toEqual([[1, { status: 'available', text: expect.stringContaining(LATIN_TEXT) }]]);
                 expect(report.appendedBoxCount).toBeGreaterThan(0);
 
                 expect(report.cmapPages?.map((page) => page.pageNumber)).toEqual([1, 2]);
@@ -294,8 +294,8 @@ describe('packaged Rust pdf-text worker in a real app.asar', () => {
                 expect(report.cjkPages?.[1]?.text.replace(/\s+/gu, '')).toContain(NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY);
 
                 expect(report.rtlPages).toEqual([
-                    {pageNumber: 1, text: 'السلام عليكم\nاللغة العربية جميلة'},
-                    {pageNumber: 2, text: 'הַקְדְשָה וְהַטְהֶרֶה'},
+                    { pageNumber: 1, text: 'السلام عليكم\nاللغة العربية جميلة' },
+                    { pageNumber: 2, text: 'הַקְדְשָה וְהַטְהֶרֶה' },
                 ]);
 
                 // Explicit missing, corrupt, and digest-mismatched modules must fail closed inside the worker.
@@ -310,11 +310,11 @@ describe('packaged Rust pdf-text worker in a real app.asar', () => {
 
     it('fails explicitly without escaping app.asar when packaged evb-pdf-page-ops.wasm is missing', async () => {
         const root = await mkdtemp(join(workRoot, 'missing-wasm-'));
-        const resourcesPath = await buildPackagedResources(root, {wasmMode: 'missing'});
+        const resourcesPath = await buildPackagedResources(root, { wasmMode: 'missing' });
         const cwd = join(root, 'launch-cwd');
         await mkdir(cwd);
 
-        const report = await runHarness(resourcesPath, cwd, {textPdfPath, cjkPdfPath, cmapPdfPath, rtlPdfPath});
+        const report = await runHarness(resourcesPath, cwd, { textPdfPath, cjkPdfPath, cmapPdfPath, rtlPdfPath });
 
         expect(report.pageOpsWasmPath).toBeNull();
         expect(report.error).toMatch(/evb-pdf-page-ops\.wasm was not found/u);
@@ -327,11 +327,11 @@ describe('packaged Rust pdf-text worker in a real app.asar', () => {
 
     it('fails closed when packaged evb-pdf-page-ops.wasm in app.asar.unpacked is corrupt', async () => {
         const root = await mkdtemp(join(workRoot, 'corrupt-wasm-'));
-        const resourcesPath = await buildPackagedResources(root, {wasmMode: 'corrupt'});
+        const resourcesPath = await buildPackagedResources(root, { wasmMode: 'corrupt' });
         const cwd = join(root, 'launch-cwd');
         await mkdir(cwd);
 
-        const report = await runHarness(resourcesPath, cwd, {textPdfPath, cjkPdfPath, cmapPdfPath, rtlPdfPath});
+        const report = await runHarness(resourcesPath, cwd, { textPdfPath, cjkPdfPath, cmapPdfPath, rtlPdfPath });
 
         expect(report.pageOpsWasmPath).toBe(join(resourcesPath, 'app.asar.unpacked', 'nuxt-output', 'public', 'wasm', PDF_PAGE_OPS_WASM));
         expect(report.error).toMatch(/WASM integrity check failed for page-ops: SHA-256 mismatch/u);

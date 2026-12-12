@@ -1,11 +1,11 @@
-import {describe, expect, it} from 'vitest';
-import type {TOcrTextSupersessionPolicy} from '@contracts/electronApiOcr';
-import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
-import {formatExistingTextProbeFailure} from '@ocr-core/ocrPageSelection';
-import {selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
+import { describe, expect, it } from 'vitest';
+import type { TOcrTextSupersessionPolicy } from '@contracts/electronApiOcr';
+import type { IPdfOcrPageTextVisibility } from '@contracts/pdfOcrTextVisibility';
+import { formatExistingTextProbeFailure } from '@ocr-core/ocrPageSelection';
+import { selectOcrPagesByExistingText } from '@ocr-core/selectOcrPagesByExistingText';
 
 function pages(pageNumbers: readonly number[]) {
-    return pageNumbers.map((pageNumber) => ({pageNumber, languages: ['eng']}));
+    return pageNumbers.map((pageNumber) => ({ pageNumber, languages: ['eng'] }));
 }
 
 function visibility(pageNumber: number, overrides: Partial<IPdfOcrPageTextVisibility> = {}): IPdfOcrPageTextVisibility {
@@ -38,7 +38,7 @@ function selectWithoutProbe(
         texts: new Map(),
         log: (level, message) => logs.push([level, message]),
     });
-    return {selection, logs};
+    return { selection, logs };
 }
 
 describe('OCR page selection notices', () => {
@@ -48,9 +48,9 @@ describe('OCR page selection notices', () => {
     });
 
     it('reports 500 pages scheduled without a probe as one warning and one log line', () => {
-        const pageNumbers = Array.from({length: 500}, (_, index) => index + 1);
+        const pageNumbers = Array.from({ length: 500 }, (_, index) => index + 1);
 
-        const {selection, logs} = selectWithoutProbe(pageNumbers, 'replace-all');
+        const { selection, logs } = selectWithoutProbe(pageNumbers, 'replace-all');
 
         expect(selection.pages).toHaveLength(500);
         expect(selection.diagnostics).toEqual([]);
@@ -60,7 +60,7 @@ describe('OCR page selection notices', () => {
     });
 
     it('splits skipped pages at gaps and keeps a diagnostic per page', () => {
-        const {selection, logs} = selectWithoutProbe([1, 2, 3, 5], 'missing-only');
+        const { selection, logs } = selectWithoutProbe([1, 2, 3, 5], 'missing-only');
 
         expect(selection.pages).toEqual([]);
         expect(selection.warnings).toEqual([
@@ -77,9 +77,9 @@ describe('OCR page selection notices', () => {
     });
 
     it('starts a new line where the outcome changes between neighbouring pages', () => {
-        const evbLayer = new Map([1, 2, 4].map((pageNumber) => [pageNumber, visibility(pageNumber, {evbOcrLayer: true})] as const));
+        const evbLayer = new Map([1, 2, 4].map((pageNumber) => [pageNumber, visibility(pageNumber, { evbOcrLayer: true })] as const));
 
-        const {selection} = selectWithoutProbe([1, 2, 3, 4], 'replace-evb', evbLayer);
+        const { selection } = selectWithoutProbe([1, 2, 3, 4], 'replace-evb', evbLayer);
 
         expect(selection.pages.map((page) => page.pageNumber)).toEqual([1, 2, 4]);
         expect(selection.warnings).toEqual([
@@ -97,34 +97,34 @@ describe('OCR page selection notices', () => {
             texts: new Map([[1, '']]),
         });
 
-        expect(selection).toEqual({pages: pages([1]), diagnostics: [], warnings: []});
+        expect(selection).toEqual({ pages: pages([1]), diagnostics: [], warnings: [] });
     });
 
     it('keeps a known EVB layer under missing-only when extracted text is unavailable', () => {
-        const evbLayer = new Map([[1, visibility(1, {evbOcrLayer: true})]]);
+        const evbLayer = new Map([[1, visibility(1, { evbOcrLayer: true })]]);
 
-        const {selection} = selectWithoutProbe([1], 'missing-only', evbLayer);
+        const { selection } = selectWithoutProbe([1], 'missing-only', evbLayer);
 
         expect(selection.pages).toEqual([]);
         expect(selection.warnings).toEqual(['Skipped page 1: existing-text probe was unavailable under missing-only policy']);
     });
 
     it('reports the writer refusal under replace-all when extracted text is unavailable', () => {
-        const nativeVisibility = new Map([[1, visibility(1, {unsupported: 'text clipping cannot be preserved'})]]);
+        const nativeVisibility = new Map([[1, visibility(1, { unsupported: 'text clipping cannot be preserved' })]]);
 
-        const {selection} = selectWithoutProbe([1], 'replace-all', nativeVisibility);
+        const { selection } = selectWithoutProbe([1], 'replace-all', nativeVisibility);
 
         const message = 'Skipped page 1: its existing text cannot be replaced safely (text clipping cannot be preserved)';
         expect(selection.pages).toEqual([]);
         expect(selection.warnings).toEqual([message]);
-        expect(selection.diagnostics).toEqual([{pageNumber: 1, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning', message}]);
+        expect(selection.diagnostics).toEqual([{ pageNumber: 1, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning', message }]);
     });
 
     it('schedules repair of an EVB layer in an unsupported script when English OCR runs', () => {
         const selection = selectOcrPagesByExistingText({
             pages: pages([1]),
             supersessionPolicy: 'missing-only',
-            visibility: new Map([[1, visibility(1, {evbOcrLayer: true})]]),
+            visibility: new Map([[1, visibility(1, { evbOcrLayer: true })]]),
             texts: new Map([[1, '漢字文本 日語文字']]),
         });
 
@@ -135,7 +135,7 @@ describe('OCR page selection notices', () => {
         const selection = selectOcrPagesByExistingText({
             pages: pages([1, 2]),
             supersessionPolicy: 'missing-only',
-            visibility: new Map([[2, visibility(2, {paintedText: true})]]),
+            visibility: new Map([[2, visibility(2, { paintedText: true })]]),
             texts: new Map([[2, 'Folio']]),
             textBoxes: new Map([[2, []]]),
         });
@@ -158,12 +158,12 @@ describe('OCR page selection notices', () => {
     it('uses writer visibility to distinguish a foreign hidden layer from unsafe or inconclusive pages without a probe', () => {
         const visibilityByPage = new Map<number, IPdfOcrPageTextVisibility>([
             [2, visibility(2)],
-            [3, visibility(3, {evbOcrLayer: true})],
-            [4, visibility(4, {evbOcrLayer: true, hiddenText: true})],
-            [5, visibility(5, {paintedText: true, hiddenText: true})],
-            [6, visibility(6, {hiddenText: true, uncertain: 'hidden text inside a Form XObject is not removed by OCR replacement'})],
-            [7, visibility(7, {hiddenText: true, unsupported: 'hidden text shares a content stream with an inline image'})],
-            [8, visibility(8, {hiddenText: true})],
+            [3, visibility(3, { evbOcrLayer: true })],
+            [4, visibility(4, { evbOcrLayer: true, hiddenText: true })],
+            [5, visibility(5, { paintedText: true, hiddenText: true })],
+            [6, visibility(6, { hiddenText: true, uncertain: 'hidden text inside a Form XObject is not removed by OCR replacement' })],
+            [7, visibility(7, { hiddenText: true, unsupported: 'hidden text shares a content stream with an inline image' })],
+            [8, visibility(8, { hiddenText: true })],
         ]);
 
         const missingOnly = selectWithoutProbe([1, 2, 3, 4, 5, 6, 7, 8], 'missing-only', visibilityByPage).selection;

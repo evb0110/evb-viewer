@@ -1,10 +1,10 @@
-import {execFile} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
-import {constants, promises as fs} from 'node:fs';
-import {tmpdir} from 'node:os';
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { constants, promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {contentWitness, createContentHasher} from './contentWitness';
-import type {IStoreFile, IStorePort, TExternalSource} from './storePort';
+import { contentWitness, createContentHasher } from './contentWitness';
+import type { IStoreFile, IStorePort, TExternalSource } from './storePort';
 
 const hasCode = (error: unknown, code: string) => error instanceof Error && 'code' in error && error.code === code;
 const isMissing = (error: unknown) => hasCode(error, 'ENOENT');
@@ -70,7 +70,7 @@ export async function copyNewFile(source: string, target: string) {
     if (process.platform === 'darwin') {
         await fs.lstat(target).then(
             () => {
-                throw Object.assign(new Error(`File exists: ${target}`), {code: 'EEXIST'});
+                throw Object.assign(new Error(`File exists: ${target}`), { code: 'EEXIST' });
             },
             (error: unknown) => {
                 if (!isMissing(error)) {
@@ -114,7 +114,7 @@ export async function copyNewFile(source: string, target: string) {
                         }
                     }
                 } finally {
-                    await fs.rm(stagingDir, {recursive: true, force: true}).catch(() => undefined);
+                    await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
                 }
             }
         }
@@ -130,12 +130,12 @@ export async function copyNewFile(source: string, target: string) {
 export async function copyNewWorkingFile(source: string, target: string) {
     await copyNewFile(source, target);
     try {
-        const {mode} = await fs.stat(target);
+        const { mode } = await fs.stat(target);
         if (!isOwnerReadWrite(mode)) {
             await fs.chmod(target, 0o600);
         }
     } catch (error) {
-        await fs.rm(target, {force: true}).catch(() => undefined);
+        await fs.rm(target, { force: true }).catch(() => undefined);
         throw error;
     }
 }
@@ -182,7 +182,7 @@ function nodeStoreFile(handle: fs.FileHandle): IStoreFile {
         const bytes = new Uint8Array(length);
         let done = 0;
         while (done < length) {
-            const {bytesRead} = await handle.read(bytes, done, length - done, offset + done);
+            const { bytesRead } = await handle.read(bytes, done, length - done, offset + done);
             if (bytesRead === 0) {
                 break;
             }
@@ -197,7 +197,7 @@ function nodeStoreFile(handle: fs.FileHandle): IStoreFile {
         async writeAt(offset, bytes) {
             let done = 0;
             while (done < bytes.byteLength) {
-                const {bytesWritten} = await handle.write(bytes, done, bytes.byteLength - done, offset + done);
+                const { bytesWritten } = await handle.write(bytes, done, bytes.byteLength - done, offset + done);
                 if (bytesWritten === 0) {
                     throw new Error(`Short write at ${offset + done}`);
                 }
@@ -229,7 +229,7 @@ function nodeRevisionFile(target: string, reader: fs.FileHandle): IStoreFile {
 }
 
 /** The storage port over a directory of the local file system. */
-export function createNodeStorePort(root: string, options: {windowsRetry?: INodeStoreWindowsRetryOptions} = {}): IStorePort {
+export function createNodeStorePort(root: string, options: { windowsRetry?: INodeStoreWindowsRetryOptions } = {}): IStorePort {
     const resolve = (relative: string) => {
         const segments = relative.split('/');
         if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
@@ -287,7 +287,7 @@ export function createNodeStorePort(root: string, options: {windowsRetry?: INode
                 }
                 await retryWindowsRename(() => fs.rename(temp, target), options.windowsRetry);
             } catch (error) {
-                await fs.rm(temp, {force: true}).catch(() => undefined);
+                await fs.rm(temp, { force: true }).catch(() => undefined);
                 throw error;
             }
             await syncDirectory(path.dirname(target));
@@ -317,7 +317,7 @@ export function createNodeStorePort(root: string, options: {windowsRetry?: INode
             } else {
                 await copyNewWorkingFile(file, target);
             }
-            await fs.rm(file, {force: true});
+            await fs.rm(file, { force: true });
             const handle = await fs.open(target, 'r+');
             try {
                 await handle.sync();
@@ -326,6 +326,6 @@ export function createNodeStorePort(root: string, options: {windowsRetry?: INode
             }
             await syncDirectory(path.dirname(target));
         },
-        remove: (file) => fs.rm(resolve(file), {recursive: true, force: true}),
+        remove: (file) => fs.rm(resolve(file), { recursive: true, force: true }),
     };
 }

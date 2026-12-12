@@ -1,6 +1,6 @@
-import {afterEach, describe, expect, it} from 'vitest';
-import {requireEpochMs} from '@contracts/timestamps';
-import {requireJobId} from '@contracts/shared';
+import { afterEach, describe, expect, it } from 'vitest';
+import { requireEpochMs } from '@contracts/timestamps';
+import { requireJobId } from '@contracts/shared';
 import {
     createScanCleanupDetectionSessionCache,
     discardScanCleanupDetectionStateForAliases,

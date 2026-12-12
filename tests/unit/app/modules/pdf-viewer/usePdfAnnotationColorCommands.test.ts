@@ -1,10 +1,10 @@
-import {describe, expect, it, vi} from 'vitest';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
-import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {updateAnnotationColor} from '@app/modules/pdf-viewer/annotations/updateAnnotationColor';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
+import { describe, expect, it, vi } from 'vitest';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { updateAnnotationColor } from '@app/modules/pdf-viewer/annotations/updateAnnotationColor';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
 
 function createComment(appAnnotationId: string): IAnnotationCommentSummary {
     return {

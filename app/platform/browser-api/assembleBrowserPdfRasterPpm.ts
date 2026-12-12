@@ -1,5 +1,5 @@
-import {BROWSER_PDF_RENDER_TILE_PX, type IBrowserPdfRasterTiles} from '@contracts/browserPdfRaster';
-import {createPpmRaster, writePpmTile} from '@ocr-core/ppmRaster';
+import { BROWSER_PDF_RENDER_TILE_PX, type IBrowserPdfRasterTiles } from '@contracts/browserPdfRaster';
+import { createPpmRaster, writePpmTile } from '@ocr-core/ppmRaster';
 
 /**
  * Reads painted tiles back into one RGB-on-white binary PPM, in the worker
@@ -15,7 +15,7 @@ export function assembleBrowserPdfRasterPpm(image: IBrowserPdfRasterTiles) {
         image.tiles.forEach((tile, index) => {
             canvas.width = tile.width;
             canvas.height = tile.height;
-            const context = canvas.getContext('2d', {willReadFrequently: true});
+            const context = canvas.getContext('2d', { willReadFrequently: true });
             if (!context) {
                 throw new Error('Raster canvas context is unavailable');
             }

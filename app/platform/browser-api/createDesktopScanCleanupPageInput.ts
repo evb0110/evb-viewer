@@ -1,12 +1,12 @@
-import {AnnotationMode, type IPdfPage} from '@app/types/pdfDocument';
-import {openRangePdfDocument} from '@app/platform/browser-api/openRangePdfDocument';
-import {createBrowserPdfBoxRaster, renderBrowserPdfRaster} from '@app/platform/browser-api/browserPdfRaster';
+import { AnnotationMode, type IPdfPage } from '@app/types/pdfDocument';
+import { openRangePdfDocument } from '@app/platform/browser-api/openRangePdfDocument';
+import { createBrowserPdfBoxRaster, renderBrowserPdfRaster } from '@app/platform/browser-api/browserPdfRaster';
 import {
     BrowserScanCleanupEngineError,
     type IPageRaster,
     type IScanCleanupPreviewPageInput,
 } from '@app/platform/browser-api/browserScanCleanupJob';
-import type {IBrowserSourceMrcLayers} from '@app/platform/browser-api/browserScanCleanupMrcLayers';
+import type { IBrowserSourceMrcLayers } from '@app/platform/browser-api/browserScanCleanupMrcLayers';
 import {
     buildScanCleanupRasterCacheKey,
     createBrowserScanCleanupRasterCache,
@@ -20,8 +20,8 @@ import {
     createScanCleanupRendererPreview,
     type IScanCleanupRendererPreviewOwner,
 } from '@app/platform/browser-api/createScanCleanupRendererPreview';
-import {runWithRendererHeavyWork, type IRendererHeavyWorkHold} from '@app/platform/browser-api/rendererHeavyWork';
-import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
+import { runWithRendererHeavyWork, type IRendererHeavyWorkHold } from '@app/platform/browser-api/rendererHeavyWork';
+import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
 import {
     PDF_RASTER_DEFAULT_MAX_AGGREGATE_READ_BYTES,
     PDF_RASTER_DEFAULT_MAX_SINGLE_RANGE_SPAN_BYTES,
@@ -40,11 +40,11 @@ import {
     SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
     SCAN_CLEANUP_PREVIEW_MAX_PPM_BYTES,
 } from '@contracts/scan-cleanup/previewPageInput';
-import {deserializeScanCleanupDocumentCanvasAccumulator} from '@evb/scan-cleanup/core/policy/documentCanvas';
-import {composeScanCleanupHostRasterRoi, resolveScanCleanupHostPageGeometry} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
-import {resolveSourceMrcLayerRejection} from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
-import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
-import {normalizePdfPageRotation, normalizePdfUserUnit} from '@pdf-core/popplerPageGeometry';
+import { deserializeScanCleanupDocumentCanvasAccumulator } from '@evb/scan-cleanup/core/policy/documentCanvas';
+import { composeScanCleanupHostRasterRoi, resolveScanCleanupHostPageGeometry } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import { resolveSourceMrcLayerRejection } from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
+import type { IPdfPageSize } from '@evb/scan-cleanup/core/types';
+import { normalizePdfPageRotation, normalizePdfUserUnit } from '@pdf-core/popplerPageGeometry';
 
 import {
     getDesktopScanCleanupPdfPageBorrow,
@@ -52,7 +52,7 @@ import {
     type IScanCleanupBorrowedPdfPage,
     type IScanCleanupPdfPageBorrow,
 } from '@app/utils/desktopScanCleanupPdfPageBorrow';
-export {registerDesktopScanCleanupPdfPageBorrow, type IScanCleanupBorrowedPdfPage, type IScanCleanupPdfPageBorrow};
+export { registerDesktopScanCleanupPdfPageBorrow, type IScanCleanupBorrowedPdfPage, type IScanCleanupPdfPageBorrow };
 
 // Keep at most the selected page's working inputs (~24 MiB = two 4 MP P6 rasters).
 const DESKTOP_SELECTED_PAGE_RASTER_CACHE_BYTES = 2 * SCAN_CLEANUP_PREVIEW_MAX_PPM_BYTES;
@@ -90,7 +90,7 @@ async function probeBorrowedPdfPageSize(input: {
         const rawView =
             Array.isArray(borrowed.page.view) && borrowed.page.view.length === 4
                 ? borrowed.page.view
-                : borrowed.page.getViewport({scale: 1}).viewBox;
+                : borrowed.page.getViewport({ scale: 1 }).viewBox;
         if (
             !Array.isArray(rawView) ||
             rawView.length !== 4 ||
@@ -108,7 +108,7 @@ async function probeBorrowedPdfPageSize(input: {
         const rawUserUnit =
             typeof borrowed.page.userUnit === 'number' && Number.isFinite(borrowed.page.userUnit) && borrowed.page.userUnit > 0
                 ? borrowed.page.userUnit
-                : borrowed.page.getViewport({scale: 1}).userUnit;
+                : borrowed.page.getViewport({ scale: 1 }).userUnit;
         return {
             pageNumber: input.pageNumber,
             xPoints,
@@ -163,13 +163,13 @@ function addUniqueByteInterval(intervals: IRangeInterval[], start: number, end: 
     if (added === 0) {
         return 0;
     }
-    intervals.push({start, end});
+    intervals.push({ start, end });
     intervals.sort((left, right) => left.start - right.start);
     const merged: IRangeInterval[] = [];
     for (const interval of intervals) {
         const last = merged[merged.length - 1];
         if (!last || interval.start > last.end) {
-            merged.push({...interval});
+            merged.push({ ...interval });
         } else {
             last.end = Math.max(last.end, interval.end);
         }
@@ -184,7 +184,7 @@ async function paintBorrowedPdfPage(input: {
     dpi: number;
     maxPixels: number;
     signal: AbortSignal;
-    region?: {x: number; y: number; width: number; height: number} | undefined;
+    region?: { x: number; y: number; width: number; height: number } | undefined;
     assertCurrent: () => void;
 }): Promise<IPageRaster> {
     input.signal.throwIfAborted();
@@ -192,7 +192,7 @@ async function paintBorrowedPdfPage(input: {
     const renderBox = input.pageSize.renderBox === 'mediabox' ? 'mediabox' : 'cropbox';
     const plan = resolveScanCleanupHostPageGeometry(input.pageSize, input.dpi, renderBox);
     const composed = composeScanCleanupHostRasterRoi(plan, input.region);
-    const {viewport, ...box} = createBrowserPdfBoxRaster(
+    const { viewport, ...box } = createBrowserPdfBoxRaster(
         input.page,
         {
             ...plan.box,
@@ -225,16 +225,16 @@ async function paintBorrowedPdfPage(input: {
             : (
                   await runBrowserScanCleanupWorkerRequest(
                       'assemble-raster',
-                      {image: painted.image},
+                      { image: painted.image },
                       input.signal,
                       undefined,
                       undefined,
                       undefined,
-                      {keepWarmOnCancel: false},
+                      { keepWarmOnCancel: false },
                   )
               ).ppm;
     input.assertCurrent();
-    return {ppm, width: box.width, height: box.height, dpi: plan.physicalDpi};
+    return { ppm, width: box.width, height: box.height, dpi: plan.physicalDpi };
 }
 
 /**
@@ -249,7 +249,7 @@ async function renderOffCropMediaViewPage(input: {
     dpi: number;
     maxPixels: number;
     signal: AbortSignal;
-    region?: {x: number; y: number; width: number; height: number} | undefined;
+    region?: { x: number; y: number; width: number; height: number } | undefined;
     assertCurrent: () => void;
     rangeLimits?: IDesktopMediaViewRangeLimits | undefined;
 }): Promise<IPageRaster> {
@@ -263,7 +263,7 @@ async function renderOffCropMediaViewPage(input: {
     const maxUniqueRangeBytes = input.rangeLimits?.maxUniqueRangeBytes ?? PDF_RASTER_DEFAULT_MAX_UNIQUE_RANGE_BYTES;
     const maxSingleRangeSpanBytes = input.rangeLimits?.maxSingleRangeSpanBytes ?? PDF_RASTER_DEFAULT_MAX_SINGLE_RANGE_SPAN_BYTES;
 
-    const {byteLength} = input.mediaView;
+    const { byteLength } = input.mediaView;
     let aggregateReadBytes = 0;
     let uniqueReadBytes = 0;
     const uniqueIntervals: IRangeInterval[] = [];
@@ -274,7 +274,7 @@ async function renderOffCropMediaViewPage(input: {
                 `Derived media-view aggregate read bytes (${String(aggregateReadBytes + length)}) exceeded cap (${String(maxAggregateReadBytes)})`,
             );
         }
-        const provisional = uniqueIntervals.map((interval) => ({...interval}));
+        const provisional = uniqueIntervals.map((interval) => ({ ...interval }));
         const uniqueDelta = addUniqueByteInterval(provisional, offset, offset + length);
         if (uniqueReadBytes + uniqueDelta > maxUniqueRangeBytes) {
             throw new RangeError(
@@ -304,7 +304,7 @@ async function renderOffCropMediaViewPage(input: {
         input.assertCurrent();
         const page = await pdfDocument.getPage(input.pageSize.pageNumber);
         try {
-            return await paintBorrowedPdfPage({...input, page});
+            return await paintBorrowedPdfPage({ ...input, page });
         } finally {
             page.cleanup();
         }
@@ -340,7 +340,7 @@ export function createDesktopScanCleanupRendererPreview(
     };
 
     return createScanCleanupRendererPreview({
-        runHeavy: options.runHeavy ?? ((signal, work) => runWithRendererHeavyWork('scan-cleanup-preview', {signal}, work)),
+        runHeavy: options.runHeavy ?? ((signal, work) => runWithRendererHeavyWork('scan-cleanup-preview', { signal }, work)),
 
         onInvalidateRef: (ref) => {
             selectedPageCache.invalidateByRef(ref);
@@ -377,16 +377,16 @@ export function createDesktopScanCleanupRendererPreview(
                 leaseGeneration,
                 pageNumber: request.pageNumber,
                 options: request.options,
-                ...(request.layoutByPage === undefined ? {} : {layoutByPage: request.layoutByPage}),
-                ...(request.layoutDetectionComplete === undefined ? {} : {layoutDetectionComplete: request.layoutDetectionComplete}),
-                ...(request.detectionResultStoreId === undefined ? {} : {detectionResultStoreId: request.detectionResultStoreId}),
-                ...(request.pagePlanEvidenceByPage === undefined ? {} : {pagePlanEvidenceByPage: request.pagePlanEvidenceByPage}),
-                ...(request.pagePlanEvidence === undefined ? {} : {pagePlanEvidence: request.pagePlanEvidence}),
-                ...(request.sourcePageMetadata === undefined ? {} : {sourcePageMetadata: request.sourcePageMetadata}),
-                ...(request.detail === undefined ? {} : {detail: true}),
+                ...(request.layoutByPage === undefined ? {} : { layoutByPage: request.layoutByPage }),
+                ...(request.layoutDetectionComplete === undefined ? {} : { layoutDetectionComplete: request.layoutDetectionComplete }),
+                ...(request.detectionResultStoreId === undefined ? {} : { detectionResultStoreId: request.detectionResultStoreId }),
+                ...(request.pagePlanEvidenceByPage === undefined ? {} : { pagePlanEvidenceByPage: request.pagePlanEvidenceByPage }),
+                ...(request.pagePlanEvidence === undefined ? {} : { pagePlanEvidence: request.pagePlanEvidence }),
+                ...(request.sourcePageMetadata === undefined ? {} : { sourcePageMetadata: request.sourcePageMetadata }),
+                ...(request.detail === undefined ? {} : { detail: true }),
             };
 
-            const facts = await getPreviewPageFacts(factsRequest, {signal});
+            const facts = await getPreviewPageFacts(factsRequest, { signal });
             signal.throwIfAborted();
             if (facts.status === 'unavailable') {
                 if (facts.reason === 'tools-unavailable') {
@@ -410,8 +410,8 @@ export function createDesktopScanCleanupRendererPreview(
 
             const plannedRequest: IScanCleanupPreviewRequest = {
                 ...request,
-                ...(facts.pagePlanEvidence === undefined ? {} : {pagePlanEvidence: facts.pagePlanEvidence}),
-                ...(facts.sourcePageMetadata === undefined ? {} : {sourcePageMetadata: facts.sourcePageMetadata}),
+                ...(facts.pagePlanEvidence === undefined ? {} : { pagePlanEvidence: facts.pagePlanEvidence }),
+                ...(facts.sourcePageMetadata === undefined ? {} : { sourcePageMetadata: facts.sourcePageMetadata }),
             };
 
             const pageSize: IPdfPageSize =
@@ -475,7 +475,7 @@ export function createDesktopScanCleanupRendererPreview(
                         : null;
                     const cached = cacheKey === null ? null : selectedPageCache.get(cacheKey);
                     if (cached !== null) {
-                        const {width, height} = cached.raster;
+                        const { width, height } = cached.raster;
                         if (
                             width > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
                             height > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
@@ -499,9 +499,9 @@ export function createDesktopScanCleanupRendererPreview(
                         ...commonPlaneIdentity,
                         physicalDpi: dpi,
                         renderBox: targetPageSize.renderBox === 'mediabox' ? 'mediabox' : 'cropbox',
-                        ...(region === undefined ? {} : {roi: region}),
+                        ...(region === undefined ? {} : { roi: region }),
                     };
-                    const exactResult = await readPreviewSourcePlane(exactRequest, {signal: rasterSignal});
+                    const exactResult = await readPreviewSourcePlane(exactRequest, { signal: rasterSignal });
                     rasterSignal.throwIfAborted();
                     if (exactResult.kind !== 'exactRaster') {
                         throw new Error('Unexpected scan-cleanup preview source-plane response kind');
@@ -542,7 +542,7 @@ export function createDesktopScanCleanupRendererPreview(
                                         offset,
                                         length,
                                     },
-                                    {signal: rangeSignal},
+                                    { signal: rangeSignal },
                                 );
                                 if (rangeResult.kind !== 'mediaViewRange') {
                                     throw new Error('Unexpected scan-cleanup media-view range response kind');
@@ -606,7 +606,7 @@ export function createDesktopScanCleanupRendererPreview(
                             ...commonPlaneIdentity,
                             renderBox: targetPageSize.renderBox === 'mediabox' ? 'mediabox' : 'cropbox',
                         },
-                        {signal: mrcSignal},
+                        { signal: mrcSignal },
                     );
                     mrcSignal.throwIfAborted();
                     if (mrcResult.kind !== 'mrc') {

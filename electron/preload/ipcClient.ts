@@ -1,24 +1,24 @@
-import {getErrorMessage} from '@electron/utils/error';
-import type {IpcRenderer, IpcRendererEvent} from 'electron';
-import type {TMenuEventUnsubscribe} from '@contracts/electronApiCommon';
-import type {IIpcInvokeSpec} from '@contracts/ipcMain';
-import type {TPlatformFeatureByKey} from '@contracts/platformApiDescriptor';
-import type {TFeatureCapability, TFeatureDirectBindings, TPlatformIpcAbortSubscription} from '@contracts/platformFeature';
-import type {IPlatformFeatureTransport, TPlatformFeatureKey} from '@contracts/platformFeatureTransport';
-import {createRequestId} from '@contracts/shared';
-import {isAbortError} from '@contracts/isAbortError';
-import {isRecord} from '@contracts/runtimeGuards';
-import {CORE_IPC_SEND_CHANNELS, IPC_INVOKE_CANCEL_REASON_FIELD, IPC_INVOKE_REQUEST_ID_FIELD} from '@electron/platform-ipc/coreContract';
-import {PRELOAD_METHOD_ARG_MAPPERS, toPlainIpcValue} from '@electron/preload/preloadMethodArgMappers';
+import { getErrorMessage } from '@electron/utils/error';
+import type { IpcRenderer, IpcRendererEvent } from 'electron';
+import type { TMenuEventUnsubscribe } from '@contracts/electronApiCommon';
+import type { IIpcInvokeSpec } from '@contracts/ipcMain';
+import type { TPlatformFeatureByKey } from '@contracts/platformApiDescriptor';
+import type { TFeatureCapability, TFeatureDirectBindings, TPlatformIpcAbortSubscription } from '@contracts/platformFeature';
+import type { IPlatformFeatureTransport, TPlatformFeatureKey } from '@contracts/platformFeatureTransport';
+import { createRequestId } from '@contracts/shared';
+import { isAbortError } from '@contracts/isAbortError';
+import { isRecord } from '@contracts/runtimeGuards';
+import { CORE_IPC_SEND_CHANNELS, IPC_INVOKE_CANCEL_REASON_FIELD, IPC_INVOKE_REQUEST_ID_FIELD } from '@electron/platform-ipc/coreContract';
+import { PRELOAD_METHOD_ARG_MAPPERS, toPlainIpcValue } from '@electron/preload/preloadMethodArgMappers';
 
-type TNoArgEventChannel<TEventMap extends {[TChannel in keyof TEventMap]: unknown}> = Extract<
+type TNoArgEventChannel<TEventMap extends { [TChannel in keyof TEventMap]: unknown }> = Extract<
     {
         [TChannel in keyof TEventMap]: TEventMap[TChannel] extends undefined ? TChannel : never;
     }[keyof TEventMap],
     string
 >;
 
-type TPayloadEventChannel<TEventMap extends {[TChannel in keyof TEventMap]: unknown}> = Exclude<
+type TPayloadEventChannel<TEventMap extends { [TChannel in keyof TEventMap]: unknown }> = Exclude<
     Extract<keyof TEventMap, string>,
     TNoArgEventChannel<TEventMap>
 >;
@@ -70,7 +70,7 @@ function logDecodedEventValidationFailure(
             data: {
                 channel,
                 decoderError: decoderErrorMessage,
-                ...(suppressedCount === 0 ? {} : {suppressedCount}),
+                ...(suppressedCount === 0 ? {} : { suppressedCount }),
             },
         });
     } catch {
@@ -115,7 +115,7 @@ export async function invokeWithChannelContext<TResult>(
     const timed = typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0;
     const requestId = timed || options?.subscribeToAbort ? createRequestId('ipc-invoke') : null;
     try {
-        const invokeArgs = requestId === null ? args : [...args, {[IPC_INVOKE_REQUEST_ID_FIELD]: requestId}];
+        const invokeArgs = requestId === null ? args : [...args, { [IPC_INVOKE_REQUEST_ID_FIELD]: requestId }];
         const invokePromise = ipcRenderer.invoke(channel, ...invokeArgs) as Promise<TResult>;
         if (requestId === null) {
             return await invokePromise;
@@ -133,7 +133,7 @@ export async function invokeWithChannelContext<TResult>(
                                       [IPC_INVOKE_REQUEST_ID_FIELD]: requestId,
                                       [IPC_INVOKE_CANCEL_REASON_FIELD]: 'timeout',
                                   }
-                                : {[IPC_INVOKE_REQUEST_ID_FIELD]: requestId},
+                                : { [IPC_INVOKE_REQUEST_ID_FIELD]: requestId },
                         );
                     } catch {
                         // Preserve cancellation identity while the transport is closing.
@@ -160,7 +160,7 @@ export async function invokeWithChannelContext<TResult>(
     }
 }
 
-export function createIpcInvoker<TMap extends {[TChannel in keyof TMap]: IIpcInvokeSpec}>(
+export function createIpcInvoker<TMap extends { [TChannel in keyof TMap]: IIpcInvokeSpec }>(
     ipcRenderer: Pick<IpcRenderer, 'invoke' | 'send'>,
     options?: IIpcInvokerOptions<Extract<keyof TMap, string>>,
 ) {
@@ -169,7 +169,7 @@ export function createIpcInvoker<TMap extends {[TChannel in keyof TMap]: IIpcInv
     };
 }
 
-export function createTypedIpcEventSubscriber<TEventMap extends {[TChannel in keyof TEventMap]: unknown}>(
+export function createTypedIpcEventSubscriber<TEventMap extends { [TChannel in keyof TEventMap]: unknown }>(
     ipcRenderer: Partial<Pick<IpcRenderer, 'on' | 'removeListener' | 'send'>>,
 ) {
     type TEventCallback = (event: IpcRendererEvent, payload: unknown) => void;
@@ -285,11 +285,11 @@ export function createPlatformFeaturePreloadClient<TKey extends TPlatformFeature
             invokeTimeoutMsByChannel[entry.channel] = entry.timeoutMs;
         }
     }
-    const baseInvokeOptions = invokeTimeoutMsByChannel ? {invokeTimeoutMsByChannel} : undefined;
+    const baseInvokeOptions = invokeTimeoutMsByChannel ? { invokeTimeoutMsByChannel } : undefined;
     const isScanCleanupFeature = transport.key === 'scanCleanup';
     const client: Record<string, unknown> = {};
     const untypedDirectBindings = directBindings as Record<string, (...args: unknown[]) => unknown> | undefined;
-    const eventEntries: Array<[string, {readonly event: string; readonly subscription?: string}]> = [];
+    const eventEntries: Array<[string, { readonly event: string; readonly subscription?: string }]> = [];
 
     for (const [name, entry] of Object.entries(transport.members)) {
         if (typeof entry === 'object' && 'event' in entry) {
@@ -320,7 +320,7 @@ export function createPlatformFeaturePreloadClient<TKey extends TPlatformFeature
                 if (localArgs === publicArgs) {
                     localArgs = publicArgs.slice();
                 }
-                const {signal, ...options} = value;
+                const { signal, ...options } = value;
                 subscribeToAbort = signal as TPlatformIpcAbortSubscription;
                 localArgs[index] = options;
             }
@@ -336,7 +336,7 @@ export function createPlatformFeaturePreloadClient<TKey extends TPlatformFeature
                           invokeTimeoutMsByChannel,
                           subscribeToAbort,
                       }
-                    : {subscribeToAbort}
+                    : { subscribeToAbort }
                 : baseInvokeOptions;
             return invokeWithChannelContext(ipcRenderer, channel, wireArgs, invokeOptions);
         };
@@ -346,7 +346,7 @@ export function createPlatformFeaturePreloadClient<TKey extends TPlatformFeature
         const eventSubscriber = sharedEventSubscriber ?? createTypedIpcEventSubscriber<Record<string, unknown>>(ipcRenderer);
         let requestedSubscriptions: Set<string> | undefined;
         let pendingSubscriptions: Set<string> | undefined;
-        for (const [name, {event: channel, subscription}] of eventEntries) {
+        for (const [name, { event: channel, subscription }] of eventEntries) {
             client[name] = (callback: (payload: unknown) => void) => {
                 const unsubscribe = eventSubscriber.onPayloadUnchecked(channel, callback);
                 if (subscription !== undefined) {

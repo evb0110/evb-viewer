@@ -1,8 +1,8 @@
-import type {IElectronBridgeWindow, TRawElectronBridgeHandle} from '@app/types/electron';
-import type {IElectronAPI} from '@contracts/electronApi';
-import {PLATFORM_FEATURE_REGISTRY} from '@contracts/platformApiDescriptor';
-import type {TAnyDefinedPlatformFeature, TPlatformIpcAbortSubscription} from '@contracts/platformFeature';
-import {isRecord} from '@contracts/runtimeGuards';
+import type { IElectronBridgeWindow, TRawElectronBridgeHandle } from '@app/types/electron';
+import type { IElectronAPI } from '@contracts/electronApi';
+import { PLATFORM_FEATURE_REGISTRY } from '@contracts/platformApiDescriptor';
+import type { TAnyDefinedPlatformFeature, TPlatformIpcAbortSubscription } from '@contracts/platformFeature';
+import { isRecord } from '@contracts/runtimeGuards';
 
 const rendererApis = new WeakMap<TRawElectronBridgeHandle, IElectronAPI>();
 
@@ -12,12 +12,12 @@ function adaptIpcMethod(invoke: (...args: unknown[]) => unknown) {
         if (!isRecord(options) || !(options.signal instanceof AbortSignal)) {
             return invoke(...args);
         }
-        const {signal} = options;
+        const { signal } = options;
         if (signal.aborted) {
             throw new DOMException('IPC invoke aborted', 'AbortError');
         }
         const subscribe: TPlatformIpcAbortSubscription = (onAbort) => {
-            signal.addEventListener('abort', onAbort, {once: true});
+            signal.addEventListener('abort', onAbort, { once: true });
             if (signal.aborted) {
                 onAbort();
             }
@@ -45,7 +45,7 @@ function adaptIpcMethod(invoke: (...args: unknown[]) => unknown) {
 }
 
 function adaptElectronPlatformApi(api: TRawElectronBridgeHandle): IElectronAPI {
-    const adapted: object = {...api};
+    const adapted: object = { ...api };
     if (isRecord(adapted)) {
         for (const feature of PLATFORM_FEATURE_REGISTRY as readonly TAnyDefinedPlatformFeature[]) {
             let capability: Record<string, unknown> = adapted;
@@ -54,7 +54,7 @@ function adaptElectronPlatformApi(api: TRawElectronBridgeHandle): IElectronAPI {
                 if (!isRecord(child)) {
                     break;
                 }
-                const copy = {...child};
+                const copy = { ...child };
                 capability[segment] = copy;
                 capability = copy;
             }

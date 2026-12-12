@@ -3,17 +3,17 @@ import type * as TEmbedBookmarksModule from '@electron/features/djvu/main/embedB
 import type * as TPdfExportModule from '@electron/features/djvu/main/pdfExport';
 import type * as TViewingModule from '@electron/features/djvu/main/viewing';
 
-import type {TRegisteredHandler} from '@tests/unit/electron/helpers/ipcRegistryHarness';
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync} from 'fs';
-import {tmpdir} from 'os';
-import {join} from 'path';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {DJVU_PLATFORM_FEATURE} from '@contracts/djvuPlatformFeature';
-import {PLATFORM_FEATURE_TRANSPORTS} from '@contracts/platformFeatureTransport';
-import {requireJobId, requireRequestId} from '@contracts/shared';
+import type { TRegisteredHandler } from '@tests/unit/electron/helpers/ipcRegistryHarness';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DJVU_PLATFORM_FEATURE } from '@contracts/djvuPlatformFeature';
+import { PLATFORM_FEATURE_TRANSPORTS } from '@contracts/platformFeatureTransport';
+import { requireJobId, requireRequestId } from '@contracts/shared';
 import * as v from 'valibot';
-import {registerPlatformFeatureHandlers} from '@electron/platform-ipc/validatedIpcRegistrar';
-import {createDeferred, createTestEventSender} from '@tests/helpers/electronEventEmitterHarness';
+import { registerPlatformFeatureHandlers } from '@electron/platform-ipc/validatedIpcRegistrar';
+import { createDeferred, createTestEventSender } from '@tests/helpers/electronEventEmitterHarness';
 
 const mocks = vi.hoisted(() => ({
     handlers: new Map<string, TRegisteredHandler>(),
@@ -61,7 +61,7 @@ vi.mock('electron', () => ({
         isPackaged: false,
         getPath: vi.fn(() => '/tmp'),
     },
-    BrowserWindow: {fromWebContents: vi.fn(() => null)},
+    BrowserWindow: { fromWebContents: vi.fn(() => null) },
     ipcMain: {
         handle: (channel: string, handler: TRegisteredHandler) => {
             mocks.ipcHandle(channel, handler);
@@ -70,7 +70,7 @@ vi.mock('electron', () => ({
     },
 }));
 
-vi.mock('@electron/features/djvu/main/estimateSizes', () => ({estimateSizes: mocks.estimateSizes}));
+vi.mock('@electron/features/djvu/main/estimateSizes', () => ({ estimateSizes: mocks.estimateSizes }));
 vi.mock('@electron/features/djvu/main/metadata', () => ({
     getDjvuPageCount: mocks.getDjvuPageCount,
     getDjvuResolution: mocks.getDjvuResolution,
@@ -92,8 +92,8 @@ vi.mock('@electron/features/djvu/main/viewing', async (importOriginal) => ({
     releaseDjvuViewingPath: mocks.releaseDjvuViewingPath,
     cleanupDjvuTempPdfPath: mocks.cleanupDjvuTempPdfPath,
 }));
-vi.mock('@electron/features/djvu/main/djvuArtifactManifest', () => ({pruneStaleDjvuArtifactJobs: mocks.pruneStaleDjvuArtifactJobs}));
-vi.mock('@electron/recentFiles', () => ({getRecentFiles: mocks.getRecentFiles}));
+vi.mock('@electron/features/djvu/main/djvuArtifactManifest', () => ({ pruneStaleDjvuArtifactJobs: mocks.pruneStaleDjvuArtifactJobs }));
+vi.mock('@electron/recentFiles', () => ({ getRecentFiles: mocks.getRecentFiles }));
 vi.mock('@electron/features/djvu/main/pagePreview', () => ({
     DJVU_PAGE_SIZE_ARRAY_MAX_PAGES: 10_000,
     getDjvuPageSourceInfoForViewing: mocks.getDjvuPageSourceInfoForViewing,
@@ -112,7 +112,7 @@ vi.mock('@electron/features/djvu/main/textSearch', () => ({
     detectDjvuHasText: mocks.detectDjvuHasText,
     readDjvuPageText: mocks.readDjvuPageText,
 }));
-vi.mock('@electron/utils/sendPlatformEvent', () => ({sendPlatformEvent: mocks.sendPlatformEvent}));
+vi.mock('@electron/utils/sendPlatformEvent', () => ({ sendPlatformEvent: mocks.sendPlatformEvent }));
 vi.mock('@electron/utils/printHandoff', () => ({
     PRINT_DJVU_TEMP_PREFIX: 'evb-djvu-print-',
     printManagedTempPdfPath: mocks.printManagedTempPdfPath,
@@ -147,8 +147,8 @@ vi.mock('@electron/utils/createLogger', () => ({
         error: vi.fn(),
     }),
 }));
-const {default: prepareDjvuMainBindings} = await import('@electron/features/djvu/mainBindings');
-const {configureMainJobBroker, mainJobBroker} = await import('@electron/resources/jobBroker');
+const { default: prepareDjvuMainBindings } = await import('@electron/features/djvu/mainBindings');
+const { configureMainJobBroker, mainJobBroker } = await import('@electron/resources/jobBroker');
 
 function registerDjvuIpcAdapter() {
     registerPlatformFeatureHandlers(
@@ -173,7 +173,7 @@ configureMainJobBroker({
 });
 
 function createIpcEvent(senderId: number) {
-    return {sender: createTestEventSender(senderId, mocks.senderSend)};
+    return { sender: createTestEventSender(senderId, mocks.senderSend) };
 }
 
 function getHandler(channel: string) {
@@ -191,7 +191,7 @@ interface IPreviewResult {
 }
 
 function createPendingPreviews(count: number) {
-    const previews = Array.from({length: count}, () => createDeferred<IPreviewResult>());
+    const previews = Array.from({ length: count }, () => createDeferred<IPreviewResult>());
     previews.forEach((preview) => mocks.renderDjvuPagePreview.mockReturnValueOnce(preview.promise));
     return previews;
 }
@@ -219,12 +219,12 @@ describe('registerDjvuIpcAdapter', () => {
         mocks.getDjvuMetadata.mockResolvedValue({});
         mocks.readDjvuPageText.mockResolvedValue('');
         mocks.estimateSizes.mockReturnValue([]);
-        mocks.handleDjvuConvertToPdf.mockResolvedValue({success: true});
-        mocks.handleDjvuCancel.mockResolvedValue({canceled: true});
-        mocks.handleDjvuOpenForViewing.mockResolvedValue({success: true});
+        mocks.handleDjvuConvertToPdf.mockResolvedValue({ success: true });
+        mocks.handleDjvuCancel.mockResolvedValue({ canceled: true });
+        mocks.handleDjvuOpenForViewing.mockResolvedValue({ success: true });
         mocks.cancelConversion.mockResolvedValue(true);
         mocks.convertDjvuToPdfFile.mockReset();
-        mocks.withDjvuNativeResourceLease.mockImplementation(async (options: {task: () => Promise<unknown>}) => options.task());
+        mocks.withDjvuNativeResourceLease.mockImplementation(async (options: { task: () => Promise<unknown> }) => options.task());
         mocks.isAllowedDjvuViewingPath.mockReturnValue(true);
         mocks.getDjvuPageSizesForViewing.mockResolvedValue([
             {
@@ -269,7 +269,7 @@ describe('registerDjvuIpcAdapter', () => {
             writeFileSync(realPath, new Uint8Array([1]));
             symlinkSync(realPath, symlinkPath);
 
-            const {allowOpenPath} = await import('@electron/file-access/openPathCapabilities');
+            const { allowOpenPath } = await import('@electron/file-access/openPathCapabilities');
             const event = createIpcEvent(1);
             allowOpenPath(symlinkPath, event.sender as never);
             registerDjvuIpcAdapter();
@@ -298,7 +298,7 @@ describe('registerDjvuIpcAdapter', () => {
             const realPath = join(tempRoot, 'real.djvu');
             writeFileSync(realPath, new Uint8Array([1]));
 
-            const {allowOpenPath} = await import('@electron/file-access/openPathCapabilities');
+            const { allowOpenPath } = await import('@electron/file-access/openPathCapabilities');
             const event = createIpcEvent(1);
             allowOpenPath(realPath, event.sender as never);
             mocks.isAllowedDjvuViewingPath.mockReturnValue(false);
@@ -321,7 +321,7 @@ describe('registerDjvuIpcAdapter', () => {
         try {
             const realPath = join(tempRoot, 'real.djvu');
             writeFileSync(realPath, new Uint8Array([1]));
-            const {allowOpenPath} = await import('@electron/file-access/openPathCapabilities');
+            const { allowOpenPath } = await import('@electron/file-access/openPathCapabilities');
             const event = createIpcEvent(1);
             allowOpenPath(realPath, event.sender as never);
             mocks.readDjvuPageText.mockResolvedValue('Native page text');
@@ -407,7 +407,7 @@ describe('registerDjvuIpcAdapter', () => {
         const requested = `${sibling}\u00a0`;
         writeFileSync(sibling, 'one page');
         writeFileSync(requested, 'two pages');
-        const {requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
+        const { requireOpenPath } = await import('@electron/file-access/openPathCapabilities');
         const event = createIpcEvent(101);
         registerDjvuIpcAdapter();
         mocks.getDjvuPageSourceInfoForViewing.mockImplementation(async (path: string) => ({
@@ -437,7 +437,7 @@ describe('registerDjvuIpcAdapter', () => {
                     timestamp: 1,
                 },
             ]);
-            await expect(getHandler('djvu:getPageSourceInfo')(event, requested, 1)).resolves.toMatchObject({pageCount: 2});
+            await expect(getHandler('djvu:getPageSourceInfo')(event, requested, 1)).resolves.toMatchObject({ pageCount: 2 });
             expect(() => requireOpenPath(requested, event.sender as never)).toThrow('Path not allowed');
         } finally {
             mocks.getDjvuPageSourceInfoForViewing.mockReset();
@@ -452,15 +452,15 @@ describe('registerDjvuIpcAdapter', () => {
         const directory = mkdtempSync(join(tmpdir(), 'evb-djvu-read-identity-'));
         const sibling = join(directory, 'edge.djvu');
         const requested = `${sibling}\u00a0`;
-        const {allowOpenPathsForOwnerId} = await import('@electron/file-access/openPathCapabilities');
-        const {handleFileRead, handleFileStat} = await import('@electron/features/documents/main/documentFileReadHandlers');
+        const { allowOpenPathsForOwnerId } = await import('@electron/file-access/openPathCapabilities');
+        const { handleFileRead, handleFileStat } = await import('@electron/features/documents/main/documentFileReadHandlers');
         try {
             writeFileSync(sibling, 'one page');
             writeFileSync(requested, 'two pages from the exact file');
             allowOpenPathsForOwnerId([sibling, requested], 103);
-            await expect(handleFileStat({senderId: 103}, requested)).resolves.toMatchObject({size: 29});
-            expect(Buffer.from(await handleFileRead({senderId: 103}, requested)).toString()).toBe('two pages from the exact file');
-            expect(Buffer.from(await handleFileRead({senderId: 103}, sibling)).toString()).toBe('one page');
+            await expect(handleFileStat({ senderId: 103 }, requested)).resolves.toMatchObject({ size: 29 });
+            expect(Buffer.from(await handleFileRead({ senderId: 103 }, requested)).toString()).toBe('two pages from the exact file');
+            expect(Buffer.from(await handleFileRead({ senderId: 103 }, sibling)).toString()).toBe('one page');
         } finally {
             rmSync(directory, {
                 recursive: true,
@@ -474,7 +474,7 @@ describe('registerDjvuIpcAdapter', () => {
         const sibling = join(directory, 'edge.djvu');
         const requested = `${sibling}\u00a0`;
         const viewing = await vi.importActual<typeof TViewingModule>('@electron/features/djvu/main/viewing');
-        const {allowOpenPaths} = await import('@electron/file-access/openPathCapabilities');
+        const { allowOpenPaths } = await import('@electron/file-access/openPathCapabilities');
         const event = createIpcEvent(102);
         const context = {
             ...event,
@@ -532,13 +532,13 @@ describe('registerDjvuIpcAdapter', () => {
             const realPath = join(tempRoot, 'real.djvu');
             writeFileSync(realPath, new Uint8Array([1]));
 
-            const {allowOpenPath} = await import('@electron/file-access/openPathCapabilities');
+            const { allowOpenPath } = await import('@electron/file-access/openPathCapabilities');
             const event = createIpcEvent(1);
             allowOpenPath(realPath, event.sender as never);
             registerDjvuIpcAdapter();
             const handler = getHandler('djvu:renderPagePreview');
 
-            await expect(handler(event, realPath, 1, {subsample: 3})).resolves.toEqual({
+            await expect(handler(event, realPath, 1, { subsample: 3 })).resolves.toEqual({
                 bytes: new Uint8Array([1]),
                 width: 100,
                 height: 200,
@@ -572,7 +572,7 @@ describe('registerDjvuIpcAdapter', () => {
             writeFileSync(realPath, new Uint8Array([1]));
             const [firstPreview, secondPreview] = createPendingPreviews(2);
 
-            const {allowOpenPath} = await import('@electron/file-access/openPathCapabilities');
+            const { allowOpenPath } = await import('@electron/file-access/openPathCapabilities');
             const firstEvent = createIpcEvent(21);
             const secondEvent = createIpcEvent(22);
             allowOpenPath(realPath, firstEvent.sender as never);
@@ -602,7 +602,7 @@ describe('registerDjvuIpcAdapter', () => {
                 signal: expect.any(AbortSignal),
             });
 
-            await expect(cancelHandler(firstEvent, 'shared-preview-id')).resolves.toEqual({canceled: true});
+            await expect(cancelHandler(firstEvent, 'shared-preview-id')).resolves.toEqual({ canceled: true });
 
             expect(firstOperation?.signal.aborted).toBe(true);
             expect(secondOperation?.signal.aborted).toBe(false);
@@ -611,8 +611,8 @@ describe('registerDjvuIpcAdapter', () => {
 
             resolvePreview(firstPreview!, 1);
             resolvePreview(secondPreview!, 2);
-            await expect(firstRun).resolves.toMatchObject({width: 100});
-            await expect(secondRun).resolves.toMatchObject({width: 100});
+            await expect(firstRun).resolves.toMatchObject({ width: 100 });
+            await expect(secondRun).resolves.toMatchObject({ width: 100 });
         } finally {
             rmSync(tempRoot, {
                 force: true,
@@ -623,7 +623,7 @@ describe('registerDjvuIpcAdapter', () => {
 
     it('rejects oversized preview request ids at the boundary before starting native work', () => {
         const codec = DJVU_PLATFORM_FEATURE.ipcCodecs[DJVU_PLATFORM_FEATURE.invokeChannels.renderPagePreview]!;
-        expect(() => codec.decodeArgs(['/tmp/book.djvu', 1, {previewRequestId: 'x'.repeat(129)}])).toThrow(
+        expect(() => codec.decodeArgs(['/tmp/book.djvu', 1, { previewRequestId: 'x'.repeat(129) }])).toThrow(
             'renderPagePreview.options.previewRequestId exceeds maximum length (128)',
         );
         expect(mocks.renderDjvuPagePreview).not.toHaveBeenCalled();
@@ -642,7 +642,7 @@ describe('registerDjvuIpcAdapter', () => {
         try {
             const realPath = join(tempRoot, 'real.djvu');
             writeFileSync(realPath, new Uint8Array([1]));
-            const {allowOpenPath} = await import('@electron/file-access/openPathCapabilities');
+            const { allowOpenPath } = await import('@electron/file-access/openPathCapabilities');
             const event = createIpcEvent(55);
             allowOpenPath(realPath, event.sender as never);
             registerDjvuIpcAdapter();
@@ -677,17 +677,17 @@ describe('registerDjvuIpcAdapter', () => {
 });
 
 describe('native DjVu open admission', async () => {
-    const {getAdmittedDjvuViewingSource, handleDjvuOpenForViewing, releaseDjvuViewingPath} = await vi.importActual<typeof TViewingModule>(
+    const { getAdmittedDjvuViewingSource, handleDjvuOpenForViewing, releaseDjvuViewingPath } = await vi.importActual<typeof TViewingModule>(
         '@electron/features/djvu/main/viewing',
     );
-    const {NativeProcessError} = await import('@electron/native-tools/processResult');
+    const { NativeProcessError } = await import('@electron/native-tools/processResult');
     const DJVU_FIXTURE_SOURCES = join(process.cwd(), 'tests/fixtures/djvu/sources');
     const nativeRejection = 'djvused failed with exit code 10. Unrecognized DjVu Message: DjVuDocEditor.open_fail';
 
     async function openWithProbeFailure(
         pageCountFailure: unknown,
         source: Buffer | string = readFileSync(join(DJVU_FIXTURE_SOURCES, 'layered.djvu')),
-        options: {unreadableAfterProbe?: boolean} = {},
+        options: { unreadableAfterProbe?: boolean } = {},
     ) {
         const directory = mkdtempSync(join(tmpdir(), 'djvu-open-admission-'));
         const djvuPath = join(directory, 'book.djvu');
@@ -753,7 +753,7 @@ describe('native DjVu open admission', async () => {
         for (const failure of [
             new NativeProcessError('signal', null, 'SIGKILL', 'djvused failed after signal SIGKILL'),
             new NativeProcessError('exit-code', 1, null, 'djvused failed with exit code 1'),
-            Object.assign(new Error('spawn djvused ENOENT'), {code: 'EACCES'}),
+            Object.assign(new Error('spawn djvused ENOENT'), { code: 'EACCES' }),
         ]) {
             const result = await openWithProbeFailure(failure);
             expect(result).toEqual({
@@ -764,7 +764,7 @@ describe('native DjVu open admission', async () => {
     });
 
     it('carries the page-count fallback source through a durable open completion into the sender grant', async () => {
-        const {startDurableDjvuOpenJob} = await vi.importActual<typeof TPdfExportModule>('@electron/features/djvu/main/pdfExport');
+        const { startDurableDjvuOpenJob } = await vi.importActual<typeof TPdfExportModule>('@electron/features/djvu/main/pdfExport');
         const directory = mkdtempSync(join(tmpdir(), 'djvu-open-durable-'));
         const djvuPath = join(directory, 'book.djvu');
         writeFileSync(djvuPath, readFileSync(join(DJVU_FIXTURE_SOURCES, 'layered.djvu')));
@@ -813,7 +813,7 @@ describe('native DjVu open admission', async () => {
                 return Promise.resolve(12);
             });
             const changed = await openDurably(98, 'durable-changed');
-            expect(changed).toMatchObject({success: true});
+            expect(changed).toMatchObject({ success: true });
             expect(changed).not.toHaveProperty('source');
             await expect(getAdmittedDjvuViewingSource(djvuPath, 98)).resolves.toBeNull();
         } finally {
@@ -835,7 +835,7 @@ describe('native DjVu open admission', async () => {
         try {
             mocks.getDjvuPageSourceInfoForViewing.mockRejectedValueOnce(new Error('page size probe failed'));
             mocks.getDjvuPageCount.mockResolvedValueOnce(12);
-            await expect(handleDjvuOpenForViewing(context as never, djvuPath as never)).resolves.toMatchObject({success: true});
+            await expect(handleDjvuOpenForViewing(context as never, djvuPath as never)).resolves.toMatchObject({ success: true });
             await expect(getAdmittedDjvuViewingSource(djvuPath, 95)).resolves.toMatchObject({
                 originalPath: djvuPath,
                 sourceSize: readFileSync(join(DJVU_FIXTURE_SOURCES, 'layered.djvu')).length,
@@ -849,7 +849,7 @@ describe('native DjVu open admission', async () => {
                 return Promise.resolve(12);
             });
             const changed = await handleDjvuOpenForViewing(context as never, djvuPath as never);
-            expect(changed).toMatchObject({success: true});
+            expect(changed).toMatchObject({ success: true });
             expect(changed).not.toHaveProperty('source');
             await expect(getAdmittedDjvuViewingSource(djvuPath, 95)).resolves.toBeNull();
             releaseDjvuViewingPath(context as never, djvuPath);
@@ -869,12 +869,12 @@ describe('native DjVu open admission', async () => {
         ['direct', 'unreadable text'],
         ['compact-djvu-aware', 'unreadable text'],
     ] as const)('reports omitted source text on a %s export unless the scan proves no text (%s)', async (pdfStrategy, source) => {
-        const {handleDjvuConvertToPdf} = await vi.importActual<typeof TPdfExportModule>('@electron/features/djvu/main/pdfExport');
-        const {withDjvuNativeResourceLease} = await vi.importActual<typeof TDdjvuConversionModule>(
+        const { handleDjvuConvertToPdf } = await vi.importActual<typeof TPdfExportModule>('@electron/features/djvu/main/pdfExport');
+        const { withDjvuNativeResourceLease } = await vi.importActual<typeof TDdjvuConversionModule>(
             '@electron/features/djvu/main/ddjvuConversion',
         );
-        const {allowDjvuWritePath} = await import('@electron/features/djvu/main/exportPaths');
-        const {PDFDocument} = await import('pdf-lib');
+        const { allowDjvuWritePath } = await import('@electron/features/djvu/main/exportPaths');
+        const { PDFDocument } = await import('pdf-lib');
         const pdf = await PDFDocument.create();
         pdf.addPage([100, 200]);
         const pdfBytes = await pdf.save();
@@ -907,7 +907,7 @@ describe('native DjVu open admission', async () => {
         mocks.convertDjvuToPdfFile.mockImplementationOnce(async (_input: string, targetOutputPath: string) =>
             writeOutput(targetOutputPath),
         );
-        mocks.buildCompactDjvuAwarePdfFromDjvu.mockImplementationOnce(async (options: {outputPath: string}) =>
+        mocks.buildCompactDjvuAwarePdfFromDjvu.mockImplementationOnce(async (options: { outputPath: string }) =>
             writeOutput(options.outputPath),
         );
         if (source === 'unreadable text') {
@@ -931,12 +931,12 @@ describe('native DjVu open admission', async () => {
                 },
             );
 
-            expect(result).toMatchObject({success: true});
+            expect(result).toMatchObject({ success: true });
             expect(mocks.detectDjvuHasText).toHaveBeenCalledOnce();
             if (source === 'no text') {
                 expect(result).not.toHaveProperty('notice');
             } else {
-                expect(result).toMatchObject({notice: 'source-text-not-preserved'});
+                expect(result).toMatchObject({ notice: 'source-text-not-preserved' });
             }
         } finally {
             rmSync(directory, {
@@ -947,11 +947,11 @@ describe('native DjVu open admission', async () => {
     });
 
     it('emits pdf:print:native-dialog-opened with the DjVu print requestId when the native print dialog opens', async () => {
-        const {handleDjvuPrintPath} = await vi.importActual<typeof TPdfExportModule>('@electron/features/djvu/main/pdfExport');
-        const {withDjvuNativeResourceLease} = await vi.importActual<typeof TDdjvuConversionModule>(
+        const { handleDjvuPrintPath } = await vi.importActual<typeof TPdfExportModule>('@electron/features/djvu/main/pdfExport');
+        const { withDjvuNativeResourceLease } = await vi.importActual<typeof TDdjvuConversionModule>(
             '@electron/features/djvu/main/ddjvuConversion',
         );
-        const {PDFDocument} = await import('pdf-lib');
+        const { PDFDocument } = await import('pdf-lib');
         const pdf = await PDFDocument.create();
         pdf.addPage([100, 100]);
         const pdfBytes = await pdf.save();
@@ -965,14 +965,14 @@ describe('native DjVu open admission', async () => {
         mocks.withDjvuNativeResourceLease.mockImplementation(withDjvuNativeResourceLease);
         mocks.getDjvuPageCount.mockResolvedValueOnce(2);
         mocks.getDjvuResolution.mockResolvedValueOnce(300);
-        mocks.buildCompactDjvuAwarePdfFromDjvu.mockImplementationOnce(async (options: {outputPath: string}) => {
+        mocks.buildCompactDjvuAwarePdfFromDjvu.mockImplementationOnce(async (options: { outputPath: string }) => {
             writeFileSync(options.outputPath, pdfBytes);
-            return {success: true, outputPath: options.outputPath, fileSize: pdfBytes.byteLength};
+            return { success: true, outputPath: options.outputPath, fileSize: pdfBytes.byteLength };
         });
         mocks.printManagedTempPdfPath.mockImplementationOnce(
-            async (_context: unknown, _pdfPath: string, _title: string, handoffOptions?: {onNativeDialogOpened?: () => void}) => {
+            async (_context: unknown, _pdfPath: string, _title: string, handoffOptions?: { onNativeDialogOpened?: () => void }) => {
                 handoffOptions?.onNativeDialogOpened?.();
-                return {success: true};
+                return { success: true };
             },
         );
 
@@ -992,7 +992,7 @@ describe('native DjVu open admission', async () => {
                 },
             );
 
-            expect(result).toMatchObject({success: true});
+            expect(result).toMatchObject({ success: true });
             expect(mocks.senderSend).toHaveBeenCalledWith(PLATFORM_FEATURE_TRANSPORTS.documentPdf.members.onNativePrintDialogOpened.event, {
                 requestId,
             });

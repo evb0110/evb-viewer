@@ -97,23 +97,23 @@ export function removeBrowserExtensionDocumentUrl(viewerUrl: string) {
  * Reads and removes a workspace query parameter from the outer query prefix before `file=`,
  * leaving any embedded parameters inside the raw `file=` document URL untouched and un-reencoded.
  */
-export function stripBrowserExtensionOuterQueryParam(viewerUrl: string, paramName: string): {value: string | null; nextUrl: string} {
+export function stripBrowserExtensionOuterQueryParam(viewerUrl: string, paramName: string): { value: string | null; nextUrl: string } {
     const url = new URL(viewerUrl);
     const rawSearch = url.search.slice(1);
     const query = readDocumentUrlQuery(url);
     if (!query) {
         const value = url.searchParams.get(paramName);
         if (value === null) {
-            return {value: null, nextUrl: viewerUrl};
+            return { value: null, nextUrl: viewerUrl };
         }
         url.searchParams.delete(paramName);
-        return {value, nextUrl: url.href};
+        return { value, nextUrl: url.href };
     }
     const prefixRaw = query.index > 0 ? rawSearch.slice(0, query.index) : '';
     const prefixParams = new URLSearchParams(prefixRaw);
     const value = prefixParams.get(paramName);
     if (value === null) {
-        return {value: null, nextUrl: viewerUrl};
+        return { value: null, nextUrl: viewerUrl };
     }
     prefixParams.delete(paramName);
     const nextPrefix = prefixParams.toString();

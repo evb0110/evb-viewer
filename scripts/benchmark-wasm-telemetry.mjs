@@ -1,24 +1,35 @@
 #!/usr/bin/env node
-import {execFileSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {closeSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync, truncateSync, writeFileSync, writeSync} from 'node:fs';
-import {arch, cpus, platform, release, tmpdir, totalmem} from 'node:os';
-import {dirname, join, relative, resolve} from 'node:path';
-import {fileURLToPath, pathToFileURL} from 'node:url';
-import {parseArgs} from 'node:util';
-import {build} from 'esbuild';
-import {WORKER_BUNDLES_BY_ID} from '../packages/electron-worker-bundles/electronWorkerBundles.js';
-import {createReceipt} from './benchmark-wasm-engines.mjs';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+    closeSync,
+    mkdtempSync,
+    openSync,
+    readFileSync,
+    readSync,
+    rmSync,
+    statSync,
+    truncateSync,
+    writeFileSync,
+    writeSync,
+} from 'node:fs';
+import { arch, cpus, platform, release, tmpdir, totalmem } from 'node:os';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { build } from 'esbuild';
+import { WORKER_BUNDLES_BY_ID } from '../packages/electron-worker-bundles/electronWorkerBundles.js';
+import { createReceipt } from './benchmark-wasm-engines.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const worker = WORKER_BUNDLES_BY_ID['pdf-page-ops'];
 const wasmFile = 'evb-pdf-page-ops.wasm';
-const {values} = parseArgs({
+const { values } = parseArgs({
     options: {
-        baseline: {type: 'string'},
-        'artifact-dir': {type: 'string'},
-        pairs: {type: 'string'},
-        help: {type: 'boolean'},
+        baseline: { type: 'string' },
+        'artifact-dir': { type: 'string' },
+        pairs: { type: 'string' },
+        help: { type: 'boolean' },
     },
 });
 if (values.help) {
@@ -31,7 +42,7 @@ const pairCount = Number(values.pairs ?? 40);
 if (!values.baseline || !Number.isSafeInteger(pairCount) || pairCount < 1 || pairCount > 200) {
     throw new Error('Provide the pre-telemetry baseline and a pair count between 1 and 200');
 }
-const git = (/** @type {string[]} */ args) => execFileSync('git', args, {cwd: root, encoding: 'utf8'}).trimEnd();
+const git = (/** @type {string[]} */ args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trimEnd();
 const baseline = git(['rev-parse', '--verify', `${values.baseline}^{commit}`]);
 const gitSha = git(['rev-parse', 'HEAD']);
 const digest = (/** @type {Uint8Array} */ bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -68,11 +79,11 @@ function sparsePdf(/** @type {string} */ path, /** @type {number} */ payloadByte
     } finally {
         closeSync(file);
     }
-    const {size, blocks} = statSync(path);
+    const { size, blocks } = statSync(path);
     if (size !== suffixAt + tail.length || blocks * 512 > 64 * 1024) {
         throw new Error('Benchmark fixture is not sparse or its logical size differs');
     }
-    return {size, pin: {bytes: size, sha256: digest(Buffer.concat([head, tail])), hashScope: 'written extents'}};
+    return { size, pin: { bytes: size, sha256: digest(Buffer.concat([head, tail])), hashScope: 'written extents' } };
 }
 
 /** @param {'baseline' | 'instrumented'} variant */
@@ -94,7 +105,7 @@ async function bundle(variant) {
                       {
                           name: 'pinned-pre-telemetry-sources',
                           setup(builder) {
-                              builder.onLoad({filter: new RegExp('[.]ts$')}, ({path}) => {
+                              builder.onLoad({ filter: new RegExp('[.]ts$') }, ({ path }) => {
                                   const file = relative(root, path);
                                   return changedSources.has(file)
                                       ? {
@@ -116,7 +127,7 @@ async function bundle(variant) {
         },
         outfile: join(output, 'client.mjs'),
     });
-    await build({...common, entryPoints: [join(root, worker.entryPoint)], outfile: join(output, worker.fileName)});
+    await build({ ...common, entryPoints: [join(root, worker.entryPoint)], outfile: join(output, worker.fileName) });
     writeFileSync(join(output, 'package.json'), '{"type":"module"}\n');
     return import(pathToFileURL(join(output, 'client.mjs')).href);
 }
@@ -137,10 +148,10 @@ function readAppend(path, offset, length) {
 
 try {
     const variants = /** @type {const} */ (['baseline', 'instrumented']);
-    const clients = {baseline: await bundle('baseline'), instrumented: await bundle('instrumented')};
+    const clients = { baseline: await bundle('baseline'), instrumented: await bundle('instrumented') };
     const corpus = {
         schemaVersion: 1,
-        artifacts: [{file: wasmFile, bytes: statSync(wasmPath).size, sha256: digest(readFileSync(wasmPath))}],
+        artifacts: [{ file: wasmFile, bytes: statSync(wasmPath).size, sha256: digest(readFileSync(wasmPath)) }],
         fixtures: /** @type {Array<{file: string, bytes: number, sha256: string, hashScope: string}>} */ ([]),
         fonts: [],
         models: [],
@@ -163,7 +174,7 @@ try {
                 author: 'benchmark',
                 color: '#ffff00',
                 createdAt: 1,
-                markerRect: {left: 0.1, top: 0.1, width: 0.1, height: 0.1},
+                markerRect: { left: 0.1, top: 0.1, width: 0.1, height: 0.1 },
                 open: false,
                 pageIndex: 0,
                 stableKey: 'pw-02b-benchmark-note',
@@ -187,7 +198,7 @@ try {
         if (bindingsPath !== undefined) {
             writeFileSync(bindingsPath, JSON.stringify(data.report));
         }
-        return {exitCode: 0, stdout: '', stderr: ''};
+        return { exitCode: 0, stdout: '', stderr: '' };
     }
     try {
         for (const [fixture, payloadBytes] of /** @type {const} */ ([
@@ -196,8 +207,8 @@ try {
         ])) {
             const input = join(workDir, `${fixture}.pdf`);
             const bindings = join(workDir, 'bindings.json');
-            const {size, pin} = sparsePdf(input, payloadBytes);
-            corpus.fixtures.push({file: `${fixture}.pdf`, ...pin});
+            const { size, pin } = sparsePdf(input, payloadBytes);
+            corpus.fixtures.push({ file: `${fixture}.pdf`, ...pin });
             const args = [
                 'save-mutations',
                 '--input',
@@ -230,7 +241,14 @@ try {
                     const result = await runVariant(
                         variant,
                         args,
-                        {kind: 'saveMutations', inputPath: input, outputPath: input, mutations: mutationSet, modifiedAt, mode: 'in-place'},
+                        {
+                            kind: 'saveMutations',
+                            inputPath: input,
+                            outputPath: input,
+                            mutations: mutationSet,
+                            modifiedAt,
+                            mode: 'in-place',
+                        },
                         bindings,
                     );
                     time += performance.now() - started;
@@ -305,12 +323,12 @@ try {
                 const off = first === 'baseline' ? firstWallMs : secondWallMs;
                 const on = first === 'instrumented' ? firstWallMs : secondWallMs;
                 samples.push({
-                    metrics: {baselineWallMs: off, instrumentedWallMs: on, overheadPercent: (100 * (on - off)) / off},
-                    details: {first},
+                    metrics: { baselineWallMs: off, instrumentedWallMs: on, overheadPercent: (100 * (on - off)) / off },
+                    details: { first },
                 });
             }
             const receipt = createReceipt(
-                {gitSha, runtime, corpus},
+                { gitSha, runtime, corpus },
                 {
                     scenario: 'page-ops-telemetry-overhead',
                     mode: 'warm-worker-paired',
@@ -323,7 +341,7 @@ try {
             if (!overhead) {
                 throw new Error('Missing paired overhead statistic');
             }
-            const gate = {medianLimitPercent: 1, passed: overhead.p50 < 1};
+            const gate = { medianLimitPercent: 1, passed: overhead.p50 < 1 };
             if (!gate.passed) {
                 process.exitCode = 1;
             }
@@ -342,5 +360,5 @@ try {
         await Promise.all(Object.values(clients).map((client) => client.shutdownPdfPageOpsWorkers()));
     }
 } finally {
-    rmSync(workDir, {recursive: true, force: true});
+    rmSync(workDir, { recursive: true, force: true });
 }

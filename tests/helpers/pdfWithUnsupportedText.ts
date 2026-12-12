@@ -1,9 +1,9 @@
-import {readFile} from 'node:fs/promises';
-import {PDFDocument, PDFName, type PDFPage, StandardFonts} from 'pdf-lib';
+import { readFile } from 'node:fs/promises';
+import { PDFDocument, PDFName, type PDFPage, StandardFonts } from 'pdf-lib';
 
 export async function addUnsupportedText(page: PDFPage, hidden = false) {
     const bytes = await readFile('public/fonts/annotation/DejaVuSans.ttf');
-    const {context} = page.doc;
+    const { context } = page.doc;
     const descriptor = context.register(
         context.obj({
             Type: 'FontDescriptor',
@@ -15,7 +15,7 @@ export async function addUnsupportedText(page: PDFPage, hidden = false) {
             Descent: -236,
             CapHeight: 729,
             StemV: 80,
-            FontFile2: context.register(context.stream(bytes, {Length1: bytes.length})),
+            FontFile2: context.register(context.stream(bytes, { Length1: bytes.length })),
         }),
     );
     const font = context.register(
@@ -26,7 +26,7 @@ export async function addUnsupportedText(page: PDFPage, hidden = false) {
             FontDescriptor: descriptor,
             FirstChar: 32,
             LastChar: 126,
-            Widths: Array.from({length: 95}, () => 600),
+            Widths: Array.from({ length: 95 }, () => 600),
         }),
     );
     page.node.setFontDictionary(PDFName.of('F2'), font);
@@ -39,26 +39,26 @@ export async function addUnsupportedText(page: PDFPage, hidden = false) {
 export async function buildPdfWithUnsupportedText() {
     const pdf = await PDFDocument.create();
     const regular = await pdf.embedFont(StandardFonts.Helvetica);
-    pdf.addPage().drawText('First readable page', {font: regular});
+    pdf.addPage().drawText('First readable page', { font: regular });
     const page = pdf.addPage();
     await addUnsupportedText(page);
-    pdf.addPage().drawText('Third readable page', {font: regular});
+    pdf.addPage().drawText('Third readable page', { font: regular });
     pdf.addPage();
     const mixed = pdf.addPage();
     await addUnsupportedText(mixed);
-    mixed.drawText('Fifth readable page', {font: regular, x: 72, y: 700});
+    mixed.drawText('Fifth readable page', { font: regular, x: 72, y: 700 });
     return pdf.save();
 }
 
 export const EXPECTED_PARTIAL_PDF_TEXT = [
-    {pageNumber: 1, text: 'First readable page'},
-    {pageNumber: 2, text: '', textUnavailable: true},
-    {pageNumber: 3, text: 'Third readable page'},
-    {pageNumber: 4, text: ''},
-    {pageNumber: 5, text: '', textUnavailable: true},
+    { pageNumber: 1, text: 'First readable page' },
+    { pageNumber: 2, text: '', textUnavailable: true },
+    { pageNumber: 3, text: 'Third readable page' },
+    { pageNumber: 4, text: '' },
+    { pageNumber: 5, text: '', textUnavailable: true },
 ];
 
 export const EXPECTED_VISIBLE_PDF_TEXT = [
     ...EXPECTED_PARTIAL_PDF_TEXT.slice(0, 4),
-    {pageNumber: 5, text: 'Fifth readable page', incompleteText: true},
+    { pageNumber: 5, text: 'Fifth readable page', incompleteText: true },
 ];

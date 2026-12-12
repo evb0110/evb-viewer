@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {withOriginalPathMutationLock} from '@electron/file-access/withOriginalPathMutationLock';
+import { describe, expect, it } from 'vitest';
+import { withOriginalPathMutationLock } from '@electron/file-access/withOriginalPathMutationLock';
 
 describe('withOriginalPathMutationLock', () => {
     it('serializes distinct working-copy saves targeting the same original', async () => {

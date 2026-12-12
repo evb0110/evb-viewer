@@ -1,7 +1,7 @@
-import {compact, uniq} from 'es-toolkit/array';
-import type {TPageSelection} from '@contracts/pageNumbers';
-import {createExplicitPageSelection, createRangePageSelection} from '@contracts/pageNumbers';
-export type {TPrintOrientation} from '@contracts/shared';
+import { compact, uniq } from 'es-toolkit/array';
+import type { TPageSelection } from '@contracts/pageNumbers';
+import { createExplicitPageSelection, createRangePageSelection } from '@contracts/pageNumbers';
+export type { TPrintOrientation } from '@contracts/shared';
 
 const PRINT_PAGE_RANGE_MATERIALIZATION_LIMIT = 100_000;
 
@@ -42,7 +42,7 @@ export interface IBrowserPrintImage {
 }
 
 export interface IBrowserPrintDocument {
-    defaultView?: {URL: Pick<typeof URL, 'createObjectURL'>} | null;
+    defaultView?: { URL: Pick<typeof URL, 'createObjectURL'> } | null;
     querySelector(selector: string): IBrowserPrintRoot | null;
     createElement(
         tag: 'section' | 'canvas' | 'img' | 'style',
@@ -216,4 +216,4 @@ function escapeHtmlText(value: string) {
     return value.replace(/[&<>]/g, (character) => HTML_TEXT_ENTITIES[character] ?? character);
 }
 
-export {normalizePrintPageNumbers} from '@pdf-core';
+export { normalizePrintPageNumbers } from '@pdf-core';

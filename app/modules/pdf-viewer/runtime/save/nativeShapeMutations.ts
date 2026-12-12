@@ -1,9 +1,9 @@
-import type {IShapeAnnotation} from '@app/types/annotations';
-import {normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
-import type {IPdfNativeShapeAnnotation} from '@contracts/electronApiDocuments';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {parseEpochMs} from '@contracts/timestamps';
-import {PDF_ANNOTATION_LINE_END_STYLES, PDF_ANNOTATION_SHAPE_PDF_SUBTYPES, PDF_ANNOTATION_SHAPE_TYPES} from '@contracts/annotations';
+import type { IShapeAnnotation } from '@app/types/annotations';
+import { normalizePdfAnnotationId } from '@app/utils/pdfAnnotationRefs';
+import type { IPdfNativeShapeAnnotation } from '@contracts/electronApiDocuments';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { parseEpochMs } from '@contracts/timestamps';
+import { PDF_ANNOTATION_LINE_END_STYLES, PDF_ANNOTATION_SHAPE_PDF_SUBTYPES, PDF_ANNOTATION_SHAPE_TYPES } from '@contracts/annotations';
 
 const NATIVE_SHAPE_TYPES = new Set(PDF_ANNOTATION_SHAPE_TYPES);
 const NATIVE_SHAPE_PDF_SUBTYPES = new Set(PDF_ANNOTATION_SHAPE_PDF_SUBTYPES);
@@ -75,7 +75,7 @@ export function isNativeShapeEligible(shape: IShapeAnnotation, totalPageCount: n
 export function toNativeShapeAnnotation(shape: IShapeAnnotation): IPdfNativeShapeAnnotation {
     const nativeShape: IPdfNativeShapeAnnotation = {
         type: shape.type,
-        ...(shape.author === undefined ? {} : {author: shape.author}),
+        ...(shape.author === undefined ? {} : { author: shape.author }),
         pageIndex: requirePageIndex(shape.pageIndex),
         x: shape.x,
         y: shape.y,
@@ -96,10 +96,10 @@ export function toNativeShapeAnnotation(shape: IShapeAnnotation): IPdfNativeShap
         modifiedAt: parseEpochMs(shape.modifiedAt),
     };
     if (shape.points) {
-        nativeShape.points = shape.points.map((point) => ({...point}));
+        nativeShape.points = shape.points.map((point) => ({ ...point }));
     }
     if (shape.strokes) {
-        nativeShape.strokes = shape.strokes.map((points) => points.map((point) => ({...point})));
+        nativeShape.strokes = shape.strokes.map((points) => points.map((point) => ({ ...point })));
     }
     return nativeShape;
 }

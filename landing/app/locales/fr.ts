@@ -3,7 +3,7 @@ export default {
         title: 'EVB Viewer',
         description:
             "Outils hors ligne pour nettoyer des scans bruts et des fichiers DjVu, effectuer l'OCR, ajouter des annotations et exporter des PDF sur macOS, Windows et Linux. Gratuit et sous licence MIT.",
-        seo: {titleTemplate: '{title} · EVB Viewer'},
+        seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
         nav: {

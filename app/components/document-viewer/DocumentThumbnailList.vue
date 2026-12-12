@@ -11,7 +11,7 @@
         <div
             class="document-thumbnail-list__content"
             :data-thumbnail-scroll-segment="activeScrollSegmentIndex"
-            :style="{height: contentHeight, ...slotPatternStyle}"
+            :style="{ height: contentHeight, ...slotPatternStyle }"
         >
             <span
                 v-if="slotPatternStyle"
@@ -90,9 +90,9 @@
 </template>
 
 <script setup lang="ts">
-import type {ComponentPublicInstance} from 'vue';
-import type {IDocumentPageSource, IDocumentThumbnailListEmits} from '@app/modules/document-viewer/public';
-import {useDocumentThumbnailController} from '@app/modules/document-viewer/public';
+import type { ComponentPublicInstance } from 'vue';
+import type { IDocumentPageSource, IDocumentThumbnailListEmits } from '@app/modules/document-viewer/public';
+import { useDocumentThumbnailController } from '@app/modules/document-viewer/public';
 import DocumentThumbnailItem from '@app/components/document-viewer/DocumentThumbnailItem.vue';
 import DocumentThumbnailRail from '@app/components/document-viewer/DocumentThumbnailRail.vue';
 
@@ -127,7 +127,7 @@ const {
 }>();
 const labelPage = (pageNumber: number) => documentPage?.(pageNumber) ?? pageNumber;
 const emit = defineEmits<IDocumentThumbnailListEmits>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const scrollRoot = ref<HTMLElement | null>(null);
 function setScrollRoot(element: HTMLElement | null) {
     scrollRoot.value = element;
@@ -190,7 +190,7 @@ const mountedRows = computed(() => {
     const minRasterWidth = unref(rasterWidth) ?? 0;
     const scale = unref(outputScale) ?? 1;
     return items.map((item) => {
-        const {pageNumber} = item;
+        const { pageNumber } = item;
         const rawState = states.get(pageNumber);
         const qualifiedState = rawState && rawState.requestWidthPx >= minRasterWidth ? rawState : undefined;
         const surface = qualifiedState?.surface;
@@ -213,8 +213,8 @@ const mountedRows = computed(() => {
             ariaSelected: selected,
             tabindex: itemTag === 'div' ? (disabled ? -1 : pageNumber === stopPage ? 0 : -1) : undefined,
             ariaLabel: showsRenderError
-                ? t('documentSourceSidebar.goToPageRenderFailed', {page: displayPage})
-                : t('documentSourceSidebar.goToPage', {page: displayPage}),
+                ? t('documentSourceSidebar.goToPageRenderFailed', { page: displayPage })
+                : t('documentSourceSidebar.goToPage', { page: displayPage }),
             showsRenderError,
             renderErrorAttr: showsRenderError ? '' : undefined,
             requestWidthAttr: rawState?.widthPx ?? '',

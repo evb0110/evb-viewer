@@ -1,5 +1,5 @@
-import {describe, expect, it, vi} from 'vitest';
-import {mapScanCleanupRasterPages} from '@evb/scan-cleanup/core/pageBatches';
+import { describe, expect, it, vi } from 'vitest';
+import { mapScanCleanupRasterPages } from '@evb/scan-cleanup/core/pageBatches';
 import {
     readAvailableScratchBytes,
     resolveRasterHandoff,
@@ -7,9 +7,9 @@ import {
     resolveStagedRasterWindow,
 } from '@evb/scan-cleanup/core/resolveRasterHandoff';
 
-const mocks = vi.hoisted(() => ({statfs: vi.fn()}));
+const mocks = vi.hoisted(() => ({ statfs: vi.fn() }));
 
-vi.mock('fs/promises', () => ({statfs: mocks.statfs}));
+vi.mock('fs/promises', () => ({ statfs: mocks.statfs }));
 
 const MIB = 1024 * 1024;
 
@@ -129,7 +129,7 @@ describe('scan-cleanup raster handoff scratch budget', () => {
         // from: 54 MiB of scratch per resident page.
         const pageBytes = 3_000 * 3_000 * 3 + Math.ceil(3_000 * 3_000 * 3 * 0.01);
         const plansOf = (pages: number) =>
-            Array.from({length: pages}, () => ({
+            Array.from({ length: pages }, () => ({
                 renderDpi: 150,
                 renderCopies: 2,
                 raster: {

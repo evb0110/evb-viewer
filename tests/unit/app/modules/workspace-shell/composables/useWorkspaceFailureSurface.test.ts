@@ -1,23 +1,23 @@
-import {afterAll, afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {IAnnotationCreationFailureReport} from '@app/modules/pdf-viewer/public';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {SerializableError} from '@contracts/serializableError';
-import {formatFailurePresentationCopy} from '@app/composables/useFailureToast';
-import {toastDescriptionContaining} from '@tests/helpers/toastDescription';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { IAnnotationCreationFailureReport } from '@app/modules/pdf-viewer/public';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { SerializableError } from '@contracts/serializableError';
+import { formatFailurePresentationCopy } from '@app/composables/useFailureToast';
+import { toastDescriptionContaining } from '@tests/helpers/toastDescription';
 import * as v from 'valibot';
-import {documentSaveResult, nativeSaveResult} from '@contracts/documentsPlatformFeatureSchemas';
+import { documentSaveResult, nativeSaveResult } from '@contracts/documentsPlatformFeatureSchemas';
 
 const toastAddMock = vi.fn();
-vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
-vi.stubGlobal('useToast', () => ({add: toastAddMock}));
+vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
+vi.stubGlobal('useToast', () => ({ add: toastAddMock }));
 
-const {useWorkspaceFailureSurface} = await import('@app/modules/workspace-shell/composables/useWorkspaceFailureSurface');
+const { useWorkspaceFailureSurface } = await import('@app/modules/workspace-shell/composables/useWorkspaceFailureSurface');
 
 function expectedAnnotationReport(
     operationId: string,
-    reason: Extract<IAnnotationCreationFailureReport, {kind: 'expected'}>['reason'],
+    reason: Extract<IAnnotationCreationFailureReport, { kind: 'expected' }>['reason'],
 ): IAnnotationCreationFailureReport {
     return {
         kind: 'expected',
@@ -103,7 +103,7 @@ describe('useWorkspaceFailureSurface', () => {
         expect(surface.reportSaveFailure('save-1', 'document-changed')).toBe(true);
 
         expect(toastAddMock).toHaveBeenCalledWith(
-            expect.objectContaining({description: toastDescriptionContaining('errors.save.documentChanged')}),
+            expect.objectContaining({ description: toastDescriptionContaining('errors.save.documentChanged') }),
         );
         expect(surface.hasSaveFailure.value).toBe(false);
     });
@@ -121,7 +121,7 @@ describe('useWorkspaceFailureSurface', () => {
             occurredAt: 1,
             severity: 'error',
         } as FailureReceipt;
-        const cause = Object.assign(new Error(message), {failure: receipt});
+        const cause = Object.assign(new Error(message), { failure: receipt });
         const surface = useWorkspaceFailureSurface();
         surface.reportSaveFailure('save-native', 'persist-rejected', undefined, undefined, {
             channel: 'native',
@@ -136,7 +136,7 @@ describe('useWorkspaceFailureSurface', () => {
             description,
             technicalDetails: expect.stringContaining(cause.message),
         });
-        expect(toastAddMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({id: receipt.eventId}));
+        expect(toastAddMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: receipt.eventId }));
     });
 
     it.each(['structured', 'native'] as const)('names a changed original from the decoded %s save result and offers Save As', (channel) => {
@@ -175,7 +175,7 @@ describe('useWorkspaceFailureSurface', () => {
 
         expect(surface.saveFailurePresentation.value?.description).toBe('errors.save.originalChanged');
         const toast = toastAddMock.mock.calls[0]?.[0];
-        expect(toast.actions.map((action: {label: string}) => action.label)).toEqual(['toolbar.saveAs', 'errors.runtime.copy']);
+        expect(toast.actions.map((action: { label: string }) => action.label)).toEqual(['toolbar.saveAs', 'errors.runtime.copy']);
         toast.actions[0].onClick();
         expect(destination).toBe('saved-as.pdf');
         expect(surface.hasSaveFailure.value).toBe(true);
@@ -224,11 +224,11 @@ describe('useWorkspaceFailureSurface', () => {
                 },
             );
 
-            const description = `errors.file.originalSavedOtherKept:${JSON.stringify({path: keptFilePath})}`;
+            const description = `errors.file.originalSavedOtherKept:${JSON.stringify({ path: keptFilePath })}`;
             expect(surface.saveFailurePresentation.value?.description).toBe(description);
             const toast = toastAddMock.mock.calls[0]?.[0];
             expect(toast.description).toEqual(toastDescriptionContaining(description));
-            expect(toast.actions.map((action: {label: string}) => action.label)).toEqual(['toolbar.saveAs', 'errors.runtime.copy']);
+            expect(toast.actions.map((action: { label: string }) => action.label)).toEqual(['toolbar.saveAs', 'errors.runtime.copy']);
             toast.actions[0].onClick();
             expect(destination).toBe('saved-as.pdf');
             expect(formatFailurePresentationCopy(surface.saveFailurePresentation.value!)).toContain(keptFilePath);
@@ -240,7 +240,7 @@ describe('useWorkspaceFailureSurface', () => {
             applied: false,
             reason: 'source-unavailable',
             validation: null,
-            error: {code: 'native-failure', message: 'The document as it was opened is no longer available'},
+            error: { code: 'native-failure', message: 'The document as it was opened is no longer available' },
         });
         if (!result.reason) {
             throw new Error('The save refusal lost its reason');
@@ -256,14 +256,14 @@ describe('useWorkspaceFailureSurface', () => {
                 operation: 'persist',
                 phase: 'mutation',
                 reason: result.reason,
-                ...(result.error ? {message: result.error.message, cause: result.error} : {}),
+                ...(result.error ? { message: result.error.message, cause: result.error } : {}),
             },
             () => undefined,
         );
 
         expect(surface.saveFailurePresentation.value?.description).toBe('errors.save.openedVersionUnavailable');
         const toast = toastAddMock.mock.calls[0]?.[0];
-        expect(toast.actions.map((action: {label: string}) => action.label)).toEqual(['errors.runtime.copy']);
+        expect(toast.actions.map((action: { label: string }) => action.label)).toEqual(['errors.runtime.copy']);
     });
 
     it('keeps a genuine write failure separate from a changed original', () => {
@@ -275,7 +275,7 @@ describe('useWorkspaceFailureSurface', () => {
             reason: 'write-failed',
         });
         expect(surface.saveFailurePresentation.value?.description).toBe('errors.save.notCompleted');
-        expect(toastAddMock.mock.calls[0]?.[0].actions.map((action: {label: string}) => action.label)).toEqual(['errors.runtime.copy']);
+        expect(toastAddMock.mock.calls[0]?.[0].actions.map((action: { label: string }) => action.label)).toEqual(['errors.runtime.copy']);
     });
 
     it('keeps a rejected annotation out of the save state', () => {
@@ -356,7 +356,7 @@ describe('useWorkspaceFailureSurface describing a failed open', () => {
                 code: 'djvu-raster-limit',
                 message: 'DjVu page 1 (10000x8001) exceeds the browser full-resolution raster budget',
             }),
-            {failure: receipt},
+            { failure: receipt },
         );
 
         expect(useWorkspaceFailureSurface().describeOpenFailure(error)).toEqual({

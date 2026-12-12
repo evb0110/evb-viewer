@@ -101,10 +101,10 @@
 </template>
 
 <script setup lang="ts">
-import type {IResolvedSearchMatchOptions} from '@contracts/search';
+import type { IResolvedSearchMatchOptions } from '@contracts/search';
 import AppSearchInput from '@app/components/AppSearchInput.vue';
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 interface IProps {
     modelValue: string;
@@ -116,7 +116,7 @@ interface IDocumentSearchBarExpose {
     focus: () => void;
 }
 
-const {modelValue, options} = defineProps<IProps>();
+const { modelValue, options } = defineProps<IProps>();
 
 const emit = defineEmits<{
     'update:modelValue': [value: string];
@@ -126,7 +126,7 @@ const emit = defineEmits<{
     previous: [];
 }>();
 
-const inputRef = useTemplateRef<{focus: () => void}>('inputRef');
+const inputRef = useTemplateRef<{ focus: () => void }>('inputRef');
 
 const searchQuery = computed({
     get: () => modelValue,
@@ -155,7 +155,7 @@ function toggleOption(key: keyof IProps['options']) {
     focus();
 }
 
-defineExpose<IDocumentSearchBarExpose>({focus});
+defineExpose<IDocumentSearchBarExpose>({ focus });
 </script>
 
 <style lang="scss" scoped>

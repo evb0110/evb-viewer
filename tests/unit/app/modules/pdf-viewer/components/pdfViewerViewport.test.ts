@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import {beforeEach, describe, expect, it} from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import {
     flattenPdfVirtualPageSegments,
     groupPdfVirtualPageItems,

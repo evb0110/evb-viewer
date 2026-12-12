@@ -1,6 +1,6 @@
-import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
-import {quarantineWorkingCopy} from '@electron/file-access/workingCopyQuarantine';
-import {isAbsolute} from 'path';
+import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';
+import { quarantineWorkingCopy } from '@electron/file-access/workingCopyQuarantine';
+import { isAbsolute } from 'path';
 import type {
     IScanCleanupDetectionRequest,
     IScanCleanupPreviewRequest,
@@ -11,9 +11,9 @@ import type {
     TScanCleanupDetectionJobState,
     TScanCleanupDetectionStartResult,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {TJobId} from '@contracts/shared';
-import {projectScanCleanupDetectionStateForRenderer} from '@contracts/scan-cleanup/projectScanCleanupDetectionStateForRenderer';
-import {attachScanCleanupPageOverrideDefaults} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import type { TJobId } from '@contracts/shared';
+import { projectScanCleanupDetectionStateForRenderer } from '@contracts/scan-cleanup/projectScanCleanupDetectionStateForRenderer';
+import { attachScanCleanupPageOverrideDefaults } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {
     runScanCleanupDetection,
     type IScanCleanupDetectionDependencies,
@@ -25,17 +25,17 @@ import {
     runningScanCleanupDetectionJobState,
     selectUndeliveredScanCleanupDetectionResults,
 } from '@evb/scan-cleanup/core/scanCleanupDetectionJobState';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
 import {
     SCAN_CLEANUP_JOB_RETENTION_POLICY,
     classifyScanCleanupNativeError as classifyScanCleanupError,
     scanCleanupScratchShortfall,
 } from '@electron/features/scan-cleanup/scanCleanupNativeJobPolicy';
-import {SCAN_CLEANUP_PLATFORM_FEATURE} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
-import {getErrorMessage} from '@electron/utils/error';
-import {createStableJobBrokerOwnerId} from '@electron/resources/jobBroker';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
-import {createPdfJobDecryptScope, runWithOwnedDecryptScope} from '@electron/pdf/sourceDpiDetection';
+import { SCAN_CLEANUP_PLATFORM_FEATURE } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import { getErrorMessage } from '@electron/utils/error';
+import { createStableJobBrokerOwnerId } from '@electron/resources/jobBroker';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public';
+import { createPdfJobDecryptScope, runWithOwnedDecryptScope } from '@electron/pdf/sourceDpiDetection';
 import {
     releaseScanCleanupDetectionResultStoreOwner,
     releaseScanCleanupDetectionResultStoreForOwner,
@@ -50,9 +50,9 @@ import {
     RENDERER_DESTROYED_CANCELLATION_REASON,
     RENDER_PROCESS_GONE_CANCELLATION_REASON,
 } from '@electron/operation-lifecycle/createMainJobRegistry';
-import {createJobId} from '@contracts/shared';
-import {createEpochMs} from '@contracts/timestamps';
-import {runtimeConfig} from '@electron/runtimeConfig';
+import { createJobId } from '@contracts/shared';
+import { createEpochMs } from '@contracts/timestamps';
+import { runtimeConfig } from '@electron/runtimeConfig';
 import {
     bindScanCleanupTerminationProof,
     type IRetainedDocument,
@@ -63,25 +63,25 @@ import {
     type TDetectionError,
     type TDetectionSnapshot,
 } from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
-import type {IScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/types';
-import {createLogger} from '@electron/utils/createLogger';
-import {registerMainOperation, type IRegisteredMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
-import {createScanCleanupDetectionSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
-import {createScanCleanupPlacementAnchorCalibrations} from '@evb/scan-cleanup/core/createScanCleanupPlacementAnchorCalibrations';
+import type { IScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/types';
+import { createLogger } from '@electron/utils/createLogger';
+import { registerMainOperation, type IRegisteredMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
+import { createScanCleanupDetectionSignature } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
+import { createScanCleanupPlacementAnchorCalibrations } from '@evb/scan-cleanup/core/createScanCleanupPlacementAnchorCalibrations';
 import {
     createScanCleanupHostRasterBatchRenderer,
     type IScanCleanupHostRasterBatchPageReceipt,
 } from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
-import {createScanCleanupHostRenderers} from '@electron/features/scan-cleanup/scanCleanupHostRaster';
-import {retainScanCleanupRasterWithReceipt} from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
-import {createScanCleanupSharedHostJobPool} from '@electron/features/scan-cleanup/scanCleanupSharedHostJobPool';
-import {readFileIdentity} from '@electron/utils/fileIdentity';
+import { createScanCleanupHostRenderers } from '@electron/features/scan-cleanup/scanCleanupHostRaster';
+import { retainScanCleanupRasterWithReceipt } from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
+import { createScanCleanupSharedHostJobPool } from '@electron/features/scan-cleanup/scanCleanupSharedHostJobPool';
+import { readFileIdentity } from '@electron/utils/fileIdentity';
 
 const logger = createLogger('scan-cleanup-detection');
 function logScanCleanupMessage(level: 'debug' | 'error' | 'info' | 'warn', message: string) {
     if (level === 'error') {
-        logger.error(message, {code: 'MAIN_SCAN_CLEANUP_FAILED'});
+        logger.error(message, { code: 'MAIN_SCAN_CLEANUP_FAILED' });
         return;
     }
     logger[level](message);
@@ -292,7 +292,7 @@ export function scanCleanupDetectionOwner(
                 // The renderer states this refusal in the user's language, so
                 // the figures behind it travel typed rather than in the
                 // English message.
-                ...(error.details?.scratchShortfall === undefined ? {} : {scratchShortfall: error.details.scratchShortfall}),
+                ...(error.details?.scratchShortfall === undefined ? {} : { scratchShortfall: error.details.scratchShortfall }),
                 updatedAtMs: createEpochMs(),
             }),
         },
@@ -331,8 +331,8 @@ export function scanCleanupDetectionOwner(
             stop();
             await releaseScanCleanupDetectionResultStoreOwner(owner.ownerId);
         };
-        const stop = onSenderLifetimeEnd(sender, () => void close(), {navigation: true});
-        resultStoreOwnerBindings.set(ownerKey, {close});
+        const stop = onSenderLifetimeEnd(sender, () => void close(), { navigation: true });
+        resultStoreOwnerBindings.set(ownerKey, { close });
         if (sender.isDestroyed()) {
             void close();
         }
@@ -478,14 +478,14 @@ export function scanCleanupDetectionOwner(
                                 const allowSharedHostJobPool =
                                     usesHostRaster && effectiveRasterPolicy.serializeStages !== true && leasedNativeProcesses >= 3;
                                 const sharedHostJobPool = allowSharedHostJobPool
-                                    ? createScanCleanupSharedHostJobPool({signal: job.signal})
+                                    ? createScanCleanupSharedHostJobPool({ signal: job.signal })
                                     : undefined;
                                 const hostDetectionRenderers = usesHostRaster
                                     ? createScanCleanupHostRenderers({
                                           getBrokerRun: () => brokerRun,
                                           resolvePageGeometry,
                                           legacyPositionalDpiIncludesUserUnit: true,
-                                          ...(sharedHostJobPool === undefined ? {} : {openRasterJob: sharedHostJobPool.openRasterJob}),
+                                          ...(sharedHostJobPool === undefined ? {} : { openRasterJob: sharedHostJobPool.openRasterJob }),
                                       })
                                     : null;
                                 const hostDetectionBatchRenderer =
@@ -496,14 +496,14 @@ export function scanCleanupDetectionOwner(
                                               legacyDpiIncludesUserUnit: true,
                                               defaultSourcePdfPath: materializedRequest.sourcePdfPath,
                                               defaultSourceRevision: materializedRequest.documentRevision,
-                                              ...(sourceWitness === null ? {} : {defaultSourceWitness: sourceWitness}),
+                                              ...(sourceWitness === null ? {} : { defaultSourceWitness: sourceWitness }),
                                               onPageRenderedReceipt: (receipt) => {
                                                   pendingReceiptsByScratchPath.set(receipt.outputPath, receipt);
                                               },
-                                              ...(allowSharedHostJobPool ? {} : {disableHostJobPool: true}),
+                                              ...(allowSharedHostJobPool ? {} : { disableHostJobPool: true }),
                                               ...(sharedHostJobPool === undefined
                                                   ? {}
-                                                  : {hostOptions: {openRasterJob: sharedHostJobPool.openRasterJob}}),
+                                                  : { hostOptions: { openRasterJob: sharedHostJobPool.openRasterJob } }),
                                           })
                                         : dependencies.renderPageBatch;
                                 const detectionDependencies: IScanCleanupDetectionDependencies = bindScanCleanupTerminationProof(
@@ -512,20 +512,22 @@ export function scanCleanupDetectionOwner(
                                         fileSystem,
                                         ...(dependencies.getAvailableScratchBytes === undefined
                                             ? {}
-                                            : {getAvailableScratchBytes: dependencies.getAvailableScratchBytes}),
+                                            : { getAvailableScratchBytes: dependencies.getAvailableScratchBytes }),
                                         getTempDir: dependencies.getTempDir,
                                         getPdftoppmBinary: dependencies.getPdftoppmBinary,
                                         ...(!usesHostRaster && dependencies.getQpdfBinary !== undefined
-                                            ? {getQpdfBinary: dependencies.getQpdfBinary}
+                                            ? { getQpdfBinary: dependencies.getQpdfBinary }
                                             : {}),
-                                        ...(dependencies.runQpdf === undefined ? {} : {runQpdf: dependencies.runQpdf}),
+                                        ...(dependencies.runQpdf === undefined ? {} : { runQpdf: dependencies.runQpdf }),
                                         resolveBinary: dependencies.resolveBinary,
                                         renderPage: hostDetectionRenderers?.renderPage ?? dependencies.renderPage,
                                         renderPagePpm: hostDetectionRenderers?.renderPagePpm ?? dependencies.renderPagePpm,
-                                        ...(hostDetectionBatchRenderer === undefined ? {} : {renderPageBatch: hostDetectionBatchRenderer}),
+                                        ...(hostDetectionBatchRenderer === undefined
+                                            ? {}
+                                            : { renderPageBatch: hostDetectionBatchRenderer }),
                                         ...(dependencies.isPreviewPending === undefined
                                             ? {}
-                                            : {isPreviewPending: dependencies.isPreviewPending}),
+                                            : { isPreviewPending: dependencies.isPreviewPending }),
                                         runSidecar: dependencies.runSidecar,
                                     },
                                     brokerRun,
@@ -535,8 +537,8 @@ export function scanCleanupDetectionOwner(
                                     sourcePath: materializedRequest.sourcePdfPath,
                                     scratchRoot: dependencies.getTempDir(),
                                     ownerId: `scan-cleanup-detect:${jobId}`,
-                                    ...(brokerRun === undefined ? {} : {brokerRun}),
-                                    ...(pageOpsBinaryPath === null ? {} : {pageOpsBinaryPath}),
+                                    ...(brokerRun === undefined ? {} : { brokerRun }),
+                                    ...(pageOpsBinaryPath === null ? {} : { pageOpsBinaryPath }),
                                     log: logScanCleanupMessage,
                                 });
                                 // Preview and detection share the retained document's
@@ -583,7 +585,7 @@ export function scanCleanupDetectionOwner(
                                                     pageNumber: pendingReceipt.pageNumber,
                                                     grid: pendingReceipt.grid,
                                                     box: pendingReceipt.box,
-                                                    ...(pendingReceipt.roi === undefined ? {} : {roi: pendingReceipt.roi}),
+                                                    ...(pendingReceipt.roi === undefined ? {} : { roi: pendingReceipt.roi }),
                                                     rotation: pendingReceipt.rotation,
                                                     userUnit: pendingReceipt.userUnit,
                                                     physicalDpi: pendingReceipt.physicalDpi,
@@ -711,7 +713,7 @@ export function scanCleanupDetectionOwner(
                 () => undefined,
                 (closure) => {
                     if (closure && !sender.isDestroyed()) {
-                        sender.send(SCAN_CLEANUP_PLATFORM_FEATURE.eventChannels.onDetectionJobState, {jobId, status: closure});
+                        sender.send(SCAN_CLEANUP_PLATFORM_FEATURE.eventChannels.onDetectionJobState, { jobId, status: closure });
                     }
                 },
             );
@@ -809,7 +811,7 @@ export function scanCleanupDetectionOwner(
                     : {
                           ...request,
                           pagePlanEvidence: result.pagePlanEvidence,
-                          ...(result.sourcePageMetadata?.renderBox === 'mediabox' ? {sourcePageMetadata: result.sourcePageMetadata} : {}),
+                          ...(result.sourcePageMetadata?.renderBox === 'mediabox' ? { sourcePageMetadata: result.sourcePageMetadata } : {}),
                       };
             } finally {
                 await lease?.release();

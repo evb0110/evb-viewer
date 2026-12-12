@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 
-import {readFileSync} from 'node:fs';
-import {createApp, h} from 'vue';
-import {describe, expect, it, onTestFinished} from 'vitest';
+import { readFileSync } from 'node:fs';
+import { createApp, h } from 'vue';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import DocumentSidebarPagesPanel from '@app/components/document-viewer/DocumentSidebarPagesPanel.vue';
 
 describe('DocumentSidebarPagesPanel', () => {
@@ -12,10 +12,10 @@ describe('DocumentSidebarPagesPanel', () => {
             render: () =>
                 h(
                     DocumentSidebarPagesPanel,
-                    {acceptsExternalPdfDrop: true},
+                    { acceptsExternalPdfDrop: true },
                     {
-                        default: () => h('div', {class: 'rail-stub'}, 'Rail'),
-                        footer: () => h('div', {class: 'footer-stub'}, 'Selection actions'),
+                        default: () => h('div', { class: 'rail-stub' }, 'Rail'),
+                        footer: () => h('div', { class: 'footer-stub' }, 'Selection actions'),
                     },
                 ),
         });

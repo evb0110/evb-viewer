@@ -47,7 +47,7 @@
                     </span>
                 </template>
 
-                <template #item-trailing="{item}">
+                <template #item-trailing="{ item }">
                     <UIcon
                         v-if="isOverflowMenuItemChecked(item)"
                         name="i-ph-check"
@@ -60,21 +60,21 @@
 </template>
 
 <script setup lang="ts">
-import type {TPdfViewMode} from '@contracts/shared';
+import type { TPdfViewMode } from '@contracts/shared';
 import PrintCurrentPageIcon from '@app/components/icons/PrintCurrentPageIcon.vue';
-import {ScanCleanupScissorsIcon} from '@app/modules/scan-cleanup/public/runtime';
-import {isReaderPrintCommandDisabled} from '@app/utils/isReaderPrintCommandDisabled';
+import { ScanCleanupScissorsIcon } from '@app/modules/scan-cleanup/public/runtime';
+import { isReaderPrintCommandDisabled } from '@app/utils/isReaderPrintCommandDisabled';
 import {
     isReaderCommandInMenu,
     isReaderCommandInline,
     type TReaderCommandId,
     type IReaderCommandSurface,
 } from '@app/utils/readerCommandSurface';
-import {getReaderCommandMenuIcon} from '@app/utils/readerCommandIcons';
-import {useRuntimeEnvironment} from '@app/composables/useRuntimeEnvironment';
-import {keepMenuFocusWhenItemsChange, keepMovedFocus} from '@app/utils/menuFocus';
+import { getReaderCommandMenuIcon } from '@app/utils/readerCommandIcons';
+import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
+import { keepMenuFocusWhenItemsChange, keepMovedFocus } from '@app/utils/menuFocus';
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 type TToolbarOverflowMenuCommand =
     | 'open-file'
@@ -328,7 +328,7 @@ const hasRelocatedFileItems = computed(
 );
 // The browser window's Menu holds the File and Edit commands; More tools does
 // not repeat them there.
-const {isBrowserRuntime} = useRuntimeEnvironment();
+const { isBrowserRuntime } = useRuntimeEnvironment();
 const hasDocumentItems = computed(
     () =>
         !isBrowserRuntime.value &&
@@ -415,17 +415,17 @@ function buildDocumentItems() {
     }
 
     if (shouldShowRelocatedCommand('save')) {
-        items.push(createReaderCommandItem('save', 'save', t('toolbar.save'), {disabled: saveBaseDisabled || !canSave || isSaving}));
+        items.push(createReaderCommandItem('save', 'save', t('toolbar.save'), { disabled: saveBaseDisabled || !canSave || isSaving }));
     }
 
     if (shouldShowRelocatedCommand('save-as')) {
         items.push(
-            createReaderCommandItem('save-as', 'save-as', t('toolbar.saveAs'), {disabled: saveBaseDisabled || !canSaveAs || isSavingAs}),
+            createReaderCommandItem('save-as', 'save-as', t('toolbar.saveAs'), { disabled: saveBaseDisabled || !canSaveAs || isSavingAs }),
         );
     }
 
     if (shouldShowRelocatedCommand('print')) {
-        items.push(createReaderCommandItem('print', 'print', t('toolbar.print'), {disabled: isPrintCommandDisabled.value}));
+        items.push(createReaderCommandItem('print', 'print', t('toolbar.print'), { disabled: isPrintCommandDisabled.value }));
     }
 
     if (canCombineFiles === true) {
@@ -443,7 +443,7 @@ function buildDocumentItems() {
 
     if (canConvertToPdf === true) {
         items.push(
-            createCommandItem('convert-to-pdf', t('menu.convertToPdf'), 'i-ph-arrows-clockwise', {disabled: !hasMutableDocument.value}),
+            createCommandItem('convert-to-pdf', t('menu.convertToPdf'), 'i-ph-arrows-clockwise', { disabled: !hasMutableDocument.value }),
         );
     }
 
@@ -459,10 +459,10 @@ function buildEditItems() {
 
     const historyDisabled = !hasMutableDocument.value || isHistoryBusy || isAnySaving || isDjvuMode;
     if (shouldShowRelocatedCommand('undo')) {
-        items.push(createReaderCommandItem('undo', 'undo', t('toolbar.undo'), {disabled: historyDisabled || !canUndo}));
+        items.push(createReaderCommandItem('undo', 'undo', t('toolbar.undo'), { disabled: historyDisabled || !canUndo }));
     }
     if (shouldShowRelocatedCommand('redo')) {
-        items.push(createReaderCommandItem('redo', 'redo', t('toolbar.redo'), {disabled: historyDisabled || !canRedo}));
+        items.push(createReaderCommandItem('redo', 'redo', t('toolbar.redo'), { disabled: historyDisabled || !canRedo }));
     }
 
     return items;
@@ -513,7 +513,7 @@ function buildToolItems() {
     }
 
     if (shouldShowMenuCommand('ocr', 1)) {
-        items.push(createReaderCommandItem('ocr', 'open-ocr', t('ocr.button'), {disabled: ocrDisabled || isDjvuMode}));
+        items.push(createReaderCommandItem('ocr', 'open-ocr', t('ocr.button'), { disabled: ocrDisabled || isDjvuMode }));
     }
 
     if (shouldShowMenuCommand('export-docx', 1)) {
@@ -522,7 +522,7 @@ function buildToolItems() {
                 'export-docx',
                 isExportingDocx ? t('toolbar.cancelDocxExport') : t('toolbar.exportDocx'),
                 isExportingDocx ? 'i-ph-stop' : getReaderCommandMenuIcon('export-docx'),
-                {disabled: !isExportingDocx && (!hasMutableDocument.value || !canExportDocx || isAnySaving || isHistoryBusy)},
+                { disabled: !isExportingDocx && (!hasMutableDocument.value || !canExportDocx || isAnySaving || isHistoryBusy) },
             ),
         );
     }
@@ -623,7 +623,7 @@ function buildViewItems() {
                 'toggle-fullscreen',
                 t('toolbar.fullscreen'),
                 isFullscreen.value ? 'i-ph-corners-in' : getReaderCommandMenuIcon('fullscreen'),
-                {disabled: !hasInteractiveDocument.value || !fullscreenSupported.value},
+                { disabled: !hasInteractiveDocument.value || !fullscreenSupported.value },
             ),
         );
     }
@@ -678,11 +678,11 @@ function buildMenuItem(
     return {
         label,
         onSelect,
-        ...(icon !== undefined ? {icon} : {}),
-        ...(options.checked !== undefined ? {checked: options.checked} : {}),
-        ...(options.disabled !== undefined ? {disabled: options.disabled} : {}),
-        ...(options.slot !== undefined ? {slot: options.slot} : {}),
-        ...(options.checked ? {class: 'is-active'} : {}),
+        ...(icon !== undefined ? { icon } : {}),
+        ...(options.checked !== undefined ? { checked: options.checked } : {}),
+        ...(options.disabled !== undefined ? { disabled: options.disabled } : {}),
+        ...(options.slot !== undefined ? { slot: options.slot } : {}),
+        ...(options.checked ? { class: 'is-active' } : {}),
     };
 }
 

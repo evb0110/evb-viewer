@@ -1,13 +1,13 @@
-import {getErrorMessage} from '@app/utils/error';
-import type {Ref} from 'vue';
-import {clamp} from 'es-toolkit/math';
-import type {ICropMargins} from '@app/types/crop';
-import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IDocumentRevisionInfo, TDocumentCommitReceipt} from '@contracts/documentRevision';
-import {createRequestId, type TRequestId} from '@contracts/shared';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
+import { getErrorMessage } from '@app/utils/error';
+import type { Ref } from 'vue';
+import { clamp } from 'es-toolkit/math';
+import type { ICropMargins } from '@app/types/crop';
+import type { TDocumentOperationKind } from '@app/types/documentOperationKind';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IDocumentRevisionInfo, TDocumentCommitReceipt } from '@contracts/documentRevision';
+import { createRequestId, type TRequestId } from '@contracts/shared';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import type {
     IPageIdentityDelta,
     IPageOpsMetadataSnapshot,
@@ -17,19 +17,19 @@ import type {
     IPageOpsResult,
     TPageOpsPageSelection,
 } from '@contracts/electronApiPageOps';
-import type {IPageMoveRangeSegment, TPageMoveOperation, TPageSelection} from '@pdf-core/pdfPageSelection';
+import type { IPageMoveRangeSegment, TPageMoveOperation, TPageSelection } from '@pdf-core/pdfPageSelection';
 import {
     createExplicitPageSelection,
     iteratePageSelectionRanges,
     materializePageSelection,
     pageSelectionCount,
 } from '@pdf-core/pdfPageSelection';
-import {collectPageIdentityDeltaInvalidatedPages} from '@app/modules/pdf-viewer/runtime/composables/pdf/collectPageIdentityDeltaInvalidatedPages';
-import type {TTranslationKey} from '@i18n-app';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {captureRendererFailure} from '@app/utils/failureReporter';
-import {getDocumentOpenCapability, getPageOpsCapability} from '@app/utils/platformDocuments';
-import {runWithoutDocumentOperationLease} from '@app/utils/runWithoutDocumentOperationLease';
+import { collectPageIdentityDeltaInvalidatedPages } from '@app/modules/pdf-viewer/runtime/composables/pdf/collectPageIdentityDeltaInvalidatedPages';
+import type { TTranslationKey } from '@i18n-app';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { captureRendererFailure } from '@app/utils/failureReporter';
+import { getDocumentOpenCapability, getPageOpsCapability } from '@app/utils/platformDocuments';
+import { runWithoutDocumentOperationLease } from '@app/utils/runWithoutDocumentOperationLease';
 
 type TPageOpsRotation = 90 | 180 | 270;
 const MAX_PAGE_OP_SELECTION_RANGES = 100_000;
@@ -114,11 +114,11 @@ function buildPageMetadataSnapshot(source: {
     return {
         ...(source.pageLabelsResolved === false || source.pageLabels === undefined
             ? {}
-            : {pageLabels: source.pageLabels ? [...source.pageLabels] : null}),
+            : { pageLabels: source.pageLabels ? [...source.pageLabels] : null }),
         ...(source.pageLabelsResolved === false || source.pageLabelRanges === undefined
             ? {}
-            : {pageLabelRanges: structuredClone(source.pageLabelRanges)}),
-        ...(source.bookmarksResolved === false || source.bookmarks === undefined ? {} : {bookmarks: structuredClone(source.bookmarks)}),
+            : { pageLabelRanges: structuredClone(source.pageLabelRanges) }),
+        ...(source.bookmarksResolved === false || source.bookmarks === undefined ? {} : { bookmarks: structuredClone(source.bookmarks) }),
         untitledBookmarkLabel: source.untitledBookmarkLabel,
     };
 }
@@ -135,15 +135,15 @@ export const usePageOperations = (deps: {
     bookmarksResolved?: Ref<boolean>;
     ensureHistoryBaselineForMutation: () => Promise<boolean>;
     saveAnnotationsForPageMutation?: () => Promise<boolean>;
-    reloadWorkingCopyIntoHistory: (opts?: {pageIdentityDelta?: IPageIdentityDelta}) => Promise<boolean>;
+    reloadWorkingCopyIntoHistory: (opts?: { pageIdentityDelta?: IPageIdentityDelta }) => Promise<boolean>;
     clearOcrCache: (path: TDocumentRef) => void;
     resetSearchCache: () => void;
     ensureWorkingCopyFreshForRead?: () => Promise<boolean>;
     runWithDocumentOperationLease?: <T>(kind: TDocumentOperationKind, operation: () => Promise<T>) => Promise<T>;
-    preparePageMutationRevisionSwap?: (input: {result: IPageOpsCommittedResult; invalidatedPages: number[]}) => void | Promise<void>;
+    preparePageMutationRevisionSwap?: (input: { result: IPageOpsCommittedResult; invalidatedPages: number[] }) => void | Promise<void>;
 }) => {
-    const {t} = useTypedI18n();
-    const {reportRuntimeError} = useRuntimeErrorReports();
+    const { t } = useTypedI18n();
+    const { reportRuntimeError } = useRuntimeErrorReports();
     const {
         workingCopyPath,
         documentRevisionInfo,
@@ -194,7 +194,7 @@ export const usePageOperations = (deps: {
                 cancelState.value = 'finishing';
             }
         } catch (cancelError) {
-            BrowserLogger.warn('page-ops', 'Failed to cancel the page operation', {error: cancelError});
+            BrowserLogger.warn('page-ops', 'Failed to cancel the page operation', { error: cancelError });
             if (activeOperationPath.value === path && runDispatched) {
                 cancelState.value = 'finishing';
             }
@@ -229,8 +229,8 @@ export const usePageOperations = (deps: {
             return undefined;
         }
         return {
-            ...(token ? {expectedDocumentRevisionToken: token} : {}),
-            ...(metadataSnapshot ? {metadataSnapshot} : {}),
+            ...(token ? { expectedDocumentRevisionToken: token } : {}),
+            ...(metadataSnapshot ? { metadataSnapshot } : {}),
         };
     }
 
@@ -367,7 +367,7 @@ export const usePageOperations = (deps: {
     function getPageRange(firstPage: number, lastPage: number, totalPages: number) {
         const start = Math.max(1, Math.min(totalPages, Math.trunc(firstPage)));
         const end = Math.max(start, Math.min(totalPages, Math.trunc(lastPage)));
-        return Array.from({length: Math.max(0, end - start + 1)}, (_, index) => start + index);
+        return Array.from({ length: Math.max(0, end - start + 1) }, (_, index) => start + index);
     }
 
     function getPageTail(firstPage: number, totalPages: number) {
@@ -407,7 +407,7 @@ export const usePageOperations = (deps: {
             });
         }
         if (isOperationInProgress.value) {
-            BrowserLogger.warn('page-ops', 'Skipped overlapping page operation request', {operationName: options.operationName});
+            BrowserLogger.warn('page-ops', 'Skipped overlapping page operation request', { operationName: options.operationName });
             return recordOutcome<TResult>({
                 status: 'blocked',
                 reason: 'operation-in-progress',
@@ -426,7 +426,7 @@ export const usePageOperations = (deps: {
                 if (workingCopyPath.value !== path || cancelRequested) {
                     return recordOutcome<TResult>(
                         cancelRequested
-                            ? {status: 'canceled'}
+                            ? { status: 'canceled' }
                             : {
                                   status: 'stale',
                                   phase: 'before-run',
@@ -450,7 +450,7 @@ export const usePageOperations = (deps: {
                         });
                     }
                     if (cancelRequested) {
-                        return recordOutcome<TResult>({status: 'canceled'});
+                        return recordOutcome<TResult>({ status: 'canceled' });
                     }
                     if (!didPrepare) {
                         if (phase === 'history-baseline') {
@@ -512,7 +512,7 @@ export const usePageOperations = (deps: {
                     }
                     invalidateCaches(path);
                     const didReload = await reloadWorkingCopyIntoHistory({
-                        ...(committed.pageIdentityDelta ? {pageIdentityDelta: committed.pageIdentityDelta} : {}),
+                        ...(committed.pageIdentityDelta ? { pageIdentityDelta: committed.pageIdentityDelta } : {}),
                     });
                     if (!didReload || workingCopyPath.value !== path) {
                         return recordOutcome<TResult>({
@@ -538,16 +538,16 @@ export const usePageOperations = (deps: {
         } catch (e) {
             const errorMessage = t(options.errorKey, undefined);
             const message = 'PDF page operation failed';
-            const data = {operationName: options.operationName, error: e};
+            const data = { operationName: options.operationName, error: e };
             const receipt = captureRendererFailure({
                 code: 'RENDERER_PDF_PAGE_OPERATION_FAILED',
-                local: {source: 'page-ops', message, cause: e, data},
+                local: { source: 'page-ops', message, cause: e, data },
             });
             const failure = BrowserLogger.error('page-ops', message, data, receipt);
             reportRuntimeError({
                 failure,
                 title: errorMessage,
-                ...(!runDispatched ? {description: t('errors.pageOps.prepare', undefined)} : {}),
+                ...(!runDispatched ? { description: t('errors.pageOps.prepare', undefined) } : {}),
                 technicalDetails: getErrorMessage(e),
             });
             error.value = errorMessage;

@@ -1,11 +1,11 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import {clamp} from 'es-toolkit/math';
-import type {TPdfViewMode} from '@contracts/shared';
-import {findPdfPageContainer} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
-import type {IPageScrollBounds} from '@app/modules/pdf-viewer/engine/pdf-scroll-visibility/pdfScrollVisibilityTypes';
-import {getPageRowBoundsForViewMode} from '@app/modules/document-viewer/public';
+import { clamp } from 'es-toolkit/math';
+import type { TPdfViewMode } from '@contracts/shared';
+import { findPdfPageContainer } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
+import type { IPageScrollBounds } from '@app/modules/pdf-viewer/engine/pdf-scroll-visibility/pdfScrollVisibilityTypes';
+import { getPageRowBoundsForViewMode } from '@app/modules/document-viewer/public';
 
 interface IPageRowGeometry {
     top: number;

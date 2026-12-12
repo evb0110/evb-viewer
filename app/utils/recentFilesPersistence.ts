@@ -1,10 +1,10 @@
-import {RECENT_FILES_LIMIT, type IRecentFile} from '@contracts/shared';
-import {take} from 'es-toolkit/array';
-import {inferDocumentRefBackend, parseDocumentRef, type TDocumentBackend} from '@contracts/documentRef';
-import {parseEpochMs} from '@contracts/timestamps';
-import {isRecord} from '@contracts/runtimeGuards';
-import {readLocalStorageItem, safeSetLocalStorageItem} from '@app/utils/localStorage';
-import {BROWSER_RECENT_FILES_STORAGE_KEY, readBrowserCookieValue, writeBrowserCookie} from '@app/utils/browserRuntimePersistence';
+import { RECENT_FILES_LIMIT, type IRecentFile } from '@contracts/shared';
+import { take } from 'es-toolkit/array';
+import { inferDocumentRefBackend, parseDocumentRef, type TDocumentBackend } from '@contracts/documentRef';
+import { parseEpochMs } from '@contracts/timestamps';
+import { isRecord } from '@contracts/runtimeGuards';
+import { readLocalStorageItem, safeSetLocalStorageItem } from '@app/utils/localStorage';
+import { BROWSER_RECENT_FILES_STORAGE_KEY, readBrowserCookieValue, writeBrowserCookie } from '@app/utils/browserRuntimePersistence';
 import * as v from 'valibot';
 
 // DO NOT REMOVE this first-party cookie: Nuxt SSR reads it via `useCookie`
@@ -12,7 +12,7 @@ import * as v from 'valibot';
 // on the backend without a skeleton flash or post-hydration layout jump.
 export const RECENT_FILES_COOKIE_KEY = 'evb_viewer_recent_files';
 const RECENT_FILES_COOKIE_MAX_ENCODED_BYTES = 3_200;
-export {RECENT_FILES_LIMIT};
+export { RECENT_FILES_LIMIT };
 // Browser lists written before Recent kept desktop's ten held up to 30. They
 // are read whole, so their documents stay protected until a change to the
 // list trims it and releases the rest.
@@ -71,8 +71,8 @@ const recentFileRecordSchema = v.pipe(
             backend,
             fileName,
             timestamp: parsedTimestamp,
-            ...(fileSize === null ? {} : {fileSize}),
-            ...(parsedModifiedAt === null ? {} : {modifiedAt: parsedModifiedAt}),
+            ...(fileSize === null ? {} : { fileSize }),
+            ...(parsedModifiedAt === null ? {} : { modifiedAt: parsedModifiedAt }),
         };
     }),
     v.check((value) => value !== null),
@@ -105,8 +105,8 @@ const recentFileTupleSchema = v.pipe(
             backend,
             fileName,
             timestamp: parsedTimestamp,
-            ...(typeof fileSize === 'number' ? {fileSize} : {}),
-            ...(parsedModifiedAt === undefined ? {} : {modifiedAt: parsedModifiedAt}),
+            ...(typeof fileSize === 'number' ? { fileSize } : {}),
+            ...(parsedModifiedAt === undefined ? {} : { modifiedAt: parsedModifiedAt }),
         };
     }),
     v.check((value) => value !== null),
@@ -134,7 +134,7 @@ const recentFilesCookieEnvelopeSchema = v.object({
 type TNormalizedRecentFile = v.InferOutput<typeof recentFileCandidateSchema>;
 
 function normalizeRecentFileTuple(value: unknown): IRecentFile | null {
-    const result = v.safeParse(recentFileTupleSchema, value, {abortEarly: true});
+    const result = v.safeParse(recentFileTupleSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
@@ -175,7 +175,7 @@ function parseJsonValue(raw: string | null | undefined): unknown {
 }
 
 function parseStrictRecentFilesSnapshot(collection: unknown, truncated: boolean): IRecentFilesCookieSnapshot {
-    const parsed = v.safeParse(recentFilesSchema, collection, {abortEarly: true});
+    const parsed = v.safeParse(recentFilesSchema, collection, { abortEarly: true });
     if (!parsed.success) {
         return {
             recentFiles: [],
@@ -192,7 +192,7 @@ function parseStrictRecentFilesSnapshot(collection: unknown, truncated: boolean)
 
 export function parseLegacyRecentFilesCookieSnapshot(raw: string | null | undefined) {
     const parsed = parseJsonValue(raw);
-    const decoded = v.safeParse(legacyRecentFilesCookieSchema, parsed, {abortEarly: true});
+    const decoded = v.safeParse(legacyRecentFilesCookieSchema, parsed, { abortEarly: true });
     if (!decoded.success) {
         return parseStrictRecentFilesSnapshot(null, false);
     }
@@ -209,7 +209,7 @@ export function parseRecentFilesStorageSnapshot(raw: string | null | undefined) 
         return parseStrictRecentFilesSnapshot(parsed, false);
     }
     if (isRecord(parsed)) {
-        const decoded = v.safeParse(recentFilesStorageEnvelopeSchema, parsed, {abortEarly: true});
+        const decoded = v.safeParse(recentFilesStorageEnvelopeSchema, parsed, { abortEarly: true });
         if (decoded.success && decoded.output.truncated === true && Array.isArray(decoded.output.files)) {
             return parseStrictRecentFilesSnapshot(decoded.output.files, true);
         }
@@ -218,7 +218,7 @@ export function parseRecentFilesStorageSnapshot(raw: string | null | undefined) 
 }
 
 function normalizeRecentFile(value: unknown): IRecentFile | null {
-    const result = v.safeParse(recentFileRecordSchema, value, {abortEarly: true});
+    const result = v.safeParse(recentFileRecordSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
@@ -253,7 +253,7 @@ export function parseRecentFilesPayload(raw: string | null | undefined) {
             return [];
         }
 
-        const envelope = v.safeParse(recentFilesCookieEnvelopeSchema, parsed, {abortEarly: true});
+        const envelope = v.safeParse(recentFilesCookieEnvelopeSchema, parsed, { abortEarly: true });
         return normalizeRecentFilesCollection(
             envelope.success ? (Array.isArray(envelope.output.f) ? envelope.output.f : envelope.output.files) : undefined,
         );
@@ -289,7 +289,7 @@ export function parseRecentFilesCookieSnapshot(raw: string | null | undefined): 
             };
         }
 
-        const envelope = v.safeParse(recentFilesCookieEnvelopeSchema, parsed, {abortEarly: true});
+        const envelope = v.safeParse(recentFilesCookieEnvelopeSchema, parsed, { abortEarly: true });
         if (!envelope.success) {
             return {
                 recentFiles: [],

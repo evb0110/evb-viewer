@@ -1,12 +1,15 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {createRequestId} from '@contracts/shared';
-import type {WasmAnalysisPageV3} from '@contracts/scan-cleanup/nativeWire.generated';
-import {reduceScanCleanupRasterRows} from '@evb/scan-cleanup/core/sourceRasterFacts';
-import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
-import {buildScanCleanupRasterCacheKey, createBrowserScanCleanupRasterCache} from '@app/platform/browser-api/browserScanCleanupRasterCache';
-import {cast} from '@tests/helpers/cast';
-import {BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS} from '@contracts/browserPageOpsWorker';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { createRequestId } from '@contracts/shared';
+import type { WasmAnalysisPageV3 } from '@contracts/scan-cleanup/nativeWire.generated';
+import { reduceScanCleanupRasterRows } from '@evb/scan-cleanup/core/sourceRasterFacts';
+import type { IPdfPageSize } from '@evb/scan-cleanup/core/types';
+import {
+    buildScanCleanupRasterCacheKey,
+    createBrowserScanCleanupRasterCache,
+} from '@app/platform/browser-api/browserScanCleanupRasterCache';
+import { cast } from '@tests/helpers/cast';
+import { BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS } from '@contracts/browserPageOpsWorker';
 import * as v from 'valibot';
 
 const mocks = vi.hoisted(() => ({
@@ -63,23 +66,23 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
             {
                 kind: 'analyze',
                 jobs: [
-                    {index: 0, view: 'primary', rerun: false},
-                    {index: 1, view: 'primary', rerun: false},
+                    { index: 0, view: 'primary', rerun: false },
+                    { index: 1, view: 'primary', rerun: false },
                 ],
             },
             'out-of-range page index 1',
         ],
-        [{kind: 'analyze', jobs: [{index: 0, view: 'alternate', rerun: false}]}, 'has no alternate view'],
-        [{kind: 'finished', pages: []}, '0 finished pages for 1 inputs'],
+        [{ kind: 'analyze', jobs: [{ index: 0, view: 'alternate', rerun: false }] }, 'has no alternate view'],
+        [{ kind: 'finished', pages: [] }, '0 finished pages for 1 inputs'],
     ])('rejects a malformed analysis step before asking the caller for pixels (%j)', async (result, error) => {
-        const {runBrowserScanCleanupAnalysis} = await import('@app/platform/browser-api/browserScanCleanupJob');
+        const { runBrowserScanCleanupAnalysis } = await import('@app/platform/browser-api/browserScanCleanupJob');
         const estimatePixels = vi.fn(() => 100);
         const rasterize = vi.fn(async () => new Uint8Array([1, 2, 3]));
-        mocks.runBrowserScanCleanupWorkerRequest.mockResolvedValueOnce({status: 'ok', result});
+        mocks.runBrowserScanCleanupWorkerRequest.mockResolvedValueOnce({ status: 'ok', result });
 
         await expect(
             runBrowserScanCleanupAnalysis({
-                pages: [cast<WasmAnalysisPageV3>({sourcePageIndex: 0, options: {}})],
+                pages: [cast<WasmAnalysisPageV3>({ sourcePageIndex: 0, options: {} })],
                 canvasScope: 'page',
                 renderMode: 'preview',
                 signal: new AbortController().signal,
@@ -92,7 +95,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
     });
 
     it('hands the assembled target and source revision to the range overlay and validates its Blob with qpdf', async () => {
-        const {runBrowserScanCleanupConversion} = await import('@app/platform/browser-api/runBrowserScanCleanupConversion');
+        const { runBrowserScanCleanupConversion } = await import('@app/platform/browser-api/runBrowserScanCleanupConversion');
         const sourceBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a]);
         const expectedSha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', sourceBytes)), (byte) =>
             byte.toString(16).padStart(2, '0'),
@@ -104,7 +107,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
         });
         mocks.sha256PdfSourceFile.mockImplementationOnce(async (blob: Blob) => {
             events.push('hashSource');
-            return {sha256: expectedSha256, byteLength: blob.size};
+            return { sha256: expectedSha256, byteLength: blob.size };
         });
         const assembledBytes = new Uint8Array([1, 2, 3, 4]);
         const overlaidBytes = new Uint8Array([5, 6, 7, 8, 9]);
@@ -116,8 +119,8 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
         mocks.runBrowserPageOpsWorkerRequest.mockImplementation(
             async (
                 type: string,
-                payload: {source?: Blob; target?: Blob; output?: string | null; instructions?: {provenanceStampHex?: string}},
-                opts?: {onEngineIdentity?: (sha: string) => void},
+                payload: { source?: Blob; target?: Blob; output?: string | null; instructions?: { provenanceStampHex?: string } },
+                opts?: { onEngineIdentity?: (sha: string) => void },
             ) => {
                 opts?.onEngineIdentity?.('a'.repeat(64));
                 if (type === 'renderScanCleanupRaster') {
@@ -133,7 +136,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                 if (type === 'ocrTextVisibility') {
                     events.push('ocrTextVisibility');
                     inspectedBlobs.push(payload.source);
-                    return {pages: []};
+                    return { pages: [] };
                 }
                 if (type === 'overlayTextFile') {
                     events.push('overlay');
@@ -149,16 +152,16 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                         length: overlaidBytes.byteLength,
                         pageCount: 1,
                         data: overlaidBytes,
-                        report: {accessibilityTagsRemoved: false, textOmittedSourcePages: []},
+                        report: { accessibilityTagsRemoved: false, textOmittedSourcePages: [] },
                     };
                 }
-                return {status: 'failed', error: {code: 'unsupported', message: 'unused'}};
+                return { status: 'failed', error: { code: 'unsupported', message: 'unused' } };
             },
         );
         mocks.runBrowserScanCleanupWorkerRequest.mockImplementation(
             async (
                 _type: string,
-                payload: {page: {sourcePageIndex: number}},
+                payload: { page: { sourcePageIndex: number } },
                 _signal: AbortSignal,
                 onIdentity?: (sha: string, role: 'scanCleanup') => void,
             ) => {
@@ -193,7 +196,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                                     renderDpi: 150,
                                     bilevelWritten: false,
                                     layeredWritten: false,
-                                    contentBox: {x: 0, y: 0, width: 10, height: 10},
+                                    contentBox: { x: 0, y: 0, width: 10, height: 10 },
                                 },
                                 planes: [
                                     {
@@ -211,10 +214,10 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
             },
         );
         mocks.runBrowserPdfCombineWorkerRequest.mockImplementation(
-            async (_type: string, _payload: unknown, _signal: AbortSignal, opts?: {onEngineIdentity?: (sha: string) => void}) => {
+            async (_type: string, _payload: unknown, _signal: AbortSignal, opts?: { onEngineIdentity?: (sha: string) => void }) => {
                 opts?.onEngineIdentity?.('c'.repeat(64));
                 events.push('combinePdfs');
-                return {data: new Uint8Array([10, 11])};
+                return { data: new Uint8Array([10, 11]) };
             },
         );
         mocks.createOrderedPdfMerge.mockReturnValue({
@@ -250,7 +253,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                     crop: true,
                     matchPageSize: false,
                     pageAlignment: 'top-center',
-                    marginsMm: {leftMm: 5, topMm: 5, rightMm: 5, bottomMm: 5},
+                    marginsMm: { leftMm: 5, topMm: 5, rightMm: 5, bottomMm: 5 },
                     despeckle: true,
                     skipBlankPages: false,
                     pageOverrides: {},
@@ -259,7 +262,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
             source: {
                 ref: '/source/deferred.pdf',
                 revision: 'rev-deferred',
-                pageSizes: [{pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 100, rotation: 0}],
+                pageSizes: [{ pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 100, rotation: 0 }],
                 pageOpsEngineSha256: 'a'.repeat(64),
                 incompleteRasterPages: new Set(),
                 rasterFacts: reduceScanCleanupRasterRows([]),
@@ -296,7 +299,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
     });
 
     it('answers an A4 mixed fallback detail from a 300-DPI base without rendering below it', async () => {
-        const {renderBrowserScanCleanupWorkspacePreview} = await import('@app/platform/browser-api/browserScanCleanupJob');
+        const { renderBrowserScanCleanupWorkspacePreview } = await import('@app/platform/browser-api/browserScanCleanupJob');
         type TJob = typeof import('@app/platform/browser-api/browserScanCleanupJob');
         const a4 = {
             pageNumber: 1,
@@ -311,15 +314,15 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
         // whole-page fallback budget on A4 is about 193 DPI.
         const base = cast<NonNullable<Parameters<TJob['renderBrowserScanCleanupWorkspacePreview']>[0]['base']>>({
             pageSize: a4,
-            raw: {width: 1240, height: 1754, dpi: 150},
-            source: {ppm: new Uint8Array(1), width: 2480, height: 3508, dpi: 300},
+            raw: { width: 1240, height: 1754, dpi: 150 },
+            source: { ppm: new Uint8Array(1), width: 2480, height: 3508, dpi: 300 },
             sourceDpiCandidate: undefined,
             sourceRasterDetected: false,
             outputMode: 'mixed',
             outputs: {},
             metadataJsonByHalf: {},
             cleanedByHalf: {},
-            pageMetadata: {layoutClassification: 'single-uncut-page'},
+            pageMetadata: { layoutClassification: 'single-uncut-page' },
             totalPages: 1,
         });
         const rendering = await renderBrowserScanCleanupWorkspacePreview({
@@ -338,7 +341,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                     crop: true,
                     matchPageSize: false,
                     pageAlignment: 'top-center',
-                    marginsMm: {leftMm: 5, topMm: 5, rightMm: 5, bottomMm: 5},
+                    marginsMm: { leftMm: 5, topMm: 5, rightMm: 5, bottomMm: 5 },
                     despeckle: true,
                     skipBlankPages: false,
                     pageOverrides: {},
@@ -347,7 +350,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                     basePreviewId: 'base-a4',
                     outputMode: 'mixed',
                     viewports: {
-                        full: {xNormalized: 0.25, yNormalized: 0.25, widthNormalized: 0.5, heightNormalized: 0.5, rotationDegrees: 0},
+                        full: { xNormalized: 0.25, yNormalized: 0.25, widthNormalized: 0.5, heightNormalized: 0.5, rotationDegrees: 0 },
                     },
                 },
             },
@@ -366,7 +369,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
             emitRaw: () => undefined,
         });
         expect(rendering).toEqual({
-            result: {pageNumber: 1, totalPages: 1, rawWidthPx: 1240, rawHeightPx: 1754, pageMetadata: base.pageMetadata, outputs: []},
+            result: { pageNumber: 1, totalPages: 1, rawWidthPx: 1240, rawHeightPx: 1754, pageMetadata: base.pageMetadata, outputs: [] },
             base: null,
         });
         expect(mocks.runBrowserPageOpsWorkerRequest).not.toHaveBeenCalled();
@@ -374,7 +377,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
     });
 
     it('accepts worker P6 PPM rasters zero-copy on the main thread and rejects mismatched payloads', async () => {
-        const {renderPageRaster} = await import('@app/platform/browser-api/browserScanCleanupJob');
+        const { renderPageRaster } = await import('@app/platform/browser-api/browserScanCleanupJob');
         const header = new TextEncoder().encode('P6\n4 3\n255\n');
         const workerPpm = new Uint8Array(header.byteLength + 4 * 3 * 3);
         workerPpm.set(header);
@@ -397,7 +400,7 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
                 annotatedPages: new Set(),
                 pdf: {},
             }),
-            makeRasterCachePageSize({pageNumber: 1}),
+            makeRasterCachePageSize({ pageNumber: 1 }),
             300,
             4_000_000,
             new AbortController().signal,
@@ -410,19 +413,19 @@ describe('browser scan cleanup runtime scheduling & progress', () => {
         const corruptHeader = workerPpm.slice();
         corruptHeader[1] = 0x35; // P5 instead of P6
         const schema = BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.renderScanCleanupRaster;
-        expect(v.safeParse(schema, {data: workerPpm, report: renderedP6Report(4, 3)}).success).toBe(true);
-        expect(v.safeParse(schema, {data: corruptHeader, report: renderedP6Report(4, 3)}).success).toBe(false);
-        expect(v.safeParse(schema, {data: workerPpm.subarray(1), report: renderedP6Report(4, 3)}).success).toBe(false);
+        expect(v.safeParse(schema, { data: workerPpm, report: renderedP6Report(4, 3) }).success).toBe(true);
+        expect(v.safeParse(schema, { data: corruptHeader, report: renderedP6Report(4, 3) }).success).toBe(false);
+        expect(v.safeParse(schema, { data: workerPpm.subarray(1), report: renderedP6Report(4, 3) }).success).toBe(false);
         expect(
             v.safeParse(schema, {
                 data: new Uint8Array(0),
-                report: {status: 'unsupported', unsupported: 'page has vector content', reason: 'page has vector content'},
+                report: { status: 'unsupported', unsupported: 'page has vector content', reason: 'page has vector content' },
             }).success,
         ).toBe(true);
         expect(
             v.safeParse(schema, {
                 data: workerPpm,
-                report: {status: 'unsupported', unsupported: 'page has vector content', reason: 'page has vector content'},
+                report: { status: 'unsupported', unsupported: 'page has vector content', reason: 'page has vector content' },
             }).success,
         ).toBe(false);
     });
@@ -471,19 +474,19 @@ describe('browserScanCleanupRasterCache', () => {
         const key1 = buildScanCleanupRasterCacheKey({
             ref: 'browser://doc/1',
             revision: 'rev-1',
-            pageSize: makeRasterCachePageSize({pageNumber: 1}),
+            pageSize: makeRasterCachePageSize({ pageNumber: 1 }),
             dpi: 150,
         });
         const key2 = buildScanCleanupRasterCacheKey({
             ref: 'browser://doc/1',
             revision: 'rev-1',
-            pageSize: makeRasterCachePageSize({pageNumber: 2}),
+            pageSize: makeRasterCachePageSize({ pageNumber: 2 }),
             dpi: 150,
         });
         const key3 = buildScanCleanupRasterCacheKey({
             ref: 'browser://doc/1',
             revision: 'rev-1',
-            pageSize: makeRasterCachePageSize({pageNumber: 3}),
+            pageSize: makeRasterCachePageSize({ pageNumber: 3 }),
             dpi: 150,
         });
 
@@ -492,7 +495,7 @@ describe('browserScanCleanupRasterCache', () => {
         input1.ppm.fill(0);
 
         cache.set(key2, makeCachedRaster(22, 64), 'sha-pageops-1');
-        expect(cache.stats()).toMatchObject({entries: 2, bytes: 128});
+        expect(cache.stats()).toMatchObject({ entries: 2, bytes: 128 });
 
         const hit1 = cache.get(key1);
         expect(hit1?.pageOpsEngineSha256).toBe('sha-pageops-1');
@@ -504,21 +507,21 @@ describe('browserScanCleanupRasterCache', () => {
         expect(cache.get(key2)).toBeNull();
         expect(cache.get(key1)?.raster.ppm[0]).toBe(11);
         expect(cache.get(key3)?.raster.ppm[0]).toBe(33);
-        expect(cache.stats()).toMatchObject({entries: 2, bytes: 128});
+        expect(cache.stats()).toMatchObject({ entries: 2, bytes: 128 });
     });
 
     it('invalidates cleanly on revision, rotation, DPI, or document ref changes', () => {
         const cache = createBrowserScanCleanupRasterCache(1024);
-        const base = makeRasterCachePageSize({pageNumber: 1, rotation: 0});
-        const rev1Key = buildScanCleanupRasterCacheKey({ref: 'browser://doc/1', revision: 'rev-1', pageSize: base, dpi: 150});
-        const rev2Key = buildScanCleanupRasterCacheKey({ref: 'browser://doc/1', revision: 'rev-2', pageSize: base, dpi: 150});
+        const base = makeRasterCachePageSize({ pageNumber: 1, rotation: 0 });
+        const rev1Key = buildScanCleanupRasterCacheKey({ ref: 'browser://doc/1', revision: 'rev-1', pageSize: base, dpi: 150 });
+        const rev2Key = buildScanCleanupRasterCacheKey({ ref: 'browser://doc/1', revision: 'rev-2', pageSize: base, dpi: 150 });
         const rotatedKey = buildScanCleanupRasterCacheKey({
             ref: 'browser://doc/1',
             revision: 'rev-1',
-            pageSize: makeRasterCachePageSize({pageNumber: 1, rotation: 90}),
+            pageSize: makeRasterCachePageSize({ pageNumber: 1, rotation: 90 }),
             dpi: 150,
         });
-        const otherDocKey = buildScanCleanupRasterCacheKey({ref: 'browser://doc/2', revision: 'rev-1', pageSize: base, dpi: 150});
+        const otherDocKey = buildScanCleanupRasterCacheKey({ ref: 'browser://doc/2', revision: 'rev-1', pageSize: base, dpi: 150 });
 
         cache.set(rev1Key, makeCachedRaster(1, 32), null);
         cache.set(rev2Key, makeCachedRaster(2, 32), null);
@@ -544,12 +547,12 @@ describe('browserScanCleanupRasterCache', () => {
         const key = buildScanCleanupRasterCacheKey({
             ref: 'browser://doc/limit-check',
             revision: 'rev-1',
-            pageSize: makeRasterCachePageSize({pageNumber: 1}),
+            pageSize: makeRasterCachePageSize({ pageNumber: 1 }),
             dpi: 150,
         });
-        cache.set(key, {ppm: new Uint8Array(64).fill(7), width: 200, height: 200, dpi: 150}, 'sha-1');
+        cache.set(key, { ppm: new Uint8Array(64).fill(7), width: 200, height: 200, dpi: 150 }, 'sha-1');
         const rejection = new Error('over limit');
-        const seen: Array<{width: number; height: number; dpi: number}> = [];
+        const seen: Array<{ width: number; height: number; dpi: number }> = [];
 
         expect(() =>
             cache.get(key, (dims) => {
@@ -557,19 +560,19 @@ describe('browserScanCleanupRasterCache', () => {
                 throw rejection;
             }),
         ).toThrow(rejection);
-        expect(seen).toEqual([{width: 200, height: 200, dpi: 150}]);
+        expect(seen).toEqual([{ width: 200, height: 200, dpi: 150 }]);
         expect(cache.stats().hits).toBe(0);
 
-        const {browserScanCleanupRasterCache} = await import('@app/platform/browser-api/browserScanCleanupRasterCache');
-        const {BrowserScanCleanupEngineError, renderPageRaster} = await import('@app/platform/browser-api/browserScanCleanupJob');
-        const pageSize = makeRasterCachePageSize({pageNumber: 1});
+        const { browserScanCleanupRasterCache } = await import('@app/platform/browser-api/browserScanCleanupRasterCache');
+        const { BrowserScanCleanupEngineError, renderPageRaster } = await import('@app/platform/browser-api/browserScanCleanupJob');
+        const pageSize = makeRasterCachePageSize({ pageNumber: 1 });
         const sharedKey = buildScanCleanupRasterCacheKey({
             ref: 'browser://documents/cached-over-limit.pdf',
             revision: 'drt1:browser:cached-over-limit:1',
             pageSize,
             dpi: 150,
         });
-        browserScanCleanupRasterCache.set(sharedKey, {ppm: new Uint8Array(64).fill(9), width: 100, height: 100, dpi: 150}, 'sha-cached');
+        browserScanCleanupRasterCache.set(sharedKey, { ppm: new Uint8Array(64).fill(9), width: 100, height: 100, dpi: 150 }, 'sha-cached');
         const hitsBefore = browserScanCleanupRasterCache.stats().hits;
         try {
             await expect(
@@ -624,7 +627,7 @@ describe('browserScanCleanupRasterCache', () => {
 
 describe('stale OPFS Blob refresh on NotReadableError', () => {
     it('retries renderPageRaster once using refreshSource when worker returns NotReadableError without name in message', async () => {
-        const {renderPageRaster} = await import('@app/platform/browser-api/browserScanCleanupJob');
+        const { renderPageRaster } = await import('@app/platform/browser-api/browserScanCleanupJob');
         const staleBlob = new Blob([Uint8Array.of(1, 2, 3)]);
         const freshBlob = new Blob([Uint8Array.of(4, 5, 6)]);
         const refreshSource = vi.fn(async () => freshBlob);
@@ -653,7 +656,7 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
                 annotatedPages: new Set(),
                 pdf: {},
             }),
-            makeRasterCachePageSize({pageNumber: 1}),
+            makeRasterCachePageSize({ pageNumber: 1 }),
             300,
             4_000_000,
             new AbortController().signal,
@@ -661,15 +664,15 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
 
         expect(refreshSource).toHaveBeenCalledOnce();
         expect(mocks.runBrowserPageOpsWorkerRequest).toHaveBeenCalledTimes(2);
-        expect(mocks.runBrowserPageOpsWorkerRequest.mock.calls[1]?.[1]).toMatchObject({source: freshBlob});
+        expect(mocks.runBrowserPageOpsWorkerRequest.mock.calls[1]?.[1]).toMatchObject({ source: freshBlob });
         expect(raster.width).toBe(4);
         expect(raster.height).toBe(4);
     });
 
     it('binds openSource inspection and refreshSource strictly to the revision-pinned Blob through readableRevision(ref, {token})', async () => {
-        const {browserDocumentStore} = await import('@app/platform/browserDocumentStore');
-        const {requireDocumentRevisionToken} = await import('@contracts/documentRevision');
-        const {borrowBrowserScanCleanupSource} = await import('@app/platform/browser-api/browserScanCleanupSources');
+        const { browserDocumentStore } = await import('@app/platform/browserDocumentStore');
+        const { requireDocumentRevisionToken } = await import('@contracts/documentRevision');
+        const { borrowBrowserScanCleanupSource } = await import('@app/platform/browser-api/browserScanCleanupSources');
         const ref = 'browser://documents/refresh-bound.pdf';
         const token = requireDocumentRevisionToken('drt1:browser:refresh-bound:1');
         const instance = Symbol('entry');
@@ -713,7 +716,7 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
         const pdfMod = await import('@app/platform/browser-api/loadBrowserPdfDocument');
         vi.spyOn(pdfMod, 'loadBrowserPdfDocument').mockResolvedValue(
             cast({
-                loadingTask: {destroy: vi.fn(async () => undefined)},
+                loadingTask: { destroy: vi.fn(async () => undefined) },
             }),
         );
 
@@ -726,12 +729,12 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
             expect(mocks.runBrowserPageOpsWorkerRequest.mock.calls[0]?.[1]).toMatchObject({
                 source: initialBlob,
                 pages: [],
-                pageRange: {firstPage: 1, lastPage: 128},
+                pageRange: { firstPage: 1, lastPage: 128 },
             });
-            expect((mocks.runBrowserPageOpsWorkerRequest.mock.calls[0]?.[1] as {data: Uint8Array}).data.byteLength).toBe(0);
+            expect((mocks.runBrowserPageOpsWorkerRequest.mock.calls[0]?.[1] as { data: Uint8Array }).data.byteLength).toBe(0);
             readableRevisionSpy.mockClear();
             const refreshed = await source.refreshSource!();
-            expect(readableRevisionSpy).toHaveBeenCalledWith(ref, {token});
+            expect(readableRevisionSpy).toHaveBeenCalledWith(ref, { token });
             expect(refreshed).toBe(refreshedBlob);
             expect(source.source).toBe(refreshedBlob);
         } finally {
@@ -741,9 +744,9 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
     });
 
     it('gives equal-length revisions of one document separate page-ops sessions and closes only the released one', async () => {
-        const {browserDocumentStore} = await import('@app/platform/browserDocumentStore');
-        const {requireDocumentRevisionToken} = await import('@contracts/documentRevision');
-        const {borrowBrowserScanCleanupSource} = await import('@app/platform/browser-api/browserScanCleanupSources');
+        const { browserDocumentStore } = await import('@app/platform/browserDocumentStore');
+        const { requireDocumentRevisionToken } = await import('@contracts/documentRevision');
+        const { borrowBrowserScanCleanupSource } = await import('@app/platform/browser-api/browserScanCleanupSources');
         const ref = 'browser://documents/equal-length-revisions.pdf';
         const firstToken = requireDocumentRevisionToken('drt1:browser:equal-length:1');
         const secondToken = requireDocumentRevisionToken('drt1:browser:equal-length:2');
@@ -758,7 +761,7 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
             instance: Symbol('entry'),
         }));
         vi.spyOn(browserDocumentStore, 'assertDocumentRevisionCurrent').mockResolvedValue(undefined);
-        mocks.runBrowserPageOpsWorkerRequest.mockImplementation(async (_type: string, payload: {closeSession?: number}) =>
+        mocks.runBrowserPageOpsWorkerRequest.mockImplementation(async (_type: string, payload: { closeSession?: number }) =>
             payload.closeSession === undefined
                 ? {
                       pageCount: 1,
@@ -777,10 +780,10 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
                           },
                       ],
                   }
-                : {pageCount: 0, pages: []},
+                : { pageCount: 0, pages: [] },
         );
         const pdfMod = await import('@app/platform/browser-api/loadBrowserPdfDocument');
-        vi.spyOn(pdfMod, 'loadBrowserPdfDocument').mockResolvedValue(cast({loadingTask: {destroy: vi.fn(async () => undefined)}}));
+        vi.spyOn(pdfMod, 'loadBrowserPdfDocument').mockResolvedValue(cast({ loadingTask: { destroy: vi.fn(async () => undefined) } }));
 
         const firstBorrow = borrowBrowserScanCleanupSource(ref, firstToken);
         const secondBorrow = borrowBrowserScanCleanupSource(ref, secondToken);
@@ -793,13 +796,13 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
             const firstSession = first.sessionId;
             const closeCalls = () =>
                 mocks.runBrowserPageOpsWorkerRequest.mock.calls.filter(
-                    (call) => (call[1] as {closeSession?: number}).closeSession !== undefined,
+                    (call) => (call[1] as { closeSession?: number }).closeSession !== undefined,
                 );
             expect(closeCalls()).toHaveLength(0);
 
             firstBorrow.release();
             await vi.waitFor(() => expect(closeCalls()).toHaveLength(1));
-            expect((closeCalls()[0]![1] as {closeSession: number}).closeSession).toBe(firstSession);
+            expect((closeCalls()[0]![1] as { closeSession: number }).closeSession).toBe(firstSession);
             expect(first.sessionId).toBeUndefined();
             expect(second.sessionId).not.toBe(firstSession);
             expect(second.sessionId).toEqual(expect.any(Number));
@@ -811,10 +814,10 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
     });
 
     it('reduces per-window raster facts without retaining raw occurrence rows and preserves exact partial/full facts (S6)', async () => {
-        const {browserDocumentStore} = await import('@app/platform/browserDocumentStore');
-        const {requireDocumentRevisionToken} = await import('@contracts/documentRevision');
-        const {selectScanCleanupPageRasterFacts} = await import('@evb/scan-cleanup/core/sourceRasterFacts');
-        const {borrowBrowserScanCleanupSource} = await import('@app/platform/browser-api/browserScanCleanupSources');
+        const { browserDocumentStore } = await import('@app/platform/browserDocumentStore');
+        const { requireDocumentRevisionToken } = await import('@contracts/documentRevision');
+        const { selectScanCleanupPageRasterFacts } = await import('@evb/scan-cleanup/core/sourceRasterFacts');
+        const { borrowBrowserScanCleanupSource } = await import('@app/platform/browser-api/browserScanCleanupSources');
         const ref = 'browser://documents/window-reduced-facts.pdf';
         const token = requireDocumentRevisionToken('drt1:browser:window-reduced-facts:1');
         const instance = Symbol('entry');
@@ -884,18 +887,18 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
         mocks.runBrowserPageOpsWorkerRequest
             .mockResolvedValueOnce({
                 pageCount: 130,
-                pages: Array.from({length: 128}, (_, i) => makePage(i + 1, i === 0, i === 0 ? 300 : 200)),
+                pages: Array.from({ length: 128 }, (_, i) => makePage(i + 1, i === 0, i === 0 ? 300 : 200)),
             })
             .mockResolvedValueOnce({
                 pageCount: 130,
                 pages: [makePage(129, true, 400), makePage(130, false, 150)],
             })
-            .mockResolvedValueOnce({pageCount: 0, pages: []});
+            .mockResolvedValueOnce({ pageCount: 0, pages: [] });
 
         const pdfMod = await import('@app/platform/browser-api/loadBrowserPdfDocument');
         vi.spyOn(pdfMod, 'loadBrowserPdfDocument').mockResolvedValue(
             cast({
-                loadingTask: {destroy: vi.fn(async () => undefined)},
+                loadingTask: { destroy: vi.fn(async () => undefined) },
             }),
         );
 

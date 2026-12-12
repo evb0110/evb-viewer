@@ -1,10 +1,10 @@
-import {readFile} from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import {describe, expect, it} from 'vitest';
-import {AVAILABLE_OCR_LANGUAGES, BUNDLED_OCR_LANGUAGE_CODES, BUNDLED_OCR_LANGUAGE_CODE_SET} from '@contracts/ocrLanguages';
-import {createElectronBuilderResourcePlan, renderElectronBuilderResources} from '@scripts/generateElectronBuilderResources';
-import {NATIVE_TOOL_RESOURCE_FAMILIES} from '@scripts/nativeResourceManifest';
-import {unicodeRanges} from '@scripts/generateFirstUnsupportedAnnotationCharacter';
+import { describe, expect, it } from 'vitest';
+import { AVAILABLE_OCR_LANGUAGES, BUNDLED_OCR_LANGUAGE_CODES, BUNDLED_OCR_LANGUAGE_CODE_SET } from '@contracts/ocrLanguages';
+import { createElectronBuilderResourcePlan, renderElectronBuilderResources } from '@scripts/generateElectronBuilderResources';
+import { NATIVE_TOOL_RESOURCE_FAMILIES } from '@scripts/nativeResourceManifest';
+import { unicodeRanges } from '@scripts/generateFirstUnsupportedAnnotationCharacter';
 
 describe('build artifact generation', () => {
     it('generates Electron Builder OCR and native resource manifests from their registries', async () => {
@@ -20,7 +20,7 @@ describe('build artifact generation', () => {
         for (const code of BUNDLED_OCR_LANGUAGE_CODES) {
             expect(rendered).toContain(`      - ${code}.traineddata`);
         }
-        for (const {code} of AVAILABLE_OCR_LANGUAGES) {
+        for (const { code } of AVAILABLE_OCR_LANGUAGES) {
             if (!BUNDLED_OCR_LANGUAGE_CODE_SET.has(code)) {
                 expect(rendered).not.toContain(`      - ${code}.traineddata`);
             }
@@ -81,14 +81,14 @@ function sfnt(
 ) {
     const cmapHeaderLength = 4 + subtables.length * 8;
     let offset = cmapHeaderLength;
-    const records = subtables.map(({platform, encoding, body}) => {
+    const records = subtables.map(({ platform, encoding, body }) => {
         const record = u16(platform, encoding);
         const offsetBuffer = Buffer.alloc(4);
         offsetBuffer.writeUInt32BE(offset, 0);
         offset += body.length;
         return Buffer.concat([record, offsetBuffer]);
     });
-    const cmap = Buffer.concat([u16(0, subtables.length), ...records, ...subtables.map(({body}) => body)]);
+    const cmap = Buffer.concat([u16(0, subtables.length), ...records, ...subtables.map(({ body }) => body)]);
     const header = Buffer.alloc(12);
     header.writeUInt32BE(0x00010000, 0);
     header.writeUInt16BE(1, 4);

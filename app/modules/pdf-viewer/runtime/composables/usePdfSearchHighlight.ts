@@ -1,5 +1,5 @@
-import {BrowserLogger} from '@app/utils/browserLogger';
-import type {IPdfPageMatches, IPdfSearchMatch} from '@app/types/pdfUi';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import type { IPdfPageMatches, IPdfSearchMatch } from '@app/types/pdfUi';
 import {
     assembleTextLayerSearchText,
     buildRunMatchOverlaps,
@@ -8,7 +8,7 @@ import {
     highlightTextRun,
     resetTextLayerMappedText,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
-import type {IHighlightMatchRange} from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
+import type { IHighlightMatchRange } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 import {
     canUseHighlightAPI,
     clearHighlightAPIForLayer,
@@ -137,7 +137,7 @@ export const usePdfSearchHighlight = () => {
             clearPaint(textLayerDiv);
             painted.segments = [];
             painted.result.elements.splice(0);
-            const {runs} = getCachedTextLayerIndex(textLayerDiv);
+            const { runs } = getCachedTextLayerIndex(textLayerDiv);
             const runOverlaps = buildRunMatchOverlaps(runs, matches);
             for (const [runIndex, run] of runs.entries()) {
                 if (run.kind !== 'span' || !runOverlaps[runIndex]?.length) {
@@ -212,7 +212,7 @@ export const usePdfSearchHighlight = () => {
                 (!pageMatches.signatureToken || painted.pageMatches.signatureToken !== pageMatches.signatureToken))
         ) {
             clearHighlights(textLayerDiv);
-            const {text, runs} = getCachedTextLayerIndex(textLayerDiv);
+            const { text, runs } = getCachedTextLayerIndex(textLayerDiv);
             painted = {
                 pageMatches,
                 mode,

@@ -1,5 +1,5 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {FakeAssistantAppServerProcess} from '@tests/unit/electron/helpers/fakeAssistantAppServerProcess';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FakeAssistantAppServerProcess } from '@tests/unit/electron/helpers/fakeAssistantAppServerProcess';
 
 const mocks = vi.hoisted(() => ({
     spawn: vi.fn(),
@@ -15,9 +15,9 @@ const mocks = vi.hoisted(() => ({
     },
 }));
 
-vi.mock('child_process', () => ({spawn: mocks.spawn}));
-vi.mock('electron', () => ({app: {getVersion: () => '0.0.0-test'}}));
-vi.mock('@electron/utils/createLogger', () => ({createLogger: () => mocks.logger}));
+vi.mock('child_process', () => ({ spawn: mocks.spawn }));
+vi.mock('electron', () => ({ app: { getVersion: () => '0.0.0-test' } }));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => mocks.logger }));
 vi.mock('@electron/utils/nativeChildProcess', () => ({
     createDetachedChildProcessSpawnOptions: (...args: [Record<string, unknown>]) => mocks.createDetachedChildProcessSpawnOptions(...args),
     terminateDetachedChildProcess: (...args: unknown[]) => mocks.terminateDetachedChildProcess(...args),
@@ -25,7 +25,7 @@ vi.mock('@electron/utils/nativeChildProcess', () => ({
 
 async function createClient(process: FakeAssistantAppServerProcess) {
     mocks.spawn.mockReturnValue(process);
-    const {CodexAppServerClient} = await import('@electron/features/agent/codexAppServerClient');
+    const { CodexAppServerClient } = await import('@electron/features/agent/codexAppServerClient');
     const onNotification = vi.fn();
     const onExit = vi.fn();
     const client = new CodexAppServerClient('/usr/bin/codex', [], {}, '/tmp', onNotification, onExit);
@@ -52,7 +52,7 @@ describe('CodexAppServerClient stdin handling', () => {
 
     afterEach(async () => {
         vi.useRealTimers();
-        const {resetMainOperationLifecycleForTests} = await import('@electron/operation-lifecycle/mainOperationLifecycle');
+        const { resetMainOperationLifecycleForTests } = await import('@electron/operation-lifecycle/mainOperationLifecycle');
         resetMainOperationLifecycleForTests();
     });
 
@@ -61,7 +61,7 @@ describe('CodexAppServerClient stdin handling', () => {
             callback?.();
             return true;
         });
-        const {client, onExit} = await createClient(process);
+        const { client, onExit } = await createClient(process);
 
         const request = client.request('thread/start', {});
         process.stdin.emit('error', new Error('EPIPE'));
@@ -75,7 +75,7 @@ describe('CodexAppServerClient stdin handling', () => {
             callback?.();
             return true;
         });
-        const {onNotification} = await createClient(process);
+        const { onNotification } = await createClient(process);
         process.stdout.write('{"jsonrpc":"2.0","method":"item/reasoning/summaryTextDelta","params":{"delta":"plan');
         process.stdout.write('","threadId":"thread-1"}}\n');
 
@@ -95,8 +95,8 @@ describe('CodexAppServerClient stdin handling', () => {
             callback?.();
             return true;
         });
-        const {client} = await createClient(fakeProcess);
-        const {CodexAppServerRecordTooLargeError} = await import('@electron/features/agent/codexAppServerClient');
+        const { client } = await createClient(fakeProcess);
+        const { CodexAppServerRecordTooLargeError } = await import('@electron/features/agent/codexAppServerClient');
         const request = client.request('thread/start', {});
 
         fakeProcess.stdout.write('x'.repeat(32 * 1024 * 1024 + 1));
@@ -120,12 +120,12 @@ describe('CodexAppServerClient stdin handling', () => {
             fakeProcess.emit('close', 0);
             return false;
         });
-        const {client} = await createClient(fakeProcess);
-        const {snapshotMainOperations} = await import('@electron/operation-lifecycle/mainOperationLifecycle');
+        const { client } = await createClient(fakeProcess);
+        const { snapshotMainOperations } = await import('@electron/operation-lifecycle/mainOperationLifecycle');
 
         await expect(client.shutdown()).rejects.toThrow('process tree did not terminate cleanly');
 
-        expect(snapshotMainOperations()).toEqual([expect.objectContaining({kind: 'resource-cleanup'})]);
+        expect(snapshotMainOperations()).toEqual([expect.objectContaining({ kind: 'resource-cleanup' })]);
 
         await client.shutdown();
 

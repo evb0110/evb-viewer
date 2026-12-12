@@ -1,8 +1,8 @@
-import type {TPageNumber} from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import type {Ref} from 'vue';
-import type {TPdfViewMode} from '@contracts/shared';
-import type {IDocumentViewerRuntime} from '@app/modules/document-viewer/public';
+import type { Ref } from 'vue';
+import type { TPdfViewMode } from '@contracts/shared';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/public';
 import {
     buildPdfCommittedOpenVirtualSpacerStyle,
     resolvePdfCommittedOpenVirtualExtentMinimumScrollHeight,
@@ -18,7 +18,7 @@ interface IUsePdfOpenVirtualSurfaceGeometryOptions<TSpacerStyle, TPlaceholderSty
     viewerContainer: Readonly<Ref<HTMLElement | null>>;
     zoomMode: Readonly<Ref<string>>;
     hasExactPageGeometry: (pageNumber: TPageNumber) => boolean;
-    isFitWidthScaleCurrent: (container: HTMLElement, options: {page: number}) => boolean;
+    isFitWidthScaleCurrent: (container: HTMLElement, options: { page: number }) => boolean;
     getPagePlaceholderStyle: (pageNumber: TPageNumber) => TPlaceholderStyle;
 }
 
@@ -62,7 +62,7 @@ export const usePdfOpenVirtualSurfaceGeometry = <TSpacerStyle, TPlaceholderStyle
                 (!fitViewport ||
                     fitViewport.clientWidth <= 0 ||
                     fitViewport.clientHeight <= 0 ||
-                    !options.isFitWidthScaleCurrent(fitViewport, {page: pageNumber})))
+                    !options.isFitWidthScaleCurrent(fitViewport, { page: pageNumber })))
         ) {
             return null;
         }

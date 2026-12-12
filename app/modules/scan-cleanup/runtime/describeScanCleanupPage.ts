@@ -1,4 +1,4 @@
-import type {TTranslateFn, TTranslationKey} from '@i18n-app';
+import type { TTranslateFn, TTranslationKey } from '@i18n-app';
 import type {
     IScanCleanupCohortConflict,
     IScanCleanupContentAcceptedTrim,
@@ -17,7 +17,7 @@ import {
     type IScanCleanupPageReviewEvidence,
     resolveScanCleanupPageReviewReasons,
 } from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
-import type {IScanCleanupMatchedSizeReviewEntry} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
+import type { IScanCleanupMatchedSizeReviewEntry } from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
 
 type TLayoutClassification = IScanCleanupPreviewMetadata['layoutClassification'];
 
@@ -167,9 +167,9 @@ export function scanCleanupPageFindings(facts: TScanCleanupPageFindingFacts): TS
     const reasons = resolveScanCleanupPageReviewReasons(
         {
             confidence: facts.layoutConfidence ?? 1,
-            ...(facts.textAxis === undefined ? {} : {textAxis: facts.textAxis}),
-            ...(facts.decisionBasis === undefined ? {} : {decisionBasis: facts.decisionBasis}),
-            ...(facts.cohortConflict === undefined ? {} : {cohortConflict: facts.cohortConflict}),
+            ...(facts.textAxis === undefined ? {} : { textAxis: facts.textAxis }),
+            ...(facts.decisionBasis === undefined ? {} : { decisionBasis: facts.decisionBasis }),
+            ...(facts.cohortConflict === undefined ? {} : { cohortConflict: facts.cohortConflict }),
         },
         {
             layoutChosen: facts.override.layoutOverride !== 'auto',
@@ -288,7 +288,7 @@ function layoutFindingLead(
         return detectedLayoutSentence(t, scanCleanupFindingClassification(facts));
     }
     const classification = [classificationLabel(t, facts.classification), formatConfidence(t, facts.layoutConfidence)].join(' · ');
-    return t('scanCleanup.pages.lowConfidenceHint', {classification});
+    return t('scanCleanup.pages.lowConfidenceHint', { classification });
 }
 
 /** The page's findings, each with the sentence that tells it. */
@@ -300,10 +300,10 @@ export function scanCleanupPageAttentionHints(
     const sizeReview = facts.override.excluded ? undefined : facts.sizeReview;
     return scanCleanupPageFindings(facts).map((finding) => {
         if (finding === 'sideways-text') {
-            return {finding, text: t('scanCleanup.pages.textAxisHint')};
+            return { finding, text: t('scanCleanup.pages.textAxisHint') };
         }
         if (finding === 'matched-size') {
-            return {finding, text: sizeReview === undefined ? '' : scanCleanupPageSizeSentence(t, sizeReview)};
+            return { finding, text: sizeReview === undefined ? '' : scanCleanupPageSizeSentence(t, sizeReview) };
         }
         const lead = layoutFindingLead(t, finding, facts, sizeReview !== undefined);
         return {
@@ -400,16 +400,16 @@ export function scanCleanupSizeReviewJumpText(t: TTranslateFn, jump: IScanCleanu
     const named = jump.count === 1 || (jump.uniqueDriver && jump.entry.role === 'sets-size');
     const role = jump.entry.role === 'oversized-peer' ? undefined : JUMP_SENTENCE_KEYS[jump.entry.role];
     const message = !named
-        ? t('scanCleanup.preview.sizeReview.multiple', {count: jump.count})
+        ? t('scanCleanup.preview.sizeReview.multiple', { count: jump.count })
         : role === undefined
-          ? t('scanCleanup.preview.sizeReview.affects', {page: jump.page})
-          : t(role[jump.entry.axes], {page: jump.page});
+          ? t('scanCleanup.preview.sizeReview.affects', { page: jump.page })
+          : t(role[jump.entry.axes], { page: jump.page });
     return {
         message,
         action:
             jump.count === 1
-                ? t('scanCleanup.preview.sizeReview.reviewPage', {page: jump.page})
-                : t('scanCleanup.preview.sizeReview.reviewPages', {count: jump.count}),
+                ? t('scanCleanup.preview.sizeReview.reviewPage', { page: jump.page })
+                : t('scanCleanup.preview.sizeReview.reviewPages', { count: jump.count }),
     };
 }
 
@@ -517,10 +517,10 @@ export function scanCleanupPageDiagnosticGroups(
         diagnostics.detectedSkewDegrees === undefined
             ? null
             : diagnostics.manualSkew === true
-              ? t('scanCleanup.pages.diagnostics.deskewManualValue', {angle: diagnostics.detectedSkewDegrees.toFixed(2)})
+              ? t('scanCleanup.pages.diagnostics.deskewManualValue', { angle: diagnostics.detectedSkewDegrees.toFixed(2) })
               : // The detector's skew score is a peak-to-average ratio, not a
                 // probability, so it is not shown as a percentage.
-                t('scanCleanup.settings.rotationDegrees', {value: diagnostics.detectedSkewDegrees.toFixed(2)});
+                t('scanCleanup.settings.rotationDegrees', { value: diagnostics.detectedSkewDegrees.toFixed(2) });
     return [
         {
             title: t('scanCleanup.pages.diagnostics.modeDecision'),
@@ -622,7 +622,7 @@ export function scanCleanupPageDiagnosticGroups(
                               diagnostics.dewarpApplied
                                   ? 'scanCleanup.pages.diagnostics.dewarpApplied'
                                   : 'scanCleanup.pages.diagnostics.dewarpGated',
-                              {confidence: formatConfidence(t, diagnostics.dewarpConfidence)},
+                              { confidence: formatConfidence(t, diagnostics.dewarpConfidence) },
                           )
                         : null,
                 ],

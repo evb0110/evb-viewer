@@ -1,5 +1,5 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IPdfTextMemoryStats} from '@electron/features/search/pdfTextExtraction';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IPdfTextMemoryStats } from '@electron/features/search/pdfTextExtraction';
 
 const mockState = vi.hoisted(() => ({
     numPages: 12,
@@ -25,8 +25,8 @@ vi.mock('@electron/features/search/rustPdfViewerSource', () => ({
             userUnit: 1,
             hasAnnotations: false,
             hasStructure: false,
-            getViewport: () => ({width: 600, height: 800, transform: [1, 0, 0, -1, 0, 800] as const}),
-            getTextContent: async () => ({items: [], styles: {}, lang: null}),
+            getViewport: () => ({ width: 600, height: 800, transform: [1, 0, 0, -1, 0, 800] as const }),
+            getTextContent: async () => ({ items: [], styles: {}, lang: null }),
             getStructTree: async () => null,
             cleanup: () => {
                 mockState.pageCleanupCalls += 1;
@@ -44,7 +44,7 @@ vi.mock('@electron/features/search/rustPdfViewerSource', () => ({
 }));
 
 vi.mock('@pdf-core/pdfPageText', () => ({
-    readPdfPageText: async (page: {getTextContent?: unknown; view?: unknown}, options?: {maxOutputBytes?: number}) => {
+    readPdfPageText: async (page: { getTextContent?: unknown; view?: unknown }, options?: { maxOutputBytes?: number }) => {
         mockState.receivedMaxOutputBytes.push(options?.maxOutputBytes);
         const pageNumber = mockState.receivedMaxOutputBytes.length;
         void page;
@@ -55,7 +55,7 @@ vi.mock('@pdf-core/pdfPageText', () => ({
     },
 }));
 
-const {extractPdfPageTexts, extractPdfDocumentText} = await import('@electron/features/search/pdfTextExtraction');
+const { extractPdfPageTexts, extractPdfDocumentText } = await import('@electron/features/search/pdfTextExtraction');
 
 const MIB = 1024 * 1024;
 const LOW_STATS: IPdfTextMemoryStats = {
@@ -94,7 +94,7 @@ describe('extractPdfPageTexts memory-pressure cleanup and retirement policy (SFS
             readMemoryStats: () => LOW_STATS,
         });
 
-        expect(result).toEqual({batchLimitReached: false});
+        expect(result).toEqual({ batchLimitReached: false });
         expect(pages).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         expect(mockState.docCleanupCalls).toBe(0);
         expect(mockState.pageCleanupCalls).toBe(10);
@@ -127,7 +127,7 @@ describe('extractPdfPageTexts memory-pressure cleanup and retirement policy (SFS
             },
         );
 
-        expect(result).toEqual({batchLimitReached: false});
+        expect(result).toEqual({ batchLimitReached: false });
         expect(pages).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         expect(mockState.docCleanupCalls).toBe(1);
         expect(mockState.pageCleanupCalls).toBe(10);
@@ -158,7 +158,7 @@ describe('extractPdfPageTexts memory-pressure cleanup and retirement policy (SFS
             },
         );
 
-        expect(result).toEqual({batchLimitReached: false});
+        expect(result).toEqual({ batchLimitReached: false });
         expect(pages).toEqual([1, 2, 3, 4, 5, 6]);
         expect(mockState.docCleanupCalls).toBe(1);
     });
@@ -184,7 +184,7 @@ describe('extractPdfPageTexts memory-pressure cleanup and retirement policy (SFS
             },
         );
 
-        expect(result).toEqual({batchLimitReached: true, nextPage: 5});
+        expect(result).toEqual({ batchLimitReached: true, nextPage: 5 });
         expect(pages).toEqual([1, 2, 3, 4]);
         expect(mockState.docCleanupCalls).toBe(1);
         expect(mockState.pageCleanupCalls).toBe(4);
@@ -216,7 +216,7 @@ describe('extractPdfPageTexts memory-pressure cleanup and retirement policy (SFS
             },
         );
 
-        expect(result).toEqual({batchLimitReached: true, nextPage: 10});
+        expect(result).toEqual({ batchLimitReached: true, nextPage: 10 });
         expect(pages).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
         expect(mockState.docCleanupCalls).toBe(1);
         expect(mockState.destroyCalls).toBe(1);
@@ -247,7 +247,7 @@ describe('extractPdfPageTexts memory-pressure cleanup and retirement policy (SFS
             },
         );
 
-        expect(result).toEqual({batchLimitReached: false});
+        expect(result).toEqual({ batchLimitReached: false });
         expect(pages).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
         expect(mockState.docCleanupCalls).toBe(2);
     });
@@ -273,7 +273,7 @@ describe('extractPdfPageTexts memory-pressure cleanup and retirement policy (SFS
             },
         );
 
-        expect(result).toEqual({batchLimitReached: false});
+        expect(result).toEqual({ batchLimitReached: false });
         expect(pages).toEqual([1, 2, 3, 4]);
         expect(mockState.docCleanupCalls).toBe(0);
     });
@@ -309,9 +309,9 @@ describe('extractPdfPageTexts memory-pressure cleanup and retirement policy (SFS
         );
 
         expect(pages).toEqual([
-            {pageNumber: 1, text: 'page 1'},
-            {pageNumber: 2, text: 'page 2'},
-            {pageNumber: 3, text: '', overBudget: true},
+            { pageNumber: 1, text: 'page 1' },
+            { pageNumber: 2, text: 'page 2' },
+            { pageNumber: 3, text: '', overBudget: true },
         ]);
     });
 
@@ -333,8 +333,8 @@ describe('extractPdfPageTexts memory-pressure cleanup and retirement policy (SFS
         );
 
         expect(pages).toEqual([
-            {pageNumber: 1, text: 'page one'},
-            {pageNumber: 2, text: 'searchable'},
+            { pageNumber: 1, text: 'page one' },
+            { pageNumber: 2, text: 'searchable' },
         ]);
         expect(mockState.receivedMaxOutputBytes).toEqual([64, 64]);
     });
@@ -347,7 +347,7 @@ describe('extractPdfPageTexts memory-pressure cleanup and retirement policy (SFS
             purpose: 'visible-search',
         });
 
-        expect(result).toEqual({batchLimitReached: true, nextPage: 2});
+        expect(result).toEqual({ batchLimitReached: true, nextPage: 2 });
         expect(pages).toEqual([1]);
         expect(mockState.docCleanupCalls).toBe(1);
         expect(mockState.destroyCalls).toBe(1);

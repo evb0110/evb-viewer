@@ -1,6 +1,6 @@
-import {dirname, join} from 'path';
-import {resolveNativeResourcesBase} from '@electron/native-tools/resolveNativeResourcesBase';
-import {resolvePlatformArchTag} from '@electron/utils/platformArch';
+import { dirname, join } from 'path';
+import { resolveNativeResourcesBase } from '@electron/native-tools/resolveNativeResourcesBase';
+import { resolvePlatformArchTag } from '@electron/utils/platformArch';
 
 interface IResolveNativeToolsBaseOptions {
     platform?: NodeJS.Platform;
@@ -42,9 +42,9 @@ export function resolveNativeProcessSupervisorPath(
     const pathExists = options.exists ?? process.getBuiltinModule('node:fs').existsSync;
     const platform = options.platform ?? process.platform;
     const isPackaged = currentDir.includes('app.asar');
-    const platformArch = resolvePlatformArchTag({platform});
+    const platformArch = resolvePlatformArchTag({ platform });
     const binaryName = platform === 'win32' ? 'evb-windows-job-launcher.exe' : 'evb-windows-job-launcher';
-    const resourcesBase = resolveNativeResourcesBase(currentDir, isPackaged, {exists: pathExists});
+    const resourcesBase = resolveNativeResourcesBase(currentDir, isPackaged, { exists: pathExists });
     const nativeToolsBase = resolveNativeToolsBase(currentDir, isPackaged, {
         platform,
         resourcesBase,

@@ -1,21 +1,26 @@
-import {describe, expect, it} from 'vitest';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {copyProjectFixture} from '@tests/e2e/electron/helpers/fixtures';
-import {clickVisibleToolbarButton, openPdfInApp, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
+import { describe, expect, it } from 'vitest';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { copyProjectFixture } from '@tests/e2e/electron/helpers/fixtures';
+import {
+    clickVisibleToolbarButton,
+    openPdfInApp,
+    waitForPdfLoaded,
+    waitForViewerInteractive,
+} from '@tests/e2e/electron/helpers/viewerCore';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
 
-const fixture = createElectronE2ESessionFixture({sessionName: () => `e2e-scan-cleanup-tab-restore-${Date.now()}`});
+const fixture = createElectronE2ESessionFixture({ sessionName: () => `e2e-scan-cleanup-tab-restore-${Date.now()}` });
 
 describe('scan cleanup tab restore', () => {
     it('keeps page 2 rotation and its customized dot after Done and reopen', async () => {
-        const {page} = fixture.getSession();
+        const { page } = fixture.getSession();
         const source = copyProjectFixture('scans/reckendorf-1895-scan-2-pages.pdf', 'cleanup-done-page-overrides.pdf');
         await openPdfInApp(page, source);
         await waitForPdfLoaded(page);
         await clickVisibleToolbarButton(page, 'Scan cleanup');
-        await page.waitForSelector('.scan-cleanup-surface', {visible: true});
+        await page.waitForSelector('.scan-cleanup-surface', { visible: true });
 
-        await page.waitForSelector('.scan-cleanup-surface[data-detection-status="completed"]', {timeout: 120_000});
+        await page.waitForSelector('.scan-cleanup-surface[data-detection-status="completed"]', { timeout: 120_000 });
         await clickAsUser(
             page,
             '[data-document-thumbnail-item]:has(.scan-thumbnail-overlay[data-page-number="2"]) .scan-thumbnail-label-band',
@@ -26,14 +31,14 @@ describe('scan cleanup tab restore', () => {
         await page.waitForSelector(`${rotation}[aria-checked="true"]`);
         await page.waitForSelector(
             '[data-document-thumbnail-item]:has(.scan-thumbnail-overlay[data-page-number="2"]) .scan-thumbnail-customized',
-            {visible: true},
+            { visible: true },
         );
         await clickAsUser(page, '.scan-cleanup-toolbar-done');
-        await page.waitForSelector('.scan-cleanup-surface', {hidden: true});
+        await page.waitForSelector('.scan-cleanup-surface', { hidden: true });
         await waitForViewerInteractive(page);
 
         await clickVisibleToolbarButton(page, 'Scan cleanup');
-        await page.waitForSelector('.scan-cleanup-surface', {visible: true});
+        await page.waitForSelector('.scan-cleanup-surface', { visible: true });
         await clickAsUser(
             page,
             '[data-document-thumbnail-item]:has(.scan-thumbnail-overlay[data-page-number="2"]) .scan-thumbnail-label-band',

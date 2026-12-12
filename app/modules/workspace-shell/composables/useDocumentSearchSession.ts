@@ -1,9 +1,9 @@
-import {isAbortError} from '@contracts/isAbortError';
-import {getErrorMessage} from '@app/utils/error';
-import type {MaybeRefOrGetter} from 'vue';
-import {tryOnScopeDispose} from '@vueuse/core';
-import type {IResolvedSearchMatchOptions, TSearchResultOffset} from '@contracts/search';
-import {DOCUMENT_SOURCE_SEARCH_MIN_QUERY_LENGTH, SEARCH_RESULT_LIMIT} from '@contracts/search';
+import { isAbortError } from '@contracts/isAbortError';
+import { getErrorMessage } from '@app/utils/error';
+import type { MaybeRefOrGetter } from 'vue';
+import { tryOnScopeDispose } from '@vueuse/core';
+import type { IResolvedSearchMatchOptions, TSearchResultOffset } from '@contracts/search';
+import { DOCUMENT_SOURCE_SEARCH_MIN_QUERY_LENGTH, SEARCH_RESULT_LIMIT } from '@contracts/search';
 import {
     DEFAULT_DOCUMENT_SEARCH_OPTIONS,
     getDocumentSearchQueryError,
@@ -30,10 +30,10 @@ function defaultSearchError(error: unknown) {
 
 /** Workspace-owned search state with latest-run and latest-backend authority. */
 export const useDocumentSearchSession = (options: IUseDocumentSearchSessionOptions): IDocumentSearchSession => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const query = ref('');
     const submittedQuery = ref('');
-    const searchOptions = ref<IResolvedSearchMatchOptions>({...DEFAULT_DOCUMENT_SEARCH_OPTIONS});
+    const searchOptions = ref<IResolvedSearchMatchOptions>({ ...DEFAULT_DOCUMENT_SEARCH_OPTIONS });
     const results = shallowRef<IDocumentSearchMatch[]>([]);
     const currentResultIndex = ref(-1);
     const currentResultNavigationId = ref(0);
@@ -122,7 +122,7 @@ export const useDocumentSearchSession = (options: IUseDocumentSearchSessionOptio
         cancel();
         const backend = direction ? searchCommand?.backend : toValue(options.backend);
         const normalizedQuery = direction ? (searchCommand?.query ?? '') : resolveDocumentSearchQuery(query.value);
-        const matchOptions = direction ? searchCommand!.matchOptions : {...searchOptions.value};
+        const matchOptions = direction ? searchCommand!.matchOptions : { ...searchOptions.value };
         submittedQuery.value = normalizedQuery;
         if (!direction) {
             resetResults();
@@ -133,7 +133,7 @@ export const useDocumentSearchSession = (options: IUseDocumentSearchSessionOptio
 
         const queryError = getDocumentSearchQueryError(normalizedQuery, matchOptions);
         if (queryError) {
-            error.value = t(queryError.key, {count: queryError.count});
+            error.value = t(queryError.key, { count: queryError.count });
             return false;
         }
 
@@ -153,7 +153,7 @@ export const useDocumentSearchSession = (options: IUseDocumentSearchSessionOptio
             const response = await backend.search({
                 query: normalizedQuery,
                 matchOptions,
-                ...(resultOffset === undefined ? {} : {resultOffset}),
+                ...(resultOffset === undefined ? {} : { resultOffset }),
                 signal: controller.signal,
                 onProgress: (nextProgress) => {
                     if (
@@ -181,7 +181,7 @@ export const useDocumentSearchSession = (options: IUseDocumentSearchSessionOptio
                 backend,
                 query: normalizedQuery,
                 matchOptions,
-                ...(resultOffset === undefined ? {} : {resultOffset}),
+                ...(resultOffset === undefined ? {} : { resultOffset }),
             };
             results.value = [...response.results];
             isTruncated.value = response.truncated;
@@ -227,7 +227,7 @@ export const useDocumentSearchSession = (options: IUseDocumentSearchSessionOptio
             sourceGeneration += 1;
             clear();
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     tryOnScopeDispose(cancel);
 

@@ -7,24 +7,24 @@
  * recognition runs in worker threads.
  */
 
-import {randomUUID} from 'node:crypto';
-import {readdir, readFile, rm, stat} from 'node:fs/promises';
-import {join, sep} from 'node:path';
-import {createAbortError} from '@contracts/isAbortError';
-import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
-import type {IOcrDiagnostic, IOcrSearchablePdfOptions, TOcrProgressPhase} from '@contracts/electronApiOcr';
-import type {TOcrLanguageCode, TOcrModelCode} from '@contracts/ocrLanguages';
-import {getOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
-import {uniq} from 'es-toolkit/array';
-import {getMultilingualPassPlanKey, planMultilingualScriptPasses} from '@ocr-core/multilingualFusion';
-import {getOcrPageSelectionCount, iterateOcrPageRequestBatches} from '@ocr-core/ocrPageSelection';
+import { randomUUID } from 'node:crypto';
+import { readdir, readFile, rm, stat } from 'node:fs/promises';
+import { join, sep } from 'node:path';
+import { createAbortError } from '@contracts/isAbortError';
+import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
+import type { IOcrDiagnostic, IOcrSearchablePdfOptions, TOcrProgressPhase } from '@contracts/electronApiOcr';
+import type { TOcrLanguageCode, TOcrModelCode } from '@contracts/ocrLanguages';
+import { getOcrScanCleanupMode } from '@contracts/scan-cleanup/ocrPreprocessing';
+import { uniq } from 'es-toolkit/array';
+import { getMultilingualPassPlanKey, planMultilingualScriptPasses } from '@ocr-core/multilingualFusion';
+import { getOcrPageSelectionCount, iterateOcrPageRequestBatches } from '@ocr-core/ocrPageSelection';
 import {
     OCR_RASTER_BATCH_CHUNK_SIZE,
     OCR_RASTER_FIRST_BATCH_MAX_PAGES,
     OCR_RASTER_STEADY_BATCH_MAX_PAGES,
     planOcrRasterBatches,
 } from '@ocr-core/ocrRasterBatches';
-import {resolveOcrExtractionDpi, resolveOcrPageDpi} from '@ocr-core/ocrRenderDpi';
+import { resolveOcrExtractionDpi, resolveOcrPageDpi } from '@ocr-core/ocrRenderDpi';
 import {
     isOcrFatalJobError,
     OcrFatalJobError,
@@ -32,15 +32,15 @@ import {
     recognizeOcrPages,
     type IOcrRenderPageOptions,
 } from '@ocr-core/recognizeOcrPages';
-import {resolveTesseractRequestModels, type IOcrEngineResult} from '@ocr-core/tesseractEngine';
-import {getOcrEngineLaneExitPromise} from '@electron/features/ocr/main/ocrEnginePool';
+import { resolveTesseractRequestModels, type IOcrEngineResult } from '@ocr-core/tesseractEngine';
+import { getOcrEngineLaneExitPromise } from '@electron/features/ocr/main/ocrEnginePool';
 import {
     isOcrEngineImageFile,
     type IOcrEngineImageFile,
     type TDesktopOcrEngineRequest,
 } from '@electron/features/ocr/main/ocrEngineHostProtocol';
-import type {IOcrPipelinePaths, TOcrJobResult, TOcrPdfPageSelection, TWorkerLog} from '@electron/features/ocr/pipeline/types';
-import {createPdfJobDecryptScope, detectSourceDpiDetails} from '@electron/pdf/sourceDpiDetection';
+import type { IOcrPipelinePaths, TOcrJobResult, TOcrPdfPageSelection, TWorkerLog } from '@electron/features/ocr/pipeline/types';
+import { createPdfJobDecryptScope, detectSourceDpiDetails } from '@electron/pdf/sourceDpiDetection';
 import {
     cropOcrPnmFile,
     prepareOcrPageRasterFile,
@@ -49,7 +49,7 @@ import {
     tryAnalyzeOcrTableGrid,
     tryDetectOcrPageOrientation,
 } from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
-import {writeSearchablePdf} from '@electron/features/ocr/pipeline/writeSearchablePdf';
+import { writeSearchablePdf } from '@electron/features/ocr/pipeline/writeSearchablePdf';
 import {
     canUsePdfRasterHost,
     OCR_RASTER_LOOKAHEAD_MAX_BYTES,
@@ -60,23 +60,23 @@ import {
     type IOcrHostRasterPageFailure,
     type TOcrHostRasterTarget,
 } from '@electron/features/ocr/pipeline/popplerStage';
-import {createPdfDerivedView, PdfDerivedViewError, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
+import { createPdfDerivedView, PdfDerivedViewError, type IPdfDerivedView } from '@electron/pdf/pdfDerivedView';
 import {
     estimatePdfRasterScratchBytes,
     PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES,
     PdfRasterHostError,
     type openPdfRasterJob,
 } from '@electron/pdf/pdfRasterHost';
-import {readAvailableScratchBytes, resolveRasterBudgetBytes} from '@evb/scan-cleanup/core/resolveRasterHandoff';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {isAbortError, raceWithAbortSignal} from '@electron/utils/abort';
-import {getErrorMessage} from '@electron/utils/error';
-import {readFileIdentity} from '@electron/utils/fileIdentity';
-import {getOcrConcurrency} from '@electron/utils/concurrency';
-import {selectOcrPagesForSupersession} from '@electron/features/ocr/pipeline/selectOcrPagesForSupersession';
-import {hashFileSha256} from '@electron/utils/hashFileSha256';
-import {createOcrPageSizeSource, readPhysicalOcrSourceDpi} from '@electron/features/ocr/pipeline/pdfPageSizeProbe';
-import {getScanCleanupEngineIdentity} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
+import { readAvailableScratchBytes, resolveRasterBudgetBytes } from '@evb/scan-cleanup/core/resolveRasterHandoff';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { isAbortError, raceWithAbortSignal } from '@electron/utils/abort';
+import { getErrorMessage } from '@electron/utils/error';
+import { readFileIdentity } from '@electron/utils/fileIdentity';
+import { getOcrConcurrency } from '@electron/utils/concurrency';
+import { selectOcrPagesForSupersession } from '@electron/features/ocr/pipeline/selectOcrPagesForSupersession';
+import { hashFileSha256 } from '@electron/utils/hashFileSha256';
+import { createOcrPageSizeSource, readPhysicalOcrSourceDpi } from '@electron/features/ocr/pipeline/pdfPageSizeProbe';
+import { getScanCleanupEngineIdentity } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
 import {
     claimOcrCheckpointDir,
     createOcrCheckpointFingerprint,
@@ -88,7 +88,7 @@ import {
     type IOcrRasterRecipeIdentity,
     type TOcrRasterBackend,
 } from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
-import {getLastOcrSelectionPage} from '@contracts/ocrRequestValidation';
+import { getLastOcrSelectionPage } from '@contracts/ocrRequestValidation';
 import {
     createOcrModelBytesReader,
     getOcrRuntimePolicy,
@@ -96,8 +96,8 @@ import {
     resolveOcrPageConcurrency,
     sumOcrModelBytes,
 } from '@electron/features/ocr/main/ocrRuntimePolicy';
-import {holdScanCleanupEngineHostKeepalive} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
-import {mainJobBroker} from '@electron/resources/jobBroker';
+import { holdScanCleanupEngineHostKeepalive } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
+import { mainJobBroker } from '@electron/resources/jobBroker';
 
 interface IOcrJobProgress {
     currentPage: number;
@@ -159,7 +159,7 @@ function getOcrEngineLanguageKey(languages: readonly string[]) {
  * a batch renders are read one after another. Checkpoints and merged PDF
  * output remain keyed and ordered by original `pageNumber`.
  */
-function orderOcrBatchPagesByEngineRecipe<TPage extends {pageNumber: number; languages: readonly string[]}>(
+function orderOcrBatchPagesByEngineRecipe<TPage extends { pageNumber: number; languages: readonly string[] }>(
     pages: readonly TPage[],
 ): readonly TPage[] {
     if (pages.length <= 1) {
@@ -229,7 +229,7 @@ async function removeSessionFiles(tempDir: string, sessionId: string, keepPath?:
     await Promise.all(
         entries
             .filter((name) => name.startsWith(`${sessionId}-`) && join(tempDir, name) !== keepPath)
-            .map((name) => rm(join(tempDir, name), {recursive: true, force: true}).catch(() => undefined)),
+            .map((name) => rm(join(tempDir, name), { recursive: true, force: true }).catch(() => undefined)),
     );
 }
 
@@ -287,13 +287,13 @@ async function recognizeOcrJobPages(stage: {
         recordUnprovenTermination,
         publish,
     } = stage;
-    const {paths, sourcePdfPath, options, log} = job;
+    const { paths, sourcePdfPath, options, log } = job;
     const warnings = new OcrJobMessages<string>();
     const errors = new OcrJobMessages<string>();
     const diagnostics = new OcrJobMessages<IOcrDiagnostic>();
     const runEngine = createJobOcrEngine(job);
     const pageSizeSource = createOcrPageSizeSource({
-        ...(paths.pdfPageOpsBinary ? {pdfPageOpsBinary: paths.pdfPageOpsBinary} : {}),
+        ...(paths.pdfPageOpsBinary ? { pdfPageOpsBinary: paths.pdfPageOpsBinary } : {}),
         tempDir: paths.tempDir,
         signal: jobSignal,
         log,
@@ -326,10 +326,10 @@ async function recognizeOcrJobPages(stage: {
         options.renderDpi === undefined
             ? createPdfJobDecryptScope({
                   sourcePath: sourcePdfPath,
-                  ...(initialSourceWitness === null ? {} : {sourceWitness: initialSourceWitness}),
+                  ...(initialSourceWitness === null ? {} : { sourceWitness: initialSourceWitness }),
                   scratchRoot: paths.tempDir,
                   ownerId: `ocr:${job.jobId}:dpi`,
-                  ...(paths.pdfPageOpsBinary ? {pageOpsBinaryPath: paths.pdfPageOpsBinary} : {}),
+                  ...(paths.pdfPageOpsBinary ? { pageOpsBinaryPath: paths.pdfPageOpsBinary } : {}),
                   log,
               })
             : null;
@@ -344,7 +344,7 @@ async function recognizeOcrJobPages(stage: {
                 sourcePdfPath,
                 pages: requestBatch,
                 supersessionPolicy,
-                ...(paths.pdfPageOpsBinary ? {pdfPageOpsBinary: paths.pdfPageOpsBinary} : {}),
+                ...(paths.pdfPageOpsBinary ? { pdfPageOpsBinary: paths.pdfPageOpsBinary } : {}),
                 log,
                 signal: jobSignal,
             });
@@ -355,7 +355,7 @@ async function recognizeOcrJobPages(stage: {
             const batchFirstPage = targetPages[0]?.pageNumber ?? requestBatch[0]?.pageNumber ?? 0;
             processedPageCount += requestBatch.length;
             if (targetPages.length === 0) {
-                publish(requestBatch.at(-1)?.pageNumber ?? 0, processedPageCount, {phase: 'processing'});
+                publish(requestBatch.at(-1)?.pageNumber ?? 0, processedPageCount, { phase: 'processing' });
                 continue;
             }
             hadTargetPages = true;
@@ -376,39 +376,39 @@ async function recognizeOcrJobPages(stage: {
                 (language) => !preparedLanguages.has(language),
             );
             if (missingLanguages.length > 0) {
-                publish(batchFirstPage, batchOffset, {phase: 'model-prep'});
+                publish(batchFirstPage, batchOffset, { phase: 'model-prep' });
                 await job.prepareLanguageModels(missingLanguages, jobSignal);
                 for (const language of missingLanguages) {
                     preparedLanguages.add(language);
                 }
             }
 
-            publish(batchFirstPage, batchOffset, {phase: 'dpi-inspection'});
+            publish(batchFirstPage, batchOffset, { phase: 'dpi-inspection' });
             const sourceDpi =
                 options.renderDpi === undefined
                     ? await detectSourceDpiDetails(sourcePdfPath, log, jobSignal, pageNumbers, undefined, undefined, undefined, {
-                          ...(dpiDecryptScope === null ? {} : {decryptScope: dpiDecryptScope}),
-                          ...(paths.pdfPageOpsBinary ? {pdfPageOpsBinary: paths.pdfPageOpsBinary} : {}),
+                          ...(dpiDecryptScope === null ? {} : { decryptScope: dpiDecryptScope }),
+                          ...(paths.pdfPageOpsBinary ? { pdfPageOpsBinary: paths.pdfPageOpsBinary } : {}),
                       }).catch((error: unknown) => {
                           if (jobSignal.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
                               throw error;
                           }
                           if (error instanceof PdfDerivedViewError && error.code === 'SOURCE_REPLACED') {
-                              throw new OcrFatalJobError(error.message, {cause: error});
+                              throw new OcrFatalJobError(error.message, { cause: error });
                           }
-                          log('warn', 'Source DPI inspection failed; using default OCR resolution', {error: getErrorMessage(error)});
+                          log('warn', 'Source DPI inspection failed; using default OCR resolution', { error: getErrorMessage(error) });
                           return null;
                       })
                     : null;
-            publish(batchFirstPage, batchOffset, {phase: 'page-size-probing'});
+            publish(batchFirstPage, batchOffset, { phase: 'page-size-probing' });
             const pageSizeProbe = await pageSizeSource.read(sourcePdfPath, pageNumbers);
             if (pageSizeProbe.status === 'degraded' && !pageSizeWarningReported) {
                 warnings.push(pageSizeProbe.message);
                 pageSizeWarningReported = true;
             }
-            const {pageSizes} = pageSizeProbe;
-            const {sourceDpiByPage, documentDpi} = await readPhysicalOcrSourceDpi(sourceDpi, pageSizes, pageNumbers);
-            const {lanes, cleanupThreads} = getOcrPageConcurrency(targetPages.length, paths, options);
+            const { pageSizes } = pageSizeProbe;
+            const { sourceDpiByPage, documentDpi } = await readPhysicalOcrSourceDpi(sourceDpi, pageSizes, pageNumbers);
+            const { lanes, cleanupThreads } = getOcrPageConcurrency(targetPages.length, paths, options);
             const extractionDpi = resolveOcrExtractionDpi(documentDpi ?? options.renderDpi);
 
             const batchOffCropPages = pagesToRecognize
@@ -428,12 +428,12 @@ async function recognizeOcrJobPages(stage: {
                     removeCropDerivedView = await createPdfDerivedView({
                         kind: 'remove-crop',
                         sourcePath: sourcePdfPath,
-                        ...(initialSourceWitness === null ? {} : {sourceWitness: initialSourceWitness}),
+                        ...(initialSourceWitness === null ? {} : { sourceWitness: initialSourceWitness }),
                         pages: combinedOffCropPages,
                         scratchRoot: paths.tempDir,
                         ownerId: `ocr:${job.jobId}`,
                         priority: 'user',
-                        ...(paths.pdfPageOpsBinary ? {pageOpsBinaryPath: paths.pdfPageOpsBinary} : {}),
+                        ...(paths.pdfPageOpsBinary ? { pageOpsBinaryPath: paths.pdfPageOpsBinary } : {}),
                         signal: jobSignal,
                     });
                     for (const pageNumber of combinedOffCropPages) {
@@ -442,13 +442,13 @@ async function recognizeOcrJobPages(stage: {
                 } catch (viewError) {
                     if (getUnprovenNativeTerminationDetail(viewError) !== undefined) {
                         abortForUnproven(viewError, 'native');
-                        throw new OcrFatalJobError(getErrorMessage(viewError), {cause: viewError});
+                        throw new OcrFatalJobError(getErrorMessage(viewError), { cause: viewError });
                     }
                     if (jobSignal.aborted || isAbortError(viewError)) {
                         throw viewError;
                     }
                     if (viewError instanceof PdfDerivedViewError && viewError.code === 'SOURCE_REPLACED') {
-                        throw new OcrFatalJobError(viewError.message, {cause: viewError});
+                        throw new OcrFatalJobError(viewError.message, { cause: viewError });
                     }
                     removeCropViewFailureMessage = getErrorMessage(viewError);
                     log('warn', 'Failed to stage remove-crop derived view for off-crop OCR pages', {
@@ -570,7 +570,7 @@ async function recognizeOcrJobPages(stage: {
                         reject(pageSignal.reason instanceof Error ? pageSignal.reason : createAbortError('OCR job aborted'));
                     };
                     scratchReleaseWaiters.add(onRelease);
-                    pageSignal.addEventListener('abort', onAbort, {once: true});
+                    pageSignal.addEventListener('abort', onAbort, { once: true });
                 });
             };
 
@@ -580,12 +580,12 @@ async function recognizeOcrJobPages(stage: {
             const removeRasterFile = (
                 pageNumber: number,
                 path: string,
-                removeOptions?: {triggerEagerPrefetch?: boolean},
+                removeOptions?: { triggerEagerPrefetch?: boolean },
             ): Promise<void> | undefined => {
                 if (retainedUnprovenRasterPaths.has(path)) {
                     return undefined;
                 }
-                const removal = rm(path, {force: true})
+                const removal = rm(path, { force: true })
                     .catch(() => undefined)
                     .then(async () => {
                         const hadScratchWaiters = scratchReleaseWaiters.size > 0;
@@ -882,7 +882,7 @@ async function recognizeOcrJobPages(stage: {
                 if (rasterBatch.length <= 1) {
                     rasterBatchByPage.delete(pageNumber);
                     if (stoppedForScratch) {
-                        log('debug', 'OCR page batch would exceed scratch space; rendering its page alone', {pageNumber});
+                        log('debug', 'OCR page batch would exceed scratch space; rendering its page alone', { pageNumber });
                     }
                     return Promise.resolve('skipped-for-scratch');
                 }
@@ -940,13 +940,13 @@ async function recognizeOcrJobPages(stage: {
                     try {
                         const hostResult = await renderOcrPagesWithPdfRasterHost({
                             sourcePdfPath,
-                            ...(usesDerivedView ? {derivedView: removeCropDerivedView} : {}),
+                            ...(usesDerivedView ? { derivedView: removeCropDerivedView } : {}),
                             expectedSourceWitness: initialSourceWitness,
                             scratchRoot: paths.tempDir,
                             targets,
                             brokerOwnerId: `ocr:${job.jobId}`,
                             maxScratchBytes: runMaxScratchBytes,
-                            ...(job.openRasterJob === undefined ? {} : {openRasterJob: job.openRasterJob}),
+                            ...(job.openRasterJob === undefined ? {} : { openRasterJob: job.openRasterJob }),
                             onUnprovenTermination: (error) => abortForUnproven(error, 'native'),
                             log,
                             signal: pageSignal,
@@ -960,7 +960,7 @@ async function recognizeOcrJobPages(stage: {
                             hostResult.failedPages.length > 0 &&
                             hostResult.failedPages.every((failedPage) => isTemporaryEagerScratchCode(failedPage.code))
                         ) {
-                            return deferEagerScratchRefusal({code: hostResult.failedPages[0]!.code});
+                            return deferEagerScratchRefusal({ code: hostResult.failedPages[0]!.code });
                         }
                         // A long run can spend the host session's cumulative range
                         // budget where shorter runs succeed: its pages that never
@@ -1063,7 +1063,7 @@ async function recognizeOcrJobPages(stage: {
                             error instanceof PdfRasterHostError &&
                             isTemporaryEagerScratchCode(error.code)
                         ) {
-                            return deferEagerScratchRefusal({code: error.code});
+                            return deferEagerScratchRefusal({ code: error.code });
                         }
                         throw error;
                     } finally {
@@ -1087,7 +1087,7 @@ async function recognizeOcrJobPages(stage: {
                         }
                         if (isOcrFatalRasterError(error)) {
                             if (!jobSignal.aborted) {
-                                jobAbort.abort(new OcrFatalJobError(getErrorMessage(error), {cause: error}));
+                                jobAbort.abort(new OcrFatalJobError(getErrorMessage(error), { cause: error }));
                             }
                             return;
                         }
@@ -1264,21 +1264,21 @@ async function recognizeOcrJobPages(stage: {
                         firstRasterDispatchPending = false;
                         const singleTarget: TOcrHostRasterTarget =
                             plan.hostPlan !== undefined
-                                ? {kind: 'render', pageNumber, hostPlan: plan.hostPlan}
-                                : {kind: 'probe', pageNumber, dpi, probeReason: plan.hostProbeReason ?? 'missing-geometry'};
+                                ? { kind: 'render', pageNumber, hostPlan: plan.hostPlan }
+                                : { kind: 'probe', pageNumber, dpi, probeReason: plan.hostProbeReason ?? 'missing-geometry' };
                         const usesDerivedView = removeCropDerivedView !== null && plan.hostPlan?.requiresRemoveCrop === true;
                         let hostResult: Awaited<ReturnType<typeof renderOcrPagesWithPdfRasterHost>>;
                         let singlePageScratchUncertain = false;
                         try {
                             hostResult = await renderOcrPagesWithPdfRasterHost({
                                 sourcePdfPath,
-                                ...(usesDerivedView ? {derivedView: removeCropDerivedView} : {}),
+                                ...(usesDerivedView ? { derivedView: removeCropDerivedView } : {}),
                                 expectedSourceWitness: initialSourceWitness,
                                 scratchRoot: paths.tempDir,
                                 targets: [singleTarget],
                                 brokerOwnerId: `ocr:${job.jobId}`,
                                 maxScratchBytes: singlePageHostMaxScratchBytes,
-                                ...(job.openRasterJob === undefined ? {} : {openRasterJob: job.openRasterJob}),
+                                ...(job.openRasterJob === undefined ? {} : { openRasterJob: job.openRasterJob }),
                                 onUnprovenTermination: (error) => abortForUnproven(error, 'native'),
                                 log,
                                 signal: pageSignal,
@@ -1330,7 +1330,7 @@ async function recognizeOcrJobPages(stage: {
                             retainedUnprovenRasterPaths.add(renderedPath);
                         }
                         abortForUnproven(error, 'native');
-                        throw new OcrFatalJobError(getErrorMessage(error), {cause: error});
+                        throw new OcrFatalJobError(getErrorMessage(error), { cause: error });
                     }
                     if (renderedPath !== undefined) {
                         await removeRasterFile(pageNumber, renderedPath);
@@ -1338,7 +1338,7 @@ async function recognizeOcrJobPages(stage: {
                         releaseRasterBytes(pageNumber);
                     }
                     if (isOcrFatalRasterError(error)) {
-                        throw new OcrFatalJobError(getErrorMessage(error), {cause: error});
+                        throw new OcrFatalJobError(getErrorMessage(error), { cause: error });
                     }
                     throw error;
                 } finally {
@@ -1356,11 +1356,11 @@ async function recognizeOcrJobPages(stage: {
                             retainedUnprovenRasterPaths.add(rasterPath);
                             const lateLaneExit = getOcrEngineLaneExitPromise(error);
                             if (lateLaneExit) {
-                                void lateLaneExit.then(() => rm(rasterPath, {force: true}).catch(() => undefined));
+                                void lateLaneExit.then(() => rm(rasterPath, { force: true }).catch(() => undefined));
                             }
                         }
                         abortForUnproven(error, 'engine');
-                        throw new OcrFatalJobError(getErrorMessage(error), {cause: error});
+                        throw new OcrFatalJobError(getErrorMessage(error), { cause: error });
                     }
                     throw error;
                 }
@@ -1373,7 +1373,7 @@ async function recognizeOcrJobPages(stage: {
                     if (getUnprovenNativeTerminationDetail(error) !== undefined) {
                         retainedUnprovenRasterPaths.add(rasterPath);
                         abortForUnproven(error, 'native');
-                        throw new OcrFatalJobError(getErrorMessage(error), {cause: error});
+                        throw new OcrFatalJobError(getErrorMessage(error), { cause: error });
                     }
                     throw error;
                 }
@@ -1381,7 +1381,7 @@ async function recognizeOcrJobPages(stage: {
 
             let batch: Awaited<ReturnType<typeof recognizeOcrPages<IOcrEngineImageFile>>>;
             try {
-                publish(batchFirstPage, batchOffset, {phase: 'processing'});
+                publish(batchFirstPage, batchOffset, { phase: 'processing' });
                 batch = await recognizeOcrPages({
                     pages: scheduledPages,
                     extractionDpi,
@@ -1390,7 +1390,7 @@ async function recognizeOcrJobPages(stage: {
                     lanes,
                     signal: jobSignal,
                     renderPage,
-                    releaseRaster: (pageNumber, raster) => removeRasterFile(pageNumber, raster.image.path, {triggerEagerPrefetch: true}),
+                    releaseRaster: (pageNumber, raster) => removeRasterFile(pageNumber, raster.image.path, { triggerEagerPrefetch: true }),
                     detectOrientation: (pageNumber, raster, orientationSignal) =>
                         runNativeOcrAnalyzer(raster.image.path, () =>
                             tryDetectOcrPageOrientation(raster.image.path, pageNumber, log, orientationSignal, `ocr:${job.jobId}`),
@@ -1399,7 +1399,7 @@ async function recognizeOcrJobPages(stage: {
                         const rotatedPath = `${raster.image.path}-rot${clockwiseDegrees}-${randomUUID()}.pnm`;
                         const rotated = await rotateOcrPnmFile(raster.image.path, clockwiseDegrees, rotatedPath).catch(() => null);
                         if (rotated === null) {
-                            await rm(rotatedPath, {force: true}).catch(() => undefined);
+                            await rm(rotatedPath, { force: true }).catch(() => undefined);
                             return null;
                         }
                         return {
@@ -1408,7 +1408,7 @@ async function recognizeOcrJobPages(stage: {
                                 if (retainedUnprovenRasterPaths.has(rotatedPath)) {
                                     return undefined;
                                 }
-                                return rm(rotatedPath, {force: true}).catch(() => undefined);
+                                return rm(rotatedPath, { force: true }).catch(() => undefined);
                             },
                         };
                     },
@@ -1424,7 +1424,7 @@ async function recognizeOcrJobPages(stage: {
                         const cropPath = `${raster.image.path}-col-${randomUUID()}.pnm`;
                         const cropped = await cropOcrPnmFile(raster.image.path, cropPx, cropPath).catch(() => null);
                         if (cropped === null) {
-                            await rm(cropPath, {force: true}).catch(() => undefined);
+                            await rm(cropPath, { force: true }).catch(() => undefined);
                             return null;
                         }
                         return {
@@ -1433,7 +1433,7 @@ async function recognizeOcrJobPages(stage: {
                                 if (retainedUnprovenRasterPaths.has(cropPath)) {
                                     return undefined;
                                 }
-                                return rm(cropPath, {force: true}).catch(() => undefined);
+                                return rm(cropPath, { force: true }).catch(() => undefined);
                             },
                         };
                     },
@@ -1492,7 +1492,7 @@ async function recognizeOcrJobPages(stage: {
             for (const pageNumber of batch.acceptedPages) {
                 acceptedPages.add(pageNumber);
             }
-            publish(requestBatch.at(-1)?.pageNumber ?? batchFirstPage, processedPageCount, {phase: 'processing'});
+            publish(requestBatch.at(-1)?.pageNumber ?? batchFirstPage, processedPageCount, { phase: 'processing' });
         }
     } catch (error) {
         recognizeFailure = error;
@@ -1532,11 +1532,11 @@ async function recognizeOcrJobPages(stage: {
         throw recognizeFailure;
     }
 
-    return {acceptedPages, hadTargetPages, warnings, errors, diagnostics};
+    return { acceptedPages, hadTargetPages, warnings, errors, diagnostics };
 }
 
 export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
-    const {paths, signal, sourcePdfPath, documentRevision, options, log} = job;
+    const { paths, signal, sourcePdfPath, documentRevision, options, log } = job;
     const sessionId = `ocr-${randomUUID()}`;
     // A native process whose end is unproven stops the job and keeps its files.
     const jobAbort = new AbortController();
@@ -1590,7 +1590,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
                 raster:
                     job.rasterRecipeIdentity ??
                     resolveOcrRasterRecipeIdentity({
-                        ...(paths.pdfPageOpsBinary === undefined ? {} : {pageOpsWasmPath: paths.pdfPageOpsBinary}),
+                        ...(paths.pdfPageOpsBinary === undefined ? {} : { pageOpsWasmPath: paths.pdfPageOpsBinary }),
                     }),
                 scanCleanup,
             }),
@@ -1598,9 +1598,9 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
         releaseCheckpointDir = checkpoint.release;
         releaseScanCleanupKeepalive = holdScanCleanupEngineHostKeepalive();
         const checkpointDir = checkpoint.dir;
-        publish(firstPage, 0, {phase: 'pdf-prep'});
+        publish(firstPage, 0, { phase: 'pdf-prep' });
 
-        const {acceptedPages, hadTargetPages, warnings, errors, diagnostics} = await recognizeOcrJobPages({
+        const { acceptedPages, hadTargetPages, warnings, errors, diagnostics } = await recognizeOcrJobPages({
             job,
             checkpointDir,
             activeRasterBackend,
@@ -1614,7 +1614,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
 
         const omitted = warnings.omitted + errors.omitted;
         omittedCount = omitted + diagnostics.omitted;
-        const omittedReport = omittedCount > 0 ? {omittedCount} : {};
+        const omittedReport = omittedCount > 0 ? { omittedCount } : {};
         const completionMessages = [
             ...warnings.items,
             ...errors.items,
@@ -1635,7 +1635,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
                     success: false,
                     errors: [],
                     outcome: 'no-pages-to-process',
-                    ...(diagnostics.items.length === 0 ? {} : {diagnostics: diagnostics.items}),
+                    ...(diagnostics.items.length === 0 ? {} : { diagnostics: diagnostics.items }),
                     ...omittedReport,
                 };
             }
@@ -1647,20 +1647,20 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
                 errors.omitted === 0 &&
                 diagnostics.items.some((diagnostic) => diagnostic.code === 'OCR_NO_TEXT_RECOGNIZED')
             ) {
-                log('warn', 'OCR recognized no text; existing text layers were kept', {warnings: completionMessages});
-                return {success: false, errors: [], diagnostics: diagnostics.items, ...omittedReport};
+                log('warn', 'OCR recognized no text; existing text layers were kept', { warnings: completionMessages });
+                return { success: false, errors: [], diagnostics: diagnostics.items, ...omittedReport };
             }
-            log('error', 'OCR failed to produce searchable output', {errors: completionMessages});
+            log('error', 'OCR failed to produce searchable output', { errors: completionMessages });
             return {
                 success: false,
                 errors: completionMessages.length > 0 ? completionMessages : ['No page was recognized'],
-                ...(diagnostics.items.length === 0 ? {} : {diagnostics: diagnostics.items}),
+                ...(diagnostics.items.length === 0 ? {} : { diagnostics: diagnostics.items }),
                 ...omittedReport,
             };
         }
 
         throwIfAborted(jobSignal);
-        publish(firstPage, 0, {phase: 'merging'});
+        publish(firstPage, 0, { phase: 'merging' });
         try {
             if (!paths.pdfPageOpsBinary) {
                 throw new Error('evb-pdf-page-ops is unavailable');
@@ -1695,7 +1695,7 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             };
         }
         const resultSha256 = await hashFileSha256(resultPath, jobSignal);
-        publish(lastPage, requestedPageCount, {phase: 'indexing', phaseProgress: 100});
+        publish(lastPage, requestedPageCount, { phase: 'indexing', phaseProgress: 100 });
         return {
             success: true,
             pdfPath: resultPath,
@@ -1714,8 +1714,8 @@ export async function runOcrJob(job: IOcrJob): Promise<TOcrJobResult> {
             throw error;
         }
         const errMsg = getErrorMessage(error);
-        log('error', 'Critical OCR job failure', {jobId: job.jobId, error: errMsg});
-        return {success: false, errors: [`Critical error: ${errMsg}`], ...(omittedCount > 0 ? {omittedCount} : {})};
+        log('error', 'Critical OCR job failure', { jobId: job.jobId, error: errMsg });
+        return { success: false, errors: [`Critical error: ${errMsg}`], ...(omittedCount > 0 ? { omittedCount } : {}) };
     } finally {
         releaseScanCleanupKeepalive?.();
         releaseCheckpointDir?.();

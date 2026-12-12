@@ -1,10 +1,10 @@
-import type {ChildProcess} from 'node:child_process';
-import {access, readFile, readlink} from 'node:fs/promises';
-import type {Socket} from 'node:net';
-import {isAbsolute, join, resolve} from 'node:path';
-import {createInterface} from 'node:readline';
-import {promisify} from 'node:util';
-import {resolveNativeProcessSupervisorPath} from '@electron/native-tools/resolveNativeToolsBase';
+import type { ChildProcess } from 'node:child_process';
+import { access, readFile, readlink } from 'node:fs/promises';
+import type { Socket } from 'node:net';
+import { isAbsolute, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
+import { resolveNativeProcessSupervisorPath } from '@electron/native-tools/resolveNativeToolsBase';
 
 // Who started a process: its pid and the creation time the OS keeps for it,
 // read from the OS and compared exactly. The managed process reaper and the
@@ -51,7 +51,7 @@ async function execFileForIdentity(
     // Keep the child-process inspection lazy. The normal Linux path uses
     // /proc, and loading child_process during module evaluation would make
     // feature tests that replace spawn need to provide unrelated APIs.
-    const {execFile} = await import('node:child_process');
+    const { execFile } = await import('node:child_process');
     return promisify(execFile)(file, [...argumentsList], options);
 }
 
@@ -60,7 +60,7 @@ async function execFileForIdentity(
 // cmdline and exe are gone once the child exits.
 // procfs answers from memory; the built-in module keeps a feature test's fs mock out of it.
 function readLinuxStartTime(pid: number) {
-    const {readFileSync} = process.getBuiltinModule('node:fs');
+    const { readFileSync } = process.getBuiltinModule('node:fs');
     return parseProcStartTime(readFileSync(`/proc/${String(pid)}/stat`, 'utf8'), readFileSync(LINUX_BOOT_ID_PATH, 'utf8'));
 }
 
@@ -104,8 +104,8 @@ let nativeIdentityHost: INativeIdentityHost | null = null;
 function queryNativeIdentityHost(command: string) {
     return new Promise<string | null>((resolveAnswer) => {
         if (nativeIdentityHost === null) {
-            const {existsSync} = process.getBuiltinModule('node:fs');
-            const supervisorPath = resolveNativeProcessSupervisorPath(import.meta.dirname, {exists: existsSync});
+            const { existsSync } = process.getBuiltinModule('node:fs');
+            const supervisorPath = resolveNativeProcessSupervisorPath(import.meta.dirname, { exists: existsSync });
             if (!supervisorPath) {
                 resolveAnswer(null);
                 return;
@@ -114,7 +114,7 @@ function queryNativeIdentityHost(command: string) {
                 stdio: ['pipe', 'pipe', 'ignore'],
                 windowsHide: true,
             });
-            const lines = createInterface({input: child.stdout});
+            const lines = createInterface({ input: child.stdout });
             const started: INativeIdentityHost = {
                 child,
                 answers: [],

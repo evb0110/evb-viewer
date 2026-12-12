@@ -1,6 +1,6 @@
-import {cpSync, existsSync, mkdirSync, rmSync} from 'node:fs';
+import { cpSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath, pathToFileURL} from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const defaultProjectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -17,7 +17,7 @@ export function promoteLandingVercelOutput(projectRoot = defaultProjectRoot) {
         force: true,
         recursive: true,
     });
-    mkdirSync(path.dirname(rootOutputRoot), {recursive: true});
+    mkdirSync(path.dirname(rootOutputRoot), { recursive: true });
     cpSync(landingOutputRoot, rootOutputRoot, {
         force: true,
         recursive: true,

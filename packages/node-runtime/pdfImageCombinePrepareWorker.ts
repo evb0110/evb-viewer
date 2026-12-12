@@ -1,13 +1,13 @@
-import {parentPort, workerData} from 'node:worker_threads';
+import { parentPort, workerData } from 'node:worker_threads';
 import {
     fileHostInputs,
     instantiateImageCombineHost,
     PdfImageCombineHostNativeError,
     readHostErrorEnvelope,
 } from './pdfImageCombineHostBindings';
-import type {IPrepareWorkerData, TPrepareWorkerMessage, TPrepareWorkerRequest} from './pdfImageCombineWorkerProtocol';
-import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
-import {createImageCombineHostBinder} from '@contracts/pdfImageCombineHostImports';
+import type { IPrepareWorkerData, TPrepareWorkerMessage, TPrepareWorkerRequest } from './pdfImageCombineWorkerProtocol';
+import { getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
+import { createImageCombineHostBinder } from '@contracts/pdfImageCombineHostImports';
 
 const port = parentPort;
 if (!port) {
@@ -31,7 +31,7 @@ const postMessage = (message: TPrepareWorkerMessage, transfer: ArrayBuffer[] = [
 const cancelFlag = new Int32Array(cancelBuffer);
 const textEncoder = new TextEncoder();
 const host = createImageCombineHostBinder();
-const inputs = fileHostInputs({sourcePaths, maxOpenInputFds, preflightMaxInputBytes, outputPath, stagedIdentity});
+const inputs = fileHostInputs({ sourcePaths, maxOpenInputFds, preflightMaxInputBytes, outputPath, stagedIdentity });
 let memory: WebAssembly.Memory;
 let wasmMemoryHighWaterBytes = 0;
 
@@ -81,7 +81,7 @@ if (ex) {
                 postMessage({
                     type: 'error',
                     seq,
-                    envelope: {code: 'io', message: 'PDF image combine was cancelled'},
+                    envelope: { code: 'io', message: 'PDF image combine was cancelled' },
                     cancelled: true,
                 });
                 return;
@@ -91,8 +91,8 @@ if (ex) {
                     operation: {
                         kind: 'prepare-page',
                         ...prepareCommon,
-                        ...(typeof msg.maxInFlightBytes === 'number' ? {maxInFlightBytes: msg.maxInFlightBytes} : {}),
-                        ...(typeof msg.maxExclusivePageBytes === 'number' ? {maxExclusivePageBytes: msg.maxExclusivePageBytes} : {}),
+                        ...(typeof msg.maxInFlightBytes === 'number' ? { maxInFlightBytes: msg.maxInFlightBytes } : {}),
+                        ...(typeof msg.maxExclusivePageBytes === 'number' ? { maxExclusivePageBytes: msg.maxExclusivePageBytes } : {}),
                         spec: msg.spec,
                     },
                 }),
@@ -102,14 +102,16 @@ if (ex) {
                 postMessage({
                     type: 'error',
                     seq,
-                    envelope: {code: 'too-large', message: 'Image-combine host WASM could not allocate request memory'},
+                    envelope: { code: 'too-large', message: 'Image-combine host WASM could not allocate request memory' },
                     cancelled: false,
                 });
                 return;
             }
             try {
                 getCheckedWasmMemoryView(memory, ptr, reqBytes.byteLength, 'image-combine host allocation').set(reqBytes);
-                const {value: rc} = host.run(memory, {inputs, isCancelled, observe: checkMemory}, () => tool.run(ptr, reqBytes.byteLength));
+                const { value: rc } = host.run(memory, { inputs, isCancelled, observe: checkMemory }, () =>
+                    tool.run(ptr, reqBytes.byteLength),
+                );
                 checkMemory();
                 if (rc !== 0) {
                     postMessage({
@@ -126,7 +128,7 @@ if (ex) {
                         postMessage({
                             type: 'error',
                             seq,
-                            envelope: {code: 'io', message: 'PDF image combine was cancelled'},
+                            envelope: { code: 'io', message: 'PDF image combine was cancelled' },
                             cancelled: true,
                         });
                         return;

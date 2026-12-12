@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {redactLogText} from '@contracts/redactLogText';
+import { describe, expect, it } from 'vitest';
+import { redactLogText } from '@contracts/redactLogText';
 
 describe('redactLogText', () => {
     it('redacts URL credentials, every query value, and fragments without hiding routing diagnostics', () => {
@@ -19,10 +19,10 @@ describe('redactLogText', () => {
                 'failed to read "C:\\Users\\alice\\" EACCES while reading document.pdf',
                 'failed to read "C:\\Users\\[redacted]" EACCES while reading document.pdf',
             ],
-            [JSON.stringify({path: '/Users/evb/My Documents/scan 1677.pdf'}), '{"path":"/Users/[redacted]"}'],
-            [JSON.stringify({path: 'C:\\Users\\evb\\My Docs\\scan.pdf'}), '{"path":"C:\\\\Users\\\\[redacted]"}'],
-            [JSON.stringify({ref: 'browser://documents/abc123/My Thesis Draft.pdf'}), '{"ref":"browser://documents/abc123/[redacted]"}'],
-            [JSON.stringify({url: 'file:///Users/evb/My Docs/a.pdf'}), '{"url":"file://[redacted]"}'],
+            [JSON.stringify({ path: '/Users/evb/My Documents/scan 1677.pdf' }), '{"path":"/Users/[redacted]"}'],
+            [JSON.stringify({ path: 'C:\\Users\\evb\\My Docs\\scan.pdf' }), '{"path":"C:\\\\Users\\\\[redacted]"}'],
+            [JSON.stringify({ ref: 'browser://documents/abc123/My Thesis Draft.pdf' }), '{"ref":"browser://documents/abc123/[redacted]"}'],
+            [JSON.stringify({ url: 'file:///Users/evb/My Docs/a.pdf' }), '{"url":"file://[redacted]"}'],
         ];
         for (const [input, expected] of cases) {
             expect(redactLogText(input)).toBe(expected);

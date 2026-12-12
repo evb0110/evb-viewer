@@ -1,13 +1,13 @@
-import {describe, expect, it, vi} from 'vitest';
-import type {IpcRenderer} from 'electron';
-import {DJVU_PLATFORM_FEATURE} from '@contracts/djvuPlatformFeature';
-import {IPC_INVOKE_REQUEST_ID_FIELD} from '@electron/platform-ipc/coreContract';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
-import {requireRequestId, type TRequestId} from '@contracts/shared';
-import {createPlatformFeaturePreloadClient} from '@electron/preload/ipcClient';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
+import { describe, expect, it, vi } from 'vitest';
+import type { IpcRenderer } from 'electron';
+import { DJVU_PLATFORM_FEATURE } from '@contracts/djvuPlatformFeature';
+import { IPC_INVOKE_REQUEST_ID_FIELD } from '@electron/platform-ipc/coreContract';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
+import { requireRequestId, type TRequestId } from '@contracts/shared';
+import { createPlatformFeaturePreloadClient } from '@electron/preload/ipcClient';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import * as v from 'valibot';
 
 type TIpcRendererFixture = Pick<IpcRenderer, 'invoke' | 'on' | 'removeListener' | 'send'>;
@@ -38,16 +38,16 @@ describe('DjVu platform feature', () => {
 
         // This deliberately invalid branded value reaches the client validator.
         const invalidRequestId = oversizedRequestId as TRequestId;
-        await client.renderPagePreview(requireDocumentRef('/tmp/book.djvu'), requirePageNumber(1), {previewRequestId: invalidRequestId});
+        await client.renderPagePreview(requireDocumentRef('/tmp/book.djvu'), requirePageNumber(1), { previewRequestId: invalidRequestId });
         expect(invoke).toHaveBeenCalledOnce();
         expect(() =>
             v.parse(
                 DJVU_PLATFORM_FEATURE.methods.renderPagePreview.ipc.args,
-                ['/tmp/book.djvu', 1, {previewRequestId: oversizedRequestId}],
-                {abortEarly: true},
+                ['/tmp/book.djvu', 1, { previewRequestId: oversizedRequestId }],
+                { abortEarly: true },
             ),
         ).toThrow('renderPagePreview.options.previewRequestId exceeds maximum length (128)');
-        expect(() => v.parse(DJVU_PLATFORM_FEATURE.methods.cancelPagePreview.ipc.args, [oversizedRequestId], {abortEarly: true})).toThrow(
+        expect(() => v.parse(DJVU_PLATFORM_FEATURE.methods.cancelPagePreview.ipc.args, [oversizedRequestId], { abortEarly: true })).toThrow(
             'cancelPagePreview.requestId exceeds maximum length (128)',
         );
     });
@@ -102,7 +102,7 @@ describe('DjVu platform feature', () => {
                     width: Number.POSITIVE_INFINITY,
                 },
             ],
-            Array.from({length: 10_001}, () => pageSize),
+            Array.from({ length: 10_001 }, () => pageSize),
         ]) {
             expect(
                 v.parse(convertComplete, {
@@ -161,7 +161,7 @@ describe('DjVu platform feature', () => {
         expect(
             v.safeParse(openResult, {
                 ...admitted,
-                source: {sourceSize: 8},
+                source: { sourceSize: 8 },
             }).success,
         ).toBe(false);
         expect(v.parse(openResult, refused)).toEqual(refused);
@@ -236,7 +236,7 @@ describe('DjVu platform feature', () => {
                 wholeWord: true,
                 useRegex: false,
             },
-            {[IPC_INVOKE_REQUEST_ID_FIELD]: expect.any(String)},
+            { [IPC_INVOKE_REQUEST_ID_FIELD]: expect.any(String) },
         );
         // This deliberately invalid branded value reaches the client validator.
         const invalidRequestId = 'x'.repeat(129) as TRequestId;
@@ -251,7 +251,7 @@ describe('DjVu platform feature', () => {
                         pageCount: 431,
                     },
                 ],
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('searchText.options.requestId exceeds maximum length (128)');
         expect(() =>
@@ -265,7 +265,7 @@ describe('DjVu platform feature', () => {
                         pageCount: 0,
                     },
                 ],
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('searchText.options.pageCount must be a positive safe integer');
     });

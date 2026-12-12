@@ -1,14 +1,14 @@
-import {existsSync} from 'node:fs';
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {decode} from 'fast-png';
-import {describe, expect, it} from 'vitest';
-import type {IOcrPassPlan} from '@contracts/browserOcrEngine';
-import type {TOcrModelCode} from '@contracts/ocrLanguages';
-import {encodePnm} from '@ocr-core/ppmRaster';
-import {createTesseractEngine, type TTesseractModuleFactory} from '@ocr-core/tesseractEngine';
-import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { decode } from 'fast-png';
+import { describe, expect, it } from 'vitest';
+import type { IOcrPassPlan } from '@contracts/browserOcrEngine';
+import type { TOcrModelCode } from '@contracts/ocrLanguages';
+import { encodePnm } from '@ocr-core/ppmRaster';
+import { createTesseractEngine, type TTesseractModuleFactory } from '@ocr-core/tesseractEngine';
+import { createTesseractPassPlan } from '@ocr-core/tesseractRecipe';
 
 // The shipped engine pair (scripts/build-tesseract-wasm.sh), the pinned models,
 // and seven lines of Modern Greek that `ell` reads with its `grc` sub-language.
@@ -27,15 +27,15 @@ async function readGreekPage() {
 
 async function loadShippedEngine() {
     const [imported, module] = await Promise.all([
-        import(pathToFileURL(join(ENGINE_DIR, 'evb-tesseract.mjs')).href) as Promise<{default: TTesseractModuleFactory}>,
+        import(pathToFileURL(join(ENGINE_DIR, 'evb-tesseract.mjs')).href) as Promise<{ default: TTesseractModuleFactory }>,
         readFile(join(ENGINE_DIR, 'evb-tesseract.wasm')).then((bytes) => WebAssembly.compile(bytes)),
     ]);
-    return {factory: imported.default, module};
+    return { factory: imported.default, module };
 }
 
 /** `plan` writing each character's box, on the same warm instance: the switch is per call. */
 function withCharacterBoxes(plan: IOcrPassPlan): IOcrPassPlan {
-    return {...plan, runtime: {...plan.runtime, hocrCharBoxes: true}};
+    return { ...plan, runtime: { ...plan.runtime, hocrCharBoxes: true } };
 }
 
 /**
@@ -54,7 +54,7 @@ function createCountingEngine(engine: Awaited<ReturnType<typeof loadShippedEngin
         }),
         loadModel: async (code) => new Uint8Array(await readFile(modelPath(code))),
     });
-    return {recognize, instances: () => instances};
+    return { recognize, instances: () => instances };
 }
 
 /**
@@ -62,12 +62,12 @@ function createCountingEngine(engine: Awaited<ReturnType<typeof loadShippedEngin
  * resolution, page segmentation, Sauvola thresholding and character boxes.
  */
 const alternatingPlans = (languages: string[]) => {
-    const recipeA = withCharacterBoxes(createTesseractPassPlan({outputBase: '/work/out', languages, dpi: 300}));
+    const recipeA = withCharacterBoxes(createTesseractPassPlan({ outputBase: '/work/out', languages, dpi: 300 }));
     const recipeB = createTesseractPassPlan({
         outputBase: '/work/out',
         languages,
         dpi: 200,
-        options: {qualityProfile: 'poor-scan', pageSegmentationMode: 6},
+        options: { qualityProfile: 'poor-scan', pageSegmentationMode: 6 },
     });
     expect(recipeB.initKey).toBe(recipeA.initKey);
     return [recipeA, recipeB] as const;
@@ -77,14 +77,14 @@ async function expectWarmAlternationMatchesColdInstances(image: Uint8Array, lang
     const engine = await loadShippedEngine();
     const [recipeA, recipeB] = alternatingPlans(languages);
     const fresh = createCountingEngine(engine);
-    const coldB = (await fresh.recognize({image, passes: [recipeB]})).passes[0]!.outputs;
+    const coldB = (await fresh.recognize({ image, passes: [recipeB] })).passes[0]!.outputs;
     expect(fresh.instances()).toBe(1);
 
     // The first A is already a cold start. Snapshot its bytes before reusing the engine.
     const warm = createCountingEngine(engine);
     const warmOutputs = [];
     for (const plan of [recipeA, recipeB, recipeA]) {
-        const pass = (await warm.recognize({image, passes: [plan]})).passes[0]!;
+        const pass = (await warm.recognize({ image, passes: [plan] })).passes[0]!;
         warmOutputs.push(pass.outputs.map((bytes) => Uint8Array.from(bytes)));
     }
     expect(warm.instances()).toBe(1);
@@ -98,7 +98,7 @@ async function expectWarmAlternationMatchesColdInstances(image: Uint8Array, lang
 
 describe('shipped Tesseract WASM engine', () => {
     describe.runIf(process.env.CI === 'true' || HAS_GREEK_MODELS)('warm A -> B -> A alternation on Greek with its grc sub-language', () => {
-        it('reads byte-identically to fresh instances', {timeout: 240_000}, async () => {
+        it('reads byte-identically to fresh instances', { timeout: 240_000 }, async () => {
             const coldB = await expectWarmAlternationMatchesColdInstances(await readGreekPage(), ['ell']);
             expect(coldB).toContain('περιγράφει');
         });

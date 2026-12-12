@@ -12,10 +12,10 @@ import {
     SCAN_CLEANUP_MANUAL_SKEW_MAX_DEGREES,
     SCAN_CLEANUP_MANUAL_SKEW_MIN_DEGREES,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {createScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {cloneScanCleanupPreferenceValue, scanCleanupPreferenceRecord} from '@contracts/scan-cleanup/scanCleanupSettings';
-import {decodeScanCleanupPageOverrides} from '@contracts/scan-cleanup/ipcRequestCodecs';
-import {SCAN_CLEANUP_MANUAL_SPLIT_MAX, SCAN_CLEANUP_MANUAL_SPLIT_MIN} from '@contracts/scan-cleanup/geometry';
+import { createScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { cloneScanCleanupPreferenceValue, scanCleanupPreferenceRecord } from '@contracts/scan-cleanup/scanCleanupSettings';
+import { decodeScanCleanupPageOverrides } from '@contracts/scan-cleanup/ipcRequestCodecs';
+import { SCAN_CLEANUP_MANUAL_SPLIT_MAX, SCAN_CLEANUP_MANUAL_SPLIT_MIN } from '@contracts/scan-cleanup/geometry';
 
 // Version 1 is retained for documents saved before normalized geometry shipped.
 // Expiry 2027-07: remove after the first release whose minimum supported upgrade
@@ -296,12 +296,12 @@ export function migrateScanCleanupDocumentOverridesV1(entry: Record<string, unkn
             layoutOverride: decodeLayoutOverride(value.layoutOverride),
             excluded: value.excluded === true,
             manualSplit: manualSplit.value,
-            ...(manualSkewDegrees === undefined ? {} : {manualSkewDegrees}),
-            ...(outputModeOverride === undefined ? {} : {outputModeOverride}),
-            ...(Object.keys(manualContentBoxes.value).length > 0 ? {manualContentBoxes: manualContentBoxes.value} : {}),
-            ...(manualZones === undefined ? {} : {manualZones}),
-            ...(marginsMm === undefined ? {} : {marginsMm}),
-            ...(placementOverrides !== undefined ? {placementOverrides} : {}),
+            ...(manualSkewDegrees === undefined ? {} : { manualSkewDegrees }),
+            ...(outputModeOverride === undefined ? {} : { outputModeOverride }),
+            ...(Object.keys(manualContentBoxes.value).length > 0 ? { manualContentBoxes: manualContentBoxes.value } : {}),
+            ...(manualZones === undefined ? {} : { manualZones }),
+            ...(marginsMm === undefined ? {} : { marginsMm }),
+            ...(placementOverrides !== undefined ? { placementOverrides } : {}),
         });
     }
     return {

@@ -1,13 +1,13 @@
-import {describe, expect, it} from 'vitest';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
-import {asAnnotationId, type INoteEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
+import { describe, expect, it } from 'vitest';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { asAnnotationId, type INoteEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
 
 function note(): INoteEntity {
     return {
         kind: 'note',
-        identity: {id: asAnnotationId('note-1')},
+        identity: { id: asAnnotationId('note-1') },
         pageIndex: requirePageIndex(0),
         revision: 0,
         persistedRevision: -1,
@@ -66,8 +66,8 @@ describe('AnnotationApplication', () => {
 
         expect(application.store.get(asAnnotationId('note-1'))).toMatchObject({
             persistedRevision: 0,
-            identity: {pdfRef: '11 0 R'},
+            identity: { pdfRef: '11 0 R' },
         });
-        expect(application.store.resolveExternal({pdfRef: '11 0 R'})).toBe(asAnnotationId('note-1'));
+        expect(application.store.resolveExternal({ pdfRef: '11 0 R' })).toBe(asAnnotationId('note-1'));
     });
 });

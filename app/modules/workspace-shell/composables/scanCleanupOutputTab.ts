@@ -1,7 +1,7 @@
-import type {ComputedRef} from 'vue';
-import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import type {IFailureToastTarget} from '@app/composables/useFailureToast';
-import type {TTranslateFn} from '@i18n-app';
+import type { ComputedRef } from 'vue';
+import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import type { IFailureToastTarget } from '@app/composables/useFailureToast';
+import type { TTranslateFn } from '@i18n-app';
 
 export function findDocumentTabId(documentRef: string, documentSessionsByTabId: Readonly<Record<string, IWorkspaceDocumentController>>) {
     return (

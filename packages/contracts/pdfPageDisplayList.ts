@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import {PDF_PAGE_IMAGE_FIELDS, PDF_PAGE_IMAGE_MAX_PIXELS} from '@contracts/pdfPageImage';
+import { PDF_PAGE_IMAGE_FIELDS, PDF_PAGE_IMAGE_MAX_PIXELS } from '@contracts/pdfPageImage';
 
 const scalar = v.pipe(v.number(), v.finite());
 const alpha = v.pipe(scalar, v.minValue(0), v.maxValue(1));
@@ -28,7 +28,7 @@ const path = v.pipe(
         ops: v.array(v.picklist([0, 1, 2, 3, 4, 5])),
         coords: v.array(scalar),
     }),
-    v.check(({ops, coords}) => ops.reduce<number>((sum, verb) => sum + arities[verb], 0) === coords.length),
+    v.check(({ ops, coords }) => ops.reduce<number>((sum, verb) => sum + arities[verb], 0) === coords.length),
 );
 
 const command = v.variant('op', [
@@ -39,24 +39,24 @@ const command = v.variant('op', [
         interpolate: v.optional(v.boolean()),
         mask: v.optional(v.boolean()),
     }),
-    v.object({op: v.literal('defineGlyph'), path}),
+    v.object({ op: v.literal('defineGlyph'), path }),
     v.object({
         op: v.literal('drawGlyph'),
         index: v.pipe(v.number(), v.integer(), v.minValue(0)),
         matrix,
     }),
-    v.object({op: v.literal('save')}),
-    v.object({op: v.literal('restore')}),
-    v.object({op: v.literal('setFillColor'), rgb: color}),
-    v.object({op: v.literal('setStrokeColor'), rgb: color}),
-    v.object({op: v.literal('setFillAlpha'), alpha}),
-    v.object({op: v.literal('setStrokeAlpha'), alpha}),
-    v.object({op: v.literal('setBlendMode'), mode: blendMode}),
-    v.object({op: v.literal('setLineWidth'), width: v.pipe(scalar, v.minValue(0))}),
-    v.object({op: v.literal('setLineCap'), cap: v.picklist(['butt', 'round', 'square'])}),
-    v.object({op: v.literal('setLineJoin'), join: v.picklist(['bevel', 'round', 'miter'])}),
-    v.object({op: v.literal('setMiterLimit'), limit: v.pipe(scalar, v.gtValue(0))}),
-    v.object({op: v.literal('setLineDash'), array: v.pipe(v.array(v.pipe(scalar, v.minValue(0))), v.maxLength(256)), phase: scalar}),
+    v.object({ op: v.literal('save') }),
+    v.object({ op: v.literal('restore') }),
+    v.object({ op: v.literal('setFillColor'), rgb: color }),
+    v.object({ op: v.literal('setStrokeColor'), rgb: color }),
+    v.object({ op: v.literal('setFillAlpha'), alpha }),
+    v.object({ op: v.literal('setStrokeAlpha'), alpha }),
+    v.object({ op: v.literal('setBlendMode'), mode: blendMode }),
+    v.object({ op: v.literal('setLineWidth'), width: v.pipe(scalar, v.minValue(0)) }),
+    v.object({ op: v.literal('setLineCap'), cap: v.picklist(['butt', 'round', 'square']) }),
+    v.object({ op: v.literal('setLineJoin'), join: v.picklist(['bevel', 'round', 'miter']) }),
+    v.object({ op: v.literal('setMiterLimit'), limit: v.pipe(scalar, v.gtValue(0)) }),
+    v.object({ op: v.literal('setLineDash'), array: v.pipe(v.array(v.pipe(scalar, v.minValue(0))), v.maxLength(256)), phase: scalar }),
     v.object({
         op: v.literal('paint'),
         path,
@@ -67,7 +67,7 @@ const command = v.variant('op', [
     }),
 ]);
 
-export type TPdfPageImageCommand = Extract<v.InferOutput<typeof command>, {op: 'image'}>;
+export type TPdfPageImageCommand = Extract<v.InferOutput<typeof command>, { op: 'image' }>;
 export const PDF_PAGE_DISPLAY_LIST_SCHEMA = v.pipe(
     v.array(command),
     v.check((commands) => {

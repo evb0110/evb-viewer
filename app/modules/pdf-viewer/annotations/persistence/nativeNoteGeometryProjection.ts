@@ -1,10 +1,10 @@
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import {parsePdfAnnotationRef} from '@app/utils/pdfAnnotationRefs';
-import {parsePdfAnnotationStableKeyRef} from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
-import type {IPdfNoteGeometryUpdate} from '@contracts/electronApiDocuments';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {MAX_PDF_OBJECT_GENERATION} from '@contracts/pdfAnnotationRefs';
-import type {INativePdfMutationBuildResult} from '@app/modules/pdf-viewer/runtime/save/nativePdfMutationProjectionTypes';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import { parsePdfAnnotationRef } from '@app/utils/pdfAnnotationRefs';
+import { parsePdfAnnotationStableKeyRef } from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
+import type { IPdfNoteGeometryUpdate } from '@contracts/electronApiDocuments';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { MAX_PDF_OBJECT_GENERATION } from '@contracts/pdfAnnotationRefs';
+import type { INativePdfMutationBuildResult } from '@app/modules/pdf-viewer/runtime/save/nativePdfMutationProjectionTypes';
 
 function resolveNativeNoteGeometryUpdateRef(comment: IAnnotationCommentSummary) {
     return parsePdfAnnotationStableKeyRef(comment.stableKey)?.ref ?? parsePdfAnnotationRef(comment.annotationId);
@@ -94,7 +94,7 @@ export function nativeNoteGeometryProjection(
             pageIndex: requirePageIndex(comment.pageIndex),
             markerRect: structuredClone(markerRect),
             color: comment.color,
-            ...(comment.open === undefined ? {} : {open: comment.open}),
+            ...(comment.open === undefined ? {} : { open: comment.open }),
         });
     }
 

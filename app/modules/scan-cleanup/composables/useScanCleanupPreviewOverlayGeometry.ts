@@ -3,8 +3,8 @@ import type {
     TScanCleanupOutputHalf,
     TScanCleanupPageAlignment,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {ComponentPublicInstance, ComputedRef, CSSProperties, Ref} from 'vue';
-import type {IScanCleanupDragRect} from '@app/modules/scan-cleanup/composables/useScanCleanupDragTransaction';
+import type { ComponentPublicInstance, ComputedRef, CSSProperties, Ref } from 'vue';
+import type { IScanCleanupDragRect } from '@app/modules/scan-cleanup/composables/useScanCleanupDragTransaction';
 
 interface IPreviewPan {
     x: number;

@@ -1,15 +1,15 @@
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {Worker} from 'node:worker_threads';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import esbuild from 'esbuild';
-import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
-import {readDesktopWasmPins} from '../../../scripts/desktopWasmManifest.mjs';
-import type {TDjvuEngineWorkerReply, TDjvuEngineWorkerRequest} from '@electron/features/djvu/main/djvuEngineProtocol';
-import {createDjvuLibreEngine, type IDjvuLibreEngine, type TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreEngine';
-import {encodePbmP4, encodePbmP4Header, encodePgmP5Header, encodePpmP6, encodePpmP6Header} from '@djvu-core/djvuPnm';
-import {DJVU_MAX_COMPONENT_BYTES, readDjvuSourceLayout} from '@djvu-core/djvuSourceLayout';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { readDesktopWasmPins } from '../../../scripts/desktopWasmManifest.mjs';
+import type { TDjvuEngineWorkerReply, TDjvuEngineWorkerRequest } from '@electron/features/djvu/main/djvuEngineProtocol';
+import { createDjvuLibreEngine, type IDjvuLibreEngine, type TDjvuLibreModuleFactory } from '@djvu-core/djvuLibreEngine';
+import { encodePbmP4, encodePbmP4Header, encodePgmP5Header, encodePpmP6, encodePpmP6Header } from '@djvu-core/djvuPnm';
+import { DJVU_MAX_COMPONENT_BYTES, readDjvuSourceLayout } from '@djvu-core/djvuSourceLayout';
 
 const DJVU_TEST_TIMEOUT_MS = 60_000;
 
@@ -265,20 +265,20 @@ describe('DjVuLibre WASM hardening (memory limits, text zones, legacy formats)',
             },
         ])(
             'cleanly rejects $label on both pageHasText and getPageText without trapping WASM',
-            async ({zoneTypes}) => {
+            async ({ zoneTypes }) => {
                 const malformed = makeForm('DJVU', [makeInfoChunk(100, 100, 300), buildMalformedTextZoneTxta(zoneTypes)], true);
 
-                const doc = await engine.openDocument({initBytes: malformed});
+                const doc = await engine.openDocument({ initBytes: malformed });
                 try {
                     await expect(doc.pageHasText(1)).rejects.toThrow(/corrupt_text|Failed to probe/iu);
-                    await expect(doc.getPageText(1, {includeZones: true})).rejects.toThrow(/corrupt_text|Failed to extract/iu);
-                    await expect(doc.getPageText(1, {includeZones: false})).rejects.toThrow(/corrupt_text|Failed to extract/iu);
+                    await expect(doc.getPageText(1, { includeZones: true })).rejects.toThrow(/corrupt_text|Failed to extract/iu);
+                    await expect(doc.getPageText(1, { includeZones: false })).rejects.toThrow(/corrupt_text|Failed to extract/iu);
                 } finally {
                     doc.close();
                 }
 
                 // Confirm the shared WASM instance did not trap and still renders valid documents.
-                const healthy = await engine.openDocument({initBytes: photoArtBytes});
+                const healthy = await engine.openDocument({ initBytes: photoArtBytes });
                 try {
                     const pageInfo = await healthy.getPageInfo(1);
                     expect(pageInfo.width).toBe(640);
@@ -303,7 +303,7 @@ describe('DjVuLibre WASM hardening (memory limits, text zones, legacy formats)',
                     bundle: true,
                     platform: 'node',
                     format: 'esm',
-                    define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(process.cwd()))},
+                    define: { __EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(process.cwd())) },
                     outfile: workerPath,
                 }),
                 readFile(resolve('public/wasm/evb-djvulibre.wasm')),
@@ -321,7 +321,7 @@ describe('DjVuLibre WASM hardening (memory limits, text zones, legacy formats)',
             run: (send: <TRes = unknown>(req: TDjvuWorkerRequestPayload) => Promise<TRes>) => Promise<T>,
         ): Promise<T> {
             const worker = new Worker(workerPath, {
-                workerData: {engineDir: resolve('public/wasm'), wasmModule: workerWasmModule},
+                workerData: { engineDir: resolve('public/wasm'), wasmModule: workerWasmModule },
             });
             let nextId = 1;
             const pending = new Map<
@@ -432,7 +432,7 @@ describe('DjVuLibre WASM hardening (memory limits, text zones, legacy formats)',
                             djvuPath: bm44Path,
                             pageNumber: 1,
                             outputPath: bm44Out,
-                            options: {format: 'ppm'},
+                            options: { format: 'ppm' },
                         }),
                     ).toEqual({
                         width: 64,
@@ -468,7 +468,7 @@ describe('DjVuLibre WASM hardening (memory limits, text zones, legacy formats)',
                             djvuPath: pm44Path,
                             pageNumber: 1,
                             outputPath: pm44Out,
-                            options: {format: 'ppm'},
+                            options: { format: 'ppm' },
                         }),
                     ).toEqual({
                         width: 640,
@@ -511,7 +511,7 @@ describe('DjVuLibre WASM hardening (memory limits, text zones, legacy formats)',
                             djvuPath: dir0Path,
                             pageNumber: 2,
                             outputPath: dir0Out2,
-                            options: {format: 'ppm'},
+                            options: { format: 'ppm' },
                         }),
                     ).toEqual({
                         width: 640,
@@ -532,7 +532,7 @@ describe('DjVuLibre WASM hardening (memory limits, text zones, legacy formats)',
                 const layeredPath = resolve('tests/fixtures/djvu/sources/layered.djvu');
                 const layeredBytes = new Uint8Array(await readFile(layeredPath));
 
-                const layeredDoc = await engine.openDocument({initBytes: layeredBytes});
+                const layeredDoc = await engine.openDocument({ initBytes: layeredBytes });
                 let expectedPpm!: Uint8Array;
                 let expectedPbm!: Uint8Array;
                 let expectedPgm!: Uint8Array;

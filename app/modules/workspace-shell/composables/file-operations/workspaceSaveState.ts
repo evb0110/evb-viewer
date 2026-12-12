@@ -1,13 +1,13 @@
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import type {Ref} from 'vue';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import type { Ref } from 'vue';
 import type {
     IWorkspaceSaveBaseline,
     IWorkspaceSaveDirtyState,
 } from '@app/modules/workspace-shell/composables/file-operations/workspaceSaveExecutionSupport';
 
 export interface IWorkspaceSaveStateDependencies {
-    pdf?: {viewer: Readonly<Ref<{getAnnotationDirtyEntityCount?: (() => number) | undefined} | null>>};
+    pdf?: { viewer: Readonly<Ref<{ getAnnotationDirtyEntityCount?: (() => number) | undefined } | null>> };
     annotations: {
         dirty: Ref<boolean>;
         hasChanges: () => boolean;
@@ -22,7 +22,7 @@ export interface IWorkspaceSaveStateDependencies {
         pageLabelRanges?: Ref<IPdfPageLabelRange[]>;
         bookmarkItems?: Ref<IPdfBookmarkEntry[]>;
     };
-    shapes: {hasChanges: () => boolean};
+    shapes: { hasChanges: () => boolean };
 }
 
 export function collectDirtyState(deps: IWorkspaceSaveStateDependencies): IWorkspaceSaveDirtyState {
@@ -46,7 +46,7 @@ export function captureBaseline(deps: IWorkspaceSaveStateDependencies): IWorkspa
     };
 }
 
-export function resolveOperationKind(request: {kind: string}) {
+export function resolveOperationKind(request: { kind: string }) {
     if (request.kind === 'save-as') {
         return 'save-as' as const;
     }
@@ -59,6 +59,6 @@ export function resolveOperationKind(request: {kind: string}) {
     return 'save' as const;
 }
 
-export function isSaveAsRequest(request: {kind: string}) {
+export function isSaveAsRequest(request: { kind: string }) {
     return request.kind === 'save-as' || request.kind === 'optimize-copy';
 }

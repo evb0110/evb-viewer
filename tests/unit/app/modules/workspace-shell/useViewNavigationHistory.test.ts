@@ -1,10 +1,10 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {computed, effectScope, nextTick, ref, shallowRef} from 'vue';
-import type {IPdfSemanticAnchor} from '@contracts/recentReadingView';
-import type {TPdfViewMode} from '@contracts/shared';
-import type {IPageIdentityDelta} from '@contracts/electronApiPageOps';
-import {createDocumentOpenSurfaceSession, createPageNavigationRequest} from '@app/modules/document-viewer/public';
-import type {IDocumentViewerExpose} from '@app/modules/pdf-viewer/public';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { computed, effectScope, nextTick, ref, shallowRef } from 'vue';
+import type { IPdfSemanticAnchor } from '@contracts/recentReadingView';
+import type { TPdfViewMode } from '@contracts/shared';
+import type { IPageIdentityDelta } from '@contracts/electronApiPageOps';
+import { createDocumentOpenSurfaceSession, createPageNavigationRequest } from '@app/modules/document-viewer/public';
+import type { IDocumentViewerExpose } from '@app/modules/pdf-viewer/public';
 import {
     MAX_VIEW_NAVIGATION_HISTORY_ENTRIES,
     VIEW_NAVIGATION_HISTORY_SETTLE_MS,
@@ -26,7 +26,7 @@ function anchorAt(page: number, pageYFraction = 0.25): IPdfSemanticAnchor {
     };
 }
 
-function createHarness(options: {totalPages?: number; viewMode?: TPdfViewMode; sessionKey?: string | null} = {}) {
+function createHarness(options: { totalPages?: number; viewMode?: TPdfViewMode; sessionKey?: string | null } = {}) {
     const scope = effectScope();
     const state = shallowRef<IViewNavigationHistoryState>(createEmptyViewNavigationHistoryState());
     const documentSessionKey = ref<string | null>(options.sessionKey ?? 'session-1');
@@ -39,7 +39,7 @@ function createHarness(options: {totalPages?: number; viewMode?: TPdfViewMode; s
     const openSurface = createDocumentOpenSurfaceSession();
 
     // Bring surface to 'ready' on page 1 so baseline settle is active.
-    const generation = openSurface.begin({documentId: 'doc-1', documentRevision: 'rev-1'}, null, 1);
+    const generation = openSurface.begin({ documentId: 'doc-1', documentRevision: 'rev-1' }, null, 1);
     openSurface.metadataReady(totalPages.value);
     const openTicket = openSurface.navigationTicket.value!;
     let nextRequestId = 1;
@@ -64,10 +64,10 @@ function createHarness(options: {totalPages?: number; viewMode?: TPdfViewMode; s
             }),
         ).toBe(true);
         expect(openSurface.markReady(fence)).toBe(true);
-        expect(openSurface.reportNavigation(ticket, {kind: 'arrived', page: targetPage})).toBe(true);
+        expect(openSurface.reportNavigation(ticket, { kind: 'arrived', page: targetPage })).toBe(true);
     }
 
-    openSurface.commitGeometry(generation, {width: 800, height: 1000, margin: 16});
+    openSurface.commitGeometry(generation, { width: 800, height: 1000, margin: 16 });
     renderAndArrive(openTicket, 1);
 
     const navigationPage = computed(() => {
@@ -104,7 +104,7 @@ function createHarness(options: {totalPages?: number; viewMode?: TPdfViewMode; s
         }
         const targetPage = landedPage ?? (ticket.request.target.kind === 'named-dest' ? currentPage.value : ticket.request.target.page);
         if (ticket.request.target.kind === 'named-dest') {
-            openSurface.reportNavigation(ticket, {kind: 'resolved', page: targetPage});
+            openSurface.reportNavigation(ticket, { kind: 'resolved', page: targetPage });
         }
         currentPage.value = targetPage;
         capturedAnchor.value =
@@ -214,7 +214,7 @@ describe('useViewNavigationHistory', () => {
         expect(h.history.goBack()).toBe(true);
 
         expect(h.openSurface.navigationTicket.value?.request.source).toBe('history');
-        expect(h.openSurface.navigationTicket.value?.request.target).toMatchObject({kind: 'page', page: 1});
+        expect(h.openSurface.navigationTicket.value?.request.target).toMatchObject({ kind: 'page', page: 1 });
         expect(h.state.value.forward).toEqual([]);
         h.scope.stop();
     });
@@ -234,10 +234,10 @@ describe('useViewNavigationHistory', () => {
 
         expect(h.history.goBack()).toBe(true);
         const backTicket = h.openSurface.navigationTicket.value!;
-        expect(backTicket.request.target).toMatchObject({kind: 'page', page: 4});
+        expect(backTicket.request.target).toMatchObject({ kind: 'page', page: 4 });
 
         // User wheels before page 4 is placed, staying on page 7.
-        h.openSurface.reportNavigation(backTicket, {kind: 'abandoned', by: 'user-input'});
+        h.openSurface.reportNavigation(backTicket, { kind: 'abandoned', by: 'user-input' });
         await Promise.resolve();
         await nextTick();
 
@@ -246,7 +246,7 @@ describe('useViewNavigationHistory', () => {
 
         // Next Back still goes to page 4 instead of skipping to page 1.
         expect(h.history.goBack()).toBe(true);
-        expect(h.openSurface.navigationTicket.value?.request.target).toMatchObject({kind: 'page', page: 4});
+        expect(h.openSurface.navigationTicket.value?.request.target).toMatchObject({ kind: 'page', page: 4 });
         h.scope.stop();
     });
 
@@ -268,12 +268,12 @@ describe('useViewNavigationHistory', () => {
 
         expect(h.history.canNavigateBack.value).toBe(true);
         expect(h.history.goBack()).toBe(true);
-        expect(h.openSurface.navigationTicket.value?.request.target).toMatchObject({kind: 'page', page: 3});
+        expect(h.openSurface.navigationTicket.value?.request.target).toMatchObject({ kind: 'page', page: 3 });
         h.scope.stop();
     });
 
     it('resets history when documentSessionKey changes and caps stacks at 50 entries', async () => {
-        const h = createHarness({totalPages: 200});
+        const h = createHarness({ totalPages: 200 });
         await nextTick();
 
         for (let page = 2; page <= MAX_VIEW_NAVIGATION_HISTORY_ENTRIES + 10; page += 1) {
@@ -306,12 +306,12 @@ describe('useViewNavigationHistory', () => {
         const delta: IPageIdentityDelta = {
             previousPageCount: 8,
             pages: [
-                {fromPageNumber: 1},
-                {fromPageNumber: 2},
-                {fromPageNumber: 4},
-                {fromPageNumber: 6},
-                {fromPageNumber: 7},
-                {fromPageNumber: 8},
+                { fromPageNumber: 1 },
+                { fromPageNumber: 2 },
+                { fromPageNumber: 4 },
+                { fromPageNumber: 6 },
+                { fromPageNumber: 7 },
+                { fromPageNumber: 8 },
             ],
         };
         const remapped = remapViewNavigationHistoryState(initial, delta);

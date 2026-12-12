@@ -1,7 +1,7 @@
-import type {Page} from 'puppeteer-core';
-import {delay} from 'es-toolkit/promise';
-import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import type {IWorkspaceExposeProbeWindow} from '@tests/e2e/electron/helpers/workspaceExpose';
+import type { Page } from 'puppeteer-core';
+import { delay } from 'es-toolkit/promise';
+import { evaluateInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import type { IWorkspaceExposeProbeWindow } from '@tests/e2e/electron/helpers/workspaceExpose';
 
 // The page number a person reads is the text the toolbar renders, not the
 // `currentPage` field of the viewer's automation snapshot. A frozen indicator

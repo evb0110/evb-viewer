@@ -1,6 +1,6 @@
-import {stat} from 'fs/promises';
-import {MAX_U32} from '@contracts/browserPageOpsWasm.generated';
-import {PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES, PDF_PAGE_IMAGE_MAX_REPORT_BYTES} from '@contracts/desktopPdfPageOps';
+import { stat } from 'fs/promises';
+import { MAX_U32 } from '@contracts/browserPageOpsWasm.generated';
+import { PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES, PDF_PAGE_IMAGE_MAX_REPORT_BYTES } from '@contracts/desktopPdfPageOps';
 import type {
     IPdfNativePageGeometry,
     IPdfNativePageSizesExactOptions,
@@ -10,17 +10,17 @@ import type {
     IPdfPageImageOptionsWire,
     IPdfViewerDataOptionsWire,
 } from '@contracts/electronApiDocuments';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import {getUnprovenNativeTerminationDetail, hasNativeErrorCode, type TNativeErrorCode} from '@contracts/nativeErrors';
-import {PDF_PAGE_IMAGE_REQUEST_SCHEMA, PDF_VIEWER_SLICE_MAX_BYTES, type TPdfPageImageResult} from '@contracts/pdfPageImage';
-import {PDF_VIEWER_DATA_MAX_JSON_BYTES, PDF_VIEWER_QUERY_SCHEMA, type TPdfViewerData} from '@contracts/pdfViewerData';
-import {PDF_PAGE_LABEL_STYLE_VALUES, type IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
-import {resolveDocumentReadTransport} from '@electron/features/documents/main/documentFileReadHandlers';
-import {resolveExistingReadablePdfPath} from '@electron/features/documents/main/documentFilePathResolution';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { createStaleRevisionError } from '@contracts/documentMutationErrors';
+import { parseDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
+import { getUnprovenNativeTerminationDetail, hasNativeErrorCode, type TNativeErrorCode } from '@contracts/nativeErrors';
+import { PDF_PAGE_IMAGE_REQUEST_SCHEMA, PDF_VIEWER_SLICE_MAX_BYTES, type TPdfPageImageResult } from '@contracts/pdfPageImage';
+import { PDF_VIEWER_DATA_MAX_JSON_BYTES, PDF_VIEWER_QUERY_SCHEMA, type TPdfViewerData } from '@contracts/pdfViewerData';
+import { PDF_PAGE_LABEL_STYLE_VALUES, type IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
+import { resolveDocumentReadTransport } from '@electron/features/documents/main/documentFileReadHandlers';
+import { resolveExistingReadablePdfPath } from '@electron/features/documents/main/documentFilePathResolution';
 import {
     getOrStartOpeningPageGeometry,
     readExactPageGeometry,
@@ -32,29 +32,29 @@ import {
     type IExactFileIdentity,
     type TExactOpeningPage,
 } from '@electron/features/documents/main/openingPageGeometryOwner';
-import {sampleFilePath} from '@electron/file-access/originalPathSnapshot';
-import {allowOpenPath} from '@electron/file-access/openPathCapabilities';
-import {getRecentFiles} from '@electron/recentFiles';
-import {readingViewSourceOf, readRecentReadingViewOf} from '@electron/recentReadingViews';
-import {NativeToolBuildMismatchError} from '@electron/native-tools/runNativeToolCommand';
-import {openCommandCancellationScope} from '@electron/native-tools/commandCancellationScope';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {isErrnoException} from '@contracts/runtimeGuards';
+import { sampleFilePath } from '@electron/file-access/originalPathSnapshot';
+import { allowOpenPath } from '@electron/file-access/openPathCapabilities';
+import { getRecentFiles } from '@electron/recentFiles';
+import { readingViewSourceOf, readRecentReadingViewOf } from '@electron/recentReadingViews';
+import { NativeToolBuildMismatchError } from '@electron/native-tools/runNativeToolCommand';
+import { openCommandCancellationScope } from '@electron/native-tools/commandCancellationScope';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { registerMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import {
     assertWorkingCopyRevisionCurrent,
     getWorkingCopyBackingEntry,
     getWorkingCopyRevision,
     isWorkingCopyDocumentPath,
 } from '@electron/file-access/documentStore';
-import {requireEpochMs} from '@contracts/timestamps';
-import {readNativePdfCatalogPart, resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
+import { requireEpochMs } from '@contracts/timestamps';
+import { readNativePdfCatalogPart, resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
 import * as v from 'valibot';
 
-export {readExactPageGeometry, registerNativePdfSenderCleanup};
+export { readExactPageGeometry, registerNativePdfSenderCleanup };
 
 const logger = createLogger('native-pdf-metadata');
 const PAGE_DISPLAY_LIST_TIMEOUT_MS = 60 * 1_000;
@@ -69,7 +69,7 @@ const NON_FATAL_OPENING_GEOMETRY_ERROR_CODES: ReadonlySet<TNativeErrorCode> = ne
     'no-pages',
 ]);
 
-function normalizePdfOpeningIdentity(value: {size: number; modifiedAt: unknown}) {
+function normalizePdfOpeningIdentity(value: { size: number; modifiedAt: unknown }) {
     return {
         size: value.size,
         modifiedAt: requireEpochMs(value.modifiedAt),
@@ -116,7 +116,7 @@ export async function runNativePdfRead<T>(
     },
     read: (signal: AbortSignal, cancelGroup: string) => Promise<T>,
 ): Promise<T> {
-    const cancellation = openCommandCancellationScope({prefix: labels.group});
+    const cancellation = openCommandCancellationScope({ prefix: labels.group });
     try {
         const mainOperation = registerMainOperation({
             kind: 'abortable-work',
@@ -188,7 +188,7 @@ export async function handlePdfNativePageSizes(
         },
         async (signal, cancelGroup) => {
             const pages = await runOpeningGeometryUnderBroker(context.senderId, signal, async (brokerRun) => {
-                const read = (physicalPath: string) => readExactPageGeometry(physicalPath, signal, cancelGroup, {brokerRun});
+                const read = (physicalPath: string) => readExactPageGeometry(physicalPath, signal, cancelGroup, { brokerRun });
                 return originalBackedRead ? originalBackedRead.read(read) : read(resolvedPath);
             });
             throwIfAborted(signal);
@@ -271,7 +271,7 @@ export async function handlePdfPageDisplayList(
         (binaryPath, physicalPath, signal, cancelGroup) =>
             runDesktopPageOpsWasm(
                 binaryPath,
-                {kind: 'readPageDisplayList', inputPath: physicalPath, pageNumber},
+                { kind: 'readPageDisplayList', inputPath: physicalPath, pageNumber },
                 {
                     timeoutMs: PAGE_DISPLAY_LIST_TIMEOUT_MS,
                     maxResponseBytes: PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES,
@@ -292,7 +292,7 @@ export async function handlePdfPageImage(
     if (expectedRevisionToken === null) {
         throw new Error('Document revision token is required for PDF page image');
     }
-    const parsedRequest = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, options?.request, {abortEarly: true});
+    const parsedRequest = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, options?.request, { abortEarly: true });
     if (!parsedRequest.success) {
         throw new RangeError('Invalid PDF page image request');
     }
@@ -308,7 +308,7 @@ export async function handlePdfPageImage(
         (binaryPath, physicalPath, signal, cancelGroup) =>
             runDesktopPageOpsWasm(
                 binaryPath,
-                {kind: 'decodePageImage', inputPath: physicalPath, request: parsedRequest.output},
+                { kind: 'decodePageImage', inputPath: physicalPath, request: parsedRequest.output },
                 {
                     timeoutMs: PAGE_IMAGE_TIMEOUT_MS,
                     maxResponseBytes: 'resource' in parsedRequest.output ? PDF_PAGE_IMAGE_MAX_REPORT_BYTES : PDF_VIEWER_SLICE_MAX_BYTES,
@@ -329,7 +329,7 @@ export async function handlePdfViewerData(
     if (expectedRevisionToken === null) {
         throw new Error('Document revision token is required for PDF viewer data');
     }
-    const parsedQuery = v.safeParse(PDF_VIEWER_QUERY_SCHEMA, options?.query, {abortEarly: true});
+    const parsedQuery = v.safeParse(PDF_VIEWER_QUERY_SCHEMA, options?.query, { abortEarly: true });
     if (!parsedQuery.success) {
         throw new RangeError('Invalid PDF viewer data query');
     }
@@ -345,7 +345,7 @@ export async function handlePdfViewerData(
         (binaryPath, physicalPath, signal, cancelGroup) =>
             runDesktopPageOpsWasm(
                 binaryPath,
-                {kind: 'readViewerData', inputPath: physicalPath, query: parsedQuery.output},
+                { kind: 'readViewerData', inputPath: physicalPath, query: parsedQuery.output },
                 {
                     timeoutMs: VIEWER_DATA_TIMEOUT_MS,
                     maxResponseBytes: PDF_VIEWER_DATA_MAX_JSON_BYTES,
@@ -364,7 +364,7 @@ const nativePdfPageLabelRangeSchema = v.pipe(
         style: v.optional(v.picklist(PDF_PAGE_LABEL_STYLE_VALUES)),
         prefix: v.optional(v.string()),
     }),
-    v.transform(({pageIndex, start, style, prefix}) => ({
+    v.transform(({ pageIndex, start, style, prefix }) => ({
         // Native zero-based indices and omitted defaults become renderer label ranges here.
         startPage: pageIndex + 1,
         style: style ?? null,
@@ -375,7 +375,7 @@ const nativePdfPageLabelRangeSchema = v.pipe(
 
 export function parseNativePdfPageLabelRanges(pageLabels: readonly unknown[]): Array<v.InferOutput<typeof nativePdfPageLabelRangeSchema>> {
     return pageLabels.map((rawRange, index) => {
-        const parsed = v.safeParse(nativePdfPageLabelRangeSchema, rawRange, {abortEarly: true});
+        const parsed = v.safeParse(nativePdfPageLabelRangeSchema, rawRange, { abortEarly: true });
         if (!parsed.success) {
             throw new Error(`Native PDF catalog page label ${index} is invalid`);
         }
@@ -414,7 +414,7 @@ export async function handlePdfPageLabelRanges(context: IDocumentsSenderIdContex
 async function readPdfOpeningGeometryIdentity(resolvedPath: string) {
     try {
         // The file version as a Recent reading view names it, so a remembered view compares exactly.
-        const fileStat = await stat(resolvedPath, {bigint: true});
+        const fileStat = await stat(resolvedPath, { bigint: true });
         const source = readingViewSourceOf(fileStat);
         return {
             ...source,
@@ -480,13 +480,13 @@ function handleOpeningGeometryError(error: unknown, signal?: AbortSignal): null 
     if (hasNativeErrorCode(error) && (error.code === 'encrypted' || error.code === 'needs-password')) {
         // Opening geometry runs before the password prompt, so
         // an encrypted trailer is an expected no-shape outcome.
-        logger.debug('PDF opening page geometry skipped for encrypted PDF', {error: getErrorMessage(error)});
+        logger.debug('PDF opening page geometry skipped for encrypted PDF', { error: getErrorMessage(error) });
         return null;
     }
     if (hasNativeErrorCode(error) && NON_FATAL_OPENING_GEOMETRY_ERROR_CODES.has(error.code)) {
         // Leave repairable recovery or malformed refusal to the
         // ordinary document open flow without an uncertain shape.
-        logger.warn('PDF opening page geometry unavailable', {error: getErrorMessage(error)});
+        logger.warn('PDF opening page geometry unavailable', { error: getErrorMessage(error) });
         return null;
     }
     throw error;
@@ -537,7 +537,7 @@ export async function handlePdfOpeningGeometry(context: IDocumentsSenderIdContex
     }
     // Where the reader left these bytes, matched against main's own stat of
     // them, names the page the open shows first; a changed file has none.
-    const readingView = typeof filePath === 'string' ? await readRecentReadingViewOf({...identityBefore, originalPath: filePath}) : null;
+    const readingView = typeof filePath === 'string' ? await readRecentReadingViewOf({ ...identityBefore, originalPath: filePath }) : null;
     // With no reading view, the admitted copy's exact table owns the first
     // layout. Managed-copy callers still need its count to admit a restore.
     if (readingView === null && !isWorkingCopyDocumentPath(resolvedPath)) {
@@ -549,7 +549,7 @@ export async function handlePdfOpeningGeometry(context: IDocumentsSenderIdContex
     if (sampleSha256 === null) {
         return null;
     }
-    const fileIdentity: IExactFileIdentity = {...before, sampleSha256};
+    const fileIdentity: IExactFileIdentity = { ...before, sampleSha256 };
     let pages: TExactOpeningPage[] | null;
     try {
         pages = await runSharedPreflightOpeningGeometry(context, resolvedPath, fileIdentity, async () => {
@@ -570,7 +570,7 @@ export async function handlePdfOpeningGeometry(context: IDocumentsSenderIdContex
     if (
         !identityAfter ||
         sampleAfter === null ||
-        !samePreflightIdentity(fileIdentity, {...identityAfter.fileStat, sampleSha256: sampleAfter})
+        !samePreflightIdentity(fileIdentity, { ...identityAfter.fileStat, sampleSha256: sampleAfter })
     ) {
         return null;
     }
@@ -602,7 +602,7 @@ async function readPdfOpeningGeometryPages(
         async (signal, cancelGroup) => {
             try {
                 const pages = await runOpeningGeometryUnderBroker(context.senderId, signal, async (brokerRun) => {
-                    const read = (physicalPath: string) => readExactPageGeometry(physicalPath, signal, cancelGroup, {brokerRun});
+                    const read = (physicalPath: string) => readExactPageGeometry(physicalPath, signal, cancelGroup, { brokerRun });
                     return originalBackedRead ? originalBackedRead.read(read) : read(resolvedPath);
                 });
                 throwIfAborted(signal);

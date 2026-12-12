@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {createAsyncRangeBlockReader} from '@app/platform/browser-api/rangePdfBlockCache';
+import { describe, expect, it } from 'vitest';
+import { createAsyncRangeBlockReader } from '@app/platform/browser-api/rangePdfBlockCache';
 
 function makePatternBytes(length: number): Uint8Array {
     const bytes = new Uint8Array(length);
@@ -32,7 +32,7 @@ describe('createAsyncRangeBlockReader', () => {
 
     it('serves overlapping small reads from the bounded LRU block cache without duplicate fetches', async () => {
         const source = makePatternBytes(200_000);
-        const requests: Array<{offset: number; length: number}> = [];
+        const requests: Array<{ offset: number; length: number }> = [];
         let active = 0;
         let maxConcurrent = 0;
 
@@ -44,7 +44,7 @@ describe('createAsyncRangeBlockReader', () => {
             async fetchRange(offset, length) {
                 active += 1;
                 maxConcurrent = Math.max(maxConcurrent, active);
-                requests.push({offset, length});
+                requests.push({ offset, length });
                 await Promise.resolve();
                 active -= 1;
                 return source.slice(offset, offset + length);
@@ -65,8 +65,8 @@ describe('createAsyncRangeBlockReader', () => {
 
         expect(maxConcurrent).toBe(1);
         expect(requests).toEqual([
-            {offset: 0, length: 16_384},
-            {offset: 16_384, length: 16_384},
+            { offset: 0, length: 16_384 },
+            { offset: 16_384, length: 16_384 },
         ]);
         expect(reader.stats().cacheHits).toBeGreaterThanOrEqual(2);
         expect(reader.stats().cacheMisses).toBe(2);
@@ -75,7 +75,7 @@ describe('createAsyncRangeBlockReader', () => {
 
     it('evicts least-recently-used blocks when cache budget is reached and respects maxRangeBytes', async () => {
         const source = makePatternBytes(20_000);
-        const requests: Array<{offset: number; length: number}> = [];
+        const requests: Array<{ offset: number; length: number }> = [];
 
         const reader = createAsyncRangeBlockReader({
             totalLength: source.byteLength,
@@ -84,7 +84,7 @@ describe('createAsyncRangeBlockReader', () => {
             maxCacheBytes: 4096, // holds at most 2 blocks of 2048
             async fetchRange(offset, length) {
                 expect(length).toBeLessThanOrEqual(2048);
-                requests.push({offset, length});
+                requests.push({ offset, length });
                 return source.slice(offset, offset + length);
             },
         });
@@ -101,17 +101,17 @@ describe('createAsyncRangeBlockReader', () => {
         await reader.readInto(buf, 2060); // miss block 1 (was evicted)
 
         expect(requests).toEqual([
-            {offset: 0, length: 2048},
-            {offset: 2048, length: 2048},
-            {offset: 4096, length: 2048},
-            {offset: 2048, length: 2048},
+            { offset: 0, length: 2048 },
+            { offset: 2048, length: 2048 },
+            { offset: 4096, length: 2048 },
+            { offset: 2048, length: 2048 },
         ]);
         expect(reader.stats().cachedBlocks).toBe(2);
     });
 
     it('streams large reads directly in sequential maxRangeBytes chunks without thrashing cached blocks', async () => {
         const source = makePatternBytes(100_000);
-        const requests: Array<{offset: number; length: number}> = [];
+        const requests: Array<{ offset: number; length: number }> = [];
         let active = 0;
         let maxConcurrent = 0;
 
@@ -124,7 +124,7 @@ describe('createAsyncRangeBlockReader', () => {
             async fetchRange(offset, length) {
                 active += 1;
                 maxConcurrent = Math.max(maxConcurrent, active);
-                requests.push({offset, length});
+                requests.push({ offset, length });
                 await Promise.resolve();
                 active -= 1;
                 return source.slice(offset, offset + length);
@@ -142,9 +142,9 @@ describe('createAsyncRangeBlockReader', () => {
         expect(large).toEqual(source.subarray(12_000, 32_000));
         expect(maxConcurrent).toBe(1);
         expect(requests.slice(1)).toEqual([
-            {offset: 12_000, length: 8192},
-            {offset: 20_192, length: 8192},
-            {offset: 28_384, length: 3616},
+            { offset: 12_000, length: 8192 },
+            { offset: 20_192, length: 8192 },
+            { offset: 28_384, length: 3616 },
         ]);
 
         // Block 0 must still be cached after the large direct read.

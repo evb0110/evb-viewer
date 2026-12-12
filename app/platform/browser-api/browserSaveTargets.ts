@@ -1,14 +1,14 @@
-import {isAbortError} from '@contracts/isAbortError';
-import {contentOf, contentWitness, sameWitness} from '@document-store/contentWitness';
-import {type IPendingPublish, SavePublicationError} from '@document-store/documentDirectory';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
-import {isRecord} from '@contracts/runtimeGuards';
-import {readBrowserStoreStagedArtifact} from '@app/platform/browser/browserStagedArtifact';
-import type {IDocumentMutationRevisionOptions, IPdfSaveAsOptions, TDocumentSaveResult} from '@contracts/electronApiDocuments';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {BrowserDocumentSourceChangedError} from '@app/platform/browser/browserDocumentRepository';
-import {browserDocumentRefId} from '@app/platform/browser/browserDocumentRefs';
+import { isAbortError } from '@contracts/isAbortError';
+import { contentOf, contentWitness, sameWitness } from '@document-store/contentWitness';
+import { type IPendingPublish, SavePublicationError } from '@document-store/documentDirectory';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
+import { isRecord } from '@contracts/runtimeGuards';
+import { readBrowserStoreStagedArtifact } from '@app/platform/browser/browserStagedArtifact';
+import type { IDocumentMutationRevisionOptions, IPdfSaveAsOptions, TDocumentSaveResult } from '@contracts/electronApiDocuments';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { BrowserDocumentSourceChangedError } from '@app/platform/browser/browserDocumentRepository';
+import { browserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
 import {
     downloadDestination,
     fileFact,
@@ -19,8 +19,8 @@ import {
     snapshotBlob,
     storeFileHandle,
 } from '@app/platform/browser/browserPublication';
-import {buildPdfSaveTypes} from '@app/platform/browser-api/browserFileAccepts';
-import {ensurePdfExtension} from '@app/platform/browser-api/browserFileName';
+import { buildPdfSaveTypes } from '@app/platform/browser-api/browserFileAccepts';
+import { ensurePdfExtension } from '@app/platform/browser-api/browserFileName';
 import {
     BrowserFileWriteOutcomeError,
     downloadBrowserBytes,
@@ -28,23 +28,23 @@ import {
     pickSaveTarget,
     writeBytesToHandle,
 } from '@app/platform/browser-api/browserFilePickerAdapter';
-import {BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
-import {getPdfLosslessOptimizationSkipReason, PDF_LOSSLESS_OPTIMIZE_MIN_BYTES} from '@pdf-core/pdfConformanceHelpers';
-import {isQpdfSuccessExitCode, QPDF_LOSSLESS_REWRITE_TIMEOUT_MS, shouldKeepPdfOptimizationCandidate} from '@pdf-core/qpdfCommands';
-import {runBrowserQpdfCommand} from '@app/platform/browser-api/browserQpdfEngineClient';
-import {sha256PdfSourceFile} from '@app/platform/browser-api/browserPageOpsCore';
-import {repairBrowserPdfBytes} from '@app/platform/browser-api/browserWorkingCopyService';
-import {getBrowserProtectedSignedOriginal} from '@app/platform/browser-api/browserWorkingCopyDecrypt';
+import { BROWSER_QPDF_MAX_INPUT_BYTES } from '@contracts/browserQpdfEngine';
+import { getPdfLosslessOptimizationSkipReason, PDF_LOSSLESS_OPTIMIZE_MIN_BYTES } from '@pdf-core/pdfConformanceHelpers';
+import { isQpdfSuccessExitCode, QPDF_LOSSLESS_REWRITE_TIMEOUT_MS, shouldKeepPdfOptimizationCandidate } from '@pdf-core/qpdfCommands';
+import { runBrowserQpdfCommand } from '@app/platform/browser-api/browserQpdfEngineClient';
+import { sha256PdfSourceFile } from '@app/platform/browser-api/browserPageOpsCore';
+import { repairBrowserPdfBytes } from '@app/platform/browser-api/browserWorkingCopyService';
+import { getBrowserProtectedSignedOriginal } from '@app/platform/browser-api/browserWorkingCopyDecrypt';
 import {
     analyzeBrowserPdfConformanceData,
     validateBrowserPdfData,
     validateBrowserPdfFile,
     validateBrowserPdfLoadability,
 } from '@app/platform/browser-api/browserPdfValidation';
-import {getErrorMessage} from '@app/utils/error';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {BROWSER_RECENT_FILES_STORAGE_KEY} from '@app/utils/browserRuntimePersistence';
-import {copyScanCleanupDocumentPreferences} from '@app/utils/browserScanCleanupPreferences';
+import { getErrorMessage } from '@app/utils/error';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { BROWSER_RECENT_FILES_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
+import { copyScanCleanupDocumentPreferences } from '@app/utils/browserScanCleanupPreferences';
 
 const BROWSER_SIGNED_ORIGINAL_OVERWRITE_ERROR = 'Cannot overwrite the signed original PDF; choose a different file location.';
 
@@ -132,7 +132,7 @@ function warnRecentWriteFailure(documentRef: TDocumentRef, error: unknown) {
 }
 
 type TBrowserSourceSaveOutcome =
-    | {canceled: true}
+    | { canceled: true }
     | {
           canceled: false;
           documentRevision: IDocumentRevisionInfo | undefined;
@@ -156,9 +156,9 @@ async function saveWorkingBytesToSourceWithOutcome(
         await assertBrowserSaveTargetNotProtectedSignedOriginal(workingCopyPath, handle, false);
         await ensureFileHandleWritePermission(handle);
     } else if (destination === null || !entry.doc?.state().baseline) {
-        const target = await pickSaveTarget({suggestedName: ensurePdfExtension(entry.saveName), pickerTypes: buildPdfSaveTypes()});
+        const target = await pickSaveTarget({ suggestedName: ensurePdfExtension(entry.saveName), pickerTypes: buildPdfSaveTypes() });
         if (target.canceled) {
-            return {canceled: true};
+            return { canceled: true };
         }
         picked = target.handle;
         if (picked) {
@@ -172,8 +172,8 @@ async function saveWorkingBytesToSourceWithOutcome(
         }
     }
     const result = await browserDocumentStore.save(workingCopyPath, revisionOptions?.expectedDocumentRevisionToken, {
-        ...(commitLease === undefined ? {} : {commit: commitLease}),
-        ...(saveAs ? {saveAs} : {}),
+        ...(commitLease === undefined ? {} : { commit: commitLease }),
+        ...(saveAs ? { saveAs } : {}),
     });
     if (result.status === 'conflict') {
         throw new BrowserDocumentSourceChangedError(sourceRef ?? workingCopyPath);
@@ -241,8 +241,8 @@ async function saveWorkingBytesToSourceWithOutcome(
     return {
         canceled: false,
         documentRevision,
-        ...(refreshError === undefined ? {} : {refreshError}),
-        ...(result.pendingPublish === undefined ? {} : {pendingPublish: result.pendingPublish}),
+        ...(refreshError === undefined ? {} : { refreshError }),
+        ...(result.pendingPublish === undefined ? {} : { pendingPublish: result.pendingPublish }),
     };
 }
 
@@ -277,14 +277,14 @@ export async function saveWorkingBytesToSourceStructured(
     try {
         const outcome = await saveWorkingBytesToSourceWithOutcome(workingCopyPath, revisionOptions);
         if (outcome.canceled) {
-            return {validation: null, ok: false, reason: 'user-canceled', externalWriteCommitted: false};
+            return { validation: null, ok: false, reason: 'user-canceled', externalWriteCommitted: false };
         }
         return {
             validation: null,
             ok: true,
             externalWriteCommitted: true,
             workingCopyRefreshed: outcome.refreshError === undefined,
-            ...(outcome.documentRevision ? {documentRevision: outcome.documentRevision} : {}),
+            ...(outcome.documentRevision ? { documentRevision: outcome.documentRevision } : {}),
             ...(outcome.refreshError === undefined
                 ? {}
                 : {
@@ -326,14 +326,14 @@ export async function finishBrowserPdfCandidate(
         signal?: AbortSignal;
     },
 ): Promise<Uint8Array | null> {
-    const {signal} = options;
+    const { signal } = options;
     const inputSize = input instanceof Blob ? input.size : input.byteLength;
     try {
         signal?.throwIfAborted();
         const result = await runBrowserQpdfCommand('lossless-rewrite', input instanceof Blob ? input : input.slice(), {
             timeoutMs: QPDF_LOSSLESS_REWRITE_TIMEOUT_MS,
             priority: 'batch',
-            ...(signal ? {signal} : {}),
+            ...(signal ? { signal } : {}),
         });
         signal?.throwIfAborted();
         const candidate = result.output;
@@ -356,7 +356,7 @@ export async function finishBrowserPdfCandidate(
 /** Ordinary Save As skips optional optimization unless strict analysis proves the PDF eligible. */
 async function isEligibleForSaveAsOptimization(source: Uint8Array | Blob, signal?: AbortSignal) {
     try {
-        return getPdfLosslessOptimizationSkipReason(await analyzeBrowserPdfConformanceData(source, signal ? {signal} : {})) === null;
+        return getPdfLosslessOptimizationSkipReason(await analyzeBrowserPdfConformanceData(source, signal ? { signal } : {})) === null;
     } catch (error) {
         if (isAbortError(error)) {
             throw error;
@@ -456,8 +456,8 @@ export async function savePdfAsFromWorkingCopy(
         throw new Error('Browser finalized Save As requires a staged output');
     }
     const signal = publication?.signal;
-    const expected = {token: revisionOptions?.expectedDocumentRevisionToken};
-    const revisionCheckOptions = appended ? {allowStagedBase: true} : {allowStagedBase: false};
+    const expected = { token: revisionOptions?.expectedDocumentRevisionToken };
+    const revisionCheckOptions = appended ? { allowStagedBase: true } : { allowStagedBase: false };
     await browserDocumentStore.assertDocumentRevisionCurrent(workingCopyPath, expected.token, revisionCheckOptions);
     const saveTarget = await browserDocumentStore.getSaveTarget(workingCopyPath);
     const previousSourceRef = publication?.sourceRef ?? (await browserDocumentStore.getSourceRef(workingCopyPath));
@@ -484,8 +484,8 @@ export async function savePdfAsFromWorkingCopy(
     const staged =
         stagedOutput && !appended
             ? await readBrowserStoreStagedArtifact(browserDocumentStore, stagedOutput, {
-                  ...(publication ? {} : {maxBytes: BROWSER_QPDF_MAX_INPUT_BYTES}),
-                  sha256: async (blob) => (await sha256PdfSourceFile(blob, signal ? {signal} : {})).sha256,
+                  ...(publication ? {} : { maxBytes: BROWSER_QPDF_MAX_INPUT_BYTES }),
+                  sha256: async (blob) => (await sha256PdfSourceFile(blob, signal ? { signal } : {})).sha256,
               })
             : null;
     const appendedContent = appended ? await browserDocumentStore.appendedContent(workingCopyPath, appended.leaseId) : null;
@@ -525,7 +525,7 @@ export async function savePdfAsFromWorkingCopy(
     }
     const publishRevisionToken = workingCopyRevision ? workingCopyRevision.token : expected.token;
     const publishRevisionCheckOptions = workingCopyRevision
-        ? {allowStagedBase: false, expectedInstance: workingCopyRevision.instance}
+        ? { allowStagedBase: false, expectedInstance: workingCopyRevision.instance }
         : revisionCheckOptions;
     let published: Uint8Array | Blob = input;
     if (!publication) {
@@ -535,7 +535,7 @@ export async function savePdfAsFromWorkingCopy(
         // buffers; a larger native edit was checked by the engine that appended it, and a larger
         // working copy is checked by the viewer reader.
         let validation = withinQpdfLimit
-            ? await validateBrowserPdfFile(input, {fileName: saveTarget.saveName, ...(signal ? {signal} : {})})
+            ? await validateBrowserPdfFile(input, { fileName: saveTarget.saveName, ...(signal ? { signal } : {}) })
             : !appendedContent
               ? await validateBrowserPdfLoadability(input)
               : null;
@@ -546,7 +546,7 @@ export async function savePdfAsFromWorkingCopy(
         if (repaired) {
             optimizationSource = repaired;
             published = repaired;
-            validation = await validateBrowserPdfData(repaired, {fileName: saveTarget.saveName, ...(signal ? {signal} : {})});
+            validation = await validateBrowserPdfData(repaired, { fileName: saveTarget.saveName, ...(signal ? { signal } : {}) });
         }
         if (validation && !validation.isValid) {
             throw new Error('Working copy is not a valid PDF');
@@ -555,7 +555,7 @@ export async function savePdfAsFromWorkingCopy(
             optimizationSource &&
             (saveOptions?.optimizeLossless === true || size >= PDF_LOSSLESS_OPTIMIZE_MIN_BYTES) &&
             (await isEligibleForSaveAsOptimization(optimizationSource, signal))
-                ? await finishBrowserPdfCandidate(optimizationSource, {fileName, ...(signal ? {signal} : {})})
+                ? await finishBrowserPdfCandidate(optimizationSource, { fileName, ...(signal ? { signal } : {}) })
                 : null;
         published = candidate ?? published;
     }
@@ -589,7 +589,7 @@ export async function savePdfAsFromWorkingCopy(
             }
             // The picked file may be one another document saves to; its write waits for that Save's check and hash. An
             // edit that lands while it waits is not in this frontier either.
-            const {handle} = saveResult;
+            const { handle } = saveResult;
             const bytes = published;
             await runBrowserPublishLock(async () => {
                 await browserDocumentStore.assertDocumentRevisionCurrent(
@@ -628,12 +628,12 @@ export async function savePdfAsFromWorkingCopy(
             saveKind: 'pdf',
             kind: 'source',
             saveHandle: saveResult.handle,
-            ...(saveResult.handle ? {storageMode: 'handle' as const} : {}),
+            ...(saveResult.handle ? { storageMode: 'handle' as const } : {}),
         });
     } catch (error) {
         const adoptionError = new Error(
             `Saved copy "${fileName}" was written, but browser document adoption failed: ${getErrorMessage(error)}`,
-            {cause: error},
+            { cause: error },
         );
         throw new BrowserFileWriteOutcomeError(adoptionError, true);
     }

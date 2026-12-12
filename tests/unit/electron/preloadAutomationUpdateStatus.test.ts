@@ -1,5 +1,5 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {UPDATES_PLATFORM_FEATURE} from '@contracts/updatesPlatformFeature';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UPDATES_PLATFORM_FEATURE } from '@contracts/updatesPlatformFeature';
 
 const mocks = vi.hoisted(() => ({
     exposeInMainWorld: vi.fn(),
@@ -10,25 +10,25 @@ const mocks = vi.hoisted(() => ({
         removeListener: vi.fn(),
         send: vi.fn(),
     },
-    webUtils: {getPathForFile: vi.fn(() => '')},
+    webUtils: { getPathForFile: vi.fn(() => '') },
     createElectronApi: vi.fn(() => ({})),
 }));
 
 vi.mock('electron', () => ({
-    contextBridge: {exposeInMainWorld: mocks.exposeInMainWorld},
+    contextBridge: { exposeInMainWorld: mocks.exposeInMainWorld },
     ipcRenderer: mocks.ipcRenderer,
     webUtils: mocks.webUtils,
 }));
 vi.mock('@sentry/electron/preload', () => ({}));
-vi.mock('@electron/preload/createElectronApi', () => ({createElectronApi: mocks.createElectronApi}));
-vi.mock('@electron/preload/markPreloadInstalled', () => ({markPreloadInstalled: () => false}));
-vi.mock('@electron/preload/installDebugLogListener', () => ({installDebugLogListener: vi.fn()}));
+vi.mock('@electron/preload/createElectronApi', () => ({ createElectronApi: mocks.createElectronApi }));
+vi.mock('@electron/preload/markPreloadInstalled', () => ({ markPreloadInstalled: () => false }));
+vi.mock('@electron/preload/installDebugLogListener', () => ({ installDebugLogListener: vi.fn() }));
 vi.mock('@electron/preload/preloadLog', () => ({
     createPreloadMainLogger: () => vi.fn(),
     exposeStartupTraceFlag: vi.fn(),
     tracePreload: vi.fn(),
 }));
-vi.mock('@electron/preload/installStartupOverlayLifecycle', () => ({installStartupOverlayLifecycle: vi.fn()}));
+vi.mock('@electron/preload/installStartupOverlayLifecycle', () => ({ installStartupOverlayLifecycle: vi.fn() }));
 
 describe('preload __emitUpdateStatusForAutomation ingress validation', () => {
     const originalArgv = process.argv;

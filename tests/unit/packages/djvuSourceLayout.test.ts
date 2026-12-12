@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {isIndirectDjvuHeader, parseDjvuPageHead} from '@djvu-core/djvuSourceLayout';
+import { describe, expect, it } from 'vitest';
+import { isIndirectDjvuHeader, parseDjvuPageHead } from '@djvu-core/djvuSourceLayout';
 
 function pageHead(formType: 'DJVU' | 'BM44' | 'PM44', payload: readonly number[], declaredLength = payload.length) {
     const chunkId = formType === 'DJVU' ? 'INFO' : formType;
@@ -60,12 +60,12 @@ describe('DjVu page-head admission', () => {
         [10, 150],
     ])('reads a valid %i-byte INFO payload', (length, dpi) => {
         const head = pageHead('DJVU', infoPayload().slice(0, length));
-        expect(parseDjvuPageHead(head, 7)).toEqual({width: 560, height: 308, dpi});
+        expect(parseDjvuPageHead(head, 7)).toEqual({ width: 560, height: 308, dpi });
     });
 
     it.each([5, 6])('swaps asymmetric INFO dimensions for rotation flag %i', (flags) => {
         const head = pageHead('DJVU', infoPayload(560, 308, 150, flags));
-        expect(parseDjvuPageHead(head, 7)).toEqual({width: 308, height: 560, dpi: 150});
+        expect(parseDjvuPageHead(head, 7)).toEqual({ width: 308, height: 560, dpi: 150 });
     });
 
     it.each([
@@ -75,14 +75,14 @@ describe('DjVu page-head admission', () => {
         [6001, 300],
     ])('reads INFO DPI %i as %i', (encodedDpi, dpi) => {
         const head = pageHead('DJVU', infoPayload(560, 308, encodedDpi));
-        expect(parseDjvuPageHead(head, 7)).toEqual({width: 560, height: 308, dpi});
+        expect(parseDjvuPageHead(head, 7)).toEqual({ width: 560, height: 308, dpi });
     });
 
     describe.each(['BM44', 'PM44'] as const)('%s IW44 headers', (formType) => {
         const payload: readonly number[] = [0, 1, 1, 2, 0x02, 0x30, 0x01, 0x34];
 
         it('reads an exact 8-byte header with codec minor version 2', () => {
-            expect(parseDjvuPageHead(pageHead(formType, payload), 7)).toEqual({width: 560, height: 308, dpi: 100});
+            expect(parseDjvuPageHead(pageHead(formType, payload), 7)).toEqual({ width: 560, height: 308, dpi: 100 });
         });
 
         it.each([

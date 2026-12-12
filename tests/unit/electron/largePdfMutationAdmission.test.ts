@@ -1,4 +1,4 @@
-import {describe, expect, it, vi} from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     LARGE_PDF_MUTATION_THRESHOLD_BYTES,
     LARGE_PDF_MUTATION_QUEUE_LIMIT,
@@ -45,11 +45,11 @@ describe('withLargePdfMutationAdmission', () => {
         const operationSawAbort = deferred();
         const releaseCleanup = deferred();
         const controller = new AbortController();
-        controller.signal.addEventListener('abort', operationSawAbort.resolve, {once: true});
+        controller.signal.addEventListener('abort', operationSawAbort.resolve, { once: true });
 
         const active = withLargePdfMutationAdmission(LARGE_PDF_MUTATION_THRESHOLD_BYTES + 1, controller.signal, async (signal) => {
             operationStarted.resolve();
-            signal.addEventListener('abort', operationSawAbort.resolve, {once: true});
+            signal.addEventListener('abort', operationSawAbort.resolve, { once: true });
             await releaseCleanup.promise;
             throw signal.reason;
         });

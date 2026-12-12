@@ -1,6 +1,6 @@
-import {scanCleanupSourceGeometry} from '@tests/helpers/scanCleanupGeometryFixture';
-import {describe, expect, it} from 'vitest';
-import {SCAN_CLEANUP_DOCUMENT_PRIOR_SCHEMA} from '@contracts/scan-cleanup/domain';
+import { scanCleanupSourceGeometry } from '@tests/helpers/scanCleanupGeometryFixture';
+import { describe, expect, it } from 'vitest';
+import { SCAN_CLEANUP_DOCUMENT_PRIOR_SCHEMA } from '@contracts/scan-cleanup/domain';
 import * as v from 'valibot';
 import {
     SCAN_CLEANUP_DETECTION_ARGS_SCHEMA,
@@ -21,7 +21,7 @@ import {
     SCAN_CLEANUP_INPUT_MAX_ZONES_PER_PAGE,
     SCAN_CLEANUP_LEGACY_STORAGE_MAX_BYTES,
 } from '@contracts/scan-cleanup/inputLimits';
-import {decodeScanCleanupSettingsReadRequest, decodeScanCleanupSettingsUpdateRequest} from '@contracts/scan-cleanup/scanCleanupSettings';
+import { decodeScanCleanupSettingsReadRequest, decodeScanCleanupSettingsUpdateRequest } from '@contracts/scan-cleanup/scanCleanupSettings';
 
 const request = {
     sourcePdfPath: '/tmp/source.pdf',
@@ -46,7 +46,7 @@ const request = {
         skipBlankPages: false,
         pageOverrides: {},
     },
-    layoutByPage: {'12': 'single-uncut-page'},
+    layoutByPage: { '12': 'single-uncut-page' },
     pagePlanEvidenceByPage: {
         '12': {
             pageNumber: 12,
@@ -110,7 +110,7 @@ function pageOverride(manualZones: unknown = undefined) {
         layoutOverride: 'auto',
         excluded: false,
         manualSplit: null,
-        ...(manualZones === undefined ? {} : {manualZones}),
+        ...(manualZones === undefined ? {} : { manualZones }),
     };
 }
 
@@ -139,25 +139,25 @@ describe('scan-cleanup IPC request codecs', () => {
                             },
                         },
                     ],
-                    {abortEarly: true},
+                    { abortEarly: true },
                 ),
             ).toThrow('invalid scan-cleanup options');
         }
     });
 
     it('requires a detail preview to name the base it refines', () => {
-        const preview = {...request, requestId: 'preview-12', pageNumber: 12};
-        const viewports = {full: {xNormalized: 0, yNormalized: 0, widthNormalized: 0.5, heightNormalized: 0.5, rotationDegrees: 0}};
+        const preview = { ...request, requestId: 'preview-12', pageNumber: 12 };
+        const viewports = { full: { xNormalized: 0, yNormalized: 0, widthNormalized: 0.5, heightNormalized: 0.5, rotationDegrees: 0 } };
         const parse = (detail: Record<string, unknown>) =>
-            v.parse(SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA, {...preview, detail}, {abortEarly: true});
-        expect(parse({basePreviewId: 'base-1', viewports, outputMode: 'bw'}).detail).toEqual({
+            v.parse(SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA, { ...preview, detail }, { abortEarly: true });
+        expect(parse({ basePreviewId: 'base-1', viewports, outputMode: 'bw' }).detail).toEqual({
             basePreviewId: 'base-1',
             viewports,
             outputMode: 'bw',
         });
-        expect(() => parse({viewports, outputMode: 'bw'})).toThrow();
-        expect(() => parse({basePreviewId: '', viewports, outputMode: 'bw'})).toThrow();
-        expect(() => parse({basePreviewId: 'x'.repeat(SCAN_CLEANUP_INPUT_MAX_ID_BYTES + 1), viewports, outputMode: 'bw'})).toThrow();
+        expect(() => parse({ viewports, outputMode: 'bw' })).toThrow();
+        expect(() => parse({ basePreviewId: '', viewports, outputMode: 'bw' })).toThrow();
+        expect(() => parse({ basePreviewId: 'x'.repeat(SCAN_CLEANUP_INPUT_MAX_ID_BYTES + 1), viewports, outputMode: 'bw' })).toThrow();
     });
 
     it('rejects string and unsafe numeric source metadata instead of coercing it', () => {
@@ -176,7 +176,7 @@ describe('scan-cleanup IPC request codecs', () => {
                     ...metadata,
                     rotation: '90',
                 },
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('source page metadata');
         expect(() =>
@@ -186,7 +186,7 @@ describe('scan-cleanup IPC request codecs', () => {
                     ...metadata,
                     widthPoints: Number.MAX_SAFE_INTEGER + 1,
                 },
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('source page metadata');
     });
@@ -228,7 +228,7 @@ describe('scan-cleanup IPC request codecs', () => {
             },
         ];
         for (const unsafePrior of unsafePriors) {
-            expect(() => v.parse(SCAN_CLEANUP_DOCUMENT_PRIOR_SCHEMA, unsafePrior, {abortEarly: true})).toThrow(
+            expect(() => v.parse(SCAN_CLEANUP_DOCUMENT_PRIOR_SCHEMA, unsafePrior, { abortEarly: true })).toThrow(
                 'invalid scan-cleanup document prior',
             );
         }
@@ -250,7 +250,7 @@ describe('scan-cleanup IPC request codecs', () => {
                             },
                         }),
                     ],
-                    {abortEarly: true},
+                    { abortEarly: true },
                 ),
             ).toThrow('safe cutter interval');
         }
@@ -269,55 +269,55 @@ describe('scan-cleanup IPC request codecs', () => {
                             },
                         }),
                     ],
-                    {abortEarly: true},
+                    { abortEarly: true },
                 ),
             ).not.toThrow();
         }
     });
 
     it('decodes certified geometry and an X-only anchor, and rejects broken ownership or cut boundaries', () => {
-        const leafBoundaries = {leftEndXNormalized: 0.475, rightStartXNormalized: 0.49, certification: 'repaired' as const};
-        const sourceCleanupGeometry = scanCleanupSourceGeometry({leafBoundaries});
-        const x = {source: {xNormalized: 0.21, yNormalized: 0.4}, targetOffsetPoints: -45, landmark: 'body-left'};
+        const leafBoundaries = { leftEndXNormalized: 0.475, rightStartXNormalized: 0.49, certification: 'repaired' as const };
+        const sourceCleanupGeometry = scanCleanupSourceGeometry({ leafBoundaries });
+        const x = { source: { xNormalized: 0.21, yNormalized: 0.4 }, targetOffsetPoints: -45, landmark: 'body-left' };
         const decode = (geometry: unknown) =>
             v.parse(SCAN_CLEANUP_START_ARGS_SCHEMA, [
                 {
                     ...request,
-                    placementAnchorsByPage: {'12': {full: {x}}},
-                    pagePlanEvidenceByPage: {'12': {...request.pagePlanEvidenceByPage['12'], sourceCleanupGeometry: geometry}},
+                    placementAnchorsByPage: { '12': { full: { x } } },
+                    pagePlanEvidenceByPage: { '12': { ...request.pagePlanEvidenceByPage['12'], sourceCleanupGeometry: geometry } },
                 },
             ])[0];
         expect(decode(sourceCleanupGeometry).pagePlanEvidenceByPage?.['12']?.sourceCleanupGeometry).toEqual(sourceCleanupGeometry);
-        expect(decode(sourceCleanupGeometry).placementAnchorsByPage?.['12']).toEqual({full: {x}});
-        expect(() => decode({...sourceCleanupGeometry, verticalOwnership: [{knots: 'AAAA'}]})).toThrow(/source cleanup geometry/u);
+        expect(decode(sourceCleanupGeometry).placementAnchorsByPage?.['12']).toEqual({ full: { x } });
+        expect(() => decode({ ...sourceCleanupGeometry, verticalOwnership: [{ knots: 'AAAA' }] })).toThrow(/source cleanup geometry/u);
         expect(() =>
             decode({
                 ...sourceCleanupGeometry,
-                leafBoundaries: {...leafBoundaries, leftEndXNormalized: 0.51},
+                leafBoundaries: { ...leafBoundaries, leftEndXNormalized: 0.51 },
             }),
         ).toThrow(/source cleanup geometry/u);
         expect(() =>
             decode({
                 ...sourceCleanupGeometry,
-                leafBoundaries: {...leafBoundaries, rightStartXNormalized: 0.478},
+                leafBoundaries: { ...leafBoundaries, rightStartXNormalized: 0.478 },
             }),
         ).toThrow();
     });
 
     it('rejects placement anchors that are unbounded, mistyped, or carry extra keys', () => {
-        const anchor = {yNormalized: 0.5};
+        const anchor = { yNormalized: 0.5 };
         for (const placementAnchors of [
-            {full: {yNormalized: 1.5}},
-            {full: {yNormalized: Number.NaN}},
+            { full: { yNormalized: 1.5 } },
+            { full: { yNormalized: Number.NaN } },
             {
                 full: {
                     ...anchor,
                     xNormalized: 0.5,
                 },
             },
-            {full: {}},
-            {middle: anchor},
-            {full: 0.5},
+            { full: {} },
+            { middle: anchor },
+            { full: 0.5 },
             [anchor],
         ]) {
             expect(() =>
@@ -329,7 +329,7 @@ describe('scan-cleanup IPC request codecs', () => {
                         pageNumber: 12,
                         placementAnchors,
                     },
-                    {abortEarly: true},
+                    { abortEarly: true },
                 ),
             ).toThrow();
             expect(() =>
@@ -338,10 +338,10 @@ describe('scan-cleanup IPC request codecs', () => {
                     [
                         {
                             ...request,
-                            placementAnchorsByPage: {'12': placementAnchors},
+                            placementAnchorsByPage: { '12': placementAnchors },
                         },
                     ],
-                    {abortEarly: true},
+                    { abortEarly: true },
                 ),
             ).toThrow();
         }
@@ -351,10 +351,10 @@ describe('scan-cleanup IPC request codecs', () => {
                 [
                     {
                         ...request,
-                        placementAnchorsByPage: {'0': {full: anchor}},
+                        placementAnchorsByPage: { '0': { full: anchor } },
                     },
                 ],
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('placement anchor map');
     });
@@ -366,10 +366,10 @@ describe('scan-cleanup IPC request codecs', () => {
                 [
                     {
                         ...request,
-                        pagePlanEvidenceByPage: {'11': request.pagePlanEvidenceByPage['12']},
+                        pagePlanEvidenceByPage: { '11': request.pagePlanEvidenceByPage['12'] },
                     },
                 ],
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('page-plan evidence');
         expect(() =>
@@ -393,7 +393,7 @@ describe('scan-cleanup IPC request codecs', () => {
                         },
                     },
                 ],
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('content box');
         expect(() =>
@@ -413,7 +413,7 @@ describe('scan-cleanup IPC request codecs', () => {
                         },
                     },
                 ],
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('automatic split');
     });
@@ -442,7 +442,7 @@ describe('scan-cleanup IPC request codecs', () => {
                         },
                     },
                 ],
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('text tone');
         expect(() =>
@@ -467,7 +467,7 @@ describe('scan-cleanup IPC request codecs', () => {
                         },
                     },
                 ],
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('text tone');
     });
@@ -482,7 +482,7 @@ describe('scan-cleanup IPC request codecs', () => {
                         sourcePageNumbers: [1, 3, 12],
                     },
                 ],
-                {abortEarly: true},
+                { abortEarly: true },
             )[0].sourcePageNumbers,
         ).toEqual([1, 3, 12]);
         expect(() =>
@@ -494,7 +494,7 @@ describe('scan-cleanup IPC request codecs', () => {
                         sourcePageNumbers: [1, 12, 3],
                     },
                 ],
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('invalid scan-cleanup source page numbers');
     });
@@ -502,7 +502,7 @@ describe('scan-cleanup IPC request codecs', () => {
     it('rejects malformed page keys across page-indexed payloads', () => {
         for (const key of ['01', String(Number.MAX_SAFE_INTEGER + 1)]) {
             expect(() =>
-                v.parse(SCAN_CLEANUP_START_ARGS_SCHEMA, [requestWithOverrides({[key]: pageOverride()})], {abortEarly: true}),
+                v.parse(SCAN_CLEANUP_START_ARGS_SCHEMA, [requestWithOverrides({ [key]: pageOverride() })], { abortEarly: true }),
             ).toThrow('page override number');
             expect(() =>
                 v.parse(
@@ -510,10 +510,10 @@ describe('scan-cleanup IPC request codecs', () => {
                     [
                         {
                             ...request,
-                            layoutByPage: {[key]: 'single-uncut-page'},
+                            layoutByPage: { [key]: 'single-uncut-page' },
                         },
                     ],
-                    {abortEarly: true},
+                    { abortEarly: true },
                 ),
             ).toThrow('layout classifications');
         }
@@ -522,7 +522,7 @@ describe('scan-cleanup IPC request codecs', () => {
     it('reuses deep override validation for start, preview, detection, and settings updates', () => {
         const invalidOptions = {
             ...request.options,
-            pageOverrides: {'01': pageOverride()},
+            pageOverrides: { '01': pageOverride() },
         };
         const preview = {
             ...request,
@@ -546,10 +546,10 @@ describe('scan-cleanup IPC request codecs', () => {
                         options: invalidOptions,
                     },
                 ],
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('page override number');
-        expect(() => v.parse(SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA, preview, {abortEarly: true})).toThrow('page override number');
+        expect(() => v.parse(SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA, preview, { abortEarly: true })).toThrow('page override number');
         expect(() =>
             v.parse(
                 SCAN_CLEANUP_PREVIEW_PAGE_FACTS_ARGS_SCHEMA,
@@ -560,15 +560,15 @@ describe('scan-cleanup IPC request codecs', () => {
                         leaseGeneration: 1,
                     },
                 ],
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('page override number');
-        expect(() => v.parse(SCAN_CLEANUP_DETECTION_ARGS_SCHEMA, [detection], {abortEarly: true})).toThrow('page override number');
+        expect(() => v.parse(SCAN_CLEANUP_DETECTION_ARGS_SCHEMA, [detection], { abortEarly: true })).toThrow('page override number');
         expect(() =>
             decodeScanCleanupSettingsUpdateRequest({
                 document: {
                     sourceSha256: 'a'.repeat(64),
-                    patch: {overrides: invalidOptions.pageOverrides},
+                    patch: { overrides: invalidOptions.pageOverrides },
                 },
             }),
         ).toThrow('page override number');
@@ -593,7 +593,7 @@ describe('scan-cleanup IPC request codecs', () => {
                     ...preview,
                     requestId: 'x'.repeat(SCAN_CLEANUP_INPUT_MAX_ID_BYTES + 1),
                 },
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('request id');
         expect(() =>
@@ -603,7 +603,7 @@ describe('scan-cleanup IPC request codecs', () => {
                     ...preview,
                     ownerId: 'owner\0suffix',
                 },
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('owner id');
         expect(() =>
@@ -624,7 +624,7 @@ describe('scan-cleanup IPC request codecs', () => {
                         renderBox: 'cropbox',
                     },
                 ],
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow();
         expect(() =>
@@ -646,7 +646,7 @@ describe('scan-cleanup IPC request codecs', () => {
                         length: 1024,
                     },
                 ],
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow();
         expect(() =>
@@ -658,7 +658,7 @@ describe('scan-cleanup IPC request codecs', () => {
                         documentRevision: 'revision\0suffix',
                     },
                 ],
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('document revision');
         expect(() =>
@@ -670,7 +670,7 @@ describe('scan-cleanup IPC request codecs', () => {
                         sourcePdfPath: `/${'x'.repeat(SCAN_CLEANUP_INPUT_MAX_PATH_BYTES)}`,
                     },
                 ],
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('source PDF path');
         expect(() =>
@@ -683,7 +683,7 @@ describe('scan-cleanup IPC request codecs', () => {
                         documentRevision: 'revision',
                     },
                 ],
-                {abortEarly: true},
+                { abortEarly: true },
             ),
         ).toThrow('job id');
     });
@@ -728,7 +728,7 @@ describe('scan-cleanup IPC request codecs', () => {
                             }),
                         }),
                     ],
-                    {abortEarly: true},
+                    { abortEarly: true },
                 ),
             ).not.toThrow();
         }
@@ -821,7 +821,7 @@ describe('scan-cleanup IPC request codecs', () => {
                             }),
                         }),
                     ],
-                    {abortEarly: true},
+                    { abortEarly: true },
                 ),
             ).toThrow(/duplicate|near-zero|intersecting|overlapping/u);
         }
@@ -836,14 +836,14 @@ describe('scan-cleanup IPC request codecs', () => {
                         overrides: {
                             '1': pageOverride({
                                 picture: [],
-                                fill: Array.from({length: SCAN_CLEANUP_INPUT_MAX_ZONES_PER_PAGE + 1}, () => triangle),
+                                fill: Array.from({ length: SCAN_CLEANUP_INPUT_MAX_ZONES_PER_PAGE + 1 }, () => triangle),
                             }),
                         },
                     },
                 },
             }),
         ).toThrow('too many scan-cleanup manual zones');
-        const tooManyVertices = Array.from({length: SCAN_CLEANUP_INPUT_MAX_VERTICES_PER_POLYGON + 1}, (_unused, index) => {
+        const tooManyVertices = Array.from({ length: SCAN_CLEANUP_INPUT_MAX_VERTICES_PER_POLYGON + 1 }, (_unused, index) => {
             const radians = (index * Math.PI * 2) / (SCAN_CLEANUP_INPUT_MAX_VERTICES_PER_POLYGON + 1);
             return {
                 xNormalized: 0.5 + 0.4 * Math.cos(radians),

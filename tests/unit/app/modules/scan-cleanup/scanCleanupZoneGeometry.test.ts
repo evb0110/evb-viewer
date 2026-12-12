@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import type {IScanCleanupNormalizedZonePolygon} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { describe, expect, it } from 'vitest';
+import type { IScanCleanupNormalizedZonePolygon } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {
     createScanCleanupRectangleZone,
     moveScanCleanupZonePolygon,

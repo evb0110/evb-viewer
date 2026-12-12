@@ -1,6 +1,6 @@
-import {describe, expect, it, vi} from 'vitest';
-import {PACKAGED_STARTUP_READY_MARKER} from '@contracts/packagedStartupReadyMarker';
-import {assertNoPackagedRendererFailures, assertNoRetiredNativeToolRequests} from '@scripts/release/assertNoPackagedRendererFailures';
+import { describe, expect, it, vi } from 'vitest';
+import { PACKAGED_STARTUP_READY_MARKER } from '@contracts/packagedStartupReadyMarker';
+import { assertNoPackagedRendererFailures, assertNoRetiredNativeToolRequests } from '@scripts/release/assertNoPackagedRendererFailures';
 import {
     assertPackagedStartupReadyMarker,
     assertNoPackagedTextProbeFailures,

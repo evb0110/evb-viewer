@@ -1,4 +1,4 @@
-import {waitForBoundedOperation} from '../node-runtime/waitForBoundedOperation';
+import { waitForBoundedOperation } from '../node-runtime/waitForBoundedOperation';
 
 interface IHeadersLike {
     get: (name: string) => string | null;
@@ -119,7 +119,7 @@ export async function fetchReleaseDataWithRetry<TResult>(options: IReleaseDataRe
     const random = options.random ?? Math.random;
     const totalTimeoutMs = options.totalTimeoutMs ?? DEFAULT_TOTAL_TIMEOUT_MS;
     const startedAt = Date.now();
-    let latestResult: {value: TResult} | null = null;
+    let latestResult: { value: TResult } | null = null;
 
     for (let attempt = 0; attempt <= retryCount; attempt += 1) {
         try {
@@ -134,7 +134,7 @@ export async function fetchReleaseDataWithRetry<TResult>(options: IReleaseDataRe
             if (!options.shouldRetryResult?.(result) || attempt === retryCount) {
                 return result;
             }
-            latestResult = {value: result};
+            latestResult = { value: result };
         } catch (error) {
             if (!shouldRetryReleaseFetch(error)) {
                 throw error;

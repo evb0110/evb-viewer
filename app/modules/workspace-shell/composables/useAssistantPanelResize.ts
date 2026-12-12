@@ -1,7 +1,7 @@
-import {useStorage} from '@vueuse/core';
-import {clamp} from 'es-toolkit/math';
-import {useResizablePanelWidth, type IResizablePanelBounds} from '@app/composables/useResizablePanelWidth';
-import {getLocalStorageForVueUse} from '@app/utils/localStorage';
+import { useStorage } from '@vueuse/core';
+import { clamp } from 'es-toolkit/math';
+import { useResizablePanelWidth, type IResizablePanelBounds } from '@app/composables/useResizablePanelWidth';
+import { getLocalStorageForVueUse } from '@app/utils/localStorage';
 
 const ASSISTANT_PANEL = {
     DEFAULT_WIDTH: 384,
@@ -33,7 +33,7 @@ export const useAssistantPanelResize = () => {
     }
     // The panel is docked to the right edge, so dragging its left-edge handle
     // toward the viewer must grow the panel.
-    const {presentedWidth, isDragging, startDrag} = useResizablePanelWidth({
+    const { presentedWidth, isDragging, startDrag } = useResizablePanelWidth({
         width: persistedPanelWidth,
         bounds: ASSISTANT_PANEL_BOUNDS,
         edge: 'start',

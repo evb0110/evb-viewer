@@ -1,8 +1,8 @@
-import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
-import {join, normalize} from 'node:path';
-import {readWasmStageRecords} from '../packages/node-runtime/wasmStageRecords.mjs';
-import {PREBUILT_WASM_FILES, WASM_ARTIFACTS} from './wasm-artifacts.mjs';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join, normalize } from 'node:path';
+import { readWasmStageRecords } from '../packages/node-runtime/wasmStageRecords.mjs';
+import { PREBUILT_WASM_FILES, WASM_ARTIFACTS } from './wasm-artifacts.mjs';
 
 /** @type {Record<import('../packages/node-runtime/verifiedWasmLoader.ts').TDesktopWasmRole, [string, string?]>} */
 const ROLES = {
@@ -47,11 +47,11 @@ export function readDesktopWasmPins(root) {
     /** @type {Map<string, string> | undefined} */
     let cohort;
     if (receipt !== undefined) {
-        const {schemaVersion, files} = JSON.parse(receipt.toString('utf8'));
+        const { schemaVersion, files } = JSON.parse(receipt.toString('utf8'));
         if (schemaVersion !== 1 || !Array.isArray(files)) {
             throw new Error('Invalid verified WASM transfer receipt');
         }
-        cohort = new Map(files.map(({path, sha256}) => [path, sha256]));
+        cohort = new Map(files.map(({ path, sha256 }) => [path, sha256]));
     }
     if (process.env.EVB_CONSUME_WASM_TRANSFER === '1' && cohort === undefined) {
         throw new Error('Missing verified WASM transfer receipt');
@@ -91,7 +91,7 @@ export function desktopWasmDefines(root, pins = readDesktopWasmPins(root)) {
 }
 
 /** @param {string} root @param {{allowMissing?: boolean}} [options] */
-export function readDesktopWasmManifest(root, {allowMissing = false} = {}) {
+export function readDesktopWasmManifest(root, { allowMissing = false } = {}) {
     const pins = readDesktopWasmPins(root);
     /** @type {Record<string, string>} */
     const manifest = {};
@@ -120,7 +120,7 @@ export function readDesktopWasmManifest(root, {allowMissing = false} = {}) {
 }
 
 /** @param {string} asarPath @param {Record<string, string | undefined>} manifest @param {typeof import('@electron/asar')} asar */
-export function assertPackagedDesktopWasm(asarPath, manifest, {extractFile, statFile}) {
+export function assertPackagedDesktopWasm(asarPath, manifest, { extractFile, statFile }) {
     for (const [role, [path]] of Object.entries(ROLES)) {
         const expected = manifest[role];
         if (expected === undefined) {
@@ -147,7 +147,7 @@ const DESKTOP_EXCLUDED_PUBLIC_WASM_NAMES = new Set(['evb-pdf-image-combine-host.
  * @param {string} projectRoot
  * @param {Pick<typeof import('@electron/asar'), 'extractFile'>} asar
  */
-export function assertPackagedBrowserWasmAliases(asarPath, projectRoot, {extractFile}) {
+export function assertPackagedBrowserWasmAliases(asarPath, projectRoot, { extractFile }) {
     /** @type {Record<string, {path: string, sha256: string}>} */
     const map = JSON.parse(readFileSync(join(projectRoot, 'app/platform/browser/browserWasmAssets.generated.json'), 'utf8'));
     for (const [name, meta] of Object.entries(map)) {
@@ -159,7 +159,7 @@ export function assertPackagedBrowserWasmAliases(asarPath, projectRoot, {extract
         try {
             bytes = extractFile(asarPath, entry);
         } catch (error) {
-            throw new Error(`Missing canonical packaged WASM for by-content alias (${meta.path}): ${entry}`, {cause: error});
+            throw new Error(`Missing canonical packaged WASM for by-content alias (${meta.path}): ${entry}`, { cause: error });
         }
         assertDigest(bytes, meta.sha256, `${asarPath}/${entry}`);
     }

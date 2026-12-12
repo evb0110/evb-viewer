@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     createPageSelectionFromRange,
     normalizeSelectedPageNumbers,
@@ -38,7 +38,7 @@ describe('pdf page selection helpers', () => {
         ).toBe(false);
     });
 
-    it.each([{shiftKey: true}, {metaKey: true}, {ctrlKey: true}])(
+    it.each([{ shiftKey: true }, { metaKey: true }, { ctrlKey: true }])(
         'selects pages from thumbnail clicks with selection modifier %#',
         (modifiers) => {
             expect(shouldSelectPageFromThumbnailClick(modifiers)).toBe(true);

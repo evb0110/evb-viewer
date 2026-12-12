@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
-import {spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {chmodSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync} from 'node:fs';
-import {createRequire} from 'node:module';
-import path, {basename, join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path, { basename, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const DMG_EXTENSION = '.dmg';
 const MAC_METADATA_PATTERN = /^latest-mac.*\.yml$/u;
@@ -74,7 +74,7 @@ function parseNotaryJson(output, context) {
     try {
         return JSON.parse(output);
     } catch (error) {
-        throw new Error(`${context} returned non-JSON output: ${output}`, {cause: error});
+        throw new Error(`${context} returned non-JSON output: ${output}`, { cause: error });
     }
 }
 
@@ -187,7 +187,7 @@ export function updateMacUpdaterMetadataArtifactInfo(
     metadataText,
     artifactName,
     fileInfo,
-    {insertIfMissing = false} = {},
+    { insertIfMissing = false } = {},
 ) {
     const lines = metadataText.split(/\r?\n/u);
     const output = [];
@@ -342,7 +342,7 @@ function findFirstAppBundle(rootDir, depth = 0) {
         return null;
     }
 
-    for (const entry of readdirSync(rootDir, {withFileTypes: true})) {
+    for (const entry of readdirSync(rootDir, { withFileTypes: true })) {
         const entryPath = join(rootDir, entry.name);
         if (entry.isDirectory() && entry.name.endsWith('.app')) {
             return entryPath;
@@ -366,7 +366,7 @@ function resolveDmgSigningIdentity(artifactsDir, env) {
 
     const appPath = findFirstAppBundle(artifactsDir);
     if (appPath) {
-        const metadata = runCommand('codesign', ['-dv', '--verbose=4', appPath], {env});
+        const metadata = runCommand('codesign', ['-dv', '--verbose=4', appPath], { env });
         const authorityMatch = metadata.match(/^Authority=(Developer ID Application:.+)$/mu);
         if (authorityMatch) {
             const authority = authorityMatch[1];
@@ -376,13 +376,13 @@ function resolveDmgSigningIdentity(artifactsDir, env) {
         }
     }
 
-    const identities = tryRunCommand('security', ['find-identity', '-v', '-p', 'codesigning'], {env});
+    const identities = tryRunCommand('security', ['find-identity', '-v', '-p', 'codesigning'], { env });
     const identityMatch = identities.output.match(/\)\s+([A-Fa-f0-9]{40})\s+"Developer ID Application:[^"]+"/u);
     return identityMatch?.[1] ?? null;
 }
 
 /** @param {string} projectRoot @param {IFindAppBuilderOptions} [options] */
-export function findAppBuilderExecutable(projectRoot, {arch = process.arch, env = process.env, platform = process.platform} = {}) {
+export function findAppBuilderExecutable(projectRoot, { arch = process.arch, env = process.env, platform = process.platform } = {}) {
     if (env.APP_BUILDER_BINARY && existsSync(env.APP_BUILDER_BINARY)) {
         return env.APP_BUILDER_BINARY;
     }
@@ -422,7 +422,7 @@ export function findAppBuilderExecutable(projectRoot, {arch = process.arch, env 
 
 /** @param {string} dmgPath @param {string | null} signingIdentity @param {NodeJS.ProcessEnv} env */
 function ensureSignedDmg(dmgPath, signingIdentity, env) {
-    const signatureMetadata = tryRunCommand('codesign', ['-dv', '--verbose=4', dmgPath], {env});
+    const signatureMetadata = tryRunCommand('codesign', ['-dv', '--verbose=4', dmgPath], { env });
     if (signatureMetadata.ok && /^Authority=Developer ID Application:/mu.test(signatureMetadata.output)) {
         return;
     }
@@ -440,7 +440,7 @@ function ensureSignedDmg(dmgPath, signingIdentity, env) {
 
 /** @param {string} dmgPath @param {NodeJS.ProcessEnv} env */
 function notarizeAndStapleDmg(dmgPath, env) {
-    const existingTicket = tryRunCommand('xcrun', ['stapler', 'validate', dmgPath], {env});
+    const existingTicket = tryRunCommand('xcrun', ['stapler', 'validate', dmgPath], { env });
     if (existingTicket.ok) {
         process.stdout.write(`[mac-dmg] ${basename(dmgPath)} already has a valid stapled ticket.\n`);
         return;
@@ -451,7 +451,7 @@ function notarizeAndStapleDmg(dmgPath, env) {
         runCommand(
             'xcrun',
             ['notarytool', 'submit', dmgPath, ...getNotaryCredentialArgs(env), '--output-format', 'json', '--no-progress'],
-            {env},
+            { env },
         ),
         'notarytool submit',
     );
@@ -481,17 +481,17 @@ function waitForNotarization(submissionId, env) {
     const args = [...getNotaryCredentialArgs(env), '--output-format', 'json', '--no-progress'];
 
     for (let attempt = 1; attempt <= 4; attempt += 1) {
-        const waitResult = tryRunCommand('xcrun', ['notarytool', 'wait', submissionId, ...args, '--timeout', '8m'], {env});
+        const waitResult = tryRunCommand('xcrun', ['notarytool', 'wait', submissionId, ...args, '--timeout', '8m'], { env });
         if (waitResult.ok) {
             return parseNotaryJson(waitResult.output, 'notarytool wait');
         }
 
-        const infoResult = tryRunCommand('xcrun', ['notarytool', 'info', submissionId, ...args], {env});
+        const infoResult = tryRunCommand('xcrun', ['notarytool', 'info', submissionId, ...args], { env });
         if (infoResult.ok) {
             const info = parseNotaryJson(infoResult.output, 'notarytool info');
             if (info.status && info.status !== 'In Progress') {
                 if (info.status === 'Invalid') {
-                    const logResult = tryRunCommand('xcrun', ['notarytool', 'log', submissionId, ...args], {env});
+                    const logResult = tryRunCommand('xcrun', ['notarytool', 'log', submissionId, ...args], { env });
                     throw new Error(`Notarization submission ${submissionId} was Invalid: ${logResult.output}`);
                 }
                 return info;
@@ -508,7 +508,7 @@ function waitForNotarization(submissionId, env) {
 }
 
 /** @param {string} dmgPath @param {string} projectRoot @param {NodeJS.ProcessEnv} env @param {{arch?: string, platform?: string}} [options] @returns {IArtifactFileInfo} */
-function regenerateDmgBlockmap(dmgPath, projectRoot, env, {arch = process.arch, platform = process.platform} = {}) {
+function regenerateDmgBlockmap(dmgPath, projectRoot, env, { arch = process.arch, platform = process.platform } = {}) {
     const appBuilder = findAppBuilderExecutable(projectRoot, {
         arch,
         env,
@@ -516,7 +516,7 @@ function regenerateDmgBlockmap(dmgPath, projectRoot, env, {arch = process.arch, 
     });
     const blockmapPath = `${dmgPath}.blockmap`;
     process.stdout.write(`[mac-dmg] Regenerating ${basename(blockmapPath)}.\n`);
-    const output = runCommand(appBuilder, ['blockmap', '--input', dmgPath, '--output', blockmapPath], {env});
+    const output = runCommand(appBuilder, ['blockmap', '--input', dmgPath, '--output', blockmapPath], { env });
     return /** @type {IArtifactFileInfo} */ (JSON.parse(output));
 }
 
@@ -631,7 +631,7 @@ export function notarizeMacDmgArtifacts({
         updateMacMetadataFiles(resolvedArtifactsDir, dmgPath, fileInfo);
     }
 
-    assertMacUpdaterMetadataHashes({artifactsDir: resolvedArtifactsDir});
+    assertMacUpdaterMetadataHashes({ artifactsDir: resolvedArtifactsDir });
     return {
         processed: dmgPaths.length,
         skipped: false,
@@ -641,5 +641,5 @@ export function notarizeMacDmgArtifacts({
 const isDirectCliRun = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isDirectCliRun) {
-    notarizeMacDmgArtifacts({artifactsDir: process.argv[2] ?? 'release'});
+    notarizeMacDmgArtifacts({ artifactsDir: process.argv[2] ?? 'release' });
 }

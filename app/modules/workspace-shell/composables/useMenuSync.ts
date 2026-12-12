@@ -1,11 +1,11 @@
-import {isEqual} from 'es-toolkit/predicate';
-import {guardAsync} from '@app/utils/asyncGuard';
-import type {IWorkspaceShellState} from '@app/modules/workspace-shell/composables/useWorkspaceShellState';
-import type {IWorkspaceDocumentView} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {getDocumentMenuCapability} from '@app/utils/platformDocuments';
-import type {IApplicationMenuDocumentState} from '@contracts/electronApiDocuments';
-import type {Ref} from 'vue';
-import type {ITabContextAvailability} from '@app/types/tabContextMenu';
+import { isEqual } from 'es-toolkit/predicate';
+import { guardAsync } from '@app/utils/asyncGuard';
+import type { IWorkspaceShellState } from '@app/modules/workspace-shell/composables/useWorkspaceShellState';
+import type { IWorkspaceDocumentView } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { getDocumentMenuCapability } from '@app/utils/platformDocuments';
+import type { IApplicationMenuDocumentState } from '@contracts/electronApiDocuments';
+import type { Ref } from 'vue';
+import type { ITabContextAvailability } from '@app/types/tabContextMenu';
 
 interface IUseMenuSyncDeps {
     activeDocumentView: Readonly<Ref<IWorkspaceDocumentView | null>>;
@@ -16,7 +16,7 @@ interface IUseMenuSyncDeps {
 }
 
 function sendMenuUpdate(update: Promise<void>, message: string) {
-    guardAsync(update, {category: 'background-diagnostic', scope: 'menu-sync', message});
+    guardAsync(update, { category: 'background-diagnostic', scope: 'menu-sync', message });
 }
 
 /**
@@ -25,7 +25,7 @@ function sendMenuUpdate(update: Promise<void>, message: string) {
  * reading (paging, zooming) sends nothing until it moves a menu item.
  */
 export const useMenuSync = (deps: IUseMenuSyncDeps) => {
-    const {shellState} = deps;
+    const { shellState } = deps;
     const menuDocumentState = computed<IApplicationMenuDocumentState>((previous) => {
         const toolbar = deps.activeDocumentView.value?.toolbarSnapshot.value;
         const capabilities = toolbar?.viewerCapabilities;
@@ -85,11 +85,11 @@ export const useMenuSync = (deps: IUseMenuSyncDeps) => {
     watch(
         shellState.tabCount,
         (tabCount) => sendMenuUpdate(getDocumentMenuCapability().setMenuTabCount(tabCount), 'Failed to sync menu tab count'),
-        {immediate: true},
+        { immediate: true },
     );
     watch(
         menuDocumentState,
         (state) => sendMenuUpdate(getDocumentMenuCapability().setMenuDocumentState(state), 'Failed to sync menu document state'),
-        {immediate: true},
+        { immediate: true },
     );
 };

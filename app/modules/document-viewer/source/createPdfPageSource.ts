@@ -1,5 +1,5 @@
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
 import {
     assertDocumentPageNumber,
     type IDocumentPageMetrics,
@@ -45,7 +45,7 @@ export function createPdfPageSource(options: ICreatePdfPageSourceOptions): IDocu
             }
             const page = await (options.getPage?.(pageNumber) ?? options.pdfDocument.getPage(pageNumber));
             signal?.throwIfAborted();
-            const viewport = page.getViewport({scale: 1});
+            const viewport = page.getViewport({ scale: 1 });
             const rotation = ((viewport.rotation % 360) + 360) % 360;
             return {
                 widthPoints: viewport.width,
@@ -54,7 +54,7 @@ export function createPdfPageSource(options: ICreatePdfPageSourceOptions): IDocu
             };
         },
         renderPage,
-        thumbnailProvider: {renderThumbnail: renderPage},
+        thumbnailProvider: { renderThumbnail: renderPage },
         dispose() {},
     };
 }

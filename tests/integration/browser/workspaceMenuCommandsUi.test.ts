@@ -1,11 +1,11 @@
-import {createHash} from 'node:crypto';
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {resolve} from 'node:path';
-import {PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString} from 'pdf-lib';
-import {describe, expect, it} from 'vitest';
-import type {Page, Locator} from 'playwright';
-import {lifecycle, collectConsoleProblems, openPdfFromChooser, settleActiveOpen} from './documentLifecycleTestHelpers';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString } from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
+import type { Page, Locator } from 'playwright';
+import { lifecycle, collectConsoleProblems, openPdfFromChooser, settleActiveOpen } from './documentLifecycleTestHelpers';
 
 // C11/C12 expectations are deliberately literal: the rendered reference and
 // native browser clipboard are the public interfaces, not the shortcut registry.
@@ -16,7 +16,7 @@ async function parityScreenshot(page: Page, name: string) {
     if (parityEvidenceDir === null) {
         return;
     }
-    mkdirSync(parityEvidenceDir, {recursive: true});
+    mkdirSync(parityEvidenceDir, { recursive: true });
     await page.screenshot({
         path: resolve(parityEvidenceDir, `${name}.png`),
         fullPage: true,
@@ -24,7 +24,7 @@ async function parityScreenshot(page: Page, name: string) {
 }
 
 function parityMenuItem(page: Page, name: string) {
-    return page.getByRole('menuitem').filter({has: page.getByText(name, {exact: true})});
+    return page.getByRole('menuitem').filter({ has: page.getByText(name, { exact: true }) });
 }
 
 async function openParityEditMenu(page: Page, keyboard = false) {
@@ -64,7 +64,7 @@ async function parityEdit(page: Page, name: string, keyboard = false) {
     } else {
         await item.click();
     }
-    await page.getByRole('menu').first().waitFor({state: 'hidden'});
+    await page.getByRole('menu').first().waitFor({ state: 'hidden' });
 }
 
 async function selectParityTail(page: Page, field: Locator, count: number) {
@@ -90,7 +90,7 @@ async function parityPdf() {
     }
     const buffer = Buffer.from(await pdf.save());
     if (parityEvidenceDir !== null) {
-        mkdirSync(parityEvidenceDir, {recursive: true});
+        mkdirSync(parityEvidenceDir, { recursive: true });
         writeFileSync(resolve(parityEvidenceDir, 'c12-fixture.pdf'), buffer);
         writeFileSync(
             resolve(parityEvidenceDir, 'environment.json'),
@@ -130,7 +130,7 @@ describe('browser document lifecycle UI', () => {
             await openParityEditMenu(page);
             await page.keyboard.press('Escape');
             await page.keyboard.press('Escape');
-            await page.getByRole('menu').first().waitFor({state: 'hidden'});
+            await page.getByRole('menu').first().waitFor({ state: 'hidden' });
             await page
                 .getByRole('button', {
                     name: 'Toggle Sidebar',
@@ -168,7 +168,7 @@ describe('browser document lifecycle UI', () => {
             expect(await editor.innerText()).toBe('Saved C12 edited text');
             await parityScreenshot(page, 'c12-inline-draft');
             await editor.press('ControlOrMeta+Enter');
-            await editor.waitFor({state: 'hidden'});
+            await editor.waitFor({ state: 'hidden' });
             const downloaded = page.waitForEvent('download');
             await page.keyboard.press('ControlOrMeta+Shift+S');
             const savedDirectory = mkdtempSync(resolve(tmpdir(), 'evb-c12-'));
@@ -179,7 +179,7 @@ describe('browser document lifecycle UI', () => {
                 expect(saved.getPageCount()).toBe(2);
                 const annots = saved.getPage(0).node.lookup(PDFName.of('Annots'), PDFArray);
                 expect(
-                    Array.from({length: annots.size()}, (_, index) =>
+                    Array.from({ length: annots.size() }, (_, index) =>
                         annots.lookup(index, PDFDict).lookupMaybe(PDFName.of('Contents'), PDFString, PDFHexString)?.decodeText(),
                     ),
                 ).toContain('Saved C12 edited text');

@@ -1,5 +1,5 @@
-import type {IAgentCapabilityTemplate} from '@electron/features/agent/mcp/mcpDefinitionTypes';
-import type {IProcessMcpRequestOptions, TMcpCallerKind} from '@electron/features/agent/mcp/mcpServerCoreTypes';
+import type { IAgentCapabilityTemplate } from '@electron/features/agent/mcp/mcpDefinitionTypes';
+import type { IProcessMcpRequestOptions, TMcpCallerKind } from '@electron/features/agent/mcp/mcpServerCoreTypes';
 
 /** The seven compact EVB MCP tools exposed to embedded assistant providers. */
 export const ASSISTANT_MCP_TOOLS = [

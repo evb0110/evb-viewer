@@ -1,21 +1,21 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {EventEmitter} from 'node:events';
-import {resolve} from 'path';
-import {pathToFileURL} from 'url';
-import type {App, BrowserWindow, IpcMainEvent} from 'electron';
-import {DEFAULT_SETTINGS} from '@contracts/settings';
-import {createExternalOpenManager, createMacOpenFileRouter} from '@electron/bootstrap/externalOpen';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { resolve } from 'path';
+import { pathToFileURL } from 'url';
+import type { App, BrowserWindow, IpcMainEvent } from 'electron';
+import { DEFAULT_SETTINGS } from '@contracts/settings';
+import { createExternalOpenManager, createMacOpenFileRouter } from '@electron/bootstrap/externalOpen';
 import {
     bootSingleInstance,
     createStartupExternalOpenClaimTracker,
     runInitSequence,
     type IRunInitSequenceOptions,
 } from '@electron/bootstrap/runInitSequence';
-import {shouldResetRendererReadyOnNavigation} from '@electron/bootstrap/rendererReady';
-import {attachShowLifecycle} from '@electron/window/attachShowLifecycle';
-import {getAllRegisteredAppWindows, getRegisteredMainWindow, registerAppWindow} from '@electron/window/registry';
-import {getWindowStartupPhase, publishWindowStartupPhase} from '@electron/window/rendererReady';
-import {createTestEventSender} from '@tests/helpers/electronEventEmitterHarness';
+import { shouldResetRendererReadyOnNavigation } from '@electron/bootstrap/rendererReady';
+import { attachShowLifecycle } from '@electron/window/attachShowLifecycle';
+import { getAllRegisteredAppWindows, getRegisteredMainWindow, registerAppWindow } from '@electron/window/registry';
+import { getWindowStartupPhase, publishWindowStartupPhase } from '@electron/window/rendererReady';
+import { createTestEventSender } from '@tests/helpers/electronEventEmitterHarness';
 
 const mocks = vi.hoisted(() => ({
     exists: vi.fn((_path: string) => true),
@@ -30,7 +30,7 @@ vi.mock('fs/promises', () => ({
         if (mocks.exists(path)) {
             return undefined;
         }
-        throw Object.assign(new Error(`ENOENT: ${path}`), {code: 'ENOENT'});
+        throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
     },
 }));
 
@@ -59,7 +59,7 @@ afterEach(() => {
 describe('createMacOpenFileRouter', () => {
     it('buffers supported open-file paths before the externalOpen manager is attached', () => {
         const logger = createLogger();
-        const router = createMacOpenFileRouter({logger});
+        const router = createMacOpenFileRouter({ logger });
         const externalOpenManager = {
             queueOpenRequest: vi.fn(),
             requestMainWindowForExternalOpen: vi.fn(),
@@ -75,12 +75,12 @@ describe('createMacOpenFileRouter', () => {
         expect(logger.debug).toHaveBeenCalledWith('Buffered macOS open-file path before external open manager initialization', {
             normalizedPath: '/Users/test/Documents/sample.PDF',
         });
-        expect(logger.info).toHaveBeenCalledWith('Flushing early macOS open-file paths', {pathCount: 1});
+        expect(logger.info).toHaveBeenCalledWith('Flushing early macOS open-file paths', { pathCount: 1 });
     });
 
     it('preserves an existing trailing-whitespace path from the macOS open-file event', () => {
         const logger = createLogger();
-        const router = createMacOpenFileRouter({logger});
+        const router = createMacOpenFileRouter({ logger });
         const externalOpenManager = {
             queueOpenRequest: vi.fn(),
             requestMainWindowForExternalOpen: vi.fn(),
@@ -97,7 +97,7 @@ describe('createMacOpenFileRouter', () => {
 
 describe('external open delivery across windows', () => {
     it('delivers a queued file once when the reloading main window closes and an already ready window takes over', async () => {
-        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         const noop = () => {};
         const noopAsync = async () => {};
         const logger = createLogger();
@@ -166,7 +166,7 @@ describe('external open delivery across windows', () => {
             allowOpenPaths: noop,
             attachHostEnvironmentToWindow: noop,
             broadcastUpdateStatus: noop,
-            cleanupStaleWorkingCopyDirectories: async () => ({removedDirectories: 0}),
+            cleanupStaleWorkingCopyDirectories: async () => ({ removedDirectories: 0 }),
             createWindow: async () => {
                 const main = createWindow(1);
                 mainWindow.resolve(main);
@@ -206,12 +206,15 @@ describe('external open delivery across windows', () => {
         const main = await mainWindow.promise;
         const replacement = createWindow(2);
         try {
-            ipcHandlers.onRendererReady!({sender: main.window.webContents} as IpcMainEvent, {phase: 'shell-interactive'});
-            ipcHandlers.onRendererReady!({sender: replacement.window.webContents} as IpcMainEvent, {phase: 'shell-interactive'});
+            ipcHandlers.onRendererReady!({ sender: main.window.webContents } as IpcMainEvent, { phase: 'shell-interactive' });
+            ipcHandlers.onRendererReady!({ sender: replacement.window.webContents } as IpcMainEvent, { phase: 'shell-interactive' });
             main.webContents.emit('did-start-navigation', {}, 'evb-viewer://app/electron', false, true);
             const path = resolve('/docs/during-reload.pdf');
             externalOpenManager.queueOpenRequest([path]);
-            ipcHandlers.onRendererReady!({sender: main.window.webContents} as IpcMainEvent, {phase: 'failed', reason: 'renderer-error'});
+            ipcHandlers.onRendererReady!({ sender: main.window.webContents } as IpcMainEvent, {
+                phase: 'failed',
+                reason: 'renderer-error',
+            });
 
             expect(main.webContents.send).not.toHaveBeenCalled();
             expect(replacement.webContents.send).not.toHaveBeenCalled();
@@ -331,7 +334,7 @@ describe('createExternalOpenManager', () => {
 
     it.each(['main-frame navigation'])('redelivers an unacknowledged startup claim after %s', async (reason) => {
         vi.useFakeTimers();
-        const harness = createManagerHarness({isRendererReady: false});
+        const harness = createManagerHarness({ isRendererReady: false });
         const tracker = createStartupExternalOpenClaimTracker({
             externalOpenManager: harness.manager,
             logger: harness.logger,
@@ -355,7 +358,7 @@ describe('createExternalOpenManager', () => {
 
     it('requeues failed startup claims for later renderer dispatch', async () => {
         vi.useFakeTimers();
-        const harness = createManagerHarness({isRendererReady: false});
+        const harness = createManagerHarness({ isRendererReady: false });
 
         harness.manager.markBootstrapReady();
         harness.manager.queueOpenRequest(['/docs/startup.pdf']);
@@ -370,11 +373,11 @@ describe('createExternalOpenManager', () => {
 
         expect(harness.dispatchOpenPaths).toHaveBeenCalledTimes(1);
         expect(harness.dispatchOpenPaths).toHaveBeenCalledWith(['/docs/startup.pdf']);
-        expect(harness.logger.warn).toHaveBeenCalledWith('Requeued failed startup external open paths', {pathCount: 1});
+        expect(harness.logger.warn).toHaveBeenCalledWith('Requeued failed startup external open paths', { pathCount: 1 });
     });
 
     it('does not claim unsupported or missing startup paths for capability grants', async () => {
-        const harness = createManagerHarness({isRendererReady: false});
+        const harness = createManagerHarness({ isRendererReady: false });
         mocks.exists.mockImplementation((path: string) => path === '/docs/startup.pdf');
 
         harness.manager.markBootstrapReady();
@@ -404,7 +407,7 @@ describe('createExternalOpenManager', () => {
 
         // 1. Pre-readiness arrival (e.g. cold Finder open-file before app.whenReady)
         const preReadyPath = resolve('/docs/before-ready.pdf');
-        const router = createMacOpenFileRouter({logger: harness.logger});
+        const router = createMacOpenFileRouter({ logger: harness.logger });
         router.handleOpenFile(preReadyPath);
         router.attachExternalOpenManager(harness.manager);
         harness.manager.markAppReady();
@@ -506,7 +509,7 @@ describe('createExternalOpenManager', () => {
             await checkGate.promise;
         };
 
-        const harness = createManagerHarness({isRendererReady: true});
+        const harness = createManagerHarness({ isRendererReady: true });
         harness.manager.markBootstrapReady();
         harness.manager.queueOpenRequest([targetPath]);
         await checkStarted.promise;
@@ -539,7 +542,7 @@ describe('createExternalOpenManager', () => {
         harness.manager.queueOpenRequest([targetPath]);
 
         let currentDocument = true;
-        const staleClaim = harness.manager.claimPendingOpenPaths({shouldCommit: () => currentDocument});
+        const staleClaim = harness.manager.claimPendingOpenPaths({ shouldCommit: () => currentDocument });
         await checkStarted.promise;
 
         // Simulate renderer navigation/reload while access() is still awaiting.
@@ -549,7 +552,7 @@ describe('createExternalOpenManager', () => {
 
         // Replacement renderer claims the intact startup path.
         mocks.accessImpl = null;
-        await expect(harness.manager.claimPendingOpenPaths({shouldCommit: () => true})).resolves.toEqual([targetPath]);
+        await expect(harness.manager.claimPendingOpenPaths({ shouldCommit: () => true })).resolves.toEqual([targetPath]);
     });
 
     it('bounds slow startup path access checks so local paths deliver promptly and stalled paths retry boundedly', async () => {
@@ -588,11 +591,11 @@ describe('createExternalOpenManager', () => {
         expect(delivered).toEqual([[stalledPath]]);
 
         // A batch with multiple waves of stalled paths still completes within a single shared 1,500ms budget.
-        const multiWaveStalled = Array.from({length: 20}, (_, index) => resolve(`/net/offline-share/wave-${index}.pdf`));
+        const multiWaveStalled = Array.from({ length: 20 }, (_, index) => resolve(`/net/offline-share/wave-${index}.pdf`));
         mocks.accessImpl = async () => {
             await new Promise<void>(() => undefined);
         };
-        const waveHarness = createManagerHarness({isRendererReady: false});
+        const waveHarness = createManagerHarness({ isRendererReady: false });
         waveHarness.manager.markBootstrapReady();
         waveHarness.manager.queueOpenRequest(multiWaveStalled);
         const waveClaim = waveHarness.manager.claimPendingOpenPaths();
@@ -618,7 +621,7 @@ describe('createExternalOpenManager', () => {
         expect(checkCount).toBe(countAfterBudget);
 
         // Unstarted checks behind eight stalled network paths keep their retries and run first on the next pass.
-        const stalledPrefix = Array.from({length: 8}, (_, index) => resolve(`/net/offline-share/prefix-${index}.pdf`));
+        const stalledPrefix = Array.from({ length: 8 }, (_, index) => resolve(`/net/offline-share/prefix-${index}.pdf`));
         const trailingLocal = resolve('/docs/local-after-prefix.pdf');
         mocks.accessImpl = async (path: string) => {
             if (path === trailingLocal) {
@@ -656,7 +659,7 @@ describe('createExternalOpenManager', () => {
                 await disposeGate.promise;
             }
         };
-        const disposeHarness = createManagerHarness({isRendererReady: true});
+        const disposeHarness = createManagerHarness({ isRendererReady: true });
         disposeHarness.manager.markBootstrapReady();
         disposeHarness.manager.queueOpenRequest([disposeTarget]);
         await disposeStarted.promise;

@@ -1,6 +1,6 @@
-import {NOTE_WINDOW} from '@app/constants/pdfLayout';
-import {clamp} from 'es-toolkit/math';
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
+import { NOTE_WINDOW } from '@app/constants/pdfLayout';
+import { clamp } from 'es-toolkit/math';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
 
 export interface IAnnotationNoteWindowBounds {
     left: number;

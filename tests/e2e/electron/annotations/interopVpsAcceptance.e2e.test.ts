@@ -1,21 +1,21 @@
-import {copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {randomUUID} from 'node:crypto';
-import {join, resolve} from 'node:path';
-import {afterAll, describe, expect, it} from 'vitest';
-import type {Page} from 'puppeteer-core';
-import {PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFString} from 'pdf-lib';
-import {verifyInteropRendering} from '@scripts/verify-interop-rendering.mjs';
-import {inspectPdf} from '@scripts/verify-interop-corpus.mjs';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {clickAsUser, revealForPointer} from '@tests/e2e/electron/helpers/userInput';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { join, resolve } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import type { Page } from 'puppeteer-core';
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
+import { verifyInteropRendering } from '@scripts/verify-interop-rendering.mjs';
+import { inspectPdf } from '@scripts/verify-interop-corpus.mjs';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { clickAsUser, revealForPointer } from '@tests/e2e/electron/helpers/userInput';
 import {
     clickAnnotationTool,
     collectAnnotationOwnershipDebugState,
     createCanonicalTextBoxWithPointer,
     createStickyNoteWithPointer,
 } from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {readPdfTextAnnotationRecords} from '@tests/e2e/electron/helpers/fixtures';
-import {callWorkspaceCommand, waitForAutomationEvent, waitForSaveFrontierReady} from '@tests/e2e/electron/helpers/workspaceExpose';
+import { readPdfTextAnnotationRecords } from '@tests/e2e/electron/helpers/fixtures';
+import { callWorkspaceCommand, waitForAutomationEvent, waitForSaveFrontierReady } from '@tests/e2e/electron/helpers/workspaceExpose';
 import {
     clickVisibleToolbarButton,
     triggerOpenPathInApp,
@@ -25,8 +25,8 @@ import {
     waitForPdfLoaded,
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {readDocumentBytes} from '@tests/e2e/electron/helpers/electronApiHelpers';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import { readDocumentBytes } from '@tests/e2e/electron/helpers/electronApiHelpers';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
 
 const CORPUS_DIRECTORY = resolve(process.cwd(), 'tests/fixtures/electron/interop');
 const SYNTHETIC_FIXTURE = join(CORPUS_DIRECTORY, 'synthetic-annotation-interoperability.pdf');
@@ -39,12 +39,12 @@ const interopE2eFixtureDirectories: string[] = [];
 
 const sessionFixture = createElectronE2ESessionFixture({
     restartBeforeEach: true,
-    extraEnv: {EVB_PDF_NATIVE_ASSEMBLER_ENABLE: '1'},
+    extraEnv: { EVB_PDF_NATIVE_ASSEMBLER_ENABLE: '1' },
     sessionName: () => `e2e-interop-vps-${Date.now()}`,
 });
 
 function copyFreshFixture(sourcePath: string, label: string) {
-    mkdirSync(INTEROP_E2E_SCRATCH_ROOT, {recursive: true});
+    mkdirSync(INTEROP_E2E_SCRATCH_ROOT, { recursive: true });
     const directory = mkdtempSync(join(INTEROP_E2E_SCRATCH_ROOT, `.issue-167-vps-input-${label}-`));
     interopE2eFixtureDirectories.push(directory);
     const destination = join(directory, 'document.pdf');
@@ -53,7 +53,7 @@ function copyFreshFixture(sourcePath: string, label: string) {
 }
 
 async function createGeneratedEncryptedFixture(sourcePath: string) {
-    mkdirSync(INTEROP_E2E_SCRATCH_ROOT, {recursive: true});
+    mkdirSync(INTEROP_E2E_SCRATCH_ROOT, { recursive: true });
     const directory = mkdtempSync(join(INTEROP_E2E_SCRATCH_ROOT, '.issue-167-vps-encrypted-'));
     interopE2eFixtureDirectories.push(directory);
     const destination = join(directory, 'encrypted-input.pdf');
@@ -80,7 +80,7 @@ async function createGeneratedEncryptedFixture(sourcePath: string) {
 afterAll(async () => {
     // Stop the Electron session before deleting a test-owned input. A queued
     // save can still be finishing after its automation wait has expired.
-    await sessionFixture.stop({preserveArtifacts: true});
+    await sessionFixture.stop({ preserveArtifacts: true });
     for (const directory of interopE2eFixtureDirectories) {
         rmSync(directory, {
             force: true,
@@ -115,7 +115,7 @@ async function expectImportedCanonicalKinds(page: Page) {
                 staticLinkHrefs.includes('https://example.com/evb-interop-corpus')
             );
         },
-        {timeout: SAVE_TIMEOUT_MS},
+        { timeout: SAVE_TIMEOUT_MS },
         EXPECTED_IMPORTED_KINDS,
     );
     const debug = await collectAnnotationOwnershipDebugState(page);
@@ -162,14 +162,14 @@ async function editImportedTextBox(page: Page) {
             document.querySelector(
                 '.editor-pane.is-active .page_container[data-page="1"] ' + '[data-annotation-kind="text-box"].is-selected',
             ) !== null,
-        {timeout: SAVE_TIMEOUT_MS},
+        { timeout: SAVE_TIMEOUT_MS },
     );
     await page.$eval('.editor-pane.is-active .page_container[data-page="1"] [data-pdf-annotation-editor-surface]', (element) =>
-        (element as HTMLElement).focus({preventScroll: true}),
+        (element as HTMLElement).focus({ preventScroll: true }),
     );
     await page.keyboard.press('ArrowRight');
     await page.keyboard.press('Escape');
-    await page.waitForFunction(() => document.querySelector('.annotation-style-popover') === null, {timeout: SAVE_TIMEOUT_MS});
+    await page.waitForFunction(() => document.querySelector('.annotation-style-popover') === null, { timeout: SAVE_TIMEOUT_MS });
     await waitForSaveFrontierReady(page, SAVE_TIMEOUT_MS);
     const debug = await collectAnnotationOwnershipDebugState(page);
     expect(debug.annotationDirtyEntityCount).toBeGreaterThan(0);
@@ -251,7 +251,7 @@ describe('Electron E2E - VPS interoperability acceptance', () => {
             await expectImportedCanonicalKinds(session.page);
 
             const manifest = JSON.parse(readFileSync(join(CORPUS_DIRECTORY, 'corpus-manifest.json'), 'utf8'));
-            expect(manifest.entries.every((entry: {status: string}) => entry.status === 'ready')).toBe(true);
+            expect(manifest.entries.every((entry: { status: string }) => entry.status === 'ready')).toBe(true);
         },
         ACCEPTANCE_TIMEOUT_MS,
     );
@@ -278,7 +278,7 @@ describe('Electron E2E - VPS interoperability acceptance', () => {
                     y: 0.8,
                 },
                 1,
-                {allowClearPointSearch: true},
+                { allowClearPointSearch: true },
             );
             const placementHandle = await session.page.waitForFunction(
                 (previousIds: string[]) => {
@@ -305,7 +305,7 @@ describe('Electron E2E - VPS interoperability acceptance', () => {
                         width: rect.width,
                     };
                 },
-                {timeout: SAVE_TIMEOUT_MS},
+                { timeout: SAVE_TIMEOUT_MS },
                 [...beforeEncryptedNotes],
             );
             const placement = (await placementHandle.jsonValue()) as {
@@ -341,7 +341,7 @@ describe('Electron E2E - annotation save budgets and imported replies', () => {
     it(
         'explains an oversized imported identity without losing dirty edits or saved bytes',
         async () => {
-            const {page} = sessionFixture.getSession();
+            const { page } = sessionFixture.getSession();
             const fixture = copyFreshFixture(resolve('tests/fixtures/electron/reader-highlight-replies.pdf'), 'oversized-identity');
             const pdf = await PDFDocument.load(readFileSync(fixture));
             const annots = pdf.getPage(0).node.lookup(PDFName.of('Annots'), PDFArray).asArray();
@@ -349,21 +349,21 @@ describe('Electron E2E - annotation save budgets and imported replies', () => {
                 .map((ref) => pdf.context.lookup(ref, PDFDict))
                 .find((dict) => dict.lookup(PDFName.of('Subtype'), PDFName).asString() === '/Square')!;
             shape.set(PDFName.of('NM'), PDFHexString.fromText(`evb-shape:${'é'.repeat(1_100)}`));
-            writeFileSync(fixture, await pdf.save({useObjectStreams: false}));
+            writeFileSync(fixture, await pdf.save({ useObjectStreams: false }));
             await openPdfInApp(page, fixture);
             await waitForPdfLoaded(page);
             const originalBytes = readFileSync(fixture);
             const workingBytes = await readDocumentBytes(page);
             await clickAnnotationTool(page, 'Select');
             const selector = '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-kind="shape"]';
-            const target = await page.waitForSelector(selector, {visible: true});
+            const target = await page.waitForSelector(selector, { visible: true });
             await clickAsUser(page, target!);
             await page.waitForFunction((query: string) => document.querySelector(query)?.classList.contains('is-selected'), {}, selector);
             const start = await revealForPointer(page, target!);
             const before = await target!.boundingBox();
             await page.mouse.move(start.x, start.y);
             await page.mouse.down();
-            await page.mouse.move(start.x + 35, start.y + 25, {steps: 12});
+            await page.mouse.move(start.x + 35, start.y + 25, { steps: 12 });
             await page.mouse.up();
             await expect
                 .poll(async () => {
@@ -373,7 +373,7 @@ describe('Electron E2E - annotation save budgets and imported replies', () => {
                 .toBeGreaterThan(10);
             expect(await page.$('.tab.is-dirty')).not.toBeNull();
             await clickVisibleToolbarButton(page, 'Save');
-            await page.waitForSelector('.app-toast-failure', {visible: true});
+            await page.waitForSelector('.app-toast-failure', { visible: true });
             const description = await page.$eval('.app-toast-failure', (element) => element.textContent);
             expect(description).toMatch(/2048.*UTF-8|UTF-8.*2048/u);
             expect(description).toContain('another PDF editor');
@@ -382,8 +382,8 @@ describe('Electron E2E - annotation save budgets and imported replies', () => {
             expect(readFileSync(fixture)).toEqual(originalBytes);
             expect(await readDocumentBytes(page)).toEqual(workingBytes);
             const artifactDirectory = resolve('.devkit/artifacts', `identity-refusal-${Date.now()}`);
-            mkdirSync(artifactDirectory, {recursive: true});
-            await page.screenshot({path: join(artifactDirectory, 'refused-save.png')});
+            mkdirSync(artifactDirectory, { recursive: true });
+            await page.screenshot({ path: join(artifactDirectory, 'refused-save.png') });
             copyFileSync(fixture, join(artifactDirectory, 'original.pdf'));
             writeFileSync(join(artifactDirectory, 'working.pdf'), await readDocumentBytes(page));
             console.log(`IDENTITY_REFUSAL_EVIDENCE ${artifactDirectory}`);
@@ -394,7 +394,7 @@ describe('Electron E2E - annotation save budgets and imported replies', () => {
     it(
         'imports cross-page replies under their parents and keeps them after save and reopen',
         async () => {
-            const {page} = sessionFixture.getSession();
+            const { page } = sessionFixture.getSession();
             const fixture = copyFreshFixture(resolve('tests/fixtures/electron/reader-highlight-replies.pdf'), 'reader-replies');
             const pdf = await PDFDocument.load(readFileSync(fixture));
             const firstPage = pdf.getPage(0);
@@ -422,13 +422,13 @@ describe('Electron E2E - annotation save budgets and imported replies', () => {
             const statusRef = pdf.context.register(statusDictionary);
             firstPage.node.lookup(PDFName.of('Annots'), PDFArray).push(statusRef);
 
-            writeFileSync(fixture, await pdf.save({useObjectStreams: false}));
+            writeFileSync(fixture, await pdf.save({ useObjectStreams: false }));
             const originalBytes = readFileSync(fixture);
             const statusObjectBytes = originalBytes
                 .toString('latin1')
                 .match(new RegExp(`${statusRef.objectNumber} 0 obj[\\s\\S]*?endobj`))![0];
             const artifactDirectory = resolve('.devkit/artifacts', `reader-replies-${Date.now()}`);
-            mkdirSync(artifactDirectory, {recursive: true});
+            mkdirSync(artifactDirectory, { recursive: true });
             const expectThreads = async (entityCount: number) => {
                 await openDocumentSidebarTab(page, 'annotations');
                 await page.waitForFunction(() => document.body.innerText.includes('Highlight parent comment'));
@@ -485,7 +485,7 @@ describe('Electron E2E - annotation save budgets and imported replies', () => {
                         const clip = reply.closest('.notes-list')!.getBoundingClientRect();
                         return (bounds.top + bounds.bottom - clip.top - clip.bottom) / 2;
                     });
-                    await page.mouse.wheel({deltaY});
+                    await page.mouse.wheel({ deltaY });
                     await page.waitForFunction(
                         (target, expectedText) => {
                             const reply = document.querySelector<HTMLElement>(target);

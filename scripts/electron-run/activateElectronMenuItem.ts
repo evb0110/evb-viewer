@@ -1,5 +1,5 @@
-import type {Page} from 'puppeteer-core';
-import type {TApplicationMenuItemActivation, TApplicationMenuItemQuery} from '@electron/menu';
+import type { Page } from 'puppeteer-core';
+import type { TApplicationMenuItemActivation, TApplicationMenuItemQuery } from '@electron/menu';
 
 // A CDP key event reaches only the renderer, and on macOS the application
 // menu's key equivalents need a native event, so `page.keyboard` never presses

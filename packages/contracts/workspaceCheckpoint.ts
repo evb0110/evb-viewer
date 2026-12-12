@@ -1,17 +1,17 @@
 import * as v from 'valibot';
-import {parsePaneId} from '@contracts/editorPanes';
-import type {TEditorLayoutNode} from '@contracts/editorPanes';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {parseTabId} from '@contracts/windowTabs';
+import { parsePaneId } from '@contracts/editorPanes';
+import type { TEditorLayoutNode } from '@contracts/editorPanes';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { parseTabId } from '@contracts/windowTabs';
 import {
     VIEW_MODE_SCHEMA as viewModeSchema,
     VIEW_ROTATION_SCHEMA as viewRotationSchema,
     ZOOM_MODE_SCHEMA as zoomModeSchema,
 } from '@contracts/recentReadingView';
-import {parseEpochMs} from '@contracts/timestamps';
-import {PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA} from '@contracts/pdfBookmarkEntry';
-import {PDF_PAGE_LABEL_STYLE_VALUES} from '@contracts/pdfPageLabels';
-import {isRecord} from '@contracts/runtimeGuards';
+import { parseEpochMs } from '@contracts/timestamps';
+import { PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA } from '@contracts/pdfBookmarkEntry';
+import { PDF_PAGE_LABEL_STYLE_VALUES } from '@contracts/pdfPageLabels';
+import { isRecord } from '@contracts/runtimeGuards';
 
 export const ANNOTATION_RASTER_MAX_BYTES = 128 * 1024 * 1024;
 const recoveryRasterSchema = v.object({
@@ -54,7 +54,7 @@ export const workspaceMetadataRecoverySchema = v.object({
 });
 export type IWorkspaceMetadataRecovery = v.InferOutput<typeof workspaceMetadataRecoverySchema>;
 
-const documentRecoveryMetadataSchema = v.object({metadata: v.optional(workspaceMetadataRecoverySchema)});
+const documentRecoveryMetadataSchema = v.object({ metadata: v.optional(workspaceMetadataRecoverySchema) });
 export const readWorkspaceRecoveryMetadata = (value: unknown) => v.parse(documentRecoveryMetadataSchema, value).metadata;
 
 const paneIdSchema = v.pipe(
@@ -180,17 +180,17 @@ export type IWorkspaceCheckpointTab = v.InferOutput<typeof checkpointTabSchema>;
 export type IWorkspaceCheckpoint = v.InferOutput<typeof workspaceCheckpointSchema>;
 
 export function decodeWorkspaceCheckpoint(value: unknown): IWorkspaceCheckpoint | null {
-    const result = v.safeParse(workspaceCheckpointSchema, value, {abortEarly: true});
+    const result = v.safeParse(workspaceCheckpointSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
 export function decodeWorkspaceAnnotationRecovery(
     value: unknown,
-): {success: true; output: IWorkspaceCheckpointAnnotationRecovery} | {success: false; issue: string} {
-    const result = v.safeParse(workspaceAnnotationRecoverySchema, value, {abortEarly: true});
+): { success: true; output: IWorkspaceCheckpointAnnotationRecovery } | { success: false; issue: string } {
+    const result = v.safeParse(workspaceAnnotationRecoverySchema, value, { abortEarly: true });
     return result.success
-        ? {success: true, output: result.output}
-        : {success: false, issue: result.issues[0]?.message ?? 'invalid draft shape'};
+        ? { success: true, output: result.output }
+        : { success: false, issue: result.issues[0]?.message ?? 'invalid draft shape' };
 }
 
 export function decodeWorkspaceTabDrafts(
@@ -204,9 +204,9 @@ export function decodeWorkspaceTabDrafts(
     const parsed = decodeWorkspaceAnnotationRecovery(raw);
     if (!parsed.success) {
         onInvalid(parsed.issue);
-        return {annotationRecoveryInvalid: true};
+        return { annotationRecoveryInvalid: true };
     }
-    return {annotationRecovery: workingCopyRef ? {...parsed.output, workingCopyRef} : parsed.output};
+    return { annotationRecovery: workingCopyRef ? { ...parsed.output, workingCopyRef } : parsed.output };
 }
 
 export function createBlankWorkspaceCheckpointTab(
@@ -250,6 +250,9 @@ export function toStoredWorkspaceCheckpoint(checkpoint: IWorkspaceCheckpoint) {
 /** A stored checkpoint read back. Its tabs read as clean until their manifests are consulted. */
 export function decodeStoredWorkspaceCheckpoint(value: unknown) {
     return isRecord(value) && Array.isArray(value.tabs)
-        ? decodeWorkspaceCheckpoint({...value, tabs: value.tabs.map((tab: unknown) => (isRecord(tab) ? {...tab, isDirty: false} : tab))})
+        ? decodeWorkspaceCheckpoint({
+              ...value,
+              tabs: value.tabs.map((tab: unknown) => (isRecord(tab) ? { ...tab, isDirty: false } : tab)),
+          })
         : null;
 }

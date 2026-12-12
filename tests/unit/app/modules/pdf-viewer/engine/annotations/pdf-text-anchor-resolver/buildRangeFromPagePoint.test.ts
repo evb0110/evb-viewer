@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it} from 'vitest';
-import {buildRangeFromPageText} from '@app/modules/pdf-viewer/engine/annotations/pdf-text-anchor-resolver/buildRangeFromPageText';
-import {highlightTextRun} from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
+import { afterEach, describe, expect, it } from 'vitest';
+import { buildRangeFromPageText } from '@app/modules/pdf-viewer/engine/annotations/pdf-text-anchor-resolver/buildRangeFromPageText';
+import { highlightTextRun } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 
 /**
  * A click on a page arrives as a normalized fraction of the page box, while the
@@ -107,7 +107,7 @@ describe('buildRangeFromPageText', () => {
         expect(span.querySelector('.highlight')?.textContent).toBe('Alpha');
 
         for (const text of ['Alpha', 'beta', 'pha be']) {
-            const result = buildRangeFromPageText(page, {text});
+            const result = buildRangeFromPageText(page, { text });
             expect(result?.range.toString(), text).toBe(text);
             expect(result?.matchedText).toBe(text);
         }
@@ -124,7 +124,7 @@ describe('buildRangeFromPageText', () => {
             ['στην οδός Αθηνάς', 'ΟΔΌΣ', 'οδός'],
         ] as const) {
             document.body.innerHTML = '';
-            const result = buildRangeFromPageText(line(text), {text: query});
+            const result = buildRangeFromPageText(line(text), { text: query });
             expect(result?.range.toString(), `${query} in ${text}`).toBe(expected);
             expect(result?.matchedText).toBe(expected);
         }

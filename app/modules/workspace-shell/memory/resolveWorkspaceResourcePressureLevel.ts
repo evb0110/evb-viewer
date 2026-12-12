@@ -1,5 +1,5 @@
-import type {ISystemMemoryInfo} from '@contracts/systemPlatformFeature';
-import type {TMemoryPressureLevel} from '@app/modules/document-viewer/public';
+import type { ISystemMemoryInfo } from '@contracts/systemPlatformFeature';
+import type { TMemoryPressureLevel } from '@app/modules/document-viewer/public';
 
 export interface IWorkspaceMemoryPressureSample {
     memoryInfo: ISystemMemoryInfo | null;

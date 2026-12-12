@@ -1,17 +1,17 @@
-import type {Page} from 'puppeteer-core';
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {PDFArray, PDFDict, PDFDocument, PDFName} from 'pdf-lib';
-import {expect, it} from 'vitest';
-import {startElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import {clickAnnotationTool} from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {createBlankFixturePdf, readPdfAnnotationSummary} from '@tests/e2e/electron/helpers/fixtures';
-import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {readWorkspaceStateValues, waitForWorkspaceToolbarIdle} from '@tests/e2e/electron/helpers/workspaceExpose';
-import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
+import type { Page } from 'puppeteer-core';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PDFArray, PDFDict, PDFDocument, PDFName } from 'pdf-lib';
+import { expect, it } from 'vitest';
+import { startElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import { clickAnnotationTool } from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { createBlankFixturePdf, readPdfAnnotationSummary } from '@tests/e2e/electron/helpers/fixtures';
+import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { readWorkspaceStateValues, waitForWorkspaceToolbarIdle } from '@tests/e2e/electron/helpers/workspaceExpose';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
 
 interface IPdfInkStats {
     annotationCount: number;
@@ -80,7 +80,7 @@ async function waitForShapeCount(page: Page, expectedCount: number, timeout = 60
             );
             return shapes.length === count;
         },
-        {timeout},
+        { timeout },
         expectedCount,
     );
 }
@@ -97,7 +97,7 @@ async function drawFreehandStroke(
     await waitForFunctionInPage(
         page,
         () => Boolean(document.querySelector('.editor-pane.is-active .page_container[data-page="1"] .pdf-annotation-editor-layer')),
-        {timeout: 30_000},
+        { timeout: 30_000 },
     );
 
     const clientPoints = await evaluateInPage(
@@ -131,7 +131,7 @@ async function drawFreehandStroke(
                 clientY: rect.top + rect.height * point.y,
             }));
         },
-        {ratios: points.map((point) => ({...point}))},
+        { ratios: points.map((point) => ({ ...point })) },
     );
 
     if (!clientPoints || clientPoints.length < 2) {
@@ -142,7 +142,7 @@ async function drawFreehandStroke(
     await page.mouse.move(start.clientX, start.clientY);
     await page.mouse.down();
     for (const point of clientPoints.slice(1)) {
-        await page.mouse.move(point.clientX, point.clientY, {steps: 8});
+        await page.mouse.move(point.clientX, point.clientY, { steps: 8 });
     }
     const end = clientPoints[clientPoints.length - 1]!;
     await page.mouse.move(end.clientX, end.clientY);
@@ -181,23 +181,23 @@ it('saves and reopens heavy freehand ink drawings past the 100,000-point mutatio
         // Seed 26 unsaved Ink shapes of 4,000 points each (104,000 /InkList points total)
         // in bounded recovery replays so the pending Save payload exceeds 100,000 points.
         const seededCount = await session.page.evaluate(
-            async ({shapeCount, pointsPerShape}: {shapeCount: number; pointsPerShape: number}) => {
+            async ({ shapeCount, pointsPerShape }: { shapeCount: number; pointsPerShape: number }) => {
                 const handle = (window as IE2EWindow).__evbTestApi?.getActiveWorkspaceHandle();
                 const plan = handle?.captureCanonicalAnnotationRecovery?.();
                 const template = plan?.entities.find((entity) => entity.kind === 'shape');
                 if (!handle?.restoreCanonicalAnnotationRecovery || !plan || !template) {
                     return null;
                 }
-                const {metadata: _metadata, ...annotations} = plan;
+                const { metadata: _metadata, ...annotations } = plan;
                 const changed = plan.changedFields?.[template.identity.id] ?? [];
                 const batchSize = 4;
 
                 for (let first = 0; first < shapeCount; first += batchSize) {
                     const count = Math.min(batchSize, shapeCount - first);
-                    const entities = Array.from({length: count}, (_, offset) => {
+                    const entities = Array.from({ length: count }, (_, offset) => {
                         const shapeIndex = first + offset;
                         const bandTop = 0.06 + shapeIndex * 0.017;
-                        const strokePoints = Array.from({length: pointsPerShape}, (_, pointIndex) => {
+                        const strokePoints = Array.from({ length: pointsPerShape }, (_, pointIndex) => {
                             const t = pointIndex / (pointsPerShape - 1);
                             return {
                                 x: Number((0.06 + t * 0.88).toFixed(5)),
@@ -206,7 +206,7 @@ it('saves and reopens heavy freehand ink drawings past the 100,000-point mutatio
                         });
                         return {
                             ...template,
-                            identity: {id: `heavy-ink-seeded-${String(shapeIndex)}`},
+                            identity: { id: `heavy-ink-seeded-${String(shapeIndex)}` },
                             rect: {
                                 left: 0.06,
                                 top: Number((bandTop - 0.004).toFixed(5)),
@@ -254,9 +254,9 @@ it('saves and reopens heavy freehand ink drawings past the 100,000-point mutatio
         await expect
             .poll(
                 async () =>
-                    (await readWorkspaceStateValues<{dirtyState?: {hasPendingUnsavedChanges?: boolean}}>(session.page, ['dirtyState']))
+                    (await readWorkspaceStateValues<{ dirtyState?: { hasPendingUnsavedChanges?: boolean } }>(session.page, ['dirtyState']))
                         .dirtyState?.hasPendingUnsavedChanges,
-                {timeout: 30_000},
+                { timeout: 30_000 },
             )
             .toBe(true);
 
@@ -289,7 +289,7 @@ it('saves and reopens heavy freehand ink drawings past the 100,000-point mutatio
                 },
             )
             .not.toBe('pending');
-        await waitForWorkspaceToolbarIdle(session.page, {timeoutMs: 120_000});
+        await waitForWorkspaceToolbarIdle(session.page, { timeoutMs: 120_000 });
 
         const failures = await readFailures();
         const savedStats = await readPdfInkStats(sourcePath);
@@ -337,7 +337,7 @@ it('saves and reopens heavy freehand ink drawings past the 100,000-point mutatio
         expect(reopenedSummary.bySubtype.Ink).toBe(EXPECTED_SAVED_SHAPES);
     } finally {
         await session.stop();
-        rmSync(sourcePath, {force: true});
+        rmSync(sourcePath, { force: true });
         rmSync(outputDirectory, {
             recursive: true,
             force: true,

@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 import type * as TViMockOriginalModule from '@app/modules/pdf-viewer/engine/pdf-region-capture/capturePdfRegionAsPngBlob';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, inject, nextTick, reactive, ref, watch} from 'vue';
-import {usePdfRegionSnip, pdfRegionSnipKeyboardKey} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfRegionSnip';
-import {capturePdfRegionAsPngBlob} from '@app/modules/pdf-viewer/engine/pdf-region-capture/capturePdfRegionAsPngBlob';
-import type {ISnipPointerPayload} from '@app/modules/pdf-viewer/engine/pdfRegionDrag';
-import type {IFailurePresentation} from '@app/composables/useFailureToast';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, inject, nextTick, reactive, ref, watch } from 'vue';
+import { usePdfRegionSnip, pdfRegionSnipKeyboardKey } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfRegionSnip';
+import { capturePdfRegionAsPngBlob } from '@app/modules/pdf-viewer/engine/pdf-region-capture/capturePdfRegionAsPngBlob';
+import type { ISnipPointerPayload } from '@app/modules/pdf-viewer/engine/pdfRegionDrag';
+import type { IFailurePresentation } from '@app/composables/useFailureToast';
 
 const output = vi.hoisted(() => ({
     clipboard: null as Blob | null,
@@ -124,7 +124,7 @@ function mountSnip() {
                         resolve();
                     }
                 },
-                {flush: 'sync'},
+                { flush: 'sync' },
             );
         });
         snip.onPointerStart(createPayload(10, 10));
@@ -134,7 +134,7 @@ function mountSnip() {
     }
     async function selectAndConfirm() {
         await selectOnly();
-        snip.handleKeyboardKey(new KeyboardEvent('keydown', {key: 'Enter'}));
+        snip.handleKeyboardKey(new KeyboardEvent('keydown', { key: 'Enter' }));
     }
     return {
         app,
@@ -155,15 +155,15 @@ describe('usePdfRegionSnip', () => {
     it('keeps the previous clipboard image and settles false after pending capture is cancelled', async () => {
         const capture = createDeferred<NonNullable<Awaited<ReturnType<typeof capturePdfRegionAsPngBlob>>>>();
         vi.mocked(capturePdfRegionAsPngBlob).mockReturnValue(capture.promise);
-        const previous = new Blob(['previous PNG'], {type: 'image/png'});
+        const previous = new Blob(['previous PNG'], { type: 'image/png' });
         output.clipboard = previous;
-        const {app, snip, selectAndConfirm, host} = mountSnip();
+        const { app, snip, selectAndConfirm, host } = mountSnip();
         const session = snip.startCaptureSession();
         await selectAndConfirm();
         snip.cancelCapture();
         await expect(session).resolves.toBe(false);
         capture.resolve({
-            blob: new Blob(['late PNG'], {type: 'image/png'}),
+            blob: new Blob(['late PNG'], { type: 'image/png' }),
             outputRect: {
                 left: 10,
                 top: 10,
@@ -180,7 +180,7 @@ describe('usePdfRegionSnip', () => {
     });
 
     it('invalidates an active capture plan when equalizePageWidths changes', async () => {
-        const {app, snip, viewState, selectOnly} = mountSnip();
+        const { app, snip, viewState, selectOnly } = mountSnip();
         const session = snip.startCaptureSession();
         await selectOnly();
         expect(snip.state.value).toBe('confirming');

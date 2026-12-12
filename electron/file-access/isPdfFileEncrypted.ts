@@ -1,5 +1,5 @@
-import {open, stat} from 'fs/promises';
-import {containsPdfEncryptMarker, PDF_ENCRYPT_SCAN_REGION_BYTES} from '@pdf-core';
+import { open, stat } from 'fs/promises';
+import { containsPdfEncryptMarker, PDF_ENCRYPT_SCAN_REGION_BYTES } from '@pdf-core';
 
 async function readRegion(handle: Awaited<ReturnType<typeof open>>, offset: number, length: number) {
     const bytes = Buffer.alloc(length);

@@ -1,17 +1,17 @@
-import type {IPdfViewport} from '@app/types/pdfDocument';
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IOcrWord} from '@contracts/shared';
-import type {TOcrIndexRotation} from '@contracts/ocrIndex';
-import type {IDocumentTextCatalogPage} from '@contracts/documentTextCatalog';
-import {STORAGE_KEYS} from '@app/constants/storageKeys';
-import {createWordBoxOverlays} from '@app/modules/pdf-viewer/engine/ocr/pdf-word-box-geometry/createWordBoxOverlays';
-import {loadSharedDocumentOcrPage} from '@app/modules/pdf-viewer/engine/document-text-catalog/sharedDocumentTextCatalogCache';
-import {transformOcrWordToViewport} from '@app/modules/pdf-viewer/engine/ocr/pdf-word-box-geometry/transformOcrWordToViewport';
-import {transformWordBox} from '@app/modules/pdf-viewer/engine/ocr/pdf-word-box-geometry/transformWordBox';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {safeGetLocalStorageItem} from '@app/utils/localStorage';
+import type { IPdfViewport } from '@app/types/pdfDocument';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IOcrWord } from '@contracts/shared';
+import type { TOcrIndexRotation } from '@contracts/ocrIndex';
+import type { IDocumentTextCatalogPage } from '@contracts/documentTextCatalog';
+import { STORAGE_KEYS } from '@app/constants/storageKeys';
+import { createWordBoxOverlays } from '@app/modules/pdf-viewer/engine/ocr/pdf-word-box-geometry/createWordBoxOverlays';
+import { loadSharedDocumentOcrPage } from '@app/modules/pdf-viewer/engine/document-text-catalog/sharedDocumentTextCatalogCache';
+import { transformOcrWordToViewport } from '@app/modules/pdf-viewer/engine/ocr/pdf-word-box-geometry/transformOcrWordToViewport';
+import { transformWordBox } from '@app/modules/pdf-viewer/engine/ocr/pdf-word-box-geometry/transformWordBox';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { safeGetLocalStorageItem } from '@app/utils/localStorage';
 
 export function isOcrDebugEnabled() {
     return safeGetLocalStorageItem(STORAGE_KEYS.OCR_DEBUG_BOXES) === '1';
@@ -138,13 +138,13 @@ export const usePdfWordBoxes = () => {
         const ocrPageData = await loadOcrPageData(workingCopyPath, documentRevisionToken, pageNumber);
 
         if (!ocrPageData?.render) {
-            BrowserLogger.debug('ocr-debug', 'No OCR index found', {pageNumber});
+            BrowserLogger.debug('ocr-debug', 'No OCR index found', { pageNumber });
             return;
         }
 
         const words = ocrPageData.words;
         if (!words || words.length === 0) {
-            BrowserLogger.debug('ocr-debug', 'OCR index contains no words', {pageNumber});
+            BrowserLogger.debug('ocr-debug', 'OCR index contains no words', { pageNumber });
             return;
         }
 

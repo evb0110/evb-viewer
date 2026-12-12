@@ -1,4 +1,4 @@
-import type {IPdfConformanceProfile, TPdfConformanceProfileBase, TPdfaLevel} from '@contracts/pdfConformance';
+import type { IPdfConformanceProfile, TPdfConformanceProfileBase, TPdfaLevel } from '@contracts/pdfConformance';
 
 const PDFA_PART_PATTERN = /<pdfaid:part>\s*([^<\s]{1,256})\s*<\/pdfaid:part>/iu;
 const PDFA_CONFORMANCE_PATTERN = /<pdfaid:conformance>\s*([^<\s]{1,256})\s*<\/pdfaid:conformance>/iu;
@@ -63,8 +63,8 @@ export function createPdfConformanceProfile(structuralFacts: TPdfStructuralConfo
         pdfaLevel: structuralFacts.pdfaLevel ?? null,
         hasAcroForm: structuralFacts.hasAcroForm,
         hasXfa: structuralFacts.hasXfa,
-        ...(structuralFacts.hasAcroFormFields === undefined ? {} : {hasAcroFormFields: structuralFacts.hasAcroFormFields}),
-        ...(structuralFacts.needsRendering === undefined ? {} : {needsRendering: structuralFacts.needsRendering}),
+        ...(structuralFacts.hasAcroFormFields === undefined ? {} : { hasAcroFormFields: structuralFacts.hasAcroFormFields }),
+        ...(structuralFacts.needsRendering === undefined ? {} : { needsRendering: structuralFacts.needsRendering }),
         canIncrementalSave: !(structuralFacts.isEncrypted || structuralFacts.hasXfa),
     };
 

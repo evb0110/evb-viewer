@@ -1,11 +1,11 @@
-import {existsSync, readFileSync} from 'node:fs';
-import {PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString} from 'pdf-lib';
-import type {Browser, BrowserContext, Page, FileChooser} from 'playwright';
-import {afterAll, beforeAll, expect, inject} from 'vitest';
-import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
+import { existsSync, readFileSync } from 'node:fs';
+import { PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString } from 'pdf-lib';
+import type { Browser, BrowserContext, Page, FileChooser } from 'playwright';
+import { afterAll, beforeAll, expect, inject } from 'vitest';
+import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
-export {clickCenter} from './clickCenter';
-export {readDownloadBytes} from './browserIntegrationChromium';
+export { clickCenter } from './clickCenter';
+export { readDownloadBytes } from './browserIntegrationChromium';
 
 declare module 'vitest' {
     export interface ProvidedContext {
@@ -38,7 +38,7 @@ export interface IBrowserLifecycleTestApi {
     getActiveToolbarSnapshot?: () => {
         canSave: boolean;
         initialVisualReady: boolean;
-        viewerCapabilities: {save: boolean};
+        viewerCapabilities: { save: boolean };
     } | null;
     readActiveWorkspaceStateValues?: <TValues extends Record<string, unknown> = Record<string, unknown>>(
         propertyNames: string[],
@@ -46,10 +46,10 @@ export interface IBrowserLifecycleTestApi {
     getAutomationPlatformCapabilities?: () => {
         documentFiles: {
             savePdfAs: (...args: unknown[]) => Promise<unknown>;
-            statFile: (path: string) => Promise<{size: number}>;
+            statFile: (path: string) => Promise<{ size: number }>;
         };
         documentWorkingCopy: Record<string, (...args: unknown[]) => Promise<unknown>>;
-        scanCleanup: {getSupport: () => unknown} | null;
+        scanCleanup: { getSupport: () => unknown } | null;
         windowTabs: {
             browserRecovery?: {
                 save: (checkpoint: unknown) => Promise<unknown>;
@@ -61,7 +61,7 @@ export interface IBrowserLifecycleTestApi {
 /** The bytes the store holds for `ref`: its manifest's current revision, read from the origin private file system. */
 export async function readPersistedDocumentBytes(page: Page, ref: string, sha256 = false): Promise<number[]> {
     return page.evaluate(
-        async ({documentRef, digest}) => {
+        async ({ documentRef, digest }) => {
             const id = documentRef.slice('browser://documents/'.length).split('/')[0]!;
             const root = await navigator.storage.getDirectory();
             let dir: FileSystemDirectoryHandle;
@@ -71,7 +71,7 @@ export async function readPersistedDocumentBytes(page: Page, ref: string, sha256
                 return [];
             }
             const manifest = JSON.parse(await (await (await dir.getFileHandle('manifest.json')).getFile()).text()) as {
-                current?: {file: string; length: number};
+                current?: { file: string; length: number };
             };
             if (!manifest.current) {
                 return [];
@@ -80,18 +80,18 @@ export async function readPersistedDocumentBytes(page: Page, ref: string, sha256
             const bytes = new Uint8Array(await file.slice(0, manifest.current.length).arrayBuffer());
             return Array.from(digest ? new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)) : bytes);
         },
-        {documentRef: ref, digest: sha256},
+        { documentRef: ref, digest: sha256 },
     );
 }
 
 export async function waitForOpenFileReady(page: Page) {
     await page.waitForFunction(
         () => {
-            const api = Reflect.get(window, '__evbTestApi') as {isStartupOpenClaimPending?: () => boolean};
+            const api = Reflect.get(window, '__evbTestApi') as { isStartupOpenClaimPending?: () => boolean };
             return Boolean(api) && !api.isStartupOpenClaimPending?.();
         },
         undefined,
-        {timeout: 30_000},
+        { timeout: 30_000 },
     );
 }
 
@@ -103,7 +103,7 @@ export async function settleActiveOpen(page: Page) {
             return Boolean(testApi?.getActiveWorkspaceHandle?.());
         },
         undefined,
-        {timeout: 30_000},
+        { timeout: 30_000 },
     );
     await page.evaluate(async () => {
         const testApi = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi | undefined;
@@ -157,11 +157,11 @@ export function keepFileChooserInterceptionEnabled(page: Page) {
 // Keep this installer closure-free for page.evaluate and page.addInitScript.
 export function installPickerHandleFixture() {
     Object.defineProperties(File.prototype, {
-        kind: {get: () => 'file'},
+        kind: { get: () => 'file' },
         getFile: {
             value: async function (this: File) {
                 const root = await navigator.storage.getDirectory();
-                const handle = await root.getFileHandle(this.name, {create: true});
+                const handle = await root.getFileHandle(this.name, { create: true });
                 const file = await handle.getFile();
                 return new File([await file.arrayBuffer()], file.name, {
                     type: file.type,
@@ -172,7 +172,7 @@ export function installPickerHandleFixture() {
         createWritable: {
             value: async function (this: File) {
                 const root = await navigator.storage.getDirectory();
-                return (await root.getFileHandle(this.name, {create: true})).createWritable();
+                return (await root.getFileHandle(this.name, { create: true })).createWritable();
             },
         },
         isSameEntry: {
@@ -189,7 +189,7 @@ export async function openPdfFromChooser(page: Page, fixture: Parameters<FileCho
         Reflect.set(window, 'showSaveFilePicker', undefined);
         window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
     });
-    await page.goto(origin, {waitUntil: 'domcontentloaded'});
+    await page.goto(origin, { waitUntil: 'domcontentloaded' });
     await waitForOpenFileReady(page);
     keepFileChooserInterceptionEnabled(page);
     const chooser = page.waitForEvent('filechooser');
@@ -212,7 +212,7 @@ export async function freezeWindow(context: BrowserContext, page: Page) {
     const session = await context.newCDPSession(page);
     await session.send('Debugger.enable');
     const paused = new Promise<void>((resolvePaused) => session.once('Debugger.paused', () => resolvePaused()));
-    const pausedEvaluation = session.send('Runtime.evaluate', {expression: 'debugger;'}).catch(() => undefined);
+    const pausedEvaluation = session.send('Runtime.evaluate', { expression: 'debugger;' }).catch(() => undefined);
     await paused;
     return async () => {
         await session.send('Debugger.resume');
@@ -243,7 +243,7 @@ export async function addNote(
             exact: true,
         })
         .click();
-    await page.locator('.page_container--rendered[data-page="1"]:not([aria-busy="true"])').first().click({position});
+    await page.locator('.page_container--rendered[data-page="1"]:not([aria-busy="true"])').first().click({ position });
     await page
         .getByRole('textbox', {
             name: 'Write annotation note',
@@ -262,7 +262,7 @@ export function noteTexts(document: PDFDocument, subtype?: '/Text') {
     return new Set(
         document.getPages().flatMap((page) => {
             const annots = page.node.lookupMaybe(PDFName.of('Annots'), PDFArray);
-            return Array.from({length: annots?.size() ?? 0}, (_, index) => {
+            return Array.from({ length: annots?.size() ?? 0 }, (_, index) => {
                 const annotation = annots!.lookup(index, PDFDict);
                 if (subtype && annotation.lookupMaybe(PDFName.of('Subtype'), PDFName)?.asString() !== subtype) {
                     return undefined;
@@ -300,8 +300,8 @@ export async function readRecoveries(page: Page, subtype?: '/Text') {
                             zoom: number | null;
                             annotationRecovery?: {
                                 payload?: {
-                                    drafts: Array<{text: string}>;
-                                    entities?: Array<{kind: string; contents?: string; text?: string}>;
+                                    drafts: Array<{ text: string }>;
+                                    entities?: Array<{ kind: string; contents?: string; text?: string }>;
                                 };
                             };
                         }>;
@@ -333,7 +333,7 @@ export async function readRecoveries(page: Page, subtype?: '/Text') {
                         drafts?: string;
                         pendingPublish?: unknown;
                         baseline?: string;
-                        current?: {witness?: string};
+                        current?: { witness?: string };
                     };
                     candidate.isDirty =
                         manifest.drafts !== undefined ||
@@ -353,7 +353,7 @@ export async function readRecoveries(page: Page, subtype?: '/Text') {
             if (!tab) {
                 continue;
             }
-            rows.push({ownerId: name.slice(0, -'.json'.length), checkpoint, tab});
+            rows.push({ ownerId: name.slice(0, -'.json'.length), checkpoint, tab });
         }
         return rows;
     });
@@ -372,7 +372,7 @@ export async function readRecoveries(page: Page, subtype?: '/Text') {
                 }
             }
             notes.delete('');
-            return {...record, bytes, notes};
+            return { ...record, bytes, notes };
         }),
     );
 }
@@ -380,9 +380,9 @@ export async function readRecoveries(page: Page, subtype?: '/Text') {
 // The windows whose lock a window holds, and those a window waits for: a held window lock means the window is alive.
 export function readWindowLocks(page: Page) {
     return page.evaluate(async () => {
-        const {held = [], pending = []} = await navigator.locks.query();
+        const { held = [], pending = [] } = await navigator.locks.query();
         const owners = (locks: LockInfo[]) =>
-            locks.flatMap(({name}) => (name?.startsWith('evb-window:') ? [name.slice('evb-window:'.length)] : [])).sort();
+            locks.flatMap(({ name }) => (name?.startsWith('evb-window:') ? [name.slice('evb-window:'.length)] : [])).sort();
         return {
             held: owners(held),
             pending: owners(pending),
@@ -406,7 +406,7 @@ export async function zoomActivePane(page: Page, paneId: string, label: 'Zoom In
     for (let step = 0; step < steps; step += 1) {
         const before = await readPanePageWidth(page, paneId);
         await page.locator(`#editor-global-toolbar-host button[aria-label^="${label}"]:not([disabled])`).first().click();
-        await expect.poll(() => readPanePageWidth(page, paneId), {timeout: 15_000}).not.toBe(before);
+        await expect.poll(() => readPanePageWidth(page, paneId), { timeout: 15_000 }).not.toBe(before);
     }
 }
 

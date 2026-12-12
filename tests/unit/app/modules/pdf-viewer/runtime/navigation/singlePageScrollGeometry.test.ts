@@ -1,6 +1,6 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {describe, expect, it} from 'vitest';
-import {getPageRowGeometry, getPageScrollBounds} from '@app/modules/pdf-viewer/runtime/navigation/singlePageScrollGeometry';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import { getPageRowGeometry, getPageScrollBounds } from '@app/modules/pdf-viewer/runtime/navigation/singlePageScrollGeometry';
 
 function createElementShim(shape: Record<string, unknown>): HTMLElement {
     // The geometry functions read only these layout properties and selectors.
@@ -26,7 +26,7 @@ function createGeometryContainer(options: {
         createElementShim({
             clientHeight: page.offsetHeight,
             clientWidth: page.offsetWidth ?? clientWidth,
-            dataset: {page: String(index + 1)},
+            dataset: { page: String(index + 1) },
             offsetHeight: page.offsetHeight,
             offsetLeft: page.offsetLeft ?? 0,
             offsetTop: page.offsetTop,
@@ -57,7 +57,7 @@ function createGeometryContainer(options: {
 
 describe('singlePageScrollGeometry', () => {
     it('uses the mounted spread row for page scroll bounds', () => {
-        const {container} = createGeometryContainer({
+        const { container } = createGeometryContainer({
             clientHeight: 100,
             pages: [
                 {

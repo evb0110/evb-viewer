@@ -1,11 +1,11 @@
-import {realpathSync} from 'node:fs';
-import {lstat, rm, stat} from 'node:fs/promises';
-import type {BigIntStats} from 'node:fs';
-import {isDeepStrictEqual} from 'node:util';
-import type {IManagedTempFileHandle} from '@contracts/electronApiDocuments';
-import {MANAGED_TEMP_FILE_HANDLE_SCHEMA} from '@contracts/electronApiDocuments';
-import {parseDocumentRef} from '@contracts/documentRef';
-import {createLeaseId, parseLeaseId, requireLeaseId, type TLeaseId} from '@contracts/shared';
+import { realpathSync } from 'node:fs';
+import { lstat, rm, stat } from 'node:fs/promises';
+import type { BigIntStats } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
+import type { IManagedTempFileHandle } from '@contracts/electronApiDocuments';
+import { MANAGED_TEMP_FILE_HANDLE_SCHEMA } from '@contracts/electronApiDocuments';
+import { parseDocumentRef } from '@contracts/documentRef';
+import { createLeaseId, parseLeaseId, requireLeaseId, type TLeaseId } from '@contracts/shared';
 import * as v from 'valibot';
 import {
     TYPED_STAGED_ARTIFACT_SCHEMA,
@@ -13,11 +13,11 @@ import {
     type ITypedStagedArtifact,
     type TArtifactFileIdentity,
 } from '@contracts/stagedArtifacts';
-import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
-import {readWorkingCopyRevision} from '@electron/file-access/documentStore';
-import {fingerprintFileWithUtilityProcess} from '@electron/features/documents/main/fingerprintFileWithUtilityProcess';
-import {resolveDocumentReadTransport} from '@electron/features/documents/main/documentFileReadHandlers';
-import {setManagedTempPathAccessValidator} from '@electron/utils/pathValidator';
+import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
+import { readWorkingCopyRevision } from '@electron/file-access/documentStore';
+import { fingerprintFileWithUtilityProcess } from '@electron/features/documents/main/fingerprintFileWithUtilityProcess';
+import { resolveDocumentReadTransport } from '@electron/features/documents/main/documentFileReadHandlers';
+import { setManagedTempPathAccessValidator } from '@electron/utils/pathValidator';
 import {
     resolveExistingReadableBinaryPath,
     resolveExistingReadableDocumentOrImagePath,
@@ -130,7 +130,7 @@ function requireDocumentRef(value: unknown) {
 function cloneTypedStagedArtifact(artifact: ITypedStagedArtifact): ITypedStagedArtifact {
     const cloned = {
         ...artifact,
-        fileIdentity: {...artifact.fileIdentity},
+        fileIdentity: { ...artifact.fileIdentity },
         validations: {
             ...artifact.validations,
             ...(artifact.validations.qpdfResult === undefined
@@ -153,7 +153,7 @@ function cloneTypedStagedArtifact(artifact: ITypedStagedArtifact): ITypedStagedA
         : {
               ...cloned,
               receiptVersion: 2,
-              fileIdentity: {...artifact.fileIdentity},
+              fileIdentity: { ...artifact.fileIdentity },
           };
 }
 
@@ -200,7 +200,7 @@ function isSameArtifactStatWitness(left: IArtifactStatWitness, right: IArtifactS
 }
 
 async function statRegularArtifact(path: string) {
-    const fileStat = await lstat(path, {bigint: true});
+    const fileStat = await lstat(path, { bigint: true });
     if (!fileStat.isFile()) {
         throw new Error('Staged artifact path no longer identifies a regular file');
     }
@@ -215,7 +215,7 @@ async function statManagedBinary(path: string, originalBacked: boolean) {
     if (!originalBacked) {
         return statRegularArtifact(path);
     }
-    const fileStat = await stat(path, {bigint: true});
+    const fileStat = await stat(path, { bigint: true });
     if (!fileStat.isFile()) {
         throw new Error('Managed binary path no longer identifies a regular file');
     }
@@ -237,14 +237,14 @@ function invalidateStagedArtifactLease(leaseId: TLeaseId) {
     sweepExpiredLeases();
 }
 
-const removeFile = (path: string) => () => rm(path, {force: true});
+const removeFile = (path: string) => () => rm(path, { force: true });
 
 /**
  * Ends a lease however it ends (released, expired, invalid, its renderer gone): its release runs once, and one that
  * fails runs again on a later sweep.
  */
 function endLease(leaseId: TLeaseId, lease: IMainManagedTempFileLease) {
-    const {release} = lease;
+    const { release } = lease;
     if (!release) {
         unregisterLease(leaseId);
         return;
@@ -308,7 +308,7 @@ function ensureLeaseSweep() {
 export async function createManagedTempFileHandle(
     context: IDocumentsSenderIdContext,
     filePath: unknown,
-    options: {cleanupOnRelease?: boolean} = {},
+    options: { cleanupOnRelease?: boolean } = {},
 ): Promise<IManagedTempFileHandle> {
     const path = await resolveExistingReadableDocumentOrImagePath(filePath, context.senderId);
     const originalBackedRead = resolveDocumentReadTransport(path, context.senderId);
@@ -319,7 +319,7 @@ export async function createManagedTempFileHandle(
         inspection: await fingerprintFileWithUtilityProcess(physicalPath),
         fileStat: await statManagedBinary(physicalPath, originalBackedRead !== null),
     });
-    const [{beforeStat, inspection, fileStat}, currentRevision] = await Promise.all([
+    const [{ beforeStat, inspection, fileStat }, currentRevision] = await Promise.all([
         originalBackedRead ? originalBackedRead.read(inspect) : inspect(path),
         readWorkingCopyRevision(path),
     ]);
@@ -344,7 +344,7 @@ export async function createManagedTempFileHandle(
         statWitness: createArtifactStatWitness(fileStat),
     });
     ensureLeaseSweep();
-    return {...handle};
+    return { ...handle };
 }
 
 interface ICreateTypedStagedArtifactOptions {
@@ -375,7 +375,7 @@ function registerTypedStagedArtifact(
 ): ITypedStagedArtifact {
     // Parse once at the contract boundary. The canonical value is both the
     // lease authority and the return value; IPC provides renderer isolation.
-    const artifact = v.safeParse(TYPED_STAGED_ARTIFACT_SCHEMA, candidate, {abortEarly: true});
+    const artifact = v.safeParse(TYPED_STAGED_ARTIFACT_SCHEMA, candidate, { abortEarly: true });
     if (!artifact.success) {
         throw new Error(options.invalidReceiptMessage);
     }
@@ -400,7 +400,7 @@ export async function createTypedStagedArtifact(
     options: ICreateTypedStagedArtifactOptions,
 ): Promise<ITypedStagedArtifact> {
     const path = await resolveExistingReadableBinaryPath(filePath, context.senderId);
-    const {trustedFingerprint} = options;
+    const { trustedFingerprint } = options;
     if (
         !Number.isSafeInteger(trustedFingerprint.bytes) ||
         trustedFingerprint.bytes < 0 ||
@@ -422,7 +422,7 @@ export async function createTypedStagedArtifact(
             path: requireDocumentRef(path),
             size: trustedFingerprint.bytes,
             sha256: trustedFingerprint.sha256,
-            ...(trustedFingerprint.contentFingerprint === undefined ? {} : {contentFingerprint: trustedFingerprint.contentFingerprint}),
+            ...(trustedFingerprint.contentFingerprint === undefined ? {} : { contentFingerprint: trustedFingerprint.contentFingerprint }),
             fileIdentity: createArtifactFileIdentity(fileStat),
             validations,
             leaseId,
@@ -446,7 +446,7 @@ export async function createOpaqueNativePdfStagedArtifact(
     context: IDocumentsSenderIdContext,
     filePath: unknown,
     validations: IStagedArtifactValidations,
-    options: {release?: () => Promise<unknown>} = {},
+    options: { release?: () => Promise<unknown> } = {},
 ): Promise<ITypedStagedArtifact> {
     const path = await resolveExistingReadableBinaryPath(filePath, context.senderId);
     const beforeStat = await statRegularArtifact(path);
@@ -503,7 +503,7 @@ export function releaseManagedTempFileHandle(context: IDocumentsSenderIdContext,
  * minting hash pass saw. Any difference, or a file that cannot be checked, ends the lease.
  */
 export async function resolveManagedTempFileHandle(context: IDocumentsSenderIdContext, value: unknown): Promise<IManagedTempFileHandle> {
-    const parsed = v.safeParse(MANAGED_TEMP_FILE_HANDLE_SCHEMA, value, {abortEarly: true});
+    const parsed = v.safeParse(MANAGED_TEMP_FILE_HANDLE_SCHEMA, value, { abortEarly: true });
     if (!parsed.success) {
         throw new Error('Invalid managed binary handle');
     }
@@ -545,7 +545,7 @@ export async function resolveManagedTempFileHandle(context: IDocumentsSenderIdCo
     if (!renewLeaseIfActive(handle.leaseId, lease)) {
         throw new Error('Managed binary handle lease is missing, expired, or belongs to another renderer');
     }
-    return {...lease.handle};
+    return { ...lease.handle };
 }
 
 /**

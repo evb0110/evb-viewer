@@ -3,21 +3,21 @@ import {
     normalizePdfNativeTextBoxAppearanceMetadata,
     PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS,
 } from '@contracts/nativePdfMutations';
-import {PDF_DECRYPT_PASSWORD_SCHEMA} from '@contracts/pdfDecryptSchemas';
-import {PDF_DECRYPT_OUTCOME_FORMAT, PDF_DECRYPT_OUTCOME_SCHEMA_VERSION} from '@contracts/pdfPageOpsWire.generated';
-import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
-import {PDF_APPEND_ADMISSION_SCHEMA} from '@contracts/pdfAppendAdmission';
-import type {ICropMargins} from '@contracts/shared';
-import {PAGE_GEOMETRY_SCHEMA} from '@contracts/decodePageGeometry';
-import {PDF_NATIVE_PAGE_GEOMETRY_PAGE_SCHEMA} from '@contracts/documentsPlatformFeatureNativePageSchemas';
-import {PDF_PRINT_LAYOUT_REPORT_SCHEMA} from '@contracts/documentsPlatformFeatureSchemas';
-import {decodeBrowserPdfCatalog} from '@contracts/browserPdfCatalog';
-import type {IBrowserPdfCatalog, IBrowserPdfCatalogBookmark, IBrowserPdfCatalogPageLabelRange} from '@contracts/browserPdfCatalog';
-import {isRecord, isSafeWorkerRequestId} from '@contracts/runtimeGuards';
-import {PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA, PDF_OCR_TEXT_VISIBILITY_WORKER_REQUEST_SCHEMA} from '@contracts/pdfOcrTextVisibility';
-import {PDF_PAGE_DISPLAY_LIST_SCHEMA} from '@contracts/pdfPageDisplayList';
-import {PDF_PAGE_IMAGE_REQUEST_SCHEMA, PDF_PAGE_IMAGE_RESULT_SCHEMA} from '@contracts/pdfPageImage';
-import {PDF_VIEWER_DATA_SCHEMA, PDF_VIEWER_QUERY_SCHEMA} from '@contracts/pdfViewerData';
+import { PDF_DECRYPT_PASSWORD_SCHEMA } from '@contracts/pdfDecryptSchemas';
+import { PDF_DECRYPT_OUTCOME_FORMAT, PDF_DECRYPT_OUTCOME_SCHEMA_VERSION } from '@contracts/pdfPageOpsWire.generated';
+import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
+import { PDF_APPEND_ADMISSION_SCHEMA } from '@contracts/pdfAppendAdmission';
+import type { ICropMargins } from '@contracts/shared';
+import { PAGE_GEOMETRY_SCHEMA } from '@contracts/decodePageGeometry';
+import { PDF_NATIVE_PAGE_GEOMETRY_PAGE_SCHEMA } from '@contracts/documentsPlatformFeatureNativePageSchemas';
+import { PDF_PRINT_LAYOUT_REPORT_SCHEMA } from '@contracts/documentsPlatformFeatureSchemas';
+import { decodeBrowserPdfCatalog } from '@contracts/browserPdfCatalog';
+import type { IBrowserPdfCatalog, IBrowserPdfCatalogBookmark, IBrowserPdfCatalogPageLabelRange } from '@contracts/browserPdfCatalog';
+import { isRecord, isSafeWorkerRequestId } from '@contracts/runtimeGuards';
+import { PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA, PDF_OCR_TEXT_VISIBILITY_WORKER_REQUEST_SCHEMA } from '@contracts/pdfOcrTextVisibility';
+import { PDF_PAGE_DISPLAY_LIST_SCHEMA } from '@contracts/pdfPageDisplayList';
+import { PDF_PAGE_IMAGE_REQUEST_SCHEMA, PDF_PAGE_IMAGE_RESULT_SCHEMA } from '@contracts/pdfPageImage';
+import { PDF_VIEWER_DATA_SCHEMA, PDF_VIEWER_QUERY_SCHEMA } from '@contracts/pdfViewerData';
 import {
     CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA,
     INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA,
@@ -120,11 +120,11 @@ const SCAN_CLEANUP_RASTER_REPORT_SCHEMA = v.variant('status', [
 ]);
 
 /** A rendered page is exactly its P6 header and RGB rows; an unsupported one has no bytes. */
-function isFramedScanCleanupRaster(value: {data: Uint8Array; report: v.InferOutput<typeof SCAN_CLEANUP_RASTER_REPORT_SCHEMA>}) {
+function isFramedScanCleanupRaster(value: { data: Uint8Array; report: v.InferOutput<typeof SCAN_CLEANUP_RASTER_REPORT_SCHEMA> }) {
     if (value.report.status === 'unsupported') {
         return value.data.byteLength === 0;
     }
-    const {width, height, byteLength} = value.report;
+    const { width, height, byteLength } = value.report;
     const header = new TextEncoder().encode(`P6\n${String(width)} ${String(height)}\n255\n`);
     return (
         byteLength === header.byteLength + width * height * 3 &&
@@ -246,12 +246,12 @@ const EXTRACT_MRC_DECODED_REPORT_SCHEMA = v.variant('status', [
 ]);
 
 /** An extracted layer is exactly the bytes its report counts; any other outcome wrote none. */
-function holdsReportedLayerBytes<T extends {data: Uint8Array; report: {status: string}}>(value: T) {
-    const report: {status: string; byteLength?: unknown} = value.report;
+function holdsReportedLayerBytes<T extends { data: Uint8Array; report: { status: string } }>(value: T) {
+    const report: { status: string; byteLength?: unknown } = value.report;
     return report.status === 'extracted' ? value.data.byteLength === report.byteLength : value.data.byteLength === 0;
 }
 
-const blobSourceSchema = v.object({source: v.instance(Blob)});
+const blobSourceSchema = v.object({ source: v.instance(Blob) });
 
 const workerRequestPayloadSchemas = {
     textBoxAppearance: v.pipe(
@@ -274,7 +274,7 @@ const workerRequestPayloadSchemas = {
                 kind: v.literal('insert'),
                 afterPage: nonNegativeIntegerSchema,
             }),
-            v.object({kind: v.literal('merge')}),
+            v.object({ kind: v.literal('merge') }),
         ]),
         sources: v.pipe(v.array(v.instance(Blob)), v.minLength(1)),
         output: v.nullable(v.string()),
@@ -457,7 +457,7 @@ const pageMutationResultSchema = v.object({
         v.minValue(1),
     ),
 });
-const annotationParseResultSchema = v.object({data: pdfBytesSchema});
+const annotationParseResultSchema = v.object({ data: pdfBytesSchema });
 // Whole rewritten PDF or incremental revision (`data` empty when unchanged) plus its CLI report.
 const reportedPdfResultSchema = <TReport extends v.GenericSchema>(report: TReport) =>
     v.object({
@@ -480,7 +480,7 @@ const appendedRevisionResultSchema = <TReport extends v.GenericSchema>(report: T
             }),
             v.check((value) => value.data === undefined || value.data.byteLength === value.length),
         ),
-        v.object({status: v.literal('storage-full')}),
+        v.object({ status: v.literal('storage-full') }),
         BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
     ]);
 const pdfaMetadataReasonSchema = v.picklist(['present', 'absent', 'no-claim', 'too-large', 'malformed']);
@@ -544,7 +544,9 @@ export const BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA = v.object({
 export type IBrowserPageOpsWasmFailure = v.InferOutput<typeof BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA>;
 export function isBrowserPageOpsWasmFailure(value: unknown): value is IBrowserPageOpsWasmFailure {
     return (
-        isRecord(value) && value.status === 'failed' && v.safeParse(BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA, value, {abortEarly: true}).success
+        isRecord(value) &&
+        value.status === 'failed' &&
+        v.safeParse(BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA, value, { abortEarly: true }).success
     );
 }
 
@@ -566,7 +568,7 @@ const SCAN_CLEANUP_PAGE_OPS_FILE_RESULT_SCHEMA = v.union([
         v.check((value) => value.appendedTo <= value.length),
         v.check((value) => value.data === undefined || value.data.byteLength === value.length - value.appendedTo),
     ),
-    v.object({status: v.literal('storage-full')}),
+    v.object({ status: v.literal('storage-full') }),
     BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
 ]);
 
@@ -581,7 +583,7 @@ const workerResultSchemas = {
                 textBoxes: v.unknown(),
             }),
             v.transform((value) => ({
-                ...normalizePdfNativeTextBoxAppearanceMetadata({textBoxes: value.textBoxes}),
+                ...normalizePdfNativeTextBoxAppearanceMetadata({ textBoxes: value.textBoxes }),
                 data: value.data,
             })),
         ),
@@ -598,7 +600,7 @@ const workerResultSchemas = {
             length: nonNegativeIntegerSchema,
             data: v.optional(pdfBytesSchema),
         }),
-        v.object({status: v.literal('storage-full')}),
+        v.object({ status: v.literal('storage-full') }),
         BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
     ]),
     getPageGeometry: PAGE_GEOMETRY_SCHEMA,
@@ -681,7 +683,7 @@ const workerResultSchemas = {
             report: PDF_PRINT_LAYOUT_REPORT_SCHEMA,
             data: v.optional(pdfBytesSchema),
         }),
-        v.object({status: v.literal('storage-full')}),
+        v.object({ status: v.literal('storage-full') }),
         BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
     ]),
 };
@@ -705,7 +707,7 @@ type TBrowserPageOpsWorkerRequest = {
 }[TBrowserPageOpsWorkerRequestType];
 type IBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerRequestType = TBrowserPageOpsWorkerRequestType> = Extract<
     TBrowserPageOpsWorkerRequest,
-    {type: K}
+    { type: K }
 >;
 type IPageMutationWorkerResult = v.InferOutput<typeof pageMutationResultSchema>;
 type IBrowserPdfConformanceFacts = v.InferOutput<typeof conformanceFactsSchema>;
@@ -730,7 +732,7 @@ export function getBrowserPageOpsWorkerRequestId(value: unknown) {
 
 export function parseBrowserPageOpsWorkerRequest(value: unknown): TBrowserPageOpsWorkerRequest | null {
     try {
-        const result = v.safeParse(workerRequestSchema, value, {abortEarly: true});
+        const result = v.safeParse(workerRequestSchema, value, { abortEarly: true });
         if (!result.success) {
             return null;
         }
@@ -745,7 +747,7 @@ export function parseBrowserPageOpsWorkerRequest(value: unknown): TBrowserPageOp
     }
 }
 
-export {workerResultSchemas as BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS};
+export { workerResultSchemas as BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS };
 
 export type {
     IBrowserPageOpsWorkerRequest,

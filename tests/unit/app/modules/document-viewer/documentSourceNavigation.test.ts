@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     createDocumentBookmarkTree,
     findDocumentBookmark,
@@ -49,7 +49,7 @@ describe('document source navigation providers', () => {
         }
 
         const tree = createDocumentBookmarkTree(children);
-        const deepestId = Array.from({length: 128}, () => '0').join('-');
+        const deepestId = Array.from({ length: 128 }, () => '0').join('-');
         const targetId = `document-bookmark-${deepestId}`;
 
         expect(findDocumentBookmark(tree, targetId)?.title).toBe('Level 127');

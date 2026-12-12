@@ -1,19 +1,19 @@
 // fallow-ignore-file unused-file -- bundled by browserPageOpsAcceptance.test.ts.
 
-import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import {wasmJobTelemetryRing} from '@wasm-runtime/wasmJobTelemetry';
-import {PDFDocument, PDFDict, PDFHexString, PDFName, PDFNumber, PDFString} from 'pdf-lib';
-import type {PDFArray, PDFRef} from 'pdf-lib';
-import {createBrowserPageOpsCapability} from '@app/platform/browser-api/createBrowserPageOpsCapability';
-import {runBrowserQpdfCommand, runBrowserQpdfCompactInterleave} from '@app/platform/browser-api/browserQpdfEngineClient';
-import {repairBrowserWorkingCopy} from '@app/platform/browser-api/browserWorkingCopyService';
-import {createCombinedPdfFromPaths} from '@app/platform/browser-api/createCombinedPdfFromPaths';
-import {layoutPdfForPrint, readPdfCatalog} from '@app/platform/browser-api/browserPageOpsCore';
-import {prepareBrowserPdfPrintAppearances} from '@app/platform/browser-api/public';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {isBrowserPageOpsWasmFailure} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
-import {appendPdfMutationsToBytes} from '@app/platform/browser/pdfPageEngine';
-import {PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA} from '@contracts/pdfBookmarkEntry';
+import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import { wasmJobTelemetryRing } from '@wasm-runtime/wasmJobTelemetry';
+import { PDFDocument, PDFDict, PDFHexString, PDFName, PDFNumber, PDFString } from 'pdf-lib';
+import type { PDFArray, PDFRef } from 'pdf-lib';
+import { createBrowserPageOpsCapability } from '@app/platform/browser-api/createBrowserPageOpsCapability';
+import { runBrowserQpdfCommand, runBrowserQpdfCompactInterleave } from '@app/platform/browser-api/browserQpdfEngineClient';
+import { repairBrowserWorkingCopy } from '@app/platform/browser-api/browserWorkingCopyService';
+import { createCombinedPdfFromPaths } from '@app/platform/browser-api/createCombinedPdfFromPaths';
+import { layoutPdfForPrint, readPdfCatalog } from '@app/platform/browser-api/browserPageOpsCore';
+import { prepareBrowserPdfPrintAppearances } from '@app/platform/browser-api/public';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { isBrowserPageOpsWasmFailure } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
+import { appendPdfMutationsToBytes } from '@app/platform/browser/pdfPageEngine';
+import { PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA } from '@contracts/pdfBookmarkEntry';
 import * as v from 'valibot';
 
 interface IBrowserPageOpsAcceptanceResult {
@@ -59,7 +59,7 @@ function romanNumeral(value: number) {
 function readLabels(document: PDFDocument) {
     const pageLabels = lookupDict(document, document.catalog.get(PDFName.of('PageLabels')));
     const nums = pageLabels.get(PDFName.of('Nums')) as PDFArray;
-    const ranges: Array<{start: number; style: string; prefix: string; first: number}> = [];
+    const ranges: Array<{ start: number; style: string; prefix: string; first: number }> = [];
     for (let index = 0; index < nums.size(); index += 2) {
         const label = lookupDict(document, nums.get(index + 1));
         ranges.push({
@@ -75,7 +75,7 @@ function readLabels(document: PDFDocument) {
             return String(pageIndex + 1);
         }
         const number = range.first + pageIndex - range.start;
-        const numerals: Record<string, string> = {D: String(number), R: romanNumeral(number), r: romanNumeral(number).toLowerCase()};
+        const numerals: Record<string, string> = { D: String(number), R: romanNumeral(number), r: romanNumeral(number).toLowerCase() };
         const numeral = numerals[range.style] ?? '';
         return `${range.prefix}${numeral}`;
     });
@@ -113,7 +113,7 @@ async function createFixture(outlinePageIndex = 2) {
             P: PDFString.of(''),
         }),
     );
-    const pageLabels = document.context.register(document.context.obj({Nums: [0, decimalLabels, 1, romanLabels]}));
+    const pageLabels = document.context.register(document.context.obj({ Nums: [0, decimalLabels, 1, romanLabels] }));
     const outlineItem = document.context.register(
         document.context.obj({
             Title: PDFString.of('Page three'),
@@ -131,7 +131,7 @@ async function createFixture(outlinePageIndex = 2) {
     (document.context.lookup(outlineItem) as PDFDict).set(PDFName.of('Parent'), outlines);
     document.catalog.set(PDFName.of('PageLabels'), pageLabels);
     document.catalog.set(PDFName.of('Outlines'), outlines);
-    return {bytes: new Uint8Array(await document.save())};
+    return { bytes: new Uint8Array(await document.save()) };
 }
 
 async function createInsertionFixture() {
@@ -176,7 +176,7 @@ async function runOperation(
             writeBytesToHandle: async () => undefined,
             repairWorkingCopy: repairBrowserWorkingCopy,
         });
-        const mutationOptions = {expectedDocumentRevisionToken: (await browserDocumentStore.getDocumentRevision(workingPath)).token};
+        const mutationOptions = { expectedDocumentRevisionToken: (await browserDocumentStore.getDocumentRevision(workingPath)).token };
         await (operation === 'delete'
             ? pageOps.delete(workingPath, [2], 3, mutationOptions)
             : operation === 'reorder'
@@ -240,11 +240,11 @@ async function createCatalogPartsFixture(broken: 'page labels' | 'outline') {
     );
     (document.context.lookup(outlineItem) as PDFDict).set(PDFName.of('Parent'), outlines);
     document.catalog.set(PDFName.of('Outlines'), broken === 'outline' ? PDFNumber.of(5) : outlines);
-    let pageLabelsRef = document.context.register(document.context.obj({Nums: [0, {S: PDFName.of('r')}]}));
+    let pageLabelsRef = document.context.register(document.context.obj({ Nums: [0, { S: PDFName.of('r') }] }));
     if (broken === 'page labels') {
         // Malformed individual label entries are skipped (L-30); exceeding the tree depth budget remains unreadable.
         for (let depth = 0; depth < 260; depth += 1) {
-            pageLabelsRef = document.context.register(document.context.obj({Kids: [pageLabelsRef]}));
+            pageLabelsRef = document.context.register(document.context.obj({ Kids: [pageLabelsRef] }));
         }
     }
     document.catalog.set(PDFName.of('PageLabels'), pageLabelsRef);
@@ -331,7 +331,7 @@ async function runBrowserIncrementalGeometryAcceptance() {
             writeBytesToHandle: async () => undefined,
             repairWorkingCopy: repairBrowserWorkingCopy,
         });
-        const rev = async () => ({expectedDocumentRevisionToken: (await browserDocumentStore.getDocumentRevision(workingPath)).token});
+        const rev = async () => ({ expectedDocumentRevisionToken: (await browserDocumentStore.getDocumentRevision(workingPath)).token });
 
         await pageOps.rotate(workingPath, [1], 3, 90, await rev());
         const afterRotate = await browserDocumentStore.read(workingPath);
@@ -421,7 +421,7 @@ async function runBrowserPrintAppearancesAcceptance() {
             Rect: [10, 10, 50, 50],
             Contents: PDFString.of('Explicit AP wins'),
             DA: PDFString.of('/Helv 12 Tf 1 0 0 rg'),
-            AP: {N: explicitAp},
+            AP: { N: explicitAp },
         }),
     );
     const nonPrintingAnnot = document.context.register(
@@ -435,8 +435,8 @@ async function runBrowserPrintAppearancesAcceptance() {
         }),
     );
     page1.node.set(PDFName.of('Annots'), document.context.obj([rcFreeText, explicitApAnnot, nonPrintingAnnot]));
-    const sourceBytes = new Uint8Array(await document.save({useObjectStreams: false}));
-    const sourceBlob = new Blob([sourceBytes], {type: 'application/pdf'});
+    const sourceBytes = new Uint8Array(await document.save({ useObjectStreams: false }));
+    const sourceBlob = new Blob([sourceBytes], { type: 'application/pdf' });
 
     const firstPass = await prepareBrowserPdfPrintAppearances(sourceBlob);
     const preparedBytes = new Uint8Array(await firstPass.blob.arrayBuffer());
@@ -452,7 +452,7 @@ async function runBrowserPrintAppearancesAcceptance() {
 
     const pdfjs = await import('pdfjs-dist');
     pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.mjs';
-    const loadingTask = pdfjs.getDocument({data: preparedBytes.slice()});
+    const loadingTask = pdfjs.getDocument({ data: preparedBytes.slice() });
     const loaded = await loadingTask.promise;
     const boxes: Array<[number, number]> = [];
     let page1TextInkInRect = 0;
@@ -462,7 +462,7 @@ async function runBrowserPrintAppearancesAcceptance() {
     try {
         for (let pageNumber = 1; pageNumber <= loaded.numPages; pageNumber += 1) {
             const pdfPage = await loaded.getPage(pageNumber);
-            const viewport = pdfPage.getViewport({scale: 1});
+            const viewport = pdfPage.getViewport({ scale: 1 });
             boxes.push([Math.round(viewport.width), Math.round(viewport.height)]);
             const canvas = window.document.createElement('canvas');
             canvas.width = Math.ceil(viewport.width);
@@ -549,7 +549,7 @@ async function runBrowserBookmarkSaveAcceptance() {
         const source = await PDFDocument.create();
         const page = source.addPage([200, 100]);
         const outline = source.context.nextRef();
-        const entries = Array.from({length: count}, (_, index) =>
+        const entries = Array.from({ length: count }, (_, index) =>
             source.context.obj({
                 Title: PDFString.of(`Section${index + 1}`),
                 Parent: outline,
@@ -619,16 +619,16 @@ Reflect.set(globalThis, '__evbRunBrowserBookmarkSaveAcceptance', runBrowserBookm
 // the third are labelled in roman numerals, and one bookmark targets the third page.
 
 function writeLargeFixture() {
-    self.onmessage = async (event: MessageEvent<{name: string; pageCount: number; streamBytes: number}>) => {
-        const {name, pageCount, streamBytes} = event.data;
+    self.onmessage = async (event: MessageEvent<{ name: string; pageCount: number; streamBytes: number }>) => {
+        const { name, pageCount, streamBytes } = event.data;
         const root = await navigator.storage.getDirectory();
-        const handle = await (await root.getFileHandle(name, {create: true})).createSyncAccessHandle();
+        const handle = await (await root.getFileHandle(name, { create: true })).createSyncAccessHandle();
         handle.truncate(0);
         let offset = 0;
         const offsets: number[] = [];
         const write = (data: string | Uint8Array) => {
             const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
-            if (handle.write(bytes, {at: offset}) !== bytes.byteLength) {
+            if (handle.write(bytes, { at: offset }) !== bytes.byteLength) {
                 throw new Error('The fixture did not fit');
             }
             offset += bytes.byteLength;
@@ -643,7 +643,7 @@ function writeLargeFixture() {
         object(1, '<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R /PageLabels << /Nums [0 5 0 R 2 6 0 R] >> >>');
         object(
             2,
-            `<< /Type /Pages /Count ${pageCount} /Kids [${Array.from({length: pageCount}, (_, index) => `${pageId(index)} 0 R`).join(' ')}] >>`,
+            `<< /Type /Pages /Count ${pageCount} /Kids [${Array.from({ length: pageCount }, (_, index) => `${pageId(index)} 0 R`).join(' ')}] >>`,
         );
         object(3, '<< /Type /Outlines /First 4 0 R /Last 4 0 R /Count 1 >>');
         object(4, `<< /Title (Third page) /Parent 3 0 R /Dest [${pageId(2)} 0 R /Fit] >>`);
@@ -664,7 +664,7 @@ function writeLargeFixture() {
         const xref = offset;
         const size = pageId(pageCount);
         write(
-            `xref\n0 ${size}\n0000000000 65535 f \n${Array.from({length: size - 1}, (_, index) => `${String(offsets[index + 1]).padStart(10, '0')} 00000 n \n`).join('')}`,
+            `xref\n0 ${size}\n0000000000 65535 f \n${Array.from({ length: size - 1 }, (_, index) => `${String(offsets[index + 1]).padStart(10, '0')} 00000 n \n`).join('')}`,
         );
         write(`trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
         handle.flush();
@@ -674,12 +674,12 @@ function writeLargeFixture() {
 }
 
 async function createLargeFixture(name: string, pageCount: number, streamBytes: number) {
-    const worker = new Worker(URL.createObjectURL(new Blob([`(${writeLargeFixture.toString()})()`], {type: 'text/javascript'})));
+    const worker = new Worker(URL.createObjectURL(new Blob([`(${writeLargeFixture.toString()})()`], { type: 'text/javascript' })));
     try {
         return await new Promise<number>((resolve, reject) => {
             worker.onmessage = (event) => resolve(event.data as number);
             worker.onerror = (event) => reject(new Error(event.message));
-            worker.postMessage({name, pageCount, streamBytes});
+            worker.postMessage({ name, pageCount, streamBytes });
         });
     } finally {
         worker.terminate();
@@ -687,7 +687,7 @@ async function createLargeFixture(name: string, pageCount: number, streamBytes: 
 }
 
 async function opfsFile(name: string) {
-    return (await navigator.storage.getDirectory()).getFileHandle(name, {create: true});
+    return (await navigator.storage.getDirectory()).getFileHandle(name, { create: true });
 }
 
 /** What PDF.js reads from `blob` by range: its pages' widths in order, the bookmark's page and the page labels. */
@@ -715,7 +715,7 @@ async function readWithPdfjs(blob: Blob) {
             widths.push((await document.getPage(pageNumber)).view[2]!);
         }
         const dest = (await document.getOutline())?.[0]?.dest;
-        const target = Array.isArray(dest) ? (dest[0] as {num: number; gen: number}) : null;
+        const target = Array.isArray(dest) ? (dest[0] as { num: number; gen: number }) : null;
         return {
             size: blob.size,
             pageCount: document.numPages,
@@ -735,8 +735,8 @@ function createLargePageOps(extractHandle: () => Promise<FileSystemFileHandle>) 
         pickFiles: async () => [],
         buildOpenPdfPickerTypes: () => [],
         createCombinedPdfFromPaths,
-        pickSaveTarget: async () => ({canceled: false, fileName: 'extract.pdf', handle: await extractHandle()}),
-        saveBytesToPickerOrDownload: async () => ({canceled: true, fileName: ''}),
+        pickSaveTarget: async () => ({ canceled: false, fileName: 'extract.pdf', handle: await extractHandle() }),
+        saveBytesToPickerOrDownload: async () => ({ canceled: true, fileName: '' }),
         writeBytesToHandle: async (handle, data) => {
             const writable = await handle.createWritable();
             await writable.write(data as Blob);
@@ -746,12 +746,12 @@ function createLargePageOps(extractHandle: () => Promise<FileSystemFileHandle>) 
     });
 }
 
-const tokenOf = async (ref: string) => ({expectedDocumentRevisionToken: (await browserDocumentStore.getDocumentRevision(ref)).token});
+const tokenOf = async (ref: string) => ({ expectedDocumentRevisionToken: (await browserDocumentStore.getDocumentRevision(ref)).token });
 
 async function timed<T>(run: () => Promise<T>) {
     const started = performance.now();
     const result = await run();
-    return {ms: Math.round(performance.now() - started), result};
+    return { ms: Math.round(performance.now() - started), result };
 }
 
 const largeScenarios = {
@@ -759,7 +759,7 @@ const largeScenarios = {
     /** A working copy of the OPFS file `name`, opened through its handle as a picked file is: no copy is made. */
     async open(name: string) {
         const handle = await opfsFile(name);
-        const source = await browserDocumentStore.registerFile(await handle.getFile(), {saveHandle: handle});
+        const source = await browserDocumentStore.registerFile(await handle.getFile(), { saveHandle: handle });
         return browserDocumentStore.cloneAsWorkingCopy(source);
     },
     async storeSmallPdf(name: string) {
@@ -773,9 +773,9 @@ const largeScenarios = {
     },
     async run(operation: 'delete' | 'reorder' | 'insert' | 'extract' | 'merge', ref: string, pageCount: number, other = '') {
         const pageOps = createLargePageOps(() => opfsFile(`${other || 'extract'}.pdf`));
-        const pages = Array.from({length: pageCount}, (_, index) => index + 1);
+        const pages = Array.from({ length: pageCount }, (_, index) => index + 1);
         try {
-            const {ms, result} = await timed(async (): Promise<unknown> => {
+            const { ms, result } = await timed(async (): Promise<unknown> => {
                 switch (operation) {
                     case 'delete':
                         return pageOps.delete(ref, [2], pageCount, await tokenOf(ref));
@@ -789,9 +789,9 @@ const largeScenarios = {
                         return createCombinedPdfFromPaths([ref, other]);
                 }
             });
-            return {ms, result: JSON.parse(JSON.stringify(result ?? null)) as unknown};
+            return { ms, result: JSON.parse(JSON.stringify(result ?? null)) as unknown };
         } catch (error) {
-            return {error: error instanceof Error ? {name: error.name, message: error.message} : String(error)};
+            return { error: error instanceof Error ? { name: error.name, message: error.message } : String(error) };
         }
     },
     /** The current bytes of the store document `ref`, or of the OPFS file named `ref`, as PDF.js reads them. */
@@ -837,16 +837,16 @@ Reflect.set(globalThis, '__evbLargePageOps', largeScenarios);
 
 Reflect.set(globalThis, '__evbReadPageOpsTelemetry', async () => {
     wasmJobTelemetryRing.clear();
-    const {bytes} = await createFixture();
-    const source = new Blob([bytes], {type: 'application/pdf'});
+    const { bytes } = await createFixture();
+    const source = new Blob([bytes], { type: 'application/pdf' });
     const result = await runBrowserPageOpsWorkerRequest(
         'pageStructure',
         {
-            edit: {kind: 'delete', pages: [2]},
+            edit: { kind: 'delete', pages: [2] },
             sources: [source],
             output: null,
         },
-        {dedicated: true, requireWorker: true},
+        { dedicated: true, requireWorker: true },
     );
     if (result.status !== 'written' || !result.data) {
         throw new Error(`Expected PageOps worker to return the edited PDF: ${JSON.stringify(result)}`);
@@ -866,7 +866,7 @@ Reflect.set(globalThis, '__evbRunBrowserQpdfAcceptance', async () => {
         throw new Error('The qpdf harness needs dense, sparse, and oversized-stream PDFs');
     }
     const opfs = await navigator.storage.getDirectory();
-    const stage = await opfs.getDirectoryHandle('qpdf', {create: true});
+    const stage = await opfs.getDirectoryHandle('qpdf', { create: true });
     const read = async (output: Blob | Uint8Array | null) => {
         if (output === null) {
             throw new Error('qpdf did not return the expected output');
@@ -875,32 +875,32 @@ Reflect.set(globalThis, '__evbRunBrowserQpdfAcceptance', async () => {
     };
     const denseBytes = new Uint8Array(await dense.arrayBuffer());
     const denseFromBytes = await runBrowserQpdfCommand('rewrite', denseBytes);
-    const denseFromBlob = await runBrowserQpdfCommand('rewrite', dense, {outputFile: 'qpdf/dense.pdf'});
+    const denseFromBlob = await runBrowserQpdfCommand('rewrite', dense, { outputFile: 'qpdf/dense.pdf' });
     const count = await runBrowserQpdfCommand('page-count', sparse);
     const output = await runBrowserQpdfCompactInterleave(
         sparse,
         dense,
         [
-            {source: 'secondary', firstPage: 1, lastPage: 1},
-            {source: 'primary', firstPage: 1, lastPage: 1},
+            { source: 'secondary', firstPage: 1, lastPage: 1 },
+            { source: 'primary', firstPage: 1, lastPage: 1 },
         ],
-        {outputFile: 'qpdf/assembled.pdf'},
+        { outputFile: 'qpdf/assembled.pdf' },
     );
     const assembled = await read(output.output);
-    let refusal: {code: unknown; message: string} | undefined;
+    let refusal: { code: unknown; message: string } | undefined;
     try {
-        await runBrowserQpdfCommand('rewrite', oversized, {outputFile: 'qpdf/refused.pdf'});
+        await runBrowserQpdfCommand('rewrite', oversized, { outputFile: 'qpdf/refused.pdf' });
     } catch (error) {
         if (!(error instanceof Error)) {
             throw error;
         }
-        refusal = {code: Reflect.get(error, 'code'), message: error.message};
+        refusal = { code: Reflect.get(error, 'code'), message: error.message };
     }
     const refusedFile = await stage.getFileHandle('refused.pdf');
     const refusedSize = (await refusedFile.getFile()).size;
     const assembledAfterFailure = await read(await (await stage.getFileHandle('assembled.pdf')).getFile());
     // A subsequent real worker must reacquire the exclusive handle on the failed scratch path.
-    const recovered = await runBrowserQpdfCommand('rewrite', dense, {outputFile: 'qpdf/refused.pdf'});
+    const recovered = await runBrowserQpdfCommand('rewrite', dense, { outputFile: 'qpdf/refused.pdf' });
     return {
         inputSizes: [dense.size, sparse.size, oversized.size],
         exits: [denseFromBytes.exitCode, denseFromBlob.exitCode, count.exitCode, output.exitCode, recovered.exitCode],

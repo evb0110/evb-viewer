@@ -1,19 +1,19 @@
 import * as fs from 'node:fs';
-import {parentPort, workerData, type Transferable} from 'node:worker_threads';
+import { parentPort, workerData, type Transferable } from 'node:worker_threads';
 import * as v from 'valibot';
-import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import {PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS} from '@contracts/nativePdfTextBoxAppearance';
-import {PDF_PAGE_IMAGE_REQUEST_SCHEMA} from '@contracts/pdfPageImage';
-import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
-import {assertPdfPageOpsRasterCapabilities} from '@node-runtime/pdfPageOpsRasterCapabilities';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
+import { PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS } from '@contracts/nativePdfTextBoxAppearance';
+import { PDF_PAGE_IMAGE_REQUEST_SCHEMA } from '@contracts/pdfPageImage';
+import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
+import { assertPdfPageOpsRasterCapabilities } from '@node-runtime/pdfPageOpsRasterCapabilities';
 import {
     PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES,
     type IDesktopPageOpsReplyMap,
     type TDesktopPageOpsRequest,
 } from '@contracts/desktopPdfPageOps';
-import {PDF_VIEWER_DATA_MAX_JSON_BYTES} from '@contracts/pdfViewerData';
-import {AppendExtentUnsupportedError} from '@node-runtime/pdfAppendExtents';
-import {PdfPageOpsNativeError, type IDesktopPageOpsAppendOutcome, type IDesktopPageOpsHostOptions} from '@node-runtime/pdfPageOpsHost';
+import { PDF_VIEWER_DATA_MAX_JSON_BYTES } from '@contracts/pdfViewerData';
+import { AppendExtentUnsupportedError } from '@node-runtime/pdfAppendExtents';
+import { PdfPageOpsNativeError, type IDesktopPageOpsAppendOutcome, type IDesktopPageOpsHostOptions } from '@node-runtime/pdfPageOpsHost';
 import {
     createPdfPageOpsWasmRunner,
     executeDesktopPageOpsDecodePageImageStaged,
@@ -21,10 +21,10 @@ import {
     loadPdfTileWasmModule,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
-import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
-import {executeDesktopQpdfCommand, loadQpdfModuleFactory, type IExecuteDesktopQpdfOptions} from '@node-runtime/qpdfWasmRunner';
-import {getErrorMessage} from '@electron/utils/error';
-import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
+import type { TQpdfCommand } from '@pdf-core/qpdfCommands';
+import { executeDesktopQpdfCommand, loadQpdfModuleFactory, type IExecuteDesktopQpdfOptions } from '@node-runtime/qpdfWasmRunner';
+import { getErrorMessage } from '@electron/utils/error';
+import { WasmJobCollector } from '@wasm-runtime/wasmJobTelemetry';
 
 const MAX_PASSWORD_CARRIER_BYTES = 64 * 1024;
 const MAX_REQUEST_JSON_BYTES = 64 * 1024 * 1024;
@@ -36,7 +36,7 @@ const QPDF_DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const QPDF_DEFAULT_MAX_STDERR_BYTES = 1 * 1024 * 1024;
 
 function readFsConstants(): typeof fs.constants {
-    const constants = (fs as {constants?: typeof fs.constants}).constants;
+    const constants = (fs as { constants?: typeof fs.constants }).constants;
     if (!constants) {
         throw new Error('node:fs constants are unavailable');
     }
@@ -66,7 +66,7 @@ interface IPdfPageOpsWorkerData {
 }
 
 function isValidPdfPageTileRequest(raw: unknown): boolean {
-    const parsed = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, raw, {abortEarly: true});
+    const parsed = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, raw, { abortEarly: true });
     return parsed.success && !('resource' in parsed.output);
 }
 
@@ -180,7 +180,7 @@ function readSpilledPageOpsRequestSync(
             offset += read;
         }
         const parsed: unknown = JSON.parse(bytes.toString('utf8'));
-        if (typeof parsed !== 'object' || parsed === null || typeof (parsed as {kind?: unknown}).kind !== 'string') {
+        if (typeof parsed !== 'object' || parsed === null || typeof (parsed as { kind?: unknown }).kind !== 'string') {
             throw new PdfPageOpsNativeError('invalid-request', 'PageOps request carrier contained an invalid request object');
         }
         const request = parsed as TDesktopPageOpsRequest;
@@ -262,12 +262,12 @@ if (!port || !workerData || typeof workerData !== 'object' || !('wasmModule' in 
 const startupData = workerData as TWorkerData;
 
 if (startupData.kind === 'page-ops-raster-capability') {
-    port.postMessage({type: 'result', ok: true, data: await probeRasterCapabilities(startupData.wasmModule)});
+    port.postMessage({ type: 'result', ok: true, data: await probeRasterCapabilities(startupData.wasmModule) });
     port.close();
 } else if (startupData.kind === 'qpdf') {
-    port.on('message', async ({id, command, options, stagedStdoutPath, stagedStderrPath}: IQpdfWorkerRequest) => {
+    port.on('message', async ({ id, command, options, stagedStdoutPath, stagedStderrPath }: IQpdfWorkerRequest) => {
         // A factory import that fails before execution leaves no instance to sample.
-        let memorySample: IWasmLinearMemorySample = {peakLinearBytes: 0, retainedLinearBytes: 0, generation: 0, scope: 'qpdf'};
+        let memorySample: IWasmLinearMemorySample = { peakLinearBytes: 0, retainedLinearBytes: 0, generation: 0, scope: 'qpdf' };
         const telemetry = new WasmJobCollector();
         telemetry.begin('executeMs');
         try {
@@ -309,8 +309,8 @@ if (startupData.kind === 'page-ops-raster-capability') {
                 ...rawData,
                 stdout,
                 stderr,
-                ...(stdoutFilePath === undefined ? {} : {stdoutFilePath, stdoutByteLength}),
-                ...(stderrFilePath === undefined ? {} : {stderrFilePath, stderrByteLength}),
+                ...(stdoutFilePath === undefined ? {} : { stdoutFilePath, stdoutByteLength }),
+                ...(stderrFilePath === undefined ? {} : { stderrFilePath, stderrByteLength }),
             };
             telemetry.end('executeMs');
             port.postMessage({
@@ -323,24 +323,24 @@ if (startupData.kind === 'page-ops-raster-capability') {
         } catch (error) {
             telemetry.end('executeMs');
             const exitCode =
-                typeof (error as {exitCode?: unknown})?.exitCode === 'number' ? (error as {exitCode: number}).exitCode : undefined;
+                typeof (error as { exitCode?: unknown })?.exitCode === 'number' ? (error as { exitCode: number }).exitCode : undefined;
             port.postMessage({
                 id,
                 ok: false,
                 error: getErrorMessage(error),
                 ...memorySample,
                 telemetry: telemetry.summary(),
-                ...(hasNativeErrorCode(error) ? {nativeErrorCode: error.code} : {}),
-                ...(exitCode === undefined ? {} : {exitCode}),
+                ...(hasNativeErrorCode(error) ? { nativeErrorCode: error.code } : {}),
+                ...(exitCode === undefined ? {} : { exitCode }),
             });
         }
     });
 } else {
-    const runner = createPdfPageOpsWasmRunner(startupData.wasmModule, {workerOwnsRetirement: true});
+    const runner = createPdfPageOpsWasmRunner(startupData.wasmModule, { workerOwnsRetirement: true });
     let cachedTileModulePromise: Promise<WebAssembly.Module> | null = null;
     const loadTileModule = () => {
         if (cachedTileModulePromise === null) {
-            const pending = loadPdfTileWasmModule({pageOpsWasmPath: startupData.wasmPath});
+            const pending = loadPdfTileWasmModule({ pageOpsWasmPath: startupData.wasmPath });
             cachedTileModulePromise = pending;
             void pending.catch(() => {
                 if (cachedTileModulePromise === pending) {
@@ -351,7 +351,7 @@ if (startupData.kind === 'page-ops-raster-capability') {
         return cachedTileModulePromise;
     };
 
-    port.on('message', async ({id, kind, request, requestJsonPath, requestJsonByteLength, host}: IPageOpsWorkerMessage) => {
+    port.on('message', async ({ id, kind, request, requestJsonPath, requestJsonByteLength, host }: IPageOpsWorkerMessage) => {
         runner.beginRequestMemorySample();
         const telemetry = new WasmJobCollector();
         runner.attachRequestTelemetry?.(telemetry);
@@ -378,16 +378,16 @@ if (startupData.kind === 'page-ops-raster-capability') {
             if (effectiveRequest.kind === 'decrypt') {
                 if (typeof host.passwordFilePath === 'string' && host.passwordFilePath.length > 0) {
                     passwordBytes = readAndUnlinkPasswordCarrierSync(host.passwordFilePath, host.passwordByteLength);
-                    effectiveRequest = {...effectiveRequest, passwordBytes};
+                    effectiveRequest = { ...effectiveRequest, passwordBytes };
                 } else if (host.passwordEmpty === true) {
                     passwordBytes = new Uint8Array(0);
-                    effectiveRequest = {...effectiveRequest, passwordBytes};
+                    effectiveRequest = { ...effectiveRequest, passwordBytes };
                 }
             }
             let effectiveHost: IPageOpsWorkerHostOptions = host;
             if (effectiveRequest.kind === 'decodePageImage' && isValidPdfPageTileRequest(effectiveRequest.request)) {
                 const tileWasmModule = await loadTileModule();
-                effectiveHost = {...host, tileWasmModule};
+                effectiveHost = { ...host, tileWasmModule };
             }
             if (
                 effectiveRequest.kind === 'decodePageImage' &&
@@ -412,17 +412,17 @@ if (startupData.kind === 'page-ops-raster-capability') {
                 });
                 return;
             }
-            const appendOutcome: IDesktopPageOpsAppendOutcome = {sealed: null};
+            const appendOutcome: IDesktopPageOpsAppendOutcome = { sealed: null };
             const rawData = executeDesktopPageOpsRequest(
                 runner,
                 effectiveRequest,
-                {...effectiveHost, deferAppendReplay: true},
+                { ...effectiveHost, deferAppendReplay: true },
                 appendOutcome,
             );
             // The sealed tail is posted only after the request settled and closed every handle it opened.
-            const appendExtent = appendOutcome.sealed === null ? {} : {appendExtent: appendOutcome.sealed};
+            const appendExtent = appendOutcome.sealed === null ? {} : { appendExtent: appendOutcome.sealed };
             if (effectiveRequest.kind === 'textBoxAppearance') {
-                const appearance = rawData as {pdfBytes: Uint8Array<ArrayBuffer>; metadata: unknown};
+                const appearance = rawData as { pdfBytes: Uint8Array<ArrayBuffer>; metadata: unknown };
                 if (typeof host.textBoxAppearanceOutputPath === 'string' && host.textBoxAppearanceOutputPath.length > 0) {
                     if (
                         appearance.pdfBytes.byteLength <= 0 ||
@@ -446,7 +446,7 @@ if (startupData.kind === 'page-ops-raster-capability') {
                 } else {
                     const transfer: Transferable[] = [appearance.pdfBytes.buffer];
                     port.postMessage(
-                        {id, kind: effectiveRequest.kind, ok: true, data: rawData, ...appendExtent, ...readMemory()},
+                        { id, kind: effectiveRequest.kind, ok: true, data: rawData, ...appendExtent, ...readMemory() },
                         transfer,
                     );
                 }
@@ -455,11 +455,11 @@ if (startupData.kind === 'page-ops-raster-capability') {
                 if (imageResult.pixels !== null && imageResult.pixels.buffer instanceof ArrayBuffer) {
                     const transfer: Transferable[] = [imageResult.pixels.buffer];
                     port.postMessage(
-                        {id, kind: effectiveRequest.kind, ok: true, data: imageResult, ...appendExtent, ...readMemory()},
+                        { id, kind: effectiveRequest.kind, ok: true, data: imageResult, ...appendExtent, ...readMemory() },
                         transfer,
                     );
                 } else {
-                    port.postMessage({id, kind: effectiveRequest.kind, ok: true, data: imageResult, ...appendExtent, ...readMemory()});
+                    port.postMessage({ id, kind: effectiveRequest.kind, ok: true, data: imageResult, ...appendExtent, ...readMemory() });
                 }
             } else if (effectiveRequest.kind === 'readPageDisplayList') {
                 const displayList = rawData as IDesktopPageOpsReplyMap['readPageDisplayList'];
@@ -472,7 +472,7 @@ if (startupData.kind === 'page-ops-raster-capability') {
                     id,
                     kind: effectiveRequest.kind,
                     ok: true,
-                    data: {displayListJsonChunks},
+                    data: { displayListJsonChunks },
                     ...appendExtent,
                     ...readMemory(),
                 });
@@ -483,12 +483,12 @@ if (startupData.kind === 'page-ops-raster-capability') {
                     id,
                     kind: effectiveRequest.kind,
                     ok: true,
-                    data: {viewerDataJsonChunks},
+                    data: { viewerDataJsonChunks },
                     ...appendExtent,
                     ...readMemory(),
                 });
             } else {
-                port.postMessage({id, kind: effectiveRequest.kind, ok: true, data: rawData, ...appendExtent, ...readMemory()});
+                port.postMessage({ id, kind: effectiveRequest.kind, ok: true, data: rawData, ...appendExtent, ...readMemory() });
             }
         } catch (error) {
             const memory = readMemory();
@@ -498,10 +498,10 @@ if (startupData.kind === 'page-ops-raster-capability') {
                 ok: false,
                 error: getErrorMessage(error),
                 ...memory,
-                ...(error instanceof AppendExtentUnsupportedError ? {appendReplayReady: true} : {}),
-                ...(hasNativeErrorCode(error) ? {nativeErrorCode: error.code} : {}),
+                ...(error instanceof AppendExtentUnsupportedError ? { appendReplayReady: true } : {}),
+                ...(hasNativeErrorCode(error) ? { nativeErrorCode: error.code } : {}),
                 // A trap discards the instance that held the password without wiping it; retire the worker too.
-                ...(passwordBytes !== undefined && memory.retainedLinearBytes === 0 ? {retireWorker: true} : {}),
+                ...(passwordBytes !== undefined && memory.retainedLinearBytes === 0 ? { retireWorker: true } : {}),
             });
         } finally {
             passwordBytes?.fill(0);

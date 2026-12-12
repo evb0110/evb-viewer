@@ -1,10 +1,10 @@
-import {describe, expect, it, vi} from 'vitest';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES} from '@contracts/electronApiDocuments';
-import {requireEpochMs} from '@contracts/timestamps';
-import {createWorkingCopySnapshotFromData} from '@app/modules/workspace-shell/composables/createWorkingCopySnapshotFromData';
-import type {IDocumentsFileIoCapability, IDocumentsWorkingCopyCapability} from '@contracts/electronApiDocuments';
+import { describe, expect, it, vi } from 'vitest';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES } from '@contracts/electronApiDocuments';
+import { requireEpochMs } from '@contracts/timestamps';
+import { createWorkingCopySnapshotFromData } from '@app/modules/workspace-shell/composables/createWorkingCopySnapshotFromData';
+import type { IDocumentsFileIoCapability, IDocumentsWorkingCopyCapability } from '@contracts/electronApiDocuments';
 
 function createHarness() {
     const workingCopies = {

@@ -5,9 +5,9 @@ import type {
     TScanCleanupSummary,
     TScanCleanupSummaryWarningEvent,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES} from '@contracts/scan-cleanup/inputLimits';
+import { SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES } from '@contracts/scan-cleanup/inputLimits';
 
-import {formatScanCleanupWarningEvent} from '@evb/scan-cleanup/core/policy/scanCleanupWarningEvents';
+import { formatScanCleanupWarningEvent } from '@evb/scan-cleanup/core/policy/scanCleanupWarningEvents';
 
 type TStageWeights = ReadonlyArray<readonly [TScanCleanupProgressStage, number]>;
 
@@ -103,7 +103,7 @@ export function createScanCleanupActivePageTracker() {
                 .slice(0, SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES);
             return {
                 activePageNumbers: pageNumbers,
-                ...(latestStage === undefined ? {} : {activeSubPageStage: latestStage}),
+                ...(latestStage === undefined ? {} : { activeSubPageStage: latestStage }),
             };
         },
     };
@@ -293,7 +293,7 @@ export function createScanCleanupProgressEtaEstimator(): IScanCleanupProgressEta
 export function createScanCleanupProgressReporter(
     callback: (progress: TScanCleanupProgress) => void,
     isLossless: () => boolean,
-    options: {now?: () => number} = {},
+    options: { now?: () => number } = {},
 ): TEmitScanCleanupProgress {
     const now = options.now ?? (() => performance.now());
     let lastPercent = 0;
@@ -373,16 +373,16 @@ export function createScanCleanupProgressReporter(
                       stageIndex,
                       stageCount: profile.weights.length,
                   }),
-            ...(etaSeconds === undefined ? {} : {etaSeconds}),
-            ...(rasterizedUnits === undefined ? {} : {rasterizedUnits}),
+            ...(etaSeconds === undefined ? {} : { etaSeconds }),
+            ...(rasterizedUnits === undefined ? {} : { rasterizedUnits }),
             ...(completedPageSnapshot === undefined
                 ? {}
                 : {
                       completedPageNumbers: completedPageSnapshot.pageNumbers,
-                      ...(completedPageSnapshot.truncated ? {completedPageNumbersTruncated: true} : {}),
+                      ...(completedPageSnapshot.truncated ? { completedPageNumbersTruncated: true } : {}),
                   }),
-            ...(activePageNumbers === undefined || activePageNumbers.length === 0 ? {} : {activePageNumbers}),
-            ...(activeSubPageStage === undefined ? {} : {activeSubPageStage}),
+            ...(activePageNumbers === undefined || activePageNumbers.length === 0 ? {} : { activePageNumbers }),
+            ...(activeSubPageStage === undefined ? {} : { activeSubPageStage }),
         });
     };
 }

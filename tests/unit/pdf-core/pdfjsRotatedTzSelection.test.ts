@@ -1,8 +1,8 @@
-import {describe, expect, it} from 'vitest';
-import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {coalesceMirroredRtlTextLayerItems} from '@pdf-core/pdfTextItems';
+import { describe, expect, it } from 'vitest';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { coalesceMirroredRtlTextLayerItems } from '@pdf-core/pdfTextItems';
 
-function buildSinglePagePdf(contentStream: string, {width = 422, height = 628}: {width?: number; height?: number} = {}) {
+function buildSinglePagePdf(contentStream: string, { width = 422, height = 628 }: { width?: number; height?: number } = {}) {
     const encoder = new TextEncoder();
     const streamBytes = encoder.encode(contentStream);
     const objects = [
@@ -38,7 +38,7 @@ async function extractTextItems(contentStream: string) {
         const page = await doc.getPage(1);
         const content = await page.getTextContent();
         return {
-            items: content.items.filter((item): item is Extract<(typeof content.items)[number], {str: string}> => 'str' in item),
+            items: content.items.filter((item): item is Extract<(typeof content.items)[number], { str: string }> => 'str' in item),
             styles: content.styles,
         };
     } finally {
@@ -63,7 +63,7 @@ describe('PDF.js rotated/deskewed OCR lines with per-word Tz', () => {
             'Q',
         ].join('\n');
 
-        const {items} = await extractTextItems(stream);
+        const { items } = await extractTextItems(stream);
         const nonEmpty = items.filter((item) => item.str.trim().length > 0);
         expect(nonEmpty).toHaveLength(1);
         expect(nonEmpty[0]?.str).toBe('Herstellung: Druck Partner GmbH, Hemsbach');
@@ -87,7 +87,7 @@ describe('PDF.js rotated/deskewed OCR lines with per-word Tz', () => {
             'Q',
         ].join('\n');
 
-        const {items} = await extractTextItems(stream);
+        const { items } = await extractTextItems(stream);
         const nonEmpty = items.filter((item) => item.str.trim().length > 0);
         expect(nonEmpty.map((item) => item.str)).toEqual(['Georg Olms AG,', 'ISBN 3-487-09479-7']);
         expect(nonEmpty.every((item) => !item.hasEOL)).toBe(true);
@@ -109,7 +109,7 @@ describe('PDF.js rotated/deskewed OCR lines with per-word Tz', () => {
             'Q',
         ].join('\n');
 
-        const {items} = await extractTextItems(stream);
+        const { items } = await extractTextItems(stream);
         const nonEmpty = items.filter((item) => item.str.trim().length > 0);
         expect(nonEmpty).toHaveLength(1);
         expect(nonEmpty[0]?.str).toBe('Alpha Beta Gamma');
@@ -125,7 +125,7 @@ describe('PDF.js rotated/deskewed OCR lines with per-word Tz', () => {
             'ET',
         ].join('\n');
 
-        const {items} = await extractTextItems(stream);
+        const { items } = await extractTextItems(stream);
         const nonEmpty = items.filter((item) => item.str.trim().length > 0);
         expect(nonEmpty).toHaveLength(1);
         expect(nonEmpty[0]?.str).toBe('Oblique OCR text');
@@ -147,7 +147,7 @@ describe('PDF.js rotated/deskewed OCR lines with per-word Tz', () => {
             'Q',
         ].join('\n');
 
-        const {items, styles} = await extractTextItems(stream);
+        const { items, styles } = await extractTextItems(stream);
         const nonEmpty = items.filter((item) => item.str.trim().length > 0);
         expect(nonEmpty.every((item) => !item.hasEOL)).toBe(true);
         // Coalescing stays a no-op for LTR-dir ASCII glyphs; verify no spurious empty EOL markers either.

@@ -1,5 +1,5 @@
-import {existsSync} from 'node:fs';
-import {join, sep, resolve} from 'node:path';
+import { existsSync } from 'node:fs';
+import { join, sep, resolve } from 'node:path';
 
 // Differential tests read the pinned development dependency directly. These
 // fonts and decoders are never resolved by the application.

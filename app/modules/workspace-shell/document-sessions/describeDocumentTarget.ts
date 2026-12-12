@@ -1,9 +1,9 @@
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import type {IRecentFile} from '@contracts/shared';
-import type {IWorkspaceDocumentTarget} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentSnapshot';
-import type {IWorkspaceOpenRequest} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {getDocumentRefBaseName} from '@app/utils/documentRef';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { IRecentFile } from '@contracts/shared';
+import type { IWorkspaceDocumentTarget } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentSnapshot';
+import type { IWorkspaceOpenRequest } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { getDocumentRefBaseName } from '@app/utils/documentRef';
 
 type TDocumentTargetSource = TDocumentRef | TOpenFileResult | IRecentFile;
 
@@ -71,6 +71,6 @@ export function describeOpenResult(result: TOpenFileResult): IWorkspaceOpenReque
         kind: result.kind === 'pdf' && result.recoveryDirtyBaseline === true ? 'restore' : 'open',
         target: describeDocumentTarget(result),
         acceptDocumentWithoutVisual: result.kind === 'pdf' && (result.isGenerated === true || result.recoveryDirtyBaseline === true),
-        ...(pageShapeSource === undefined ? {} : {pageShapeSource}),
+        ...(pageShapeSource === undefined ? {} : { pageShapeSource }),
     };
 }

@@ -1,9 +1,9 @@
 // fallow-ignore-file unused-file -- bundled by browserDjvuRasterContentAcceptance.test.ts for Chromium.
 
-import {PDFDict, PDFDocument, PDFName, PDFRawStream} from 'pdf-lib';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {runBrowserDjvuConversion, withBrowserDjvuWorker} from '@app/platform/browser-api/browserDjvuConversionPipeline';
-import {requireJobId} from '@contracts/shared';
+import { PDFDict, PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { runBrowserDjvuConversion, withBrowserDjvuWorker } from '@app/platform/browser-api/browserDjvuConversionPipeline';
+import { requireJobId } from '@contracts/shared';
 
 function countInkPixels(pixels: Uint8ClampedArray) {
     let count = 0;
@@ -39,7 +39,7 @@ async function readSavedScanPixels(bytes: Uint8Array) {
         if (image.dict.get(PDFName.of('Filter')) !== PDFName.of('DCTDecode')) {
             throw new Error('Compact scan page has no decodable JPEG image');
         }
-        const bitmap = await createImageBitmap(new Blob([new Uint8Array(image.getContents()).buffer], {type: 'image/jpeg'}));
+        const bitmap = await createImageBitmap(new Blob([new Uint8Array(image.getContents()).buffer], { type: 'image/jpeg' }));
         try {
             const canvas = document.createElement('canvas');
             canvas.width = bitmap.width;
@@ -81,7 +81,7 @@ async function installBrowserDjvuRasterContentAcceptance() {
         async (worker) => {
             const counts: number[] = [];
             for (const page of [1, 2]) {
-                const decoded = await worker.renderPage(page, {pixelFormat: 'rgba'});
+                const decoded = await worker.renderPage(page, { pixelFormat: 'rgba' });
                 counts.push(
                     countInkPixels(new Uint8ClampedArray(decoded.bytes.buffer, decoded.bytes.byteOffset, decoded.bytes.byteLength)),
                 );
@@ -113,7 +113,7 @@ async function installBrowserDjvuRasterContentAcceptance() {
                     success: result.success,
                 });
             } catch (error) {
-                Reflect.set(globalThis, '__evbDjvuRasterContentResult', {error: String(error)});
+                Reflect.set(globalThis, '__evbDjvuRasterContentResult', { error: String(error) });
             } finally {
                 await browserDocumentStore.remove(output);
                 await browserDocumentStore.remove(source);

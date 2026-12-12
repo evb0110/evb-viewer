@@ -1,5 +1,5 @@
-import type {TScanCleanupLayoutDecisionBasis} from '@contracts/scan-cleanup/domain';
-import type {IScanCleanupDetectionResult} from '@contracts/scan-cleanup/ipc';
+import type { TScanCleanupLayoutDecisionBasis } from '@contracts/scan-cleanup/domain';
+import type { IScanCleanupDetectionResult } from '@contracts/scan-cleanup/ipc';
 
 /** A layout verdict below this confidence leaves the page's layout an open question. */
 export const SCAN_CLEANUP_LOW_LAYOUT_CONFIDENCE = 0.6;
@@ -43,7 +43,7 @@ export interface IScanCleanupPageReviewAnswers {
 /** The questions the evidence leaves open once the page's own edits answer theirs. */
 export function resolveScanCleanupPageReviewReasons(
     evidence: Pick<IScanCleanupPageReviewEvidence, 'confidence' | 'textAxis' | 'decisionBasis' | 'cohortConflict'>,
-    answers: IScanCleanupPageReviewAnswers = {layoutChosen: false, rotated: false},
+    answers: IScanCleanupPageReviewAnswers = { layoutChosen: false, rotated: false },
 ): TScanCleanupPageReviewReason[] {
     const reasons: TScanCleanupPageReviewReason[] = [];
     if (!answers.layoutChosen) {
@@ -74,11 +74,11 @@ export function selectScanCleanupPageReviewEvidence(
     const evidence: IScanCleanupPageReviewEvidence = {
         pageNumber: result.pageNumber,
         confidence: result.confidence,
-        ...(result.textAxis === undefined ? {} : {textAxis: result.textAxis}),
-        ...(result.classification === undefined ? {} : {classification: result.classification}),
-        ...(decisionBasis === undefined ? {} : {decisionBasis}),
-        ...(result.cohortConflict === undefined ? {} : {cohortConflict: result.cohortConflict}),
-        ...(result.suggestedKeepHalf === undefined ? {} : {suggestedKeepHalf: result.suggestedKeepHalf}),
+        ...(result.textAxis === undefined ? {} : { textAxis: result.textAxis }),
+        ...(result.classification === undefined ? {} : { classification: result.classification }),
+        ...(decisionBasis === undefined ? {} : { decisionBasis }),
+        ...(result.cohortConflict === undefined ? {} : { cohortConflict: result.cohortConflict }),
+        ...(result.suggestedKeepHalf === undefined ? {} : { suggestedKeepHalf: result.suggestedKeepHalf }),
     };
     return resolveScanCleanupPageReviewReasons(evidence).length === 0 ? null : evidence;
 }

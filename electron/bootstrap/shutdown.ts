@@ -1,6 +1,6 @@
-import type {ILogger} from '@electron/utils/createLogger';
-import {isTimeoutError} from '@contracts/isTimeoutError';
-import {getErrorMessage} from '@electron/utils/error';
+import type { ILogger } from '@electron/utils/createLogger';
+import { isTimeoutError } from '@contracts/isTimeoutError';
+import { getErrorMessage } from '@electron/utils/error';
 
 // Preservation is bounded by the timeout of each preservation step. The cleanup
 // deadline starts only after preservation has settled, so it can never make an
@@ -77,7 +77,7 @@ export function createShutdownCoordinator(options: ICreateShutdownCoordinatorOpt
                 {
                     code: 'MAIN_SHUTDOWN_FAILED',
                 },
-                {deadlineMs: FATAL_SHUTDOWN_FORCE_EXIT_DELAY_MS},
+                { deadlineMs: FATAL_SHUTDOWN_FORCE_EXIT_DELAY_MS },
             );
             fatalShutdownForceTimer = null;
             isQuittingAfterCleanup = true;
@@ -93,8 +93,8 @@ export function createShutdownCoordinator(options: ICreateShutdownCoordinatorOpt
         gracefulQuitForceTimer = setTimeout(() => {
             options.logger.error(
                 'Best-effort shutdown cleanup exceeded deadline; forcing exit',
-                {code: 'MAIN_SHUTDOWN_FAILED'},
-                {deadlineMs: SHUTDOWN_CLEANUP_TIMEOUT_MS + GRACEFUL_QUIT_FORCE_EXIT_DELAY_MS},
+                { code: 'MAIN_SHUTDOWN_FAILED' },
+                { deadlineMs: SHUTDOWN_CLEANUP_TIMEOUT_MS + GRACEFUL_QUIT_FORCE_EXIT_DELAY_MS },
             );
             isQuittingAfterCleanup = true;
             options.app.exit(1);
@@ -113,7 +113,7 @@ export function createShutdownCoordinator(options: ICreateShutdownCoordinatorOpt
                     code: 'MAIN_SHUTDOWN_FAILED',
                     cause: error,
                 },
-                {errorMessage: getErrorMessage(error)},
+                { errorMessage: getErrorMessage(error) },
             );
         }
 
@@ -135,7 +135,7 @@ export function createShutdownCoordinator(options: ICreateShutdownCoordinatorOpt
                         code: 'MAIN_SHUTDOWN_FAILED',
                         cause: error,
                     },
-                    {timeoutMs: SHUTDOWN_CLEANUP_TIMEOUT_MS},
+                    { timeoutMs: SHUTDOWN_CLEANUP_TIMEOUT_MS },
                 );
                 return;
             }
@@ -145,7 +145,7 @@ export function createShutdownCoordinator(options: ICreateShutdownCoordinatorOpt
                     code: 'MAIN_SHUTDOWN_FAILED',
                     cause: error,
                 },
-                {errorMessage: getErrorMessage(error)},
+                { errorMessage: getErrorMessage(error) },
             );
         }
     }
@@ -194,7 +194,7 @@ export function createShutdownCoordinator(options: ICreateShutdownCoordinatorOpt
                         code: 'MAIN_SHUTDOWN_FAILED',
                         cause: error,
                     },
-                    {errorMessage: getErrorMessage(error)},
+                    { errorMessage: getErrorMessage(error) },
                 );
             })
             .then(async () => {
@@ -220,7 +220,7 @@ export function createShutdownCoordinator(options: ICreateShutdownCoordinatorOpt
                                 code: 'MAIN_SHUTDOWN_FAILED',
                                 cause: error,
                             },
-                            {errorMessage: getErrorMessage(error)},
+                            { errorMessage: getErrorMessage(error) },
                         );
                         options.app.quit();
                     }
@@ -251,7 +251,7 @@ export function createShutdownCoordinator(options: ICreateShutdownCoordinatorOpt
             }
 
             isFatalShutdownInProgress = true;
-            options.logger.error(reason, {code: 'MAIN_SHUTDOWN_FAILED'});
+            options.logger.error(reason, { code: 'MAIN_SHUTDOWN_FAILED' });
             if (shutdownContext) {
                 shutdownContext.preserveRecoveryState = true;
                 shutdownContext.reason = 'fatal';
@@ -304,8 +304,8 @@ export function createShutdownCoordinator(options: ICreateShutdownCoordinatorOpt
                 systemShutdownForceTimer = setTimeout(() => {
                     options.logger.error(
                         'System shutdown preservation exceeded deadline; forcing exit with recovery state retained',
-                        {code: 'MAIN_SHUTDOWN_FAILED'},
-                        {timeoutMs: SYSTEM_SHUTDOWN_TIMEOUT_MS},
+                        { code: 'MAIN_SHUTDOWN_FAILED' },
+                        { timeoutMs: SYSTEM_SHUTDOWN_TIMEOUT_MS },
                     );
                     clearGracefulQuitForceTimer();
                     systemShutdownForceTimer = null;

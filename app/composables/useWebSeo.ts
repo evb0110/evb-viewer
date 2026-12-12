@@ -1,5 +1,5 @@
-import {formatWebTitleTemplate} from '@app/utils/appWindowTitle';
-import {LOCALE_CODES} from '@i18n-core';
+import { formatWebTitleTemplate } from '@app/utils/appWindowTitle';
+import { LOCALE_CODES } from '@i18n-core';
 
 interface IUseWebSeoOptions {
     noindex?: boolean;
@@ -29,7 +29,7 @@ function normalizeSiteUrl(siteUrl: string) {
 
 export const useWebSeo = (options: IUseWebSeoOptions = {}) => {
     const runtimeConfig = useRuntimeConfig();
-    const {locale, t} = useTypedI18n();
+    const { locale, t } = useTypedI18n();
 
     const siteUrl = computed(() => {
         const configuredSiteUrl = typeof runtimeConfig.public.siteUrl === 'string' ? runtimeConfig.public.siteUrl.trim() : '';
@@ -67,7 +67,7 @@ export const useWebSeo = (options: IUseWebSeoOptions = {}) => {
     });
 
     useHead(() => ({
-        htmlAttrs: {lang: locale.value},
+        htmlAttrs: { lang: locale.value },
         titleTemplate: (title) => formatWebTitleTemplate(title, t('app.webTitle')),
         link: [
             {
@@ -137,8 +137,8 @@ export const useWebSeo = (options: IUseWebSeoOptions = {}) => {
                           name: t('seo.title'),
                           description: t('seo.description'),
                           url: canonicalUrl.value,
-                          isPartOf: {'@id': `${canonicalUrl.value}#website`},
-                          mainEntity: {'@id': `${canonicalUrl.value}#app`},
+                          isPartOf: { '@id': `${canonicalUrl.value}#website` },
+                          mainEntity: { '@id': `${canonicalUrl.value}#app` },
                           primaryImageOfPage: {
                               '@type': 'ImageObject',
                               url: ogImageUrl.value,

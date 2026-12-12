@@ -1,7 +1,7 @@
-import {isRecord} from '@contracts/runtimeGuards';
+import { isRecord } from '@contracts/runtimeGuards';
 import * as v from 'valibot';
-import type {IsEqual} from 'type-fest';
-import {SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA} from '@contracts/browserPageOpsWriters';
+import type { IsEqual } from 'type-fest';
+import { SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA } from '@contracts/browserPageOpsWriters';
 import {
     SCAN_CLEANUP_BINARIZATION_METHODS,
     SCAN_CLEANUP_CANVAS_POLICIES,
@@ -19,8 +19,8 @@ import {
     SCAN_CLEANUP_KEEP_HALF_SUGGESTION_SCHEMA,
     SCAN_CLEANUP_LAYOUT_DECISION_BASES,
 } from '@contracts/scan-cleanup/domain';
-import type {IScanCleanupPreviewMetadata, IScanCleanupPreviewPageMetadata} from '@contracts/scan-cleanup/ipc';
-import type {IScanCleanupAppliedMargins} from '@contracts/scan-cleanup/geometry';
+import type { IScanCleanupPreviewMetadata, IScanCleanupPreviewPageMetadata } from '@contracts/scan-cleanup/ipc';
+import type { IScanCleanupAppliedMargins } from '@contracts/scan-cleanup/geometry';
 import {
     NATIVE_SCAN_CLEANUP_OUTPUT_MODE_DIAGNOSTICS_SCHEMA,
     NATIVE_SCAN_CLEANUP_SPLIT_DIAGNOSTICS_SCHEMA,
@@ -30,7 +30,7 @@ import {
     type INativeScanCleanupOutputMetadataV3,
     type INativeScanCleanupPageMetadataV3,
 } from '@contracts/scan-cleanup/nativeProtocolV3';
-import type {AnalysisJob, ReconciliationCandidate} from '@contracts/scan-cleanup/nativeWire.generated';
+import type { AnalysisJob, ReconciliationCandidate } from '@contracts/scan-cleanup/nativeWire.generated';
 import {
     SCAN_CLEANUP_PRINT_LANDMARKS_SCHEMA,
     SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_SCHEMA,
@@ -80,7 +80,7 @@ const wireAnalysisJobSchema = v.pipe(
     v.transform((value) => {
         // Serde serializes None as null. The generated TS type represents it by omission.
         if (isRecord(value) && value.documentPrior === null) {
-            const {documentPrior: _omitted, ...job} = value;
+            const { documentPrior: _omitted, ...job } = value;
             return job;
         }
         return value;
@@ -88,7 +88,7 @@ const wireAnalysisJobSchema = v.pipe(
     analysisJobSchema,
 );
 
-const analyzeDetailsSchema = v.pipe(v.string(), v.parseJson(), v.object({reconciliation: v.custom<ReconciliationCandidate>(isRecord)}));
+const analyzeDetailsSchema = v.pipe(v.string(), v.parseJson(), v.object({ reconciliation: v.custom<ReconciliationCandidate>(isRecord) }));
 const planAnalysisDetailsSchema = v.pipe(
     v.string(),
     v.parseJson(),
@@ -97,7 +97,7 @@ const planAnalysisDetailsSchema = v.pipe(
             kind: v.literal('analyze'),
             jobs: v.pipe(v.array(wireAnalysisJobSchema), v.minLength(1)),
         }),
-        v.strictObject({kind: v.literal('finished'), pages: v.array(v.string())}),
+        v.strictObject({ kind: v.literal('finished'), pages: v.array(v.string()) }),
     ]),
 );
 
@@ -233,8 +233,8 @@ const inkConsistencySchema = v.looseObject({
     addedInkPixels: v.message(nonNegativeInteger, 'inkConsistencyDiagnostics.addedInkPixels must be a safe integer >= 0'),
     applied: v.boolean(),
 });
-const splitSeamSchema = v.looseObject({points: pointListSchema(2)});
-const polygonSchema = v.looseObject({points: pointListSchema(3)});
+const splitSeamSchema = v.looseObject({ points: pointListSchema(2) });
+const polygonSchema = v.looseObject({ points: pointListSchema(3) });
 const pdfImagePlacementSchema = v.pipe(
     v.looseObject({
         xPoints: finite,
@@ -282,24 +282,24 @@ const analysisOutputSchema = v.looseObject({
 });
 const splitDiagnosticsArtifactSchema = v.pipe(
     v.unknown(),
-    v.rawCheck(({dataset, addIssue}) => {
+    v.rawCheck(({ dataset, addIssue }) => {
         const value = dataset.value;
         if (!isRecord(value)) {
             return;
         }
         const foldBand = value.foldBand;
         if (!isRecord(foldBand)) {
-            addIssue({message: 'splitDiagnostics.foldBand must be an object'});
+            addIssue({ message: 'splitDiagnostics.foldBand must be an object' });
             return;
         }
         const allowedKeys = foldBand.status === 'measured' ? ['status', 'leftXPx', 'rightXPx'] : ['status', 'reason', 'nominalHalfWidthPx'];
         const unsupported = Object.keys(foldBand).find((key) => !allowedKeys.includes(key));
         if (unsupported !== undefined) {
-            addIssue({message: `splitDiagnostics.foldBand.${unsupported} is not supported`});
+            addIssue({ message: `splitDiagnostics.foldBand.${unsupported} is not supported` });
             return;
         }
         if (foldBand.status === 'unmeasured' && typeof foldBand.reason !== 'string') {
-            addIssue({message: 'splitDiagnostics.foldBand.reason has an unknown discriminant'});
+            addIssue({ message: 'splitDiagnostics.foldBand.reason has an unknown discriminant' });
         }
     }),
     NATIVE_SCAN_CLEANUP_SPLIT_DIAGNOSTICS_SCHEMA,
@@ -600,7 +600,7 @@ function artifactError(issues: ReadonlyArray<v.BaseIssue<unknown>>): string {
 }
 
 function parseArtifact<TOutput>(schema: v.GenericSchema<unknown, TOutput>, value: unknown, artifact: TArtifact): TOutput {
-    const result = v.safeParse(schema, value, {abortEarly: true});
+    const result = v.safeParse(schema, value, { abortEarly: true });
     return result.success ? result.output : fail(artifact, artifactError(result.issues));
 }
 
@@ -632,7 +632,7 @@ export function decodeNativeScanCleanupPageMetadataJson(text: string) {
 }
 
 export function decodeNativeScanCleanupPageResult(pageMetadataJson: string) {
-    return {pageMetadataJson, pageMetadata: decodeNativeScanCleanupPageMetadataJson(pageMetadataJson)};
+    return { pageMetadataJson, pageMetadata: decodeNativeScanCleanupPageMetadataJson(pageMetadataJson) };
 }
 
 export function decodeScanCleanupAnalyzeDetails(detailsJson: string) {
@@ -644,14 +644,14 @@ export function decodeScanCleanupPlanAnalysisDetails(detailsJson: string) {
     if (step.kind === 'analyze') {
         return step;
     }
-    return {kind: step.kind, pages: step.pages.map(decodeNativeScanCleanupPageResult)};
+    return { kind: step.kind, pages: step.pages.map(decodeNativeScanCleanupPageResult) };
 }
 
 export function validateScanCleanupAnalysisJobs(
     jobs: readonly AnalysisJob[],
-    {pageCount, hasAlternateForIndex}: {pageCount: number; hasAlternateForIndex: (index: number) => boolean},
+    { pageCount, hasAlternateForIndex }: { pageCount: number; hasAlternateForIndex: (index: number) => boolean },
 ): void {
-    for (const {index, view} of jobs) {
+    for (const { index, view } of jobs) {
         if (index < 0 || index >= pageCount) {
             fail('analysis plan', `referenced out-of-range page index ${String(index)} for ${String(pageCount)} inputs`);
         }

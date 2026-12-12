@@ -1,6 +1,6 @@
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import type {IPdfSemanticAnchor} from '@contracts/recentReadingView';
-import type {IPdfSearchUtf16Range, ISearchMatchOptions} from '@contracts/search';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
+import type { IPdfSemanticAnchor } from '@contracts/recentReadingView';
+import type { IPdfSearchUtf16Range, ISearchMatchOptions } from '@contracts/search';
 
 export interface IDocumentTextAnchorNavigationOptions {
     text: string;
@@ -54,7 +54,7 @@ export type TDocumentNavigationOutcome =
           readonly kind: 'superseded';
           readonly by: 'command' | 'user-input';
       }
-    | {readonly kind: 'document-ended'}
+    | { readonly kind: 'document-ended' }
     | {
           readonly kind: 'failed';
           readonly reason: string;
@@ -107,7 +107,7 @@ export function createPageNavigationRequest(
         target: {
             kind: 'page',
             page,
-            ...(anchor ? {anchor} : {}),
+            ...(anchor ? { anchor } : {}),
         },
         alignment: 'page-top',
         readiness: 'page-canvas',

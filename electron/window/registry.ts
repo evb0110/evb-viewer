@@ -1,5 +1,5 @@
-import type {BrowserWindow} from 'electron';
-import {onWindowClosed} from '@electron/window/onWindowClosed';
+import type { BrowserWindow } from 'electron';
+import { onWindowClosed } from '@electron/window/onWindowClosed';
 
 type TAppWindowRegistryListener = () => void;
 
@@ -20,7 +20,7 @@ export function onAppWindowRegistryChange(listener: TAppWindowRegistryListener) 
     };
 }
 
-export function registerAppWindow(window: BrowserWindow, options: {setAsMain?: boolean} = {}) {
+export function registerAppWindow(window: BrowserWindow, options: { setAsMain?: boolean } = {}) {
     const previous = appWindows.get(window.id);
     appWindows.set(window.id, window);
 

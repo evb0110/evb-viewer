@@ -2,12 +2,12 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, defineComponent, h, shallowRef, nextTick} from 'vue';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {IDocumentPageSource, IDocumentRenderLease} from '@app/modules/document-viewer/public';
-import type {TDocumentSidebarTab} from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
-import {useDocumentSidebarCapabilitySession} from '@app/modules/document-viewer/sidebar/useDocumentSidebarCapabilitySession';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, defineComponent, h, shallowRef, nextTick } from 'vue';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { IDocumentPageSource, IDocumentRenderLease } from '@app/modules/document-viewer/public';
+import type { TDocumentSidebarTab } from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
+import { useDocumentSidebarCapabilitySession } from '@app/modules/document-viewer/sidebar/useDocumentSidebarCapabilitySession';
 import DocumentSourceSidebar from '@app/modules/workspace-shell/components/DocumentSourceSidebar.vue';
 import {
     createDocumentSearchSessionDouble,
@@ -28,7 +28,7 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
         t: (key: string) => key,
-        locale: {value: 'en'},
+        locale: { value: 'en' },
     }),
 }));
 
@@ -37,9 +37,9 @@ function panelStub(marker: string) {
         default: defineComponent({
             inheritAttrs: false,
             setup:
-                (_props, {slots}) =>
+                (_props, { slots }) =>
                 () =>
-                    h('div', {[marker]: ''}, slots.default?.()),
+                    h('div', { [marker]: '' }, slots.default?.()),
         }),
     };
 }
@@ -83,7 +83,7 @@ vi.mock('@app/components/sidebar/AppSidebarShell.vue', async () => {
             },
             emits: ['update:model-value'],
             setup:
-                (props, {slots}) =>
+                (props, { slots }) =>
                 () =>
                     vue.h(
                         'aside',
@@ -118,8 +118,8 @@ function createSource(capabilities: ICapabilityOptions): IDocumentPageSource {
         kind: 'djvu',
         documentRef: requireDocumentRef('/tmp/test.djvu'),
         pageCount: 2,
-        ...(capabilities.search ? {textProvider: {getPageText: vi.fn(async () => '')}} : {}),
-        ...(capabilities.thumbnails ? {thumbnailProvider: {renderThumbnail: vi.fn(async () => createSurfaceLease())}} : {}),
+        ...(capabilities.search ? { textProvider: { getPageText: vi.fn(async () => '') } } : {}),
+        ...(capabilities.thumbnails ? { thumbnailProvider: { renderThumbnail: vi.fn(async () => createSurfaceLease()) } } : {}),
         getPageMetrics: vi.fn(async () => ({
             widthPoints: 500,
             heightPoints: 700,
@@ -194,13 +194,13 @@ describe('view sidebar capability session projection', () => {
         expect(sidebar.activeTab.value).toBe('search');
         expect(sidebar.sidebarTabs.ready.value).toBe(false);
         expect(sidebar.sidebarTabs.availableTabs.value).toEqual([]);
-        sidebar.pageSource.value = createSource({search: true, thumbnails: true});
+        sidebar.pageSource.value = createSource({ search: true, thumbnails: true });
         await nextTick();
         expect(sidebar.sidebarTabs.ready.value).toBe(true);
         expect(sidebar.sidebarTabs.availableTabs.value).toEqual(['thumbnails', 'search']);
         expect(shell(sidebar.host)?.dataset.shellActiveTab).toBe('search');
         expect(searchPanel(sidebar.host)?.dataset.searchActive).toBe('true');
-        sidebar.pageSource.value = createSource({thumbnails: true});
+        sidebar.pageSource.value = createSource({ thumbnails: true });
         await nextTick();
         expect(sidebar.sidebarTabs.availableTabs.value).toEqual(['thumbnails']);
         expect(shell(sidebar.host)?.dataset.shellActiveTab).toBe('thumbnails');
@@ -209,7 +209,7 @@ describe('view sidebar capability session projection', () => {
     });
 
     it('falls back to an available tab rather than to the unavailable preference', async () => {
-        const sidebar = await mountSidebar(createSource({thumbnails: true}), 'bookmarks');
+        const sidebar = await mountSidebar(createSource({ thumbnails: true }), 'bookmarks');
 
         expect(shell(sidebar.host)?.dataset.shellActiveTab).toBe('thumbnails');
         expect(isVisible(sidebar.host.querySelector('[data-pages-panel-stub]'))).toBe(true);

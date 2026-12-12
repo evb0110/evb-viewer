@@ -1,25 +1,25 @@
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {createAgentOptions} from '@tests/unit/app/modules/workspace-shell/agent/createAgentOptions';
-import {ref, shallowRef} from 'vue';
-import {cast} from '@tests/helpers/cast';
-import {annotationIdForSummary} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
-import {useBookmarkState} from '@app/modules/pdf-viewer/runtime/composables/pdf/useBookmarkState';
-import {useMetadataSession} from '@app/modules/workspace-shell/composables/useMetadataSession';
-import {describe, expect, it, vi} from 'vitest';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
-import {PAGE_LABEL_MAX_NATIVE_START_NUMBER, type IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import type {TPdfViewMode} from '@contracts/shared';
-import {createRangePageSelection, requirePageIndex} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import type {IAnnotationNoteWindowViewModel} from '@app/types/annotationNoteWindow';
-import type {IWorkspacePdfViewerAgentPort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
-import {createDocumentWorkspaceAgent} from '@app/modules/workspace-shell/agent/useDocumentWorkspaceAgent';
-import {createDefaultWorkspaceViewerCapabilities} from '@app/types/workspaceExpose';
-import {createPageLabelModel} from '@app/modules/document-viewer/pageLabels';
-import {requireDocumentInstanceId} from '@contracts/documentInstanceId';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { createAgentOptions } from '@tests/unit/app/modules/workspace-shell/agent/createAgentOptions';
+import { ref, shallowRef } from 'vue';
+import { cast } from '@tests/helpers/cast';
+import { annotationIdForSummary } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
+import { useBookmarkState } from '@app/modules/pdf-viewer/runtime/composables/pdf/useBookmarkState';
+import { useMetadataSession } from '@app/modules/workspace-shell/composables/useMetadataSession';
+import { describe, expect, it, vi } from 'vitest';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
+import { PAGE_LABEL_MAX_NATIVE_START_NUMBER, type IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import type { TPdfViewMode } from '@contracts/shared';
+import { createRangePageSelection, requirePageIndex } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import type { IAnnotationNoteWindowViewModel } from '@app/types/annotationNoteWindow';
+import type { IWorkspacePdfViewerAgentPort } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
+import { createDocumentWorkspaceAgent } from '@app/modules/workspace-shell/agent/useDocumentWorkspaceAgent';
+import { createDefaultWorkspaceViewerCapabilities } from '@app/types/workspaceExpose';
+import { createPageLabelModel } from '@app/modules/document-viewer/pageLabels';
+import { requireDocumentInstanceId } from '@contracts/documentInstanceId';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 
 interface IAgentViewerPortFixture extends IWorkspacePdfViewerAgentPort {
     updateTextMarkupAnnotationColor?: (comment: IAnnotationCommentSummary, color: string) => boolean;
@@ -102,12 +102,12 @@ function createDocumentIdentity(token = 'revision-1', contentRevision = 1): IDoc
 describe('createDocumentWorkspaceAgent', () => {
     it.each([
         ['annotation.open_note', {}],
-        ['annotation.update_note', {text: ''}],
+        ['annotation.update_note', { text: '' }],
     ])('requires a non-blank annotation reference before previewing %s', async (id, extra) => {
         const agent = createDocumentWorkspaceAgent(createAgentOptions());
         for (const ref of [
             {},
-            {stableKey: ''},
+            { stableKey: '' },
             {
                 stableKey: ' \t\n',
                 annotationId: '\u00a0',
@@ -121,7 +121,7 @@ describe('createDocumentWorkspaceAgent', () => {
                         ...ref,
                         ...extra,
                     },
-                    {dryRun: true},
+                    { dryRun: true },
                 ),
             ).rejects.toThrow(/requires at least one non-blank/u);
         }
@@ -143,7 +143,7 @@ describe('createDocumentWorkspaceAgent', () => {
             startNumber: PAGE_LABEL_MAX_NATIVE_START_NUMBER + 1,
             admitted: PAGE_LABEL_MAX_NATIVE_START_NUMBER,
         },
-    ])('admits the same numbering through apply_range and apply_plan: $style $startNumber', async ({style, startNumber, admitted}) => {
+    ])('admits the same numbering through apply_range and apply_plan: $style $startNumber', async ({ style, startNumber, admitted }) => {
         const options = createAgentOptions();
         const agent = createDocumentWorkspaceAgent(options);
         const input = {
@@ -153,21 +153,21 @@ describe('createDocumentWorkspaceAgent', () => {
             startNumber,
         };
         await agent.runAgentAction('page_labels.apply_range', input);
-        const applied = options.pageLabelRanges.value.map((range) => ({...range}));
+        const applied = options.pageLabelRanges.value.map((range) => ({ ...range }));
         expect(applied[0]?.startNumber).toBe(admitted);
-        await agent.runAgentAction('page_labels.apply_plan', {segments: [input]});
+        await agent.runAgentAction('page_labels.apply_plan', { segments: [input] });
         expect(options.pageLabelRanges.value).toEqual(applied);
     });
 
     it('refuses changes with a structured busy result while a job owns the document, and keeps reading and OCR cancel live', async () => {
         const isMutationLocked = ref(true);
-        const options = createAgentOptions({isMutationLocked, canSave: ref(true), canUndo: ref(true)});
-        const {runAgentAction} = createDocumentWorkspaceAgent(options);
+        const options = createAgentOptions({ isMutationLocked, canSave: ref(true), canUndo: ref(true) });
+        const { runAgentAction } = createDocumentWorkspaceAgent(options);
         const refused: Array<[string, Record<string, unknown>]> = [
             ['file.save', {}],
             ['file.save_as', {}],
             ['history.undo', {}],
-            ['page_ops.crop', {pages: [1], margins: {top: 1, right: 1, bottom: 1, left: 1}}],
+            ['page_ops.crop', { pages: [1], margins: { top: 1, right: 1, bottom: 1, left: 1 } }],
             ['export.images', {}],
             ['export.docx', {}],
         ];
@@ -188,14 +188,14 @@ describe('createDocumentWorkspaceAgent', () => {
         expect(options.handleExportImages).not.toHaveBeenCalled();
         expect(options.handleExportDocx).not.toHaveBeenCalled();
 
-        await expect(runAgentAction('ui.toggle_sidebar', {})).resolves.toMatchObject({ok: true, showSidebar: true});
-        await expect(runAgentAction('view.zoom_in', {})).resolves.toMatchObject({ok: true});
+        await expect(runAgentAction('ui.toggle_sidebar', {})).resolves.toMatchObject({ ok: true, showSidebar: true });
+        await expect(runAgentAction('view.zoom_in', {})).resolves.toMatchObject({ ok: true });
         expect(options.handleZoomIn).toHaveBeenCalledOnce();
-        await expect(runAgentAction('ocr.cancel', {})).resolves.toMatchObject({ok: true});
+        await expect(runAgentAction('ocr.cancel', {})).resolves.toMatchObject({ ok: true });
         expect(options.ocr.cancelOcrForAgent).toHaveBeenCalledOnce();
 
         isMutationLocked.value = false;
-        await expect(runAgentAction('export.images', {})).resolves.toMatchObject({ok: true});
+        await expect(runAgentAction('export.images', {})).resolves.toMatchObject({ ok: true });
         expect(options.handleExportImages).toHaveBeenCalledOnce();
     });
 
@@ -208,7 +208,7 @@ describe('createDocumentWorkspaceAgent', () => {
             style: null,
             prefix: 'Cover',
         };
-        await agent.runAgentAction('page_labels.apply_plan', {segments: [range]});
+        await agent.runAgentAction('page_labels.apply_plan', { segments: [range] });
 
         expect(options.pageLabelRanges.value[0]).toMatchObject({
             startPage: 1,
@@ -229,36 +229,36 @@ describe('createDocumentWorkspaceAgent', () => {
                 sidebarTab,
                 bookmarkItems,
                 bookmarksDirty,
-                handleBookmarksChange: ({bookmarks, dirty}) => {
+                handleBookmarksChange: ({ bookmarks, dirty }) => {
                     bookmarkItems.value = bookmarks;
                     bookmarksDirty.value = dirty;
                 },
             }),
         );
 
-        await expect(agent.runAgentAction('missing.action', {}, {dryRun: true})).rejects.toThrow(
+        await expect(agent.runAgentAction('missing.action', {}, { dryRun: true })).rejects.toThrow(
             'Unsupported EVB agent action: missing.action',
         );
-        await expect(agent.runAgentAction('ui.open_sidebar_tab', {tab: 'layers'}, {dryRun: true})).rejects.toThrow(
+        await expect(agent.runAgentAction('ui.open_sidebar_tab', { tab: 'layers' }, { dryRun: true })).rejects.toThrow(
             'ui.open_sidebar_tab requires input.tab',
         );
-        await expect(agent.runAgentAction('view.set_mode', {mode: 'scroll'}, {dryRun: true})).rejects.toThrow(
+        await expect(agent.runAgentAction('view.set_mode', { mode: 'scroll' }, { dryRun: true })).rejects.toThrow(
             'view.set_mode requires input.mode',
         );
-        await expect(agent.runAgentAction('annotation.create_note_at_point', {}, {dryRun: true})).rejects.toThrow(
+        await expect(agent.runAgentAction('annotation.create_note_at_point', {}, { dryRun: true })).rejects.toThrow(
             'annotation.create_note_at_point requires input.pageX and input.pageY',
         );
-        await expect(agent.runAgentAction('page_labels.apply_range', {}, {dryRun: true})).rejects.toThrow(
+        await expect(agent.runAgentAction('page_labels.apply_range', {}, { dryRun: true })).rejects.toThrow(
             'page_labels.apply_range requires a valid one-based page number',
         );
-        await expect(agent.runAgentAction('bookmarks.add_batch', {}, {dryRun: true})).rejects.toThrow(
+        await expect(agent.runAgentAction('bookmarks.add_batch', {}, { dryRun: true })).rejects.toThrow(
             'bookmarks.add_batch requires input.bookmarks or input.items',
         );
-        await expect(agent.runAgentAction('bookmarks.delete_batch', {}, {dryRun: true})).rejects.toThrow(
+        await expect(agent.runAgentAction('bookmarks.delete_batch', {}, { dryRun: true })).rejects.toThrow(
             'bookmarks.delete_batch requires input.paths, input.items with path, or input.path',
         );
 
-        await expect(agent.runAgentAction('ui.open_sidebar_tab', {tab: 'bookmarks'}, {dryRun: true})).resolves.toMatchObject({
+        await expect(agent.runAgentAction('ui.open_sidebar_tab', { tab: 'bookmarks' }, { dryRun: true })).resolves.toMatchObject({
             ok: true,
             actionId: 'ui.open_sidebar_tab',
             dryRun: true,
@@ -268,8 +268,8 @@ describe('createDocumentWorkspaceAgent', () => {
         expect(sidebarTab.value).toBe('annotations');
 
         for (const [id, input] of [
-            ['bookmarks.set_tree', {bookmarks: []}],
-            ['bookmarks.apply_plan', {entries: []}],
+            ['bookmarks.set_tree', { bookmarks: [] }],
+            ['bookmarks.apply_plan', { entries: [] }],
             [
                 'bookmarks.update',
                 {
@@ -278,7 +278,7 @@ describe('createDocumentWorkspaceAgent', () => {
                 },
             ],
         ] as const) {
-            await expect(agent.runAgentAction(id, input, {dryRun: true})).resolves.toMatchObject({
+            await expect(agent.runAgentAction(id, input, { dryRun: true })).resolves.toMatchObject({
                 ok: true,
                 actionId: id,
                 dryRun: true,
@@ -288,7 +288,7 @@ describe('createDocumentWorkspaceAgent', () => {
             expect(bookmarksDirty.value).toBe(false);
         }
 
-        await agent.runAgentAction('bookmarks.set_tree', {bookmarks: []});
+        await agent.runAgentAction('bookmarks.set_tree', { bookmarks: [] });
         expect(bookmarkItems.value).toEqual([]);
         expect(bookmarksDirty.value).toBe(true);
     });
@@ -309,7 +309,7 @@ describe('createDocumentWorkspaceAgent', () => {
             unsupported: true,
             capability: 'continuousScroll',
         });
-        await expect(agent.runAgentAction('view.set_mode', {mode: 'facing'})).resolves.toMatchObject({
+        await expect(agent.runAgentAction('view.set_mode', { mode: 'facing' })).resolves.toMatchObject({
             ok: false,
             unsupported: true,
             capability: 'viewMode',
@@ -436,7 +436,7 @@ describe('createDocumentWorkspaceAgent', () => {
                     label: 'Back Cover',
                 },
             ]),
-            issues: expect.not.arrayContaining([expect.objectContaining({code: 'viewer_page_labels_out_of_sync'})]),
+            issues: expect.not.arrayContaining([expect.objectContaining({ code: 'viewer_page_labels_out_of_sync' })]),
         });
     });
 
@@ -490,7 +490,7 @@ describe('createDocumentWorkspaceAgent', () => {
                     label: '272',
                 },
             ]),
-            issues: expect.arrayContaining([expect.objectContaining({code: 'viewer_page_labels_out_of_sync'})]),
+            issues: expect.arrayContaining([expect.objectContaining({ code: 'viewer_page_labels_out_of_sync' })]),
         });
     });
 
@@ -499,7 +499,7 @@ describe('createDocumentWorkspaceAgent', () => {
         const waitForDocumentOpenSettled = vi.fn(async () => {
             totalPages.value = 3;
         });
-        const handleBookmarksChange = vi.fn(({bookmarks}) => {
+        const handleBookmarksChange = vi.fn(({ bookmarks }) => {
             bookmarkItems.value = bookmarks;
         });
         const bookmarkItems = ref<IPdfBookmarkEntry[]>([]);
@@ -525,7 +525,7 @@ describe('createDocumentWorkspaceAgent', () => {
         ).resolves.toMatchObject({
             ok: true,
             actionId: 'bookmarks.apply_plan',
-            bookmarks: [expect.objectContaining({title: 'Chapter'})],
+            bookmarks: [expect.objectContaining({ title: 'Chapter' })],
         });
         expect(waitForDocumentOpenSettled).toHaveBeenCalledOnce();
         expect(handleBookmarksChange).toHaveBeenCalledOnce();
@@ -558,8 +558,8 @@ describe('createDocumentWorkspaceAgent', () => {
                 items: [],
             },
         ]);
-        const options = createAgentOptions({bookmarkItems});
-        options.handleBookmarksChange = ({bookmarks}) => {
+        const options = createAgentOptions({ bookmarkItems });
+        options.handleBookmarksChange = ({ bookmarks }) => {
             bookmarkItems.value = bookmarks;
         };
         const agent = createDocumentWorkspaceAgent(options);
@@ -599,8 +599,8 @@ describe('createDocumentWorkspaceAgent', () => {
                 },
             },
         ]);
-        const options = createAgentOptions({bookmarkItems});
-        options.handleBookmarksChange = ({bookmarks}) => {
+        const options = createAgentOptions({ bookmarkItems });
+        options.handleBookmarksChange = ({ bookmarks }) => {
             bookmarkItems.value = bookmarks;
         };
         const agent = createDocumentWorkspaceAgent(options);
@@ -628,7 +628,7 @@ describe('createDocumentWorkspaceAgent', () => {
 
     it('adds nested bookmarks with children aliases and pageYRatio anchors', async () => {
         const bookmarkItems = ref<IPdfBookmarkEntry[]>([createBookmark('Lesson 5')]);
-        const handleBookmarksChange = vi.fn(({bookmarks}) => {
+        const handleBookmarksChange = vi.fn(({ bookmarks }) => {
             bookmarkItems.value = bookmarks;
         });
         const agent = createDocumentWorkspaceAgent(
@@ -679,7 +679,7 @@ describe('createDocumentWorkspaceAgent', () => {
                 pageIndex: requirePageIndex(9),
             },
         ]);
-        const handleBookmarksChange = vi.fn(({bookmarks}) => {
+        const handleBookmarksChange = vi.fn(({ bookmarks }) => {
             bookmarkItems.value = bookmarks;
         });
         const agent = createDocumentWorkspaceAgent(
@@ -716,7 +716,7 @@ describe('createDocumentWorkspaceAgent', () => {
             createBookmark('Chapter 2'),
             createBookmark('Chapter 3'),
         ]);
-        const handleBookmarksChange = vi.fn(({bookmarks}) => {
+        const handleBookmarksChange = vi.fn(({ bookmarks }) => {
             bookmarkItems.value = bookmarks;
         });
         const agent = createDocumentWorkspaceAgent(
@@ -734,7 +734,7 @@ describe('createDocumentWorkspaceAgent', () => {
         ).resolves.toMatchObject({
             ok: true,
             actionId: 'bookmarks.delete_batch',
-            bookmarks: [expect.objectContaining({title: 'Chapter 2'})],
+            bookmarks: [expect.objectContaining({ title: 'Chapter 2' })],
         });
 
         expect(bookmarkItems.value).toEqual([createBookmark('Chapter 2')]);
@@ -753,7 +753,7 @@ describe('createDocumentWorkspaceAgent', () => {
             createBookmark('Chapter 2'),
             createBookmark('Chapter 3'),
         ]);
-        const handleBookmarksChange = vi.fn(({bookmarks}) => {
+        const handleBookmarksChange = vi.fn(({ bookmarks }) => {
             bookmarkItems.value = bookmarks;
         });
         const agent = createDocumentWorkspaceAgent(
@@ -803,7 +803,7 @@ describe('createDocumentWorkspaceAgent', () => {
             createBookmark('Chapter 1', [createBookmark('Section 1.1'), createBookmark('Section 1.2')]),
             createBookmark('Chapter 2'),
         ]);
-        const handleBookmarksChange = vi.fn(({bookmarks}) => {
+        const handleBookmarksChange = vi.fn(({ bookmarks }) => {
             bookmarkItems.value = bookmarks;
         });
         const agent = createDocumentWorkspaceAgent(
@@ -852,7 +852,7 @@ describe('createDocumentWorkspaceAgent', () => {
             createBookmark('Chapter 1', [createBookmark('Section 1.1')]),
             createBookmark('Chapter 2'),
         ]);
-        const handleBookmarksChange = vi.fn(({bookmarks}) => {
+        const handleBookmarksChange = vi.fn(({ bookmarks }) => {
             bookmarkItems.value = bookmarks;
         });
         const agent = createDocumentWorkspaceAgent(
@@ -864,7 +864,7 @@ describe('createDocumentWorkspaceAgent', () => {
 
         const initialBookmarks = JSON.parse(JSON.stringify(bookmarkItems.value)) as IPdfBookmarkEntry[];
 
-        await expect(agent.runAgentAction('bookmarks.set_style', {bold: true})).rejects.toThrow(
+        await expect(agent.runAgentAction('bookmarks.set_style', { bold: true })).rejects.toThrow(
             'bookmarks.set_style requires input.paths, input.path, input.items, input.range, input.depth, or input.level.',
         );
         await expect(
@@ -880,7 +880,7 @@ describe('createDocumentWorkspaceAgent', () => {
                 bold: true,
             }),
         ).rejects.toThrow('bookmarks.set_style bookmark path was not found.');
-        await expect(agent.runAgentAction('bookmarks.set_style', {paths: [[0]]})).rejects.toThrow(
+        await expect(agent.runAgentAction('bookmarks.set_style', { paths: [[0]] })).rejects.toThrow(
             'bookmarks.set_style requires at least one of input.bold, input.italic, or input.color.',
         );
         await expect(
@@ -937,7 +937,7 @@ describe('createDocumentWorkspaceAgent', () => {
     });
 
     it('refuses a bookmark write by path once the reader has changed the outline since it was read', async () => {
-        const bookmarkState = useBookmarkState({markDirty: vi.fn()});
+        const bookmarkState = useBookmarkState({ markDirty: vi.fn() });
         const entry = (title: string, pageIndex: number): IPdfBookmarkEntry => ({
             title,
             pageIndex: requirePageIndex(pageIndex),
@@ -958,7 +958,7 @@ describe('createDocumentWorkspaceAgent', () => {
                 totalPages: ref(3),
             }),
         );
-        const read = (await agent.runAgentAction('bookmarks.read', {})) as {revision: number};
+        const read = (await agent.runAgentAction('bookmarks.read', {})) as { revision: number };
 
         // The reader deletes A in the sidebar; path [1] now names C.
         bookmarkState.handleBookmarksChange({
@@ -973,17 +973,17 @@ describe('createDocumentWorkspaceAgent', () => {
         ).rejects.toThrow(/changed since revision/u);
         expect(bookmarkState.bookmarkItems.value.map((bookmark) => bookmark.title)).toEqual(['B', 'C']);
 
-        const reread = (await agent.runAgentAction('bookmarks.read', {})) as {revision: number};
+        const reread = (await agent.runAgentAction('bookmarks.read', {})) as { revision: number };
         const deleted = (await agent.runAgentAction('bookmarks.delete', {
             path: [1],
             revision: reread.revision,
-        })) as {revision: number};
+        })) as { revision: number };
         expect(bookmarkState.bookmarkItems.value.map((bookmark) => bookmark.title)).toEqual(['B']);
         expect(deleted.revision, 'the write returns the revision after it').toBeGreaterThan(reread.revision);
     });
 
     it('refuses a stale preview plan and applies a plan after the reader reviews again', async () => {
-        const bookmarkState = useBookmarkState({markDirty: vi.fn()});
+        const bookmarkState = useBookmarkState({ markDirty: vi.fn() });
         const entry = (title: string, pageIndex: number): IPdfBookmarkEntry => ({
             title,
             pageIndex: requirePageIndex(pageIndex),
@@ -1004,7 +1004,7 @@ describe('createDocumentWorkspaceAgent', () => {
                 totalPages: ref(3),
             }),
         );
-        const plan = (await agent.runAgentAction('bookmarks.preview_tree', {bookmarks: bookmarkState.bookmarkItems.value})) as {
+        const plan = (await agent.runAgentAction('bookmarks.preview_tree', { bookmarks: bookmarkState.bookmarkItems.value })) as {
             revision: number;
             bookmarks: IPdfBookmarkEntry[];
         };
@@ -1019,7 +1019,7 @@ describe('createDocumentWorkspaceAgent', () => {
             }),
         ).rejects.toThrow(/changed since revision/u);
         expect(bookmarkState.bookmarkItems.value.map((bookmark) => bookmark.title)).toEqual(['B', 'C']);
-        const current = (await agent.runAgentAction('bookmarks.preview_tree', {bookmarks: bookmarkState.bookmarkItems.value})) as {
+        const current = (await agent.runAgentAction('bookmarks.preview_tree', { bookmarks: bookmarkState.bookmarkItems.value })) as {
             revision: number;
             bookmarks: IPdfBookmarkEntry[];
         };
@@ -1036,7 +1036,7 @@ describe('createDocumentWorkspaceAgent', () => {
         const bookmarkItems = ref<IPdfBookmarkEntry[]>([]);
         const bookmarksDirty = ref(false);
         const canSave = ref(false);
-        const handleBookmarksChange = vi.fn(({bookmarks, dirty}) => {
+        const handleBookmarksChange = vi.fn(({ bookmarks, dirty }) => {
             bookmarkItems.value = bookmarks;
             bookmarksDirty.value = dirty;
             canSave.value = dirty;
@@ -1101,7 +1101,7 @@ describe('createDocumentWorkspaceAgent', () => {
                     recordDocumentCommit: (revision) => receipts.push(revision),
                 },
             ),
-        ).resolves.toMatchObject({saved: true});
+        ).resolves.toMatchObject({ saved: true });
         expect(receipts).toEqual([committed]);
     });
 
@@ -1133,7 +1133,7 @@ describe('createDocumentWorkspaceAgent', () => {
             createAgentOptions({
                 annotationComments: ref([comment]),
                 updateTextMarkupColorWithHistory,
-                pdfViewerRef: ref(createAgentViewerPort({updateTextMarkupAnnotationColor: rawViewerColorUpdate})),
+                pdfViewerRef: ref(createAgentViewerPort({ updateTextMarkupAnnotationColor: rawViewerColorUpdate })),
             }),
         );
 
@@ -1173,7 +1173,7 @@ describe('createDocumentWorkspaceAgent', () => {
             pendingEditor: true,
         }));
         const agent = createDocumentWorkspaceAgent(
-            createAgentOptions({pdfViewerRef: ref(createAgentViewerPort({createTextMarkupFromText}))}),
+            createAgentOptions({ pdfViewerRef: ref(createAgentViewerPort({ createTextMarkupFromText })) }),
         );
 
         await expect(
@@ -1227,7 +1227,7 @@ describe('createDocumentWorkspaceAgent', () => {
                 updateAnnotationNoteText,
                 pdfViewerRef: ref(
                     createAgentViewerPort({
-                        registerAnnotationHistoryCommand: vi.fn((command: {cmd: () => void; undo: () => void}) => {
+                        registerAnnotationHistoryCommand: vi.fn((command: { cmd: () => void; undo: () => void }) => {
                             historyCommands.push(command);
                         }),
                     }),
@@ -1265,7 +1265,7 @@ describe('createDocumentWorkspaceAgent', () => {
         const replacementHistory: unknown[] = [];
         const originalIdentity = createDocumentIdentity('revision-1', 1);
         const documentIdentity = ref<IDocumentRevisionInfo | null>(originalIdentity);
-        const pdfViewerRef = ref(createAgentViewerPort({registerAnnotationHistoryCommand: (command) => originalHistory.push(command)}));
+        const pdfViewerRef = ref(createAgentViewerPort({ registerAnnotationHistoryCommand: (command) => originalHistory.push(command) }));
         let finishPersist: (saved: boolean) => void = () => undefined;
         const agent = createDocumentWorkspaceAgent(
             createAgentOptions({
@@ -1300,7 +1300,7 @@ describe('createDocumentWorkspaceAgent', () => {
             ...createDocumentIdentity('revision-b', 1),
             documentRef: requireDocumentRef('/tmp/replacement.pdf'),
         };
-        pdfViewerRef.value = createAgentViewerPort({registerAnnotationHistoryCommand: (command) => replacementHistory.push(command)});
+        pdfViewerRef.value = createAgentViewerPort({ registerAnnotationHistoryCommand: (command) => replacementHistory.push(command) });
         finishPersist(true);
 
         await expect(update).rejects.toThrow('Agent command target document changed.');
@@ -1355,7 +1355,7 @@ describe('createDocumentWorkspaceAgent', () => {
             ['page_ops.extract_selected', {}],
             ['page_ops.rotate_cw_selected', {}],
             ['page_ops.rotate_ccw_selected', {}],
-            ['page_ops.insert_pages', {afterPage: 2}],
+            ['page_ops.insert_pages', { afterPage: 2 }],
             [
                 'page_ops.crop',
                 {
@@ -1368,7 +1368,7 @@ describe('createDocumentWorkspaceAgent', () => {
                     },
                 },
             ],
-            ['page_ops.remove_crop', {pages: [1]}],
+            ['page_ops.remove_crop', { pages: [1] }],
         ];
 
         for (const [actionId, input] of blockedActions) {
@@ -1429,8 +1429,8 @@ describe('createDocumentWorkspaceAgent', () => {
                 revision: staleRevision,
             }),
         ).rejects.toThrow(/revision/iu);
-        await expect(agent.runAgentAction('bookmarks.delete', {path: [0]})).rejects.toThrow(/requires input\.revision/iu);
-        await expect(agent.runAgentAction('bookmarks.delete_batch', {paths: [[0]]})).rejects.toThrow(/requires input\.revision/iu);
+        await expect(agent.runAgentAction('bookmarks.delete', { path: [0] })).rejects.toThrow(/requires input\.revision/iu);
+        await expect(agent.runAgentAction('bookmarks.delete_batch', { paths: [[0]] })).rejects.toThrow(/requires input\.revision/iu);
         expect(state.bookmarkItems.value.map((entry) => entry.title)).toEqual(['A', 'B']);
     });
 
@@ -1460,7 +1460,7 @@ describe('createDocumentWorkspaceAgent', () => {
         const agent = createDocumentWorkspaceAgent(
             createAgentOptions({
                 bookmarkItems,
-                handleBookmarksChange: ({bookmarks}) => {
+                handleBookmarksChange: ({ bookmarks }) => {
                     bookmarkItems.value = bookmarks;
                 },
             }),
@@ -1533,7 +1533,7 @@ describe('createDocumentWorkspaceAgent', () => {
 
     it('keeps error issues even when more than 50 warnings precede them in bookmark validation', async () => {
         const entries = [
-            ...Array.from({length: 55}, () => ({
+            ...Array.from({ length: 55 }, () => ({
                 level: 1,
                 title: 'No target',
             })),
@@ -1553,8 +1553,8 @@ describe('createDocumentWorkspaceAgent', () => {
                 page: 1,
             },
         ];
-        const agent = createDocumentWorkspaceAgent(createAgentOptions({totalPages: ref(3)}));
-        const preview = await agent.runAgentAction('bookmarks.preview_tree', {entries});
+        const agent = createDocumentWorkspaceAgent(createAgentOptions({ totalPages: ref(3) }));
+        const preview = await agent.runAgentAction('bookmarks.preview_tree', { entries });
         expect(preview.issues).toEqual(
             expect.arrayContaining([
                 expect.objectContaining({
@@ -1645,7 +1645,7 @@ describe('createDocumentWorkspaceAgent', () => {
                         },
                     ],
                 },
-                {dryRun: true},
+                { dryRun: true },
             ),
         ).rejects.toThrow(/endPage/iu);
 
@@ -1760,10 +1760,10 @@ describe('createDocumentWorkspaceAgent', () => {
             }),
         );
 
-        await expect(agent.runAgentAction('annotation.open_note', {stableKey: shapeComment.stableKey})).rejects.toThrow(
+        await expect(agent.runAgentAction('annotation.open_note', { stableKey: shapeComment.stableKey })).rejects.toThrow(
             /does not support a separate note/iu,
         );
-        await expect(agent.runAgentAction('annotation.open_note', {stableKey: textBoxComment.stableKey})).rejects.toThrow(
+        await expect(agent.runAgentAction('annotation.open_note', { stableKey: textBoxComment.stableKey })).rejects.toThrow(
             /does not support a separate note/iu,
         );
         await expect(
@@ -1783,10 +1783,10 @@ describe('createDocumentWorkspaceAgent', () => {
         });
         expect(handleOpenAnnotationNote).not.toHaveBeenCalled();
         expect(viewerPort.updateAnnotationComment).toHaveBeenCalledWith(
-            expect.objectContaining({stableKey: textBoxComment.stableKey}),
+            expect.objectContaining({ stableKey: textBoxComment.stableKey }),
             'Edited box',
         );
-        await expect(agent.runAgentAction('annotation.delete', {stableKey: shapeComment.stableKey})).rejects.toThrow(
+        await expect(agent.runAgentAction('annotation.delete', { stableKey: shapeComment.stableKey })).rejects.toThrow(
             /could not be deleted/iu,
         );
         await expect(agent.runAgentAction('history.undo', {})).rejects.toThrow(/did not replay/iu);

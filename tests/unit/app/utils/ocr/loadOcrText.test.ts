@@ -1,10 +1,10 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
 const resolveDocumentTextCatalogMock = vi.hoisted(() => vi.fn());
 const resolveDocumentTextCatalogWindowMock = vi.hoisted(() => vi.fn());
-const cancelOcrMock = vi.hoisted(() => vi.fn(async () => ({canceled: true})));
+const cancelOcrMock = vi.hoisted(() => vi.fn(async () => ({ canceled: true })));
 
 const platformApi = createElectronPlatformApiFixture({
     ocr: {
@@ -13,20 +13,20 @@ const platformApi = createElectronPlatformApiFixture({
         resolveDocumentTextCatalogWindow: resolveDocumentTextCatalogWindowMock,
     },
 });
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
-vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: {warn: vi.fn()}}));
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
+vi.mock('@app/utils/browserLogger', () => ({ BrowserLogger: { warn: vi.fn() } }));
 
-const {loadOcrText, prepareDocumentTextCatalogTextPages} = await import('@app/utils/ocr/loadOcrText');
+const { loadOcrText, prepareDocumentTextCatalogTextPages } = await import('@app/utils/ocr/loadOcrText');
 const TEST_DOCUMENT_REVISION = 'revision-token';
 
 describe('loadOcrText', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        cancelOcrMock.mockResolvedValue({canceled: true});
+        cancelOcrMock.mockResolvedValue({ canceled: true });
         resolveDocumentTextCatalogMock.mockResolvedValue({
             documentRevision: TEST_DOCUMENT_REVISION,
             pageCount: 17,
-            pages: Array.from({length: 17}, (_value, index) => ({
+            pages: Array.from({ length: 17 }, (_value, index) => ({
                 pageNumber: index + 1,
                 text: `Page ${index + 1}`,
                 source: 'evb-ocr',
@@ -69,11 +69,11 @@ describe('loadOcrText', () => {
     });
 
     it('reports unreadable pages before and after the first readable window once each', async () => {
-        const unreadable = (pageNumber: number) => ({pageNumber, text: '', textUnavailable: true});
+        const unreadable = (pageNumber: number) => ({ pageNumber, text: '', textUnavailable: true });
         resolveDocumentTextCatalogWindowMock
-            .mockResolvedValueOnce({pages: [unreadable(2)]})
-            .mockResolvedValueOnce({pages: [unreadable(65), {pageNumber: 70, text: 'Readable'}]})
-            .mockResolvedValueOnce({pages: [{pageNumber: 129, text: ''}, unreadable(130)]});
+            .mockResolvedValueOnce({ pages: [unreadable(2)] })
+            .mockResolvedValueOnce({ pages: [unreadable(65), { pageNumber: 70, text: 'Readable' }] })
+            .mockResolvedValueOnce({ pages: [{ pageNumber: 129, text: '' }, unreadable(130)] });
         const missing: number[] = [];
         const pages = await prepareDocumentTextCatalogTextPages(
             requireDocumentRef('/tmp/work.pdf'),
@@ -132,7 +132,7 @@ describe('loadOcrText', () => {
         );
 
         controller.abort(new DOMException('DOCX export was canceled.', 'AbortError'));
-        await expect(preparing).rejects.toMatchObject({name: 'AbortError'});
+        await expect(preparing).rejects.toMatchObject({ name: 'AbortError' });
         expect(cancelOcrMock).toHaveBeenCalledTimes(1);
         expect(cancelOcrMock).toHaveBeenCalledWith(requestId);
 

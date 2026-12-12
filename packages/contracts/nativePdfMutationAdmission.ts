@@ -1,4 +1,4 @@
-import {requireEpochMs} from '@contracts/timestamps';
+import { requireEpochMs } from '@contracts/timestamps';
 
 export const PDF_NATIVE_MUTATION_LIMITS = {
     collectionItems: 100_000,

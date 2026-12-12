@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import {buildScanCleanupSourceMrcForegroundPdfMatrix} from '@evb/scan-cleanup/core/buildScanCleanupSourceMrcForegroundPdfMatrix';
-import type {IRenderedCleanupOutputPage} from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
+import { describe, expect, it } from 'vitest';
+import { buildScanCleanupSourceMrcForegroundPdfMatrix } from '@evb/scan-cleanup/core/buildScanCleanupSourceMrcForegroundPdfMatrix';
+import type { IRenderedCleanupOutputPage } from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
 
 function output(overrides: Partial<IRenderedCleanupOutputPage['metadata']> = {}) {
     return {

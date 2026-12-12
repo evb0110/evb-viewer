@@ -1,15 +1,15 @@
-import {execFile} from 'node:child_process';
-import {copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, mkdirSync, writeFileSync} from 'node:fs';
-import {basename, join, resolve} from 'node:path';
-import {promisify} from 'node:util';
-import {PDFDocument, PDFName, PDFString} from 'pdf-lib';
-import {renderPdfCanvasFidelityMetrics} from '@tests/helpers/renderPdfCanvasFidelityMetrics';
-import {afterEach, describe, expect, it} from 'vitest';
-import type {Page} from 'puppeteer-core';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {activateMenuItemAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {openPdfInApp, waitForActiveDocumentSource, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
+import { execFile } from 'node:child_process';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, mkdirSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
+import { renderPdfCanvasFidelityMetrics } from '@tests/helpers/renderPdfCanvasFidelityMetrics';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { Page } from 'puppeteer-core';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import { startElectronE2ESession, type IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { activateMenuItemAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { openPdfInApp, waitForActiveDocumentSource, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
 
 const execFileAsync = promisify(execFile);
 const TIMEOUT_MS = 120_000;
@@ -20,14 +20,14 @@ const inDialog = (testId: string) => `${DIALOG} [data-testid="${testId}"]`;
 
 /** Opens Optimize PDF from the application menu and waits for its inspection to settle. */
 async function openOptimizeDialog(page: Page) {
-    await activateMenuItemAsUser(page, {id: 'optimize-pdf'});
-    await page.waitForSelector(inDialog('optimize-pdf-dialog'), {visible: true});
+    await activateMenuItemAsUser(page, { id: 'optimize-pdf' });
+    await page.waitForSelector(inDialog('optimize-pdf-dialog'), { visible: true });
     await page.waitForFunction(
         () => {
             const composition = document.querySelector('[data-testid="optimize-pdf-composition"]')?.textContent ?? '';
             return !composition.includes('Analyzing contents');
         },
-        {timeout: TIMEOUT_MS},
+        { timeout: TIMEOUT_MS },
     );
 }
 
@@ -39,7 +39,7 @@ async function choosePresetAsUser(page: Page, preset: string) {
                 item.querySelector('[data-slot="label"]')?.textContent?.trim().startsWith(label),
             ),
         preset,
-        {description: `Optimize PDF preset ${preset}`},
+        { description: `Optimize PDF preset ${preset}` },
     );
     expect(await readSelectedPreset(page)).toBe(preset);
 }
@@ -64,7 +64,7 @@ async function clickDialogButtonAsUser(page: Page, testId: string, description: 
         page,
         (id: string) => document.querySelector<HTMLButtonElement>(`[role="dialog"] [data-testid="${id}"]:not([disabled])`),
         testId,
-        {description},
+        { description },
     );
 }
 
@@ -84,7 +84,7 @@ async function waitForOptimizeOutcome(page: Page): Promise<'ready' | 'notice'> {
             (document.querySelector('[data-testid="optimize-pdf-ready"]') ||
                 document.querySelector('[data-testid="optimize-pdf-notice"]') ||
                 document.querySelector('.app-toast-failure')),
-        {timeout: TIMEOUT_MS},
+        { timeout: TIMEOUT_MS },
     );
     return (await page.$(inDialog('optimize-pdf-ready'))) ? 'ready' : 'notice';
 }
@@ -101,7 +101,7 @@ async function saveCopyAsUser(page: Page) {
             Array.from(document.querySelectorAll('.app-toast')).some(
                 (toast) => toast.textContent?.includes('Optimized PDF saved') || toast.classList.contains('app-toast-failure'),
             ),
-        {timeout: TIMEOUT_MS},
+        { timeout: TIMEOUT_MS },
     );
 }
 
@@ -129,7 +129,7 @@ const readReadySizes = (page: Page) =>
 
 async function listImages(path: string) {
     const pdfimages = resolveExternalPdfOracle('pdfimages');
-    const {stdout} = await execFileAsync(pdfimages, ['-list', path]);
+    const { stdout } = await execFileAsync(pdfimages, ['-list', path]);
     return stdout
         .split('\n')
         .filter((line) => /^\s*\d+\s+\d+\s+image\s/u.test(line))
@@ -208,7 +208,7 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
 
     it('keeps a Figure and its default OFF layer connected after Optimize saves a smaller JPEG copy', async () => {
         const evidence = resolve('.devkit/fixes16/evidence/optimize-semantic');
-        mkdirSync(evidence, {recursive: true});
+        mkdirSync(evidence, { recursive: true });
         const fixturePath = join(evidence, 'semantic-scan.pdf');
         const pdf = await PDFDocument.create();
         const page = pdf.addPage([200, 218]);
@@ -230,7 +230,7 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
                 Alt: PDFString.of('Scan image'),
             }),
         );
-        const parentTree = pdf.context.register(pdf.context.obj({Nums: [0, [figure]]}));
+        const parentTree = pdf.context.register(pdf.context.obj({ Nums: [0, [figure]] }));
         pdf.context.assign(
             root,
             pdf.context.obj({
@@ -243,8 +243,8 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
         page.node.set(
             PDFName.of('Resources'),
             pdf.context.obj({
-                XObject: {Scan: image.ref},
-                Properties: {Hidden: layer},
+                XObject: { Scan: image.ref },
+                Properties: { Hidden: layer },
             }),
         );
         page.node.set(
@@ -254,7 +254,7 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
             ),
         );
         pdf.catalog.set(PDFName.of('StructTreeRoot'), root);
-        pdf.catalog.set(PDFName.of('MarkInfo'), pdf.context.obj({Marked: true}));
+        pdf.catalog.set(PDFName.of('MarkInfo'), pdf.context.obj({ Marked: true }));
         pdf.catalog.set(
             PDFName.of('OCProperties'),
             pdf.context.obj({
@@ -266,10 +266,10 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
             }),
         );
         writeFileSync(fixturePath, await pdf.save());
-        const {page: appPage, inputPath, outputPath} = await openFixture(fixturePath);
+        const { page: appPage, inputPath, outputPath } = await openFixture(fixturePath);
         const original = readFileSync(inputPath);
         await optimizeAsUser(appPage, 'Compact', outputPath);
-        await appPage.screenshot({path: join(evidence, 'saved-hidden-layer.png')});
+        await appPage.screenshot({ path: join(evidence, 'saved-hidden-layer.png') });
         expect(existsSync(outputPath)).toBe(true);
         expect(statSync(outputPath).size).toBeLessThan(original.length);
         await waitForActiveDocumentSource(appPage, outputPath, TIMEOUT_MS);
@@ -296,18 +296,18 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
         // Separate images on every page give the lossy run real work, so it is still running when hidden.
         for (let index = 0; index < 80; index += 1) {
             const image = await pdf.embedJpg(jpeg);
-            pdf.addPage([200, 218]).drawImage(image, {x: 0, y: 0, width: 200, height: 218});
+            pdf.addPage([200, 218]).drawImage(image, { x: 0, y: 0, width: 200, height: 218 });
         }
         writeFileSync(fixturePath, await pdf.save());
-        const {page, outputPath} = await openFixture(fixturePath);
-        rmSync(resolve(fixturePath, '..'), {recursive: true, force: true});
+        const { page, outputPath } = await openFixture(fixturePath);
+        rmSync(resolve(fixturePath, '..'), { recursive: true, force: true });
         const row = '.document-activity-row[data-activity-kind="optimize"]';
         // Measured once the open animation's scale has settled.
         const dialogEdges = () =>
             page.$eval(DIALOG, async (element) => {
                 await Promise.all(element.getAnimations().map((animation) => animation.finished));
                 const rect = element.getBoundingClientRect();
-                return {left: Math.round(rect.left), right: Math.round(rect.right)};
+                return { left: Math.round(rect.left), right: Math.round(rect.right) };
             });
         const tabIsBusy = () => page.evaluate(() => Boolean(document.querySelector('.tab.is-active.is-busy')));
         const activeTabSpinnerContent = () =>
@@ -320,15 +320,15 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
         const edges = await dialogEdges();
         await choosePresetAsUser(page, 'Compact');
         await clickDialogButtonAsUser(page, 'optimize-pdf-submit', 'Optimize in Optimize PDF');
-        await page.waitForSelector(inDialog('optimize-pdf-progress'), {visible: true});
+        await page.waitForSelector(inDialog('optimize-pdf-progress'), { visible: true });
         // While the dialog is open, it owns the progress indicator: no duplicate chip row and no spinning submit button.
         expect(await page.$(row)).toBeNull();
         expect(await page.$(inDialog('optimize-pdf-submit'))).toBeNull();
         expect(await activeTabSpinnerContent()).toBe('none');
 
         await clickDialogButtonAsUser(page, 'optimize-pdf-hide', 'Hide in Optimize PDF');
-        await page.waitForSelector(inDialog('optimize-pdf-dialog'), {hidden: true});
-        await page.waitForSelector(`${row} .document-activity-cancel`, {visible: true, timeout: TIMEOUT_MS});
+        await page.waitForSelector(inDialog('optimize-pdf-dialog'), { hidden: true });
+        await page.waitForSelector(`${row} .document-activity-cancel`, { visible: true, timeout: TIMEOUT_MS });
         expect(await tabIsBusy()).toBe(true);
         expect(await activeTabSpinnerContent(), 'active tab shows no duplicate spinner while its pane chip is visible').toBe('none');
 
@@ -340,31 +340,31 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
                 description: 'Details in the Optimize activity row',
             },
         );
-        await page.waitForSelector(inDialog('optimize-pdf-progress'), {visible: true});
+        await page.waitForSelector(inDialog('optimize-pdf-progress'), { visible: true });
         expect(await dialogEdges()).toEqual(edges);
 
         await page.keyboard.press('Escape');
-        await page.waitForSelector(inDialog('optimize-pdf-dialog'), {hidden: true});
+        await page.waitForSelector(inDialog('optimize-pdf-dialog'), { hidden: true });
         await page.waitForFunction(
             (selector: string) => document.querySelector(selector)?.textContent?.includes('Optimized copy ready') === true,
-            {timeout: TIMEOUT_MS},
+            { timeout: TIMEOUT_MS },
             row,
         );
         expect(await page.$(`${row} .document-activity-cancel`)).toBeNull();
         expect(await tabIsBusy(), 'a ready copy is no running job').toBe(false);
         expect(existsSync(outputPath), 'a hidden run writes nothing').toBe(false);
 
-        await activateMenuItemAsUser(page, {id: 'optimize-pdf'});
-        await page.waitForSelector(inDialog('optimize-pdf-ready'), {visible: true});
+        await activateMenuItemAsUser(page, { id: 'optimize-pdf' });
+        await page.waitForSelector(inDialog('optimize-pdf-ready'), { visible: true });
         expect(await readReadySizes(page)).toMatch(/\d+% smaller/u);
         expect(await page.$(row), 'the open dialog shows its own copy').toBeNull();
         expect(await dialogEdges()).toEqual(edges);
         await clickDialogButtonAsUser(page, 'optimize-pdf-inspect-toggle', 'Inspect sample in Optimize PDF');
         expect(await dialogEdges()).toEqual(edges);
         await clickDialogButtonAsUser(page, 'optimize-pdf-adjust', 'Adjust settings in Optimize PDF');
-        await page.waitForSelector(inDialog('optimize-pdf-submit'), {visible: true});
+        await page.waitForSelector(inDialog('optimize-pdf-submit'), { visible: true });
         expect(await dialogEdges()).toEqual(edges);
-        await page.screenshot({path: join(scratch!, 'optimize-session-adjust.png')});
+        await page.screenshot({ path: join(scratch!, 'optimize-session-adjust.png') });
     });
 
     // T3: emitted PDF bytes remain usable. I1: a no-op gives defined feedback.
@@ -373,10 +373,10 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
     // one-click action switches to High quality and runs it. Neither run writes
     // anything before Save Copy…, and the compact copy is never replaced.
     it('saves a lossless copy of the searchable CCITT scan, then explains why its compact copy cannot shrink further', async () => {
-        const {page, inputPath, outputPath} = await openFixture(SCAN_FIXTURE);
+        const { page, inputPath, outputPath } = await openFixture(SCAN_FIXTURE);
         const original = readFileSync(inputPath);
         const pdftotext = resolveExternalPdfOracle('pdftotext');
-        const {stdout: text} = await execFileAsync(pdftotext, [inputPath, '-']);
+        const { stdout: text } = await execFileAsync(pdftotext, [inputPath, '-']);
         for (const number of [1, 2, 3]) {
             expect(text).toContain(`Synthetic searchable scan page ${number}`);
         }
@@ -404,13 +404,13 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
         const compact = readFileSync(outputPath);
         expect(compact.length).toBeLessThan(original.length);
         expectDisplayedBytes(readySizes.split('→')[1]!, compact.length);
-        const {stdout: compactText} = await execFileAsync(pdftotext, [outputPath, '-']);
+        const { stdout: compactText } = await execFileAsync(pdftotext, [outputPath, '-']);
         for (const number of [1, 2, 3]) {
             expect(compactText).toContain(`Synthetic searchable scan page ${number}`);
         }
         // Lossless keeps every scan at its own pixel size and resolution.
-        expect((await listImages(outputPath)).map(({width, height, bpc, xPpi}) => ({width, height, bpc, xPpi}))).toEqual(
-            sourceImages.map(({width, height, bpc, xPpi}) => ({width, height, bpc, xPpi})),
+        expect((await listImages(outputPath)).map(({ width, height, bpc, xPpi }) => ({ width, height, bpc, xPpi }))).toEqual(
+            sourceImages.map(({ width, height, bpc, xPpi }) => ({ width, height, bpc, xPpi })),
         );
         await waitForActiveDocumentSource(page, outputPath, TIMEOUT_MS);
         await waitForViewerInteractive(page, TIMEOUT_MS);
@@ -438,7 +438,7 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
         expect(await page.$eval(inDialog('optimize-pdf-notice-action'), (element) => element.textContent?.trim())).toBe(
             'Customize settings',
         );
-        await page.screenshot({path: join(scratch!, 'compact-notice.png')});
+        await page.screenshot({ path: join(scratch!, 'compact-notice.png') });
         expect(readFileSync(outputPath)).toEqual(compact);
 
         // Black and white does re-encode these pages: it stages a Ready copy
@@ -448,7 +448,7 @@ describe('Optimize PDF stages a smaller copy and saves it from Save Copy…', ()
         expect(readFileSync(outputPath), 'Optimize opens no Save dialog and writes nothing').toEqual(compact);
         // Closing the dialog discards the staged copy; nothing was saved.
         await page.keyboard.press('Escape');
-        await page.waitForSelector(inDialog('optimize-pdf-dialog'), {hidden: true});
+        await page.waitForSelector(inDialog('optimize-pdf-dialog'), { hidden: true });
         await waitForActiveDocumentSource(page, outputPath);
         expect(readFileSync(outputPath)).toEqual(compact);
         expect(readFileSync(inputPath)).toEqual(original);

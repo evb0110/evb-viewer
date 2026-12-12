@@ -34,7 +34,7 @@
         :key="surface"
         :src="surface"
         class="document-source-viewer__image"
-        :class="{'document-page-visual--committed': visual === 'fresh'}"
+        :class="{ 'document-page-visual--committed': visual === 'fresh' }"
         alt=""
         draggable="false"
         data-testid="document-page-source-image"
@@ -54,12 +54,12 @@
 </template>
 
 <script setup lang="ts">
-import {useTypedI18n} from '@app/composables/useTypedI18n';
-import {formatFailurePresentationDescription, type IFailurePresentation} from '@app/composables/useFailureToast';
-import type {IDocumentSearchMatch} from '@app/modules/document-viewer/search/documentSearch';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
+import { formatFailurePresentationDescription, type IFailurePresentation } from '@app/composables/useFailureToast';
+import type { IDocumentSearchMatch } from '@app/modules/document-viewer/search/documentSearch';
 import DocumentPageSkeleton from '@app/components/document-viewer/DocumentPageSkeleton.vue';
 import DocumentPageSourceSearchLayer from '@app/modules/document-viewer/page-source-renderer/DocumentPageSourceSearchLayer.vue';
-import type {TDocumentPageSourceVisual} from '@app/modules/document-viewer/page-source-renderer/documentPageSourcePresentation';
+import type { TDocumentPageSourceVisual } from '@app/modules/document-viewer/page-source-renderer/documentPageSourcePresentation';
 
 const {
     contentHeight,
@@ -97,7 +97,7 @@ const emit = defineEmits<{
     surfaceError: [surface: string, event: Event];
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 </script>
 
 <style scoped>

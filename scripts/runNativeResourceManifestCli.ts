@@ -1,10 +1,10 @@
-import {getErrorMessage} from '@contracts/getErrorMessage';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 import path from 'node:path';
-import {createRequire} from 'node:module';
-import {fileURLToPath} from 'node:url';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const requireScript = createRequire(import.meta.url);
-const {renderPackagedEntries} = requireScript('./release/generated-release-targets.cjs') as {
+const { renderPackagedEntries } = requireScript('./release/generated-release-targets.cjs') as {
     renderPackagedEntries: (tag: string) => string;
 };
 

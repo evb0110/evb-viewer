@@ -1,9 +1,9 @@
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {encode as encodePng} from 'fast-png';
-import {afterEach, beforeEach, describe, expect, it} from 'vitest';
-import {OcrRasterFormatError, readOcrEngineImage} from '@electron/features/ocr/main/ocrEngineImage';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { encode as encodePng } from 'fast-png';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { OcrRasterFormatError, readOcrEngineImage } from '@electron/features/ocr/main/ocrEngineImage';
 
 describe('readOcrEngineImage', () => {
     let root: string;
@@ -13,7 +13,7 @@ describe('readOcrEngineImage', () => {
     });
 
     afterEach(async () => {
-        await rm(root, {recursive: true, force: true});
+        await rm(root, { recursive: true, force: true });
     });
 
     it.each([
@@ -23,15 +23,15 @@ describe('readOcrEngineImage', () => {
     ])('passes a %s page file to the engine unchanged', async (_format, bytes) => {
         const path = join(root, 'page.pnm');
         await writeFile(path, bytes);
-        const image = await readOcrEngineImage({kind: 'file', path, width: 1, height: 1});
+        const image = await readOcrEngineImage({ kind: 'file', path, width: 1, height: 1 });
         expect(Buffer.from(image)).toEqual(bytes);
     });
 
     it('rejects a PNG page file with a typed error', async () => {
         const path = join(root, 'page.png');
-        await writeFile(path, encodePng({width: 2, height: 1, data: new Uint8Array([0, 255]), channels: 1, depth: 8}));
-        const failure = await readOcrEngineImage({kind: 'file', path, width: 2, height: 1}).catch((error: unknown) => error);
+        await writeFile(path, encodePng({ width: 2, height: 1, data: new Uint8Array([0, 255]), channels: 1, depth: 8 }));
+        const failure = await readOcrEngineImage({ kind: 'file', path, width: 2, height: 1 }).catch((error: unknown) => error);
         expect(failure).toBeInstanceOf(OcrRasterFormatError);
-        expect(failure).toMatchObject({code: 'OCR_RASTER_NOT_PNM', path});
+        expect(failure).toMatchObject({ code: 'OCR_RASTER_NOT_PNM', path });
     });
 });

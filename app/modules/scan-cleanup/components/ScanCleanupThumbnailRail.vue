@@ -7,7 +7,7 @@
         <header class="scan-thumbnail-rail-header">
             <span
                 class="scan-thumbnail-rail-count"
-                :aria-label="t('scanCleanup.pages.count', {count: railPageCount})"
+                :aria-label="t('scanCleanup.pages.count', { count: railPageCount })"
                 >{{ railPageCount }}</span
             >
             <div class="scan-thumbnail-rail-actions">
@@ -64,13 +64,13 @@
         <div
             v-if="!source"
             class="scan-thumbnail-source-state"
-            :class="{'is-error': !sourcePending}"
+            :class="{ 'is-error': !sourcePending }"
             :role="sourcePending ? 'status' : 'alert'"
             :aria-live="sourcePending ? 'polite' : 'assertive'"
         >
             <UIcon
                 :name="sourcePending ? 'i-ph-circle-notch' : 'i-ph-warning-circle'"
-                :class="{'is-spinning': sourcePending}"
+                :class="{ 'is-spinning': sourcePending }"
             />
             <strong>{{ sourcePending ? t('scanCleanup.pages.sourceLoading') : t('scanCleanup.pages.sourceUnavailable') }}</strong>
             <span v-if="!sourcePending">{{ t('scanCleanup.pages.sourceUnavailableHint') }}</span>
@@ -97,7 +97,7 @@
             @go-to-page="handleRowClick"
             @keydown="handleKeydown"
         >
-            <template #overlay="{pageNumber: position}">
+            <template #overlay="{ pageNumber: position }">
                 <template
                     v-for="overlay in [resolveOverlayProjection(position)]"
                     :key="overlay.page"
@@ -122,7 +122,7 @@
                     </div>
                 </template>
             </template>
-            <template #label="{pageNumber: position}">
+            <template #label="{ pageNumber: position }">
                 <template
                     v-for="label in [resolveLabelProjection(position)]"
                     :key="label.page"
@@ -131,7 +131,7 @@
                         <span class="scan-thumbnail-label-row">
                             <span
                                 class="scan-thumbnail-page-number"
-                                :class="{'is-excluded': label.excluded}"
+                                :class="{ 'is-excluded': label.excluded }"
                                 >{{ label.page }}</span
                             >
                             <span class="scan-thumbnail-markers">
@@ -205,13 +205,13 @@ import type {
     TScanCleanupOutputModeSetting,
     TScanCleanupPageOverrides,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {IScanCleanupPageReviewEvidence} from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
-import type {IScanCleanupMatchedSizeReviewEntry} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
-import {resolveScanCleanupEffectiveOutputMode} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {getScanCleanupPageOverride, isScanCleanupPageOverrideInherited} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import type { IScanCleanupPageReviewEvidence } from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
+import type { IScanCleanupMatchedSizeReviewEntry } from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
+import { resolveScanCleanupEffectiveOutputMode } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { getScanCleanupPageOverride, isScanCleanupPageOverrideInherited } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import DocumentThumbnailList from '@app/components/document-viewer/DocumentThumbnailList.vue';
-import type {IDocumentPageSource} from '@app/modules/document-viewer/public';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/public';
 import {
     isScanCleanupPageFlagged,
     resolveScanCleanupPageFindingEvidence,
@@ -293,7 +293,7 @@ const emit = defineEmits<{
     'select-page': [page: number, intent: TScanCleanupSelectionIntent, orderedPages: TScanCleanupOrderedPages];
     'update:excluded': [pages: readonly number[], excluded: boolean];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 // The rows come from the source document, so its page count is the one every
 // row, its order and its override lookup are validated against; while a
 // restored tab reloads, `totalPages` can still describe another state.
@@ -333,7 +333,7 @@ const flaggedPages = computed(() => {
 });
 const flaggedCount = computed(() => flaggedPages.value.length);
 const needsReviewOnly = ref(false);
-const needsReviewLabel = computed(() => t('scanCleanup.pages.needsReview', {count: flaggedCount.value}));
+const needsReviewLabel = computed(() => t('scanCleanup.pages.needsReview', { count: flaggedCount.value }));
 // The count stays whole while the words give way to a narrow rail, wherever
 // the language puts it in the label.
 const needsReviewParts = computed(() => {
@@ -428,7 +428,7 @@ defineExpose({
 });
 
 const railRoot = useTemplateRef<HTMLElement>('railRoot');
-const thumbnailList = useTemplateRef<{revealPage?: (position: number) => Promise<unknown>}>('thumbnailList');
+const thumbnailList = useTemplateRef<{ revealPage?: (position: number) => Promise<unknown> }>('thumbnailList');
 
 // Toggling the filter replaces the rows, and the list keeps its scroll place
 // by position, which now holds another page. Once the list has placed the new
@@ -439,7 +439,7 @@ watch(
         await nextTick();
         await thumbnailList.value?.revealPage?.(leaderPosition.value);
     },
-    {flush: 'post'},
+    { flush: 'post' },
 );
 
 interface IRailFocus {
@@ -482,7 +482,7 @@ function restoreRailFocus(focus: IRailFocus) {
             : focus.control === null
               ? root.querySelector<HTMLElement>(`[data-thumbnail-page="${String(position)}"]`)
               : root.querySelector<HTMLElement>(`[data-rail-control="${focus.control}"][data-rail-page="${String(focus.page)}"]`);
-    (target ?? root.querySelector<HTMLElement>('[role="listbox"]'))?.focus({preventScroll: true});
+    (target ?? root.querySelector<HTMLElement>('[role="listbox"]'))?.focus({ preventScroll: true });
 }
 
 // Rows sit at positions, so when the filtered order shifts, focus inside the
@@ -496,7 +496,7 @@ watch(
             void nextTick(() => restoreRailFocus(focus));
         }
     },
-    {flush: 'pre'},
+    { flush: 'pre' },
 );
 const selectedPositions = computed(() => {
     const positions = new Set<number>();
@@ -612,14 +612,14 @@ function resolveOverlayProjection(position: number) {
     return {
         page,
         containerAttrs: {
-            class: ['scan-thumbnail-overlay', {'is-excluded': override.excluded}],
+            class: ['scan-thumbnail-overlay', { 'is-excluded': override.excluded }],
             'data-page-number': page,
             'data-classification': classificationKind(page),
         },
         includeLabel: label,
         toggleProps: {
             type: 'button' as const,
-            class: ['scan-thumbnail-exclude-toggle', {'is-excluded': override.excluded}],
+            class: ['scan-thumbnail-exclude-toggle', { 'is-excluded': override.excluded }],
             color: 'neutral' as const,
             variant: 'soft' as const,
             size: 'xs' as const,
@@ -647,7 +647,7 @@ function resolveLabelProjection(position: number) {
         customized: isCustomized(override),
         active: isActive,
         activeLabel: isActive
-            ? t(detectionActive ? 'scanCleanup.pages.detectionPending' : 'scanCleanup.pages.processing', {page})
+            ? t(detectionActive ? 'scanCleanup.pages.detectionPending' : 'scanCleanup.pages.processing', { page })
             : undefined,
         processed,
         attentionText: !isActive && !processed ? attentionText(page, override) : '',

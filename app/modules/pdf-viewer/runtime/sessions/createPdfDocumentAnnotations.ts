@@ -1,31 +1,31 @@
-import {parseDocumentRef} from '@contracts/documentRef';
-import type {TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import {recordPdfDocumentOriginalAnnotations} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
-import type {IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes';
+import { parseDocumentRef } from '@contracts/documentRef';
+import type { TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
+import { recordPdfDocumentOriginalAnnotations } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
+import type { IPdfAnnotationParseResult } from '@contracts/pdfAnnotationParseTypes';
 import {
     applyParsedHighlightTextToStore,
     commitPdfAnnotationParseToStore,
 } from '@app/modules/pdf-viewer/runtime/sessions/commitPdfAnnotationParseToStore';
-import {deriveSelectedTextForParsedHighlights} from '@app/modules/pdf-viewer/runtime/sessions/deriveSelectedTextForParsedHighlights';
-import {getDocumentFilesCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {isBrowserFullReadTooLargeError, isBrowserWorkerResetError} from '@app/platform/browser-api/public';
-import type {InjectionKey, Ref} from 'vue';
+import { deriveSelectedTextForParsedHighlights } from '@app/modules/pdf-viewer/runtime/sessions/deriveSelectedTextForParsedHighlights';
+import { getDocumentFilesCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { isBrowserFullReadTooLargeError, isBrowserWorkerResetError } from '@app/platform/browser-api/public';
+import type { InjectionKey, Ref } from 'vue';
 import type {
     IAnnotationCommentSummary,
     IAnnotationEditorState,
     IAnnotationMarkerRect,
     TAnnotationCommentsStatus,
 } from '@app/types/annotations';
-import type {AnnotationEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {compareAnnotationCommentSummaries} from '@app/utils/pdfAnnotationComments';
-import type {TPdfSource} from '@app/types/pdfUi';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
-import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import {usePdfAppAnnotationHistory} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAppAnnotationHistory';
+import type { AnnotationEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { compareAnnotationCommentSummaries } from '@app/utils/pdfAnnotationComments';
+import type { TPdfSource } from '@app/types/pdfUi';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { createStaleRevisionError } from '@contracts/documentMutationErrors';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { usePdfAppAnnotationHistory } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAppAnnotationHistory';
 
 // Pathless sources are keyed by Blob instance because their metadata can collide.
 // The `blob-instance:` prefix avoids collisions with file paths.
@@ -114,8 +114,8 @@ export interface ICreatePdfDocumentAnnotationsOptions {
  * used on its own creates one for itself.
  */
 export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotationsOptions) => {
-    const {t} = useTypedI18n();
-    const {presentNoticeToast} = useFailureToast();
+    const { t } = useTypedI18n();
+    const { presentNoticeToast } = useFailureToast();
     const views = new Set<IPdfDocumentAnnotationsView>();
     const history = usePdfAppAnnotationHistory({
         emitAnnotationState: (state) => {
@@ -151,7 +151,7 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
     const textBoxDraftGenerations = new Map<string, number>();
     const textBoxDraftRects = shallowReactive(new Map<string, IAnnotationMarkerRect>());
     // Every view reads the page groups, summaries and tombstones derived from this one snapshot.
-    const {entities, entitiesByPage} = useAnnotationStoreSnapshot(application);
+    const { entities, entitiesByPage } = useAnnotationStoreSnapshot(application);
     // Canonical summaries rebuild only when the document source, store or entity
     // snapshot changes; compareAnnotationCommentSummaries does not read text, so
     // open FreeText drafts overlay onto this sorted list without re-projecting or
@@ -181,7 +181,7 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
     });
     // A closed document lists nothing; a text box lists the draft a view holds open.
     const comments = computed<IAnnotationCommentSummary[]>(() => {
-        const {rows, textBoxIndexById} = baseComments.value;
+        const { rows, textBoxIndexById } = baseComments.value;
         if (rows.length === 0 || textBoxDrafts.size === 0) {
             return rows;
         }
@@ -213,7 +213,7 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
     );
     // The store and loaded document a read last settled for. A store no read
     // has settled for is loading, not empty; a later read reconciles what it lists.
-    const read = shallowRef<{store: AnnotationStore; document: TPdfDocumentView['pdfDocument']['value']; failed?: boolean} | null>(null);
+    const read = shallowRef<{ store: AnnotationStore; document: TPdfDocumentView['pdfDocument']['value']; failed?: boolean } | null>(null);
     const commentsStatus = computed<TAnnotationCommentsStatus>(() =>
         options.source.value && read.value?.store === application.value.store ? 'ready' : 'loading',
     );
@@ -309,7 +309,7 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
                 if (isCurrent()) {
                     await recordPdfDocumentOriginalAnnotations(document, result, async () => {
                         const workingCopies = getDocumentWorkingCopyCapability();
-                        const {pinDocumentRevision, releasePinnedDocumentRevision} = workingCopies;
+                        const { pinDocumentRevision, releasePinnedDocumentRevision } = workingCopies;
                         if (pinDocumentRevision && releasePinnedDocumentRevision) {
                             // Desktop pins the parsed revision; its bytes are copied only if the document changes.
                             const pinnedRef = await pinDocumentRevision(parsePath, result.documentRevisionToken);
@@ -357,7 +357,7 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
                 void deriveSelectedTextForParsedHighlights({
                     documentSession,
                     result,
-                    transition: {isCurrent},
+                    transition: { isCurrent },
                     signal: abortController.signal,
                 })
                     .then((selectedTextByPdfRef) => {
@@ -406,7 +406,7 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
                 read.value = {
                     store: targetStore,
                     document,
-                    ...(publishFailure ? {failed: true} : {}),
+                    ...(publishFailure ? { failed: true } : {}),
                 };
             }
         });
@@ -440,7 +440,7 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
                 history.clear();
                 reset(documentIdentity.value);
             },
-            {flush: 'sync'},
+            { flush: 'sync' },
         );
     }
     watch(
@@ -451,7 +451,7 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
                 storeRevision = revision;
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     function replaceLoadedDocument(loadedRevision: string | null, duringSave: boolean) {
         const currentRevision = options.documentRevisionToken.value;
@@ -557,14 +557,14 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
          * superseded refuses the write as stale; one that keeps its task (too
          * large to import) moved nothing.
          */
-        async commitPendingDraftsForSave(options: {joinRead?: true} = {}) {
+        async commitPendingDraftsForSave(options: { joinRead?: true } = {}) {
             await Promise.all([...views].map((view) => Promise.resolve(view.commitPendingDraftsForSave())));
             if (textBoxDrafts.size) {
                 throw new Error('Missing required text draft editor');
             }
             const task = options.joinRead ? writerParseTask : null;
             if (task && !(await task.promise) && writerParseTask !== task) {
-                throw createStaleRevisionError({message: 'The annotation re-read did not land'});
+                throw createStaleRevisionError({ message: 'The annotation re-read did not land' });
             }
         },
         /** Adds a viewer; the returned function removes it. */

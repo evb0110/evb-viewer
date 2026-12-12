@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import {resolveDocumentPageSourceSearchHighlights} from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceSearchHighlights';
-import type {IDocumentSearchMatch} from '@app/modules/document-viewer/search/documentSearch';
+import { describe, expect, it } from 'vitest';
+import { resolveDocumentPageSourceSearchHighlights } from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceSearchHighlights';
+import type { IDocumentSearchMatch } from '@app/modules/document-viewer/search/documentSearch';
 
 function createMatch(overrides: Partial<IDocumentSearchMatch> = {}): IDocumentSearchMatch {
     return {
@@ -67,7 +67,7 @@ describe('resolveDocumentPageSourceSearchHighlights', () => {
     });
 
     it('rotates normalized boxes without coupling them to rendered zoom dimensions', () => {
-        const base = createMatch({rotation: 90});
+        const base = createMatch({ rotation: 90 });
         const ninety = resolveDocumentPageSourceSearchHighlights({
             pageNumber: 2,
             results: [base],
@@ -98,8 +98,8 @@ describe('resolveDocumentPageSourceSearchHighlights', () => {
         const highlights = resolveDocumentPageSourceSearchHighlights({
             pageNumber: 2,
             results: [
-                createMatch({words: []}),
-                createMatch({pageWidth: 0}),
+                createMatch({ words: [] }),
+                createMatch({ pageWidth: 0 }),
                 createMatch({
                     words: [
                         {

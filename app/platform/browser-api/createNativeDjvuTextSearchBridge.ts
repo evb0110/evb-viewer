@@ -1,10 +1,10 @@
-import type {IDjvuCapability} from '@contracts/djvuPlatformFeature';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {parseRequestId, type TRequestId} from '@contracts/shared';
-import {isBrowserDocumentRef} from '@app/platform/browserDocumentStore';
-import {getRawElectronPlatformApi} from '@app/utils/electronPlatformBridge';
-import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
-import type {IPagePreviewSource} from '@app/modules/document-viewer/public';
+import type { IDjvuCapability } from '@contracts/djvuPlatformFeature';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { parseRequestId, type TRequestId } from '@contracts/shared';
+import { isBrowserDocumentRef } from '@app/platform/browserDocumentStore';
+import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
+import { PdfCombineCapabilityError } from '@contracts/pdfCombineErrors';
+import type { IPagePreviewSource } from '@app/modules/document-viewer/public';
 
 type TNativeDjvuSearchCapability = Pick<IDjvuCapability, 'cancelTextSearch' | 'onTextSearchProgress' | 'searchText'>;
 type TDocumentSearchRequest = Parameters<NonNullable<IPagePreviewSource['searchText']>>[0];
@@ -22,7 +22,7 @@ function getNativeDjvuSearchCapability(documentRef: TDocumentRef) {
         throw new PdfCombineCapabilityError(
             'native-unavailable',
             `Native DjVu text search capability is unavailable for desktop path: ${documentRef}`,
-            {operation: 'djvu-text-search'},
+            { operation: 'djvu-text-search' },
         );
     }
     return djvu satisfies TNativeDjvuSearchCapability;
@@ -56,13 +56,13 @@ export function createNativeDjvuTextSearchBridge(documentRef: TDocumentRef) {
         const cancel = () => {
             void searchCapability.cancelTextSearch(requestId).catch(() => undefined);
         };
-        request.signal.addEventListener('abort', cancel, {once: true});
+        request.signal.addEventListener('abort', cancel, { once: true });
         try {
             const response = await searchCapability.searchText(documentRef, request.query, {
                 requestId,
                 pageCount: request.pageCount,
                 ...request.matchOptions,
-                ...(request.resultOffset === undefined ? {} : {resultOffset: request.resultOffset}),
+                ...(request.resultOffset === undefined ? {} : { resultOffset: request.resultOffset }),
             });
             request.signal.throwIfAborted();
             return response;

@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {safeJsonParse} from '@contracts/safeJsonParse';
+import { describe, expect, it } from 'vitest';
+import { safeJsonParse } from '@contracts/safeJsonParse';
 
 describe('safeJsonParse', () => {
     it.each([['{"__proto__":{"polluted":true}}'], ['{"constructor":{"prototype":{"polluted":true}}}']])(

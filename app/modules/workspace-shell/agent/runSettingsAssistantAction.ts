@@ -1,5 +1,5 @@
-import type {Ref} from 'vue';
-import {getErrorMessage} from '@app/utils/error';
+import type { Ref } from 'vue';
+import { getErrorMessage } from '@app/utils/error';
 
 export type TSettingsAssistantAction = 'refresh' | 'install' | 'login' | 'cancel' | 'save' | 'import';
 

@@ -8,5 +8,5 @@ export async function opfsFileHandle(path: string, create = false) {
     for (const name of segments.slice(0, -1)) {
         dir = await dir.getDirectoryHandle(name);
     }
-    return dir.getFileHandle(segments.at(-1)!, {create});
+    return dir.getFileHandle(segments.at(-1)!, { create });
 }

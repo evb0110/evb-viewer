@@ -1,10 +1,10 @@
-import type {TDocumentRef} from '@contracts/documentRef';
-import {requireLeaseId} from '@contracts/shared';
-import {isScanCleanupSourceSha256} from '@contracts/scan-cleanup/scanCleanupSettings';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getDocumentFilesCapability} from '@app/utils/platformDocuments';
-import {isDesktopPlatformActive} from '@app/utils/platform';
-import type {InjectionKey, Ref} from 'vue';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { requireLeaseId } from '@contracts/shared';
+import { isScanCleanupSourceSha256 } from '@contracts/scan-cleanup/scanCleanupSettings';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
+import { isDesktopPlatformActive } from '@app/utils/platform';
+import type { InjectionKey, Ref } from 'vue';
 
 /**
  * Where the authoritative hash stands. Desktop document settings are keyed by
@@ -119,7 +119,7 @@ export const useScanCleanupSourceSha256 = (options: IUseScanCleanupSourceSha256O
         () => {
             void refresh();
         },
-        {immediate: true},
+        { immediate: true },
     );
     onScopeDispose(() => {
         generation += 1;

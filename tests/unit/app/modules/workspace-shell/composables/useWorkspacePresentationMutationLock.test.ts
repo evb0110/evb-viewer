@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
-import {describe, expect, it, onTestFinished, vi} from 'vitest';
-import {createApp, ref, shallowRef} from 'vue';
-import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
-import type {TDocumentContext} from '@app/modules/workspace-shell/documentContext';
-import type {TDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
-import {useWorkspacePresentation} from '@app/modules/workspace-shell/composables/useWorkspacePresentation';
-import {createDefaultWorkspaceViewerCapabilities} from '@app/types/workspaceExpose';
-import {cast} from '@tests/helpers/cast';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createApp, ref, shallowRef } from 'vue';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import type { TDocumentContext } from '@app/modules/workspace-shell/documentContext';
+import type { TDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
+import { useWorkspacePresentation } from '@app/modules/workspace-shell/composables/useWorkspacePresentation';
+import { createDefaultWorkspaceViewerCapabilities } from '@app/types/workspaceExpose';
+import { cast } from '@tests/helpers/cast';
 
 /** A presented PDF's workspace, with the owner states the presentation reads. */
 function mountPresentation() {
@@ -39,12 +39,12 @@ function mountPresentation() {
             workingCopyPath: ref('/tmp/presented.pdf'),
             originalPath: ref('/tmp/presented.pdf'),
         },
-        save: {isAnySaving: ref(false)},
-        history: {isHistoryBusy: ref(false)},
+        save: { isAnySaving: ref(false) },
+        history: { isHistoryBusy: ref(false) },
         isOpeningDocument: ref(false),
         isMoving: ref(false),
         isMutationLocked: owners.isMutationLocked,
-        ocr: {isActive: owners.ocrActive},
+        ocr: { isActive: owners.ocrActive },
         pendingDjvuDocumentOpen: ref(false),
         viewerCapabilities: ref({
             ...createDefaultWorkspaceViewerCapabilities(),
@@ -52,14 +52,14 @@ function mountPresentation() {
             repairSave: true,
             optimizePdf: true,
         }),
-        driver: {activeDocumentDriver: ref({view: {showPdfSidebar: true, showDjvuSource: false}})},
-        metadata: {pageLabelState: {pageLabelModel: ref(null), pageLabels: ref(null), pageLabelsResolved: ref(true)}},
+        driver: { activeDocumentDriver: ref({ view: { showPdfSidebar: true, showDjvuSource: false } }) },
+        metadata: { pageLabelState: { pageLabelModel: ref(null), pageLabels: ref(null), pageLabelsResolved: ref(true) } },
     });
     const viewContext = cast<TDocumentViewContext>({
         tabId: 'presented',
         openSurface: createDocumentOpenSurfaceSession(),
-        view: {isLoading: ref(false), showSidebar: ref(true), totalPages: ref(3), currentPage: ref(1)},
-        search: {cleanupSidebarResizeListeners: vi.fn()},
+        view: { isLoading: ref(false), showSidebar: ref(true), totalPages: ref(3), currentPage: ref(1) },
+        search: { cleanupSidebarResizeListeners: vi.fn() },
     });
     let presentation!: ReturnType<typeof useWorkspacePresentation>;
     const app = createApp({
@@ -76,12 +76,12 @@ function mountPresentation() {
         host.remove();
         vi.unstubAllGlobals();
     });
-    return {presentation, owners};
+    return { presentation, owners };
 }
 
 describe('workspace presentation under the mutation lock', () => {
     it('keeps reading controls live while OCR holds the document, and turns off commits and new jobs', () => {
-        const {presentation, owners} = mountPresentation();
+        const { presentation, owners } = mountPresentation();
         expect(presentation.canRepairSave.value).toBe(true);
         expect(presentation.canOptimizePdf.value).toBe(true);
         expect(presentation.ocrActionDisabled.value).toBe(false);
@@ -107,7 +107,7 @@ describe('workspace presentation under the mutation lock', () => {
     });
 
     it('still holds every control while a DjVu converts', () => {
-        const {presentation, owners} = mountPresentation();
+        const { presentation, owners } = mountPresentation();
         owners.isConverting.value = true;
         owners.isMutationLocked.value = true;
         expect(presentation.toolbarDocumentBusyForDisplay.value).toBe(true);

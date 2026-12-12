@@ -1,40 +1,40 @@
-import type {IpcMainEvent, IpcMainInvokeEvent} from 'electron';
-import type {TAgentService} from '@electron/features/agent/public';
-import type {scanCleanupMainBindings} from '@electron/features/scan-cleanup/scanCleanupMainBindings';
-import {DOCUMENTS_CHANNELS} from '@electron/features/documents/contract';
-import {DOCX_EXPORT_STREAM_CHANNELS} from '@contracts/docxExport';
+import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
+import type { TAgentService } from '@electron/features/agent/public';
+import type { scanCleanupMainBindings } from '@electron/features/scan-cleanup/scanCleanupMainBindings';
+import { DOCUMENTS_CHANNELS } from '@electron/features/documents/contract';
+import { DOCX_EXPORT_STREAM_CHANNELS } from '@contracts/docxExport';
 import {
     DOCUMENT_MENU_PLATFORM_FEATURE,
     DOCUMENT_PLATFORM_FEATURES,
     DOCUMENT_RECENT_FILES_PLATFORM_FEATURE,
     DOCUMENT_WINDOW_PLATFORM_FEATURE,
 } from '@contracts/documentsPlatformFeature';
-import {broadcastDocumentRevisionChanged} from '@electron/features/documents/public/documentRevisionEventBridge';
+import { broadcastDocumentRevisionChanged } from '@electron/features/documents/public/documentRevisionEventBridge';
 import {
     documentMenuMainBindings,
     documentRecentFilesMainBindings,
     documentWindowMainBindings,
 } from '@electron/features/documents/public/startScreenMainBindings';
-import {AGENT_PLATFORM_FEATURE} from '@contracts/agentPlatformFeature';
-import {IMAGE_EXPORT_PLATFORM_FEATURE} from '@contracts/imageExportPlatformFeature';
-import {OCR_PLATFORM_FEATURE} from '@contracts/ocrPlatformFeature';
-import {SCAN_CLEANUP_PLATFORM_FEATURE} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
-import {SEARCH_PLATFORM_FEATURE} from '@contracts/searchPlatformFeature';
-import {PAGE_OPS_PLATFORM_FEATURE} from '@contracts/pageOpsPlatformFeature';
-import {SETTINGS_PLATFORM_FEATURE} from '@contracts/settingsPlatformFeature';
-import {SHELL_PLATFORM_FEATURE} from '@contracts/shellPlatformFeature';
-import {UPDATES_PLATFORM_FEATURE} from '@contracts/updatesPlatformFeature';
-import {HOST_PLATFORM_FEATURE} from '@contracts/hostPlatformFeature';
-import {DJVU_PLATFORM_FEATURE} from '@contracts/djvuPlatformFeature';
-import {WINDOW_TABS_PLATFORM_FEATURE} from '@contracts/windowTabsPlatformFeature';
-import type {TAnyDefinedPlatformFeature, TFeatureMainBindings} from '@contracts/platformFeature';
-import type {ICoreIpcHandlerOptions} from '@electron/platform-ipc/registerCoreIpcHandlers';
-import {registerCoreIpcHandlers} from '@electron/platform-ipc/registerCoreIpcHandlers';
-import {RAW_IPC_HANDLER_DESCRIPTORS} from '@electron/platform-ipc/rawIpcRegistration';
-import {createValidatedIpcMainEventRegistrar, createValidatedIpcMainRegistrar} from '@electron/platform-ipc/validatedIpcRegistrar';
-import {onDocumentRevisionChanged} from '@electron/file-access/documentStore';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
+import { AGENT_PLATFORM_FEATURE } from '@contracts/agentPlatformFeature';
+import { IMAGE_EXPORT_PLATFORM_FEATURE } from '@contracts/imageExportPlatformFeature';
+import { OCR_PLATFORM_FEATURE } from '@contracts/ocrPlatformFeature';
+import { SCAN_CLEANUP_PLATFORM_FEATURE } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import { SEARCH_PLATFORM_FEATURE } from '@contracts/searchPlatformFeature';
+import { PAGE_OPS_PLATFORM_FEATURE } from '@contracts/pageOpsPlatformFeature';
+import { SETTINGS_PLATFORM_FEATURE } from '@contracts/settingsPlatformFeature';
+import { SHELL_PLATFORM_FEATURE } from '@contracts/shellPlatformFeature';
+import { UPDATES_PLATFORM_FEATURE } from '@contracts/updatesPlatformFeature';
+import { HOST_PLATFORM_FEATURE } from '@contracts/hostPlatformFeature';
+import { DJVU_PLATFORM_FEATURE } from '@contracts/djvuPlatformFeature';
+import { WINDOW_TABS_PLATFORM_FEATURE } from '@contracts/windowTabsPlatformFeature';
+import type { TAnyDefinedPlatformFeature, TFeatureMainBindings } from '@contracts/platformFeature';
+import type { ICoreIpcHandlerOptions } from '@electron/platform-ipc/registerCoreIpcHandlers';
+import { registerCoreIpcHandlers } from '@electron/platform-ipc/registerCoreIpcHandlers';
+import { RAW_IPC_HANDLER_DESCRIPTORS } from '@electron/platform-ipc/rawIpcRegistration';
+import { createValidatedIpcMainEventRegistrar, createValidatedIpcMainRegistrar } from '@electron/platform-ipc/validatedIpcRegistrar';
+import { onDocumentRevisionChanged } from '@electron/file-access/documentStore';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
 
 export type TLazyMainSubsystem = 'agent' | 'documents' | 'search' | 'djvu' | 'ocr';
 export type TLoadUpdatesModule = () => Promise<typeof import('@electron/updates')>;
@@ -83,7 +83,7 @@ function installPreloadDocumentRevisionBridge(context: IFeatureRegistrationConte
         const reason = `Document revision changed: ${event.reason}`;
         if (context.isSubsystemLoaded?.('ocr')) {
             void import('@electron/features/ocr/public')
-                .then(({cancelOcrJobsForWorkingCopy}) => cancelOcrJobsForWorkingCopy(event.documentRef, reason))
+                .then(({ cancelOcrJobsForWorkingCopy }) => cancelOcrJobsForWorkingCopy(event.documentRef, reason))
                 .catch((error: unknown) => {
                     featureRegistrationLogger.warn('Failed to invalidate OCR on document revision', {
                         errorMessage: getErrorMessage(error),
@@ -92,7 +92,7 @@ function installPreloadDocumentRevisionBridge(context: IFeatureRegistrationConte
         }
         if (context.isSubsystemLoaded?.('search')) {
             void import('@electron/features/search/public')
-                .then(({searchService}) => searchService.cancelRequestsForPdfPath(event.documentRef, reason))
+                .then(({ searchService }) => searchService.cancelRequestsForPdfPath(event.documentRef, reason))
                 .catch((error: unknown) => {
                     featureRegistrationLogger.warn('Failed to invalidate search on document revision', {
                         errorMessage: getErrorMessage(error),
@@ -175,7 +175,7 @@ const scanCleanupDescriptor: TPlatformDescriptor<TScanCleanupMainBindings> = {
     name: 'scan-cleanup',
     feature: SCAN_CLEANUP_PLATFORM_FEATURE,
     create: async () => {
-        const {scanCleanupMainBindings} = await import('@electron/features/scan-cleanup/scanCleanupMainBindings');
+        const { scanCleanupMainBindings } = await import('@electron/features/scan-cleanup/scanCleanupMainBindings');
         return scanCleanupMainBindings;
     },
     disposeBindingKey: 'disposeScanCleanupMainBindings',
@@ -185,27 +185,27 @@ const platformDescriptors: readonly TPlatformDescriptor[] = [
     {
         name: 'agent',
         feature: AGENT_PLATFORM_FEATURE,
-        create: async ({agentService, onSubsystemLoaded}) => {
+        create: async ({ agentService, onSubsystemLoaded }) => {
             onSubsystemLoaded?.('agent');
             if (agentService) {
                 return agentService;
             }
-            const {createAgentService} = await import('@electron/features/agent/public');
+            const { createAgentService } = await import('@electron/features/agent/public');
             return createAgentService();
         },
     },
     {
         name: 'settings',
         feature: SETTINGS_PLATFORM_FEATURE,
-        create: async ({agentService, isSubsystemLoaded}) => {
-            const {createSettingsMainBindings} = await import('@electron/features/settings/createSettingsMainBindings');
+        create: async ({ agentService, isSubsystemLoaded }) => {
+            const { createSettingsMainBindings } = await import('@electron/features/settings/createSettingsMainBindings');
             const shutdownAssistant = agentService
                 ? agentService.shutdownAssistant
                 : async () => {
                       if (isSubsystemLoaded && !isSubsystemLoaded('agent')) {
                           return;
                       }
-                      const {shutdownAgentAssistantIfLoaded} = await import('@electron/features/agent/public');
+                      const { shutdownAgentAssistantIfLoaded } = await import('@electron/features/agent/public');
                       await shutdownAgentAssistantIfLoaded();
                   };
             const bindings = createSettingsMainBindings(shutdownAssistant);
@@ -239,14 +239,14 @@ const platformDescriptors: readonly TPlatformDescriptor[] = [
         name: 'shell',
         feature: SHELL_PLATFORM_FEATURE,
         create: async () => {
-            const {shellMainBindings} = await import('@electron/features/shell/shellMainBindings');
+            const { shellMainBindings } = await import('@electron/features/shell/shellMainBindings');
             return shellMainBindings;
         },
     },
     {
         name: 'updates',
         feature: UPDATES_PLATFORM_FEATURE,
-        create: async ({loadUpdatesModule}) =>
+        create: async ({ loadUpdatesModule }) =>
             (await (loadUpdatesModule ? loadUpdatesModule() : import('@electron/updates'))) satisfies TFeatureMainBindings<
                 typeof UPDATES_PLATFORM_FEATURE,
                 IpcMainInvokeEvent
@@ -256,7 +256,7 @@ const platformDescriptors: readonly TPlatformDescriptor[] = [
         name: 'host',
         feature: HOST_PLATFORM_FEATURE,
         create: async () => {
-            const {hostMainBindings} = await import('@electron/hostEnvironment');
+            const { hostMainBindings } = await import('@electron/hostEnvironment');
             return hostMainBindings;
         },
     },
@@ -264,7 +264,7 @@ const platformDescriptors: readonly TPlatformDescriptor[] = [
         name: 'image-export',
         feature: IMAGE_EXPORT_PLATFORM_FEATURE,
         create: async () => {
-            const {imageExportMainBindings} = await import('@electron/features/image-export/public');
+            const { imageExportMainBindings } = await import('@electron/features/image-export/public');
             return imageExportMainBindings;
         },
     },
@@ -272,16 +272,16 @@ const platformDescriptors: readonly TPlatformDescriptor[] = [
         name: 'page-ops',
         feature: PAGE_OPS_PLATFORM_FEATURE,
         create: async () => {
-            const {pageOpsMainBindings} = await import('@electron/features/page-ops/public');
+            const { pageOpsMainBindings } = await import('@electron/features/page-ops/public');
             return pageOpsMainBindings;
         },
     },
     {
         name: 'ocr',
         feature: OCR_PLATFORM_FEATURE,
-        create: async ({onSubsystemLoaded}) => {
+        create: async ({ onSubsystemLoaded }) => {
             onSubsystemLoaded?.('ocr');
-            const {ocrMainBindings} = await import('@electron/features/ocr/mainBindings');
+            const { ocrMainBindings } = await import('@electron/features/ocr/mainBindings');
             return ocrMainBindings;
         },
     },
@@ -289,18 +289,18 @@ const platformDescriptors: readonly TPlatformDescriptor[] = [
     {
         name: 'search',
         feature: SEARCH_PLATFORM_FEATURE,
-        create: async ({onSubsystemLoaded}) => {
+        create: async ({ onSubsystemLoaded }) => {
             onSubsystemLoaded?.('search');
-            const {prepareSearchMainBindings} = await import('@electron/features/search/public');
+            const { prepareSearchMainBindings } = await import('@electron/features/search/public');
             return prepareSearchMainBindings();
         },
     },
     {
         name: 'djvu',
         feature: DJVU_PLATFORM_FEATURE,
-        create: async ({onSubsystemLoaded}) => {
+        create: async ({ onSubsystemLoaded }) => {
             onSubsystemLoaded?.('djvu');
-            const {default: prepareDjvuMainBindings} = await import('@electron/features/djvu/mainBindings');
+            const { default: prepareDjvuMainBindings } = await import('@electron/features/djvu/mainBindings');
             return prepareDjvuMainBindings();
         },
     },
@@ -319,7 +319,7 @@ const documentDescriptors: readonly TPlatformDescriptor[] = DOCUMENT_PLATFORM_FE
         feature,
         create: startScreenBindings
             ? () => Promise.resolve(startScreenBindings)
-            : async ({onSubsystemLoaded}) => (await loadDocumentsRuntime(onSubsystemLoaded)).module.documentsMainBindings,
+            : async ({ onSubsystemLoaded }) => (await loadDocumentsRuntime(onSubsystemLoaded)).module.documentsMainBindings,
     };
 });
 
@@ -344,7 +344,7 @@ export const FEATURE_REGISTRATION_DESCRIPTORS: readonly IFeatureRegistrationDesc
                     return handler(event, ...args);
                 });
             }
-            const eventRegistrar = createValidatedIpcMainEventRegistrar(ipcMain, {allowedChannels});
+            const eventRegistrar = createValidatedIpcMainEventRegistrar(ipcMain, { allowedChannels });
             eventRegistrar.on(DOCUMENTS_CHANNELS.fileSavePdfDataPort, (event, ...args: unknown[]) => {
                 if (loadedDocumentsRuntime) {
                     loadedDocumentsRuntime.eventHandlers.get(DOCUMENTS_CHANNELS.fileSavePdfDataPort)?.(event, ...args);
@@ -379,5 +379,5 @@ export const FEATURE_REGISTRATION_DESCRIPTORS: readonly IFeatureRegistrationDesc
     ...platformDescriptors,
 ];
 
-export {RAW_IPC_HANDLER_DESCRIPTORS};
-export {platformDescriptors};
+export { RAW_IPC_HANDLER_DESCRIPTORS };
+export { platformDescriptors };

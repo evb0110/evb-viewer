@@ -1,33 +1,33 @@
 // @vitest-environment happy-dom
 
-import {readFileSync} from 'node:fs';
-import {createApp, defineComponent, h, nextTick, ref} from 'vue';
-import {expect, it, onTestFinished} from 'vitest';
+import { readFileSync } from 'node:fs';
+import { createApp, defineComponent, h, nextTick, ref } from 'vue';
+import { expect, it, onTestFinished } from 'vitest';
 import PdfPageDropdown from '@app/modules/pdf-viewer/components/PdfPageDropdown.vue';
 import PdfOpenBatchProgress from '@app/modules/pdf-viewer/components/PdfOpenBatchProgress.vue';
-import {createPageLabelModel} from '@app/modules/document-viewer/pageLabels';
+import { createPageLabelModel } from '@app/modules/document-viewer/pageLabels';
 
 function mount(render: () => ReturnType<typeof h>) {
     const host = document.createElement('div');
     document.body.append(host);
-    const app = createApp({render});
+    const app = createApp({ render });
     app.component(
         'AppTooltip',
         defineComponent({
             inheritAttrs: false,
             setup:
-                (_, {slots}) =>
+                (_, { slots }) =>
                 () =>
                     slots.default?.(),
         }),
     );
-    app.component('UIcon', {setup: () => () => h('span')});
-    app.component('UProgress', {setup: () => () => h('progress')});
+    app.component('UIcon', { setup: () => () => h('span') });
+    app.component('UProgress', { setup: () => () => h('progress') });
     app.component(
         'UButton',
         defineComponent({
-            props: {label: String, icon: String, loading: Boolean},
-            setup: (props) => () => h('button', [props.icon ? h('span', {'data-icon-slot': ''}) : null, props.label]),
+            props: { label: String, icon: String, loading: Boolean },
+            setup: (props) => () => h('button', [props.icon ? h('span', { 'data-icon-slot': '' }) : null, props.label]),
         }),
     );
     app.mount(host);
@@ -42,7 +42,7 @@ it('keeps the page field through loading, a long logical label, and editing', as
     const open = ref(false);
     const totalPages = ref(0);
     const pages: number[] = [];
-    const pageLabels = createPageLabelModel(1200, [{startPage: 1, style: 'D', prefix: 'Appendix-', startNumber: 1}]);
+    const pageLabels = createPageLabelModel(1200, [{ startPage: 1, style: 'D', prefix: 'Appendix-', startNumber: 1 }]);
     const host = mount(() =>
         h(PdfPageDropdown, {
             modelValue: 450,
@@ -77,7 +77,7 @@ it('keeps the page field through loading, a long logical label, and editing', as
     if (input) {
         input.value = 'Appendix-451';
         input.dispatchEvent(new Event('input'));
-        input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter'}));
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
     }
     expect(pages).toEqual([451]);
 });

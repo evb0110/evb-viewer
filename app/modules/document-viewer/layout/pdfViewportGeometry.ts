@@ -1,8 +1,8 @@
-import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import { requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import {clamp} from 'es-toolkit/math';
-import type {IPdfPageLayoutMetrics} from '@app/modules/document-viewer/layout/pdfPageLayoutMetrics';
+import { clamp } from 'es-toolkit/math';
+import type { IPdfPageLayoutMetrics } from '@app/modules/document-viewer/layout/pdfPageLayoutMetrics';
 import {
     getLayoutContentHeight,
     getLayoutContentWidth,
@@ -12,11 +12,11 @@ import {
     getLayoutPhysicalScrollSegment,
     getLayoutRowHeight,
 } from '@app/modules/document-viewer/layout/pdfPageLayoutMetrics';
-import {createLazyIndexedCollection} from '@app/modules/document-viewer/virtualization/pageVirtualization';
+import { createLazyIndexedCollection } from '@app/modules/document-viewer/virtualization/pageVirtualization';
 
-import type {IPdfSemanticAnchor} from '@contracts/recentReadingView';
+import type { IPdfSemanticAnchor } from '@contracts/recentReadingView';
 
-export type {IPdfSemanticAnchor};
+export type { IPdfSemanticAnchor };
 export interface IPdfViewportRect {
     left: number;
     top: number;

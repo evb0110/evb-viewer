@@ -4,8 +4,8 @@ import type {
     TPreparedPdfOptimizeCandidateSave,
     TPreparedPdfOptimizeCopy,
 } from '@contracts/electronApiDocuments';
-import {PDF_SERIALIZED_COMMIT_CALLBACKS_SCHEMA} from '@contracts/electronApiDocuments';
-import {definePlatformFeature, type TPlatformFeatureSchema, type TFeatureEventMap} from '@contracts/platformFeature';
+import { PDF_SERIALIZED_COMMIT_CALLBACKS_SCHEMA } from '@contracts/electronApiDocuments';
+import { definePlatformFeature, type TPlatformFeatureSchema, type TFeatureEventMap } from '@contracts/platformFeature';
 import {
     applyNativeMutationsArgs,
     booleanResult,
@@ -85,14 +85,14 @@ import {
     validationResult,
     writeFileArgs,
 } from '@contracts/documentsPlatformFeatureSchemas';
-import {PDF_NATIVE_PRINT_DIALOG_OPENED_EVENT_SCHEMA} from '@contracts/pdfPathPrintOptions';
-import {parsePdfAnnotationsArgs, pdfAnnotationParseResult} from '@contracts/pdfAnnotationParseSchemas';
-import {pdfValidationPathArgs} from '@contracts/pdfValidationPathArgs';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {isRecord} from '@contracts/runtimeGuards';
-import {PDF_REVISION_OPTIONS_SCHEMA} from '@contracts/documentsPersistenceSchemas';
+import { PDF_NATIVE_PRINT_DIALOG_OPENED_EVENT_SCHEMA } from '@contracts/pdfPathPrintOptions';
+import { parsePdfAnnotationsArgs, pdfAnnotationParseResult } from '@contracts/pdfAnnotationParseSchemas';
+import { pdfValidationPathArgs } from '@contracts/pdfValidationPathArgs';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { isRecord } from '@contracts/runtimeGuards';
+import { PDF_REVISION_OPTIONS_SCHEMA } from '@contracts/documentsPersistenceSchemas';
 import * as v from 'valibot';
-import {RECENT_READING_VIEW_SCHEMA} from '@contracts/recentReadingView';
+import { RECENT_READING_VIEW_SCHEMA } from '@contracts/recentReadingView';
 
 const optionalEverywhere = {
     browser: false,
@@ -150,7 +150,7 @@ function defineIpcMethod<
             method: main,
             context,
         },
-        browser: {method: name},
+        browser: { method: name },
         lazy: 'forwarded',
     } as const;
 }
@@ -167,7 +167,7 @@ function defineLocalMethod<
             args,
             result,
         },
-        browser: {method: name},
+        browser: { method: name },
         lazy: 'forwarded',
     } as const;
 }
@@ -176,7 +176,7 @@ function defineEvent<const TName extends string, const TPayload extends TPlatfor
     return {
         kind: 'event',
         payload,
-        browser: {method: name},
+        browser: { method: name },
         lazy: 'forwarded',
     } as const;
 }
@@ -195,14 +195,14 @@ export const DOCUMENT_PICKER_PLATFORM_FEATURE = definePlatformFeature({
             kind: 'sync',
             args: fileArgs,
             result: documentRefResult,
-            browser: {method: 'getPathForFile'},
+            browser: { method: 'getPathForFile' },
             lazy: 'direct',
         },
         getPathsForFiles: {
             kind: 'sync',
             args: filesArgs,
             result: documentRefArrayResult,
-            browser: {method: 'getPathsForFiles'},
+            browser: { method: 'getPathsForFiles' },
             lazy: 'direct',
         },
         registerFilesForOpen: defineLocalMethod('registerFilesForOpen', 'async', filesArgs, documentRefArrayResult),
@@ -241,7 +241,7 @@ export const DOCUMENT_OPEN_PLATFORM_FEATURE = definePlatformFeature({
             ...electronImplementedOptional,
         },
     },
-    events: {onOpenDocumentDirectBatchProgress: openDocumentBatchProgressEvent},
+    events: { onOpenDocumentDirectBatchProgress: openDocumentBatchProgressEvent },
 });
 
 export const DOCUMENT_WORKING_COPY_PLATFORM_FEATURE = definePlatformFeature({
@@ -360,7 +360,7 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
         getPdfNativePageSizes: {
             ...defineIpcMethod('getPdfNativePageSizes', pageSizesArgs, pageSizesResult, 'getPdfNativePageSizes', 'sender'),
             ...electronImplementedOptional,
-            browser: {method: 'getPdfNativePageSizes'},
+            browser: { method: 'getPdfNativePageSizes' },
         },
         getPdfPageDisplayList: defineIpcMethod(
             'getPdfPageDisplayList',
@@ -410,7 +410,7 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
                 'sender',
             ),
             ...electronImplementedOptional,
-            browser: {method: 'releaseManagedTempFileHandle'},
+            browser: { method: 'releaseManagedTempFileHandle' },
         },
         repairPdf: {
             ...defineIpcMethod('repairPdf', repairPdfArgs, validationResult, 'repairPdf', 'sender'),
@@ -433,7 +433,7 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
         optimizePdfAsCopy: {
             ...defineIpcMethod('optimizePdfAsCopy', optimizeAsCopyArgs, optimizeResult, 'optimizePdfAsCopy', 'sender'),
             ...electronImplementedOptional,
-            browser: {method: 'optimizePdfAsCopy'},
+            browser: { method: 'optimizePdfAsCopy' },
         },
         // Its picker must open inside the submit gesture, so it is called directly.
         prepareOptimizePdfAsCopy: {
@@ -507,7 +507,7 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
                 result: nativeSaveResult,
             },
             ...electronImplementedOptional,
-            browser: {method: 'applyPdfNativeMutationsToWorkingCopy'},
+            browser: { method: 'applyPdfNativeMutationsToWorkingCopy' },
         },
         commitStagedPdfNativeMutations: {
             ...defineIpcMethod(
@@ -518,7 +518,7 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
                 'sender',
             ),
             ...electronImplementedOptional,
-            browser: {method: 'commitStagedPdfNativeMutations'},
+            browser: { method: 'commitStagedPdfNativeMutations' },
         },
         cloneStagedPdfNativeMutationToWorkingCopy: {
             ...defineIpcMethod(
@@ -533,7 +533,7 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
                 result: documentRefResult,
             },
             ...electronImplementedOptional,
-            browser: {method: 'cloneStagedPdfNativeMutationToWorkingCopy'},
+            browser: { method: 'cloneStagedPdfNativeMutationToWorkingCopy' },
         },
         replaceWorkingCopyFromStagedPdfNativeMutation: {
             ...defineIpcMethod(
@@ -548,7 +548,7 @@ export const DOCUMENT_FILES_PLATFORM_FEATURE = definePlatformFeature({
                 result: booleanResult,
             },
             ...electronImplementedOptional,
-            browser: {method: 'replaceWorkingCopyFromStagedPdfNativeMutation'},
+            browser: { method: 'replaceWorkingCopyFromStagedPdfNativeMutation' },
         },
     },
     events: {

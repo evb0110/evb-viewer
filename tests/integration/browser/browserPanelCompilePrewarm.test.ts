@@ -1,17 +1,17 @@
-import {createHash} from 'node:crypto';
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {once} from 'node:events';
-import {mkdtemp, readFile, rm, watch} from 'node:fs/promises';
-import {createServer, get} from 'node:http';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {PDFDocument} from 'pdf-lib';
-import {chromium, type Page} from 'playwright';
-import {describe, it, type ExpectStatic} from 'vitest';
-import {getOcrModelDownloadUrl, OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
-import {PRECOMPILED_WASM_MODULE_MESSAGE_TYPE} from '@contracts/precompiledWasmModule';
-import {lifecycle, openPdfFromChooser, settleActiveOpen} from './documentLifecycleTestHelpers';
-import {showScanCleanupSurface} from './scanCleanupUiTestHelpers';
+import { createHash } from 'node:crypto';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm, watch } from 'node:fs/promises';
+import { createServer, get } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { PDFDocument } from 'pdf-lib';
+import { chromium, type Page } from 'playwright';
+import { describe, it, type ExpectStatic } from 'vitest';
+import { getOcrModelDownloadUrl, OCR_LANGUAGE_MODEL_SHA256 } from '@contracts/ocrLanguages';
+import { PRECOMPILED_WASM_MODULE_MESSAGE_TYPE } from '@contracts/precompiledWasmModule';
+import { lifecycle, openPdfFromChooser, settleActiveOpen } from './documentLifecycleTestHelpers';
+import { showScanCleanupSurface } from './scanCleanupUiTestHelpers';
 
 const modelUrl = getOcrModelDownloadUrl('heb');
 const tesseract = 'evb-tesseract.wasm';
@@ -24,15 +24,15 @@ interface ICdpPacket {
     id?: number;
     method?: string;
     sessionId?: string;
-    error?: {message: string};
+    error?: { message: string };
     params?: {
         sessionId: string;
-        targetInfo: {type: string; url: string};
-        request?: {url: string};
+        targetInfo: { type: string; url: string };
+        request?: { url: string };
         requestId?: string;
         dataLength?: number;
         encodedDataLength?: number;
-        args?: Array<{value?: string}>;
+        args?: Array<{ value?: string }>;
     };
 }
 
@@ -59,7 +59,7 @@ async function readDevToolsActivePort(profile: string) {
         return initial;
     }
     const controller = new AbortController();
-    const watcher = watch(profile, {signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)])});
+    const watcher = watch(profile, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]) });
     try {
         const afterWatch = await tryReadDevToolsActivePort(portFile);
         if (afterWatch) {
@@ -74,7 +74,7 @@ async function readDevToolsActivePort(profile: string) {
         throw new Error(`Chromium profile watcher closed before DevToolsActivePort appeared at ${portFile}`);
     } catch (error) {
         if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
-            throw new Error(`Timed out waiting for Chromium DevToolsActivePort at ${portFile}`, {cause: error});
+            throw new Error(`Timed out waiting for Chromium DevToolsActivePort at ${portFile}`, { cause: error });
         }
         throw error;
     } finally {
@@ -87,7 +87,7 @@ async function traceTargets(profile: string) {
     const [port, endpoint] = await readDevToolsActivePort(profile);
     const socket = new WebSocket(`ws://127.0.0.1:${port}${endpoint}`);
     await once(socket, 'open');
-    const requests = new Map<string, {target: string; url: string; binaryBytes: number; wireBytes: number}>();
+    const requests = new Map<string, { target: string; url: string; binaryBytes: number; wireBytes: number }>();
     const compileCalls = new Map<string, string[]>();
     const liveCompilers = new Set<string>();
     const errors: string[] = [];
@@ -98,11 +98,11 @@ async function traceTargets(profile: string) {
         const id = ++sequence;
         return new Promise<void>((resolveCommand, reject) => {
             pending.set(id, (error) => (error ? reject(new Error(`${method}: ${error}`)) : resolveCommand()));
-            socket.send(JSON.stringify({id, method, params, sessionId}));
+            socket.send(JSON.stringify({ id, method, params, sessionId }));
         });
     }
-    const autoAttach = {autoAttach: true, waitForDebuggerOnStart: true, flatten: true};
-    socket.addEventListener('message', ({data}) => {
+    const autoAttach = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
+    socket.addEventListener('message', ({ data }) => {
         const packet: ICdpPacket = JSON.parse(String(data));
         if (packet.id !== undefined) {
             pending.get(packet.id)?.(packet.error?.message);
@@ -111,7 +111,7 @@ async function traceTargets(profile: string) {
         if (packet.method === 'Target.attachedToTarget' && packet.params) {
             const {
                 sessionId,
-                targetInfo: {type, url},
+                targetInfo: { type, url },
             } = packet.params;
             targets.set(sessionId, url || type);
             void (async () => {
@@ -181,7 +181,7 @@ async function traceTargets(profile: string) {
         }
     });
     await send('Target.setAutoAttach', autoAttach);
-    return {requests: () => [...requests.values()], compileCalls, liveCompilers, errors, close: () => socket.close()};
+    return { requests: () => [...requests.values()], compileCalls, liveCompilers, errors, close: () => socket.close() };
 }
 
 async function fixtureServer(isolated: boolean, expect: ExpectStatic) {
@@ -192,7 +192,7 @@ async function fixtureServer(isolated: boolean, expect: ExpectStatic) {
         const path = req.url ?? '/';
         requests.push(path);
         if (path === '/__models/heb.traineddata') {
-            res.writeHead(200, {'content-type': 'application/octet-stream', 'content-length': model.byteLength});
+            res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': model.byteLength });
             res.end(model);
             return;
         }
@@ -212,12 +212,12 @@ async function fixtureServer(isolated: boolean, expect: ExpectStatic) {
     if (!address || typeof address === 'string') {
         throw new Error('Fixture server has no TCP port');
     }
-    return {origin: `http://127.0.0.1:${address.port}`, requests, close: () => server.close()};
+    return { origin: `http://127.0.0.1:${address.port}`, requests, close: () => server.close() };
 }
 
 interface IModuleProbe {
-    compiled: Array<{path: string; digest: string}>;
-    handedOff: Array<{path: string; digest: string}>;
+    compiled: Array<{ path: string; digest: string }>;
+    handedOff: Array<{ path: string; digest: string }>;
     compilerCreated: number;
     compilerTerminated: number;
     compilerErrors: string[];
@@ -225,8 +225,8 @@ interface IModuleProbe {
 
 async function moduleProbe(page: Page, cold: boolean) {
     await page.addInitScript(
-        ({cold, compileWorker, preloadType}) => {
-            const probe: IModuleProbe = {compiled: [], handedOff: [], compilerCreated: 0, compilerTerminated: 0, compilerErrors: []};
+        ({ cold, compileWorker, preloadType }) => {
+            const probe: IModuleProbe = { compiled: [], handedOff: [], compilerCreated: 0, compilerTerminated: 0, compilerErrors: [] };
             Reflect.set(window, '__panelCompileProbe', probe);
             window.Worker = class extends Worker {
                 private readonly workerUrl: string;
@@ -240,9 +240,9 @@ async function moduleProbe(page: Page, cold: boolean) {
                     this.workerUrl = workerUrl;
                     if (workerUrl.includes(compileWorker)) {
                         probe.compilerCreated += 1;
-                        this.addEventListener('message', ({data}) => {
+                        this.addEventListener('message', ({ data }) => {
                             if (data?.type === preloadType && data.module instanceof WebAssembly.Module) {
-                                probe.compiled.push({path: data.path, digest: data.digest});
+                                probe.compiled.push({ path: data.path, digest: data.digest });
                             }
                         });
                         this.addEventListener('error', (event) => {
@@ -260,13 +260,13 @@ async function moduleProbe(page: Page, cold: boolean) {
 
                 override postMessage(data: unknown, transfer?: Transferable[] | StructuredSerializeOptions) {
                     if (this.workerUrl.includes('browserOcrEngine.worker') && data && Reflect.get(data, 'type') === preloadType) {
-                        probe.handedOff.push({path: Reflect.get(data, 'path'), digest: Reflect.get(data, 'digest')});
+                        probe.handedOff.push({ path: Reflect.get(data, 'path'), digest: Reflect.get(data, 'digest') });
                     }
                     Reflect.apply(super.postMessage, this, [data, transfer ?? []]);
                 }
             };
         },
-        {cold, compileWorker, preloadType: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE},
+        { cold, compileWorker, preloadType: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE },
     );
 }
 
@@ -278,37 +278,37 @@ const readInventory = (page: Page) =>
     });
 
 async function openOcr(page: Page) {
-    await page.getByRole('button', {name: 'OCR', exact: true}).click();
+    await page.getByRole('button', { name: 'OCR', exact: true }).click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByText('English', {exact: true}).waitFor();
+    await dialog.getByText('English', { exact: true }).waitFor();
     return dialog;
 }
 
 async function hebrewScanPdf() {
     const pdf = await PDFDocument.create();
     const scan = await pdf.embedPng(await readFile(resolve('tests/fixtures/browser/rtl-ocr/pointed-hebrew-scan.png')));
-    const {width, height} = scan.scale(1 / 3);
-    pdf.addPage([width, height]).drawImage(scan, {x: 0, y: 0, width, height});
-    return {name: 'hebrew-scan.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save())};
+    const { width, height } = scan.scale(1 / 3);
+    pdf.addPage([width, height]).drawImage(scan, { x: 0, y: 0, width, height });
+    return { name: 'hebrew-scan.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) };
 }
 
 const chrome128 = process.env.EVB_PW12B_CHROME_128;
 const extension = resolve('dist-chrome-extension/unpacked');
 const modes = [
-    {name: 'isolated Web', isolated: true, mv3: false},
-    {name: 'non-isolated local Web', isolated: false, mv3: false},
-    {name: 'Chrome 128 MV3', isolated: true, mv3: true},
+    { name: 'isolated Web', isolated: true, mv3: false },
+    { name: 'non-isolated local Web', isolated: false, mv3: false },
+    { name: 'Chrome 128 MV3', isolated: true, mv3: true },
 ];
 
-async function runTrial({isolated, mv3}: (typeof modes)[number], run: 'unused' | 'cold' | 'warm', expect: ExpectStatic) {
+async function runTrial({ isolated, mv3 }: (typeof modes)[number], run: 'unused' | 'cold' | 'warm', expect: ExpectStatic) {
     const fixture = await fixtureServer(isolated, expect);
     const profile = await mkdtemp(join(tmpdir(), 'pw12b-chromium-'));
     try {
         const context = await chromium.launchPersistentContext(profile, {
             channel: 'chromium',
             headless: true,
-            viewport: {width: 1440, height: 900},
-            ...(mv3 && chrome128 ? {executablePath: chrome128} : {}),
+            viewport: { width: 1440, height: 900 },
+            ...(mv3 && chrome128 ? { executablePath: chrome128 } : {}),
             args: [
                 '--remote-debugging-port=0',
                 ...(mv3 ? [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`] : []),
@@ -347,15 +347,15 @@ async function runTrial({isolated, mv3}: (typeof modes)[number], run: 'unused' |
                 if (run === 'warm') {
                     try {
                         await expect
-                            .poll(async () => (await readProbe(page)).compiled.some(({path}) => path.endsWith(tesseractPath)), {
+                            .poll(async () => (await readProbe(page)).compiled.some(({ path }) => path.endsWith(tesseractPath)), {
                                 timeout: 10_000,
                             })
                             .toBe(true);
                     } catch (error) {
                         const probeState = await readProbe(page).catch(() => null);
                         throw new Error(
-                            `No OCR module returned by the compiler. Probe: ${JSON.stringify(probeState)}. Requests: ${JSON.stringify(trace.requests().filter(({target}) => target.includes(compileWorker)))}. CDP errors: ${JSON.stringify(trace.errors)}`,
-                            {cause: error},
+                            `No OCR module returned by the compiler. Probe: ${JSON.stringify(probeState)}. Requests: ${JSON.stringify(trace.requests().filter(({ target }) => target.includes(compileWorker)))}. CDP errors: ${JSON.stringify(trace.errors)}`,
+                            { cause: error },
                         );
                     }
                     // CDP delivers the compile event separately from the module message in the page.
@@ -363,55 +363,55 @@ async function runTrial({isolated, mv3}: (typeof modes)[number], run: 'unused' |
                 }
 
                 if (run === 'unused') {
-                    await ocr.getByRole('button', {name: 'Close', exact: true}).last().click();
-                    await ocr.waitFor({state: 'hidden'});
-                    await page.getByRole('button', {name: 'Menu', exact: true}).click();
-                    await page.getByRole('menuitem', {name: /^Optimize PDF/u}).click();
-                    const optimize = page.getByRole('dialog', {name: 'Optimize PDF', exact: true});
+                    await ocr.getByRole('button', { name: 'Close', exact: true }).last().click();
+                    await ocr.waitFor({ state: 'hidden' });
+                    await page.getByRole('button', { name: 'Menu', exact: true }).click();
+                    await page.getByRole('menuitem', { name: /^Optimize PDF/u }).click();
+                    const optimize = page.getByRole('dialog', { name: 'Optimize PDF', exact: true });
                     await optimize.waitFor();
                     await optimize
-                        .getByRole('button', {name: /^(Cancel|Close)$/u})
+                        .getByRole('button', { name: /^(Cancel|Close)$/u })
                         .first()
                         .click();
-                    await optimize.waitFor({state: 'hidden'});
+                    await optimize.waitFor({ state: 'hidden' });
                     await showScanCleanupSurface(page);
-                    await page.getByRole('button', {name: 'Back', exact: true}).click();
-                    await page.locator('.scan-cleanup-surface').waitFor({state: 'hidden'});
+                    await page.getByRole('button', { name: 'Back', exact: true }).click();
+                    await page.locator('.scan-cleanup-surface').waitFor({ state: 'hidden' });
                     expect(await readInventory(page)).toEqual(inventory);
-                    expect(trace.requests().filter(({url}) => modelRequest.test(url))).toEqual([]);
+                    expect(trace.requests().filter(({ url }) => modelRequest.test(url))).toEqual([]);
                     expect(fixture.requests.filter((url) => modelRequest.test(url))).toEqual([]);
                 } else {
-                    await ocr.getByText('Hebrew', {exact: true}).click();
-                    await ocr.getByText('English', {exact: true}).click();
-                    await ocr.getByRole('button', {name: /^(Download and start OCR|Start OCR)$/u}).click();
-                    await ocr.waitFor({state: 'hidden'});
+                    await ocr.getByText('Hebrew', { exact: true }).click();
+                    await ocr.getByText('English', { exact: true }).click();
+                    await ocr.getByRole('button', { name: /^(Download and start OCR|Start OCR)$/u }).click();
+                    await ocr.waitFor({ state: 'hidden' });
                     await page.waitForFunction(
                         () =>
                             document.querySelector('.document-activity-row[data-activity-kind="ocr"]') === null &&
                             document.body.innerText.includes('OCR complete - PDF is now searchable'),
                         undefined,
-                        {timeout: 30_000},
+                        { timeout: 30_000 },
                     );
                     expect(
                         trace
                             .requests()
-                            .filter(({url}) => modelRequest.test(url))
-                            .map(({url}) => url),
+                            .filter(({ url }) => modelRequest.test(url))
+                            .map(({ url }) => url),
                     ).toEqual([modelUrl]);
                     expect(fixture.requests.filter((url) => modelRequest.test(url))).toEqual(['/__models/heb.traineddata']);
-                    const {handedOff} = await readProbe(page);
+                    const { handedOff } = await readProbe(page);
                     if (run === 'warm') {
                         const digest = sha256(await readFile(resolve('public/wasm', tesseract)));
-                        expect(handedOff).toEqual([{path: new URL(tesseractPath, origin).href, digest}]);
+                        expect(handedOff).toEqual([{ path: new URL(tesseractPath, origin).href, digest }]);
                         expect(
                             trace
                                 .requests()
-                                .filter(({url}) => url.endsWith(tesseractPath))
-                                .map(({target}) => target),
+                                .filter(({ url }) => url.endsWith(tesseractPath))
+                                .map(({ target }) => target),
                         ).toEqual([expect.stringContaining(compileWorker)]);
-                        const search = page.getByRole('tab', {name: 'Search', exact: true});
+                        const search = page.getByRole('tab', { name: 'Search', exact: true });
                         if (!(await search.isVisible())) {
-                            await page.getByRole('button', {name: 'Toggle Sidebar', exact: true}).click();
+                            await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
                         }
                         await search.click();
                         const input = page.locator('.document-search-bar input:visible').first();
@@ -423,8 +423,8 @@ async function runTrial({isolated, mv3}: (typeof modes)[number], run: 'unused' |
                         expect(
                             trace
                                 .requests()
-                                .filter(({url}) => url.endsWith(tesseractPath))
-                                .map(({target}) => target),
+                                .filter(({ url }) => url.endsWith(tesseractPath))
+                                .map(({ target }) => target),
                         ).toEqual([expect.stringContaining('browserOcrEngine.worker')]);
                     }
                 }
@@ -434,9 +434,9 @@ async function runTrial({isolated, mv3}: (typeof modes)[number], run: 'unused' |
                 }
                 const speculativeTransfers = trace
                     .requests()
-                    .filter(({target, url}) => target.includes(compileWorker) && new URL(url).pathname.endsWith('.wasm'));
-                expect(new Set(speculativeTransfers.map(({url}) => url)).size).toBe(speculativeTransfers.length);
-                for (const {url, binaryBytes, wireBytes} of speculativeTransfers) {
+                    .filter(({ target, url }) => target.includes(compileWorker) && new URL(url).pathname.endsWith('.wasm'));
+                expect(new Set(speculativeTransfers.map(({ url }) => url)).size).toBe(speculativeTransfers.length);
+                for (const { url, binaryBytes, wireBytes } of speculativeTransfers) {
                     expect(url.startsWith(new URL('/wasm/', origin).href)).toBe(true);
                     expect(binaryBytes).toBeLessThanOrEqual(4 * 1024 * 1024);
                     expect(wireBytes).toBeLessThanOrEqual(4 * 1024 * 1024);
@@ -450,7 +450,7 @@ async function runTrial({isolated, mv3}: (typeof modes)[number], run: 'unused' |
         }
     } finally {
         fixture.close();
-        await rm(profile, {recursive: true, force: true});
+        await rm(profile, { recursive: true, force: true });
     }
 }
 
@@ -477,13 +477,13 @@ describe('browser tool panel compile prewarm', () => {
     for (const mode of modes) {
         it.skipIf(mode.mv3 && !chrome128).concurrent(
             `opens and closes all panels with empty OCR CacheStorage in ${mode.name}`,
-            ({expect}) => runBoundedTrial(mode, 'unused', expect),
+            ({ expect }) => runBoundedTrial(mode, 'unused', expect),
         );
     }
-    it.concurrent('downloads the pinned OCR model and compiles in the engine only when asked in a cold profile', ({expect}) =>
+    it.concurrent('downloads the pinned OCR model and compiles in the engine only when asked in a cold profile', ({ expect }) =>
         runBoundedTrial(modes[0]!, 'cold', expect),
     );
-    it.concurrent('uses the worker-produced module with its exact digest on a real OCR run', ({expect}) =>
+    it.concurrent('uses the worker-produced module with its exact digest on a real OCR run', ({ expect }) =>
         runBoundedTrial(modes[0]!, 'warm', expect),
     );
 });

@@ -1,14 +1,14 @@
-import {createHash} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {PDFDocument, StandardFonts} from 'pdf-lib';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IPdfOptimizeProgress} from '@contracts/electronApiDocuments';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {createRequestId} from '@contracts/shared';
-import {tryRunBrowserPageOpsWithWasm, isBrowserPageOpsWasmFailure} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
-import type {IRecompressImagesInstructions, IReplacePageImagesInstructions} from '@contracts/browserPageOpsWriters';
-import type {TPdfViewerQuery} from '@contracts/pdfViewerData';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IPdfOptimizeProgress } from '@contracts/electronApiDocuments';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { createRequestId } from '@contracts/shared';
+import { tryRunBrowserPageOpsWithWasm, isBrowserPageOpsWasmFailure } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
+import type { IRecompressImagesInstructions, IReplacePageImagesInstructions } from '@contracts/browserPageOpsWriters';
+import type { TPdfViewerQuery } from '@contracts/pdfViewerData';
 
 const NativeWebAssembly = WebAssembly;
 
@@ -46,7 +46,7 @@ const syncBlobs = vi.hoisted(() => {
             return blob.content.slice().buffer;
         }
     }
-    return {SyncBlob, SyncReader};
+    return { SyncBlob, SyncReader };
 });
 
 /** An image pass as the page-ops worker runs it: host-file operation 36 or 37 over Blobs, the revision in memory. */
@@ -57,7 +57,7 @@ async function runAppendedRevision(
     instructions: unknown,
 ) {
     const engine = await import('@app/platform/browser/pdfPageEngine');
-    const {OPERATION_CODES} = await import('@contracts/browserPageOpsWasm.generated');
+    const { OPERATION_CODES } = await import('@contracts/browserPageOpsWasm.generated');
     const toSync = async (blob: Blob) => new syncBlobs.SyncBlob(new Uint8Array(await blob.arrayBuffer()));
     const request = {
         operation: OPERATION_CODES[operation],
@@ -72,7 +72,7 @@ async function runAppendedRevision(
         if (isBrowserPageOpsWasmFailure(result)) {
             throw new Error(result.error.message);
         }
-        return {status: 'written', ...result, data: sink.finish(result.length)!.slice(0, result.length)};
+        return { status: 'written', ...result, data: sink.finish(result.length)!.slice(0, result.length) };
     } finally {
         vi.stubGlobal('FileReaderSync', undefined);
     }
@@ -81,7 +81,7 @@ async function runAppendedRevision(
 // A store without files: each document holds the bytes its writer returns.
 vi.mock('@app/platform/browserDocumentStore', () => ({
     browserDocumentStore: {
-        readableRevision: async () => ({blob: new Blob([state.sourceBytes as Uint8Array<ArrayBuffer>]), token: 'rev-1'}),
+        readableRevision: async () => ({ blob: new Blob([state.sourceBytes as Uint8Array<ArrayBuffer>]), token: 'rev-1' }),
         assertDocumentRevisionCurrent: async () => undefined,
         getSourceRef: async () => requireDocumentRef('/browser/source.pdf'),
         keepsFiles: async () => false,
@@ -101,7 +101,7 @@ vi.mock('@app/platform/browserDocumentStore', () => ({
 }));
 
 vi.mock('@app/platform/browser/browserStagedArtifact', () => ({
-    createBrowserStoreStagedArtifact: async () => ({kind: 'staged'}),
+    createBrowserStoreStagedArtifact: async () => ({ kind: 'staged' }),
 }));
 
 const unsignedConformance = vi.hoisted(() => ({
@@ -132,7 +132,7 @@ vi.mock('@app/platform/browser-api/browserSaveTargets', () => ({
 // This test's qpdf keeps its input: the rewrite is the document with every appended revision.
 vi.mock('@app/platform/browser-api/browserQpdfEngineClient', () => ({
     runBrowserQpdfOptimizeRewrite: async (input: Blob) => {
-        return {exitCode: 0, stdout: '', stderr: '', output: new Uint8Array(await input.arrayBuffer())};
+        return { exitCode: 0, stdout: '', stderr: '', output: new Uint8Array(await input.arrayBuffer()) };
     },
 }));
 
@@ -145,7 +145,7 @@ vi.mock('@app/platform/browser-api/documentsMenuCapability', () => ({
 vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
     runBrowserPageOpsWorkerRequest: async (
         type: 'readViewerData' | 'decodePageImage',
-        payload: {source: Blob; query?: TPdfViewerQuery; request?: unknown},
+        payload: { source: Blob; query?: TPdfViewerQuery; request?: unknown },
     ) => {
         if (type === 'readViewerData' && payload.query?.kind === 'document') {
             state.documentOpenedCount += 1;
@@ -157,9 +157,9 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
         vi.stubGlobal('FileReaderSync', syncBlobs.SyncReader);
         try {
             if (type === 'readViewerData') {
-                return await tryRunBrowserPageOpsWithWasm('readViewerData', {source: syncSource, query: payload.query!});
+                return await tryRunBrowserPageOpsWithWasm('readViewerData', { source: syncSource, query: payload.query! });
             }
-            return await tryRunBrowserPageOpsWithWasm('decodePageImage', {source: syncSource, request: payload.request as never});
+            return await tryRunBrowserPageOpsWithWasm('decodePageImage', { source: syncSource, request: payload.request as never });
         } finally {
             vi.stubGlobal('FileReaderSync', undefined);
         }
@@ -167,25 +167,25 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
 }));
 
 vi.mock('@app/platform/browser-api/browserPdfRaster', () => ({
-    renderBrowserPdfRaster: async (page: {pageNumber: number}) => {
+    renderBrowserPdfRaster: async (page: { pageNumber: number }) => {
         state.renderedPageNumbers.push(page.pageNumber);
         const header = new TextEncoder().encode('P6\n1 1\n255\n');
         const image = new Uint8Array(header.byteLength + 3);
         image.set(header);
         image.set([255, 255, 255], header.byteLength);
-        return {image};
+        return { image };
     },
 }));
 
 vi.mock('@app/platform/browser-api/browserPdfCombineWorkerClient', () => ({
     runBrowserPdfCombineWorkerRequest: async () => {
         state.combineCalls += 1;
-        return {data: state.compactReplacementPdf};
+        return { data: state.compactReplacementPdf };
     },
 }));
 
 async function runWasmRead<K extends 'readPageSizes' | 'inspectPdfOptimize'>(type: K, source: Blob) {
-    const result = await tryRunBrowserPageOpsWithWasm(type, {source});
+    const result = await tryRunBrowserPageOpsWithWasm(type, { source });
     if (isBrowserPageOpsWasmFailure(result)) {
         throw new Error(result.error.message);
     }
@@ -237,7 +237,7 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
         state.documentOpenedCount = 0;
         state.combineCalls = 0;
         state.classifyCalls = 0;
-        vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+        vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
         vi.stubGlobal('WebAssembly', NativeWebAssembly);
         const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
         vi.stubGlobal(
@@ -263,10 +263,10 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
         }
         state.sourceBytes = new Uint8Array(await pdf.save());
 
-        const {optimizeBrowserPdfAsCopy} = await import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
+        const { optimizeBrowserPdfAsCopy } = await import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
         const result = await optimizeBrowserPdfAsCopy(
             requireDocumentRef('/browser/source.pdf'),
-            {preset: 'balancedScanned'},
+            { preset: 'balancedScanned' },
             createRequestId('browser-opt-text'),
             undefined,
             {
@@ -313,10 +313,10 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
         addText('Digital page 5');
         state.sourceBytes = new Uint8Array(await mixed.save());
 
-        const {optimizeBrowserPdfAsCopy} = await import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
+        const { optimizeBrowserPdfAsCopy } = await import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
         const result = await optimizeBrowserPdfAsCopy(
             requireDocumentRef('/browser/source.pdf'),
-            {preset: 'balancedScanned'},
+            { preset: 'balancedScanned' },
             createRequestId('browser-opt-mixed'),
             undefined,
             {
@@ -333,7 +333,7 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
         expect(state.renderedPageNumbers).toEqual([2, 4]);
         expect(state.combineCalls).toBe(2);
         // The engine replaced both scan pages, read by range, in one appended revision.
-        expect(result.diagnostics).toMatchObject({replacedPages: 2, changedPageNumbers: [2, 4]});
+        expect(result.diagnostics).toMatchObject({ replacedPages: 2, changedPageNumbers: [2, 4] });
         for (let i = 1; i < state.progressEvents.length; i += 1) {
             expect(state.progressEvents[i]!.percent).toBeGreaterThanOrEqual(state.progressEvents[i - 1]!.percent);
         }
@@ -342,7 +342,7 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
 
     it('inspects a document by range for choosing a preset', async () => {
         state.sourceBytes = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
-        const {inspectBrowserPdfForOptimization} = await import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
+        const { inspectBrowserPdfForOptimization } = await import('@app/platform/browser-api/optimizeBrowserPdfAsCopy');
 
         const inspection = await inspectBrowserPdfForOptimization(requireDocumentRef('/browser/source.pdf'));
 

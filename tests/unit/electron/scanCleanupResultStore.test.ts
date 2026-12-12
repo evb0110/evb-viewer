@@ -1,16 +1,19 @@
-import {copyFile, mkdir, mkdtemp, open as fsOpen, readFile, readdir, rm, writeFile} from 'node:fs/promises';
-import type {FileHandle} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { copyFile, mkdir, mkdtemp, open as fsOpen, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     createFileBackedScanCleanupDetectionResultStore,
     createFileBackedScanCleanupResultStore,
 } from '@evb/scan-cleanup/core/fileBackedResultStore';
-import {createMemoryScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/createMemoryScanCleanupDetectionResultStore';
-import {preserveScanCleanupJsonEvidence, type IScanCleanupEvidenceFileSystem} from '@evb/scan-cleanup/core/preserveScanCleanupJsonEvidence';
-import type {IScanCleanupDetectionResult} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { createMemoryScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/createMemoryScanCleanupDetectionResultStore';
+import {
+    preserveScanCleanupJsonEvidence,
+    type IScanCleanupEvidenceFileSystem,
+} from '@evb/scan-cleanup/core/preserveScanCleanupJsonEvidence';
+import type { IScanCleanupDetectionResult } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { requirePageNumber } from '@contracts/pageNumbers';
 
 const roots: string[] = [];
 
@@ -35,7 +38,7 @@ describe('file-backed scan-cleanup result store', () => {
         const scratch = await mkdtemp(join(tmpdir(), 'scan-cleanup-evidence-scratch-'));
         const evidence = await mkdtemp(join(tmpdir(), 'scan-cleanup-evidence-output-'));
         roots.push(scratch, evidence);
-        const report = JSON.stringify({pagesSidecarPath: join(scratch, 'pages.json')});
+        const report = JSON.stringify({ pagesSidecarPath: join(scratch, 'pages.json') });
         await writeFile(join(scratch, 'pages.json'), '{}\n');
         await writeFile(join(scratch, 'scan-cleanup-representation-report.json'), report);
         const fileSystem: IScanCleanupEvidenceFileSystem = {
@@ -184,7 +187,7 @@ function detectionResult(
         clusterAgreement: 1,
         documentPrior: null,
         recommendedOutputMode: 'grayscale',
-        outputModeDiagnostics: {rule: 'blank'} as NonNullable<IScanCleanupDetectionResult['outputModeDiagnostics']>,
+        outputModeDiagnostics: { rule: 'blank' } as NonNullable<IScanCleanupDetectionResult['outputModeDiagnostics']>,
     };
 }
 
@@ -199,7 +202,7 @@ describe.each([
             return createFileBackedScanCleanupDetectionResultStore({
                 pageCount,
                 rootDir: root,
-                ...(maxReadPages === undefined ? {} : {maxReadPages}),
+                ...(maxReadPages === undefined ? {} : { maxReadPages }),
             });
         },
     },
@@ -207,7 +210,7 @@ describe.each([
         name: 'memory',
         create: async (pageCount: number, maxReadPages?: number) => createMemoryScanCleanupDetectionResultStore(pageCount, maxReadPages),
     },
-])('$name scan-cleanup detection result store', ({create}) => {
+])('$name scan-cleanup detection result store', ({ create }) => {
     it('keeps one record per page without analysis-only diagnostics', async () => {
         const store = await create(3);
         await store.append(detectionResult(2));

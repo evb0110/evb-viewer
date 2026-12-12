@@ -5,16 +5,19 @@ import {
     getLayoutPhysicalScrollSegment,
     resolveLayoutPhysicalScrollOrigin,
 } from '@app/modules/document-viewer/layout/pdfPageLayoutMetrics';
-import {useWindowDevicePixelRatio} from '@app/composables/useWindowDevicePixelRatio';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
-import {useResizeObserver, useTimeoutFn} from '@vueuse/core';
-import {DOCUMENT_SOURCE_INACTIVE_LEASE_GRACE_MS} from '@app/constants/timeouts';
-import {clamp} from 'es-toolkit/math';
-import {isAbortError} from '@contracts/isAbortError';
-import type {IPdfSemanticAnchor} from '@contracts/recentReadingView';
-import type {IZoomStateAccess} from '@contracts/shared';
-import type {IDocumentViewerExpose} from '@app/modules/pdf-viewer/public';
-import {createDocumentWheelZoomHandler, type IDocumentWheelInteraction} from '@app/modules/document-viewer/input/documentWheelInteraction';
+import { useWindowDevicePixelRatio } from '@app/composables/useWindowDevicePixelRatio';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
+import { useResizeObserver, useTimeoutFn } from '@vueuse/core';
+import { DOCUMENT_SOURCE_INACTIVE_LEASE_GRACE_MS } from '@app/constants/timeouts';
+import { clamp } from 'es-toolkit/math';
+import { isAbortError } from '@contracts/isAbortError';
+import type { IPdfSemanticAnchor } from '@contracts/recentReadingView';
+import type { IZoomStateAccess } from '@contracts/shared';
+import type { IDocumentViewerExpose } from '@app/modules/pdf-viewer/public';
+import {
+    createDocumentWheelZoomHandler,
+    type IDocumentWheelInteraction,
+} from '@app/modules/document-viewer/input/documentWheelInteraction';
 import {
     createLazyIndexedCollection,
     isLazyIndexedCollection,
@@ -25,7 +28,7 @@ import {
     resolveDocumentZoomAnchorScroll,
     type IDocumentZoomPageLayout,
 } from '@app/modules/document-viewer/zoomAnchor';
-import {createDocumentViewportWritePort} from '@app/modules/document-viewer/runtime/documentViewportWritePort';
+import { createDocumentViewportWritePort } from '@app/modules/document-viewer/runtime/documentViewportWritePort';
 import {
     resolveDocumentContinuousScrollWindow,
     resolveDocumentVisiblePageForIndicator,
@@ -35,23 +38,23 @@ import {
     resolveDocumentPageDisplayScale,
     type IDocumentPageDisplayLayout,
 } from '@app/modules/document-viewer/layout/resolveDocumentPageDisplayLayout';
-import {shouldProjectDocumentViewportScroll} from '@app/modules/document-viewer/runtime/shouldProjectDocumentViewportScroll';
-import {useDocumentViewportLayoutLifecycle} from '@app/modules/document-viewer/lifecycle/useDocumentViewportLayoutLifecycle';
-import {useDocumentWheelZoomSessionBoundaries} from '@app/modules/document-viewer/input/useDocumentWheelZoomSessionBoundaries';
-import {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
-import {readArrivedViewportClientSize} from '@app/modules/document-viewer/layout/resolveDocumentPageSourceOpeningFrame';
-import {injectDocumentViewerRuntime} from '@app/modules/document-viewer/runtime/documentViewerRuntime';
-import {clampDocumentManualZoom} from '@app/modules/document-viewer/zoomPolicy';
-import type {IDocumentPageMetrics, IDocumentPageSource} from '@app/modules/document-viewer/source/documentPageSource';
+import { shouldProjectDocumentViewportScroll } from '@app/modules/document-viewer/runtime/shouldProjectDocumentViewportScroll';
+import { useDocumentViewportLayoutLifecycle } from '@app/modules/document-viewer/lifecycle/useDocumentViewportLayoutLifecycle';
+import { useDocumentWheelZoomSessionBoundaries } from '@app/modules/document-viewer/input/useDocumentWheelZoomSessionBoundaries';
+import { DOCUMENT_PAGE_GUTTER_PX } from '@app/modules/document-viewer/layout/documentPageGutterPx';
+import { readArrivedViewportClientSize } from '@app/modules/document-viewer/layout/resolveDocumentPageSourceOpeningFrame';
+import { injectDocumentViewerRuntime } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
+import { clampDocumentManualZoom } from '@app/modules/document-viewer/zoomPolicy';
+import type { IDocumentPageMetrics, IDocumentPageSource } from '@app/modules/document-viewer/source/documentPageSource';
 import {
     createPageNavigationRequest,
     type IDocumentNavigationRequest,
     type IDocumentNavigationTicket,
 } from '@app/modules/document-viewer/navigation/documentNavigationRequest';
-import type {IDocumentViewportSessionState} from '@app/modules/document-viewer/runtime/documentOpenSurfaceReducer';
-import {workspaceSurfaceBudgetController} from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
-import type {TMemoryPressureLevel} from '@app/utils/viewerResidencyPolicy';
-import {createRafCoalescedCallback} from '@app/utils/createRafCoalescedCallback';
+import type { IDocumentViewportSessionState } from '@app/modules/document-viewer/runtime/documentOpenSurfaceReducer';
+import { workspaceSurfaceBudgetController } from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
+import type { TMemoryPressureLevel } from '@app/utils/viewerResidencyPolicy';
+import { createRafCoalescedCallback } from '@app/utils/createRafCoalescedCallback';
 import {
     createColdOpenProvisionalDocumentPageMetrics,
     createProvisionalDocumentPageMetrics,
@@ -59,17 +62,17 @@ import {
     loadInitialDocumentPageMetric,
     type TDocumentPageMetricsCollection,
 } from '@app/modules/document-viewer/page-source-renderer/loadPrioritizedDocumentPageMetrics';
-import {resolveDocumentPageSourceRenderDemand} from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceRenderDemand';
-import {resolveDocumentPageSourceRenderQueue} from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceRenderQueue';
+import { resolveDocumentPageSourceRenderDemand } from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceRenderDemand';
+import { resolveDocumentPageSourceRenderQueue } from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceRenderQueue';
 import {
     createDocumentPageSourcePresentation,
     resolveEffectiveDocumentPageSourceRenderWidthPx,
 } from '@app/modules/document-viewer/page-source-renderer/documentPageSourcePresentation';
-import {createPageSourcePagedWheelNavigation} from '@app/modules/document-viewer/page-source-renderer/createPageSourcePagedWheelNavigation';
-import {createDocumentPageMetricPublication} from '@app/modules/document-viewer/page-source-renderer/createDocumentPageMetricPublication';
-import {getRawElectronPlatformApi} from '@app/utils/electronPlatformBridge';
-import {getPerformanceProfile, type IPerformanceProfile} from '@app/utils/performanceProfile';
-import {resolveOpenPathSecondaryPerformancePolicy} from '@app/utils/resolveOpenPathSecondaryPerformancePolicy';
+import { createPageSourcePagedWheelNavigation } from '@app/modules/document-viewer/page-source-renderer/createPageSourcePagedWheelNavigation';
+import { createDocumentPageMetricPublication } from '@app/modules/document-viewer/page-source-renderer/createDocumentPageMetricPublication';
+import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
+import { getPerformanceProfile, type IPerformanceProfile } from '@app/utils/performanceProfile';
+import { resolveOpenPathSecondaryPerformancePolicy } from '@app/utils/resolveOpenPathSecondaryPerformancePolicy';
 import {
     createDocumentPageSourceLifecycle,
     createDocumentPageSourceOpenJob,
@@ -90,11 +93,11 @@ const DOCUMENT_SOURCE_LOW_CPU_MAX = 2;
 const DOCUMENT_SOURCE_LOW_RAM_MAX_BYTES = 8 * 1024 ** 3;
 const DOCUMENT_SOURCE_LAYOUT_CHUNK_SIZE = 256;
 const DOCUMENT_SOURCE_LAYOUT_MAX_CACHED_CHUNKS = 32;
-export {DOCUMENT_SOURCE_INACTIVE_LEASE_GRACE_MS};
+export { DOCUMENT_SOURCE_INACTIVE_LEASE_GRACE_MS };
 
 export function resolveDocumentPageSourceRenderConcurrency(
     profile: Pick<IPerformanceProfile, 'lowCpu' | 'lowMemory' | 'tier'>,
-    hostHardware?: {logicalCpus?: number; totalRamBytes?: number} | null,
+    hostHardware?: { logicalCpus?: number; totalRamBytes?: number } | null,
 ) {
     const logicalCpus = hostHardware?.logicalCpus;
     const totalRamBytes = hostHardware?.totalRamBytes;
@@ -363,7 +366,7 @@ export const useDocumentPageSourceRuntime = (options: {
                   totalRamBytes: hostResourceProfile.totalRamBytes,
               }
             : typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
-              ? {logicalCpus: navigator.hardwareConcurrency}
+              ? { logicalCpus: navigator.hardwareConcurrency }
               : null,
     );
     const source = shallowRef<IDocumentPageSource | null>(null);
@@ -558,7 +561,7 @@ export const useDocumentPageSourceRuntime = (options: {
                 modeTransitionPreferredPageIndex = continuousScroll ? Math.max(0, previous[1] - 1) : null;
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     function getPageStyle(pageNumber: number) {
         const layout = pageLayouts.value[pageNumber - 1];
@@ -676,7 +679,7 @@ export const useDocumentPageSourceRuntime = (options: {
         readRevisionToken: () => props.value.documentRevisionToken ?? null,
         readSrc: () => props.value.src,
     });
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const readAvailableSurfaceBytes = () => {
         if (typeof surfaceBudget.getSnapshot !== 'function') {
             return 0;
@@ -1129,7 +1132,7 @@ export const useDocumentPageSourceRuntime = (options: {
                     {
                         intent,
                         reason: 'source-neutral-page-navigation',
-                        ...(restored ? {left: restored.left} : {}),
+                        ...(restored ? { left: restored.left } : {}),
                         top:
                             restored?.top ??
                             (props.value.continuousScroll
@@ -1176,14 +1179,14 @@ export const useDocumentPageSourceRuntime = (options: {
             immediate: true,
         },
     );
-    const {start: scheduleInactiveLeaseRelease, stop: cancelInactiveLeaseRelease} = useTimeoutFn(
+    const { start: scheduleInactiveLeaseRelease, stop: cancelInactiveLeaseRelease } = useTimeoutFn(
         (retainedPageNumber: number, retainedLease: unknown) => {
             if (!props.value.isActive && presentation.pageStates.get(retainedPageNumber)?.lease === retainedLease) {
                 presentation.releasePage(retainedPageNumber);
             }
         },
         DOCUMENT_SOURCE_INACTIVE_LEASE_GRACE_MS,
-        {immediate: false},
+        { immediate: false },
     );
     function releaseInactivePageStates() {
         cancelInactiveLeaseRelease();
@@ -1279,7 +1282,7 @@ export const useDocumentPageSourceRuntime = (options: {
             scheduleRender: scheduleRender.schedule,
             positionPage: (page) => {
                 if (!chassisAuthority?.openSurface.navigationTicket.value) {
-                    scrollToPage(page, {navigationSource: 'restore'});
+                    scrollToPage(page, { navigationSource: 'restore' });
                 }
             },
             setSource: (nextSource) => {
@@ -1334,7 +1337,7 @@ export const useDocumentPageSourceRuntime = (options: {
                 seedOpeningPageMetrics();
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
     transitions.channel.subscribe((transition) => {
         switch (transition.kind) {
@@ -1439,6 +1442,6 @@ export const useDocumentPageSourceRuntime = (options: {
                       }
                     : null;
             },
-        } satisfies IDocumentViewerExpose & {isDocumentLoading: () => boolean},
+        } satisfies IDocumentViewerExpose & { isDocumentLoading: () => boolean },
     };
 };

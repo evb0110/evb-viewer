@@ -1,6 +1,6 @@
-import type {IPdfPage, IPdfDocument, IPdfAnnotation, IPdfNativeAnnotationAppearance} from '@app/types/pdfDocument';
-import type {TPdfPageOperationSettlementCapture} from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
-import type {IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes';
+import type { IPdfPage, IPdfDocument, IPdfAnnotation, IPdfNativeAnnotationAppearance } from '@app/types/pdfDocument';
+import type { TPdfPageOperationSettlementCapture } from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
+import type { IPdfAnnotationParseResult } from '@contracts/pdfAnnotationParseTypes';
 
 /** Immutable inputs of the actual render, retained by its committed page slot. */
 export interface IPdfAnnotationRenderInput {

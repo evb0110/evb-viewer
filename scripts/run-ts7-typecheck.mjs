@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {spawn, spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {mkdirSync, readFileSync, readdirSync, rmSync, statSync} from 'node:fs';
-import {createRequire} from 'node:module';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
@@ -27,7 +27,7 @@ function readTs7Package() {
 
 /** @returns {{tscPath: string, version: string}} */
 function resolveTs7Compiler() {
-    const {packageJsonPath, tscPath} = readTs7Package();
+    const { packageJsonPath, tscPath } = readTs7Package();
     // The tsc entry is a Node script; Windows cannot execute it through its shebang.
     const result = spawnSync(process.execPath, [tscPath, '--version'], {
         encoding: 'utf8',
@@ -35,7 +35,7 @@ function resolveTs7Compiler() {
     });
 
     if (result.error) {
-        throw new Error(`Could not execute the typescript7 tsc binary at ${tscPath}.`, {cause: result.error});
+        throw new Error(`Could not execute the typescript7 tsc binary at ${tscPath}.`, { cause: result.error });
     }
     if (result.status !== 0) {
         const detail = `${result.stdout}${result.stderr}`.trim();
@@ -85,7 +85,7 @@ function getBuildInfoPath(project, version) {
         .digest('hex')
         .slice(0, 20);
     const cacheDir = path.resolve('.devkit', 'cache', 'typecheck', 'ts7');
-    mkdirSync(cacheDir, {recursive: true});
+    mkdirSync(cacheDir, { recursive: true });
     return path.join(cacheDir, `${fingerprint}.tsbuildinfo`);
 }
 
@@ -103,15 +103,15 @@ function pruneBuildInfoCache(protectedPaths) {
     const cutoffMs = Date.now() - 60 * 60_000;
     for (const candidate of candidates.slice(50)) {
         if (candidate.modifiedAtMs < cutoffMs) {
-            rmSync(path.join(cacheDir, candidate.name), {force: true});
+            rmSync(path.join(cacheDir, candidate.name), { force: true });
         }
     }
 }
 
 /** @param {string} tscPath @param {string} version @param {string} project @param {string} buildInfoPath @param {{cold?: boolean}} options @returns {Promise<void>} */
-function runProject(tscPath, version, project, buildInfoPath, {cold = false} = {}) {
+function runProject(tscPath, version, project, buildInfoPath, { cold = false } = {}) {
     if (cold) {
-        rmSync(buildInfoPath, {force: true});
+        rmSync(buildInfoPath, { force: true });
     }
     /** @type {Promise<void>} */
     const result = new Promise((resolve, reject) => {
@@ -122,7 +122,7 @@ function runProject(tscPath, version, project, buildInfoPath, {cold = false} = {
         child.on('error', (error) => {
             activeChildren.delete(child);
             terminateActiveChildren(child);
-            reject(new Error(`Could not typecheck ${project} with TypeScript ${version}.`, {cause: error}));
+            reject(new Error(`Could not typecheck ${project} with TypeScript ${version}.`, { cause: error }));
         });
         child.on('close', (status, signal) => {
             activeChildren.delete(child);
@@ -160,7 +160,7 @@ async function run() {
     const rawArgs = process.argv.slice(2);
     const cold = rawArgs.includes('--cold') || process.env.EVB_TYPECHECK_COLD === '1';
     const args = rawArgs.filter((argument) => argument !== '--cold');
-    const {tscPath, version} = resolveTs7Compiler();
+    const { tscPath, version } = resolveTs7Compiler();
     console.log(`Using TypeScript ${version} native compiler at ${tscPath}`);
 
     if (args.length === 1 && args[0] === '--version-check') {
@@ -175,7 +175,7 @@ async function run() {
     let nextProjectIndex = 0;
 
     await Promise.all(
-        Array.from({length: workerCount}, async () => {
+        Array.from({ length: workerCount }, async () => {
             while (nextProjectIndex < projects.length) {
                 const projectIndex = nextProjectIndex;
                 nextProjectIndex += 1;
@@ -184,7 +184,7 @@ async function run() {
                 if (!project || !buildInfoPath) {
                     return;
                 }
-                await runProject(tscPath, version, project, buildInfoPath, {cold});
+                await runProject(tscPath, version, project, buildInfoPath, { cold });
             }
         }),
     );

@@ -1,12 +1,12 @@
-import {resolve} from 'node:path';
-import type {Page} from 'puppeteer-core';
-import type {IEvbAutomationEvent, TEvbAutomationEventType} from '@app/types/evbAutomationEvents';
-import type {IEvbTestApi} from '@app/types/evbTestApi';
-import type {IWorkspaceExpose, IWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import {delay} from 'es-toolkit/promise';
-import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
+import { resolve } from 'node:path';
+import type { Page } from 'puppeteer-core';
+import type { IEvbAutomationEvent, TEvbAutomationEventType } from '@app/types/evbAutomationEvents';
+import type { IEvbTestApi } from '@app/types/evbTestApi';
+import type { IWorkspaceExpose, IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
+import { delay } from 'es-toolkit/promise';
+import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 
-export type {IWorkspaceExpose};
+export type { IWorkspaceExpose };
 
 interface IFindWorkspaceExposeOptions {
     includeAllElements?: boolean;
@@ -171,11 +171,11 @@ export async function waitForWorkspaceToolbarSnapshot(
     requirements: IWorkspaceToolbarSnapshotRequirements = {},
     options: IWaitForWorkspaceToolbarSnapshotOptions = {},
 ) {
-    const {timeoutMs = 30_000, ...searchOptions} = options;
+    const { timeoutMs = 30_000, ...searchOptions } = options;
 
     await installWorkspaceExposeProbe(page);
     await page.waitForFunction(
-        (payload: {requirements: IWorkspaceToolbarSnapshotRequirements; searchOptions: IFindWorkspaceExposeOptions}) => {
+        (payload: { requirements: IWorkspaceToolbarSnapshotRequirements; searchOptions: IFindWorkspaceExposeOptions }) => {
             const snapshot =
                 (window as IWorkspaceExposeProbeWindow).__evbTestApi?.getActiveToolbarSnapshot() ??
                 (
@@ -202,7 +202,7 @@ export async function waitForWorkspaceToolbarSnapshot(
                 (payload.requirements.zoomMode === undefined || snapshot.zoomMode === payload.requirements.zoomMode)
             );
         },
-        {timeout: timeoutMs},
+        { timeout: timeoutMs },
         {
             requirements,
             searchOptions: {
@@ -235,7 +235,7 @@ export async function waitForWorkspaceToolbarSnapshot(
 }
 
 export async function waitForWorkspaceToolbarIdle(page: Page, options: IWaitForWorkspaceToolbarSnapshotOptions = {}) {
-    const {timeoutMs = 30_000, ...searchOptions} = options;
+    const { timeoutMs = 30_000, ...searchOptions } = options;
 
     await installWorkspaceExposeProbe(page);
     await waitForFunctionInPage(
@@ -250,7 +250,7 @@ export async function waitForWorkspaceToolbarIdle(page: Page, options: IWaitForW
                 ? !snapshot.isAnySaving && !snapshot.isSaving && !snapshot.isSavingAs && !snapshot.isPageOperationInProgress
                 : false;
         },
-        {timeout: timeoutMs},
+        { timeout: timeoutMs },
         {
             ...searchOptions,
             requiredMethods: collectRequiredMethods(searchOptions, 'getToolbarSnapshot'),
@@ -335,7 +335,7 @@ export async function waitForAutomationEvent(
 ): Promise<IEvbAutomationEvent | null> {
     const afterEventId = options.afterEventId ?? 0;
     const timeoutMs = options.timeoutMs ?? 30_000;
-    const {path} = options;
+    const { path } = options;
     const expectedPath = path === undefined ? null : resolve(path);
     const normalizedPath = expectedPath?.replace(/\\/gu, '/').toLowerCase() ?? null;
     const deadline = Date.now() + timeoutMs;
@@ -344,7 +344,7 @@ export async function waitForAutomationEvent(
     while (Date.now() < deadline) {
         const result = await evaluateInPage(
             page,
-            (payload: {afterEventId: number; normalizedPath: string | null; type: TEvbAutomationEventType}) => {
+            (payload: { afterEventId: number; normalizedPath: string | null; type: TEvbAutomationEventType }) => {
                 const api = (window as IWorkspaceExposeProbeWindow).__evbTestApi;
                 if (!api?.getAutomationEvents) {
                     return {
@@ -467,7 +467,7 @@ export async function readWorkspaceStateValues<TValues extends Record<string, un
     await installWorkspaceExposeProbe(page);
     return evaluateInPage(
         page,
-        (payload: {propertyNames: string[]; searchOptions: IFindWorkspaceExposeOptions}) => {
+        (payload: { propertyNames: string[]; searchOptions: IFindWorkspaceExposeOptions }) => {
             const api = (window as IWorkspaceExposeProbeWindow).__evbTestApi;
             if (api) {
                 // Workspace state values are Vue readonly proxies, which the CDP

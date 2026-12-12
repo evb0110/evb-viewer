@@ -1,4 +1,4 @@
-import type {Browser, Page, Target} from 'puppeteer-core';
+import type { Browser, Page, Target } from 'puppeteer-core';
 
 // A hidden or no-focus window never receives OS focus, so its document has
 // none: `focus` and `blur` never fire and `:focus` never matches, while a

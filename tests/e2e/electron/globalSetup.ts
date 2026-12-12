@@ -1,8 +1,8 @@
-import {readdirSync, statSync} from 'node:fs';
-import {join} from 'node:path';
-import {pruneStaleE2ESessions} from '@scripts/electron-run/electronRunE2ESessionPrune';
-import {buildE2ERunEnv} from '@scripts/electron-run/electronRunRunId';
-import {projectRoot} from '@scripts/electron-run/projectRoot';
+import { readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { pruneStaleE2ESessions } from '@scripts/electron-run/electronRunE2ESessionPrune';
+import { buildE2ERunEnv } from '@scripts/electron-run/electronRunRunId';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
 
 const RENDERER_ENTRY = join(projectRoot, 'nuxt-output', 'public', 'electron', 'index.html');
 const RENDERER_SOURCES = ['app', 'packages', 'nuxt.config.ts'];
@@ -30,7 +30,7 @@ function findSourceNewerThan(path: string, builtAtMs: number): string | null {
  * refuse it here. CI builds the renderer fresh for every run.
  */
 function assertRendererBuildIsCurrent() {
-    const builtAtMs = statSync(RENDERER_ENTRY, {throwIfNoEntry: false})?.mtimeMs;
+    const builtAtMs = statSync(RENDERER_ENTRY, { throwIfNoEntry: false })?.mtimeMs;
     if (builtAtMs === undefined) {
         throw new Error(`Electron E2E runs against the built renderer, and ${RENDERER_ENTRY} is missing. Run pnpm build first.`);
     }

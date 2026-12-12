@@ -1,7 +1,7 @@
-import {readFileSync} from 'node:fs';
-import {createRequire} from 'node:module';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 interface IAfterSignModule {
     isNonV8NativeHelper: (nativeToolsRoot: string, executable: string) => boolean;
@@ -16,7 +16,7 @@ interface IAfterSignModule {
 }
 
 const requireScript = createRequire(import.meta.url);
-const {isNonV8NativeHelper, signOptionsForCodeFile} = requireScript('../../../scripts/afterSign.cjs') as IAfterSignModule;
+const { isNonV8NativeHelper, signOptionsForCodeFile } = requireScript('../../../scripts/afterSign.cjs') as IAfterSignModule;
 const nativeTools = path.resolve('EVB Viewer.app/Contents/MacOS/native-tools');
 
 describe('macOS executable entitlements', () => {
@@ -24,7 +24,7 @@ describe('macOS executable entitlements', () => {
         const executable = path.join(nativeTools, 'pdf-print-dialog/darwin-arm64/bin/pdf-print-dialog');
         const options = signOptionsForCodeFile(executable, 'Developer ID', isNonV8NativeHelper(nativeTools, executable));
         const entitlements = path.resolve('build/entitlements.mac.native-helper.plist');
-        expect(options).toEqual({entitlements, runtime: true});
+        expect(options).toEqual({ entitlements, runtime: true });
         expect(readFileSync(entitlements, 'utf8')).toMatch(/<dict\/>/u);
     });
 
@@ -35,7 +35,7 @@ describe('macOS executable entitlements', () => {
         );
         const options = signOptionsForCodeFile(executable, 'Developer ID', isNonV8NativeHelper(nativeTools, executable));
         const entitlements = path.resolve('build/entitlements.mac.plist');
-        expect(options).toEqual({entitlements, runtime: true});
+        expect(options).toEqual({ entitlements, runtime: true });
         expect(readFileSync(entitlements, 'utf8')).toMatch(/<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\/>/u);
     });
 

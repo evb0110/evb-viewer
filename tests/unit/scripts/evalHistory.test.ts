@@ -1,9 +1,9 @@
-import {spawnSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {removeTemporaryDirectorySync} from '@tests/helpers/removeTemporaryDirectory';
-import {describe, expect, it} from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { removeTemporaryDirectorySync } from '@tests/helpers/removeTemporaryDirectory';
+import { describe, expect, it } from 'vitest';
 import {
     compareEvalAgainstHistory,
     compareGithubArtifacts,
@@ -29,16 +29,16 @@ function makeRecord(overrides: Partial<IEvalRecord> = {}): IEvalRecord {
         treeHash: '2222222222222222222222222222222222222222',
         runId: '100',
         runAttempt: '1',
-        runnerClass: {os: 'Linux', image: 'ubuntu-26.04', arch: 'X64'},
-        provenance: {wasmBuildIds: {scan: 'abc'}, workerSha256: 'def'},
+        runnerClass: { os: 'Linux', image: 'ubuntu-26.04', arch: 'X64' },
+        provenance: { wasmBuildIds: { scan: 'abc' }, workerSha256: 'def' },
     });
     return {
         ...base,
         ...overrides,
-        runnerClass: {...base.runnerClass, ...(overrides.runnerClass ?? {})},
-        identity: {...base.identity, ...(overrides.identity ?? {})},
-        provenance: {...base.provenance, ...(overrides.provenance ?? {})},
-        metrics: {...base.metrics, ...(overrides.metrics ?? {})},
+        runnerClass: { ...base.runnerClass, ...(overrides.runnerClass ?? {}) },
+        identity: { ...base.identity, ...(overrides.identity ?? {}) },
+        provenance: { ...base.provenance, ...(overrides.provenance ?? {}) },
+        metrics: { ...base.metrics, ...(overrides.metrics ?? {}) },
     };
 }
 
@@ -51,8 +51,8 @@ describe('eval-history library and CLI', () => {
             treeHash: 'bbbb',
             runId: 42,
             runAttempt: 1,
-            runnerClass: {os: 'Linux', image: 'ubuntu-26.04', arch: 'X64'},
-            provenance: {wasmBuildIds: {foo: 'bar'}, workerSha256: 'deadbeef'},
+            runnerClass: { os: 'Linux', image: 'ubuntu-26.04', arch: 'X64' },
+            provenance: { wasmBuildIds: { foo: 'bar' }, workerSha256: 'deadbeef' },
         });
 
         expect(record.schemaVersion).toBe(EVAL_SCHEMA_VERSION);
@@ -83,7 +83,7 @@ describe('eval-history library and CLI', () => {
     });
 
     it('filters history to newest 7 accepted comparable records and enforces rolling median + reference ceiling', () => {
-        const reference = makeRecord({runId: null, runAttempt: null});
+        const reference = makeRecord({ runId: null, runAttempt: null });
         const history: IEvalRecord[] = [];
         // 9 accepted comparable records: oldest 2 have inflated values that must be dropped by the 7-run window.
         for (let i = 1; i <= 9; i += 1) {
@@ -103,26 +103,26 @@ describe('eval-history library and CLI', () => {
                 runId: '50',
                 recordedAt: '2026-12-10T02:30:00.000Z',
                 status: 'fail',
-                metrics: {'page.handschrift-clean.png.maxLineP95P50Ratio': 2.5},
+                metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 2.5 },
             }),
             makeRecord({
                 runId: '51',
                 recordedAt: '2026-12-10T02:30:00.000Z',
-                runnerClass: {os: 'macOS', image: 'macos-15', arch: 'ARM64'},
-                metrics: {'page.handschrift-clean.png.maxLineP95P50Ratio': 2.5},
+                runnerClass: { os: 'macOS', image: 'macos-15', arch: 'ARM64' },
+                metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 2.5 },
             }),
             makeRecord({
                 runId: '52',
                 recordedAt: '2026-12-10T02:30:00.000Z',
-                identity: {dpi: 300},
-                metrics: {'page.handschrift-clean.png.maxLineP95P50Ratio': 2.5},
+                identity: { dpi: 300 },
+                metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 2.5 },
             }),
         );
 
         // Current matches median (1.15) and is under reference (1.25) -> pass.
         const greenCurrent = makeRecord({
             runId: '100',
-            metrics: {'page.handschrift-clean.png.maxLineP95P50Ratio': 1.16},
+            metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 1.16 },
         });
         const passResult = compareEvalAgainstHistory(greenCurrent, history, reference);
         expect(passResult.verdict).toBe('pass');
@@ -134,7 +134,7 @@ describe('eval-history library and CLI', () => {
         // but above 1.15 + max(0.05, 0.03*1.15, 0) = 1.20) -> rolling breach!
         const rollingRegression = makeRecord({
             runId: '101',
-            metrics: {'page.handschrift-clean.png.maxLineP95P50Ratio': 1.24},
+            metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 1.24 },
         });
         const rollingFail = compareEvalAgainstHistory(rollingRegression, history, reference);
         expect(rollingFail.verdict).toBe('fail');
@@ -151,18 +151,18 @@ describe('eval-history library and CLI', () => {
     it('catches slow drift past the pinned reference ceiling even when rolling median drifted upward', () => {
         const reference = makeRecord({
             runId: null,
-            metrics: {'page.handschrift-clean.png.maxLineP95P50Ratio': 1.25},
+            metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 1.25 },
         });
         const driftedHistory = [1, 2, 3, 4].map((i) =>
             makeRecord({
                 runId: String(i),
                 recordedAt: `2026-12-0${i}T02:30:00.000Z`,
-                metrics: {'page.handschrift-clean.png.maxLineP95P50Ratio': 1.26},
+                metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 1.26 },
             }),
         );
         const current = makeRecord({
             runId: '10',
-            metrics: {'page.handschrift-clean.png.maxLineP95P50Ratio': 1.265},
+            metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 1.265 },
         });
 
         const result = compareEvalAgainstHistory(current, driftedHistory, reference);
@@ -172,10 +172,10 @@ describe('eval-history library and CLI', () => {
     });
 
     it('fails on deterministic hard assertions (offenders or identity mismatch) regardless of history', () => {
-        const reference = makeRecord({runId: null});
+        const reference = makeRecord({ runId: null });
         const badOffender = makeRecord({
             runId: '200',
-            metrics: {'summary.offenderCount': 1},
+            metrics: { 'summary.offenderCount': 1 },
         });
         const offenderResult = compareEvalAgainstHistory(badOffender, [], reference);
         expect(offenderResult.verdict).toBe('fail');
@@ -183,7 +183,7 @@ describe('eval-history library and CLI', () => {
 
         const wrongIdentity = makeRecord({
             runId: '201',
-            identity: {dpi: 300},
+            identity: { dpi: 300 },
         });
         const identityResult = compareEvalAgainstHistory(wrongIdentity, [], reference);
         expect(identityResult.verdict).toBe('fail');
@@ -195,7 +195,7 @@ describe('eval-history library and CLI', () => {
             repo: 'evb0110/evb-viewer',
             artifactName: 'stroke-weight-eval',
             referencePath: referenceReportPath,
-            runGh: () => JSON.stringify({artifacts: []}),
+            runGh: () => JSON.stringify({ artifacts: [] }),
         });
         expect(result.status).toBe('no-samples');
         expect(result.verdict).toBe('pass');
@@ -209,13 +209,13 @@ describe('eval-history library and CLI', () => {
                 makeRecord({
                     runId: '97',
                     recordedAt: '2026-12-08T03:00:00.000Z',
-                    metrics: {'page.handschrift-clean.png.maxLineP95P50Ratio': 2.9},
+                    metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 2.9 },
                 }),
             ],
-            [10, makeRecord({runId: '10', recordedAt: '2026-12-08T02:30:00.000Z'})],
-            [9, makeRecord({runId: '9', recordedAt: '2026-12-07T02:30:00.000Z'})],
-            [8, makeRecord({runId: '8', recordedAt: '2026-12-06T02:30:00.000Z'})],
-            [7, makeRecord({runId: '7', recordedAt: '2026-12-05T02:30:00.000Z'})],
+            [10, makeRecord({ runId: '10', recordedAt: '2026-12-08T02:30:00.000Z' })],
+            [9, makeRecord({ runId: '9', recordedAt: '2026-12-07T02:30:00.000Z' })],
+            [8, makeRecord({ runId: '8', recordedAt: '2026-12-06T02:30:00.000Z' })],
+            [7, makeRecord({ runId: '7', recordedAt: '2026-12-05T02:30:00.000Z' })],
         ]);
         const result = compareGithubArtifacts({
             repo: 'evb0110/evb-viewer',
@@ -228,43 +228,43 @@ describe('eval-history library and CLI', () => {
                             id: 99,
                             expired: false,
                             created_at: '2026-12-08T03:00:00Z',
-                            workflow_run: {head_branch: 'feature-branch', repository_id: 1, head_repository_id: 1},
+                            workflow_run: { head_branch: 'feature-branch', repository_id: 1, head_repository_id: 1 },
                         },
                         {
                             id: 98,
                             expired: true,
                             created_at: '2026-12-08T03:00:00Z',
-                            workflow_run: {head_branch: 'main', repository_id: 1, head_repository_id: 1},
+                            workflow_run: { head_branch: 'main', repository_id: 1, head_repository_id: 1 },
                         },
                         {
                             id: 97,
                             expired: false,
                             created_at: '2026-12-08T03:00:00Z',
-                            workflow_run: {head_branch: 'main', repository_id: 1, head_repository_id: 999},
+                            workflow_run: { head_branch: 'main', repository_id: 1, head_repository_id: 999 },
                         },
                         {
                             id: 10,
                             expired: false,
                             created_at: '2026-12-08T02:30:00Z',
-                            workflow_run: {head_branch: 'main', repository_id: 1, head_repository_id: 1},
+                            workflow_run: { head_branch: 'main', repository_id: 1, head_repository_id: 1 },
                         },
                         {
                             id: 9,
                             expired: false,
                             created_at: '2026-12-07T02:30:00Z',
-                            workflow_run: {head_branch: 'main', repository_id: 1, head_repository_id: 1},
+                            workflow_run: { head_branch: 'main', repository_id: 1, head_repository_id: 1 },
                         },
                         {
                             id: 8,
                             expired: false,
                             created_at: '2026-12-06T02:30:00Z',
-                            workflow_run: {head_branch: 'main', repository_id: 1, head_repository_id: 1},
+                            workflow_run: { head_branch: 'main', repository_id: 1, head_repository_id: 1 },
                         },
                         {
                             id: 7,
                             expired: false,
                             created_at: '2026-12-05T02:30:00Z',
-                            workflow_run: {head_branch: 'main', repository_id: 1, head_repository_id: 1},
+                            workflow_run: { head_branch: 'main', repository_id: 1, head_repository_id: 1 },
                         },
                     ],
                 }),
@@ -281,19 +281,19 @@ describe('eval-history library and CLI', () => {
                 id: 200,
                 expired: false,
                 created_at: '2026-12-20T02:30:00Z',
-                workflow_run: {head_branch: 'main', repository_id: 1, head_repository_id: 1},
+                workflow_run: { head_branch: 'main', repository_id: 1, head_repository_id: 1 },
             },
-            ...Array.from({length: 10}, (_, index) => ({
+            ...Array.from({ length: 10 }, (_, index) => ({
                 id: 150 - index,
                 expired: false,
                 created_at: `2026-12-${String(19 - index).padStart(2, '0')}T02:30:00Z`,
-                workflow_run: {head_branch: 'main', repository_id: 1, head_repository_id: 1},
+                workflow_run: { head_branch: 'main', repository_id: 1, head_repository_id: 1 },
             })),
-            ...Array.from({length: 7}, (_, index) => ({
+            ...Array.from({ length: 7 }, (_, index) => ({
                 id: 100 - index,
                 expired: false,
                 created_at: `2026-12-${String(9 - index).padStart(2, '0')}T02:30:00Z`,
-                workflow_run: {head_branch: 'main', repository_id: 1, head_repository_id: 1},
+                workflow_run: { head_branch: 'main', repository_id: 1, head_repository_id: 1 },
             })),
         ];
         const recordsById = new Map<number, IEvalRecord>([
@@ -302,7 +302,7 @@ describe('eval-history library and CLI', () => {
                 makeRecord({
                     runId: '200',
                     recordedAt: '2026-12-20T02:30:00.000Z',
-                    metrics: {'page.handschrift-clean.png.maxLineP95P50Ratio': 1.24},
+                    metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 1.24 },
                 }),
             ],
         ]);
@@ -322,7 +322,7 @@ describe('eval-history library and CLI', () => {
                 makeRecord({
                     runId: String(100 - index),
                     recordedAt: `2026-12-${String(9 - index).padStart(2, '0')}T02:30:00.000Z`,
-                    metrics: {'page.handschrift-clean.png.maxLineP95P50Ratio': 1.15},
+                    metrics: { 'page.handschrift-clean.png.maxLineP95P50Ratio': 1.15 },
                 }),
             );
         }
@@ -331,7 +331,7 @@ describe('eval-history library and CLI', () => {
             repo: 'evb0110/evb-viewer',
             artifactName: 'stroke-weight-eval',
             referencePath: referenceReportPath,
-            runGh: () => JSON.stringify({artifacts}),
+            runGh: () => JSON.stringify({ artifacts }),
             readArtifactRecord: (artifact) => recordsById.get(Number(artifact.id)) ?? null,
         });
         expect(result.status).toBe('ready');
@@ -366,7 +366,7 @@ describe('eval-history library and CLI', () => {
                     '--runner-arch',
                     'X64',
                 ],
-                {cwd: repoRoot, encoding: 'utf8'},
+                { cwd: repoRoot, encoding: 'utf8' },
             );
             expect(wrapRun.status, wrapRun.stderr).toBe(0);
 
@@ -382,7 +382,7 @@ describe('eval-history library and CLI', () => {
                     '--summary-file',
                     summaryPath,
                 ],
-                {cwd: repoRoot, encoding: 'utf8'},
+                { cwd: repoRoot, encoding: 'utf8' },
             );
             expect(compareRun.status, compareRun.stderr).toBe(0);
             expect(readFileSync(summaryPath, 'utf8')).toContain('Verdict: `pass`');
@@ -395,7 +395,7 @@ describe('eval-history library and CLI', () => {
             const failRun = spawnSync(
                 process.execPath,
                 [evalHistoryCliPath, '--compare', '--current', wrappedPath, '--reference', referenceReportPath],
-                {cwd: repoRoot, encoding: 'utf8'},
+                { cwd: repoRoot, encoding: 'utf8' },
             );
             expect(failRun.status).toBe(1);
             expect(failRun.stdout).toContain('Verdict: `fail`');

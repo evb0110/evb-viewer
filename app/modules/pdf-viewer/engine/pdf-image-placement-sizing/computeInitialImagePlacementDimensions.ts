@@ -1,4 +1,4 @@
-import type {IImagePlacementDimensions} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementGeometry';
+import type { IImagePlacementDimensions } from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementGeometry';
 
 interface IComputeInitialImagePlacementDimensionsOptions {
     pageWidthPx: number;
@@ -13,7 +13,7 @@ const INITIAL_IMAGE_MIN_PAGE_FRACTION = 0.12;
 export function computeInitialImagePlacementDimensions(
     options: IComputeInitialImagePlacementDimensionsOptions,
 ): IImagePlacementDimensions | null {
-    const {pageWidthPx, pageHeightPx, imageCssWidth, imageCssHeight} = options;
+    const { pageWidthPx, pageHeightPx, imageCssWidth, imageCssHeight } = options;
     if (pageWidthPx <= 0 || pageHeightPx <= 0 || imageCssWidth <= 0 || imageCssHeight <= 0) {
         return null;
     }

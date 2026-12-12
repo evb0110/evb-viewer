@@ -39,7 +39,7 @@ export class DocumentOpenRefusalError extends Error {
             fileName?: string;
         } = {},
     ) {
-        const {fileName, ...errorOptions} = options;
+        const { fileName, ...errorOptions } = options;
         super(message, errorOptions);
         this.name = 'DocumentOpenRefusalError';
         this.fileName = fileName;

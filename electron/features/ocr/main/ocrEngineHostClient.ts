@@ -1,16 +1,16 @@
-import {EventEmitter} from 'node:events';
+import { EventEmitter } from 'node:events';
 import * as electron from 'electron';
-import {isConstrainedHostMemory} from '@contracts/hostResourceProfile';
-import type {IOcrEngineWorkerData} from '@electron/features/ocr/main/ocrEngineWorker';
+import { isConstrainedHostMemory } from '@contracts/hostResourceProfile';
+import type { IOcrEngineWorkerData } from '@electron/features/ocr/main/ocrEngineWorker';
 import {
     decodeOcrEngineHostEvent,
     type IOcrEngineLaneReply,
     type IOcrEngineLaneRequest,
     type TOcrEngineHostRequest,
 } from '@electron/features/ocr/main/ocrEngineHostProtocol';
-import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
-import {createLogger} from '@electron/utils/createLogger';
-import {OCR_ENGINE_SERVICE_NAME} from '@electron/processDeathRecovery';
+import { getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
+import { createLogger } from '@electron/utils/createLogger';
+import { OCR_ENGINE_SERVICE_NAME } from '@electron/processDeathRecovery';
 
 const log = createLogger('ocr-engine-host');
 
@@ -116,7 +116,7 @@ class HostLane extends EventEmitter implements IOcrEngineLane {
         return this.exitCode !== null;
     }
 
-    attachToHost(host: IHostProcess, startRequest: Extract<TOcrEngineHostRequest, {type: 'start'}>) {
+    attachToHost(host: IHostProcess, startRequest: Extract<TOcrEngineHostRequest, { type: 'start' }>) {
         if (this.exited || this.host !== null) {
             return;
         }
@@ -249,7 +249,7 @@ export function createOcrEngineHost(options: IOcrEngineHostOptions) {
         }
     };
 
-    const buildStartRequest = (laneId: number): Extract<TOcrEngineHostRequest, {type: 'start'}> => ({
+    const buildStartRequest = (laneId: number): Extract<TOcrEngineHostRequest, { type: 'start' }> => ({
         type: 'start',
         lane: laneId,
         workerPath: options.workerPath,
@@ -319,7 +319,7 @@ export function createOcrEngineHost(options: IOcrEngineHostOptions) {
             return;
         }
         retire(host);
-        send(host, {type: 'shutdown'});
+        send(host, { type: 'shutdown' });
         armKill(host);
     };
 
@@ -421,7 +421,7 @@ export function createOcrEngineHost(options: IOcrEngineHostOptions) {
                 exitCode: code,
                 pid: host.child.pid,
                 lanes: lanes.length,
-                ...(host.failure ? {failure: host.failure} : {}),
+                ...(host.failure ? { failure: host.failure } : {}),
             });
             for (const lane of lanes) {
                 lane.fail(error);
@@ -475,7 +475,7 @@ export function createOcrEngineHost(options: IOcrEngineHostOptions) {
             }
             const event = decodeOcrEngineHostEvent(value);
             if (!event) {
-                const laneId = (value as {lane?: unknown} | null)?.lane;
+                const laneId = (value as { lane?: unknown } | null)?.lane;
                 const target = typeof laneId === 'number' ? host.lanes.get(laneId) : undefined;
                 if (!target) {
                     abandon(host, 'The OCR engine process sent a message main cannot read');

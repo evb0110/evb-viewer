@@ -1,7 +1,7 @@
 <template>
     <span
         class="scan-cleanup-stable-width-text"
-        :class="{'is-align-start': align === 'start'}"
+        :class="{ 'is-align-start': align === 'start' }"
     >
         <span
             class="scan-cleanup-stable-width-sizer"
@@ -17,7 +17,7 @@
 </template>
 
 <script setup lang="ts">
-const {align = 'center', valueClass} = defineProps<{
+const { align = 'center', valueClass } = defineProps<{
     text: string;
     widest: string;
     align?: 'start' | 'center';

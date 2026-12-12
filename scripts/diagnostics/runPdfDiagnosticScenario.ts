@@ -1,11 +1,11 @@
-import {existsSync, mkdirSync, writeFileSync} from 'node:fs';
-import {dirname, resolve} from 'node:path';
-import type {Page} from 'puppeteer-core';
-import {delay} from 'es-toolkit/promise';
-import {startDiagnosticFrameCapture} from '@scripts/diagnostics/diagnosticFrameCapture';
-import {type IElectronE2ESession, startPdfDiagnosticsElectronSession} from '@scripts/diagnostics/startPdfDiagnosticsElectronSession';
-import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {openPdfInApp} from '@tests/e2e/electron/helpers/viewerCore';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import type { Page } from 'puppeteer-core';
+import { delay } from 'es-toolkit/promise';
+import { startDiagnosticFrameCapture } from '@scripts/diagnostics/diagnosticFrameCapture';
+import { type IElectronE2ESession, startPdfDiagnosticsElectronSession } from '@scripts/diagnostics/startPdfDiagnosticsElectronSession';
+import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { openPdfInApp } from '@tests/e2e/electron/helpers/viewerCore';
 import {
     disablePdfDiagnosticSession,
     enablePdfDiagnosticSession,
@@ -17,7 +17,7 @@ export interface IPdfDiagnosticsContext {
         writeJson: (path: string, payload: unknown) => void;
         writeText: (path: string, text: string) => void;
     };
-    capture: {start: (options: Parameters<typeof startDiagnosticFrameCapture>[1]) => ReturnType<typeof startDiagnosticFrameCapture>};
+    capture: { start: (options: Parameters<typeof startDiagnosticFrameCapture>[1]) => ReturnType<typeof startDiagnosticFrameCapture> };
     navigation: {
         clickToolbarButton: (
             label: string,
@@ -72,13 +72,13 @@ interface IPdfDiagnosticScenario<TState> {
 
 function writeJson(path: string, payload: unknown) {
     const outputPath = resolve(path);
-    mkdirSync(dirname(outputPath), {recursive: true});
+    mkdirSync(dirname(outputPath), { recursive: true });
     writeFileSync(outputPath, `${JSON.stringify(payload, null, 2)}\n`);
 }
 
 function writeText(path: string, text: string) {
     const outputPath = resolve(path);
-    mkdirSync(dirname(outputPath), {recursive: true});
+    mkdirSync(dirname(outputPath), { recursive: true });
     writeFileSync(outputPath, text);
 }
 
@@ -104,7 +104,7 @@ function createContext(session: IElectronE2ESession, diagnostics: IPdfDiagnostic
             writeJson,
             writeText,
         },
-        capture: {start: (options) => startDiagnosticFrameCapture(session.page, options)},
+        capture: { start: (options) => startDiagnosticFrameCapture(session.page, options) },
         navigation: {
             clickToolbarButton: async (label, options = {}) => {
                 const selector = '.page-controls button[aria-label]';
@@ -131,7 +131,7 @@ function createContext(session: IElectronE2ESession, diagnostics: IPdfDiagnostic
                                 style.visibility !== 'hidden'
                             );
                         }),
-                    {timeout: 30_000},
+                    { timeout: 30_000 },
                     targetOptions,
                 );
                 const target = await evaluateInPage(
@@ -204,7 +204,7 @@ function createContext(session: IElectronE2ESession, diagnostics: IPdfDiagnostic
                             container?.classList.contains('page_container--rendered') && container.querySelector('.page_canvas canvas'),
                         );
                     },
-                    {timeout: timeoutMs},
+                    { timeout: timeoutMs },
                     pageNumber,
                 );
             },

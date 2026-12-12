@@ -1,9 +1,9 @@
-import type {MaybeRefOrGetter} from 'vue';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {IPdfPageMetric} from '@app/types/pdfUi';
-import type {TPdfViewMode, TPdfViewRotation, TFitMode, TZoomMode} from '@contracts/shared';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import type { MaybeRefOrGetter } from 'vue';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { IPdfPageMetric } from '@app/types/pdfUi';
+import type { TPdfViewMode, TPdfViewRotation, TFitMode, TZoomMode } from '@contracts/shared';
+import { BrowserLogger } from '@app/utils/browserLogger';
 import {
     doesPdfFitHeightReserveHorizontalScrollbar,
     doesSingleRowFitHeightOverflowWidth,
@@ -20,8 +20,8 @@ import {
     readScrollbarGutterThickness,
     type IPdfFitHeightTrackOverflowSummary,
 } from '@app/modules/document-viewer/public';
-import {resolveDocumentBaseMetric} from '@app/modules/pdf-viewer/engine/pdfPageLayout';
-import {clampPdfFitScale, resolvePdfZoomScale} from '@app/modules/pdf-viewer/runtime/zoom/resolvePdfZoomScale';
+import { resolveDocumentBaseMetric } from '@app/modules/pdf-viewer/engine/pdfPageLayout';
+import { clampPdfFitScale, resolvePdfZoomScale } from '@app/modules/pdf-viewer/runtime/zoom/resolvePdfZoomScale';
 
 interface IFitScalePageOptions {
     page?: number | null | undefined;
@@ -383,7 +383,7 @@ export const usePdfScale = (
                       baseDimension: resolveFitHeightBaseDimension(normalizedPageMetrics, height, scalePage),
                   }
                 : resolveFitWidthDimensions(normalizedPageMetrics, rawSize, scalePage, width);
-        const {availableSize, baseDimension} = dimensions;
+        const { availableSize, baseDimension } = dimensions;
         if (availableSize <= 0) {
             BrowserLogger.diagnostic('pdf-nav', `[scale] skipped computeFitWidthScale: availableSize<=0 mode=${mode}`, {
                 rawSize,
@@ -480,7 +480,7 @@ export const usePdfScale = (
                       baseDimension: resolveFitHeightBaseDimension(normalizedPageMetrics, height, scalePage),
                   }
                 : resolveFitWidthDimensions(normalizedPageMetrics, rawSize, scalePage, width);
-        const {availableSize, baseDimension} = dimensions;
+        const { availableSize, baseDimension } = dimensions;
         if (availableSize <= 0) {
             return false;
         }
@@ -515,7 +515,7 @@ export const usePdfScale = (
         if (rawSize <= 0) {
             return null;
         }
-        const {availableSize, baseDimension} = resolveFitWidthDimensions(normalizedPageMetrics, rawSize, scalePage, width);
+        const { availableSize, baseDimension } = resolveFitWidthDimensions(normalizedPageMetrics, rawSize, scalePage, width);
         if (availableSize <= 0 || baseDimension <= 0) {
             return null;
         }

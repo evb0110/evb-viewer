@@ -1,11 +1,11 @@
-import type {IPdfConformanceProfile, TPdfSaveMode} from '@contracts/pdfConformance';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import type {IDocumentSessionState} from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
-import {getDocumentPdfCapability} from '@app/utils/platformDocuments';
+import type { IPdfConformanceProfile, TPdfSaveMode } from '@contracts/pdfConformance';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { createStaleRevisionError } from '@contracts/documentMutationErrors';
+import type { IDocumentSessionState } from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
+import { getDocumentPdfCapability } from '@app/utils/platformDocuments';
 
 interface IConformanceProfileRequest {
     path: TDocumentRef;
@@ -58,7 +58,7 @@ function createDefaultIdleScheduler(): IPdfConformanceIdleScheduler {
     ) {
         return {
             cancel: (handle) => window.cancelIdleCallback(handle),
-            schedule: (callback) => window.requestIdleCallback(callback, {timeout: 2_000}),
+            schedule: (callback) => window.requestIdleCallback(callback, { timeout: 2_000 }),
         };
     }
     return {
@@ -101,7 +101,7 @@ export function createDocumentConformance(
         }
 
         const promise = getDocumentPdfCapability()
-            .analyzePdfConformance(path, {purpose: 'save-restrictions'})
+            .analyzePdfConformance(path, { purpose: 'save-restrictions' })
             .catch((error: unknown) => {
                 if (readOriginalFailureReason(error)) {
                     throw error;

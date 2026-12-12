@@ -1,5 +1,5 @@
-import {PDF_ANNOTATION_ELEMENT_ID_PREFIX} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
-import {inspectAllowedExternalUrl} from '@contracts/externalUrl';
+import { PDF_ANNOTATION_ELEMENT_ID_PREFIX } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
+import { inspectAllowedExternalUrl } from '@contracts/externalUrl';
 import {
     appendQuadClipPath,
     applyAnnotationBorderStyle,
@@ -9,7 +9,7 @@ import {
     parseAnnotationColor,
     type IPdfRect,
 } from './annotationGeometry';
-import {resolveAnnotationIconSrc} from './annotationIcons';
+import { resolveAnnotationIconSrc } from './annotationIcons';
 import {
     SAFE_PDF_NAMED_ACTIONS,
     resolveAnnotationContents,
@@ -167,7 +167,7 @@ function bindLinkAnchor(
                 event.preventDefault();
                 void Promise.resolve(context.linkService.goToDestination(dest)).catch(() => {});
             },
-            {signal: context.signal},
+            { signal: context.signal },
         );
         return;
     }
@@ -185,7 +185,7 @@ function bindLinkAnchor(
                 event.preventDefault();
                 context.linkService.executeNamedAction(action);
             },
-            {signal: context.signal},
+            { signal: context.signal },
         );
         return;
     }
@@ -203,7 +203,7 @@ function bindLinkAnchor(
                 event.preventDefault();
                 context.linkService.executeSetOCGState(ocgState);
             },
-            {signal: context.signal},
+            { signal: context.signal },
         );
     }
 }

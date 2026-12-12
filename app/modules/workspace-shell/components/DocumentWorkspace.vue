@@ -104,8 +104,8 @@ import '@app/assets/css/pdf-comment-ui.scss';
 import '@app/assets/css/pdf-search-highlights.scss';
 import '@app/assets/css/pdf-animations.scss';
 import '@app/assets/css/pdf-debug-overlays.scss';
-import {PdfStatusBar} from '@app/modules/pdf-viewer/public/component-exports/pdfStatusBar';
-import {createWorkspaceExpose} from '@app/modules/workspace-shell/expose/createWorkspaceExpose';
+import { PdfStatusBar } from '@app/modules/pdf-viewer/public/component-exports/pdfStatusBar';
+import { createWorkspaceExpose } from '@app/modules/workspace-shell/expose/createWorkspaceExpose';
 import WorkspaceAnnotationOverlays from '@app/modules/workspace-shell/components/WorkspaceAnnotationOverlays.vue';
 import DocumentActivityChip from '@app/modules/workspace-shell/components/DocumentActivityChip.vue';
 import WorkspaceDocumentAlerts from '@app/modules/workspace-shell/components/WorkspaceDocumentAlerts.vue';
@@ -115,25 +115,25 @@ import WorkspaceSidebarHost from '@app/modules/workspace-shell/components/layout
 import WorkspaceDocumentSidebar from '@app/modules/workspace-shell/components/WorkspaceDocumentSidebar.vue';
 import WorkspaceScanCleanupSurface from '@app/modules/workspace-shell/components/WorkspaceScanCleanupSurface.vue';
 import AppProgressOverlay from '@app/components/AppProgressOverlay.vue';
-import {runDetached} from '@app/utils/asyncGuard';
-import {isBrowserPlatformActive} from '@app/utils/platform';
-import {useDocumentWorkspaceAgent} from '@app/modules/workspace-shell/agent/useDocumentWorkspaceAgent';
-import {createDocumentViewContext, documentViewStagedKey} from '@app/modules/workspace-shell/documentViewContext';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {useWorkspacePresentation} from '@app/modules/workspace-shell/composables/useWorkspacePresentation';
-import {usePageStatusBar} from '@app/modules/workspace-shell/composables/usePageStatusBar';
-import {useWorkspaceHostTeleportAvailability} from '@app/modules/workspace-shell/composables/useWorkspaceHostTeleportAvailability';
-import {createDefaultWorkspaceViewerCapabilities} from '@app/types/workspaceExpose';
-import {createDocumentWorkspaceAutomationHandlers} from '@app/modules/workspace-shell/automation/createDocumentWorkspaceAutomationHandlers';
-import {useWorkspaceDocumentLifecycle} from '@app/modules/workspace-shell/composables/useWorkspaceDocumentLifecycle';
-import {createTabViewSessionState} from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
-import {DjvuConversionOverlay} from '@app/modules/djvu-viewer/public/component-exports/djvuConversionOverlay';
-import {createDocumentOpenSurfaceSession, documentOpenSurfaceSessionKey} from '@app/modules/document-viewer/public';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import type {TPdfViewMode} from '@contracts/shared';
-import type {IReaderToolbarBinding} from '@app/types/workspaceExpose';
-import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { runDetached } from '@app/utils/asyncGuard';
+import { isBrowserPlatformActive } from '@app/utils/platform';
+import { useDocumentWorkspaceAgent } from '@app/modules/workspace-shell/agent/useDocumentWorkspaceAgent';
+import { createDocumentViewContext, documentViewStagedKey } from '@app/modules/workspace-shell/documentViewContext';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { useWorkspacePresentation } from '@app/modules/workspace-shell/composables/useWorkspacePresentation';
+import { usePageStatusBar } from '@app/modules/workspace-shell/composables/usePageStatusBar';
+import { useWorkspaceHostTeleportAvailability } from '@app/modules/workspace-shell/composables/useWorkspaceHostTeleportAvailability';
+import { createDefaultWorkspaceViewerCapabilities } from '@app/types/workspaceExpose';
+import { createDocumentWorkspaceAutomationHandlers } from '@app/modules/workspace-shell/automation/createDocumentWorkspaceAutomationHandlers';
+import { useWorkspaceDocumentLifecycle } from '@app/modules/workspace-shell/composables/useWorkspaceDocumentLifecycle';
+import { createTabViewSessionState } from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
+import { DjvuConversionOverlay } from '@app/modules/djvu-viewer/public/component-exports/djvuConversionOverlay';
+import { createDocumentOpenSurfaceSession, documentOpenSurfaceSessionKey } from '@app/modules/document-viewer/public';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { TPdfViewMode } from '@contracts/shared';
+import type { IReaderToolbarBinding } from '@app/types/workspaceExpose';
+import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 const documentOpenSurface = createDocumentOpenSurfaceSession();
 provide(documentOpenSurfaceSessionKey, documentOpenSurface);
 const physicalToolbarPage = computed(
@@ -157,8 +157,8 @@ const {
 const emit = defineEmits<{
     'open-in-new-tab': [result: TDocumentRef | TOpenFileResult];
 }>();
-const {t} = useTypedI18n();
-const {canTeleportStatus, canTeleportToolbar} = useWorkspaceHostTeleportAvailability({
+const { t } = useTypedI18n();
+const { canTeleportStatus, canTeleportToolbar } = useWorkspaceHostTeleportAvailability({
     toolbarHostId: 'editor-global-toolbar-host',
     statusHostId: 'editor-global-status-host',
 });
@@ -172,10 +172,10 @@ const context = createDocumentViewContext({
     runDocumentOpen: (request, run) => documentLifecycle.runOpen(request, run),
     emitOpenInNewTab: (result) => emit('open-in-new-tab', result),
 });
-const {document: documentContext, documentView} = context;
+const { document: documentContext, documentView } = context;
 const {
     scanCleanup,
-    scanCleanup: {surfaceMode},
+    scanCleanup: { surfaceMode },
     view,
     search,
     navigation,
@@ -184,11 +184,11 @@ const {
     fileOps,
     print,
 } = context;
-const {file, history, save, saveService, docxExport} = documentContext;
-const {zoomDropdownOpen, pageDropdownOpen, ocrPopupOpen, closeAllDropdowns, viewMode, totalPages, showSidebar} = view;
-const {sidebarWrapperStyle, isResizingSidebar, isPointerResizingSidebar, isSlidingSidebar, startSidebarResize, setSidebarContainerWidth} =
+const { file, history, save, saveService, docxExport } = documentContext;
+const { zoomDropdownOpen, pageDropdownOpen, ocrPopupOpen, closeAllDropdowns, viewMode, totalPages, showSidebar } = view;
+const { sidebarWrapperStyle, isResizingSidebar, isPointerResizingSidebar, isSlidingSidebar, startSidebarResize, setSidebarContainerWidth } =
     search;
-const {error: docxExportError, isExporting: isExportingDocx} = docxExport;
+const { error: docxExportError, isExporting: isExportingDocx } = docxExport;
 const {
     ensureEditProjection,
     handleDropdownOpen,
@@ -199,7 +199,7 @@ const {
     handleSaveAs,
     runEdit: runPdfEditAction,
 } = context.djvuProjection;
-const {openOptimizeDialog} = save.optimizeDialog;
+const { openOptimizeDialog } = save.optimizeDialog;
 const presentation = useWorkspacePresentation(documentContext, context);
 const statusBar = usePageStatusBar({
     hasDocument: documentContext.hasOpenDocument,
@@ -236,7 +236,7 @@ const isSourceSidebarResizing = computed(
         isTabTransitionBusy ||
         (isRenderActive && !isActive),
 );
-const {handleInitialVisualReady: emitFirstPageRendered, handleSave: handleSaveWithAutomationEvent} =
+const { handleInitialVisualReady: emitFirstPageRendered, handleSave: handleSaveWithAutomationEvent } =
     createDocumentWorkspaceAutomationHandlers({
         getContext: () => ({
             currentPage: view.currentPage.value,
@@ -250,7 +250,7 @@ const {handleInitialVisualReady: emitFirstPageRendered, handleSave: handleSaveWi
 // Keep the PDF feature pack mounted so its document session and page source stay
 // durable for scan cleanup. Its reader presentation is separate and can be
 // removed while the cleanup surface owns the visible page work.
-const {activeViewerComponent, activeViewerProps, activeViewerListeners, bindActiveViewerRef} = context.bindDocumentView({
+const { activeViewerComponent, activeViewerProps, activeViewerListeners, bindActiveViewerRef } = context.bindDocumentView({
     mountPresentation: computed(() => surfaceMode.value === 'reader'),
     isRenderActive: computed(() => isRenderActive && surfaceMode.value === 'reader'),
     isWorkspaceLayoutResizing: isActiveViewerLayoutResizing,
@@ -259,7 +259,7 @@ const {activeViewerComponent, activeViewerProps, activeViewerListeners, bindActi
         emitFirstPageRendered();
     },
 });
-const {mountedDocumentDriver} = documentContext.driver;
+const { mountedDocumentDriver } = documentContext.driver;
 const canExportDocx = computed(
     () =>
         Boolean(file.workingCopyPath.value) &&
@@ -362,7 +362,7 @@ const readerToolbar: IReaderToolbarBinding = {
         'go-to-page': navigation.handleGoToPage,
     },
 };
-const {runAgentAction, readAgentResource} = useDocumentWorkspaceAgent(documentContext, context, presentation.waitForDocumentOpenSettled);
+const { runAgentAction, readAgentResource } = useDocumentWorkspaceAgent(documentContext, context, presentation.waitForDocumentOpenSettled);
 
 const workspaceExpose = createWorkspaceExpose(documentContext, context, {
     ensurePdfProjectionForEdit: ensureEditProjection,
@@ -403,7 +403,7 @@ function readViewerViewport() {
     const rect = host.getBoundingClientRect();
     const width = host.clientWidth > 0 ? host.clientWidth : rect.width;
     const height = host.clientHeight > 0 ? Math.min(host.clientHeight, Math.floor(rect.height || host.clientHeight)) : rect.height;
-    return width > 0 && height > 0 ? {width, height} : null;
+    return width > 0 && height > 0 ? { width, height } : null;
 }
 const documentLifecycle = useWorkspaceDocumentLifecycle({
     documentSession,
@@ -444,7 +444,7 @@ const documentLifecycle = useWorkspaceDocumentLifecycle({
             void viewer.ensurePageMetricsInRange?.(pageNumber, pageNumber);
             return null;
         };
-        return context.viewerDefaults.resolveWholePageFit({pageNumber: requirePageNumber(1), pageCount, pageSize}, readViewerViewport());
+        return context.viewerDefaults.resolveWholePageFit({ pageNumber: requirePageNumber(1), pageCount, pageSize }, readViewerViewport());
     },
     isDjvuMode: file.isDjvuMode,
     documentOpenSettled: presentation.documentOpenSettled,
@@ -452,7 +452,7 @@ const documentLifecycle = useWorkspaceDocumentLifecycle({
     toolbarSnapshot: workspaceToolbarSnapshot,
     readViewState: () => createTabViewSessionState(workspaceToolbarSnapshot.value, documentView.viewState.value),
     openPath: file.openFileDirectWithViewerLifecycle,
-    closeFailedDocument: () => fileOps.handleCloseFileFromUi({persist: false}),
+    closeFailedDocument: () => fileOps.handleCloseFileFromUi({ persist: false }),
     onOpened: () => {
         presentation.reportDocumentOpened();
         void file.loadRecentFiles();
@@ -467,7 +467,7 @@ watch(
             documentLifecycle.captureViewState();
         }
     },
-    {flush: 'sync'},
+    { flush: 'sync' },
 );
 onMounted(() => {
     documentSession.attachWorkspace(tabId, workspaceExpose);

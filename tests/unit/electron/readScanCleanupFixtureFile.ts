@@ -1,4 +1,4 @@
-import {readFile} from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 
 function readFixtureFile(path: string): Promise<Uint8Array>;
 function readFixtureFile(path: string, encoding: 'utf8'): Promise<string>;
@@ -9,7 +9,7 @@ function readFixtureFile(path: string, encoding?: 'utf8'): Promise<Uint8Array> |
 
 const calls: unknown[][] = [];
 export const readScanCleanupFixtureFile = Object.assign(readFixtureFile, {
-    mock: {calls},
+    mock: { calls },
     mockClear: () => {
         calls.length = 0;
     },

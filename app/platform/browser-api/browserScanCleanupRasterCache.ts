@@ -1,6 +1,6 @@
-import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
-import {PREVIEW_DPI} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
-import type {IPageRaster} from '@app/platform/browser-api/browserScanCleanupJob';
+import type { IPdfPageSize } from '@evb/scan-cleanup/core/types';
+import { PREVIEW_DPI } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import type { IPageRaster } from '@app/platform/browser-api/browserScanCleanupJob';
 
 const MIB = 1024 * 1024;
 
@@ -9,7 +9,7 @@ const MIB = 1024 * 1024;
  * devices reporting more than 4 GiB of RAM and 64 MiB otherwise.
  */
 export function scanCleanupRasterCacheBudgetBytes(
-    deviceMemory = (globalThis.navigator as (Navigator & {deviceMemory?: number}) | undefined)?.deviceMemory,
+    deviceMemory = (globalThis.navigator as (Navigator & { deviceMemory?: number }) | undefined)?.deviceMemory,
 ) {
     return (deviceMemory ?? 4) > 4 ? 128 * MIB : 64 * MIB;
 }
@@ -47,7 +47,7 @@ interface ICachedRasterEntry {
 }
 
 export function buildScanCleanupRasterCacheKey(input: IScanCleanupRasterCacheKeyInput) {
-    const {ref, revision, pageSize, dpi, region} = input;
+    const { ref, revision, pageSize, dpi, region } = input;
     const regionKey = region === undefined ? 'full' : `${region.x},${region.y},${region.width},${region.height}`;
     return `${ref}\u0000${revision}\u0000${pageSize.pageNumber}\u0000${pageSize.renderBox}\u0000${pageSize.rotation}\u0000${pageSize.xPoints},${pageSize.yPoints},${pageSize.widthPoints},${pageSize.heightPoints}\u0000${dpi}\u0000${regionKey}`;
 }

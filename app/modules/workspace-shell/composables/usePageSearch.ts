@@ -1,13 +1,13 @@
-import type {Ref} from 'vue';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IDocumentRevisionInfo, TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IResolvedSearchMatchOptions, ISearchMatchOptions} from '@contracts/search';
-import type {TPdfSidebarTab} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
-import {reconcileDocumentSidebarTab} from '@app/modules/document-viewer/public';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getPerformanceProfile} from '@app/utils/performanceProfile';
-import {getSearchCapability} from '@app/utils/getSearchCapability';
-import {isDesktopPlatformActive} from '@app/utils/platform';
+import type { Ref } from 'vue';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IDocumentRevisionInfo, TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IResolvedSearchMatchOptions, ISearchMatchOptions } from '@contracts/search';
+import type { TPdfSidebarTab } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
+import { reconcileDocumentSidebarTab } from '@app/modules/document-viewer/public';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getPerformanceProfile } from '@app/utils/performanceProfile';
+import { getSearchCapability } from '@app/utils/getSearchCapability';
+import { isDesktopPlatformActive } from '@app/utils/platform';
 
 /**
  * The rendered sidebar's tabs. While they are not ready, shared callers keep
@@ -116,11 +116,11 @@ export const usePageSearch = (deps: IPageSearchDeps) => {
         if (lastWarmedTarget && lastWarmedTarget.path === path && lastWarmedTarget.revision === revision) {
             return;
         }
-        lastWarmedTarget = {path, revision};
+        lastWarmedTarget = { path, revision };
 
         const pageCount = totalPages.value > 0 ? totalPages.value : undefined;
         const warmOptions = {
-            ...(pageCount === undefined ? {} : {pageCount}),
+            ...(pageCount === undefined ? {} : { pageCount }),
             documentRevision: revision,
         };
         try {
@@ -185,7 +185,7 @@ export const usePageSearch = (deps: IPageSearchDeps) => {
             }
             warmPdfSearchIndexIfEligible();
         },
-        {immediate: true},
+        { immediate: true },
     );
 
     async function handleSearch() {

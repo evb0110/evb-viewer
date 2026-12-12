@@ -4,14 +4,14 @@ import type {
     IMcpResourceTemplateDefinition,
     IMcpToolDefinition,
 } from '@electron/features/agent/mcp/mcpDefinitionTypes';
-import {AGENT_CAPABILITY_DOMAINS} from '@contracts/agent';
-import {isRecord} from '@contracts/runtimeGuards';
+import { AGENT_CAPABILITY_DOMAINS } from '@contracts/agent';
+import { isRecord } from '@contracts/runtimeGuards';
 import * as v from 'valibot';
-import {toJsonSchema} from '@valibot/to-json-schema';
-import {AGENT_CAPABILITY_TEMPLATES} from '@electron/features/agent/mcp/agentCapabilityTemplates';
-import {AGENT_INPUT_JSON_SCHEMA_CONFIG} from '@electron/features/agent/mcp/mcpCapabilityDescriptors';
-import {SEARCH_INPUT_SCHEMA} from '@electron/features/agent/mcp/mcpCapabilitySchemas';
-import type {GenericSchema} from 'valibot';
+import { toJsonSchema } from '@valibot/to-json-schema';
+import { AGENT_CAPABILITY_TEMPLATES } from '@electron/features/agent/mcp/agentCapabilityTemplates';
+import { AGENT_INPUT_JSON_SCHEMA_CONFIG } from '@electron/features/agent/mcp/mcpCapabilityDescriptors';
+import { SEARCH_INPUT_SCHEMA } from '@electron/features/agent/mcp/mcpCapabilitySchemas';
+import type { GenericSchema } from 'valibot';
 
 const WINDOW_ID_SCHEMA = v.pipe(v.number(), v.description('Optional Electron window id. Defaults to the focused window or main window.'));
 const TAB_ID_SCHEMA = v.pipe(v.string(), v.description('Optional tab id. Defaults to the active tab.'));
@@ -79,7 +79,7 @@ function toMcpJsonSchema(schema: GenericSchema): Record<string, unknown> {
         }
     };
     removeEmptyRequired(jsonSchema);
-    return {...jsonSchema};
+    return { ...jsonSchema };
 }
 
 const ACTION_VALIDATION_SCHEMA = v.strictObject({
@@ -187,7 +187,9 @@ const MCP_TOOL_SCHEMA_DEFINITIONS = [
         title: 'EVB Viewer job status',
         description:
             'Read status for a long-running EVB action job if an action returned a job id. OCR progress is exposed through capability ocr.status; current EVB MCP jobs are otherwise not tracked here.',
-        inputSchema: v.strictObject({jobId: v.optional(v.pipe(v.string(), v.description('Optional job id returned by evb_run_action.')))}),
+        inputSchema: v.strictObject({
+            jobId: v.optional(v.pipe(v.string(), v.description('Optional job id returned by evb_run_action.'))),
+        }),
         outputSchema: OBJECT_OUTPUT_SCHEMA,
         annotations: READ_ONLY_CLOSED_ANNOTATIONS,
     },
@@ -196,7 +198,7 @@ const MCP_TOOL_SCHEMA_DEFINITIONS = [
         title: 'EVB Viewer workspace snapshot',
         description:
             'Fast read of the current EVB Viewer workspace: workspace mode, panes, tabs, active tab, recent files shown on the empty start page, page numbers, document kinds, and preparation recommendations. Use this first to discover what is open in EVB Viewer / evb-viewer.',
-        inputSchema: v.strictObject({windowId: v.optional(WINDOW_ID_SCHEMA)}),
+        inputSchema: v.strictObject({ windowId: v.optional(WINDOW_ID_SCHEMA) }),
         outputSchema: OBJECT_OUTPUT_SCHEMA,
         annotations: READ_ONLY_CLOSED_ANNOTATIONS,
     },
@@ -205,7 +207,7 @@ const MCP_TOOL_SCHEMA_DEFINITIONS = [
         title: 'EVB Viewer open documents',
         description:
             'Use this when the user asks what file, PDF, tab, or document is open in EVB Viewer, evb-viewer, or the viewer app. Empty tabs are reported as empty workspace state, not documents. Recent files are listed separately and are not open document contents.',
-        inputSchema: v.strictObject({windowId: v.optional(WINDOW_ID_SCHEMA)}),
+        inputSchema: v.strictObject({ windowId: v.optional(WINDOW_ID_SCHEMA) }),
         outputSchema: OBJECT_OUTPUT_SCHEMA,
         annotations: READ_ONLY_CLOSED_ANNOTATIONS,
     },
@@ -307,7 +309,7 @@ const MCP_TOOL_SCHEMA_DEFINITIONS = [
         outputSchema: OBJECT_OUTPUT_SCHEMA,
         annotations: UI_NAVIGATION_ANNOTATIONS,
     },
-] as const satisfies ReadonlyArray<Omit<IMcpToolDefinition, 'inputSchema'> & {inputSchema: GenericSchema}>;
+] as const satisfies ReadonlyArray<Omit<IMcpToolDefinition, 'inputSchema'> & { inputSchema: GenericSchema }>;
 
 export const MCP_TOOLS: readonly IMcpToolDefinition[] = MCP_TOOL_SCHEMA_DEFINITIONS.map((tool) => ({
     ...tool,
@@ -320,7 +322,7 @@ export const MCP_TOOLS: readonly IMcpToolDefinition[] = MCP_TOOL_SCHEMA_DEFINITI
 }));
 
 export function validateJsonObjectAgainstSchema(label: string, value: unknown, schema: GenericSchema) {
-    const result = v.safeParse(schema, value, {abortEarly: true});
+    const result = v.safeParse(schema, value, { abortEarly: true });
     if (!result.success) {
         const details = result.issues
             .slice(0, 3)

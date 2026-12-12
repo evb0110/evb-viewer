@@ -1,6 +1,6 @@
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {createHash} from 'node:crypto';
-import {existsSync, readdirSync, readFileSync} from 'node:fs';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 const NATIVE_TOOL_CRATES = ['pdf-image-combine', 'pdf-page-ops', 'scan-cleanup'];
@@ -71,12 +71,12 @@ export function assertWasmCodecArchivesCurrent(projectRoot, crateName) {
         return;
     }
     const codecRoot = path.join(nativeRoot, CODEC_CRATE);
-    for (const {directory, archive, script} of WASM_CODEC_ARCHIVES) {
+    for (const { directory, archive, script } of WASM_CODEC_ARCHIVES) {
         const receiptPath = `${directory}/SOURCE.json`;
         const archivePath = `${directory}/${archive}`;
         const recipePath = `../../${script}`;
         try {
-            const {inputs, archive: archives} = JSON.parse(readFileSync(path.join(codecRoot, receiptPath), 'utf8'));
+            const { inputs, archive: archives } = JSON.parse(readFileSync(path.join(codecRoot, receiptPath), 'utf8'));
             if (!inputs?.[recipePath] || !archives?.[archivePath]) {
                 throw new Error(`${receiptPath} must record ${script} and ${archivePath}`);
             }
@@ -89,7 +89,7 @@ export function assertWasmCodecArchivesCurrent(projectRoot, crateName) {
                 }
             }
         } catch (error) {
-            throw new Error(`Stale WASM codec archive ${archivePath}: ${getCliErrorMessage(error)}. Run ${script}.`, {cause: error});
+            throw new Error(`Stale WASM codec archive ${archivePath}: ${getCliErrorMessage(error)}. Run ${script}.`, { cause: error });
         }
     }
 }
@@ -114,7 +114,7 @@ function listFiles(directory) {
  * @param {{wasm?: boolean}} [options]
  * @returns {string}
  */
-function hashNativeBuildInputs(projectRoot, crateName, {wasm = false} = {}) {
+function hashNativeBuildInputs(projectRoot, crateName, { wasm = false } = {}) {
     const nativeRoot = path.join(projectRoot, 'native');
     const closure = crateClosure(nativeRoot, crateName);
     const files = WORKSPACE_FILES.map((name) => path.join(nativeRoot, name));
@@ -129,7 +129,7 @@ function hashNativeBuildInputs(projectRoot, crateName, {wasm = false} = {}) {
         files.push(path.join(projectRoot, input));
     }
     if (wasm && closure.includes(CODEC_CRATE)) {
-        files.push(...WASM_CODEC_ARCHIVES.map(({script}) => path.join(projectRoot, script)));
+        files.push(...WASM_CODEC_ARCHIVES.map(({ script }) => path.join(projectRoot, script)));
     }
     const hash = createHash('sha256');
     for (const file of files.map((filePath) => path.relative(nativeRoot, filePath).split(path.sep).join('/')).sort()) {
@@ -155,7 +155,7 @@ export function computeNativeBuildId(projectRoot, crateName) {
  * @param {string} crateName
  */
 export function computeNativeWasmBuildId(projectRoot, crateName) {
-    return hashNativeBuildInputs(projectRoot, crateName, {wasm: true});
+    return hashNativeBuildInputs(projectRoot, crateName, { wasm: true });
 }
 
 /** Build IDs keyed by binary name, as the app embeds them. @param {string} projectRoot @returns {Record<string, string>} */

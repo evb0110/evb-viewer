@@ -1,6 +1,6 @@
-import {decodeNativeScanCleanupPageMetadataJson} from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import {readFile, rm, stat, writeFile} from 'fs/promises';
-import {join} from 'path';
+import { decodeNativeScanCleanupPageMetadataJson } from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import { readFile, rm, stat, writeFile } from 'fs/promises';
+import { join } from 'path';
 import type {
     INativeScanCleanupOptionsV3,
     INativeScanCleanupPageMetadataV3,
@@ -9,8 +9,8 @@ import type {
     TScanCleanupSummary,
     TScanCleanupWarningEvent,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { IScanCleanupRuntimePolicy } from '@contracts/resourcePolicies';
 import {
     buildScanCleanupPdfPageGeometry,
     resolveSourceDpi,
@@ -28,17 +28,17 @@ import {
     prepareScanCleanupBatchPopplerPdf,
     renderScanCleanupPageWithPoppler,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
-import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {resolveScanCleanupAnalysisDpi} from '@evb/scan-cleanup/core/detection';
-import {resolveScanCleanupRasterRenderLimits} from '@evb/scan-cleanup/core/rasterValidation';
-import {buildRunnableNativeScanCleanupManifest} from '@evb/scan-cleanup/core/policy/buildRunnableNativeScanCleanupManifest';
-import {SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS} from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
-import {isScanCleanupCliFallbackSentinel, toLegacyScanCleanupPageOpsInstructions} from '@evb/scan-cleanup/core/compactManifest';
-import {buildScanCleanupStampBuildIds} from '@evb/scan-cleanup/core/buildManifest';
-import {sha256ScanCleanupFile} from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
-import {createPagePlanResolver} from '@evb/scan-cleanup/core/createPagePlanResolver';
-import {collectSourceText, type IScanCleanupSourceTextSink} from '@evb/scan-cleanup/core/streamingSidecars';
-import type {TEmitScanCleanupProgress} from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
+import type { IPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { resolveScanCleanupAnalysisDpi } from '@evb/scan-cleanup/core/detection';
+import { resolveScanCleanupRasterRenderLimits } from '@evb/scan-cleanup/core/rasterValidation';
+import { buildRunnableNativeScanCleanupManifest } from '@evb/scan-cleanup/core/policy/buildRunnableNativeScanCleanupManifest';
+import { SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS } from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
+import { isScanCleanupCliFallbackSentinel, toLegacyScanCleanupPageOpsInstructions } from '@evb/scan-cleanup/core/compactManifest';
+import { buildScanCleanupStampBuildIds } from '@evb/scan-cleanup/core/buildManifest';
+import { sha256ScanCleanupFile } from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
+import { createPagePlanResolver } from '@evb/scan-cleanup/core/createPagePlanResolver';
+import { collectSourceText, type IScanCleanupSourceTextSink } from '@evb/scan-cleanup/core/streamingSidecars';
+import type { TEmitScanCleanupProgress } from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
 import {
     createEmptyScanCleanupSummary,
     createScanCleanupActivePageTracker,
@@ -52,14 +52,14 @@ import {
     reduceScanCleanupLosslessPage,
     type IScanCleanupAnalyzedLosslessPage,
 } from '@evb/scan-cleanup/core/coordinateScanCleanupConversion';
-import {ScanCleanupNativeToolUnavailableError, ScanCleanupStreamingEvidenceError} from '@evb/scan-cleanup/core/errors';
+import { ScanCleanupNativeToolUnavailableError, ScanCleanupStreamingEvidenceError } from '@evb/scan-cleanup/core/errors';
 import {
     assertScanCleanupCompactSourceBudget,
     resolveScanCleanupCompactSourceBudget,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
-import {mapScanCleanupPageScope, type TScanCleanupPageScope} from '@evb/scan-cleanup/core/pageScope';
-import {logRasterHandoff, resolveRasterHandoff} from '@evb/scan-cleanup/core/resolveRasterHandoff';
-import {mapScanCleanupRasterPages} from '@evb/scan-cleanup/core/pageBatches';
+import { mapScanCleanupPageScope, type TScanCleanupPageScope } from '@evb/scan-cleanup/core/pageScope';
+import { logRasterHandoff, resolveRasterHandoff } from '@evb/scan-cleanup/core/resolveRasterHandoff';
+import { mapScanCleanupRasterPages } from '@evb/scan-cleanup/core/pageBatches';
 
 /**
  * The run's document canvas is planned once by the coordinator; `null` runs
@@ -156,13 +156,13 @@ export async function runLosslessScanCleanup(
             summary,
             {
                 event,
-                ...(pageNumber === undefined ? {} : {pageNumber: requirePageNumber(pageNumber)}),
-                ...(half === undefined ? {} : {half}),
+                ...(pageNumber === undefined ? {} : { pageNumber: requirePageNumber(pageNumber) }),
+                ...(half === undefined ? {} : { half }),
             },
             warn,
         );
     };
-    const {documentCanvas} = context;
+    const { documentCanvas } = context;
     const analyzedPages: IScanCleanupAnalyzedLosslessPage[] = [];
     const pageMetadataBySource = new Map<number, INativeScanCleanupPageMetadataV3>();
     const nativeOptionsBySource = new Map<number, INativeScanCleanupOptionsV3>();
@@ -226,7 +226,7 @@ export async function runLosslessScanCleanup(
             pageGeometry: pageSize,
             signal,
             limits: resolveScanCleanupRasterRenderLimits(pageSize, analysisDpi),
-            ...(dependencies.renderScanPage === undefined ? {} : {renderScanPage: dependencies.renderScanPage}),
+            ...(dependencies.renderScanPage === undefined ? {} : { renderScanPage: dependencies.renderScanPage }),
             onRecoveryPending: context.onRecoveryPending,
         });
         rasterizedCount += 1;
@@ -240,7 +240,7 @@ export async function runLosslessScanCleanup(
             dpi: analysisDpi,
             ...(request.layoutByPage?.[String(plan.pageNumber)] === undefined
                 ? {}
-                : {observedLayout: request.layoutByPage[String(plan.pageNumber)]!}),
+                : { observedLayout: request.layoutByPage[String(plan.pageNumber)]! }),
             ...pagePlanResolver.resolve(plan.pageNumber),
             pdfPage: buildScanCleanupPdfPageGeometry(pageSize, plan.dpi),
             pageMetadataPath: join(scratch, `analysis-${plan.pageNumber}.json`),
@@ -253,11 +253,11 @@ export async function runLosslessScanCleanup(
         qualityPath: 'lossless',
         hostMemoryBytes: policy.totalRamBytes,
         options: request.options,
-        ...(documentCanvas === null ? {} : {documentCanvas}),
-        ...(policy.rasterMaxPixels === undefined ? {} : {rasterMaxPixels: policy.rasterMaxPixels}),
+        ...(documentCanvas === null ? {} : { documentCanvas }),
+        ...(policy.rasterMaxPixels === undefined ? {} : { rasterMaxPixels: policy.rasterMaxPixels }),
         experimental: {
             autoDewarp: request.options.autoDewarp ?? false,
-            ...(request.options.autoDewarpDepth === undefined ? {} : {autoDewarpDepth: request.options.autoDewarpDepth}),
+            ...(request.options.autoDewarpDepth === undefined ? {} : { autoDewarpDepth: request.options.autoDewarpDepth }),
         },
         pages: pageInputs,
         // Every path in this manifest is staged under this run's scratch.
@@ -278,7 +278,7 @@ export async function runLosslessScanCleanup(
         });
     emitClassifying();
     const losslessSidecarMaxThreads = (() => {
-        const sidecarThreads = (policy as IScanCleanupRuntimePolicy & {sidecarThreads?: number}).sidecarThreads;
+        const sidecarThreads = (policy as IScanCleanupRuntimePolicy & { sidecarThreads?: number }).sidecarThreads;
         const rasterConcurrency = Math.max(1, Math.floor(policy.rasterConcurrency));
         return sidecarThreads === undefined ? rasterConcurrency : Math.max(1, rasterConcurrency + Math.floor(sidecarThreads));
     })();
@@ -342,7 +342,7 @@ export async function runLosslessScanCleanup(
         {
             allowedPathRoot: scratch,
             maxThreads: losslessSidecarMaxThreads,
-            ...(context.onRecoveryPending === undefined ? {} : {onRecoveryPending: context.onRecoveryPending}),
+            ...(context.onRecoveryPending === undefined ? {} : { onRecoveryPending: context.onRecoveryPending }),
             onResult: (result) => {
                 if (result.executedEngineModules !== undefined) {
                     executedScanCleanupModules.push(...result.executedEngineModules);
@@ -355,7 +355,7 @@ export async function runLosslessScanCleanup(
     // Release the analysis rasters once the sidecar succeeded. A failed
     // sidecar may still read these inputs; the job's recovery callback
     // retains their scratch until termination and recovery are proven.
-    await Promise.all(pages.map((page) => rm(page.inputPath, {force: true})));
+    await Promise.all(pages.map((page) => rm(page.inputPath, { force: true })));
     try {
         for (const [index, page] of pages.entries()) {
             const metadata = decodeNativeScanCleanupPageMetadataJson(await readFile(page.pageMetadataPath, 'utf8'));
@@ -377,7 +377,7 @@ export async function runLosslessScanCleanup(
             }
         }
     } finally {
-        await Promise.all(pages.map((page) => rm(page.pageMetadataPath, {force: true})));
+        await Promise.all(pages.map((page) => rm(page.pageMetadataPath, { force: true })));
     }
     // A source that has no compact-layer probe is still a valid page raster
     // source. Only an explicit incomplete result proves that automatic source
@@ -392,7 +392,7 @@ export async function runLosslessScanCleanup(
         );
     }
     pagePlanResolver.report();
-    const {allOutputs, outputMappings} = finalizeScanCleanupLosslessOutputs({
+    const { allOutputs, outputMappings } = finalizeScanCleanupLosslessOutputs({
         request,
         pageNumbers,
         analyzedPages,
@@ -401,7 +401,7 @@ export async function runLosslessScanCleanup(
         warnEvent,
         allowEmptyOutputs: context.streamingChildSourceText !== undefined,
     });
-    const {stamp, stampHex} = buildScanCleanupConversionProvenanceStamp({
+    const { stamp, stampHex } = buildScanCleanupConversionProvenanceStamp({
         options: request.options,
         pageNumbers,
         qualityPath: 'lossless',
@@ -411,14 +411,14 @@ export async function runLosslessScanCleanup(
         outputMappings,
         buildIds: await buildScanCleanupStampBuildIds({
             paths,
-            ...(dependencies.hashNativeBinary === undefined ? {} : {hashNativeBinary: dependencies.hashNativeBinary}),
+            ...(dependencies.hashNativeBinary === undefined ? {} : { hashNativeBinary: dependencies.hashNativeBinary }),
             assemblerBackend:
                 request.assemblyBackend ??
                 paths.assemblyBackend ??
                 (isScanCleanupCliFallbackSentinel(paths.pdfPageOpsBinary) ? 'cli-fallback-qpdf-page-ops' : 'native-pdf-page-ops'),
             transportMode: request.transportMode ?? paths.transportMode ?? 'source-preserved',
-            ...(request.provenance === undefined ? {} : {reusableNativeBinarySha256s: request.provenance.nativeBinarySha256s}),
-            ...(executedScanCleanupModules.length === 0 ? {} : {executedScanCleanupModules}),
+            ...(request.provenance === undefined ? {} : { reusableNativeBinarySha256s: request.provenance.nativeBinarySha256s }),
+            ...(executedScanCleanupModules.length === 0 ? {} : { executedScanCleanupModules }),
         }),
     });
     await writeFile(join(scratch, 'scan-cleanup-provenance-stamp.json'), `${JSON.stringify(stamp, null, 2)}\n`);
@@ -434,7 +434,7 @@ export async function runLosslessScanCleanup(
     }
     const instructions = buildScanCleanupLosslessPageOpsInstructions(analyzedPages, stampHex);
     emitProgress('assembling', 0, allOutputs.length, []);
-    const {report} = await dependencies.runPageOps(
+    const { report } = await dependencies.runPageOps(
         paths.pdfPageOpsBinary,
         {
             kind: 'splitPages',
@@ -446,7 +446,7 @@ export async function runLosslessScanCleanup(
             signal,
             commandLabel: 'evb-pdf-page-ops(split-pages:scan-cleanup)',
             timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
-            ...(context.onRecoveryPending === undefined ? {} : {onTerminationProof: context.onRecoveryPending}),
+            ...(context.onRecoveryPending === undefined ? {} : { onTerminationProof: context.onRecoveryPending }),
         },
     );
     summary.accessibilityTagsRemoved = report.accessibilityTagsRemoved;
@@ -472,7 +472,7 @@ export async function runLosslessScanCleanup(
     const compactSourceBudget = resolveScanCleanupCompactSourceBudget({
         documentPageCount: pageNumbers.length,
         options: request.options,
-        ...(compactLayeredPageCountComplete ? {compactLayeredPageCount} : {}),
+        ...(compactLayeredPageCountComplete ? { compactLayeredPageCount } : {}),
         partialRun: !fullDocumentRun,
         sourceBytes: sourceFile.size,
     });

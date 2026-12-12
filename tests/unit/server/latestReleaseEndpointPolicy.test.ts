@@ -1,5 +1,5 @@
-import {resolve} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The endpoint reads nothing off the event beyond the cookie helpers these
 // tests stub, so one stand-in serves every invocation.
@@ -50,7 +50,7 @@ describe('latest release endpoint policy', () => {
         const probedMirrorUrls: string[] = [];
         const mirrorProbe = vi.fn(async (url: string) => {
             probedMirrorUrls.push(url);
-            return {ok: url.endsWith('/EVB-Viewer-2.0.0-x64.exe')};
+            return { ok: url.endsWith('/EVB-Viewer-2.0.0-x64.exe') };
         });
         vi.stubGlobal('fetch', mirrorProbe);
         vi.stubGlobal('defineEventHandler', (handler: unknown) => handler);
@@ -72,9 +72,9 @@ describe('latest release endpoint policy', () => {
         );
         vi.stubGlobal('setCookie', setCookie);
         vi.stubGlobal('$fetch', fetch);
-        vi.stubGlobal('createError', (details: {statusMessage: string}) => new Error(details.statusMessage));
+        vi.stubGlobal('createError', (details: { statusMessage: string }) => new Error(details.statusMessage));
         const endpointPath = resolve(process.cwd(), 'landing/server/api/releases/latest.get.ts');
-        const {default: handler} = await import(endpointPath);
+        const { default: handler } = await import(endpointPath);
 
         const response = await handler(eventStub);
 
@@ -112,10 +112,10 @@ describe('latest release endpoint policy', () => {
             name: string;
             mirrorDownloadUrl?: string;
         }>;
-        expect(responseAssets.find((asset: {name: string}) => asset.name.endsWith('x64.exe'))?.mirrorDownloadUrl).toBe(
+        expect(responseAssets.find((asset: { name: string }) => asset.name.endsWith('x64.exe'))?.mirrorDownloadUrl).toBe(
             'https://mirror.example.test/releases/v2.0.0/EVB-Viewer-2.0.0-x64.exe',
         );
-        expect(responseAssets.find((asset: {name: string}) => asset.name.endsWith('arm64-setup.exe'))?.mirrorDownloadUrl).toBeUndefined();
+        expect(responseAssets.find((asset: { name: string }) => asset.name.endsWith('arm64-setup.exe'))?.mirrorDownloadUrl).toBeUndefined();
         expect(fetch).toHaveBeenCalledTimes(1);
         expect(probedMirrorUrls).toEqual([
             'https://mirror.example.test/releases/v2.0.0/EVB-Viewer-2.0.0-x64.exe',
@@ -147,11 +147,11 @@ describe('latest release endpoint policy', () => {
         vi.stubGlobal('setCookie', vi.fn());
         vi.stubGlobal('$fetch', fetch);
         vi.stubGlobal('fetch', mirrorProbe);
-        vi.stubGlobal('createError', (details: {statusMessage: string}) => new Error(details.statusMessage));
+        vi.stubGlobal('createError', (details: { statusMessage: string }) => new Error(details.statusMessage));
 
         try {
             const endpointPath = resolve(process.cwd(), 'landing/server/api/releases/latest.get.ts');
-            const {default: handler} = await import(endpointPath);
+            const { default: handler } = await import(endpointPath);
 
             const response = await handler(eventStub);
 
@@ -167,7 +167,7 @@ describe('latest release endpoint policy', () => {
             );
             expect(consoleWarn).toHaveBeenCalledWith(
                 'Unable to probe the release mirror',
-                expect.objectContaining({outcome: 'mirror-link-omitted'}),
+                expect.objectContaining({ outcome: 'mirror-link-omitted' }),
             );
         } finally {
             consoleWarn.mockRestore();
@@ -179,9 +179,9 @@ describe('latest release endpoint policy', () => {
         const anySpy = vi.spyOn(AbortSignal, 'any');
         const fetch = vi
             .fn()
-            .mockRejectedValueOnce(Object.assign(new Error('GitHub request timed out'), {name: 'TimeoutError'}))
+            .mockRejectedValueOnce(Object.assign(new Error('GitHub request timed out'), { name: 'TimeoutError' }))
             .mockResolvedValueOnce([release]);
-        const mirrorProbe = vi.fn(async () => ({ok: true}));
+        const mirrorProbe = vi.fn(async () => ({ ok: true }));
         vi.stubGlobal('defineEventHandler', (handler: unknown) => handler);
         vi.stubGlobal('useRuntimeConfig', () => ({
             githubApiBase: 'https://api.github.com',
@@ -202,11 +202,11 @@ describe('latest release endpoint policy', () => {
         vi.stubGlobal('setCookie', vi.fn());
         vi.stubGlobal('$fetch', fetch);
         vi.stubGlobal('fetch', mirrorProbe);
-        vi.stubGlobal('createError', (details: {statusMessage: string}) => new Error(details.statusMessage));
+        vi.stubGlobal('createError', (details: { statusMessage: string }) => new Error(details.statusMessage));
 
         try {
             const endpointPath = resolve(process.cwd(), 'landing/server/api/releases/latest.get.ts');
-            const {default: handler} = await import(endpointPath);
+            const { default: handler } = await import(endpointPath);
 
             const response = await handler(eventStub);
 
@@ -214,7 +214,7 @@ describe('latest release endpoint policy', () => {
             expect(fetch).toHaveBeenCalledTimes(2);
             for (const call of fetch.mock.calls) {
                 expect(call[0]).toBe('https://api.github.com/repos/evb0110/evb-viewer/releases');
-                expect(call[1]).toEqual(expect.objectContaining({signal: expect.any(AbortSignal)}));
+                expect(call[1]).toEqual(expect.objectContaining({ signal: expect.any(AbortSignal) }));
                 expect(call[1]).not.toHaveProperty('timeout');
             }
             expect(anySpy).toHaveBeenCalledTimes(2);

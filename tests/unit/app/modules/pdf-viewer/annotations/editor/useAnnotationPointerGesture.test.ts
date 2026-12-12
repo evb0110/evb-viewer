@@ -1,14 +1,17 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, effectScope, ref} from 'vue';
-import type {IAnnotationGesture, IAnnotationEditorSurface} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import {useAnnotationPointerGesture} from '@app/modules/pdf-viewer/annotations/editor/useAnnotationPointerGesture';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, effectScope, ref } from 'vue';
+import type {
+    IAnnotationGesture,
+    IAnnotationEditorSurface,
+} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
+import { useAnnotationPointerGesture } from '@app/modules/pdf-viewer/annotations/editor/useAnnotationPointerGesture';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 const gesture: IAnnotationGesture = {
     annotationId: 'text-box' as IAnnotationGesture['annotationId'],
     entity: {
         kind: 'text-box',
-        identity: {id: 'text-box' as IAnnotationGesture['annotationId']},
+        identity: { id: 'text-box' as IAnnotationGesture['annotationId'] },
         pageIndex: requirePageIndex(0),
         revision: 1,
         persistedRevision: 1,
@@ -77,7 +80,7 @@ function createHarness(scopes: Set<ReturnType<typeof effectScope>>) {
                 kind: 'resize' as const,
             })),
         };
-    const surface = {...surfaceMethods} as IAnnotationEditorSurface;
+    const surface = { ...surfaceMethods } as IAnnotationEditorSurface;
     const interaction = scope.run(() =>
         useAnnotationPointerGesture({
             surface,

@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {clampSnipBadgeCenterX, SNIP_BADGE_EDGE_MARGIN_PX} from '@app/modules/pdf-viewer/engine/pdf-region-capture/clampSnipBadgeCenterX';
+import { describe, expect, it } from 'vitest';
+import { clampSnipBadgeCenterX, SNIP_BADGE_EDGE_MARGIN_PX } from '@app/modules/pdf-viewer/engine/pdf-region-capture/clampSnipBadgeCenterX';
 
 describe('clampSnipBadgeCenterX', () => {
     it.each([

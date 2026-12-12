@@ -1,14 +1,14 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {IPdfSemanticAnchor, IRecentReadingView} from '@contracts/recentReadingView';
-import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
-import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { IPdfSemanticAnchor, IRecentReadingView } from '@contracts/recentReadingView';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
+import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 
-const recent = vi.hoisted(() => ({readingView: vi.fn<(source: string) => Promise<IRecentReadingView | null>>()}));
-vi.mock('@app/utils/platformDocuments', () => ({getDocumentRecentFilesCapability: () => ({recentFiles: recent})}));
+const recent = vi.hoisted(() => ({ readingView: vi.fn<(source: string) => Promise<IRecentReadingView | null>>() }));
+vi.mock('@app/utils/platformDocuments', () => ({ getDocumentRecentFilesCapability: () => ({ recentFiles: recent }) }));
 
-const {followOpeningReader, finishOpeningReader, seedOpeningSource} =
+const { followOpeningReader, finishOpeningReader, seedOpeningSource } =
     await import('@app/modules/workspace-shell/document-sessions/recentReadingView');
 
 const source = requireDocumentRef('/tmp/working.pdf');
@@ -61,7 +61,7 @@ function createOpeningView(readerMoved = () => false) {
             finish: () => {},
         }),
     };
-    const controller = createWorkspaceDocumentController({tabId: 'tab-a'});
+    const controller = createWorkspaceDocumentController({ tabId: 'tab-a' });
     return {
         openSurface,
         view,

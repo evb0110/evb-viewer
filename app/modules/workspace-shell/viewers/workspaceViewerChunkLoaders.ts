@@ -4,7 +4,7 @@ import {
     workspaceViewerFeatureChunkLoaders,
 } from '@app/modules/workspace-shell/viewers/workspaceViewerFeatureChunkLoaders';
 
-export type {TWorkspaceViewerChunkLoader} from '@app/modules/workspace-shell/viewers/workspaceViewerFeatureChunkLoaders';
+export type { TWorkspaceViewerChunkLoader } from '@app/modules/workspace-shell/viewers/workspaceViewerFeatureChunkLoaders';
 
 export type TWorkspaceViewerChunkTarget = 'chassis' | TWorkspaceViewerFeatureChunkTarget;
 export type TWorkspaceViewerChunkLoaders = Record<TWorkspaceViewerChunkTarget, TWorkspaceViewerChunkLoader>;

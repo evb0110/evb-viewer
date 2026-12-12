@@ -1,4 +1,4 @@
-import {isAbsolute, relative, sep} from 'node:path';
+import { isAbsolute, relative, sep } from 'node:path';
 
 /**
  * Strict-descendant containment expressed through the path API rather than a

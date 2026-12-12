@@ -1,4 +1,4 @@
-import {rm} from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import {
     openPdfRasterJob,
     PdfRasterHostError,
@@ -6,7 +6,7 @@ import {
     type IPdfRasterCloseResult,
     type IPdfRasterJob,
 } from '@electron/pdf/pdfRasterHost';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 
 /**
  * Proactively recycle a pooled `pdfRasterHost` job once its cumulative unique
@@ -38,14 +38,14 @@ export function createScanCleanupSharedHostJobPool(poolOptions?: {
 }): IScanCleanupSharedHostJobPool {
     const baseOpenJob = poolOptions?.openRasterJob ?? openPdfRasterJob;
     const recycleUniqueBytes = poolOptions?.recycleUniqueBytes ?? SHARED_HOST_RECYCLE_UNIQUE_BYTES;
-    let active: {key: string; job: IPdfRasterJob; reusable: boolean} | null = null;
+    let active: { key: string; job: IPdfRasterJob; reusable: boolean } | null = null;
     let disposed = false;
     let lockTail: Promise<void> = Promise.resolve();
 
     const closeJobAndVerify = async (job: IPdfRasterJob, reason: string, canceled = false) => {
         const closeResult = await job.close({
             keepStagedOutputs: false,
-            ...(canceled ? {canceled: true} : {}),
+            ...(canceled ? { canceled: true } : {}),
             reason,
         });
         if (closeResult.terminationProven !== true) {
@@ -58,7 +58,7 @@ export function createScanCleanupSharedHostJobPool(poolOptions?: {
         if (active === null) {
             return;
         }
-        const {job} = active;
+        const { job } = active;
         active = null;
         await closeJobAndVerify(job, reason);
     };
@@ -103,7 +103,7 @@ export function createScanCleanupSharedHostJobPool(poolOptions?: {
             if (startupSignal.aborted) {
                 startupController.abort(startupSignal.reason);
             } else {
-                startupSignal.addEventListener('abort', onStartupAbort, {once: true});
+                startupSignal.addEventListener('abort', onStartupAbort, { once: true });
             }
         }
         const jobSignal =
@@ -138,7 +138,7 @@ export function createScanCleanupSharedHostJobPool(poolOptions?: {
             }
         };
 
-        const {limits: _perPageLimits, signal: perPageSignal, ...sharedOpenOpts} = openOpts;
+        const { limits: _perPageLimits, signal: perPageSignal, ...sharedOpenOpts } = openOpts;
         const witness = openOpts.expectedSourceWitness;
         const witnessKey =
             witness === undefined ? '' : `${String(witness.dev)}:${String(witness.ino)}:${String(witness.size)}:${String(witness.mtimeNs)}`;
@@ -160,7 +160,7 @@ export function createScanCleanupSharedHostJobPool(poolOptions?: {
             }
             if (active === null) {
                 const opened = await openUnderlyingJob(sharedOpenOpts, perPageSignal);
-                active = {key, job: opened, reusable: true};
+                active = { key, job: opened, reusable: true };
             }
             underlying = active.job;
         } catch (error) {
@@ -180,7 +180,7 @@ export function createScanCleanupSharedHostJobPool(poolOptions?: {
             if (lastStagedPath !== null) {
                 const pathToRemove = lastStagedPath;
                 lastStagedPath = null;
-                await rm(pathToRemove, {force: true}).catch(() => undefined);
+                await rm(pathToRemove, { force: true }).catch(() => undefined);
             }
         };
 
@@ -235,7 +235,7 @@ export function createScanCleanupSharedHostJobPool(poolOptions?: {
                     if (hadPriorPages && !disposed && error instanceof PdfRasterHostError && error.code === 'RANGE_LIMIT_EXCEEDED') {
                         await closeActive('Scan cleanup shared raster job range budget reached');
                         const reopened = await openUnderlyingJob(sharedOpenOpts, perPageSignal);
-                        active = {key, job: reopened, reusable: true};
+                        active = { key, job: reopened, reusable: true };
                         underlying = reopened;
                         try {
                             const retryResult = await underlying.renderPage(request);

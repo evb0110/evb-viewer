@@ -1,10 +1,10 @@
-import {describe, expect, it, vi} from 'vitest';
-import {resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
-import {createBrowserPdfBoxRaster} from '@app/platform/browser-api/browserPdfRaster';
-import {getBrowserOcrRasterSize, readBrowserOcrPageSourceDpi} from '@app/platform/browser-api/browserOcrRaster';
-import {browserImageExportConfig} from '@app/platform/browser-api/browserImageExportConfig';
-import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
-import {cast} from '@tests/helpers/cast';
+import { describe, expect, it, vi } from 'vitest';
+import { resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
+import { createBrowserPdfBoxRaster } from '@app/platform/browser-api/browserPdfRaster';
+import { getBrowserOcrRasterSize, readBrowserOcrPageSourceDpi } from '@app/platform/browser-api/browserOcrRaster';
+import { browserImageExportConfig } from '@app/platform/browser-api/browserImageExportConfig';
+import type { IPdfPageSize } from '@evb/scan-cleanup/core/types';
+import { cast } from '@tests/helpers/cast';
 
 function makePdfPageStub(options: {
     mediaWidth: number;
@@ -27,7 +27,7 @@ function makePdfPageStub(options: {
     return cast<Parameters<typeof createBrowserPdfBoxRaster>[0]>({
         rotate: rotation,
         view: [cropX, cropY, cropX + cropWidth, cropY + cropHeight],
-        getViewport: ({scale, rotation: reqRot}: {scale: number; rotation?: number}) => {
+        getViewport: ({ scale, rotation: reqRot }: { scale: number; rotation?: number }) => {
             const effRot = reqRot ?? rotation;
             const effRotated = effRot % 180 !== 0;
             const width = (effRotated ? cropHeight : cropWidth) * userUnit * scale;
@@ -63,7 +63,7 @@ function makePdfPageStub(options: {
 
 describe('browser vs desktop UserUnit raster & policy parity', () => {
     it('matches desktop physical raster dimensions for createBrowserPdfBoxRaster and getBrowserOcrRasterSize', () => {
-        const cases: Array<{pageSize: IPdfPageSize; dpi: number}> = [
+        const cases: Array<{ pageSize: IPdfPageSize; dpi: number }> = [
             {
                 pageSize: {
                     pageNumber: 1,
@@ -102,7 +102,7 @@ describe('browser vs desktop UserUnit raster & policy parity', () => {
             },
         ];
 
-        for (const {pageSize, dpi} of cases) {
+        for (const { pageSize, dpi } of cases) {
             const desktopRaster = resolvePdfRasterDimensions(pageSize, dpi);
 
             const pageStub = makePdfPageStub({
@@ -117,7 +117,7 @@ describe('browser vs desktop UserUnit raster & policy parity', () => {
             });
 
             const box = createBrowserPdfBoxRaster(pageStub, pageSize, dpi);
-            expect({width: box.width, height: box.height}).toEqual({
+            expect({ width: box.width, height: box.height }).toEqual({
                 width: desktopRaster.widthPx,
                 height: desktopRaster.heightPx,
             });
@@ -147,7 +147,7 @@ describe('browser vs desktop UserUnit raster & policy parity', () => {
         });
         // 600x600 image drawn into a 200x200 user-space box => physical 108 DPI at UserUnit=2.
         const page = cast<Parameters<typeof readBrowserOcrPageSourceDpi>[0]>({
-            getViewport: () => ({width: 400, height: 400, userUnit: 2}),
+            getViewport: () => ({ width: 400, height: 400, userUnit: 2 }),
             getSourceDpi: vi.fn(async () => 108),
             getOperatorList,
             cleanup: () => undefined,

@@ -1,11 +1,11 @@
-import {screen} from 'electron';
-import {config} from '@electron/config';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {encodeHostResourceProfileArgument, getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
-import {getMainDiagnosticsPreference} from '@electron/features/diagnostics/public';
-import {encodeDiagnosticsPolicyArgument} from '@electron/platform-ipc/coreContract';
-import {encodeHostEnvironmentArgument} from '@electron/hostEnvironment';
-import {encodeUiScalePreferenceArgument} from '@electron/settings';
+import { screen } from 'electron';
+import { config } from '@electron/config';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { encodeHostResourceProfileArgument, getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
+import { getMainDiagnosticsPreference } from '@electron/features/diagnostics/public';
+import { encodeDiagnosticsPolicyArgument } from '@electron/platform-ipc/coreContract';
+import { encodeHostEnvironmentArgument } from '@electron/hostEnvironment';
+import { encodeUiScalePreferenceArgument } from '@electron/settings';
 
 /**
  * Where a new window opens, and what its preload must know before the
@@ -15,7 +15,7 @@ import {encodeUiScalePreferenceArgument} from '@electron/settings';
  * startup arguments describe the display the window opens on.
  */
 export function createWindowStartupOptions() {
-    const {workArea} = screen.getPrimaryDisplay();
+    const { workArea } = screen.getPrimaryDisplay();
     const width = Math.min(config.window.width, workArea.width);
     const height = Math.min(config.window.height, workArea.height);
     const bounds = {

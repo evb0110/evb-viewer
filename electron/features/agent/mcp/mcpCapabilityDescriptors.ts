@@ -5,19 +5,19 @@ import type {
     IAgentWorkspaceSnapshot,
     TAgentCapabilityDomain,
 } from '@contracts/agent';
-import type {TTabId} from '@contracts/windowTabs';
-import {toJsonSchema, type ConversionConfig} from '@valibot/to-json-schema';
-import {AGENT_CAPABILITY_DOMAINS} from '@contracts/agent';
-import {isOneOf} from '@contracts/runtimeGuards';
-import {AGENT_CAPABILITY_TEMPLATES} from '@electron/features/agent/mcp/agentCapabilityTemplates';
-import type {IAgentCapabilityTemplate} from '@electron/features/agent/mcp/mcpDefinitionTypes';
-import {getOptionalTabId, getOptionalWindowId, getParamsObject} from '@electron/features/agent/mcp/mcpRequestParams';
+import type { TTabId } from '@contracts/windowTabs';
+import { toJsonSchema, type ConversionConfig } from '@valibot/to-json-schema';
+import { AGENT_CAPABILITY_DOMAINS } from '@contracts/agent';
+import { isOneOf } from '@contracts/runtimeGuards';
+import { AGENT_CAPABILITY_TEMPLATES } from '@electron/features/agent/mcp/agentCapabilityTemplates';
+import type { IAgentCapabilityTemplate } from '@electron/features/agent/mcp/mcpDefinitionTypes';
+import { getOptionalTabId, getOptionalWindowId, getParamsObject } from '@electron/features/agent/mcp/mcpRequestParams';
 
 /**
  * How an agent input schema is advertised: a check is a runtime rule whose
  * shape the schema's own metadata advertises, as `@contracts/agentOcr` does.
  */
-export const AGENT_INPUT_JSON_SCHEMA_CONFIG: ConversionConfig = {ignoreActions: ['check']};
+export const AGENT_INPUT_JSON_SCHEMA_CONFIG: ConversionConfig = { ignoreActions: ['check'] };
 
 const AGENT_CAPABILITY_ALIASES: Record<string, string> = {
     'document.screenshot_page': 'document.capture_page_image',
@@ -85,7 +85,7 @@ function findCapabilityTargetTab(snapshot: IAgentWorkspaceSnapshot, tabId?: TTab
 
 function createCapabilityAvailability(template: IAgentCapabilityTemplate, tab: IAgentTabSnapshot | null) {
     if (template.availabilityKind === 'always') {
-        return {available: true};
+        return { available: true };
     }
 
     if (!tab) {
@@ -138,7 +138,7 @@ function createCapabilityAvailability(template: IAgentCapabilityTemplate, tab: I
         };
     }
 
-    return {available: true};
+    return { available: true };
 }
 
 function createCapabilityDescriptor(template: IAgentCapabilityTemplate, tab: IAgentTabSnapshot | null): IAgentCapabilityDescriptor {
@@ -150,10 +150,10 @@ function createCapabilityDescriptor(template: IAgentCapabilityTemplate, tab: IAg
         title: template.title,
         summary: template.summary,
         risk: template.risk,
-        inputSchema: {...inputSchema},
-        ...(template.outputSchema === undefined ? {} : {outputSchema: template.outputSchema}),
+        inputSchema: { ...inputSchema },
+        ...(template.outputSchema === undefined ? {} : { outputSchema: template.outputSchema }),
         policy: template.policy,
-        ...(template.resourceTemplates === undefined ? {} : {resourceTemplates: template.resourceTemplates}),
+        ...(template.resourceTemplates === undefined ? {} : { resourceTemplates: template.resourceTemplates }),
         availability: createCapabilityAvailability(template, tab),
     };
 }
@@ -213,7 +213,7 @@ export async function describeAgentCapability(params: unknown, options: ICapabil
     return {
         activeTabId: snapshot.activeTabId,
         targetTabId: targetTab?.tabId ?? null,
-        ...(requestedId && requestedId !== id ? {requestedId} : {}),
+        ...(requestedId && requestedId !== id ? { requestedId } : {}),
         capability: createCapabilityDescriptor(template, targetTab),
     };
 }

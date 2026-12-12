@@ -1,13 +1,13 @@
-import type {IPdfValidationResult, TPdfSaveMode} from '@contracts/pdfConformance';
-import {isAbortError} from '@contracts/isAbortError';
-import {SavePublicationError} from '@document-store/documentDirectory';
-import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
-import type {IPdfPersistFailure, IPdfPersistResult} from '@app/types/pdfUi';
-import type {TTranslateFn} from '@i18n-app';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TPdfDateString} from '@contracts/pdfDateString';
-import type {TRequestId} from '@contracts/shared';
+import type { IPdfValidationResult, TPdfSaveMode } from '@contracts/pdfConformance';
+import { isAbortError } from '@contracts/isAbortError';
+import { SavePublicationError } from '@document-store/documentDirectory';
+import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
+import type { IPdfPersistFailure, IPdfPersistResult } from '@app/types/pdfUi';
+import type { TTranslateFn } from '@i18n-app';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TPdfDateString } from '@contracts/pdfDateString';
+import type { TRequestId } from '@contracts/shared';
 import type {
     IDocumentMutationRevisionOptions,
     IPdfNativeAnnotationIdentityBinding,
@@ -18,15 +18,15 @@ import type {
     IPdfSerializedSaveOptions,
     TPreparedPdfOptimizeCopy,
 } from '@contracts/electronApiDocuments';
-import {isStaleRevisionError} from '@contracts/documentMutationErrors';
-import type {IDocumentSessionState} from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
-import type {IPdfLoadedState} from '@app/modules/workspace-shell/composables/document-session/createDocumentHistory';
-import {createDocumentPersistResults} from '@app/modules/workspace-shell/composables/document-session/createDocumentPersistResults';
-import {readOriginalFailureReason} from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
-import {runDetached} from '@app/utils/asyncGuard';
-import {publishStagedPdfNativeMutationForAutomation} from '@app/modules/workspace-shell/automation/automationReadinessEvents';
+import { isStaleRevisionError } from '@contracts/documentMutationErrors';
+import type { IDocumentSessionState } from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
+import type { IPdfLoadedState } from '@app/modules/workspace-shell/composables/document-session/createDocumentHistory';
+import { createDocumentPersistResults } from '@app/modules/workspace-shell/composables/document-session/createDocumentPersistResults';
+import { readOriginalFailureReason } from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
+import { runDetached } from '@app/utils/asyncGuard';
+import { publishStagedPdfNativeMutationForAutomation } from '@app/modules/workspace-shell/automation/automationReadinessEvents';
 import {
     getDocumentFilesCapability,
     getDocumentWorkingCopyCapability,
@@ -36,7 +36,7 @@ import {
     adoptStablePathBackedPersistedState,
     hasPathBackedSource,
 } from '@app/modules/workspace-shell/composables/document-session/adoptPathBackedPersistedState';
-import {PDF_COMBINE_MAX_OUTPUT_BYTES} from '@contracts/pdfCombineOutputPolicy';
+import { PDF_COMBINE_MAX_OUTPUT_BYTES } from '@contracts/pdfCombineOutputPolicy';
 import {
     collectExpectedNativeIdentityIds,
     createDocumentMutationRevisionOptions,
@@ -70,7 +70,7 @@ interface IWorkingCopyPersistOptions {
 const MAX_IN_MEMORY_PDF_BYTES = PDF_COMBINE_MAX_OUTPUT_BYTES;
 
 export function createDocumentPersistence(state: IDocumentSessionState, deps: ICreateDocumentPersistenceDeps) {
-    function resolveDocumentMutationRevisionToken(opts?: {expectedDocumentRevisionToken?: TDocumentRevisionToken | null | undefined}) {
+    function resolveDocumentMutationRevisionToken(opts?: { expectedDocumentRevisionToken?: TDocumentRevisionToken | null | undefined }) {
         return opts && Object.prototype.hasOwnProperty.call(opts, 'expectedDocumentRevisionToken')
             ? opts.expectedDocumentRevisionToken
             : state.documentRevisionToken.value;
@@ -86,7 +86,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
         }
         return {
             ...revision,
-            ...(opts?.changedObjectRefs?.length ? {changedObjectRefs: opts.changedObjectRefs} : {}),
+            ...(opts?.changedObjectRefs?.length ? { changedObjectRefs: opts.changedObjectRefs } : {}),
         };
     }
 
@@ -145,10 +145,10 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
         if (opts?.preserveConformanceProfile !== true) {
             deps.deferPdfConformanceProfile(path);
         }
-        return adoption ? {adoption} : {};
+        return adoption ? { adoption } : {};
     }
 
-    const {createPersistResult, createFailedPersistResult, createStalePersistResult, createCancelledPersistResult} =
+    const { createPersistResult, createFailedPersistResult, createStalePersistResult, createCancelledPersistResult } =
         createDocumentPersistResults(() => state.originalPath.value);
 
     /**
@@ -184,7 +184,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
 
     /** Whether a refused save still wrote the file. */
     function saveOutcomeFields(result: Pick<IPdfPersistFailure, 'externalWriteCommitted'>) {
-        return result.externalWriteCommitted === undefined ? {} : {externalWriteCommitted: result.externalWriteCommitted};
+        return result.externalWriteCommitted === undefined ? {} : { externalWriteCommitted: result.externalWriteCommitted };
     }
 
     function roundDurationMs(durationMs: number) {
@@ -319,9 +319,9 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                     operation: 'saveFileStructured',
                     phase: 'publish-original',
                     reason: result.reason,
-                    ...(result.keptFilePath === undefined ? {} : {keptFilePath: result.keptFilePath}),
-                    ...(result.message === undefined ? {} : {message: result.message}),
-                    ...(result.validation === undefined ? {} : {validation: result.validation}),
+                    ...(result.keptFilePath === undefined ? {} : { keptFilePath: result.keptFilePath }),
+                    ...(result.message === undefined ? {} : { message: result.message }),
+                    ...(result.validation === undefined ? {} : { validation: result.validation }),
                     ...saveOutcomeFields(result),
                 });
             }
@@ -335,7 +335,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                 undefined,
                 workingPath,
                 markClean,
-                opts?.preserveLoadedSource === undefined ? undefined : {preserveLoadedSource: opts.preserveLoadedSource},
+                opts?.preserveLoadedSource === undefined ? undefined : { preserveLoadedSource: opts.preserveLoadedSource },
             );
             if (!committed) {
                 return createStalePersistResult(requestedSaveMode, false);
@@ -344,7 +344,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
             return {
                 ...createPersistResult(true, requestedSaveMode, false),
                 ...committed,
-                ...(result.documentRevision ? {documentRevision: result.documentRevision} : {}),
+                ...(result.documentRevision ? { documentRevision: result.documentRevision } : {}),
             };
         });
     }
@@ -368,7 +368,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                 return createFailedPersistResult(
                     requestedSaveMode,
                     false,
-                    refusedPersistFailure(channel, 'validate-output', 'validation-failed', {validation}),
+                    refusedPersistFailure(channel, 'validate-output', 'validation-failed', { validation }),
                 );
             }
             const committed = await commitPersistedPdfState(undefined, workingPath, markClean);
@@ -376,7 +376,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                 return createStalePersistResult(requestedSaveMode, false);
             }
             state.lastSaveMode.value = requestedSaveMode;
-            return {...createPersistResult(true, requestedSaveMode, false), ...committed};
+            return { ...createPersistResult(true, requestedSaveMode, false), ...committed };
         });
     }
 
@@ -516,7 +516,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                 return createStalePersistResult(requestedSaveMode, true);
             }
             state.lastSaveMode.value = requestedSaveMode;
-            return {...createPersistResult(true, requestedSaveMode, true, savedPath), ...committed};
+            return { ...createPersistResult(true, requestedSaveMode, true, savedPath), ...committed };
         } finally {
             if (previousWorkingPath !== savedWorkingPath) {
                 void runDetached(() => getDocumentWorkingCopyCapability().cleanupFile(previousWorkingPath), {
@@ -571,7 +571,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
             !hasMarkup &&
             !hasPlacedImages
         ) {
-            BrowserLogger.diagnostic('workspace', 'Native PDF mutation persistence returned no result', {reason: 'empty-mutation-set'});
+            BrowserLogger.diagnostic('workspace', 'Native PDF mutation persistence returned no result', { reason: 'empty-mutation-set' });
             return null;
         }
         const applyPdfNativeMutationsToWorkingCopy = documentFiles.applyPdfNativeMutationsToWorkingCopy;
@@ -602,7 +602,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
         let materializedIdentityBindings: IPdfNativeAnnotationIdentityBinding[] = [];
         let annotationDeleteEffects: IPdfNativeSaveResult['annotationDeleteEffects'];
         // A failed save may have committed the staged bytes before it stopped; the shell acknowledges their identities then.
-        const stagedIdentities = () => (materializedIdentityBindings.length > 0 ? {materializedIdentityBindings} : {});
+        const stagedIdentities = () => (materializedIdentityBindings.length > 0 ? { materializedIdentityBindings } : {});
         const workingPath = state.workingCopyPath.value;
         const expectedOriginalPath = state.originalPath.value;
         if (!workingPath) {
@@ -696,14 +696,14 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                                 expectedWorkingPath: workingPath,
                                 expectedDocumentRevisionToken,
                                 stagedOutput,
-                                ...(opts.optimizeLossless ? {optimizeLossless: true} : {}),
-                                ...(forbidOverwriteOriginal ? {forbidOverwriteOriginal: true as const} : {}),
+                                ...(opts.optimizeLossless ? { optimizeLossless: true } : {}),
+                                ...(forbidOverwriteOriginal ? { forbidOverwriteOriginal: true as const } : {}),
                             });
                             if (stagedSaveAsResult.success) {
                                 stagedSaveAsResult = {
                                     ...stagedSaveAsResult,
                                     materializedIdentityBindings,
-                                    ...(annotationDeleteEffects ? {annotationDeleteEffects} : {}),
+                                    ...(annotationDeleteEffects ? { annotationDeleteEffects } : {}),
                                 };
                             }
                             return applied;
@@ -732,7 +732,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                                       warnings: [],
                                   },
                                   nativeMutationPostconditionsVerified: true,
-                                  ...(materializedIdentityBindings.length > 0 ? {identityBindings: materializedIdentityBindings} : {}),
+                                  ...(materializedIdentityBindings.length > 0 ? { identityBindings: materializedIdentityBindings } : {}),
                               }
                             : {
                                   applied: false,
@@ -769,7 +769,7 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                         error: result.error,
                         validation: result.validation,
                     });
-                    logRendererTimings('not-applied', {validation: result.validation});
+                    logRendererTimings('not-applied', { validation: result.validation });
                     return {
                         ...createFailedPersistResult(
                             opts.saveMode,
@@ -786,12 +786,12 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                                           }
                                         : {}),
                                     validation: result.validation,
-                                    ...(result.keptFilePath === undefined ? {} : {keptFilePath: result.keptFilePath}),
+                                    ...(result.keptFilePath === undefined ? {} : { keptFilePath: result.keptFilePath }),
                                     ...saveOutcomeFields(result),
                                 },
                             ),
                         ),
-                        ...(result.error?.code === 'too-large' ? {nativeRefusalCode: 'too-large' as const} : {}),
+                        ...(result.error?.code === 'too-large' ? { nativeRefusalCode: 'too-large' as const } : {}),
                         ...stagedIdentities(),
                     };
                 }
@@ -834,9 +834,9 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                 return {
                     ...createPersistResult(true, opts.saveMode, false),
                     ...committed,
-                    ...(result.documentRevision ? {documentRevision: result.documentRevision} : {}),
-                    ...(materializedIdentityBindings.length > 0 ? {materializedIdentityBindings} : {}),
-                    ...(annotationDeleteEffects ? {annotationDeleteEffects} : {}),
+                    ...(result.documentRevision ? { documentRevision: result.documentRevision } : {}),
+                    ...(materializedIdentityBindings.length > 0 ? { materializedIdentityBindings } : {}),
+                    ...(annotationDeleteEffects ? { annotationDeleteEffects } : {}),
                 };
             } catch (saveError) {
                 if (isStaleRevisionError(saveError) || isAbortError(saveError)) {
@@ -898,10 +898,10 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                 const revisionOptions = resolveDocumentMutationRevisionOptions(opts);
                 const previousWorkingPath = workingPath;
                 const saveAsOptions = {
-                    ...(opts?.optimizeLossless === true ? {optimizeLossless: true} : {}),
-                    ...(opts?.stagedOutput ? {stagedOutput: opts.stagedOutput} : {}),
+                    ...(opts?.optimizeLossless === true ? { optimizeLossless: true } : {}),
+                    ...(opts?.stagedOutput ? { stagedOutput: opts.stagedOutput } : {}),
                     ...(opts?.forbidOverwriteOriginal === true || state.requiresSaveAsOnFirstSave.value === true
-                        ? {forbidOverwriteOriginal: true as const}
+                        ? { forbidOverwriteOriginal: true as const }
                         : {}),
                 };
                 const savedPath = await getDocumentFilesCapability().savePdfAs(
@@ -951,12 +951,12 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                             return createStalePersistResult(requestedSaveMode, true);
                         }
                         state.lastSaveMode.value = requestedSaveMode;
-                        return {...createPersistResult(true, requestedSaveMode, true, savedPath), ...committed};
+                        return { ...createPersistResult(true, requestedSaveMode, true, savedPath), ...committed };
                     }
                     return createCancelledPersistResult(requestedSaveMode);
                 } catch (error) {
                     if (savedPath && !isStaleRevisionError(error) && !isAbortError(error) && !(error instanceof SavePublicationError)) {
-                        throw new SavePublicationError(error, {externalWriteCommitted: true});
+                        throw new SavePublicationError(error, { externalWriteCommitted: true });
                     }
                     throw error;
                 } finally {

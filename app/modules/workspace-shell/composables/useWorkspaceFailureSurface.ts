@@ -1,18 +1,18 @@
-import type {IAnnotationCreationFailureReport} from '@app/modules/pdf-viewer/public';
-import type {TTranslateFn} from '@i18n-app';
-import type {IPdfPersistFailure} from '@app/types/pdfUi';
-import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
-import {findSerializableErrorEnvelope} from '@contracts/serializableError';
-import {getFailureReceipt, type FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
+import type { IAnnotationCreationFailureReport } from '@app/modules/pdf-viewer/public';
+import type { TTranslateFn } from '@i18n-app';
+import type { IPdfPersistFailure } from '@app/types/pdfUi';
+import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
+import { findSerializableErrorEnvelope } from '@contracts/serializableError';
+import { getFailureReceipt, type FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
 import {
     classifyDocumentOpenError,
     describeBrowserEngineLimit,
 } from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
-import type {IPdfValidationResult} from '@contracts/pdfConformance';
-import {BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
-import {isFailurePresentation, getNonEmptyDetails, useFailureToast, type IFailurePresentation} from '@app/composables/useFailureToast';
+import type { IPdfValidationResult } from '@contracts/pdfConformance';
+import { BROWSER_QPDF_MAX_INPUT_BYTES } from '@contracts/browserQpdfEngine';
+import { isFailurePresentation, getNonEmptyDetails, useFailureToast, type IFailurePresentation } from '@app/composables/useFailureToast';
 
 /**
  * One place where workspace operations that failed become visible.
@@ -46,22 +46,22 @@ export type TWorkspaceSaveFailureReason =
  * anyone: the localized reason, the failure's one receipt and its raw cause
  * for Copy details. The document session presents it once.
  */
-export function describeDocumentOpenFailure(error: unknown, t: TTranslateFn): IFailurePresentation & {description: string} {
+export function describeDocumentOpenFailure(error: unknown, t: TTranslateFn): IFailurePresentation & { description: string } {
     const technicalDetails = getErrorMessage(error).trim();
     return {
         failure:
             getFailureReceipt(error) ??
-            BrowserLogger.error('workspace', 'Document failed to open', error, {code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED'}),
+            BrowserLogger.error('workspace', 'Document failed to open', error, { code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED' }),
         title: t('errors.file.open'),
         description: classifyDocumentOpenError(error, null, t),
-        ...(technicalDetails ? {technicalDetails} : {}),
+        ...(technicalDetails ? { technicalDetails } : {}),
     };
 }
 
 export const useWorkspaceFailureSurface = () => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const toast = useToast();
-    const {presentFailureToast} = useFailureToast();
+    const { presentFailureToast } = useFailureToast();
     const saveFailurePresentation = shallowRef<IFailurePresentation | null>(null);
 
     // Only the operation reported last per domain, so a long session of failed
@@ -80,7 +80,7 @@ export const useWorkspaceFailureSurface = () => {
         }
         if (persistence?.reason === 'original-changed') {
             return persistence.keptFilePath
-                ? t('errors.file.originalSavedOtherKept', {path: persistence.keptFilePath})
+                ? t('errors.file.originalSavedOtherKept', { path: persistence.keptFilePath })
                 : t('errors.save.originalChanged');
         }
         if (persistence?.reason === 'source-unavailable') {
@@ -109,7 +109,7 @@ export const useWorkspaceFailureSurface = () => {
                   )?.[1]
                 : undefined;
         if (identityLimit) {
-            return t('errors.save.annotationIdentityTooLong', {limit: identityLimit});
+            return t('errors.save.annotationIdentityTooLong', { limit: identityLimit });
         }
         const nativeError = findSerializableErrorEnvelope(persistence?.cause, NATIVE_ERROR_ENVELOPE_SCHEMA);
         if (nativeError?.code === 'corrupt-xref' || nativeError?.code === 'invalid-request') {
@@ -135,7 +135,7 @@ export const useWorkspaceFailureSurface = () => {
         existingReceipt?: FailureReceipt | IFailurePresentation,
         diagnostics?: IPdfPersistFailure,
         saveAs?: () => void,
-        options?: {persistFailure?: boolean},
+        options?: { persistFailure?: boolean },
     ) {
         if (lastReportedOperationIds.get('save') === operationId) {
             return false;
@@ -157,9 +157,9 @@ export const useWorkspaceFailureSurface = () => {
                     operationId,
                     reason,
                     detail: description,
-                    ...(diagnostics === undefined ? {} : {diagnostics}),
+                    ...(diagnostics === undefined ? {} : { diagnostics }),
                 },
-                {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'},
+                { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' },
             );
         const presentation: IFailurePresentation = {
             ...priorPresentation,
@@ -221,14 +221,14 @@ export const useWorkspaceFailureSurface = () => {
             toast.add({
                 color: 'warning',
                 title: t('errors.annotation.create'),
-                ...(description ? {description} : {}),
+                ...(description ? { description } : {}),
             });
             return true;
         }
         presentFailureToast({
             failure: failure.failure,
             title: t('errors.annotation.create'),
-            ...(description ? {description} : {}),
+            ...(description ? { description } : {}),
         });
         return true;
     }
@@ -250,7 +250,7 @@ export const useWorkspaceFailureSurface = () => {
                     code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
                 }),
             title: (input.message ?? '').trim() || t('errors.annotation.updateNote'),
-            description: t('errors.annotation.noteDraftRetained', {reason}),
+            description: t('errors.annotation.noteDraftRetained', { reason }),
             technicalDetails: reason,
             ...(input.retry
                 ? {
@@ -278,7 +278,7 @@ export const useWorkspaceFailureSurface = () => {
         toast.add({
             color: 'warning',
             title: t('errors.browser.validationLimitedTitle'),
-            description: t('errors.browser.validationLimited', {limitMiB: Math.round(BROWSER_QPDF_MAX_INPUT_BYTES / (1024 * 1024))}),
+            description: t('errors.browser.validationLimited', { limitMiB: Math.round(BROWSER_QPDF_MAX_INPUT_BYTES / (1024 * 1024)) }),
         });
     }
 

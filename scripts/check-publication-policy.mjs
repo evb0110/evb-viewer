@@ -1,8 +1,8 @@
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {spawnSync} from 'node:child_process';
-import {readFileSync} from 'node:fs';
-import {pathToFileURL} from 'node:url';
-import {describeForbiddenArtifactPath} from './lib/local-artifact-policy.mjs';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { describeForbiddenArtifactPath } from './lib/local-artifact-policy.mjs';
 import {
     describeMissingTrailer,
     findAddedCheckViolations,
@@ -10,7 +10,7 @@ import {
     readAddsChecksTrailer,
     readCommitMetadata,
 } from './lib/added-checks.mjs';
-import {describeFixChainRule, findFixChainViolations} from './lib/fix-chain.mjs';
+import { describeFixChainRule, findFixChainViolations } from './lib/fix-chain.mjs';
 
 const ZERO_OID = '0'.repeat(40);
 const OID_PATTERN = /^[0-9a-f]{40,64}$/u;
@@ -307,7 +307,7 @@ export function findHistoryArtifactViolations(commits, cwd = process.cwd()) {
     if (commits.length === 0) {
         return [];
     }
-    return readCommitPaths(commits, cwd).flatMap(({commit, paths}) => {
+    return readCommitPaths(commits, cwd).flatMap(({ commit, paths }) => {
         const matches = [...new Set(paths.map((path) => describeForbiddenArtifactPath(path)).filter((match) => match !== null))];
         return matches.length > 0
             ? [
@@ -324,7 +324,7 @@ export function findHistoryArtifactViolations(commits, cwd = process.cwd()) {
 function mergeViolations(violationGroups) {
     const matchesBySubject = new Map();
 
-    for (const {matches, subject} of violationGroups.flat()) {
+    for (const { matches, subject } of violationGroups.flat()) {
         matchesBySubject.set(subject, [...new Set([...(matchesBySubject.get(subject) ?? []), ...matches])]);
     }
 
@@ -335,7 +335,7 @@ function mergeViolations(violationGroups) {
 }
 
 /** @param {string[]} commits @param {string} [cwd] @param {IPushPolicyOptions} [options] @returns {IViolation[]} */
-export function findPushPolicyViolations(commits, cwd = process.cwd(), {nestedTagRefs = [], rejectedRefs = []} = {}) {
+export function findPushPolicyViolations(commits, cwd = process.cwd(), { nestedTagRefs = [], rejectedRefs = [] } = {}) {
     const commitMetadata = readCommitMetadata(commits, cwd);
     return mergeViolations([
         rejectedRefs.map((ref) => ({
@@ -358,7 +358,7 @@ function rejectViolations(violations) {
         return;
     }
     console.error('Push blocked: local-only artifacts, unexplained new checks, fix chains, or ref destinations were found.');
-    for (const {matches, subject} of violations) {
+    for (const { matches, subject } of violations) {
         console.error(`  ${subject}: ${matches.join(', ')}`);
     }
     console.error(

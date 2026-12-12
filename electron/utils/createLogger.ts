@@ -1,8 +1,8 @@
-import {isMainThread, threadId} from 'worker_threads';
-import {appendFile, mkdir, readdir, rename, rm, stat} from 'fs/promises';
-import {join} from 'path';
-import {sortBy} from 'es-toolkit/array';
-import {sumBy} from 'es-toolkit/math';
+import { isMainThread, threadId } from 'worker_threads';
+import { appendFile, mkdir, readdir, rename, rm, stat } from 'fs/promises';
+import { join } from 'path';
+import { sortBy } from 'es-toolkit/array';
+import { sumBy } from 'es-toolkit/math';
 import {
     decodeFailureReceipt,
     getFailureReceipt,
@@ -11,9 +11,9 @@ import {
     type FailureReceipt,
     type FailureSeverity,
 } from '@contracts/diagnostics/failureReceipt';
-import {captureMainFailure} from '@electron/utils/captureMainFailure';
-import {CORE_IPC_EVENT_CHANNELS} from '@electron/platform-ipc/coreContract';
-import {isSecretLogKey, mayContainRedactableLogText, redactLogText} from '@contracts/redactLogText';
+import { captureMainFailure } from '@electron/utils/captureMainFailure';
+import { CORE_IPC_EVENT_CHANNELS } from '@electron/platform-ipc/coreContract';
+import { isSecretLogKey, mayContainRedactableLogText, redactLogText } from '@contracts/redactLogText';
 import {
     APP_LOG_FILE_NAME,
     formatLogData,
@@ -25,7 +25,7 @@ import {
     type TLogLevel,
     type TLogProcess,
 } from '@contracts/logRecord';
-import {runtimeConfig} from '@electron/runtimeConfig';
+import { runtimeConfig } from '@electron/runtimeConfig';
 
 interface ILogMessage {
     source: string;
@@ -142,7 +142,7 @@ async function broadcastToRenderers(data: ILogMessage) {
     }
 
     try {
-        const {BrowserWindow} = await import('electron');
+        const { BrowserWindow } = await import('electron');
         const windows = BrowserWindow.getAllWindows();
         for (const win of windows) {
             if (!win.isDestroyed()) {
@@ -161,7 +161,7 @@ async function initializeState(state: IFileLogState, appLogFile: string, logDire
     state.initialized = true;
 
     try {
-        await mkdir(logDirectory, {recursive: true});
+        await mkdir(logDirectory, { recursive: true });
         await appendFile(appLogFile, '', 'utf8');
     } catch {
         // Ignore initialization failures, writes will keep retrying.
@@ -179,7 +179,7 @@ async function initializeState(state: IFileLogState, appLogFile: string, logDire
 async function rotateFile(logFile: string) {
     if (LOG_FILE_MAX_BACKUPS <= 0) {
         try {
-            await rm(logFile, {force: true});
+            await rm(logFile, { force: true });
         } catch {
             // Ignore cleanup failures.
         }
@@ -191,7 +191,7 @@ async function rotateFile(logFile: string) {
         const destination = `${logFile}.${index}`;
 
         try {
-            await rm(destination, {force: true});
+            await rm(destination, { force: true });
         } catch {
             // Ignore destination cleanup failures.
         }
@@ -266,7 +266,7 @@ async function pruneLogDirectory(force = false) {
             }
 
             try {
-                await rm(file.path, {force: true});
+                await rm(file.path, { force: true });
                 totalBytes -= file.size;
             } catch {
                 // Ignore cleanup failures and continue pruning.
@@ -286,9 +286,9 @@ function createDroppedWritesRecord(droppedWrites: number) {
         proc: processKind(),
         scope: 'logger',
         msg: 'Dropped buffered log records due to logger backpressure',
-        data: {droppedWrites},
+        data: { droppedWrites },
         pid: process.pid,
-        ...(isMainThread ? {} : {thread: threadId}),
+        ...(isMainThread ? {} : { thread: threadId }),
     } satisfies ILogRecord);
 }
 
@@ -474,7 +474,7 @@ function redactStructuredValue(value: unknown, seen: WeakSet<object>): unknown {
     if (seen.has(objectValue)) {
         return UNSERIALIZABLE_LOG_DATA;
     }
-    if (typeof (objectValue as {toJSON?: unknown}).toJSON === 'function') {
+    if (typeof (objectValue as { toJSON?: unknown }).toJSON === 'function') {
         let serialized: string;
         try {
             serialized = JSON.stringify(objectValue);
@@ -559,9 +559,9 @@ export function redactLogData(data: TLogData | undefined): TLogData | undefined 
     }
     const redacted = redactStructuredValue(data, new WeakSet<object>());
     if (redacted === UNSERIALIZABLE_LOG_DATA) {
-        return {value: '[Unserializable]'};
+        return { value: '[Unserializable]' };
     }
-    return typeof redacted === 'object' && redacted !== null && !Array.isArray(redacted) ? (redacted as TLogData) : {value: redacted};
+    return typeof redacted === 'object' && redacted !== null && !Array.isArray(redacted) ? (redacted as TLogData) : { value: redacted };
 }
 
 /** `stdout: false` keeps a record out of the stdout mirror (the launcher already sees it). */
@@ -590,7 +590,7 @@ export function writeLogRecord(
     },
     options: IWriteLogRecordOptions = {},
 ): ILogRecord | null {
-    const {toFile, toStdout} = selectLogSinks(input.level, options);
+    const { toFile, toStdout } = selectLogSinks(input.level, options);
     if (!toFile && !toStdout) {
         return null;
     }
@@ -601,12 +601,12 @@ export function writeLogRecord(
         proc: input.proc,
         scope: input.scope,
         msg: input.msg,
-        ...(input.data ? {data: input.data} : {}),
-        ...(input.errorId ? {errorId: input.errorId} : {}),
-        ...(input.code ? {code: input.code} : {}),
+        ...(input.data ? { data: input.data } : {}),
+        ...(input.errorId ? { errorId: input.errorId } : {}),
+        ...(input.code ? { code: input.code } : {}),
         pid: process.pid,
-        ...(input.thread === undefined ? {} : {thread: input.thread}),
-        ...(input.window === undefined ? {} : {window: input.window}),
+        ...(input.thread === undefined ? {} : { thread: input.thread }),
+        ...(input.window === undefined ? {} : { window: input.window }),
     };
     ensureSessionStartRecord();
     const line = JSON.stringify(record);
@@ -684,7 +684,7 @@ function decodeLoggerFailureInput(value: unknown): ILoggerFailureInput | undefin
     return {
         code: value.code,
         cause: value.cause,
-        ...(value.severity === undefined ? {} : {severity: value.severity}),
+        ...(value.severity === undefined ? {} : { severity: value.severity }),
     };
 }
 
@@ -703,7 +703,7 @@ function captureMainLoggerFailure(message: string, failureInput: ILoggerFailureI
                 code: decodedInput.code,
                 message,
                 cause: decodedInput.cause,
-                ...(decodedInput.severity === undefined ? {} : {severity: decodedInput.severity}),
+                ...(decodedInput.severity === undefined ? {} : { severity: decodedInput.severity }),
             })
         );
     } catch {
@@ -717,7 +717,7 @@ function toFailureData(failure: unknown, data: unknown) {
         return data;
     }
     if (data === undefined) {
-        return {cause};
+        return { cause };
     }
     return typeof data === 'object' && data !== null && !Array.isArray(data)
         ? {
@@ -756,7 +756,7 @@ export function createLogger(source: string, options: ILoggerOptions = {}): ILog
                       scope: source,
                       msg: redactLogText(msg),
                       data: redactLogData(toLogData(data)),
-                      ...(isMainThread ? {} : {thread: threadId}),
+                      ...(isMainThread ? {} : { thread: threadId }),
                       ...(failureRef
                           ? {
                                 errorId: failureRef.eventId,
@@ -776,7 +776,7 @@ export function createLogger(source: string, options: ILoggerOptions = {}): ILog
                 message: `[${level.toUpperCase()}] ${record?.msg ?? redactLogText(msg)}${dataText ? ` ${dataText}` : ''}`,
                 timestamp: record?.ts ?? new Date().toISOString(),
                 level: toDebugLogLevel(level),
-                ...(level === 'error' && isMainThread && failureRef ? {failureRef} : {}),
+                ...(level === 'error' && isMainThread && failureRef ? { failureRef } : {}),
             });
         }
     }

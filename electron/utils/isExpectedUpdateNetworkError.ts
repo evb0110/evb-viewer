@@ -1,4 +1,4 @@
-import {isAbortError} from '@electron/utils/abort';
+import { isAbortError } from '@electron/utils/abort';
 
 const EXPECTED_UPDATE_NETWORK_ERROR_CODES = new Set([
     'EAI_AGAIN',
@@ -28,7 +28,7 @@ function getErrorCode(error: unknown) {
         return errorLike.code;
     }
     if (errorLike.cause && typeof errorLike.cause === 'object') {
-        const causeCode = (errorLike.cause as {code?: unknown}).code;
+        const causeCode = (errorLike.cause as { code?: unknown }).code;
         return typeof causeCode === 'string' ? causeCode : undefined;
     }
     return undefined;

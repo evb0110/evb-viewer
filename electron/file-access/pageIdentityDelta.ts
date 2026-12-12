@@ -1,4 +1,4 @@
-import {randomUUID} from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type {
     IPageIdentityDelta,
     IPageIdentityRangeInsert,
@@ -7,14 +7,14 @@ import type {
     TPageIdentityDeltaPage,
     TPageIdentityRangeOperation,
 } from '@contracts/electronApiPageOps';
-import type {IPageMoveRangeSegment, IPageMoveRanges} from '@contracts/pageNumbers';
+import type { IPageMoveRangeSegment, IPageMoveRanges } from '@contracts/pageNumbers';
 
 const PAGE_IDENTITY_INLINE_PAGE_COUNT = 4_096;
 const PAGE_IDENTITY_MAX_RANGE_OPERATIONS = 100_000;
 
 type TMutablePageIdentityRangeOperation = TPageIdentityRangeOperation extends infer TOperation
     ? TOperation extends object
-        ? {-readonly [TKey in keyof TOperation]: TOperation[TKey]}
+        ? { -readonly [TKey in keyof TOperation]: TOperation[TKey] }
         : never
     : never;
 
@@ -159,7 +159,7 @@ function createIdentityDelta(pageCount: number): IPageIdentityDelta {
     if (pageCount <= PAGE_IDENTITY_INLINE_PAGE_COUNT) {
         return {
             previousPageCount: pageCount,
-            pages: Array.from({length: pageCount}, (_value, index) => ({fromPageNumber: index + 1})),
+            pages: Array.from({ length: pageCount }, (_value, index) => ({ fromPageNumber: index + 1 })),
         };
     }
     return createLargeIdentityDelta(pageCount);
@@ -195,7 +195,7 @@ function createPageRangeTouchIdentityDelta(
     }
     if (pageCount <= PAGE_IDENTITY_INLINE_PAGE_COUNT) {
         const pages = pageRanges.flatMap((range) =>
-            Array.from({length: range.endPage - range.startPage + 1}, (_value, index) => range.startPage + index),
+            Array.from({ length: range.endPage - range.startPage + 1 }, (_value, index) => range.startPage + index),
         );
         return createPageTouchIdentityDelta(pageCount, pages, reason);
     }
@@ -248,9 +248,9 @@ export function createDeleteIdentityDelta(pageCount: number, deletedPages: reado
         const deletedSet = new Set(deleted);
         return {
             previousPageCount: pageCount,
-            pages: Array.from({length: pageCount}, (_value, index) => index + 1)
+            pages: Array.from({ length: pageCount }, (_value, index) => index + 1)
                 .filter((pageNumber) => !deletedSet.has(pageNumber))
-                .map((fromPageNumber) => ({fromPageNumber})),
+                .map((fromPageNumber) => ({ fromPageNumber })),
         };
     }
     const ranges: TMutablePageIdentityRangeOperation[] = [];
@@ -310,7 +310,7 @@ export function createMoveIdentityDelta(pageCount: number, fromPageNumber: numbe
         pageCount <= PAGE_IDENTITY_INLINE_PAGE_COUNT
             ? ranges.flatMap((range) =>
                   range.kind === 'retain' || range.kind === 'move'
-                      ? Array.from({length: range.count}, (_value, index) => ({fromPageNumber: range.fromPageNumber + index}))
+                      ? Array.from({ length: range.count }, (_value, index) => ({ fromPageNumber: range.fromPageNumber + index }))
                       : [],
               )
             : [];
@@ -323,7 +323,7 @@ export function createMoveIdentityDelta(pageCount: number, fromPageNumber: numbe
  * page order, while each output mapping uses its final one-based destination.
  */
 export function createPageMoveRangesIdentityDelta(move: IPageMoveRanges): IPageIdentityDelta {
-    const {pageCount, ranges: sourceRanges, insertAt} = move;
+    const { pageCount, ranges: sourceRanges, insertAt } = move;
     assertPageCount(pageCount, 'pageCount');
     if (!Number.isSafeInteger(insertAt) || insertAt < 0 || insertAt > pageCount) {
         throw new Error(`Page move insertAt must be a safe integer in 0-${pageCount}`);
@@ -339,7 +339,7 @@ export function createPageMoveRangesIdentityDelta(move: IPageMoveRanges): IPageI
     let selectedCount = 0;
     let selectedThroughInsert = 0;
     for (const sourceRange of sourceRanges) {
-        const {startPage, endPage} = sourceRange;
+        const { startPage, endPage } = sourceRange;
         if (
             !Number.isSafeInteger(startPage) ||
             !Number.isSafeInteger(endPage) ||
@@ -416,7 +416,7 @@ export function createPageMoveRangesIdentityDelta(move: IPageMoveRanges): IPageI
         pageCount <= PAGE_IDENTITY_INLINE_PAGE_COUNT
             ? outputRanges.flatMap((range) =>
                   range.kind === 'retain' || range.kind === 'move'
-                      ? Array.from({length: range.count}, (_value, index) => ({fromPageNumber: range.fromPageNumber + index}))
+                      ? Array.from({ length: range.count }, (_value, index) => ({ fromPageNumber: range.fromPageNumber + index }))
                       : [],
               )
             : [];
@@ -437,7 +437,7 @@ export function createDeleteRangesIdentityDelta(pageCount: number, deletedRanges
     let previousEnd = 0;
     let deletedCount = 0;
     for (const deletedRange of deletedRanges) {
-        const {startPage, endPage} = deletedRange;
+        const { startPage, endPage } = deletedRange;
         if (
             !Number.isSafeInteger(startPage) ||
             !Number.isSafeInteger(endPage) ||
@@ -491,7 +491,7 @@ export function createReorderIdentityDelta(pageCount: number, order: readonly nu
     if (pageCount <= PAGE_IDENTITY_INLINE_PAGE_COUNT) {
         return {
             previousPageCount: pageCount,
-            pages: order.map((fromPageNumber) => ({fromPageNumber})),
+            pages: order.map((fromPageNumber) => ({ fromPageNumber })),
         };
     }
     const seen = new Set<number>();
@@ -538,9 +538,9 @@ export function createInsertIdentityDelta(pageCount: number, afterPage: number, 
     }
     const nextPageCount = pageCount + insertedPageCount;
     if (pageCount <= PAGE_IDENTITY_INLINE_PAGE_COUNT && nextPageCount <= PAGE_IDENTITY_INLINE_PAGE_COUNT) {
-        const before = Array.from({length: afterPage}, (_value, index) => ({fromPageNumber: index + 1}));
-        const inserted = Array.from({length: insertedPageCount}, () => ({insertedId: randomUUID()}));
-        const after = Array.from({length: pageCount - afterPage}, (_value, index) => ({fromPageNumber: afterPage + index + 1}));
+        const before = Array.from({ length: afterPage }, (_value, index) => ({ fromPageNumber: index + 1 }));
+        const inserted = Array.from({ length: insertedPageCount }, () => ({ insertedId: randomUUID() }));
+        const after = Array.from({ length: pageCount - afterPage }, (_value, index) => ({ fromPageNumber: afterPage + index + 1 }));
         return {
             previousPageCount: pageCount,
             pages: [...before, ...inserted, ...after],
@@ -555,7 +555,7 @@ export function createInsertIdentityDelta(pageCount: number, afterPage: number, 
         count: insertedPageCount,
         identitySeed,
         ...(insertedPageCount <= PAGE_IDENTITY_INLINE_PAGE_COUNT
-            ? {insertedIds: Array.from({length: insertedPageCount}, () => randomUUID())}
+            ? { insertedIds: Array.from({ length: insertedPageCount }, () => randomUUID()) }
             : {}),
     };
     ranges.push(insert);

@@ -1,21 +1,21 @@
-import {getErrorMessage} from '@app/utils/error';
-import type {ComputedRef, Ref} from 'vue';
-import {uniq} from 'es-toolkit/array';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {until} from '@vueuse/core';
-import {hasWorkspaceViewerDocumentCapabilities} from '@app/modules/workspace-shell/viewers/workspaceViewerAdapters';
-import type {IEditorPaneState} from '@contracts/editorPanes';
-import {parseTabId} from '@contracts/windowTabs';
-import type {ITab} from '@app/types/tabs';
-import type {TDirtyCloseDecision} from '@app/modules/workspace-shell/composables/useDirtyTabCloseDialog';
-import type {IWorkspaceRestoreTrackerLike} from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
+import { getErrorMessage } from '@app/utils/error';
+import type { ComputedRef, Ref } from 'vue';
+import { uniq } from 'es-toolkit/array';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { until } from '@vueuse/core';
+import { hasWorkspaceViewerDocumentCapabilities } from '@app/modules/workspace-shell/viewers/workspaceViewerAdapters';
+import type { IEditorPaneState } from '@contracts/editorPanes';
+import { parseTabId } from '@contracts/windowTabs';
+import type { ITab } from '@app/types/tabs';
+import type { TDirtyCloseDecision } from '@app/modules/workspace-shell/composables/useDirtyTabCloseDialog';
+import type { IWorkspaceRestoreTrackerLike } from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
 import {
     snapshotOccupiesTab,
     type IWorkspaceDocumentController,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {rememberReadingView} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
-import type {TChangeWorkspaceLayout} from '@app/modules/workspace-shell/composables/workspaceLayoutChange';
-import {useOptionalDocumentContextRegistry} from '@app/modules/workspace-shell/documentContext';
+import { rememberReadingView } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
+import type { TChangeWorkspaceLayout } from '@app/modules/workspace-shell/composables/workspaceLayoutChange';
+import { useOptionalDocumentContextRegistry } from '@app/modules/workspace-shell/documentContext';
 import {
     createBlockingCloseToastOptions,
     describeBlockingActivity,
@@ -102,8 +102,8 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
         requestDirtyTabCloseConfirmation,
     } = options;
 
-    const {reportRuntimeError} = useRuntimeErrorReports();
-    const {t} = useTypedI18n();
+    const { reportRuntimeError } = useRuntimeErrorReports();
+    const { t } = useTypedI18n();
     const toast = useToast();
     const documentContexts = options.documentContexts ?? useOptionalDocumentContextRegistry();
     const activeTabTransitions: Ref<number> = ref(0);
@@ -328,7 +328,7 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
     }
 
     function pickCrossPaneCloseReplacement(sourcePaneId: string) {
-        let bestTarget: (ICloseHandoffTarget & {score: number}) | null = null;
+        let bestTarget: (ICloseHandoffTarget & { score: number }) | null = null;
 
         for (const candidatePane of panes.value) {
             if (candidatePane.paneId === sourcePaneId || candidatePane.tabIds.length === 0) {

@@ -1,17 +1,17 @@
-import {createHash} from 'node:crypto';
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {readdir, readFile, stat} from 'node:fs/promises';
-import {spawn} from 'node:child_process';
-import {createServer} from 'node:net';
+import { createHash } from 'node:crypto';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { readdir, readFile, stat } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
 import path from 'node:path';
-import {fileURLToPath, pathToFileURL} from 'node:url';
-import {REQUIRED_WEB_DEPLOY_ASSETS, REQUIRED_WEB_OUTPUT_CONTRACTS, REQUIRED_WEB_WASM_ASSETS} from './web-deploy-asset-manifest.mjs';
-import {scanPublicArtifactDirectory} from './check-build-artifacts-hygiene.mjs';
-import {assertBrowserWasmImportContract} from './check-wasm-import-contracts.mjs';
-import {countWasmBulkMemory} from './lib/lower-wasm-bulk-memory.mjs';
-import {assertWasmBinaryAbi} from './lib/wasm-binary-abi.mjs';
-import {WASM_ARTIFACTS} from './wasm-artifacts.mjs';
-import {assertBrowserWasmMap, BROWSER_WASM_IMMUTABLE_CACHE} from './stage-browser-wasm.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { REQUIRED_WEB_DEPLOY_ASSETS, REQUIRED_WEB_OUTPUT_CONTRACTS, REQUIRED_WEB_WASM_ASSETS } from './web-deploy-asset-manifest.mjs';
+import { scanPublicArtifactDirectory } from './check-build-artifacts-hygiene.mjs';
+import { assertBrowserWasmImportContract } from './check-wasm-import-contracts.mjs';
+import { countWasmBulkMemory } from './lib/lower-wasm-bulk-memory.mjs';
+import { assertWasmBinaryAbi } from './lib/wasm-binary-abi.mjs';
+import { WASM_ARTIFACTS } from './wasm-artifacts.mjs';
+import { assertBrowserWasmMap, BROWSER_WASM_IMMUTABLE_CACHE } from './stage-browser-wasm.mjs';
 
 // Browser WASM the build lowers: a deployed copy must have no bulk memory
 // instructions left, even if a stale build skipped the step.
@@ -34,7 +34,7 @@ const NODE_SERVER_BOOT_TIMINGS = Object.freeze({
     }),
 });
 const NODE_SERVER_OUTPUT_LIMIT = 64 * 1024;
-export {REQUIRED_WEB_DEPLOY_ASSETS, REQUIRED_WEB_OUTPUT_CONTRACTS, REQUIRED_WEB_WASM_ASSETS};
+export { REQUIRED_WEB_DEPLOY_ASSETS, REQUIRED_WEB_OUTPUT_CONTRACTS, REQUIRED_WEB_WASM_ASSETS };
 
 const WEB_OUTPUT_FORBIDDEN_PATTERNS = [
     /(?:^|\/)(?:pdf|pdfjs)(?:\/|$)/u,
@@ -49,7 +49,7 @@ const WEB_OUTPUT_FORBIDDEN_PATTERNS = [
 export async function collectWebDeployOutputViolations(rootPath) {
     const violations = [];
     async function walk(directory, relativeDirectory = '') {
-        for (const entry of await readdir(directory, {withFileTypes: true})) {
+        for (const entry of await readdir(directory, { withFileTypes: true })) {
             const relativePath = path.posix.join(relativeDirectory, entry.name);
             const absolutePath = path.join(directory, entry.name);
             if (entry.isDirectory()) {
@@ -107,7 +107,7 @@ async function assertDirectory(dirPath, label) {
     try {
         dirStat = await stat(dirPath);
     } catch (error) {
-        throw new Error(`Missing ${label}: ${dirPath}`, {cause: error});
+        throw new Error(`Missing ${label}: ${dirPath}`, { cause: error });
     }
 
     if (!dirStat.isDirectory()) {
@@ -121,7 +121,7 @@ async function assertFileAsset(rootPath, rootLabel, asset) {
     try {
         assetStat = await stat(assetPath);
     } catch (error) {
-        throw new Error(`Missing ${rootLabel} asset: ${asset.relativePath}`, {cause: error});
+        throw new Error(`Missing ${rootLabel} asset: ${asset.relativePath}`, { cause: error });
     }
 
     if (!assetStat.isFile() || assetStat.size <= 0) {
@@ -234,7 +234,7 @@ export async function assertInitialRendererDependencyGraph(rootPath) {
     };
 }
 
-async function validateAssetRoot(rootPath, rootLabel, {requireOutputContracts = false, hosted = false} = {}) {
+async function validateAssetRoot(rootPath, rootLabel, { requireOutputContracts = false, hosted = false } = {}) {
     await assertDirectory(rootPath, rootLabel);
 
     const forbiddenOutput = requireOutputContracts ? await collectWebDeployOutputViolations(rootPath) : [];
@@ -252,7 +252,7 @@ async function validateAssetRoot(rootPath, rootLabel, {requireOutputContracts = 
     }
     if (requireOutputContracts) {
         for (const relativePath of REQUIRED_WEB_OUTPUT_CONTRACTS) {
-            assets.push(await assertFileAsset(rootPath, rootLabel, {relativePath}));
+            assets.push(await assertFileAsset(rootPath, rootLabel, { relativePath }));
         }
         await assertInitialRendererDependencyGraph(rootPath);
     }
@@ -275,13 +275,13 @@ export async function validateWebDeployAssets({
         const outputRootPath = path.join(projectRoot, outputRoot);
         const hosted = outputRoot === '.vercel/output/static';
         const label = `web build output ${outputRoot}`;
-        const assets = await validateAssetRoot(outputRootPath, label, {requireOutputContracts: true, hosted});
-        for (const {members} of cohorts.filter((cohort) => cohort.hosted)) {
-            for (const {key, sha256, sourcePath} of members) {
+        const assets = await validateAssetRoot(outputRootPath, label, { requireOutputContracts: true, hosted });
+        for (const { members } of cohorts.filter((cohort) => cohort.hosted)) {
+            for (const { key, sha256, sourcePath } of members) {
                 const wasmAsset = wasmAssetsByPath.get(sourcePath);
                 const asset = wasmAsset
-                    ? await assertWasmAsset(outputRootPath, label, {...wasmAsset, relativePath: key})
-                    : await assertFileAsset(outputRootPath, label, {relativePath: key});
+                    ? await assertWasmAsset(outputRootPath, label, { ...wasmAsset, relativePath: key })
+                    : await assertFileAsset(outputRootPath, label, { relativePath: key });
                 if (
                     createHash('sha256')
                         .update(await readFile(asset.path))
@@ -313,14 +313,14 @@ export async function validateWebDeployAssets({
     };
 }
 
-export async function validateVercelFunctionBoot({projectRoot = defaultProjectRoot} = {}) {
+export async function validateVercelFunctionBoot({ projectRoot = defaultProjectRoot } = {}) {
     const entryPath = path.join(projectRoot, '.vercel/output/functions/__fallback.func/index.mjs');
-    await assertFileAsset(path.dirname(entryPath), 'Vercel server function', {relativePath: path.basename(entryPath)});
+    await assertFileAsset(path.dirname(entryPath), 'Vercel server function', { relativePath: path.basename(entryPath) });
 
     try {
         await import(`${pathToFileURL(entryPath).href}?boot-check=${Date.now()}`);
     } catch (error) {
-        throw new Error('Vercel server function failed to load', {cause: error});
+        throw new Error('Vercel server function failed to load', { cause: error });
     }
 }
 
@@ -346,7 +346,7 @@ async function reserveLoopbackPort() {
     });
 }
 
-async function waitForListeningMarker({deadline, getProcessFailure, isListeningObserved}) {
+async function waitForListeningMarker({ deadline, getProcessFailure, isListeningObserved }) {
     while (Date.now() < deadline) {
         const processFailure = getProcessFailure();
         if (processFailure) {
@@ -360,11 +360,11 @@ async function waitForListeningMarker({deadline, getProcessFailure, isListeningO
     throw new Error('Nuxt server did not report its listening address before the deadline.');
 }
 
-async function pollHealthEndpoint({deadline, healthUrl}) {
+async function pollHealthEndpoint({ deadline, healthUrl }) {
     let lastError;
     while (Date.now() < deadline) {
         try {
-            const response = await fetch(healthUrl, {signal: AbortSignal.timeout(1_000)});
+            const response = await fetch(healthUrl, { signal: AbortSignal.timeout(1_000) });
             await response.arrayBuffer();
             if (!response.ok) {
                 throw new Error(`Nuxt server health request returned HTTP ${String(response.status)}.`);
@@ -464,14 +464,14 @@ function formatNodeServerFailure(error, state) {
         )
         .join('\n');
     const details = getCliErrorMessage(error);
-    return new Error(`Nuxt node server failed to boot: ${details}${childOutput ? `\n${childOutput}` : ''}`, {cause: error});
+    return new Error(`Nuxt node server failed to boot: ${details}${childOutput ? `\n${childOutput}` : ''}`, { cause: error });
 }
 
 async function runNodeServerBootProbe(entryPath, port) {
     const healthUrl = `http://127.0.0.1:${String(port)}/`;
     const listeningPattern = new RegExp(`Listening\\s+on\\s+https?://(?:127\\.0\\.0\\.1|localhost):${String(port)}(?:/|\\s|$)`, 'iu');
     const timing = getNodeServerBootTiming();
-    const {child, childClosed, state} = startNodeServer(entryPath, port, listeningPattern);
+    const { child, childClosed, state } = startNodeServer(entryPath, port, listeningPattern);
 
     let bootError;
     try {
@@ -505,12 +505,12 @@ async function runNodeServerBootProbe(entryPath, port) {
     }
 }
 
-export async function validateNodeServerBoot({port: requestedPort, projectRoot = defaultProjectRoot} = {}) {
+export async function validateNodeServerBoot({ port: requestedPort, projectRoot = defaultProjectRoot } = {}) {
     if (requestedPort !== undefined && (!Number.isInteger(requestedPort) || requestedPort < 1 || requestedPort > 65_535)) {
         throw new Error('The Nuxt boot check port must be an integer from 1 through 65535.');
     }
     const entryPath = path.join(projectRoot, 'nuxt-output/server/index.mjs');
-    await assertFileAsset(path.dirname(entryPath), 'Nuxt node server', {relativePath: path.basename(entryPath)});
+    await assertFileAsset(path.dirname(entryPath), 'Nuxt node server', { relativePath: path.basename(entryPath) });
 
     const port = requestedPort ?? (await reserveLoopbackPort());
     await runNodeServerBootProbe(entryPath, port);
@@ -521,11 +521,11 @@ const isDirectCliRun = process.argv[1] && path.resolve(process.argv[1]) === path
 if (isDirectCliRun) {
     try {
         const options = parseWebDeployAssetOptions(process.argv.slice(2));
-        const result = await validateWebDeployAssets({outputRoots: options.outputRoots});
+        const result = await validateWebDeployAssets({ outputRoots: options.outputRoots });
         if (options.vercelOutput) {
-            const {routes} = JSON.parse(await readFile(path.join(defaultProjectRoot, '.vercel/output/config.json'), 'utf8'));
+            const { routes } = JSON.parse(await readFile(path.join(defaultProjectRoot, '.vercel/output/config.json'), 'utf8'));
             const wasmRoute = routes.find(
-                ({src, headers}) =>
+                ({ src, headers }) =>
                     typeof src === 'string' &&
                     new RegExp(`^(?:${src})$`, 'u').test('/wasm/by-content/cohort/engine.wasm') &&
                     headers?.['cache-control'] === BROWSER_WASM_IMMUTABLE_CACHE,

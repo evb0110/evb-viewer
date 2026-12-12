@@ -1,10 +1,10 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {createSessionId} from '@contracts/shared';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { createSessionId } from '@contracts/shared';
 import type * as PlatformDocuments from '@app/utils/platformDocuments';
 import type * as LoadOcrText from '@app/utils/ocr/loadOcrText';
-import {exportTextAsDocx} from '@app/utils/exportTextAsDocx';
+import { exportTextAsDocx } from '@app/utils/exportTextAsDocx';
 
 const mocks = vi.hoisted(() => ({
     saveDocxAs: vi.fn(),
@@ -56,7 +56,7 @@ describe('exportTextAsDocx reveal action', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
-        mocks.beginDocxFileStream.mockResolvedValue({sessionId: createSessionId('docx')});
+        mocks.beginDocxFileStream.mockResolvedValue({ sessionId: createSessionId('docx') });
         mocks.writeDocxFileStreamChunk.mockResolvedValue(true);
         mocks.commitDocxFileStream.mockResolvedValue(true);
         mocks.cancelDocxFileStream.mockResolvedValue(true);
@@ -71,10 +71,10 @@ describe('exportTextAsDocx reveal action', () => {
         const exported = await exportTextAsDocx({
             workingCopyPath: WORKING_COPY,
             documentRevisionToken: REVISION,
-            pdfDocument: {numPages: 1} as never,
+            pdfDocument: { numPages: 1 } as never,
             buildDocxChunks: () => singleChunk(),
             t,
-            toast: {add: toastAdd} as never,
+            toast: { add: toastAdd } as never,
             setError,
             localizeError: (error) => String(error),
         });
@@ -86,7 +86,7 @@ describe('exportTextAsDocx reveal action', () => {
             title: string;
             description: string;
             duration?: number;
-            actions?: Array<{label: string; icon?: string; onClick: () => void}>;
+            actions?: Array<{ label: string; icon?: string; onClick: () => void }>;
         };
         expect(toastPayload).toMatchObject({
             color: 'success',
@@ -127,10 +127,10 @@ describe('exportTextAsDocx reveal action', () => {
             await exportTextAsDocx({
                 workingCopyPath: WORKING_COPY,
                 documentRevisionToken: REVISION,
-                pdfDocument: {numPages: 3} as never,
+                pdfDocument: { numPages: 3 } as never,
                 buildDocxChunks: () => singleChunk(),
                 t,
-                toast: {add: toastAdd} as never,
+                toast: { add: toastAdd } as never,
                 setError,
                 localizeError: String,
             }),
@@ -150,10 +150,10 @@ describe('exportTextAsDocx reveal action', () => {
         const exported = await exportTextAsDocx({
             workingCopyPath: WORKING_COPY,
             documentRevisionToken: REVISION,
-            pdfDocument: {numPages: 1} as never,
+            pdfDocument: { numPages: 1 } as never,
             buildDocxChunks: () => singleChunk(),
             t,
-            toast: {add: toastAdd} as never,
+            toast: { add: toastAdd } as never,
             setError,
             localizeError: (error) => String(error),
         });
@@ -174,17 +174,17 @@ describe('exportTextAsDocx reveal action', () => {
         const exported = await exportTextAsDocx({
             workingCopyPath: WORKING_COPY,
             documentRevisionToken: REVISION,
-            pdfDocument: {numPages: 1} as never,
+            pdfDocument: { numPages: 1 } as never,
             buildDocxChunks: () => singleChunk(),
             t,
-            toast: {add: toastAdd} as never,
+            toast: { add: toastAdd } as never,
             setError,
             localizeError: (error) => String(error),
         });
 
         expect(exported).toBe(true);
         const toastPayload = toastAdd.mock.calls[0]![0] as {
-            actions?: Array<{onClick: () => void}>;
+            actions?: Array<{ onClick: () => void }>;
         };
         toastPayload.actions![0]!.onClick();
         await vi.waitFor(() => {

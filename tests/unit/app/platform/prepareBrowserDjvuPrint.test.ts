@@ -1,20 +1,20 @@
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {PDFDocument, PDFName, PDFString} from 'pdf-lib';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { PDFDocument, PDFName, PDFString } from 'pdf-lib';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as v from 'valibot';
-import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import {
     BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS,
     type IBrowserPageOpsWorkerRequestMap,
     type TBrowserPageOpsWorkerRequestType,
 } from '@contracts/browserPageOpsWorker';
-import type {TJobId} from '@contracts/shared';
+import type { TJobId } from '@contracts/shared';
 
 const NativeWebAssembly = WebAssembly;
 
 /** A Blob a test reads synchronously by slice, as `FileReaderSync` reads a Blob in a worker; it is never read whole. */
-const {SyncReadableBlob} = vi.hoisted(() => {
+const { SyncReadableBlob } = vi.hoisted(() => {
     class SyncReadableBlob extends Blob {
         public constructor(public readonly content: Uint8Array) {
             super([content as BlobPart]);
@@ -28,7 +28,7 @@ const {SyncReadableBlob} = vi.hoisted(() => {
             throw new Error('Print layout must read its source by range');
         }
     }
-    return {SyncReadableBlob};
+    return { SyncReadableBlob };
 });
 type SyncReadableBlob = InstanceType<typeof SyncReadableBlob>;
 
@@ -37,7 +37,7 @@ class StoreFile {
     public bytes = new Uint8Array(0);
     public writes = 0;
 
-    public write(data: Uint8Array, {at}: {at: number}) {
+    public write(data: Uint8Array, { at }: { at: number }) {
         if (at + data.byteLength > this.bytes.byteLength) {
             const grown = new Uint8Array(at + data.byteLength);
             grown.set(this.bytes);
@@ -48,7 +48,7 @@ class StoreFile {
         return data.byteLength;
     }
 
-    public read(into: Uint8Array, {at}: {at: number}) {
+    public read(into: Uint8Array, { at }: { at: number }) {
         const part = this.bytes.subarray(at, at + into.byteLength);
         into.set(part);
         return part.byteLength;
@@ -67,7 +67,7 @@ const state = vi.hoisted(() => ({
     documents: new Map<string, Uint8Array>(),
     storeFiles: new Map<string, unknown>(),
     nextDocument: 0,
-    workerRequests: [] as {type: string; payload: Record<string, unknown>}[],
+    workerRequests: [] as { type: string; payload: Record<string, unknown> }[],
     post: null as ((request: unknown) => Promise<unknown>) | null,
     convert: vi.fn(),
     create: vi.fn(),
@@ -102,7 +102,7 @@ vi.mock('@app/platform/browserDocumentStore', () => {
                 }
                 const output = `documents/${String(state.nextDocument++)}`;
                 await write(source, output);
-                const file = state.storeFiles.get(output) as {bytes: Uint8Array} | undefined;
+                const file = state.storeFiles.get(output) as { bytes: Uint8Array } | undefined;
                 state.documents.set(ref, file ? file.bytes.slice() : new Uint8Array());
             },
             async readableBlob(ref: string) {
@@ -123,12 +123,12 @@ vi.mock('@app/platform/browser-api/browserDjvuConversionPipeline', () => ({
 // Requests reach the real page-ops worker module, as the client posts them.
 vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
     runBrowserPageOpsWorkerRequest: async (type: string, payload: Record<string, unknown>) => {
-        state.workerRequests.push({type, payload});
-        return state.post!({id: state.workerRequests.length, type, payload});
+        state.workerRequests.push({ type, payload });
+        return state.post!({ id: state.workerRequests.length, type, payload });
     },
 }));
 
-async function createPdf(pageWidths: number[], options: {choiceWidgetOnPage?: number} = {}) {
+async function createPdf(pageWidths: number[], options: { choiceWidgetOnPage?: number } = {}) {
     const document = await PDFDocument.create();
     for (const [index, width] of pageWidths.entries()) {
         const page = document.addPage([width, 100 + index * 20]);
@@ -156,18 +156,18 @@ async function sheetSizes(bytes: Uint8Array) {
 
 async function startPageOpsWorker() {
     const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
-    let listener: ((event: {data: unknown}) => Promise<void>) | undefined;
+    let listener: ((event: { data: unknown }) => Promise<void>) | undefined;
     const pending = new Map<number, (message: Record<string, unknown>) => void>();
     vi.stubGlobal('WebAssembly', NativeWebAssembly);
-    vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
     vi.stubGlobal('self', {
-        location: {href: 'https://viewer.test/workspace'},
+        location: { href: 'https://viewer.test/workspace' },
         addEventListener: (_type: string, handler: typeof listener) => {
             listener = handler;
         },
         postMessage: (message: Record<string, unknown>) => pending.get(message.id as number)?.(message),
     });
-    vi.stubGlobal('fetch', async () => new Response(wasmBytes.slice(), {headers: {'content-type': 'application/wasm'}}));
+    vi.stubGlobal('fetch', async () => new Response(wasmBytes.slice(), { headers: { 'content-type': 'application/wasm' } }));
     vi.stubGlobal(
         'FileReaderSync',
         class {
@@ -190,12 +190,12 @@ async function startPageOpsWorker() {
             },
         }),
     };
-    vi.stubGlobal('navigator', {storage: {getDirectory: async () => directory}});
+    vi.stubGlobal('navigator', { storage: { getDirectory: async () => directory } });
     await import('@app/platform/browser-api/browserPageOps.worker');
     state.post = async (request) => {
-        const {id, type} = request as {id: number; type: TBrowserPageOpsWorkerRequestType};
+        const { id, type } = request as { id: number; type: TBrowserPageOpsWorkerRequestType };
         const response = new Promise<Record<string, unknown>>((resolve) => pending.set(id, resolve));
-        await listener!({data: request});
+        await listener!({ data: request });
         const message = await response;
         if (!message.ok) {
             throw new Error(String(message.error));
@@ -229,30 +229,30 @@ describe('browser composed print through host-file operation 40', () => {
             async (_djvu: TDocumentRef, output: TDocumentRef, _options: unknown, pageNumbers?: readonly number[]) => {
                 const pages = pageNumbers ?? Object.keys(widthsByPage).map(Number);
                 state.documents.set(output, await createPdf(pages.map((page) => widthsByPage[page]!)));
-                return {success: true};
+                return { success: true };
             },
         );
     }
 
     it.each([['an OPFS store file', true]])('lays out the converted DjVu pages once, writing %s', async (_label, opfs) => {
         state.opfs = opfs;
-        convertSelectedPages({1: 200, 2: 300, 3: 400});
-        const {prepareBrowserDjvuPrint} = await import('@app/platform/browser-api/prepareBrowserDjvuPrint');
+        convertSelectedPages({ 1: 200, 2: 300, 3: 400 });
+        const { prepareBrowserDjvuPrint } = await import('@app/platform/browser-api/prepareBrowserDjvuPrint');
 
         const result = await prepareBrowserDjvuPrint(
             DJVU_REF,
-            {pageNumbers: [3, 1], viewMode: 'single', orientation: 'portrait'} as never,
+            { pageNumbers: [3, 1], viewMode: 'single', orientation: 'portrait' } as never,
             JOB_ID,
         );
 
-        expect(result).toMatchObject({success: true, jobId: JOB_ID});
-        const printable = (result as {printablePdfPath: string}).printablePdfPath;
+        expect(result).toMatchObject({ success: true, jobId: JOB_ID });
+        const printable = (result as { printablePdfPath: string }).printablePdfPath;
         // Conversion selected pages 3 and 1; layout takes the converted document whole, never filtering again.
         expect(state.convert.mock.calls[0]?.[3]).toEqual([3, 1]);
         expect(state.workerRequests).toHaveLength(1);
         expect(state.workerRequests[0]).toMatchObject({
             type: 'printLayoutFile',
-            payload: {pageNumbers: [], viewMode: 'single', orientation: 'portrait'},
+            payload: { pageNumbers: [], viewMode: 'single', orientation: 'portrait' },
         });
         expect(state.workerRequests[0]!.payload.source).toBeInstanceOf(SyncReadableBlob);
         expect(state.workerRequests[0]!.payload.output === null).toBe(!opfs);
@@ -268,39 +268,39 @@ describe('browser composed print through host-file operation 40', () => {
     });
 
     it('prints original-size single DjVu pages from the converted document without a layout pass', async () => {
-        convertSelectedPages({1: 200, 2: 300});
-        const {prepareBrowserDjvuPrint} = await import('@app/platform/browser-api/prepareBrowserDjvuPrint');
+        convertSelectedPages({ 1: 200, 2: 300 });
+        const { prepareBrowserDjvuPrint } = await import('@app/platform/browser-api/prepareBrowserDjvuPrint');
 
         const result = await prepareBrowserDjvuPrint(
             DJVU_REF,
-            {pageNumbers: [2], viewMode: 'single', orientation: 'auto'} as never,
+            { pageNumbers: [2], viewMode: 'single', orientation: 'auto' } as never,
             JOB_ID,
         );
 
-        const printable = (result as {printablePdfPath: string}).printablePdfPath;
+        const printable = (result as { printablePdfPath: string }).printablePdfPath;
         expect(state.workerRequests).toHaveLength(0);
         expect(await sheetSizes(state.documents.get(printable)!)).toEqual([[300, 100]]);
     });
 
     it('unregisters print cancellation when creating the conversion output fails', async () => {
-        const {cancelBrowserDjvuPrint, prepareBrowserDjvuPrint} = await import('@app/platform/browser-api/prepareBrowserDjvuPrint');
+        const { cancelBrowserDjvuPrint, prepareBrowserDjvuPrint } = await import('@app/platform/browser-api/prepareBrowserDjvuPrint');
         const failure = new Error('Cannot create print output');
         state.create.mockRejectedValueOnce(failure);
 
-        await expect(prepareBrowserDjvuPrint(DJVU_REF, {viewMode: 'single', orientation: 'auto'} as never, JOB_ID)).rejects.toBe(failure);
+        await expect(prepareBrowserDjvuPrint(DJVU_REF, { viewMode: 'single', orientation: 'auto' } as never, JOB_ID)).rejects.toBe(failure);
         expect(cancelBrowserDjvuPrint(JOB_ID)).toBe(false);
         expect(state.convert).not.toHaveBeenCalled();
         expect(state.documents.size).toBe(0);
     });
 
     it('removes a partially written conversion output that fails before publication', async () => {
-        const {cancelBrowserDjvuPrint, prepareBrowserDjvuPrint} = await import('@app/platform/browser-api/prepareBrowserDjvuPrint');
+        const { cancelBrowserDjvuPrint, prepareBrowserDjvuPrint } = await import('@app/platform/browser-api/prepareBrowserDjvuPrint');
         state.convert.mockImplementationOnce(async (_source, output: string) => {
             state.documents.set(output, new Uint8Array(10));
-            return {success: false, error: 'Conversion stopped'};
+            return { success: false, error: 'Conversion stopped' };
         });
 
-        await expect(prepareBrowserDjvuPrint(DJVU_REF, {viewMode: 'single', orientation: 'auto'} as never, JOB_ID)).resolves.toEqual({
+        await expect(prepareBrowserDjvuPrint(DJVU_REF, { viewMode: 'single', orientation: 'auto' } as never, JOB_ID)).resolves.toEqual({
             success: false,
             jobId: JOB_ID,
             error: 'Conversion stopped',
@@ -312,17 +312,17 @@ describe('browser composed print through host-file operation 40', () => {
     it('removes every print document when layout fails', async () => {
         state.convert.mockImplementation(async (_djvu: TDocumentRef, output: TDocumentRef) => {
             state.documents.set(output, new TextEncoder().encode('not a pdf'));
-            return {success: true};
+            return { success: true };
         });
-        const {prepareBrowserDjvuPrint} = await import('@app/platform/browser-api/prepareBrowserDjvuPrint');
+        const { prepareBrowserDjvuPrint } = await import('@app/platform/browser-api/prepareBrowserDjvuPrint');
 
-        await expect(prepareBrowserDjvuPrint(DJVU_REF, {viewMode: 'facing', orientation: 'auto'} as never, JOB_ID)).rejects.toThrow();
+        await expect(prepareBrowserDjvuPrint(DJVU_REF, { viewMode: 'facing', orientation: 'auto' } as never, JOB_ID)).rejects.toThrow();
         expect(state.documents.size).toBe(0);
     });
 
     it('composes noncontiguous PDF pages with the same sheets and omitted-annotation report as the buffered layout', async () => {
-        const pdf = await createPdf([200, 300, 400], {choiceWidgetOnPage: 3});
-        const {prepareBrowserPdfForPrint} = await import('@app/platform/browser-api/browserPrintLayout');
+        const pdf = await createPdf([200, 300, 400], { choiceWidgetOnPage: 3 });
+        const { prepareBrowserPdfForPrint } = await import('@app/platform/browser-api/browserPrintLayout');
         const request = {
             mode: 'composed',
             source: new SyncReadableBlob(pdf),
@@ -355,13 +355,13 @@ describe('browser composed print through host-file operation 40', () => {
         });
 
         // The buffered operation lays out the same pages into the same report.
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
         const buffered = (await tryRunBrowserPageOpsWithWasm('printLayout', {
             data: pdf,
             pageNumbers: [1, 3],
             viewMode: 'single',
             orientation: 'auto',
-        } satisfies IBrowserPageOpsWorkerRequestMap['printLayout'])) as {data: Uint8Array; report: unknown; pageCount: number};
+        } satisfies IBrowserPageOpsWorkerRequestMap['printLayout'])) as { data: Uint8Array; report: unknown; pageCount: number };
         expect(prepared.pageCount).toBe(buffered.pageCount);
         expect(prepared.report).toEqual(buffered.report);
         expect(await sheetSizes(laidOut)).toEqual(await sheetSizes(buffered.data));

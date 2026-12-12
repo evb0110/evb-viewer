@@ -1,6 +1,6 @@
-import {parentPort, workerData} from 'worker_threads';
-import {isRecord} from '@contracts/runtimeGuards';
-import {createNativeWasmLineWriter, createNativeWasmThreadImports, reportNativeWasmThreadFault} from '@contracts/nativeWasmThreadHost';
+import { parentPort, workerData } from 'worker_threads';
+import { isRecord } from '@contracts/runtimeGuards';
+import { createNativeWasmLineWriter, createNativeWasmThreadImports, reportNativeWasmThreadFault } from '@contracts/nativeWasmThreadHost';
 import type {
     IScanCleanupEngineThreadWorkerData,
     TScanCleanupEngineThreadWorkerReply,
@@ -41,7 +41,7 @@ function startThreadWorker(): void {
         return;
     }
 
-    const {module, memory, threadId, startArg, faultPointer} = workerData;
+    const { module, memory, threadId, startArg, faultPointer } = workerData;
     const writeOutput = createNativeWasmLineWriter((line) => {
         process.stderr.write(`scan-cleanup-thread-${threadId}: ${line}\n`);
     });

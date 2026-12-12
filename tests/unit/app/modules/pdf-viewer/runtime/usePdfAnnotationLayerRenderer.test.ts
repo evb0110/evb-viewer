@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
-import type {IRenderPdfAnnotationLayerOptions} from '@app/modules/pdf-viewer/runtime/rendering/createPdfAnnotationLayer';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
+import type { IRenderPdfAnnotationLayerOptions } from '@app/modules/pdf-viewer/runtime/rendering/createPdfAnnotationLayer';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
 const structTreeLayerFactory = vi.fn();
 const annotationLayerRender = vi.fn();
@@ -29,7 +29,7 @@ vi.mock('@app/modules/pdf-viewer/runtime/rendering/createPdfStructTreeLayer', ()
 }));
 
 const platformApi = createElectronPlatformApiFixture();
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 
 vi.mock('@app/composables/useTypedI18n', () => ({
     useTypedI18n: () => ({
@@ -45,9 +45,9 @@ vi.mock('@app/composables/useTypedI18n', () => ({
     }),
 }));
 
-const {usePdfAnnotationLayerRenderer, isEligibleForStructTreeLinkOwnership} =
+const { usePdfAnnotationLayerRenderer, isEligibleForStructTreeLinkOwnership } =
     await import('@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer');
-const {usePdfTextLayerRenderer} = await import('@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer');
+const { usePdfTextLayerRenderer } = await import('@app/modules/pdf-viewer/runtime/composables/pdf/usePdfTextLayerRenderer');
 
 function createRenderer(overrides: Record<string, unknown> = {}) {
     const navigateToDestination = vi.fn();
@@ -56,7 +56,7 @@ function createRenderer(overrides: Record<string, unknown> = {}) {
         ...usePdfAnnotationLayerRenderer({
             numPages: ref(3),
             currentPage: ref(1),
-            pdfDocument: ref({annotationStorage: {}} as never),
+            pdfDocument: ref({ annotationStorage: {} } as never),
             navigateToDestination,
             ...overrides,
         }),
@@ -66,7 +66,7 @@ function createRenderer(overrides: Record<string, unknown> = {}) {
 function createPageProxy(annotations: object[] = []) {
     return {
         pageNumber: 1,
-        getAnnotations: vi.fn(async () => annotations.map((annotation) => ({rect: [10, 20, 135, 60], ...annotation}))),
+        getAnnotations: vi.fn(async () => annotations.map((annotation) => ({ rect: [10, 20, 135, 60], ...annotation }))),
         rotate: 0,
         view: [0, 0, 200, 300],
     };
@@ -81,7 +81,7 @@ describe('usePdfAnnotationLayerRenderer', () => {
 
     it('keeps foreign links visible while the canonical ownership parse is pending', async () => {
         const annotationProjectionReady = ref(false);
-        const renderer = createRenderer({annotationProjectionReady});
+        const renderer = createRenderer({ annotationProjectionReady });
         const pdfPage = createPageProxy([
             {
                 id: 'link-1',
@@ -108,7 +108,7 @@ describe('usePdfAnnotationLayerRenderer', () => {
         );
 
         expect(annotationLayerRender).toHaveBeenLastCalledWith(
-            expect.objectContaining({annotations: [expect.objectContaining({id: 'link-1'})]}),
+            expect.objectContaining({ annotations: [expect.objectContaining({ id: 'link-1' })] }),
         );
 
         annotationProjectionReady.value = true;
@@ -125,7 +125,10 @@ describe('usePdfAnnotationLayerRenderer', () => {
 
         expect(annotationLayerRender).toHaveBeenLastCalledWith(
             expect.objectContaining({
-                annotations: expect.arrayContaining([expect.objectContaining({id: 'link-1'}), expect.objectContaining({id: 'owned-1'})]),
+                annotations: expect.arrayContaining([
+                    expect.objectContaining({ id: 'link-1' }),
+                    expect.objectContaining({ id: 'owned-1' }),
+                ]),
             }),
         );
     });
@@ -140,14 +143,14 @@ describe('usePdfAnnotationLayerRenderer', () => {
                     id: 'contents-link',
                     annotationType: 2,
                     dest: ['page-7'],
-                    contentsObj: {str: '  Go to page 7  '},
+                    contentsObj: { str: '  Go to page 7  ' },
                     overlaidText: 'Ignored caption',
                 },
                 {
                     id: 'caption-fallback-link',
                     annotationType: 2,
                     dest: 'chapter-two',
-                    contentsObj: {str: '   '},
+                    contentsObj: { str: '   ' },
                     overlaidText: 'Go to page 2',
                 },
                 {
@@ -182,19 +185,19 @@ describe('usePdfAnnotationLayerRenderer', () => {
                     id: 'existing-aria-label-link',
                     annotationType: 2,
                     dest: ['page-4'],
-                    contentsObj: {str: 'Should not overwrite'},
+                    contentsObj: { str: 'Should not overwrite' },
                 },
                 {
                     id: 'existing-labelledby-link',
                     annotationType: 2,
                     dest: ['page-5'],
-                    contentsObj: {str: 'Should not overwrite'},
+                    contentsObj: { str: 'Should not overwrite' },
                 },
                 {
                     id: 'named-action-link',
                     annotationType: 2,
                     action: 'NextPage',
-                    contentsObj: {str: 'Ignored for unsupported action'},
+                    contentsObj: { str: 'Ignored for unsupported action' },
                 },
                 {
                     id: 'blocked-ftp',
@@ -240,39 +243,39 @@ describe('usePdfAnnotationLayerRenderer', () => {
 
             // Internal click and Space activate once without fragment navigation.
             const contentsLink = byId('contents-link');
-            const clickEvent = new MouseEvent('click', {bubbles: true, cancelable: true});
+            const clickEvent = new MouseEvent('click', { bubbles: true, cancelable: true });
             contentsLink.dispatchEvent(clickEvent);
             expect(clickEvent.defaultPrevented).toBe(true);
             expect(renderer.navigateToDestination).toHaveBeenCalledTimes(1);
             expect(renderer.navigateToDestination).toHaveBeenLastCalledWith(['page-7']);
 
-            const spaceEvent = new KeyboardEvent('keydown', {key: ' ', bubbles: true, cancelable: true});
+            const spaceEvent = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
             contentsLink.dispatchEvent(spaceEvent);
             expect(spaceEvent.defaultPrevented).toBe(true);
             expect(renderer.navigateToDestination).toHaveBeenCalledTimes(2);
 
             // Drag > 5 CSS px suppresses activation; subsequent keyboard activation still works.
-            contentsLink.dispatchEvent(new PointerEvent('pointerdown', {clientX: 10, clientY: 10, bubbles: true}));
-            contentsLink.dispatchEvent(new MouseEvent('click', {clientX: 25, clientY: 10, bubbles: true, cancelable: true}));
+            contentsLink.dispatchEvent(new PointerEvent('pointerdown', { clientX: 10, clientY: 10, bubbles: true }));
+            contentsLink.dispatchEvent(new MouseEvent('click', { clientX: 25, clientY: 10, bubbles: true, cancelable: true }));
             expect(renderer.navigateToDestination).toHaveBeenCalledTimes(2);
 
-            contentsLink.dispatchEvent(new KeyboardEvent('keydown', {key: ' ', bubbles: true, cancelable: true}));
+            contentsLink.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
             expect(renderer.navigateToDestination).toHaveBeenCalledTimes(3);
 
             // Orphaned pointerdown (drag off anchor) cleared by Enter keydown so AT/keyboard click works.
-            contentsLink.dispatchEvent(new PointerEvent('pointerdown', {clientX: 10, clientY: 10, bubbles: true}));
-            contentsLink.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
-            contentsLink.dispatchEvent(new MouseEvent('click', {clientX: 0, clientY: 0, bubbles: true, cancelable: true}));
+            contentsLink.dispatchEvent(new PointerEvent('pointerdown', { clientX: 10, clientY: 10, bubbles: true }));
+            contentsLink.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+            contentsLink.dispatchEvent(new MouseEvent('click', { clientX: 0, clientY: 0, bubbles: true, cancelable: true }));
             expect(renderer.navigateToDestination).toHaveBeenCalledTimes(4);
 
             // Auxclick, contextmenu, and dragstart are suppressed.
-            const auxEvent = new MouseEvent('auxclick', {button: 1, bubbles: true, cancelable: true});
+            const auxEvent = new MouseEvent('auxclick', { button: 1, bubbles: true, cancelable: true });
             contentsLink.dispatchEvent(auxEvent);
             expect(auxEvent.defaultPrevented).toBe(true);
-            const contextEvent = new MouseEvent('contextmenu', {bubbles: true, cancelable: true});
+            const contextEvent = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
             contentsLink.dispatchEvent(contextEvent);
             expect(contextEvent.defaultPrevented).toBe(true);
-            const dragEvent = new Event('dragstart', {bubbles: true, cancelable: true});
+            const dragEvent = new Event('dragstart', { bubbles: true, cancelable: true });
             contentsLink.dispatchEvent(dragEvent);
             expect(dragEvent.defaultPrevented).toBe(true);
 
@@ -285,18 +288,18 @@ describe('usePdfAnnotationLayerRenderer', () => {
             expect(externalLink.getAttribute('tabindex')).toBe('0');
             expect(externalLink.dataset.href).toBe('https://example.com/fallback');
 
-            externalLink.dispatchEvent(new PointerEvent('pointerdown', {clientX: 5, clientY: 5, bubbles: true}));
-            externalLink.dispatchEvent(new MouseEvent('click', {clientX: 20, clientY: 5, bubbles: true, cancelable: true}));
+            externalLink.dispatchEvent(new PointerEvent('pointerdown', { clientX: 5, clientY: 5, bubbles: true }));
+            externalLink.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 5, bubbles: true, cancelable: true }));
             expect(platformApi.shell.openExternal).not.toHaveBeenCalled();
 
-            externalLink.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+            externalLink.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
             expect(platformApi.shell.openExternal).toHaveBeenCalledTimes(1);
             expect(platformApi.shell.openExternal).toHaveBeenLastCalledWith('https://example.com/fallback');
 
-            externalLink.dispatchEvent(new KeyboardEvent('keydown', {key: ' ', bubbles: true, cancelable: true}));
+            externalLink.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
             expect(platformApi.shell.openExternal).toHaveBeenCalledTimes(2);
 
-            externalLink.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+            externalLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
             expect(platformApi.shell.openExternal).toHaveBeenCalledTimes(3);
 
             // An inert legacy link is discoverable, but never exposes a target to the browser or shell.
@@ -304,10 +307,10 @@ describe('usePdfAnnotationLayerRenderer', () => {
             expect(blocked.getAttribute('aria-label')).toBe('Link to ftp://example.com/blocked');
             expect(blocked.hasAttribute('href')).toBe(false);
             expect(blocked.dataset.href).toBeUndefined();
-            blocked.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
-            blocked.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+            blocked.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+            blocked.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
             // Disallowed protocols never invoke shell openExternal.
-            byId('disallowed-protocol-link').dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+            byId('disallowed-protocol-link').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
             expect(platformApi.shell.openExternal).toHaveBeenCalledTimes(3);
         } finally {
             annotationLayerDiv.remove();
@@ -333,7 +336,7 @@ describe('usePdfAnnotationLayerRenderer', () => {
                         id: '12R',
                         annotationType: 2,
                         dest: ['page-2'],
-                        contentsObj: {str: 'Pane A quad link'},
+                        contentsObj: { str: 'Pane A quad link' },
                         quadPoints: [10, 60, 65, 60, 10, 50, 65, 50, 20, 40, 130, 40, 20, 20, 130, 20],
                     },
                 ]) as never,
@@ -347,7 +350,7 @@ describe('usePdfAnnotationLayerRenderer', () => {
                         id: '12R',
                         annotationType: 2,
                         dest: ['page-5'],
-                        contentsObj: {str: 'Pane B quad link'},
+                        contentsObj: { str: 'Pane B quad link' },
                         quadPoints: [10, 60, 110, 60, 10, 45, 110, 45, 10, 40, 135, 40, 10, 20, 135, 20],
                     },
                 ]) as never,
@@ -373,8 +376,8 @@ describe('usePdfAnnotationLayerRenderer', () => {
 
             expect(anchorA.getAttribute('aria-label')).toBe('Pane A quad link');
             expect(anchorB.getAttribute('aria-label')).toBe('Pane B quad link');
-            anchorA.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
-            anchorB.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+            anchorA.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+            anchorB.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
             expect(rendererA.navigateToDestination).toHaveBeenCalledWith(['page-2']);
             expect(rendererB.navigateToDestination).toHaveBeenCalledWith(['page-5']);
         } finally {
@@ -395,7 +398,7 @@ describe('usePdfAnnotationLayerRenderer', () => {
             structTreeDom.append(linkSpan);
 
             const deferred = Promise.withResolvers<HTMLElement>();
-            const getAriaAttributes = vi.fn(async (annotationId: string, options?: {enableLinkOwnership?: boolean}) => {
+            const getAriaAttributes = vi.fn(async (annotationId: string, options?: { enableLinkOwnership?: boolean }) => {
                 if (annotationId !== 'pdfjs_internal_id_tagged-1') {
                     return null;
                 }
@@ -453,14 +456,14 @@ describe('usePdfAnnotationLayerRenderer', () => {
                         dest: ['page-7'],
                     },
                 ]),
-                getTextContent: vi.fn(async () => ({items: [], styles: {}})),
-                getStructTree: vi.fn(async () => ({role: 'Document'})),
+                getTextContent: vi.fn(async () => ({ items: [], styles: {} })),
+                getStructTree: vi.fn(async () => ({ role: 'Document' })),
             };
             const viewport = {
                 width: 200,
                 height: 300,
                 rotation: 0,
-                rawDims: {pageWidth: 200, pageHeight: 300},
+                rawDims: { pageWidth: 200, pageHeight: 300 },
             };
 
             const annotationRenderer = createRenderer();
@@ -472,13 +475,13 @@ describe('usePdfAnnotationLayerRenderer', () => {
                 scrollActivity: scrollActivity as never,
             });
 
-            await textRenderer.renderTextLayer(pdfPage as never, textLayerDiv, viewport as never, undefined, {eagerTextLayer: true});
+            await textRenderer.renderTextLayer(pdfPage as never, textLayerDiv, viewport as never, undefined, { eagerTextLayer: true });
             await annotationRenderer.renderAnnotationLayer(pdfPage as never, annotationLayerDiv, viewport as never, 1);
 
             const anchor = annotationLayerDiv.querySelector<HTMLAnchorElement>('a[data-element-id="tagged-1"]')!;
             // Before deferred struct tree completes, fallback label is present and link works immediately.
             expect(anchor.getAttribute('aria-label')).toBe('Link to another place in this document');
-            anchor.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+            anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
             expect(annotationRenderer.navigateToDestination).toHaveBeenCalledTimes(1);
 
             // Now scroll settles and deferred struct tree finishes.
@@ -502,7 +505,7 @@ describe('usePdfAnnotationLayerRenderer', () => {
             await vi.waitFor(() => {
                 expect(rerenderedAnchor.getAttribute('aria-label')).toBe('Tagged chapter seven');
             });
-            rerenderedAnchor.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+            rerenderedAnchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
             expect(annotationRenderer.navigateToDestination).toHaveBeenCalledTimes(2);
         } finally {
             pageContainer.remove();
@@ -513,7 +516,7 @@ describe('usePdfAnnotationLayerRenderer', () => {
         const pending = Promise.withResolvers<unknown[]>();
         const renderer = createRenderer();
         const abortController = new AbortController();
-        const pdfPage = {getAnnotations: vi.fn(() => pending.promise)};
+        const pdfPage = { getAnnotations: vi.fn(() => pending.promise) };
         const annotationLayerDiv = document.createElement('div');
         annotationLayerDiv.innerHTML = '<section class="existingAnnotation"></section>';
 
@@ -527,7 +530,7 @@ describe('usePdfAnnotationLayerRenderer', () => {
             } as never,
             1,
             null,
-            {signal: abortController.signal},
+            { signal: abortController.signal },
         );
         await Promise.resolve();
         abortController.abort();

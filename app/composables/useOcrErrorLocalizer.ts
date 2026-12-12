@@ -1,11 +1,11 @@
 import * as v from 'valibot';
-import {getErrorMessage} from '@app/utils/error';
-import {stripIpcInvocationPrefix} from '@app/utils/stripIpcInvocationPrefix';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
-import {ocrErrorCodeMessageKeys, ocrErrorMessageKeys} from '@app/utils/ocr/ocrErrorMessageKeys';
-import {OCR_ERROR_ENVELOPE_SCHEMA, type IOcrErrorEnvelope} from '@contracts/electronApiOcr';
-import {isRecord} from '@contracts/runtimeGuards';
-import type {TOcrErrorFallbackKey} from '@app/utils/ocr/ocrErrorMessageKeys';
+import { getErrorMessage } from '@app/utils/error';
+import { stripIpcInvocationPrefix } from '@app/utils/stripIpcInvocationPrefix';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
+import { ocrErrorCodeMessageKeys, ocrErrorMessageKeys } from '@app/utils/ocr/ocrErrorMessageKeys';
+import { OCR_ERROR_ENVELOPE_SCHEMA, type IOcrErrorEnvelope } from '@contracts/electronApiOcr';
+import { isRecord } from '@contracts/runtimeGuards';
+import type { TOcrErrorFallbackKey } from '@app/utils/ocr/ocrErrorMessageKeys';
 
 function normalizeOcrErrorMessage(message: string) {
     return stripIpcInvocationPrefix(message);
@@ -20,7 +20,7 @@ function truncateOcrErrorDetails(message: string) {
 }
 
 function isOcrErrorEnvelope(value: unknown): value is IOcrErrorEnvelope {
-    return v.safeParse(OCR_ERROR_ENVELOPE_SCHEMA, value, {abortEarly: true}).success;
+    return v.safeParse(OCR_ERROR_ENVELOPE_SCHEMA, value, { abortEarly: true }).success;
 }
 
 function getOcrErrorEnvelope(value: unknown): IOcrErrorEnvelope | null {
@@ -34,7 +34,7 @@ function getOcrErrorEnvelope(value: unknown): IOcrErrorEnvelope | null {
 }
 
 export const useOcrErrorLocalizer = () => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
 
     function isKnownLocalizedOcrError(message: string) {
         return ocrErrorMessageKeys.map((key) => t(key)).includes(message);
@@ -85,5 +85,5 @@ export const useOcrErrorLocalizer = () => {
         return `${t(fallbackKey)}: ${truncateOcrErrorDetails(normalized)}`;
     }
 
-    return {localizeOcrError};
+    return { localizeOcrError };
 };

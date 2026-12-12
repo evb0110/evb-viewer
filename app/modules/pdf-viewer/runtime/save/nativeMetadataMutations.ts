@@ -1,6 +1,6 @@
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {normalizePageLabelRanges} from '@app/modules/document-viewer/public';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { normalizePageLabelRanges } from '@app/modules/document-viewer/public';
 
 export function buildNativePageLabelsMutationForSave(opts: {
     pageLabelsDirty: boolean;

@@ -1,16 +1,16 @@
-import type {IncomingMessage, ServerResponse} from 'http';
-import {timingSafeEqual} from 'node:crypto';
-import {createAbortError} from '@contracts/isAbortError';
-import {getErrorMessage} from '@electron/utils/error';
-import {createHealthResponse, processMcpRequest, type IProcessMcpRequestOptions} from '@electron/features/agent/mcp/mcpServerCore';
-import {createErrorResponse, type IJsonRpcResponse} from '@electron/features/agent/mcp/mcpJsonRpc';
+import type { IncomingMessage, ServerResponse } from 'http';
+import { timingSafeEqual } from 'node:crypto';
+import { createAbortError } from '@contracts/isAbortError';
+import { getErrorMessage } from '@electron/utils/error';
+import { createHealthResponse, processMcpRequest, type IProcessMcpRequestOptions } from '@electron/features/agent/mcp/mcpServerCore';
+import { createErrorResponse, type IJsonRpcResponse } from '@electron/features/agent/mcp/mcpJsonRpc';
 
 const MAX_JSON_RPC_BODY_BYTES = 1024 * 1024;
 const MAX_JSON_RPC_BATCH_ITEMS = 32;
 
 interface IHttpHandlerOptions {
     bearerToken?: string | null;
-    authenticateRequest?: (request: IncomingMessage) => {authorized: boolean; context?: unknown};
+    authenticateRequest?: (request: IncomingMessage) => { authorized: boolean; context?: unknown };
     allowUnauthenticated?: boolean;
     allowBrowserOrigins?: boolean;
     activeRequestControllers?: Map<AbortController, unknown>;
@@ -120,7 +120,7 @@ function readRequestBody(request: IncomingMessage, signal: AbortSignal) {
         });
         request.on('end', () => resolve(Buffer.concat(chunks, bodyBytes).toString('utf8')));
         request.on('error', reject);
-        signal.addEventListener('abort', handleAbort, {once: true});
+        signal.addEventListener('abort', handleAbort, { once: true });
     });
 }
 
@@ -133,7 +133,7 @@ function writeJson(response: ServerResponse, statusCode: number, payload: unknow
 }
 
 function writeNoContent(response: ServerResponse) {
-    response.writeHead(202, {'Cache-Control': 'no-store'});
+    response.writeHead(202, { 'Cache-Control': 'no-store' });
     response.end();
 }
 
@@ -173,13 +173,13 @@ function authenticateMcpRequest(request: IncomingMessage, options: IHttpHandlerO
 export function createHttpHandler(options: IProcessMcpRequestOptions, httpOptions: IHttpHandlerOptions = {}) {
     return async (request: IncomingMessage, response: ServerResponse) => {
         if (httpOptions.allowBrowserOrigins !== true && isBrowserOriginMcpRequest(request)) {
-            writeJson(response, 403, {error: 'Browser-origin MCP requests are not allowed.'});
+            writeJson(response, 403, { error: 'Browser-origin MCP requests are not allowed.' });
             return;
         }
 
         if (request.method === 'GET' && request.url === '/health') {
             if (!authenticateMcpRequest(request, httpOptions).authorized) {
-                writeJson(response, 401, {error: 'Unauthorized.'});
+                writeJson(response, 401, { error: 'Unauthorized.' });
                 return;
             }
             writeJson(response, 200, createHealthResponse(options.identity));
@@ -187,13 +187,13 @@ export function createHttpHandler(options: IProcessMcpRequestOptions, httpOption
         }
 
         if (request.method !== 'POST') {
-            writeJson(response, 405, {error: 'Only POST JSON-RPC requests are supported.'});
+            writeJson(response, 405, { error: 'Only POST JSON-RPC requests are supported.' });
             return;
         }
 
         const auth = authenticateMcpRequest(request, httpOptions);
         if (!auth.authorized) {
-            writeJson(response, 401, {error: 'Unauthorized.'});
+            writeJson(response, 401, { error: 'Unauthorized.' });
             return;
         }
 

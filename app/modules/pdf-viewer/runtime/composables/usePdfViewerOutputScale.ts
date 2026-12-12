@@ -2,9 +2,9 @@ import {
     resolvePdfRenderPerformancePolicy,
     type IPdfRenderPerformancePolicy,
 } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
-import {resolvePdfPageScaleRounding} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
-import {useWindowDevicePixelRatio} from '@app/composables/useWindowDevicePixelRatio';
-import {getPerformanceProfile} from '@app/utils/performanceProfile';
+import { resolvePdfPageScaleRounding } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
+import { useWindowDevicePixelRatio } from '@app/composables/useWindowDevicePixelRatio';
+import { getPerformanceProfile } from '@app/utils/performanceProfile';
 
 export const usePdfViewerOutputScale = (performancePolicy: IPdfRenderPerformancePolicy) => {
     const pixelRatio = useWindowDevicePixelRatio();

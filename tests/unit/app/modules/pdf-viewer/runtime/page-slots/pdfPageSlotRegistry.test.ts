@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {createDocumentPageSlotRegistry as createPdfPageSlotRegistry} from '@app/modules/document-viewer/public';
+import { describe, expect, it } from 'vitest';
+import { createDocumentPageSlotRegistry as createPdfPageSlotRegistry } from '@app/modules/document-viewer/public';
 
 describe('createPdfPageSlotRegistry', () => {
     it('isolates an incoming feature owner from stale outgoing cleanup', () => {

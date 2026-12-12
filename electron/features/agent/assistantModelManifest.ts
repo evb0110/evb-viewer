@@ -1,4 +1,4 @@
-import type {TAssistantDriver} from '@contracts/assistant';
+import type { TAssistantDriver } from '@contracts/assistant';
 // T3 Code apps/server/src/provider/model-manifest.json (1feecb3713), MIT, copied unchanged.
 import manifest from '@electron/features/agent/t3ModelManifest.json';
 
@@ -15,7 +15,7 @@ interface IManifestModel {
 }
 
 interface IManifestProvider {
-    profiles?: Record<string, {capabilities?: {optionDescriptors?: Array<{id: string; options?: IManifestEffortOption[]}>}}>;
+    profiles?: Record<string, { capabilities?: { optionDescriptors?: Array<{ id: string; options?: IManifestEffortOption[] }> } }>;
     models: IManifestModel[];
 }
 

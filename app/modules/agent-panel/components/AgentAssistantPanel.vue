@@ -8,7 +8,7 @@
     >
         <div
             class="agent-assistant-resizer"
-            :class="{'is-active': isResizing}"
+            :class="{ 'is-active': isResizing }"
             role="separator"
             aria-orientation="vertical"
             :aria-label="t('sidebar.resize')"
@@ -145,13 +145,13 @@
 </template>
 
 <script setup lang="ts">
-import type {IAgentAssistantPanelControllerProps} from '@app/modules/agent-panel/composables/useAgentAssistantPanelController';
-import {useAgentAssistantPanelController} from '@app/modules/agent-panel/composables/useAgentAssistantPanelController';
-import {useAssistantPanelClipboard} from '@app/modules/agent-panel/composables/useAssistantPanelClipboard';
+import type { IAgentAssistantPanelControllerProps } from '@app/modules/agent-panel/composables/useAgentAssistantPanelController';
+import { useAgentAssistantPanelController } from '@app/modules/agent-panel/composables/useAgentAssistantPanelController';
+import { useAssistantPanelClipboard } from '@app/modules/agent-panel/composables/useAssistantPanelClipboard';
 import AssistantProviderBanner from '@app/modules/agent-panel/components/AssistantProviderBanner.vue';
 import AssistantTimeline from '@app/modules/agent-panel/components/AssistantTimeline.vue';
 import AssistantComposer from '@app/modules/agent-panel/components/AssistantComposer.vue';
-import {createReusableTemplate} from '@vueuse/core';
+import { createReusableTemplate } from '@vueuse/core';
 const props = defineProps<IAgentAssistantPanelControllerProps>();
 const emit = defineEmits<{
     close: [];
@@ -194,11 +194,11 @@ const {
     navigateExpandedImage,
     removeComposerImage,
 } = useAgentAssistantPanelController(props);
-const {panelRef, copiedMessageId, copyMessageIcon, copyMessageTooltip, handleCopyMessageText, handleAssistantCopyShortcut} =
-    useAssistantPanelClipboard({t});
+const { panelRef, copiedMessageId, copyMessageIcon, copyMessageTooltip, handleCopyMessageText, handleAssistantCopyShortcut } =
+    useAssistantPanelClipboard({ t });
 // Presets render once, as icon chips, in the empty state and above the composer alike.
 const [DefinePresets, ReusePresets] = createReusableTemplate();
-const composer = ref<{openPicker: () => void} | null>(null);
+const composer = ref<{ openPicker: () => void } | null>(null);
 const panelStyle = computed(() => ({
     '--assistant-panel-width': props.width ? `${props.width}px` : undefined,
 }));

@@ -1,6 +1,6 @@
-import {PDFDocument, StandardFonts} from 'pdf-lib';
-import type {Page} from 'playwright';
-import {describe, expect, it} from 'vitest';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import type { Page } from 'playwright';
+import { describe, expect, it } from 'vitest';
 import {
     lifecycle,
     waitForOpenFileReady,
@@ -15,7 +15,7 @@ import {
     installPickerHandleFixture,
     settleActiveOpen,
 } from './documentLifecycleTestHelpers';
-import {createReadingBook, readReadingView} from './documentReadingTestHelpers';
+import { createReadingBook, readReadingView } from './documentReadingTestHelpers';
 
 describe('browser document lifecycle UI', () => {
     // T2 (#1284): a frozen or throttled window is alive while it holds its
@@ -50,7 +50,7 @@ describe('browser document lifecycle UI', () => {
                 const page = await context.newPage();
                 consoleProblems.push(collectConsoleProblems(page));
                 await prepare?.(page);
-                await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+                await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
                 await waitForOpenFileReady(page);
                 return page;
             }
@@ -71,17 +71,17 @@ describe('browser document lifecycle UI', () => {
                 mimeType: 'application/pdf',
                 buffer: source,
             });
-            await owner.locator('.page_container--rendered canvas').first().waitFor({timeout: 30_000});
+            await owner.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30_000 });
             await addNote(owner, firstNote, {
                 x: 200,
                 y: 200,
             });
             await expect
-                .poll(async () => (await readRecoveries(owner)).map((record) => [...record.notes]), {timeout: 15_000})
+                .poll(async () => (await readRecoveries(owner)).map((record) => [...record.notes]), { timeout: 15_000 })
                 .toEqual([[firstNote]]);
             const [ownerRecord] = await readRecoveries(owner);
             const ownerId = ownerRecord!.ownerId;
-            await expect.poll(async () => (await readWindowLocks(owner)).held, {timeout: 15_000}).toContain(ownerId);
+            await expect.poll(async () => (await readWindowLocks(owner)).held, { timeout: 15_000 }).toContain(ownerId);
 
             const resumeOwner = await freezeWindow(context, owner);
 
@@ -102,15 +102,15 @@ describe('browser document lifecycle UI', () => {
                 y: 400,
             });
             await expect
-                .poll(async () => (await readRecoveries(second)).map((record) => [...record.notes].sort()), {timeout: 15000})
+                .poll(async () => (await readRecoveries(second)).map((record) => [...record.notes].sort()), { timeout: 15000 })
                 .toContainEqual([secondNote, firstNote].sort());
 
             // Closing the window releases its lock, the browser's proof that
             // the owner is gone; its checkpoint is recoverable at once.
             await owner.close();
-            await expect.poll(async () => (await readWindowLocks(second)).held, {timeout: 15_000}).not.toContain(ownerId);
+            await expect.poll(async () => (await readWindowLocks(second)).held, { timeout: 15_000 }).not.toContain(ownerId);
             const recovered = await openWindow();
-            await recovered.locator('.page_container--rendered canvas').first().waitFor({timeout: 30_000});
+            await recovered.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30_000 });
             await expect
                 .poll(() => recovered.locator('.pdf-annotation-editor-layer [data-annotation-id][data-annotation-kind="note"]').count(), {
                     timeout: 15_000,
@@ -123,7 +123,7 @@ describe('browser document lifecycle UI', () => {
                     exact: true,
                 })
                 .click();
-            await recovered.getByRole('menuitem', {name: /^Save As/u}).click();
+            await recovered.getByRole('menuitem', { name: /^Save As/u }).click();
             const saved = await PDFDocument.load(await readDownloadBytes(await download));
             expect(noteTexts(saved)).toEqual(new Set([firstNote, secondNote]));
             expect(consoleProblems.flat()).toEqual([]);
@@ -137,7 +137,7 @@ describe('browser document lifecycle UI', () => {
     it("refuses the later of two windows' Saves to one file and offers Save As", async () => {
         const fileName = 'two-windows.pdf';
         const book = await createReadingBook('Two windows', fileName);
-        const context = await lifecycle.browser.newContext({viewport: {width: 1_280, height: 900}});
+        const context = await lifecycle.browser.newContext({ viewport: { width: 1_280, height: 900 } });
         try {
             await context.addInitScript(installPickerHandleFixture);
             await context.addInitScript((name) => {
@@ -147,24 +147,24 @@ describe('browser document lifecycle UI', () => {
             const windows: Page[] = [];
             for (const note of ['First window note', 'Second window note']) {
                 const page = await context.newPage();
-                await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+                await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
                 await waitForOpenFileReady(page);
                 if (windows.length === 0) {
                     await page.evaluate(
-                        async ({name, content}) => {
+                        async ({ name, content }) => {
                             const output = await (
-                                await (await navigator.storage.getDirectory()).getFileHandle(name, {create: true})
+                                await (await navigator.storage.getDirectory()).getFileHandle(name, { create: true })
                             ).createWritable();
                             await output.write(Uint8Array.from(content));
                             await output.close();
                         },
-                        {name: fileName, content: Array.from(book.buffer)},
+                        { name: fileName, content: Array.from(book.buffer) },
                     );
                 }
-                await page.getByRole('button', {name: 'Open File', exact: true}).first().click();
-                await expect.poll(async () => (await readReadingView(page)).visibleText, {timeout: 30_000}).toBe('Two windows page 1');
+                await page.getByRole('button', { name: 'Open File', exact: true }).first().click();
+                await expect.poll(async () => (await readReadingView(page)).visibleText, { timeout: 30_000 }).toBe('Two windows page 1');
                 await settleActiveOpen(page);
-                await addNote(page, note, {x: 90, y: 100});
+                await addNote(page, note, { x: 90, y: 100 });
                 windows.push(page);
             }
             const readFile = (page: Page) =>
@@ -176,33 +176,33 @@ describe('browser document lifecycle UI', () => {
                     .then(async (bytes) => noteTexts(await PDFDocument.load(Uint8Array.from(bytes))));
             const [first, second] = windows as [Page, Page];
             const firstSave = first.locator('.save-split-primary').first();
-            await expect.poll(() => firstSave.isDisabled(), {timeout: 15_000}).toBe(false);
+            await expect.poll(() => firstSave.isDisabled(), { timeout: 15_000 }).toBe(false);
             await firstSave.click();
-            await expect.poll(() => firstSave.getAttribute('aria-busy'), {timeout: 15_000}).toBe('false');
-            await expect.poll(() => firstSave.isDisabled(), {timeout: 15_000}).toBe(true);
+            await expect.poll(() => firstSave.getAttribute('aria-busy'), { timeout: 15_000 }).toBe('false');
+            await expect.poll(() => firstSave.isDisabled(), { timeout: 15_000 }).toBe(true);
             expect(await readFile(first)).toEqual(new Set(['First window note']));
 
             const secondSave = second.locator('.save-split-primary').first();
-            await expect.poll(() => secondSave.isDisabled(), {timeout: 15_000}).toBe(false);
+            await expect.poll(() => secondSave.isDisabled(), { timeout: 15_000 }).toBe(false);
             await secondSave.click();
-            await expect.poll(() => secondSave.getAttribute('aria-busy'), {timeout: 15_000}).toBe('false');
+            await expect.poll(() => secondSave.getAttribute('aria-busy'), { timeout: 15_000 }).toBe('false');
             expect(await readFile(second)).toEqual(new Set(['First window note']));
             expect(await secondSave.isDisabled()).toBe(false);
-            await second.getByRole('button', {name: 'Save options', exact: true}).click();
+            await second.getByRole('button', { name: 'Save options', exact: true }).click();
             const download = second.waitForEvent('download');
             await second.evaluate(() => Reflect.set(window, 'showSaveFilePicker', undefined));
-            await second.getByRole('menuitem', {name: /^Save As/u}).click();
+            await second.getByRole('menuitem', { name: /^Save As/u }).click();
             // Save As overlays this window's unsaved edits on the file as it is now.
             const expectedNotes = new Set(['First window note', 'Second window note']);
             expect(noteTexts(await PDFDocument.load(await readDownloadBytes(await download)))).toEqual(expectedNotes);
             // The download is published before Save As adopts its revision in this window.
             await expect
-                .poll(() => second.locator('.status-save-dot-button').getAttribute('aria-label'), {timeout: 15_000})
+                .poll(() => second.locator('.status-save-dot-button').getAttribute('aria-label'), { timeout: 15_000 })
                 .toBe('All changes saved');
-            await second.getByRole('button', {name: 'Toggle Sidebar', exact: true}).click();
-            await second.getByRole('tab', {name: 'Annotations', exact: true}).click();
+            await second.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+            await second.getByRole('tab', { name: 'Annotations', exact: true }).click();
             await expect
-                .poll(async () => new Set(await second.locator('.notes-list .note-item-text').allTextContents()), {timeout: 15_000})
+                .poll(async () => new Set(await second.locator('.notes-list .note-item-text').allTextContents()), { timeout: 15_000 })
                 .toEqual(expectedNotes);
         } finally {
             await context.close();

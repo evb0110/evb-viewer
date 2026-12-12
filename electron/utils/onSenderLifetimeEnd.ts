@@ -1,4 +1,4 @@
-import type {WebContents} from 'electron';
+import type { WebContents } from 'electron';
 
 type TSenderLifetimeEnd = 'destroyed' | 'render-process-gone' | 'main-frame-navigation';
 

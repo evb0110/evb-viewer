@@ -1,4 +1,4 @@
-import {isRecord, isSuppressedErrorLike} from '@contracts/runtimeGuards';
+import { isRecord, isSuppressedErrorLike } from '@contracts/runtimeGuards';
 
 const DEFAULT_ABORT_MESSAGE = 'The operation was aborted';
 const DOM_ABORT_ERR_CODE = typeof DOMException === 'function' && typeof DOMException.ABORT_ERR === 'number' ? DOMException.ABORT_ERR : 20;

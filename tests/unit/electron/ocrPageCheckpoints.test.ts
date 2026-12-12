@@ -1,12 +1,12 @@
-import {createHash} from 'node:crypto';
-import {mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile} from 'node:fs/promises';
-import {existsSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
-import type {TOcrDiagnosticCode} from '@contracts/electronApiOcr';
-import {OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
+import type { TOcrDiagnosticCode } from '@contracts/electronApiOcr';
+import { OCR_LANGUAGE_MODEL_SHA256 } from '@contracts/ocrLanguages';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import {
     claimOcrCheckpointDir,
     createOcrCheckpointFingerprint,
@@ -21,9 +21,9 @@ import {
     setScanCleanupEngineThreadsWasmPathOverrideForTests,
     setScanCleanupEngineWasmPathOverrideForTests,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineModule';
-import {getScanCleanupEngineIdentity} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
-import type {IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
-import {afterEach, describe, expect, it} from 'vitest';
+import { getScanCleanupEngineIdentity } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
+import type { IOcrRecognizedPage } from '@ocr-core/recognizeOcrPages';
+import { afterEach, describe, expect, it } from 'vitest';
 
 const tempDirs: string[] = [];
 
@@ -46,8 +46,8 @@ function makeRecognizedPage(overrides: Partial<IOcrRecognizedPage> = {}, word = 
                         {
                             bbox: [10, 20, 50, 40],
                             direction: 'ltr',
-                            baseline: {slope: 0.01, intercept: -3},
-                            words: [{text: word, bbox: [10, 20, 50, 40], direction: 'ltr', spaceAfter: false}],
+                            baseline: { slope: 0.01, intercept: -3 },
+                            words: [{ text: word, bbox: [10, 20, 50, 40], direction: 'ltr', spaceAfter: false }],
                         },
                     ],
                 },
@@ -96,10 +96,10 @@ describe('ocrPageCheckpoints', () => {
     });
 
     it.each([
-        ['unknown diagnostic code', [{code: 'OCR_NOT_A_REAL_CODE', severity: 'warning', message: 'bad'}]],
-        ['invalid severity', [{code: 'OCR_SOURCE_DPI_LIMITED', severity: 'error', message: 'bad'}]],
-        ['missing message', [{code: 'OCR_SOURCE_DPI_LIMITED', severity: 'info'}]],
-        ['invalid pageNumber', [{code: 'OCR_SOURCE_DPI_LIMITED', severity: 'info', message: 'ok', pageNumber: 0}]],
+        ['unknown diagnostic code', [{ code: 'OCR_NOT_A_REAL_CODE', severity: 'warning', message: 'bad' }]],
+        ['invalid severity', [{ code: 'OCR_SOURCE_DPI_LIMITED', severity: 'error', message: 'bad' }]],
+        ['missing message', [{ code: 'OCR_SOURCE_DPI_LIMITED', severity: 'info' }]],
+        ['invalid pageNumber', [{ code: 'OCR_SOURCE_DPI_LIMITED', severity: 'info', message: 'ok', pageNumber: 0 }]],
         ['non-object entry', ['raw-string-entry']],
         ['null entry', [null]],
     ] as const)('rejects persisted checkpoints containing malformed diagnostics (%s)', async (_label, badDiagnostics) => {
@@ -129,12 +129,12 @@ describe('ocrPageCheckpoints', () => {
     it('writes only the pages this run accepted and refuses an accepted page whose layer changed', async () => {
         const dir = await makeCheckpointDir();
         await persistOcrPageCheckpoint(dir, makeRecognizedPage());
-        await persistOcrPageCheckpoint(dir, makeRecognizedPage({pageNumber: 2}, 'World'));
+        await persistOcrPageCheckpoint(dir, makeRecognizedPage({ pageNumber: 2 }, 'World'));
         const signal = new AbortController().signal;
 
         // Page 1's checkpoint is an earlier run's; this run accepted page 2 only.
         const written = await collect(iterateOcrPageCheckpoints(new Set([2]), dir, signal));
-        expect(written).toEqual([{pageNumber: 2, layerPath: join(dir, 'page-2.layer.json')}]);
+        expect(written).toEqual([{ pageNumber: 2, layerPath: join(dir, 'page-2.layer.json') }]);
 
         // A layer edited to another word no longer has the digest its record names.
         const layerPath = join(dir, 'page-2.layer.json');
@@ -158,7 +158,7 @@ describe('ocrPageCheckpoints', () => {
         );
         await writeFile(layerPath, outside);
         const record = JSON.parse(await readFile(jsonPath, 'utf8')) as Record<string, unknown>;
-        await writeFile(jsonPath, JSON.stringify({...record, layerSha256: createHash('sha256').update(outside).digest('hex')}));
+        await writeFile(jsonPath, JSON.stringify({ ...record, layerSha256: createHash('sha256').update(outside).digest('hex') }));
         expect(await restoreOcrPageCheckpoint(dir, 1)).toBeNull();
     });
 
@@ -170,7 +170,7 @@ describe('ocrPageCheckpoints', () => {
     ] satisfies TOcrDiagnosticCode[])('reads a page read from a fallback (%s) again on the next run', async (code) => {
         const dir = await makeCheckpointDir();
         const page = makeRecognizedPage({
-            diagnostics: [{code, severity: 'warning', message: 'fallback', pageNumber: requirePageNumber(1)}],
+            diagnostics: [{ code, severity: 'warning', message: 'fallback', pageNumber: requirePageNumber(1) }],
         });
         await persistOcrPageCheckpoint(dir, page);
 
@@ -184,8 +184,8 @@ describe('ocrPageCheckpoints', () => {
 describe('createOcrCheckpointFingerprint', () => {
     const job = {
         sourcePdfPath: '/documents/scan.pdf',
-        documentRevision: {token: 'revision-1'} as IDocumentRevisionInfo,
-        pages: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
+        documentRevision: { token: 'revision-1' } as IDocumentRevisionInfo,
+        pages: [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
         options: {},
     };
 
@@ -197,17 +197,17 @@ describe('createOcrCheckpointFingerprint', () => {
         const before = createOcrCheckpointFingerprint(job);
         const original = OCR_LANGUAGE_MODEL_SHA256[model];
         try {
-            Object.assign(OCR_LANGUAGE_MODEL_SHA256, {[model]: 'f'.repeat(64)});
+            Object.assign(OCR_LANGUAGE_MODEL_SHA256, { [model]: 'f'.repeat(64) });
             expect(createOcrCheckpointFingerprint(job) !== before).toBe(changes);
         } finally {
-            Object.assign(OCR_LANGUAGE_MODEL_SHA256, {[model]: original});
+            Object.assign(OCR_LANGUAGE_MODEL_SHA256, { [model]: original });
         }
         expect(createOcrCheckpointFingerprint(job)).toBe(before);
     });
 
     it('gates early-print recipe metadata strictly to all-Latin selections', () => {
-        const [allLatin] = describeOcrRecipePlan([{pageNumber: requirePageNumber(1), languages: ['lat', 'fra']}], job.options);
-        const [mixedLatinGreek] = describeOcrRecipePlan([{pageNumber: requirePageNumber(1), languages: ['lat', 'grc']}], job.options);
+        const [allLatin] = describeOcrRecipePlan([{ pageNumber: requirePageNumber(1), languages: ['lat', 'fra'] }], job.options);
+        const [mixedLatinGreek] = describeOcrRecipePlan([{ pageNumber: requirePageNumber(1), languages: ['lat', 'grc'] }], job.options);
         expect(allLatin).toHaveProperty('earlyPrint');
         expect(allLatin).not.toHaveProperty('multilingualFusion');
         expect(mixedLatinGreek).not.toHaveProperty('earlyPrint');
@@ -249,17 +249,17 @@ describe('createOcrCheckpointFingerprint', () => {
             setScanCleanupEngineThreadsWasmPathOverrideForTests(null);
             const missingAsyncIdentity = await getScanCleanupEngineIdentity();
             expect(missingAsyncIdentity).toBeNull();
-            const missingAsync = createOcrCheckpointFingerprint({...job, scanCleanup: missingAsyncIdentity});
+            const missingAsync = createOcrCheckpointFingerprint({ ...job, scanCleanup: missingAsyncIdentity });
             clearScanCleanupEngineIdentityCacheForTests();
             expect(missingAsync).toBe(createOcrCheckpointFingerprint(job));
-            expect(missingAsync).toBe(createOcrCheckpointFingerprint({...job, scanCleanup: null}));
+            expect(missingAsync).toBe(createOcrCheckpointFingerprint({ ...job, scanCleanup: null }));
 
             // Nonexistent file path (ENOENT) yields null on both paths.
             setScanCleanupEngineWasmPathOverrideForTests(missingPath);
             setScanCleanupEngineThreadsWasmPathOverrideForTests(missingPath);
             const enoentAsyncIdentity = await getScanCleanupEngineIdentity();
             expect(enoentAsyncIdentity).toBeNull();
-            const enoentAsync = createOcrCheckpointFingerprint({...job, scanCleanup: enoentAsyncIdentity});
+            const enoentAsync = createOcrCheckpointFingerprint({ ...job, scanCleanup: enoentAsyncIdentity });
             clearScanCleanupEngineIdentityCacheForTests();
             expect(enoentAsync).toBe(createOcrCheckpointFingerprint(job));
             expect(enoentAsync).toBe(missingAsync);
@@ -269,7 +269,7 @@ describe('createOcrCheckpointFingerprint', () => {
             setScanCleanupEngineThreadsWasmPathOverrideForTests(dir);
             const dirAsyncIdentity = await getScanCleanupEngineIdentity();
             expect(dirAsyncIdentity).toBeNull();
-            const dirAsync = createOcrCheckpointFingerprint({...job, scanCleanup: dirAsyncIdentity});
+            const dirAsync = createOcrCheckpointFingerprint({ ...job, scanCleanup: dirAsyncIdentity });
             clearScanCleanupEngineIdentityCacheForTests();
             expect(dirAsync).toBe(createOcrCheckpointFingerprint(job));
             expect(dirAsync).toBe(missingAsync);
@@ -280,7 +280,7 @@ describe('createOcrCheckpointFingerprint', () => {
             const singleOnlyIdentity = await getScanCleanupEngineIdentity();
             expect(singleOnlyIdentity).not.toBeNull();
             expect(singleOnlyIdentity?.modules.threads).toBeNull();
-            const singleOnlyAsync = createOcrCheckpointFingerprint({...job, scanCleanup: singleOnlyIdentity});
+            const singleOnlyAsync = createOcrCheckpointFingerprint({ ...job, scanCleanup: singleOnlyIdentity });
             clearScanCleanupEngineIdentityCacheForTests();
             expect(singleOnlyAsync).toBe(createOcrCheckpointFingerprint(job));
             expect(singleOnlyAsync).not.toBe(missingAsync);
@@ -295,8 +295,8 @@ describe('createOcrCheckpointFingerprint', () => {
         const dir = await makeCheckpointDir();
         const bundleDir = join(dir, 'pdf-raster');
         const wasmDir = join(dir, 'wasm');
-        await mkdir(bundleDir, {recursive: true});
-        await mkdir(wasmDir, {recursive: true});
+        await mkdir(bundleDir, { recursive: true });
+        await mkdir(wasmDir, { recursive: true });
         await writeFile(join(bundleDir, 'entry.js'), 'entry-v1');
         await writeFile(join(bundleDir, 'rangePdf.worker.js'), 'range-worker-v1');
         await writeFile(join(bundleDir, 'sink.worker.js'), 'sink-worker-v1');
@@ -316,7 +316,7 @@ describe('createOcrCheckpointFingerprint', () => {
         expect(baseRaster.pageOpsWasmSha256).toBe(createHash('sha256').update('ocr-page-ops-v1').digest('hex'));
         expect(baseRaster.tileWasmSha256).toBe(createHash('sha256').update('ocr-tile-v1').digest('hex'));
         expect(baseRaster.rasterHostBundleDigest).toMatch(/^[a-f0-9]{64}$/u);
-        const baseFingerprint = createOcrCheckpointFingerprint({...job, raster: baseRaster});
+        const baseFingerprint = createOcrCheckpointFingerprint({ ...job, raster: baseRaster });
 
         // Tile-only change invalidates the OCR checkpoint fingerprint.
         const tileOnlyRaster = resolveOcrRasterRecipeIdentity({
@@ -327,7 +327,7 @@ describe('createOcrCheckpointFingerprint', () => {
         expect(tileOnlyRaster.pageOpsWasmSha256).toBe(baseRaster.pageOpsWasmSha256);
         expect(tileOnlyRaster.rasterHostBundleDigest).toBe(baseRaster.rasterHostBundleDigest);
         expect(tileOnlyRaster.tileWasmSha256).toBe(createHash('sha256').update('ocr-tile-v2').digest('hex'));
-        expect(createOcrCheckpointFingerprint({...job, raster: tileOnlyRaster})).not.toBe(baseFingerprint);
+        expect(createOcrCheckpointFingerprint({ ...job, raster: tileOnlyRaster })).not.toBe(baseFingerprint);
 
         // Renderer bundle change (rangePdf.worker.js or optional index.html) invalidates the fingerprint.
         await writeFile(join(bundleDir, 'rangePdf.worker.js'), 'range-worker-v2');
@@ -336,7 +336,7 @@ describe('createOcrCheckpointFingerprint', () => {
             rasterAssetsDir: bundleDir,
         });
         expect(workerChangedRaster.rasterHostBundleDigest).not.toBe(baseRaster.rasterHostBundleDigest);
-        expect(createOcrCheckpointFingerprint({...job, raster: workerChangedRaster})).not.toBe(baseFingerprint);
+        expect(createOcrCheckpointFingerprint({ ...job, raster: workerChangedRaster })).not.toBe(baseFingerprint);
 
         await writeFile(join(bundleDir, 'index.html'), '<!doctype html><script type="module" src="/entry.js"></script>');
         const withIndexHtmlRaster = resolveOcrRasterRecipeIdentity({
@@ -344,20 +344,20 @@ describe('createOcrCheckpointFingerprint', () => {
             rasterAssetsDir: bundleDir,
         });
         expect(withIndexHtmlRaster.rasterHostBundleDigest).not.toBe(workerChangedRaster.rasterHostBundleDigest);
-        expect(createOcrCheckpointFingerprint({...job, raster: withIndexHtmlRaster})).not.toBe(
-            createOcrCheckpointFingerprint({...job, raster: workerChangedRaster}),
+        expect(createOcrCheckpointFingerprint({ ...job, raster: withIndexHtmlRaster })).not.toBe(
+            createOcrCheckpointFingerprint({ ...job, raster: workerChangedRaster }),
         );
 
         // Policy change invalidates the fingerprint.
         const policyChangedFingerprint = createOcrCheckpointFingerprint({
             ...job,
-            raster: {...baseRaster, policyVersion: baseRaster.policyVersion + 1},
+            raster: { ...baseRaster, policyVersion: baseRaster.policyVersion + 1 },
         });
         expect(policyChangedFingerprint).not.toBe(baseFingerprint);
 
         // Legacy PDF.js rasterBackend checkpoints are rejected on restore.
         const legacyDir = await makeCheckpointDir();
-        await persistOcrPageCheckpoint(legacyDir, makeRecognizedPage(), {rasterBackend: 'rust-scan-with-rust-host-fallback'});
+        await persistOcrPageCheckpoint(legacyDir, makeRecognizedPage(), { rasterBackend: 'rust-scan-with-rust-host-fallback' });
         const jsonPath = join(legacyDir, 'page-1.json');
         const legacyRecord = JSON.parse(await readFile(jsonPath, 'utf8')) as Record<string, unknown>;
         legacyRecord.rasterBackend = 'rust-scan-with-pdfjs-fallback';
@@ -370,7 +370,7 @@ describe('claimOcrCheckpointDir', () => {
     const DAY_MS = 24 * 60 * 60 * 1000;
 
     async function makeAgedDir(path: string, ageMs: number) {
-        await mkdir(path, {recursive: true});
+        await mkdir(path, { recursive: true });
         await writeFile(join(path, 'page-1.json'), '{}');
         const then = new Date(Date.now() - ageMs);
         await utimes(path, then, then);

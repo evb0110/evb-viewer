@@ -1,5 +1,5 @@
-import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
-import {SerializableError} from '@contracts/serializableError';
+import type { INativeErrorEnvelope } from '@contracts/nativeErrors';
+import { SerializableError } from '@contracts/serializableError';
 
 export function createBrowserPdfCombineOutputErrorEnvelope(): INativeErrorEnvelope {
     return {

@@ -1,5 +1,5 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {compileWasmModuleOnce} from '@app/platform/browser/loadWasmWithDeadline';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { compileWasmModuleOnce } from '@app/platform/browser/loadWasmWithDeadline';
 
 /**
  * Lazily fetches and compiles `evb-pdf-tile.wasm` once per thread through the
@@ -9,6 +9,6 @@ export async function loadPdfTileWasm(): Promise<WebAssembly.Module> {
     if (typeof WebAssembly === 'undefined' || typeof fetch !== 'function') {
         throw new Error('This browser cannot run WebAssembly');
     }
-    const {module} = await compileWasmModuleOnce(browserWasmPath('evb-pdf-tile.wasm'));
+    const { module } = await compileWasmModuleOnce(browserWasmPath('evb-pdf-tile.wasm'));
     return module;
 }

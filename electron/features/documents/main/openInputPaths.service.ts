@@ -1,10 +1,10 @@
-import type {WebContents} from 'electron';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {withForegroundDocumentOpen} from '@electron/bootstrap/startupWorkProfile';
-import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
-import {existsSync} from 'fs';
-import {stat} from 'fs/promises';
-import {basename, join} from 'path';
+import type { WebContents } from 'electron';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { withForegroundDocumentOpen } from '@electron/bootstrap/startupWorkProfile';
+import { usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
+import { existsSync } from 'fs';
+import { stat } from 'fs/promises';
+import { basename, join } from 'path';
 import {
     buildCombinedPdfOutputPath,
     createPdfFileFromInputPaths,
@@ -13,33 +13,33 @@ import {
     isPdfPath,
     isSupportedOpenPath,
 } from '@electron/image/pdfConversion';
-import {createDocumentFromFile, openFileAsDocument} from '@electron/features/documents/main/documentWorkingCopyHandlers';
-import {PdfDecryptAttemptError} from '@electron/file-access/workingCopyDecryption';
-import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
-import {cleanupWorkingCopy, type IOpenDocument} from '@electron/file-access/documentStore';
-import {allowOpenPaths, requireOpenPath} from '@electron/file-access/openPathCapabilities';
-import {te} from '@electron/te';
-import {createLogger} from '@electron/utils/createLogger';
-import {addRecentInputs} from '@electron/features/documents/main/addRecentInputs.service';
-import {getErrorMessage} from '@electron/utils/error';
-import {normalizeExistingPath} from '@electron/utils/normalizeExistingPath';
-import {isReservedTempPath} from '@electron/utils/pathValidator';
-import {MAX_DOCUMENT_ALLOCATION_BYTES, type TOpenFileResult} from '@contracts/electronApiDocuments';
-import {PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS} from '@contracts/pdfCombineOutputPolicy';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {abortErrorFromSignal} from '@electron/utils/abort';
-import {mainJobBroker, type IJobResourceVector} from '@electron/resources/jobBroker';
-import {assertOpenInputPathCount, MAX_COMBINE_INPUT_PATHS} from '@electron/features/documents/public/assertOpenInputPathCount';
-import {isScanCleanupGeneratedOutputPath, touchScanCleanupGeneratedOutput} from '@electron/features/scan-cleanup/public/generatedOutputs';
-import {findKeptOriginal} from '@electron/file-access/keptOriginalNotices';
+import { createDocumentFromFile, openFileAsDocument } from '@electron/features/documents/main/documentWorkingCopyHandlers';
+import { PdfDecryptAttemptError } from '@electron/file-access/workingCopyDecryption';
+import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
+import { cleanupWorkingCopy, type IOpenDocument } from '@electron/file-access/documentStore';
+import { allowOpenPaths, requireOpenPath } from '@electron/file-access/openPathCapabilities';
+import { te } from '@electron/te';
+import { createLogger } from '@electron/utils/createLogger';
+import { addRecentInputs } from '@electron/features/documents/main/addRecentInputs.service';
+import { getErrorMessage } from '@electron/utils/error';
+import { normalizeExistingPath } from '@electron/utils/normalizeExistingPath';
+import { isReservedTempPath } from '@electron/utils/pathValidator';
+import { MAX_DOCUMENT_ALLOCATION_BYTES, type TOpenFileResult } from '@contracts/electronApiDocuments';
+import { PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS } from '@contracts/pdfCombineOutputPolicy';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { registerMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import { abortErrorFromSignal } from '@electron/utils/abort';
+import { mainJobBroker, type IJobResourceVector } from '@electron/resources/jobBroker';
+import { assertOpenInputPathCount, MAX_COMBINE_INPUT_PATHS } from '@electron/features/documents/public/assertOpenInputPathCount';
+import { isScanCleanupGeneratedOutputPath, touchScanCleanupGeneratedOutput } from '@electron/features/scan-cleanup/public/generatedOutputs';
+import { findKeptOriginal } from '@electron/file-access/keptOriginalNotices';
 import {
     adoptPreflightOpeningGeometry,
     cancelOpeningPageGeometry,
     registerNativePdfSenderCleanup,
     startOpeningPageGeometry,
 } from '@electron/features/documents/main/openingPageGeometryOwner';
-import {PAGE_OPS_WASM_RESOURCES} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { PAGE_OPS_WASM_RESOURCES } from '@electron/native-tools/pdfPageOpsWorkerClient';
 
 const PDF_OPEN_ADMISSION_TIMEOUT_MS = 15_000;
 
@@ -166,7 +166,7 @@ async function openSinglePdfInputPath(originalPath: string, options: IOpenInputP
     const isGenerated = isScanCleanupGeneratedOutputPath(originalPath);
     const ownerWebContentsId = getOwnerWebContentsId(owner);
     const lifecycle = createOpenInputPathsAbortLifecycle(owner, originalPath, options.signal);
-    const {signal} = lifecycle;
+    const { signal } = lifecycle;
     let openLease: Awaited<ReturnType<typeof mainJobBroker.acquire>> | null = null;
     const admitNative = async (kind: string, resources: IJobResourceVector) => {
         openLease?.release();
@@ -220,7 +220,7 @@ async function openSinglePdfInputPath(originalPath: string, options: IOpenInputP
                 signal,
                 admitRewrite: () => admitNative('pdf-open-rewrite', createPdfNativeWriteResources(inputBytes)),
             });
-            const {entry} = opened;
+            const { entry } = opened;
             openedEntry = entry;
             unclaimedPath = entry.ref;
             openLease?.release();
@@ -251,10 +251,10 @@ async function openSinglePdfInputPath(originalPath: string, options: IOpenInputP
                 kind: 'pdf',
                 workingPath: requireDocumentRef(entry.ref),
                 originalPath: requireDocumentRef(originalPath),
-                ...(isGenerated ? {isGenerated: true} : {}),
-                ...(opened.requiresSaveAsOnFirstSave ? {requiresSaveAsOnFirstSave: true as const} : {}),
-                ...(opened.wasEncrypted ? {wasEncrypted: true as const} : {}),
-                ...(keptOriginalPath ? {keptOriginalPath: requireDocumentRef(keptOriginalPath)} : {}),
+                ...(isGenerated ? { isGenerated: true } : {}),
+                ...(opened.requiresSaveAsOnFirstSave ? { requiresSaveAsOnFirstSave: true as const } : {}),
+                ...(opened.wasEncrypted ? { wasEncrypted: true as const } : {}),
+                ...(keptOriginalPath ? { keptOriginalPath: requireDocumentRef(keptOriginalPath) } : {}),
             };
             unclaimedPath = null;
             return result;
@@ -279,11 +279,11 @@ async function openSinglePdfInputPath(originalPath: string, options: IOpenInputP
         if (unclaimedPath) {
             if (openedEntry) {
                 await cancelOpeningPageGeometry(openedEntry, 'PDF open canceled before working copy was claimed').catch((error) => {
-                    logger.warn('Failed to cancel unclaimed opening geometry job', {error: getErrorMessage(error)});
+                    logger.warn('Failed to cancel unclaimed opening geometry job', { error: getErrorMessage(error) });
                 });
             }
             await cleanupWorkingCopy(unclaimedPath, ownerWebContentsId).catch((error) => {
-                logger.warn('Failed to clean unclaimed PDF copy', {error: getErrorMessage(error)});
+                logger.warn('Failed to clean unclaimed PDF copy', { error: getErrorMessage(error) });
             });
         }
     }
@@ -299,7 +299,7 @@ async function openCombinedInputPaths(
         let lifecycle: ReturnType<typeof createOpenInputPathsAbortLifecycle> | null = null;
         try {
             lifecycle = createOpenInputPathsAbortLifecycle(owner, outputPath, options.signal);
-            const {signal} = lifecycle;
+            const { signal } = lifecycle;
             const combinedInputBytes = (await Promise.all(normalizedPaths.map(probeInputFileSize))).reduce(
                 (total, size) => total + size,
                 0,
@@ -322,13 +322,13 @@ async function openCombinedInputPaths(
                             : undefined;
                     throwIfAborted(signal);
                     await createPdfFileFromInputPaths(normalizedPaths, tempOutputPath, {
-                        ...(options.onCombineProgress ? {onProgress: options.onCombineProgress} : {}),
-                        ...(imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints}),
+                        ...(options.onCombineProgress ? { onProgress: options.onCombineProgress } : {}),
+                        ...(imagePageWidthPoints === undefined ? {} : { imagePageWidthPoints }),
                         brokerRun,
                         signal,
                     });
                     throwIfAborted(signal);
-                    logger.info('Created combined PDF for input batch', {outputPath});
+                    logger.info('Created combined PDF for input batch', { outputPath });
                     allowOpenPaths([tempOutputPath], owner);
                     const trustedTempOutputPath = requireOpenPath(tempOutputPath, owner);
                     return (await createDocumentFromFile(trustedTempOutputPath, outputPath, getOwnerWebContentsId(owner))).ref;
@@ -349,6 +349,6 @@ async function openCombinedInputPaths(
 
 function persistRecentInputsAfterOpen(paths: string[], owner: WebContents) {
     void addRecentInputs(paths, owner).catch((error) => {
-        logger.warn('Failed to persist opened input in Recent Files', {error: getErrorMessage(error)});
+        logger.warn('Failed to persist opened input in Recent Files', { error: getErrorMessage(error) });
     });
 }

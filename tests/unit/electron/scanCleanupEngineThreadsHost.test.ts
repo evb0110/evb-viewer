@@ -1,13 +1,13 @@
-import {createHash} from 'node:crypto';
-import {EventEmitter} from 'node:events';
-import {existsSync} from 'node:fs';
-import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
-import {Worker} from 'node:worker_threads';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createOcrScanCleanupOptions} from '@contracts/scan-cleanup/ocrPreprocessing';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createOcrScanCleanupOptions } from '@contracts/scan-cleanup/ocrPreprocessing';
+import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     estimateScanCleanupEnginePageResidentBytes,
     resolveScanCleanupEngineLayeredRenderResources,
@@ -51,7 +51,7 @@ import {
     type TScanCleanupEngineThreadsControllerReply,
     type TScanCleanupEngineThreadWorkerReply,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineProtocol';
-import {JobBroker} from '@electron/resources/jobBroker';
+import { JobBroker } from '@electron/resources/jobBroker';
 import {
     createDesktopEngineHostController,
     type IDesktopEngineHostController,
@@ -65,7 +65,7 @@ import {
     type IDesktopEngineGroupLaneInstance,
     type TDesktopEngineHostEvent,
 } from '@electron/utils/desktopEngineHostProtocol';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
@@ -101,7 +101,7 @@ class FakeWorker extends EventEmitter {
 
 class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopEngineUtilityProcess {
     readonly pid = 42_000;
-    private readonly lanes = new Map<number, {controller: IDesktopEngineGroupLaneInstance; exited: boolean}>();
+    private readonly lanes = new Map<number, { controller: IDesktopEngineGroupLaneInstance; exited: boolean }>();
     private exited = false;
 
     constructor(
@@ -147,7 +147,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                         callbacks: {
                             emitReady: (details) => {
                                 if (!entry.exited) {
-                                    this.emitEvent({type: 'ready', lane: laneId, ...(details !== undefined ? {details} : {})});
+                                    this.emitEvent({ type: 'ready', lane: laneId, ...(details !== undefined ? { details } : {}) });
                                 }
                             },
                             emitReply: (message, opts) => {
@@ -155,8 +155,8 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                     this.emitEvent({
                                         type: 'reply',
                                         lane: laneId,
-                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
-                                        ...(opts?.progress !== undefined ? {progress: opts.progress} : {}),
+                                        ...(opts?.requestId !== undefined ? { requestId: opts.requestId } : {}),
+                                        ...(opts?.progress !== undefined ? { progress: opts.progress } : {}),
                                         message,
                                     });
                                 }
@@ -166,7 +166,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                     this.emitEvent({
                                         type: 'error',
                                         lane: laneId,
-                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
+                                        ...(opts?.requestId !== undefined ? { requestId: opts.requestId } : {}),
                                         error: serializeDesktopEngineError(error),
                                     });
                                 }
@@ -177,7 +177,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                 }
                                 entry.exited = true;
                                 this.lanes.delete(laneId);
-                                this.emitEvent({type: 'exited', lane: laneId, code});
+                                this.emitEvent({ type: 'exited', lane: laneId, code });
                             },
                         },
                     });
@@ -187,15 +187,15 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                     entry.controller = instance;
                     this.lanes.set(laneId, entry);
                 } catch (error) {
-                    this.emitEvent({type: 'error', lane: laneId, error: serializeDesktopEngineError(error)});
-                    this.emitEvent({type: 'exited', lane: laneId, code: 1});
+                    this.emitEvent({ type: 'error', lane: laneId, error: serializeDesktopEngineError(error) });
+                    this.emitEvent({ type: 'exited', lane: laneId, code: 1 });
                 }
                 return;
             }
             case 'run': {
                 const entry = this.lanes.get(request.lane);
                 if (entry && !entry.exited) {
-                    entry.controller.run(request.message, request.requestId !== undefined ? {requestId: request.requestId} : undefined);
+                    entry.controller.run(request.message, request.requestId !== undefined ? { requestId: request.requestId } : undefined);
                 }
                 return;
             }
@@ -203,9 +203,9 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                 const entry = this.lanes.get(request.lane);
                 if (entry && !entry.exited) {
                     entry.controller.cancel?.({
-                        ...(request.requestId !== undefined ? {requestId: request.requestId} : {}),
-                        ...(request.reason !== undefined ? {reason: request.reason} : {}),
-                        ...(request.message !== undefined ? {message: request.message} : {}),
+                        ...(request.requestId !== undefined ? { requestId: request.requestId } : {}),
+                        ...(request.reason !== undefined ? { reason: request.reason } : {}),
+                        ...(request.message !== undefined ? { message: request.message } : {}),
                     });
                 }
                 return;
@@ -213,7 +213,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
             case 'end': {
                 const entry = this.lanes.get(request.lane);
                 if (!entry) {
-                    this.emitEvent({type: 'exited', lane: request.lane, code: 1});
+                    this.emitEvent({ type: 'exited', lane: request.lane, code: 1 });
                     return;
                 }
                 void entry.controller.terminate();
@@ -345,21 +345,21 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
         setScanCleanupEngineWasmPathOverrideForTests(undefined);
         setScanCleanupEngineThreadsWasmPathOverrideForTests(undefined);
         clearScanCleanupEngineIdentityCacheForTests();
-        await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, {recursive: true, force: true})));
+        await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
     });
 
     it('implements the exact D04 selection rule with a 4-thread cap and K7 memory/CPU charges', () => {
         expect(SCAN_CLEANUP_ENGINE_MAX_THREADS).toBe(4);
         expect(SCAN_CLEANUP_ENGINE_THREAD_RESIDENT_BYTES).toBe(32 * MIB);
 
-        expect(selectScanCleanupEngineVariant({exclusivePage: true, cpuTokens: 1})).toEqual({variant: 'single', threads: 1});
-        expect(selectScanCleanupEngineVariant({exclusivePage: true, cpuTokens: 2})).toEqual({variant: 'threads', threads: 2});
-        expect(selectScanCleanupEngineVariant({exclusivePage: true, cpuTokens: 3})).toEqual({variant: 'threads', threads: 3});
-        expect(selectScanCleanupEngineVariant({exclusivePage: true, cpuTokens: 4})).toEqual({variant: 'threads', threads: 4});
-        expect(selectScanCleanupEngineVariant({exclusivePage: true, cpuTokens: 16})).toEqual({variant: 'threads', threads: 4});
-        expect(selectScanCleanupEngineVariant({exclusivePage: false, cpuTokens: 4})).toEqual({variant: 'single', threads: 1});
-        expect(selectScanCleanupEngineVariant({exclusivePage: false, cpuTokens: 16})).toEqual({variant: 'single', threads: 1});
-        expect(selectScanCleanupEngineVariant({exclusivePage: true, cpuTokens: Number.NaN})).toEqual({variant: 'single', threads: 1});
+        expect(selectScanCleanupEngineVariant({ exclusivePage: true, cpuTokens: 1 })).toEqual({ variant: 'single', threads: 1 });
+        expect(selectScanCleanupEngineVariant({ exclusivePage: true, cpuTokens: 2 })).toEqual({ variant: 'threads', threads: 2 });
+        expect(selectScanCleanupEngineVariant({ exclusivePage: true, cpuTokens: 3 })).toEqual({ variant: 'threads', threads: 3 });
+        expect(selectScanCleanupEngineVariant({ exclusivePage: true, cpuTokens: 4 })).toEqual({ variant: 'threads', threads: 4 });
+        expect(selectScanCleanupEngineVariant({ exclusivePage: true, cpuTokens: 16 })).toEqual({ variant: 'threads', threads: 4 });
+        expect(selectScanCleanupEngineVariant({ exclusivePage: false, cpuTokens: 4 })).toEqual({ variant: 'single', threads: 1 });
+        expect(selectScanCleanupEngineVariant({ exclusivePage: false, cpuTokens: 16 })).toEqual({ variant: 'single', threads: 1 });
+        expect(selectScanCleanupEngineVariant({ exclusivePage: true, cpuTokens: Number.NaN })).toEqual({ variant: 'single', threads: 1 });
 
         const capacity = {
             cpuTokens: 8,
@@ -369,7 +369,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
         };
         const pixels = 10_000_000;
         // Host A (1 thread): no per-thread overhead.
-        expect(resolveScanCleanupEngineOcrPreprocessResources({pixelCount: pixels, mode: 'clean', cleanupThreads: 1, capacity})).toEqual({
+        expect(resolveScanCleanupEngineOcrPreprocessResources({ pixelCount: pixels, mode: 'clean', cleanupThreads: 1, capacity })).toEqual({
             cpuTokens: 1,
             estimatedResidentBytes:
                 SCAN_CLEANUP_OCR_PREPROCESS_BASE_RESIDENT_BYTES + pixels * SCAN_CLEANUP_OCR_PREPROCESS_BYTES_PER_PIXEL.clean,
@@ -377,7 +377,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
             ioWeight: 1,
         });
         // Host B (4 threads): Host A + 32 MiB * 4, capped at 4 threads even if 8 requested.
-        expect(resolveScanCleanupEngineOcrPreprocessResources({pixelCount: pixels, mode: 'clean', cleanupThreads: 8, capacity})).toEqual({
+        expect(resolveScanCleanupEngineOcrPreprocessResources({ pixelCount: pixels, mode: 'clean', cleanupThreads: 8, capacity })).toEqual({
             cpuTokens: 4,
             estimatedResidentBytes:
                 SCAN_CLEANUP_OCR_PREPROCESS_BASE_RESIDENT_BYTES + pixels * SCAN_CLEANUP_OCR_PREPROCESS_BYTES_PER_PIXEL.clean + 4 * 32 * MIB,
@@ -385,7 +385,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
             ioWeight: 1,
         });
         // Host B layered final render (3 threads): Host A + 32 MiB * 3.
-        expect(resolveScanCleanupEngineLayeredRenderResources({pixelCount: pixels, threads: 3, capacity})).toEqual({
+        expect(resolveScanCleanupEngineLayeredRenderResources({ pixelCount: pixels, threads: 3, capacity })).toEqual({
             cpuTokens: 3,
             estimatedResidentBytes:
                 SCAN_CLEANUP_FINAL_LAYERED_BASE_RESIDENT_BYTES + pixels * SCAN_CLEANUP_FINAL_LAYERED_BYTES_PER_PIXEL + 3 * 32 * MIB,
@@ -439,7 +439,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                 kind: 'ocr-preprocess',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 4, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 4, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 let thrown: unknown;
@@ -454,8 +454,8 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                                 canvasScope: 'page',
                                 renderMode: 'preview',
                             }),
-                            attachments: [{role: 'input', path: inputPath}],
-                            outputs: [{outputIndex: 0, role: 'composite', path: join(dir, 'out.pnm'), encoding: 'pnm'}],
+                            attachments: [{ role: 'input', path: inputPath }],
+                            outputs: [{ outputIndex: 0, role: 'composite', path: join(dir, 'out.pnm'), encoding: 'pnm' }],
                         },
                         {
                             brokerRun,
@@ -488,14 +488,14 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
         installAdapterTransport({
             workerFactories: {
                 controller: (workerPath: string, workerData: IScanCleanupEngineThreadsControllerWorkerData) => {
-                    const w = new Worker(workerPath, {workerData});
+                    const w = new Worker(workerPath, { workerData });
                     w.once('exit', () => {
                         controllerExited = true;
                     });
                     return w;
                 },
                 thread: (workerPath: string, workerData: IScanCleanupEngineThreadWorkerData) => {
-                    const w = new Worker(workerPath, {workerData});
+                    const w = new Worker(workerPath, { workerData });
                     if (workerData.threadId === 2) {
                         realStuckThreadWorker = w;
                         stuckOriginalTerminate = w.terminate.bind(w);
@@ -522,7 +522,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                     kind: 'ocr-preprocess',
                     priority: 'user',
                     memoryAdmissionTimeoutMs: null,
-                    resources: {cpuTokens: 4, estimatedResidentBytes: 512 * MIB, nativeProcesses: 0, ioWeight: 1},
+                    resources: { cpuTokens: 4, estimatedResidentBytes: 512 * MIB, nativeProcesses: 0, ioWeight: 1 },
                 },
                 async (brokerRun) => {
                     // Standalone call (outside session) terminates all 5 workers AFTER staging the partial
@@ -537,8 +537,8 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                                 canvasScope: 'page',
                                 renderMode: 'preview',
                             }),
-                            attachments: [{role: 'input', path: inputPath}],
-                            outputs: [{outputIndex: 0, role: 'composite', path: outputPath, encoding: 'pnm'}],
+                            attachments: [{ role: 'input', path: inputPath }],
+                            outputs: [{ outputIndex: 0, role: 'composite', path: outputPath, encoding: 'pnm' }],
                         },
                         {
                             brokerRun,
@@ -583,7 +583,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
         await writeFile(inputPath, createSyntheticTextPpm(32, 32));
 
         const emptyWasmModule = new WebAssembly.Module(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
-        const sharedMemory = new WebAssembly.Memory({initial: 32, maximum: 32, shared: true});
+        const sharedMemory = new WebAssembly.Memory({ initial: 32, maximum: 32, shared: true });
         const faultPointer = 16;
 
         let fakeController: FakeWorker | null = null;
@@ -594,7 +594,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
         const firstCallEntered = Promise.withResolvers<void>();
 
         installAdapterTransport({
-            loadWasmModule: async ({expectedSha256}) => ({
+            loadWasmModule: async ({ expectedSha256 }) => ({
                 module: emptyWasmModule,
                 sha256: expectedSha256 ?? '0'.repeat(64),
             }),
@@ -623,8 +623,8 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                             memory: sharedMemory,
                             faultPointer,
                             spawns: [
-                                {threadId: 1, startArg: 101},
-                                {threadId: 2, startArg: 102},
+                                { threadId: 1, startArg: 101 },
+                                { threadId: 2, startArg: 102 },
                             ],
                             linearMemoryBytes: sharedMemory.buffer.byteLength,
                         } satisfies TScanCleanupEngineThreadsControllerReply);
@@ -666,7 +666,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                 kind: 'ocr-preprocess',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 2, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 2, estimatedResidentBytes: 128 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 const firstCall = runScanCleanupEngineCall(
@@ -674,8 +674,8 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                         operation: 'render-page',
                         planesMode: 'raw',
                         requestJson: '{}',
-                        attachments: [{role: 'input', path: inputPath}],
-                        outputs: [{outputIndex: 0, role: 'composite', path: outputPath, encoding: 'pnm'}],
+                        attachments: [{ role: 'input', path: inputPath }],
+                        outputs: [{ outputIndex: 0, role: 'composite', path: outputPath, encoding: 'pnm' }],
                     },
                     {
                         brokerRun,
@@ -699,8 +699,8 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                         operation: 'render-page',
                         planesMode: 'raw',
                         requestJson: '{}',
-                        attachments: [{role: 'input', path: inputPath}],
-                        outputs: [{outputIndex: 0, role: 'composite', path: join(dir, 'second-out.pnm'), encoding: 'pnm'}],
+                        attachments: [{ role: 'input', path: inputPath }],
+                        outputs: [{ outputIndex: 0, role: 'composite', path: join(dir, 'second-out.pnm'), encoding: 'pnm' }],
                     },
                     {
                         brokerRun,
@@ -750,7 +750,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
         const inputPath = join(dir, 'b1-input.ppm');
         await writeFile(inputPath, createSyntheticTextPpm(64, 64, false));
 
-        const sharedMemory = new WebAssembly.Memory({initial: 2, maximum: 4, shared: true});
+        const sharedMemory = new WebAssembly.Memory({ initial: 2, maximum: 4, shared: true });
         const faultPointer = 64;
         const fakeThreads = new Map<number, FakeWorker>();
         let fakeController: FakeWorker | null = null;
@@ -762,14 +762,14 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                     controllerSpawnCount += 1;
                     const fake = new FakeWorker(
                         (message: unknown) => {
-                            const msg = message as {type?: string; callId?: number; reportStagePath?: string};
+                            const msg = message as { type?: string; callId?: number; reportStagePath?: string };
                             if (msg.type === 'call' && msg.callId !== undefined && typeof msg.reportStagePath === 'string') {
                                 const reportJson = JSON.stringify({
                                     pageMetadataJson: '{"ok":true}',
                                     detailsJson: '{}',
                                     outputMetadataJsons: [],
                                 });
-                                void mkdir(dirname(msg.reportStagePath), {recursive: true, mode: 0o700})
+                                void mkdir(dirname(msg.reportStagePath), { recursive: true, mode: 0o700 })
                                     .then(() => writeFile(msg.reportStagePath!, reportJson, 'utf8'))
                                     .then(() => {
                                         fake.emit('message', {
@@ -783,7 +783,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                                                 detailsJson: '',
                                                 outputs: [],
                                                 linearMemoryBytes: 64 * 1024,
-                                                timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                                timings: { totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0 },
                                                 reportFile: {
                                                     path: msg.reportStagePath!,
                                                     bytesWritten: Buffer.byteLength(reportJson, 'utf8'),
@@ -810,8 +810,8 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                             linearMemoryBytes: 64 * 1024,
                             faultPointer,
                             spawns: [
-                                {threadId: 1, startArg: 101},
-                                {threadId: 2, startArg: 102},
+                                { threadId: 1, startArg: 101 },
+                                { threadId: 2, startArg: 102 },
                             ],
                         } satisfies TScanCleanupEngineThreadsControllerReply);
                     });
@@ -844,7 +844,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                 kind: 'ocr-preprocess',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 2, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 2, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) =>
                 withScanCleanupEngineSession(brokerRun, async (sessionRun) => {
@@ -853,9 +853,9 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                             operation: 'plan-analysis',
                             planesMode: 'raw',
                             requestJson: '{}',
-                            attachments: [{role: 'input', path: inputPath}],
+                            attachments: [{ role: 'input', path: inputPath }],
                         },
-                        {brokerRun: sessionRun, cpuTokens: 2, exclusivePage: true, signal: new AbortController().signal},
+                        { brokerRun: sessionRun, cpuTokens: 2, exclusivePage: true, signal: new AbortController().signal },
                     ).finally(() => {
                         firstSettled = true;
                     });
@@ -868,9 +868,9 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                             operation: 'plan-analysis',
                             planesMode: 'raw',
                             requestJson: '{}',
-                            attachments: [{role: 'input', path: inputPath}],
+                            attachments: [{ role: 'input', path: inputPath }],
                         },
-                        {brokerRun: sessionRun, cpuTokens: 2, exclusivePage: true, signal: secondAbort.signal},
+                        { brokerRun: sessionRun, cpuTokens: 2, exclusivePage: true, signal: secondAbort.signal },
                     ).then(
                         () => {
                             secondStarted = true;
@@ -891,7 +891,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
 
                     // Once thread #2 exits, all-workers exit proof settles and the first call completes cleanly.
                     fakeThreads.get(2)!.emit('exit', 0);
-                    await expect(firstCall).resolves.toMatchObject({pageMetadataJson: '{"ok":true}'});
+                    await expect(firstCall).resolves.toMatchObject({ pageMetadataJson: '{"ok":true}' });
                 }),
         );
 
@@ -911,18 +911,18 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
             layeredFinalOutput: false,
         });
 
-        const launchedEvents: Array<{variant: 'single' | 'threads'; threads: number}> = [];
-        const terminatedEvents: Array<{variant: 'single' | 'threads'; threads: number}> = [];
-        const sharedMemory = new WebAssembly.Memory({initial: 2, maximum: 4, shared: true});
+        const launchedEvents: Array<{ variant: 'single' | 'threads'; threads: number }> = [];
+        const terminatedEvents: Array<{ variant: 'single' | 'threads'; threads: number }> = [];
+        const sharedMemory = new WebAssembly.Memory({ initial: 2, maximum: 4, shared: true });
         const faultPointer = 64;
 
         installAdapterTransport({
             workerFactories: {
                 single: (_workerPath, workerData) => {
-                    launchedEvents.push({variant: 'single', threads: 1});
+                    launchedEvents.push({ variant: 'single', threads: 1 });
                     const fake = new FakeWorker(
                         (message: unknown) => {
-                            const msg = message as {type?: string; callId?: number};
+                            const msg = message as { type?: string; callId?: number };
                             if (msg.type === 'call' && msg.callId !== undefined) {
                                 fake.emit('message', {
                                     type: 'call-result',
@@ -935,13 +935,13 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                                         detailsJson: '{}',
                                         outputs: [],
                                         linearMemoryBytes: 64 * 1024,
-                                        timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                        timings: { totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0 },
                                     },
                                 });
                             }
                         },
                         async (self) => {
-                            terminatedEvents.push({variant: 'single', threads: 1});
+                            terminatedEvents.push({ variant: 'single', threads: 1 });
                             self.emit('exit', 0);
                             return 0;
                         },
@@ -957,10 +957,10 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                 },
                 controller: (_workerPath, workerData) => {
                     const threads = workerData.threads;
-                    launchedEvents.push({variant: 'threads', threads});
+                    launchedEvents.push({ variant: 'threads', threads });
                     const fake = new FakeWorker(
                         (message: unknown) => {
-                            const msg = message as {type?: string; callId?: number};
+                            const msg = message as { type?: string; callId?: number };
                             if (msg.type === 'call' && msg.callId !== undefined) {
                                 fake.emit('message', {
                                     type: 'call-result',
@@ -969,17 +969,17 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                                     result: {
                                         variant: 'threads',
                                         moduleSha256: workerData.moduleSha256,
-                                        pageMetadataJson: JSON.stringify({variant: 'threads', threads}),
+                                        pageMetadataJson: JSON.stringify({ variant: 'threads', threads }),
                                         detailsJson: '{}',
                                         outputs: [],
                                         linearMemoryBytes: 64 * 1024,
-                                        timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                        timings: { totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0 },
                                     },
                                 });
                             }
                         },
                         async (self) => {
-                            terminatedEvents.push({variant: 'threads', threads});
+                            terminatedEvents.push({ variant: 'threads', threads });
                             self.emit('exit', 0);
                             return 0;
                         },
@@ -992,7 +992,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                             memory: sharedMemory,
                             linearMemoryBytes: 64 * 1024,
                             faultPointer,
-                            spawns: Array.from({length: threads}, (_, idx) => ({threadId: idx + 1, startArg: 100 + idx})),
+                            spawns: Array.from({ length: threads }, (_, idx) => ({ threadId: idx + 1, startArg: 100 + idx })),
                         } satisfies TScanCleanupEngineThreadsControllerReply);
                     });
                     return fake as unknown as Worker;
@@ -1020,7 +1020,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                 ownerId: 'test:opt08-exact-k7',
                 kind: 'scan-cleanup',
                 priority: 'user',
-                resources: {cpuTokens: 4, estimatedResidentBytes: exactFourThreadBudget, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 4, estimatedResidentBytes: exactFourThreadBudget, nativeProcesses: 0, ioWeight: 1 },
                 memoryAdmissionTimeoutMs: null,
             },
             async (brokerRun) =>
@@ -1031,7 +1031,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                                 operation: 'render-page',
                                 planesMode: 'raw',
                                 requestJson: '{}',
-                                attachments: [{role: 'input', path: inputPath}],
+                                attachments: [{ role: 'input', path: inputPath }],
                             },
                             {
                                 brokerRun: sessionRun,
@@ -1047,31 +1047,31 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                     const r1 = await call(producerReserve);
                     const r2 = await call(producerReserve);
                     expect(r1.variant).toBe('threads');
-                    expect(JSON.parse(r1.pageMetadataJson)).toEqual({variant: 'threads', threads: 4});
+                    expect(JSON.parse(r1.pageMetadataJson)).toEqual({ variant: 'threads', threads: 4 });
                     expect(r2.variant).toBe('threads');
-                    expect(launchedEvents).toEqual([{variant: 'threads', threads: 4}]);
+                    expect(launchedEvents).toEqual([{ variant: 'threads', threads: 4 }]);
 
                     // 2. Increasing producerReserve by 1 byte breaks 4 threads -> retires 4-thread group and steps down to 3 threads.
                     const r3 = await call(producerReserve + 1);
                     expect(r3.variant).toBe('threads');
-                    expect(JSON.parse(r3.pageMetadataJson)).toEqual({variant: 'threads', threads: 3});
-                    expect(terminatedEvents).toEqual([{variant: 'threads', threads: 4}]);
+                    expect(JSON.parse(r3.pageMetadataJson)).toEqual({ variant: 'threads', threads: 3 });
+                    expect(terminatedEvents).toEqual([{ variant: 'threads', threads: 4 }]);
                     expect(launchedEvents).toEqual([
-                        {variant: 'threads', threads: 4},
-                        {variant: 'threads', threads: 3},
+                        { variant: 'threads', threads: 4 },
+                        { variant: 'threads', threads: 3 },
                     ]);
 
                     // 3. Over-budget / 0-available-bytes (producerReserve >= leaseResidentBytes) retires 3-thread group and stays on Host A.
                     const r4 = await call(exactFourThreadBudget);
                     expect(r4.variant).toBe('single');
                     expect(terminatedEvents).toEqual([
-                        {variant: 'threads', threads: 4},
-                        {variant: 'threads', threads: 3},
+                        { variant: 'threads', threads: 4 },
+                        { variant: 'threads', threads: 3 },
                     ]);
                     expect(launchedEvents).toEqual([
-                        {variant: 'threads', threads: 4},
-                        {variant: 'threads', threads: 3},
-                        {variant: 'single', threads: 1},
+                        { variant: 'threads', threads: 4 },
+                        { variant: 'threads', threads: 3 },
+                        { variant: 'single', threads: 1 },
                     ]);
                 }),
         );
@@ -1092,7 +1092,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
             layeredFinalOutput: false,
         });
 
-        const sharedMemory = new WebAssembly.Memory({initial: 2, maximum: 4, shared: true});
+        const sharedMemory = new WebAssembly.Memory({ initial: 2, maximum: 4, shared: true });
         const faultPointer = 64;
         const fakeThreads = new Map<number, FakeWorker>();
         let singleSpawns = 0;
@@ -1114,7 +1114,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                 controller: (_workerPath, workerData) => {
                     const fake = new FakeWorker(
                         (message: unknown) => {
-                            const msg = message as {type?: string; callId?: number};
+                            const msg = message as { type?: string; callId?: number };
                             if (msg.type === 'call' && msg.callId !== undefined) {
                                 fake.emit('message', {
                                     type: 'call-result',
@@ -1127,7 +1127,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                                         detailsJson: '{}',
                                         outputs: [],
                                         linearMemoryBytes: 64 * 1024,
-                                        timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                        timings: { totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0 },
                                     },
                                 });
                             }
@@ -1146,8 +1146,8 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                             linearMemoryBytes: 64 * 1024,
                             faultPointer,
                             spawns: [
-                                {threadId: 1, startArg: 101},
-                                {threadId: 2, startArg: 102},
+                                { threadId: 1, startArg: 101 },
+                                { threadId: 2, startArg: 102 },
                             ],
                         } satisfies TScanCleanupEngineThreadsControllerReply);
                     });
@@ -1188,7 +1188,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                     ownerId: 'test:opt08-k1-unproven',
                     kind: 'scan-cleanup',
                     priority: 'user',
-                    resources: {cpuTokens: 2, estimatedResidentBytes: leaseBudget, nativeProcesses: 0, ioWeight: 1},
+                    resources: { cpuTokens: 2, estimatedResidentBytes: leaseBudget, nativeProcesses: 0, ioWeight: 1 },
                     memoryAdmissionTimeoutMs: null,
                 },
                 async (brokerRun) =>
@@ -1199,7 +1199,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                                 operation: 'render-page',
                                 planesMode: 'raw',
                                 requestJson: '{}',
-                                attachments: [{role: 'input', path: inputPath}],
+                                attachments: [{ role: 'input', path: inputPath }],
                             },
                             {
                                 brokerRun: sessionRun,
@@ -1219,7 +1219,7 @@ describe('scan-cleanup Wasm engine Rayon Host B (P2-12)', () => {
                                 operation: 'render-page',
                                 planesMode: 'raw',
                                 requestJson: '{}',
-                                attachments: [{role: 'input', path: inputPath}],
+                                attachments: [{ role: 'input', path: inputPath }],
                             },
                             {
                                 brokerRun: sessionRun,

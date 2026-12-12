@@ -1,18 +1,18 @@
-import {mkdtempSync, writeFileSync} from 'node:fs';
-import {rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {PDFDict, PDFDocument, type PDFFont, PDFName, PDFNumber, type PDFPage, StandardFonts} from 'pdf-lib';
-import {describe, expect, it, onTestFinished} from 'vitest';
-import type {TScanCleanupDetectionJobState} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {readPdfPageSnapshots} from '@tests/e2e/electron/helpers/fixtures';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {openPdfInApp, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import {type IWorkspaceExposeProbeWindow, readWorkspaceStateValues} from '@tests/e2e/electron/helpers/workspaceExpose';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PDFDict, PDFDocument, type PDFFont, PDFName, PDFNumber, type PDFPage, StandardFonts } from 'pdf-lib';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import type { TScanCleanupDetectionJobState } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { readPdfPageSnapshots } from '@tests/e2e/electron/helpers/fixtures';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { openPdfInApp, waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import { type IWorkspaceExposeProbeWindow, readWorkspaceStateValues } from '@tests/e2e/electron/helpers/workspaceExpose';
 
-const sessionFixture = createElectronE2ESessionFixture({sessionName: () => `e2e-scan-cleanup-born-digital-spreads-${Date.now()}`});
+const sessionFixture = createElectronE2ESessionFixture({ sessionName: () => `e2e-scan-cleanup-born-digital-spreads-${Date.now()}` });
 
 const PAGE_WIDTH = 464.882;
 const PAGE_HEIGHT = 680.315;
@@ -74,7 +74,7 @@ async function createBornDigitalSpreadsPdf(
     await font.embed();
     const fontDictionary = doc.context.lookup(font.ref, PDFDict);
     if (fontWidths) {
-        const codes = Array.from({length: 95}, (_, index) => 32 + index);
+        const codes = Array.from({ length: 95 }, (_, index) => 32 + index);
         fontDictionary.set(PDFName.of('FirstChar'), PDFNumber.of(32));
         fontDictionary.set(PDFName.of('LastChar'), PDFNumber.of(126));
         fontDictionary.set(
@@ -148,7 +148,7 @@ async function openInScanCleanup(writeSource: (sourcePath: string) => Promise<vo
         visible: true,
         timeout: 20_000,
     });
-    await waitForFunctionInPage(session.page, scanCleanupIsReady, {timeout: 120_000});
+    await waitForFunctionInPage(session.page, scanCleanupIsReady, { timeout: 120_000 });
     return {
         session,
         sourcePath,
@@ -167,10 +167,10 @@ async function saveCleanedPdf(session: ReturnType<typeof sessionFixture.getSessi
                 typeof active?.originalPath === 'string' && active.originalPath !== source && active.originalPath.endsWith('— cleaned.pdf')
             );
         },
-        {timeout: 180_000},
+        { timeout: 180_000 },
         sourcePath,
     );
-    const {originalPath: outputPath} = await readWorkspaceStateValues(session.page, ['originalPath']);
+    const { originalPath: outputPath } = await readWorkspaceStateValues(session.page, ['originalPath']);
     expect(typeof outputPath).toBe('string');
     return outputPath as string;
 }
@@ -190,7 +190,7 @@ function readPageLayoutLabels(session: ReturnType<typeof sessionFixture.getSessi
 
 describe('scan cleanup of a born-digital spread export', () => {
     it("cuts every facing pair where its pages meet and keeps each page's text", async () => {
-        const {session, sourcePath, observed} = await openSpreadExportInScanCleanup(true);
+        const { session, sourcePath, observed } = await openSpreadExportInScanCleanup(true);
         expect(await readPageLayoutLabels(session)).toEqual(['1 Single', '2 Spread', '3 Spread']);
         const completed = observed.findLast((state) => state.status === 'completed');
         expect(completed?.results.map((result) => result.pagePlanEvidence?.automaticSplit?.xNormalized ?? null)).toEqual([null, 0.5, 0.5]);
@@ -199,10 +199,10 @@ describe('scan cleanup of a born-digital spread export', () => {
     });
 
     it('names the source pages whose text a split could not keep', async () => {
-        const {session, sourcePath} = await openSpreadExportInScanCleanup(false);
+        const { session, sourcePath } = await openSpreadExportInScanCleanup(false);
         expect(await readPageLayoutLabels(session)).toEqual(['1 Single', '2 Spread', '3 Spread']);
         expect(await cleanUp(session, sourcePath)).toEqual(['TITLE PAGE', '', '', '', '']);
-        await waitForFunctionInPage(session.page, () => document.body.innerText.includes('source pages became'), {timeout: 20_000});
+        await waitForFunctionInPage(session.page, () => document.body.innerText.includes('source pages became'), { timeout: 20_000 });
         expect(await session.page.evaluate(() => document.body.innerText)).toContain(
             'Source text was omitted from outputs of 2 source page(s): 2, 3. Search and copy are unavailable on the affected output pages.',
         );

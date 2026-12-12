@@ -1,13 +1,13 @@
-import type {ISearchErrorEnvelope, ISearchErrorEnvelopeCarrier, TSearchErrorCode} from '@contracts/search';
-import {createEpochMs} from '@contracts/timestamps';
+import type { ISearchErrorEnvelope, ISearchErrorEnvelopeCarrier, TSearchErrorCode } from '@contracts/search';
+import { createEpochMs } from '@contracts/timestamps';
 import {
     isDesktopEngineHostError,
     isDesktopEngineHostProtocolError,
     type TDesktopEngineHostError,
 } from '@electron/utils/desktopEngineHostProtocol';
-import {getErrorMessage} from '@electron/utils/error';
-import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';
+import { getErrorMessage } from '@electron/utils/error';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
+import { encodeSerializableErrorEnvelope } from '@contracts/serializableError';
 
 const SEARCH_ERROR_DETAILS_MAX_LENGTH = 1_000;
 
@@ -57,7 +57,7 @@ export function buildSearchErrorEnvelope(
         retryable: options.retryable ?? false,
         details: {
             timestamp: createEpochMs(),
-            ...(options.details ? {details: trimSearchErrorDetails(options.details)} : {}),
+            ...(options.details ? { details: trimSearchErrorDetails(options.details) } : {}),
         },
     };
 }
@@ -77,9 +77,9 @@ export function toSearchIpcError(error: unknown, fallbackCode: TSearchErrorCode 
         return new SearchIpcError(
             buildSearchErrorEnvelope(code, getErrorMessage(error) || 'Native search failed', {
                 retryable: error.code === 'io' || error.code === 'native-failure',
-                ...(hostError !== undefined ? {details: hostError.code} : {}),
+                ...(hostError !== undefined ? { details: hostError.code } : {}),
             }),
-            {cause: error},
+            { cause: error },
         );
     }
     if (hostError !== undefined) {
@@ -93,11 +93,11 @@ export function toSearchIpcError(error: unknown, fallbackCode: TSearchErrorCode 
                     details: hostError.code,
                 },
             ),
-            {cause: hostError},
+            { cause: hostError },
         );
     }
     return new SearchIpcError(
-        buildSearchErrorEnvelope(fallbackCode, getErrorMessage(error) || 'Search failed', {retryable}),
-        error instanceof Error ? {cause: error} : undefined,
+        buildSearchErrorEnvelope(fallbackCode, getErrorMessage(error) || 'Search failed', { retryable }),
+        error instanceof Error ? { cause: error } : undefined,
     );
 }

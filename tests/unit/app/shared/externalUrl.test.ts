@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {normalizeAllowedExternalUrl, sanitizeAllowedExternalUrl} from '@contracts/externalUrl';
+import { describe, expect, it } from 'vitest';
+import { normalizeAllowedExternalUrl, sanitizeAllowedExternalUrl } from '@contracts/externalUrl';
 
 describe('external URL helpers', () => {
     it('normalizes allowed external URLs', () => {

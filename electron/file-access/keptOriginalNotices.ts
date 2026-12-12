@@ -1,19 +1,19 @@
-import {AsyncLocalStorage} from 'node:async_hooks';
-import {access, readFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {app} from 'electron';
-import {isRecord} from '@contracts/runtimeGuards';
-import {safeJsonParse} from '@contracts/safeJsonParse';
-import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
-import {writeJsonAtomic} from '@electron/utils/atomicReplace';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { access, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { app } from 'electron';
+import { isRecord } from '@contracts/runtimeGuards';
+import { safeJsonParse } from '@contracts/safeJsonParse';
+import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
+import { writeJsonAtomic } from '@electron/utils/atomicReplace';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
 
 const log = createLogger('kept-original-notices');
 let pendingUpdate: Promise<unknown> = Promise.resolve();
 let noticesGeneration = 0;
-let inFlightNoticesRead: {generation: number; promise: Promise<Map<string, string>>} | null = null;
-const readBatchStorage = new AsyncLocalStorage<{generation: number; promise: Promise<Map<string, string>> | null}>();
+let inFlightNoticesRead: { generation: number; promise: Promise<Map<string, string>> } | null = null;
+const readBatchStorage = new AsyncLocalStorage<{ generation: number; promise: Promise<Map<string, string>> | null }>();
 
 function getNoticesPath() {
     return join(app.getPath('userData'), 'kept-original-notices.json');
@@ -23,7 +23,7 @@ function warnNoticesFailure(message: string, originalPath: string, error: unknow
     if (isRecord(error) && (error.code === 'ENOENT' || error.name === 'NotFoundError')) {
         return;
     }
-    log.warn(message, {path: getNoticesPath(), originalPath, error: getErrorMessage(error)});
+    log.warn(message, { path: getNoticesPath(), originalPath, error: getErrorMessage(error) });
 }
 
 // Only a missing file holds no notices. Any other failure rejects, so an update never writes over notices it could not read.
@@ -83,7 +83,7 @@ function updateNotices<T>(update: (notices: Map<string, string>) => T) {
     const next = pendingUpdate.then(async () => {
         const notices = await readNotices();
         const result = update(notices);
-        await writeJsonAtomic(getNoticesPath(), Object.fromEntries(notices), {markMutationCommitStarted: false});
+        await writeJsonAtomic(getNoticesPath(), Object.fromEntries(notices), { markMutationCommitStarted: false });
         noticesGeneration += 1;
         inFlightNoticesRead = null;
         return result;

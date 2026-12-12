@@ -1,12 +1,12 @@
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {describe, expect, it, vi} from 'vitest';
-import type {IPdfPageMetric} from '@app/types/pdfUi';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { describe, expect, it, vi } from 'vitest';
+import type { IPdfPageMetric } from '@app/types/pdfUi';
 import {
     PAGE_WIDTH_EQUALIZATION_MAX_FACTOR,
     PAGE_WIDTH_EQUALIZATION_MIN_FACTOR,
     isSparsePageMetricCollection,
 } from '@app/modules/document-viewer/layout/normalizePageMetrics';
-import {resolveEqualizedFitHeightBaseDimension} from '@app/modules/document-viewer/layout/resolveFitLayout';
+import { resolveEqualizedFitHeightBaseDimension } from '@app/modules/document-viewer/layout/resolveFitLayout';
 import {
     buildPageLayoutMetrics,
     createPdfViewportGeometryFromLayout,
@@ -28,9 +28,9 @@ import {
 describe('resolveFitLayout and per-row continuous Fit Height metrics', () => {
     it('computes exact per-row Fit Height scales, tops, heights, and unified content width on mixed sizes', () => {
         const metrics = [
-            {width: 180, height: 260}, // small cover
-            {width: 438, height: 632}, // ~2.43x body
-            {width: 1100, height: 500}, // wide fold-out
+            { width: 180, height: 260 }, // small cover
+            { width: 438, height: 632 }, // ~2.43x body
+            { width: 1100, height: 500 }, // wide fold-out
         ];
         const targetRowHeight = 600;
         const layout = buildPageLayoutMetrics({
@@ -62,16 +62,16 @@ describe('resolveFitLayout and per-row continuous Fit Height metrics', () => {
         expect(getLayoutPageWidth(layout, requirePageIndex(2))).toBeCloseTo(expectedFoldoutWidth, 6);
         expect(getLayoutContentWidth(layout, 900, 20)).toBeCloseTo(expectedFoldoutWidth + 40, 6);
 
-        const geometry = createPdfViewportGeometryFromLayout(layout, {width: 900, height: 640, paddingInline: 20}, 1, 0);
+        const geometry = createPdfViewportGeometryFromLayout(layout, { width: 900, height: 640, paddingInline: 20 }, 1, 0);
         expect(geometry.contentWidth).toBeCloseTo(expectedFoldoutWidth + 40, 6);
     });
 
     it('handles clamped rows at both the 1000% ceiling and 10% floor accurately in F2 prefixes', () => {
         const metrics = [
-            {width: 40, height: 40}, // 600/40 = 15 -> clamps to 10 (height 400)
-            {width: 500, height: 600}, // unclamped -> 1.0 (height 600)
-            {width: 5000, height: 8000}, // 600/8000 = 0.075 -> clamps to 0.10 (height 800)
-            {width: 500, height: 300}, // unclamped -> 2.0 (height 600)
+            { width: 40, height: 40 }, // 600/40 = 15 -> clamps to 10 (height 400)
+            { width: 500, height: 600 }, // unclamped -> 1.0 (height 600)
+            { width: 5000, height: 8000 }, // 600/8000 = 0.075 -> clamps to 0.10 (height 800)
+            { width: 500, height: 300 }, // unclamped -> 2.0 (height 600)
         ];
         const layout = buildPageLayoutMetrics({
             pageMetrics: metrics,
@@ -103,8 +103,8 @@ describe('resolveFitLayout and per-row continuous Fit Height metrics', () => {
     it('evaluates F2 sparse per-row Fit Height on 21,601 pages with clamped overrides in O(log K)', () => {
         const totalPages = 21_601;
         const sparse: IPdfPageMetric[] = [];
-        sparse[0] = {width: 50, height: 40}; // clamped at 10x -> height 400
-        sparse[21_600] = {width: 4000, height: 8000}; // clamped at 0.1x -> height 800
+        sparse[0] = { width: 50, height: 40 }; // clamped at 10x -> height 400
+        sparse[21_600] = { width: 4000, height: 8000 }; // clamped at 0.1x -> height 800
         const normalized = normalizePageMetrics({
             pageMetrics: sparse,
             totalPages,
@@ -138,8 +138,8 @@ describe('resolveFitLayout and per-row continuous Fit Height metrics', () => {
 
     it('computes exact track-wide Fit Height horizontal overflow reservation including 10% and 1000% clamps', () => {
         const portraitOnly = [
-            {width: 180, height: 260},
-            {width: 438, height: 632},
+            { width: 180, height: 260 },
+            { width: 438, height: 632 },
         ];
         const portraitSummary = resolvePdfFitHeightTrackOverflowSummary({
             metrics: portraitOnly,
@@ -150,8 +150,8 @@ describe('resolveFitLayout and per-row continuous Fit Height metrics', () => {
         expect(doesPdfFitHeightReserveHorizontalScrollbar(portraitSummary, resolveFitAvailableHeight(640))).toBe(false);
 
         const withFoldout = [
-            {width: 180, height: 260},
-            {width: 1100, height: 500},
+            { width: 180, height: 260 },
+            { width: 1100, height: 500 },
         ];
         const foldoutSummary = resolvePdfFitHeightTrackOverflowSummary({
             metrics: withFoldout,
@@ -165,7 +165,7 @@ describe('resolveFitLayout and per-row continuous Fit Height metrics', () => {
 
         // 10% floor forced overflow: 9000pt wide sheet in 800px viewport needs 900px > 760px even at 0.1x.
         const giantSheet = resolvePdfFitHeightTrackOverflowSummary({
-            metrics: [{width: 9000, height: 1000}],
+            metrics: [{ width: 9000, height: 1000 }],
             viewMode: 'single',
             totalPages: 1,
             rawWidth: 800,
@@ -175,7 +175,7 @@ describe('resolveFitLayout and per-row continuous Fit Height metrics', () => {
 
         // 1000% ceiling non-overflow: 100pt wide x 10pt tall in 1200px viewport caps at 1000px <= 1160px.
         const tinyBanner = resolvePdfFitHeightTrackOverflowSummary({
-            metrics: [{width: 100, height: 10}],
+            metrics: [{ width: 100, height: 10 }],
             viewMode: 'single',
             totalPages: 1,
             rawWidth: 1200,
@@ -184,7 +184,7 @@ describe('resolveFitLayout and per-row continuous Fit Height metrics', () => {
 
         // Overflow above 100% zoom (S1): 410x350 at 850x740 -> scale 700/350 = 2.0, width 820 > 810.
         const above100 = resolvePdfFitHeightTrackOverflowSummary({
-            metrics: [{width: 410, height: 350}],
+            metrics: [{ width: 410, height: 350 }],
             viewMode: 'single',
             totalPages: 1,
             rawWidth: 850,
@@ -195,7 +195,7 @@ describe('resolveFitLayout and per-row continuous Fit Height metrics', () => {
     it('includes 2-column facing rows in sparse facing-first-single contentWidth on even page counts (S6)', () => {
         const totalPages = 20_002;
         const sparse: IPdfPageMetric[] = [];
-        sparse[0] = {width: 410, height: 350};
+        sparse[0] = { width: 410, height: 350 };
         const normalized = normalizePageMetrics({
             pageMetrics: sparse,
             totalPages,
@@ -231,7 +231,7 @@ describe('resolveFitLayout and per-row continuous Fit Height metrics', () => {
 
     it('subtracts reserved classic horizontal bar height on arrived viewport measurement even after shrinkage (S3)', () => {
         const viewport = {
-            style: {overflow: 'hidden'},
+            style: { overflow: 'hidden' },
             classList: {
                 contains: (token: string) => token === 'pdfViewer--fit-height-overflow',
             },
@@ -278,8 +278,8 @@ describe('normalizePageMetrics width equalization', () => {
     it('emits identical metrics with no viewScale key when equalizeWidths is false', () => {
         const metrics = normalizePageMetrics({
             pageMetrics: [
-                {width: 300, height: 400, rotation: 90, userUnit: 2},
-                {width: 600, height: 800},
+                { width: 300, height: 400, rotation: 90, userUnit: 2 },
+                { width: 600, height: 800 },
             ],
             totalPages: 2,
             fallbackWidth: 600,
@@ -288,8 +288,8 @@ describe('normalizePageMetrics width equalization', () => {
         });
 
         expect(metrics).toEqual([
-            {width: 300, height: 400, rotation: 90, userUnit: 2},
-            {width: 600, height: 800},
+            { width: 300, height: 400, rotation: 90, userUnit: 2 },
+            { width: 600, height: 800 },
         ]);
         expect('viewScale' in metrics[0]!).toBe(false);
         expect('viewScale' in metrics[1]!).toBe(false);
@@ -297,9 +297,9 @@ describe('normalizePageMetrics width equalization', () => {
 
     it('projects dense pages to lower median width with proportional heights, viewScale, and neighbor estimates', () => {
         const raw: IPdfPageMetric[] = [];
-        raw[0] = {width: 300, height: 400, rotation: 0, userUnit: 1.5};
-        raw[2] = {width: 600, height: 700, rotation: 180};
-        raw[4] = {width: 1_200, height: 900, rotation: 0};
+        raw[0] = { width: 300, height: 400, rotation: 0, userUnit: 1.5 };
+        raw[2] = { width: 600, height: 700, rotation: 180 };
+        raw[4] = { width: 1_200, height: 900, rotation: 0 };
 
         const metrics = normalizePageMetrics({
             pageMetrics: raw,
@@ -311,19 +311,19 @@ describe('normalizePageMetrics width equalization', () => {
 
         // Known widths [300, 600, 1200] -> lower median 600.
         // Narrow page 0 scales up 2x, normal page 2 stays 1x, oversized page 4 shrinks 0.5x.
-        expect(metrics[0]).toEqual({width: 600, height: 800, rotation: 0, userUnit: 1.5, viewScale: 2});
-        expect(metrics[1]).toEqual({width: 600, height: 800, rotation: 0, userUnit: 1.5, viewScale: 2});
-        expect(metrics[2]).toEqual({width: 600, height: 700, rotation: 180, viewScale: 1});
-        expect(metrics[3]).toEqual({width: 600, height: 700, rotation: 180, viewScale: 1});
-        expect(metrics[4]).toEqual({width: 600, height: 450, rotation: 0, viewScale: 0.5});
+        expect(metrics[0]).toEqual({ width: 600, height: 800, rotation: 0, userUnit: 1.5, viewScale: 2 });
+        expect(metrics[1]).toEqual({ width: 600, height: 800, rotation: 0, userUnit: 1.5, viewScale: 2 });
+        expect(metrics[2]).toEqual({ width: 600, height: 700, rotation: 180, viewScale: 1 });
+        expect(metrics[3]).toEqual({ width: 600, height: 700, rotation: 180, viewScale: 1 });
+        expect(metrics[4]).toEqual({ width: 600, height: 450, rotation: 0, viewScale: 0.5 });
     });
 
     it('equalizes after view rotation 90 and clamps extreme factors at both equalization bounds', () => {
         const rotated = normalizePageMetrics({
             pageMetrics: [
-                {width: 600, height: 400},
-                {width: 300, height: 800},
-                {width: 500, height: 800},
+                { width: 600, height: 400 },
+                { width: 300, height: 800 },
+                { width: 500, height: 800 },
             ],
             totalPages: 3,
             fallbackWidth: null,
@@ -332,15 +332,15 @@ describe('normalizePageMetrics width equalization', () => {
             equalizeWidths: true,
         });
         // After 90-degree turn: 400x600, 800x300, 800x500 -> median W_ref = 800.
-        expect(rotated[0]).toEqual({width: 800, height: 1200, viewScale: 2});
-        expect(rotated[1]).toEqual({width: 800, height: 300, viewScale: 1});
-        expect(rotated[2]).toEqual({width: 800, height: 500, viewScale: 1});
+        expect(rotated[0]).toEqual({ width: 800, height: 1200, viewScale: 2 });
+        expect(rotated[1]).toEqual({ width: 800, height: 300, viewScale: 1 });
+        expect(rotated[2]).toEqual({ width: 800, height: 500, viewScale: 1 });
 
         const clamped = normalizePageMetrics({
             pageMetrics: [
-                {width: 20, height: 30},
-                {width: 1_000, height: 500},
-                {width: 20_000, height: 8_000},
+                { width: 20, height: 30 },
+                { width: 1_000, height: 500 },
+                { width: 20_000, height: 8_000 },
             ],
             totalPages: 3,
             fallbackWidth: null,
@@ -353,7 +353,7 @@ describe('normalizePageMetrics width equalization', () => {
             height: 30 * PAGE_WIDTH_EQUALIZATION_MAX_FACTOR,
             viewScale: PAGE_WIDTH_EQUALIZATION_MAX_FACTOR,
         });
-        expect(clamped[1]).toEqual({width: 1_000, height: 500, viewScale: 1});
+        expect(clamped[1]).toEqual({ width: 1_000, height: 500, viewScale: 1 });
         expect(clamped[2]).toEqual({
             width: 20_000 * PAGE_WIDTH_EQUALIZATION_MIN_FACTOR,
             height: 8_000 * PAGE_WIDTH_EQUALIZATION_MIN_FACTOR,
@@ -363,9 +363,9 @@ describe('normalizePageMetrics width equalization', () => {
 
     it('projects sparse collections consistently across maximumWidth, estimate, estimateRange, and indexed reads', () => {
         const sparse: IPdfPageMetric[] = [];
-        sparse[0] = {width: 300, height: 400};
-        sparse[5] = {width: 600, height: 500};
-        sparse[9] = {width: 1_200, height: 800};
+        sparse[0] = { width: 300, height: 400 };
+        sparse[5] = { width: 600, height: 500 };
+        sparse[9] = { width: 1_200, height: 800 };
 
         const normalized = normalizePageMetrics({
             pageMetrics: sparse,
@@ -384,12 +384,12 @@ describe('normalizePageMetrics width equalization', () => {
         // Projected entries: [0]=600x800 (2x), [5]=600x500 (1x), [9]=600x400 (0.5x).
         expect(normalized.maximumWidth).toBe(600);
         expect(normalized.maximumHeight).toBe(800);
-        expect(normalized.estimate(2)).toEqual({width: 600, height: 800, viewScale: 2});
-        expect(normalized.estimate(5)).toEqual({width: 600, height: 500, viewScale: 1});
-        expect(normalized.estimate(8)).toEqual({width: 600, height: 400, viewScale: 0.5});
-        expect(normalized[2]).toEqual({width: 600, height: 800, viewScale: 2});
-        expect(normalized[5]).toEqual({width: 600, height: 500, viewScale: 1});
-        expect(normalized[8]).toEqual({width: 600, height: 400, viewScale: 0.5});
+        expect(normalized.estimate(2)).toEqual({ width: 600, height: 800, viewScale: 2 });
+        expect(normalized.estimate(5)).toEqual({ width: 600, height: 500, viewScale: 1 });
+        expect(normalized.estimate(8)).toEqual({ width: 600, height: 400, viewScale: 0.5 });
+        expect(normalized[2]).toEqual({ width: 600, height: 800, viewScale: 2 });
+        expect(normalized[5]).toEqual({ width: 600, height: 500, viewScale: 1 });
+        expect(normalized[8]).toEqual({ width: 600, height: 400, viewScale: 0.5 });
         // Split midpoints: 0..2 -> height 800 (3), 3..7 -> height 500 (5), 8..9 -> height 400 (2).
         expect(normalized.estimateRange(0, 10, 'width')).toBe(600 * 10);
         expect(normalized.estimateRange(0, 10, 'height')).toBe(800 * 3 + 500 * 5 + 400 * 2);
@@ -398,8 +398,8 @@ describe('normalizePageMetrics width equalization', () => {
     it('resolves upper median row height for equalized Fit Height on dense and sparse mixed-orientation docs', () => {
         const dense = normalizePageMetrics({
             pageMetrics: [
-                {width: 595, height: 842},
-                {width: 842, height: 595},
+                { width: 595, height: 842 },
+                { width: 842, height: 595 },
             ],
             totalPages: 2,
             fallbackWidth: null,
@@ -419,9 +419,9 @@ describe('normalizePageMetrics width equalization', () => {
         // Extreme tall outlier cannot crush the Fit Height scale for standard portrait pages.
         const withOutlier = normalizePageMetrics({
             pageMetrics: [
-                {width: 595, height: 842},
-                {width: 595, height: 842},
-                {width: 595, height: 3_000},
+                { width: 595, height: 842 },
+                { width: 595, height: 842 },
+                { width: 595, height: 3_000 },
             ],
             totalPages: 3,
             fallbackWidth: null,

@@ -1,5 +1,5 @@
-import {resolveHostTimeoutScale} from '@contracts/hostResourceProfile';
-import {getRawElectronPlatformApi} from '@app/utils/electronPlatformBridge';
+import { resolveHostTimeoutScale } from '@contracts/hostResourceProfile';
+import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
 
 export const OCR_TIMEOUT_MS = 30 * 60 * 1000;
 

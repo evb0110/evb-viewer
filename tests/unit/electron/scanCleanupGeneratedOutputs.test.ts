@@ -1,9 +1,9 @@
-import {mkdir, mkdtemp, readFile, realpath, stat, symlink, unlink, utimes, writeFile} from 'fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, stat, symlink, unlink, utimes, writeFile } from 'fs/promises';
 import type * as FsPromises from 'fs/promises';
-import {cast} from '@tests/helpers/cast';
-import {tmpdir} from 'os';
-import {basename, dirname, join} from 'path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { cast } from '@tests/helpers/cast';
+import { tmpdir } from 'os';
+import { basename, dirname, join } from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     acknowledgeScanCleanupCompletedOutputs,
     createScanCleanupGeneratedOutputPath,
@@ -37,7 +37,7 @@ interface ILstatPause {
 
 // Holds one lstat of a named path until the test releases it, so a journal
 // writer can finish between the pending reader's read and its validation.
-const lstatGate = vi.hoisted(() => ({pause: null as ILstatPause | null}));
+const lstatGate = vi.hoisted(() => ({ pause: null as ILstatPause | null }));
 
 vi.mock('fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof FsPromises>();
@@ -56,7 +56,7 @@ vi.mock('fs/promises', async (importOriginal) => {
 });
 
 vi.mock('electron', () => ({
-    app: {getPath: (name: string) => (name === 'userData' ? electronPaths.userData : electronPaths.temp)},
+    app: { getPath: (name: string) => (name === 'userData' ? electronPaths.userData : electronPaths.temp) },
 }));
 
 const tempDirs: string[] = [];
@@ -71,7 +71,7 @@ async function createManagedTempDir(prefix: string) {
 
 async function writeGeneratedOutput(baseDir: string, runId: string, createdAtMs: number) {
     const outputDirectory = join(getScanCleanupOutputRoot(baseDir), runId);
-    await mkdir(outputDirectory, {recursive: true});
+    await mkdir(outputDirectory, { recursive: true });
     const outputPath = join(outputDirectory, 'scan — cleaned.pdf');
     await writeFile(outputPath, 'generated');
     const createdAtSeconds = createdAtMs / 1_000;
@@ -91,7 +91,7 @@ beforeEach(async () => {
 afterEach(async () => {
     vi.unstubAllEnvs();
     await setDocumentStoreRootForTests(null);
-    const {rm} = await import('fs/promises');
+    const { rm } = await import('fs/promises');
     // Remove child fixtures before their parent; concurrent nested rmdir fails on Windows.
     for (const path of tempDirs.splice(0).reverse()) {
         await rm(path, {
@@ -112,10 +112,10 @@ describe('scan cleanup generated output pruning', () => {
             baseDir: outputBaseDir,
             completedAtMs: 123,
         });
-        await expect(getPendingScanCleanupCompletedOutputs({baseDir: outputBaseDir})).resolves.toEqual([outputPath]);
+        await expect(getPendingScanCleanupCompletedOutputs({ baseDir: outputBaseDir })).resolves.toEqual([outputPath]);
 
-        await acknowledgeScanCleanupCompletedOutputs([outputPath], {baseDir: outputBaseDir});
-        await expect(getPendingScanCleanupCompletedOutputs({baseDir: outputBaseDir})).resolves.toEqual([]);
+        await acknowledgeScanCleanupCompletedOutputs([outputPath], { baseDir: outputBaseDir });
+        await expect(getPendingScanCleanupCompletedOutputs({ baseDir: outputBaseDir })).resolves.toEqual([]);
     });
 
     it('skips malformed journal entries while preserving valid completed outputs', async () => {
@@ -123,7 +123,7 @@ describe('scan cleanup generated output pruning', () => {
         tempDirs.push(outputBaseDir);
         const outputPath = await writeGeneratedOutput(outputBaseDir, RUN_ID, Date.now());
         const journalPath = getScanCleanupCompletedOutputJournalPath(outputBaseDir);
-        await mkdir(dirname(journalPath), {recursive: true});
+        await mkdir(dirname(journalPath), { recursive: true });
         await writeFile(
             journalPath,
             JSON.stringify([
@@ -142,8 +142,8 @@ describe('scan cleanup generated output pruning', () => {
             'utf8',
         );
 
-        await expect(getPendingScanCleanupCompletedOutputs({baseDir: outputBaseDir})).resolves.toEqual([outputPath]);
-        expect(JSON.parse(await readFile(journalPath, 'utf8'))).toContainEqual(expect.objectContaining({outputPdfPath: outputPath}));
+        await expect(getPendingScanCleanupCompletedOutputs({ baseDir: outputBaseDir })).resolves.toEqual([outputPath]);
+        expect(JSON.parse(await readFile(journalPath, 'utf8'))).toContainEqual(expect.objectContaining({ outputPdfPath: outputPath }));
     });
 
     it('keeps a completion recorded during stale-entry validation', async () => {
@@ -165,7 +165,7 @@ describe('scan cleanup generated output pruning', () => {
             entered: () => entered.resolve(undefined),
             resume: resume.promise,
         };
-        const pending = getPendingScanCleanupCompletedOutputs({baseDir: outputBaseDir});
+        const pending = getPendingScanCleanupCompletedOutputs({ baseDir: outputBaseDir });
         await entered.promise;
         await unlink(oldPath);
         await recordScanCleanupCompletedOutput(newPath, {
@@ -175,7 +175,7 @@ describe('scan cleanup generated output pruning', () => {
         resume.resolve(undefined);
 
         await expect(pending).resolves.toEqual([]);
-        await expect(getPendingScanCleanupCompletedOutputs({baseDir: outputBaseDir})).resolves.toEqual([newPath]);
+        await expect(getPendingScanCleanupCompletedOutputs({ baseDir: outputBaseDir })).resolves.toEqual([newPath]);
     });
 
     it.skipIf(process.platform === 'win32')('rejects symlink escapes from the managed root', async () => {
@@ -184,7 +184,7 @@ describe('scan cleanup generated output pruning', () => {
         const root = getScanCleanupOutputRoot(outputBaseDir);
         const outsidePath = join(outputBaseDir, 'outside.pdf');
         const runDirectory = join(root, '01234567-89ab-cdef-0123-456789abcdef');
-        await mkdir(runDirectory, {recursive: true});
+        await mkdir(runDirectory, { recursive: true });
         await writeFile(outsidePath, 'outside');
         const linkedPdf = join(runDirectory, 'scan.pdf');
         await symlink(outsidePath, linkedPdf);
@@ -199,7 +199,7 @@ describe('scan cleanup generated output pruning', () => {
         const stale = join(root, 'stale');
         const open = join(root, 'open');
         const fresh = join(root, 'fresh');
-        await Promise.all([stale, open, fresh].map((path) => mkdir(path, {recursive: true})));
+        await Promise.all([stale, open, fresh].map((path) => mkdir(path, { recursive: true })));
         const stalePdf = join(stale, 'stale — cleaned.pdf');
         const openPdf = join(open, 'open — cleaned.pdf');
         const freshPdf = join(fresh, 'fresh — cleaned.pdf');
@@ -215,7 +215,7 @@ describe('scan cleanup generated output pruning', () => {
                 nowMs,
             }),
         ).resolves.toBe(1);
-        await expect(stat(stale)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(stat(stale)).rejects.toMatchObject({ code: 'ENOENT' });
         await expect(stat(open)).resolves.toBeDefined();
         await expect(stat(fresh)).resolves.toBeDefined();
     });
@@ -224,7 +224,7 @@ describe('scan cleanup generated output pruning', () => {
         const outputBaseDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-output-pending-prune-test-'));
         tempDirs.push(outputBaseDir);
         const outputPath = await writeGeneratedOutput(outputBaseDir, RUN_ID, Date.now() - SCAN_CLEANUP_OUTPUT_MAX_AGE_MS - 1_000);
-        await recordScanCleanupCompletedOutput(outputPath, {baseDir: outputBaseDir});
+        await recordScanCleanupCompletedOutput(outputPath, { baseDir: outputBaseDir });
 
         await expect(
             pruneScanCleanupGeneratedOutputs({
@@ -235,7 +235,7 @@ describe('scan cleanup generated output pruning', () => {
         ).resolves.toBe(0);
         await expect(stat(outputPath)).resolves.toBeDefined();
 
-        await acknowledgeScanCleanupCompletedOutputs([outputPath], {baseDir: outputBaseDir});
+        await acknowledgeScanCleanupCompletedOutputs([outputPath], { baseDir: outputBaseDir });
         await expect(
             pruneScanCleanupGeneratedOutputs({
                 baseDirs: [outputBaseDir],
@@ -243,7 +243,7 @@ describe('scan cleanup generated output pruning', () => {
                 nowMs: Date.now(),
             }),
         ).resolves.toBe(1);
-        await expect(stat(outputPath)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(stat(outputPath)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it('rechecks main liveness before deleting when an output opens during pruning', async () => {
@@ -251,7 +251,7 @@ describe('scan cleanup generated output pruning', () => {
         tempDirs.push(outputBaseDir);
         const root = getScanCleanupOutputRoot(outputBaseDir);
         const candidate = join(root, 'candidate');
-        await mkdir(candidate, {recursive: true});
+        await mkdir(candidate, { recursive: true });
         const candidatePdf = join(candidate, 'candidate — cleaned.pdf');
         await writeFile(candidatePdf, 'candidate');
         const nowMs = Date.now();
@@ -268,7 +268,7 @@ describe('scan cleanup generated output pruning', () => {
                     if (initialCheck) {
                         initialCheck = false;
                         // A window opens the output between the sweep's first look and its removal.
-                        openDocuments.set(opened, cast({ref: opened, originalPath: outputPath, role: 'current', registrationId: 1}));
+                        openDocuments.set(opened, cast({ ref: opened, originalPath: outputPath, role: 'current', registrationId: 1 }));
                     }
                     return liveAtCheckStart;
                 },
@@ -316,7 +316,7 @@ describe('scan cleanup generated output pruning', () => {
         await writeFile(outsidePath, 'outside');
         expect(isScanCleanupGeneratedOutputPath(outsidePath, [outputBaseDir])).toBe(false);
         const managedPath = join(root, '01234567-89ab-cdef-0123-456789abcdef', 'scan — cleaned.pdf');
-        await mkdir(join(managedPath, '..'), {recursive: true});
+        await mkdir(join(managedPath, '..'), { recursive: true });
         await writeFile(managedPath, 'generated');
 
         expect(isScanCleanupGeneratedOutputPath(managedPath, [outputBaseDir])).toBe(true);
@@ -329,8 +329,8 @@ describe('scan cleanup generated output pruning', () => {
         const nonUuidPath = join(root, 'not-a-run-id', 'scan.pdf');
         const nestedPath = join(root, '01234567-89ab-cdef-0123-456789abcdef', 'nested', 'scan.pdf');
         const nonPdfPath = join(root, '01234567-89ab-cdef-0123-456789abcdef', 'scan.png');
-        await mkdir(join(nonUuidPath, '..'), {recursive: true});
-        await mkdir(join(nestedPath, '..'), {recursive: true});
+        await mkdir(join(nonUuidPath, '..'), { recursive: true });
+        await mkdir(join(nestedPath, '..'), { recursive: true });
         await Promise.all([writeFile(nonUuidPath, 'generated'), writeFile(nestedPath, 'generated'), writeFile(nonPdfPath, 'generated')]);
         expect(isScanCleanupGeneratedOutputPath(nonUuidPath, [outputBaseDir])).toBe(false);
         expect(isScanCleanupGeneratedOutputPath(nestedPath, [outputBaseDir])).toBe(false);
@@ -345,7 +345,7 @@ describe('scan cleanup generated output pruning', () => {
         const first = join(root, 'first');
         const second = join(root, 'second');
         const orphan = join(root, 'orphan');
-        await Promise.all([first, second, orphan].map((path) => mkdir(path, {recursive: true})));
+        await Promise.all([first, second, orphan].map((path) => mkdir(path, { recursive: true })));
         const firstPdf = join(first, 'first — cleaned.pdf');
         const secondPdf = join(second, 'second — cleaned.pdf');
         await Promise.all([
@@ -361,8 +361,8 @@ describe('scan cleanup generated output pruning', () => {
             utimes(orphan, oldSeconds, oldSeconds),
         ]);
         await Promise.all([
-            openDocumentFromFile(firstPdf, {ownerWebContentsId: 101}),
-            openDocumentFromFile(secondPdf, {ownerWebContentsId: 202}),
+            openDocumentFromFile(firstPdf, { ownerWebContentsId: 101 }),
+            openDocumentFromFile(secondPdf, { ownerWebContentsId: 202 }),
         ]);
 
         await expect(
@@ -374,7 +374,7 @@ describe('scan cleanup generated output pruning', () => {
         ).resolves.toBe(1);
         await expect(stat(first)).resolves.toBeDefined();
         await expect(stat(second)).resolves.toBeDefined();
-        await expect(stat(orphan)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(stat(orphan)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it('ignores retention refreshes for paths outside the managed output roots', async () => {
@@ -389,6 +389,6 @@ describe('scan cleanup generated output pruning', () => {
                 nowMs: Date.now() + DAY_MS,
             }),
         ).resolves.toBe(false);
-        await expect(stat(outputBaseDir)).resolves.toMatchObject({mtimeMs: metadataBefore.mtimeMs});
+        await expect(stat(outputBaseDir)).resolves.toMatchObject({ mtimeMs: metadataBefore.mtimeMs });
     });
 });

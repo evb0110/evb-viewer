@@ -1,30 +1,30 @@
-import {te} from '@electron/te';
-import {stat} from 'node:fs/promises';
-import type {IPageOpsMetadataSnapshot, IPageIdentityDelta} from '@contracts/electronApiPageOps';
-import type {IPdfNativeMutationSet} from '@contracts/electronApiDocuments';
-import {splitPdfNativeMutationSetIntoBoundedChunks, type TPdfNativeMutationChunk} from '@pdf-core/nativePdfMutationPolicy';
-import type {TDesktopPageOpsMutations} from '@contracts/desktopPdfPageOps';
-import {normalizePageLabelRanges} from '@pdf-core/pdfPageLabels';
-import {isEqual} from 'es-toolkit/predicate';
-import {createPageIdentityDeltaPageMapper} from '@contracts/electronApiPageOps';
-import {requirePageIndex, pageIndexToPageNumber, pageNumberToPageIndex} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/main/resolveNativePageOpsPath';
-import {readNativePdfCatalogPart} from '@electron/features/page-ops/main/readNativePdfCatalog';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {decodeMetadataSnapshot} from '@contracts/pageOpsPlatformFeature';
-import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
+import { te } from '@electron/te';
+import { stat } from 'node:fs/promises';
+import type { IPageOpsMetadataSnapshot, IPageIdentityDelta } from '@contracts/electronApiPageOps';
+import type { IPdfNativeMutationSet } from '@contracts/electronApiDocuments';
+import { splitPdfNativeMutationSetIntoBoundedChunks, type TPdfNativeMutationChunk } from '@pdf-core/nativePdfMutationPolicy';
+import type { TDesktopPageOpsMutations } from '@contracts/desktopPdfPageOps';
+import { normalizePageLabelRanges } from '@pdf-core/pdfPageLabels';
+import { isEqual } from 'es-toolkit/predicate';
+import { createPageIdentityDeltaPageMapper } from '@contracts/electronApiPageOps';
+import { requirePageIndex, pageIndexToPageNumber, pageNumberToPageIndex } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/main/resolveNativePageOpsPath';
+import { readNativePdfCatalogPart } from '@electron/features/page-ops/main/readNativePdfCatalog';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { decodeMetadataSnapshot } from '@contracts/pageOpsPlatformFeature';
+import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
 
 const PAGE_METADATA_REMAP_TIMEOUT_MS = 2 * 60 * 1000;
 
 /** The page labels and outline a metadata chunk carries; these chunks hold nothing else. */
-function toMetadataToolPayload({bookmarks, pageLabels, continuation}: TPdfNativeMutationChunk): TDesktopPageOpsMutations {
+function toMetadataToolPayload({ bookmarks, pageLabels, continuation }: TPdfNativeMutationChunk): TDesktopPageOpsMutations {
     return {
-        ...(bookmarks === undefined ? {} : {bookmarks}),
-        ...(pageLabels === undefined ? {} : {pageLabels}),
-        ...(continuation === undefined ? {} : {continuation}),
+        ...(bookmarks === undefined ? {} : { bookmarks }),
+        ...(pageLabels === undefined ? {} : { pageLabels }),
+        ...(continuation === undefined ? {} : { continuation }),
     };
 }
 
@@ -100,13 +100,13 @@ export async function resolvePageMetadataSourceTargets(
             }),
             untitledBookmarkLabel: metadata?.untitledBookmarkLabel ?? te('bookmarks.untitled'),
         });
-        const {bookmarks: edited, ...rest} = {...metadata, ...source, bookmarks: metadata?.bookmarks};
-        metadata = source.bookmarks?.length ? {...rest, bookmarks: edited ?? source.bookmarks} : rest;
+        const { bookmarks: edited, ...rest } = { ...metadata, ...source, bookmarks: metadata?.bookmarks };
+        metadata = source.bookmarks?.length ? { ...rest, bookmarks: edited ?? source.bookmarks } : rest;
     }
     // The page engine carries the document's own page labels; only labels the
     // renderer has not saved yet are written over its output.
     if (metadata.pageLabelRanges !== undefined && (await hasSourcePageLabels(metadata.pageLabelRanges, binaryPath, sourcePath, options))) {
-        const {pageLabels: _labels, pageLabelRanges: _ranges, ...rest} = metadata;
+        const { pageLabels: _labels, pageLabelRanges: _ranges, ...rest } = metadata;
         metadata = rest;
     }
     if (!needsResolution(metadata.bookmarks ?? [])) {
@@ -122,7 +122,7 @@ export async function resolvePageMetadataSourceTargets(
     })) {
         const snapshot = await runDesktopPageOpsWasm(
             binaryPath,
-            {kind: 'readCatalogWithMutations', inputPath: sourcePath, mutations: toMetadataToolPayload(chunk)},
+            { kind: 'readCatalogWithMutations', inputPath: sourcePath, mutations: toMetadataToolPayload(chunk) },
             {
                 ...options,
                 timeoutMs: PAGE_METADATA_REMAP_TIMEOUT_MS,
@@ -144,7 +144,7 @@ export async function resolvePageMetadataSourceTargets(
         // Decoding owns these arrays; the contract exposes readonly views.
         (level as IPdfBookmarkEntry[]).push(...resolved.bookmarks);
     }
-    return Object.assign({}, metadata, {bookmarks});
+    return Object.assign({}, metadata, { bookmarks });
 }
 
 /** Whether `ranges` label the pages as the source's own label tree does. An unreadable tree differs. */
@@ -152,12 +152,12 @@ async function hasSourcePageLabels(
     ranges: readonly IPdfPageLabelRange[],
     binaryPath: string,
     sourcePath: string,
-    options: {signal: AbortSignal; cancelGroup: string},
+    options: { signal: AbortSignal; cancelGroup: string },
 ) {
     const source = (await readNativePdfCatalogPart(binaryPath, sourcePath, 'pageLabels', {
         ...options,
         commandLabel: 'evb-pdf-page-ops(source-page-labels)',
-    }).catch(() => null)) as Array<{pageIndex: number; style?: IPdfPageLabelRange['style']; prefix?: string; start?: number}> | null;
+    }).catch(() => null)) as Array<{ pageIndex: number; style?: IPdfPageLabelRange['style']; prefix?: string; start?: number }> | null;
     return (
         source !== null &&
         isEqual(
@@ -374,7 +374,7 @@ export async function applyPageMetadataRemap(input: {
     signal: AbortSignal;
     cancelGroup: string;
 }) {
-    const {metadataSnapshot} = input;
+    const { metadataSnapshot } = input;
     // A remap that changes nothing appends nothing.
     const mutations = metadataSnapshot ? remapPageMetadata(metadataSnapshot, input.delta) : {};
     if (Object.keys(mutations).length === 0) {
@@ -384,7 +384,7 @@ export async function applyPageMetadataRemap(input: {
     if (!binaryPath) {
         throw new Error('Cannot safely remap PDF page metadata because the native page tool is unavailable');
     }
-    const workingCopyStat = await stat(input.workingCopyPath, {bigint: true});
+    const workingCopyStat = await stat(input.workingCopyPath, { bigint: true });
     if (!workingCopyStat.isFile() || workingCopyStat.nlink !== 1n) {
         throw new Error('Page metadata remap requires an exclusively owned working-copy inode');
     }

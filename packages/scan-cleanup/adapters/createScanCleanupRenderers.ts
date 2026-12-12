@@ -1,7 +1,7 @@
-import {rm, stat} from 'node:fs/promises';
-import type {IScanCleanupRasterRenderLimits, TScanCleanupRenderPage, TScanCleanupRunCommand} from '@evb/scan-cleanup/core/types';
-import {readPngDimensions, readPpmDimensions, writePngFromPpm} from '@evb/scan-cleanup/core/rasterLayerDimensions';
-import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@evb/scan-cleanup/core/policy/effectiveOptions';
+import { rm, stat } from 'node:fs/promises';
+import type { IScanCleanupRasterRenderLimits, TScanCleanupRenderPage, TScanCleanupRunCommand } from '@evb/scan-cleanup/core/types';
+import { readPngDimensions, readPpmDimensions, writePngFromPpm } from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import { SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX } from '@evb/scan-cleanup/core/policy/effectiveOptions';
 
 const PDFTOPPM_TIMEOUT_MS = 3 * 60 * 1000;
 const DEFAULT_RASTER_LIMITS = {
@@ -39,7 +39,7 @@ export interface IPdftoppmRenderOptions {
  * The `pdftoppm` switches for one render, single page or batch. Pages whose
  * switches are equal render the same way alone or in one multi-page run.
  */
-export function buildPdftoppmRenderArgs({dpi, renderBox, annotations, limits}: IPdftoppmRenderOptions) {
+export function buildPdftoppmRenderArgs({ dpi, renderBox, annotations, limits }: IPdftoppmRenderOptions) {
     return [
         ...(renderBox === 'mediabox' ? [] : ['-cropbox']),
         ...(annotations === 'exclude' ? ['-hide-annotations'] : []),
@@ -92,7 +92,7 @@ async function renderPage(
     // compression, which turns a smooth scanned page into tens of seconds of
     // deflate; a PNG caller gets the same pixels encoded at the fastest level.
     const commandArgs = [
-        ...buildPdftoppmRenderArgs({dpi, renderBox, annotations, limits}),
+        ...buildPdftoppmRenderArgs({ dpi, renderBox, annotations, limits }),
         '-f',
         String(pageNumber),
         '-l',
@@ -106,10 +106,10 @@ async function renderPage(
     await runCommand(paths.pdftoppmBinary, commandArgs, {
         commandLabel: `pdftoppm(page=${String(pageNumber)},dpi=${String(dpi)})`,
         timeoutMs: PDFTOPPM_TIMEOUT_MS,
-        ...(popplerEnv === undefined ? {} : {env: popplerEnv}),
-        ...(signal === undefined ? {} : {signal}),
+        ...(popplerEnv === undefined ? {} : { env: popplerEnv }),
+        ...(signal === undefined ? {} : { signal }),
         log,
-        ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
+        ...(onTerminationProof === undefined ? {} : { onTerminationProof }),
     });
     if (format === 'png') {
         // A failed render or encode leaves this file to the renderer's own
@@ -117,9 +117,9 @@ async function renderPage(
         await writePngFromPpm(popplerPpmPath(outputPath), outputPath, {
             maxPixels: limits?.maxPixels ?? DEFAULT_RASTER_LIMITS.maxPixels,
             maxDimensionPx: limits?.maxDimensionPx ?? DEFAULT_RASTER_LIMITS.maxDimensionPx,
-            ...(signal === undefined ? {} : {signal}),
+            ...(signal === undefined ? {} : { signal }),
         });
-        await rm(popplerPpmPath(outputPath), {force: true}).catch(() => undefined);
+        await rm(popplerPpmPath(outputPath), { force: true }).catch(() => undefined);
     }
 }
 
@@ -161,7 +161,7 @@ export function createScanCleanupRenderers(
             const cleanup = () =>
                 Promise.all(
                     [outputPath, ...(format === 'png' ? [popplerPpmPath(outputPath)] : [])].map((path) =>
-                        rm(path, {force: true}).catch(() => undefined),
+                        rm(path, { force: true }).catch(() => undefined),
                     ),
                 );
             try {

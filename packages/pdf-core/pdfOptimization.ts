@@ -5,7 +5,7 @@ import type {
     IPdfOptimizeSettings,
     TPdfOptimizePreset,
 } from '@contracts/electronApiDocuments';
-import {clamp} from 'es-toolkit';
+import { clamp } from 'es-toolkit';
 
 /**
  * Optimize PDF's policy, shared by desktop and the browser: what each preset
@@ -27,7 +27,7 @@ export type TRasterPageEncoding =
           quality: number;
           grayscale: boolean;
       }
-    | {kind: 'black-and-white'};
+    | { kind: 'black-and-white' };
 
 /** DPI a reader may ask pages and images to keep. */
 export const PDF_OPTIMIZE_DPI_BOUNDS = {
@@ -146,7 +146,7 @@ export interface IResolvedPdfOptimizeSettings extends IPdfOptimizeSettings {
 
 function resolveRasterPageEncoding(settings: Pick<IPdfOptimizeSettings, 'colorMode' | 'jpegQuality'>): TRasterPageEncoding {
     if (settings.colorMode === 'blackAndWhite') {
-        return {kind: 'black-and-white'};
+        return { kind: 'black-and-white' };
     }
     return {
         kind: 'jpeg',
@@ -266,7 +266,7 @@ const RECOMMEND_SCANNED_PAGE_SHARE = 0.5;
  * images `highQuality`.
  */
 export function recommendPdfOptimizePreset(inspection: IPdfOptimizeInspection): TPdfOptimizePreset {
-    const {bytesBreakdown, imageSummary, pageSummary, pageCount} = inspection;
+    const { bytesBreakdown, imageSummary, pageSummary, pageCount } = inspection;
     const imageBytes =
         bytesBreakdown.jpegImages + bytesBreakdown.flateOrRawImages + bytesBreakdown.monochromeImages + bytesBreakdown.otherImages;
     const totalBytes = imageBytes + bytesBreakdown.fonts + bytesBreakdown.contentStreams + bytesBreakdown.thumbnails + bytesBreakdown.other;

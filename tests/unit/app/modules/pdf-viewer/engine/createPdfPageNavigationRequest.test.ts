@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {createPdfPageNavigationRequest} from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/createPdfPageNavigationRequest';
+import { describe, expect, it } from 'vitest';
+import { createPdfPageNavigationRequest } from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/createPdfPageNavigationRequest';
 
 describe('createPdfPageNavigationRequest', () => {
     it('keeps search text identity and readiness in the shared request', () => {

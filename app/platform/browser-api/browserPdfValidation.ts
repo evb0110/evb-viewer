@@ -1,13 +1,13 @@
-import {isBrowserFullReadTooLargeError} from '@app/platform/browser/browserDocumentReadError';
-import {getErrorMessage} from '@app/utils/error';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
-import type {IPdfConformanceAnalysisOptions, IPdfConformanceProfile, IPdfValidationResult} from '@contracts/pdfConformance';
-import type {IPdfPathValidationOptions} from '@contracts/pdfValidationPathArgs';
-import {isAbortError} from '@contracts/isAbortError';
-import {BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {createPdfConformanceProfile} from '@pdf-core/pdfConformanceHelpers';
+import { isBrowserFullReadTooLargeError } from '@app/platform/browser/browserDocumentReadError';
+import { getErrorMessage } from '@app/utils/error';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
+import type { IPdfConformanceAnalysisOptions, IPdfConformanceProfile, IPdfValidationResult } from '@contracts/pdfConformance';
+import type { IPdfPathValidationOptions } from '@contracts/pdfValidationPathArgs';
+import { isAbortError } from '@contracts/isAbortError';
+import { BROWSER_QPDF_MAX_INPUT_BYTES } from '@contracts/browserQpdfEngine';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { createPdfConformanceProfile } from '@pdf-core/pdfConformanceHelpers';
 import {
     extractQpdfWarnings,
     isQpdfSuccessExitCode,
@@ -16,15 +16,15 @@ import {
     QPDF_STRUCTURAL_VALIDATE_TIMEOUT_MS,
     QPDF_VALIDATE_MAX_TIMEOUT_MS,
 } from '@pdf-core/qpdfCommands';
-import {loadBrowserPdfDocument} from '@app/platform/browser-api/loadBrowserPdfDocument';
-import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import { loadBrowserPdfDocument } from '@app/platform/browser-api/loadBrowserPdfDocument';
+import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import {
     BrowserQpdfEngineTimeoutError,
     isBrowserQpdfEngineUnavailableError,
     runBrowserQpdfCommand,
 } from '@app/platform/browser-api/browserQpdfEngineClient';
-import {buildBrowserByteLimitError} from '@app/platform/browser-api/browserPlatformHelpers';
-import {yieldToBrowser} from '@app/utils/yieldToBrowser';
+import { buildBrowserByteLimitError } from '@app/platform/browser-api/browserPlatformHelpers';
+import { yieldToBrowser } from '@app/utils/yieldToBrowser';
 
 const COMPATIBILITY_WARNING = `qpdf validation is unavailable above the ${Math.round(BROWSER_QPDF_MAX_INPUT_BYTES / (1024 * 1024))} MiB browser input limit; only browser loadability was checked.`;
 
@@ -35,12 +35,12 @@ const COMPATIBILITY_WARNING = `qpdf validation is unavailable above the ${Math.r
 function readPdfStructuralFacts(source: Blob, signal?: AbortSignal) {
     return runBrowserPageOpsWorkerRequest(
         'conformance',
-        {source},
+        { source },
         {
             dedicated: true,
             requireWorker: true,
             timeoutMs: QPDF_VALIDATE_MAX_TIMEOUT_MS,
-            ...(signal ? {signal} : {}),
+            ...(signal ? { signal } : {}),
         },
     );
 }
@@ -48,7 +48,7 @@ function readPdfStructuralFacts(source: Blob, signal?: AbortSignal) {
 /** Strict facts, read from bytes or by range from a Blob: failure must never authorize a rewrite or a timeout fallback. */
 export async function analyzeBrowserPdfConformanceData(
     data: Uint8Array | Blob,
-    options: IPdfConformanceAnalysisOptions & {signal?: AbortSignal} = {},
+    options: IPdfConformanceAnalysisOptions & { signal?: AbortSignal } = {},
 ): Promise<IPdfConformanceProfile> {
     const facts = await readPdfStructuralFacts(data instanceof Blob ? data : new Blob([data as BlobPart]), options.signal);
     return createPdfConformanceProfile(facts);
@@ -64,12 +64,12 @@ export async function analyzeBrowserPdfConformance(
     path: string,
     _options: IPdfConformanceAnalysisOptions = {},
 ): Promise<IPdfConformanceProfile> {
-    const {blob: source, token, byteRevision, instance} = await browserDocumentStore.readableRevision(path);
+    const { blob: source, token, byteRevision, instance } = await browserDocumentStore.readableRevision(path);
     const facts = await readPdfStructuralFacts(source);
     await browserDocumentStore.assertDocumentRevisionCurrent(path, token, {
         strict: true,
         expectedInstance: instance,
-        ...(byteRevision === undefined ? {} : {expectedByteRevision: byteRevision}),
+        ...(byteRevision === undefined ? {} : { expectedByteRevision: byteRevision }),
     });
     return createPdfConformanceProfile(facts);
 }
@@ -102,7 +102,7 @@ async function validateQpdfInput(
     try {
         const result = await runBrowserQpdfCommand(fullCheck ? 'check' : 'page-count', await readInput(), {
             timeoutMs,
-            ...(signal ? {signal} : {}),
+            ...(signal ? { signal } : {}),
         });
         if (!isQpdfSuccessExitCode(result.exitCode)) {
             // Desktop chooses raw stderr || stdout before trimming, including whitespace-only stderr.
@@ -211,7 +211,7 @@ export async function validateBrowserPdfLoadability(
     try {
         await yieldToBrowser();
         const pdfDocument = await loadBrowserPdfDocument(source);
-        const {numPages} = pdfDocument;
+        const { numPages } = pdfDocument;
         await pdfDocument.loadingTask.destroy().catch((error: unknown) => {
             BrowserLogger.warn('pdf-validation', 'PDF reader teardown failed after a successful load', error);
         });
@@ -244,7 +244,7 @@ export async function validateBrowserPdfPath(path: string, options?: IPdfPathVal
     // The validation worker, or the viewer above its ceiling, reads the document's file by range; the window never holds
     // it whole. Every check reads the same revision, the one `token` names, and a result for a revision the document
     // no longer has is not its result.
-    const {blob: source, token, byteRevision, instance} = await browserDocumentStore.readableRevision(path);
+    const { blob: source, token, byteRevision, instance } = await browserDocumentStore.readableRevision(path);
     const result =
         source.size <= BROWSER_QPDF_MAX_INPUT_BYTES
             ? await validateQpdfInput(
@@ -257,7 +257,7 @@ export async function validateBrowserPdfPath(path: string, options?: IPdfPathVal
     await browserDocumentStore.assertDocumentRevisionCurrent(path, token, {
         strict: true,
         expectedInstance: instance,
-        ...(byteRevision === undefined ? {} : {expectedByteRevision: byteRevision}),
+        ...(byteRevision === undefined ? {} : { expectedByteRevision: byteRevision }),
     });
     return result;
 }

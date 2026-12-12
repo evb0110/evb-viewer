@@ -1,7 +1,7 @@
-import {readFile, writeFile} from 'node:fs/promises';
-import {basename, join, resolve} from 'node:path';
-import {runScanCleanupEngineManifest} from '@scripts/scanCleanupCliAdapters';
-import type {INativeScanCleanupManifestV3} from '@contracts/scan-cleanup/nativeProtocolV3';
+import { readFile, writeFile } from 'node:fs/promises';
+import { basename, join, resolve } from 'node:path';
+import { runScanCleanupEngineManifest } from '@scripts/scanCleanupCliAdapters';
+import type { INativeScanCleanupManifestV3 } from '@contracts/scan-cleanup/nativeProtocolV3';
 
 const directory = process.argv[2];
 if (directory === undefined) {

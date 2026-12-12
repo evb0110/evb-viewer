@@ -1,21 +1,21 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as v from 'valibot';
-import {ref} from 'vue';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import {OPEN_FILE_RESULT_SCHEMA} from '@contracts/pdfOpenFileSchemas';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireEpochMs} from '@contracts/timestamps';
-import type {TTranslateFn} from '@i18n-app';
-import {clearRegisteredPdfRasterDisplayProfilesForTests} from '@app/types/pdfRasterDisplayProfile';
-import {createDocumentSessionState} from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
-import {createDocumentOpenFlow} from '@app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow';
-import {clearPdfValidationRevisionCacheForTests} from '@app/modules/workspace-shell/composables/document-session/pdfValidationRevisionCache';
-import {useDocumentPasswordPrompt} from '@app/modules/workspace-shell/composables/useDocumentPasswordPrompt';
+import { ref } from 'vue';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import { OPEN_FILE_RESULT_SCHEMA } from '@contracts/pdfOpenFileSchemas';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requireEpochMs } from '@contracts/timestamps';
+import type { TTranslateFn } from '@i18n-app';
+import { clearRegisteredPdfRasterDisplayProfilesForTests } from '@app/types/pdfRasterDisplayProfile';
+import { createDocumentSessionState } from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
+import { createDocumentOpenFlow } from '@app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow';
+import { clearPdfValidationRevisionCacheForTests } from '@app/modules/workspace-shell/composables/document-session/pdfValidationRevisionCache';
+import { useDocumentPasswordPrompt } from '@app/modules/workspace-shell/composables/useDocumentPasswordPrompt';
 import type * as FailureToastModule from '@app/composables/useFailureToast';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {createPdfSourceJob} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { createPdfSourceJob } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
 
 const mocks = vi.hoisted(() => ({
     toasts: [] as Array<Record<string, unknown>>,
@@ -33,8 +33,8 @@ const mocks = vi.hoisted(() => ({
         openDocumentDirectBatch: vi.fn(),
         forgetKeptOriginal: vi.fn(async () => undefined),
     },
-    documentPdf: {validatePdfPath: vi.fn()},
-    documentPicker: {openDocumentDialog: vi.fn()},
+    documentPdf: { validatePdfPath: vi.fn() },
+    documentPicker: { openDocumentDialog: vi.fn() },
     documentRecentFiles: {
         recentFiles: {
             get: vi.fn(),
@@ -58,15 +58,15 @@ const platformApi = createElectronPlatformApiFixture({
 });
 // Notices go through the real presenter to a toaster that keeps what it was given to show.
 vi.mock('@app/composables/useFailureToast', async (importOriginal) => {
-    const {createNoticeToastPresenter} = await importOriginal<typeof FailureToastModule>();
+    const { createNoticeToastPresenter } = await importOriginal<typeof FailureToastModule>();
     return {
         useFailureToast: () => ({
-            presentNoticeToast: createNoticeToastPresenter({add: (options) => mocks.toasts.push({...options})}),
+            presentNoticeToast: createNoticeToastPresenter({ add: (options) => mocks.toasts.push({ ...options }) }),
             presentFailureToast: vi.fn(),
         }),
     };
 });
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 vi.mock('@app/utils/performanceProfile', () => ({
     getPerformanceProfile: () => mocks.performanceProfile,
     resolvePerformanceProfile: () => mocks.performanceProfile,
@@ -79,7 +79,7 @@ function claimEachOpen(
     controller: ReturnType<typeof createWorkspaceDocumentController>,
     flow: ReturnType<typeof createDocumentOpenFlow>,
 ): ReturnType<typeof createDocumentOpenFlow> {
-    const claim = () => controller.claimOpen({kind: 'open', target: null});
+    const claim = () => controller.claimOpen({ kind: 'open', target: null });
     return {
         ...flow,
         openFile: (...args: Parameters<typeof flow.openFile>) => (claim(), flow.openFile(...args)),
@@ -94,7 +94,7 @@ interface IResetHistoryTestOptions {
 }
 
 function createOpenFlowHarness() {
-    const controller = createWorkspaceDocumentController({tabId: 'tab-1'});
+    const controller = createWorkspaceDocumentController({ tabId: 'tab-1' });
     const state = createDocumentSessionState({
         isDesktopRuntime: ref(true),
         document: controller,
@@ -131,7 +131,7 @@ describe('createDocumentOpenFlow', () => {
         vi.clearAllMocks();
         clearPdfValidationRevisionCacheForTests();
         clearRegisteredPdfRasterDisplayProfilesForTests();
-        mocks.documentFiles.statFile.mockResolvedValue({size: PDF_BYTES.byteLength});
+        mocks.documentFiles.statFile.mockResolvedValue({ size: PDF_BYTES.byteLength });
         mocks.documentFiles.readFile.mockResolvedValue(PDF_BYTES);
         mocks.documentFiles.readFileRange.mockResolvedValue(new Uint8Array());
         mocks.documentFiles.writeFile.mockResolvedValue(true);
@@ -160,7 +160,7 @@ describe('createDocumentOpenFlow', () => {
     });
 
     it('misses cache on same-path replacement with a new document instance and preserves the prior displayed document on invalid PDF', async () => {
-        const {openFlow, state, deps} = createOpenFlowHarness();
+        const { openFlow, state, deps } = createOpenFlowHarness();
         const originalPath = requireDocumentRef('/documents/replaced.pdf');
         const firstWorkingPath = requireDocumentRef('/tmp/replaced-working-1.pdf');
         const secondWorkingPath = requireDocumentRef('/tmp/replaced-working-2.pdf');
@@ -176,7 +176,7 @@ describe('createDocumentOpenFlow', () => {
                 originalPath,
                 workingPath: firstWorkingPath,
             }),
-        ).resolves.toMatchObject({status: 'opened'});
+        ).resolves.toMatchObject({ status: 'opened' });
         const displayedPdfSrc = state.pdfSrc.value;
         expect(displayedPdfSrc).not.toBeNull();
         expect(state.workingCopyPath.value).toBe(firstWorkingPath);
@@ -196,7 +196,7 @@ describe('createDocumentOpenFlow', () => {
                 originalPath,
                 workingPath: secondWorkingPath,
             }),
-        ).resolves.toMatchObject({status: 'failed'});
+        ).resolves.toMatchObject({ status: 'failed' });
 
         // Must have re-validated instead of reusing the prior instance's cache hit,
         // and must preserve the previously displayed document without blanking it.
@@ -207,7 +207,7 @@ describe('createDocumentOpenFlow', () => {
     });
 
     it('retries typed password failures until the writer-backed open succeeds', async () => {
-        const {openFlow, state} = createOpenFlowHarness();
+        const { openFlow, state } = createOpenFlowHarness();
         const prompt = useDocumentPasswordPrompt();
         const protectedPath = requireDocumentRef('/documents/protected.pdf');
         const needsPassword: TOpenFileResult = {
@@ -244,14 +244,14 @@ describe('createDocumentOpenFlow', () => {
         });
         expect(prompt.open.value).toBe(false);
         expect(mocks.documentOpen.openDocumentDirect).toHaveBeenNthCalledWith(1, protectedPath);
-        expect(mocks.documentOpen.openDocumentDirect).toHaveBeenNthCalledWith(2, protectedPath, {password: 'wrong-password'});
-        expect(mocks.documentOpen.openDocumentDirect).toHaveBeenNthCalledWith(3, protectedPath, {password: 'correct-password'});
+        expect(mocks.documentOpen.openDocumentDirect).toHaveBeenNthCalledWith(2, protectedPath, { password: 'wrong-password' });
+        expect(mocks.documentOpen.openDocumentDirect).toHaveBeenNthCalledWith(3, protectedPath, { password: 'correct-password' });
         expect(state.originalPath.value).toBe(protectedPath);
         expect(state.wasEncrypted.value).toBe(true);
     });
 
     it('cancels a password open without retaining or persisting the password', async () => {
-        const {openFlow, state} = createOpenFlowHarness();
+        const { openFlow, state } = createOpenFlowHarness();
         const prompt = useDocumentPasswordPrompt();
         const protectedPath = requireDocumentRef('/documents/protected.pdf');
         mocks.documentOpen.openDocumentDirect.mockResolvedValueOnce({
@@ -265,7 +265,7 @@ describe('createDocumentOpenFlow', () => {
         });
         prompt.cancelPasswordPrompt();
 
-        await expect(opening).resolves.toEqual({status: 'cancelled'});
+        await expect(opening).resolves.toEqual({ status: 'cancelled' });
         expect(mocks.documentOpen.openDocumentDirect).toHaveBeenCalledOnce();
         expect(state.workingCopyPath.value).toBeNull();
         expect(prompt.open.value).toBe(false);
@@ -274,9 +274,9 @@ describe('createDocumentOpenFlow', () => {
     });
 
     it('retains the active PDF when a staged replacement fails parser validation', async () => {
-        const {deps, openFlow, state} = createOpenFlowHarness();
+        const { deps, openFlow, state } = createOpenFlowHarness();
         const activeData = Uint8Array.of(1, 2, 3);
-        const activeSource = new Blob([activeData], {type: 'application/pdf'});
+        const activeSource = new Blob([activeData], { type: 'application/pdf' });
         state.originalPath.value = requireDocumentRef('/documents/active.pdf');
         state.workingCopyPath.value = requireDocumentRef('/tmp/active-working.pdf');
         state.pdfData.value = activeData;
@@ -300,7 +300,7 @@ describe('createDocumentOpenFlow', () => {
             error: 'errors.file.invalid',
         });
 
-        expect(mocks.documentPdf.validatePdfPath).toHaveBeenCalledWith('/tmp/corrupt-working.pdf', {purpose: 'opening'});
+        expect(mocks.documentPdf.validatePdfPath).toHaveBeenCalledWith('/tmp/corrupt-working.pdf', { purpose: 'opening' });
         expect(state.originalPath.value).toBe('/documents/active.pdf');
         expect(state.workingCopyPath.value).toBe('/tmp/active-working.pdf');
         expect(state.pdfData.value).toBe(activeData);
@@ -313,7 +313,7 @@ describe('createDocumentOpenFlow', () => {
     });
 
     it('keeps a recovered ordinary PDF dirty without requiring Save As', async () => {
-        const {deps, openFlow, state} = createOpenFlowHarness();
+        const { deps, openFlow, state } = createOpenFlowHarness();
         const recoveryBaselineDuringHistoryReset: boolean[] = [];
         deps.resetHistory.mockImplementation(async (options?: IResetHistoryTestOptions) => {
             recoveryBaselineDuringHistoryReset.push(state.recoveryDirtyBaseline.value);
@@ -327,7 +327,7 @@ describe('createDocumentOpenFlow', () => {
             recoveryDirtyBaseline: true,
         };
 
-        await expect(openFlow.openFile(recoveredResult)).resolves.toMatchObject({status: 'opened'});
+        await expect(openFlow.openFile(recoveredResult)).resolves.toMatchObject({ status: 'opened' });
 
         expect(state.isDirty.value).toBe(true);
         expect(recoveryBaselineDuringHistoryReset).toEqual([true]);
@@ -335,7 +335,7 @@ describe('createDocumentOpenFlow', () => {
     });
 
     it('does not request cleanup when a recovered PDF fails before adoption', async () => {
-        const {deps, openFlow} = createOpenFlowHarness();
+        const { deps, openFlow } = createOpenFlowHarness();
         deps.resetHistory.mockRejectedValue(new Error('injected recovered read failure'));
         const recoveredResult: TOpenFileResult = {
             kind: 'pdf',
@@ -344,12 +344,12 @@ describe('createDocumentOpenFlow', () => {
             recoveryDirtyBaseline: true,
         };
 
-        await expect(openFlow.openFile(recoveredResult)).resolves.toMatchObject({status: 'failed'});
+        await expect(openFlow.openFile(recoveredResult)).resolves.toMatchObject({ status: 'failed' });
         expect(deps.cleanupAbandonedWorkingCopy).not.toHaveBeenCalled();
     });
 
     it('keeps generated PDFs dirty and requires their first Save As', async () => {
-        const {openFlow, state} = createOpenFlowHarness();
+        const { openFlow, state } = createOpenFlowHarness();
         const generatedResult: TOpenFileResult = {
             kind: 'pdf',
             originalPath: requireDocumentRef('/documents/generated.pdf'),
@@ -358,14 +358,14 @@ describe('createDocumentOpenFlow', () => {
             recoveryDirtyBaseline: false,
         };
 
-        await expect(openFlow.openFile(generatedResult)).resolves.toMatchObject({status: 'opened'});
+        await expect(openFlow.openFile(generatedResult)).resolves.toMatchObject({ status: 'opened' });
 
         expect(state.isDirty.value).toBe(true);
         expect(state.requiresSaveAsOnFirstSave.value).toBe(true);
     });
 
     it('sets requiresSaveAsOnFirstSave from openResult without marking a repaired signed PDF dirty or generated', async () => {
-        const {openFlow, state} = createOpenFlowHarness();
+        const { openFlow, state } = createOpenFlowHarness();
         const originalPath = requireDocumentRef('/documents/signed-repaired.pdf');
         const workingPath = requireDocumentRef('/tmp/signed-repaired-working.pdf');
         const repairedSignedResult = v.parse(OPEN_FILE_RESULT_SCHEMA, {
@@ -385,11 +385,11 @@ describe('createDocumentOpenFlow', () => {
 
         mocks.documentFiles.statFile.mockImplementation(async (path: string) =>
             path === originalPath
-                ? {size: PDF_BYTES.byteLength, modifiedAt: requireEpochMs(900)}
-                : {size: PDF_BYTES.byteLength, modifiedAt: requireEpochMs(901)},
+                ? { size: PDF_BYTES.byteLength, modifiedAt: requireEpochMs(900) }
+                : { size: PDF_BYTES.byteLength, modifiedAt: requireEpochMs(901) },
         );
 
-        await expect(openFlow.openFile(repairedSignedResult!)).resolves.toMatchObject({status: 'opened'});
+        await expect(openFlow.openFile(repairedSignedResult!)).resolves.toMatchObject({ status: 'opened' });
 
         expect(state.originalPath.value).toBe(originalPath);
         expect(state.isDirty.value).toBe(false);
@@ -404,7 +404,7 @@ describe('createDocumentOpenFlow', () => {
                 recoveryDirtyBaseline: true,
                 requiresSaveAsOnFirstSave: true,
             }),
-        ).resolves.toMatchObject({status: 'opened'});
+        ).resolves.toMatchObject({ status: 'opened' });
         expect(state.originalPath.value).toBe(originalPath);
         expect(state.isDirty.value).toBe(true);
         expect(state.recoveryDirtyBaseline.value).toBe(true);
@@ -412,7 +412,7 @@ describe('createDocumentOpenFlow', () => {
     });
 
     it('cleans up a stale direct PDF working copy that was superseded before adoption', async () => {
-        const {deps, openFlow, state} = createOpenFlowHarness();
+        const { deps, openFlow, state } = createOpenFlowHarness();
         const staleResult: TOpenFileResult = {
             kind: 'pdf',
             originalPath: requireDocumentRef('/stale.pdf'),
@@ -433,7 +433,7 @@ describe('createDocumentOpenFlow', () => {
             }
             return freshResult;
         });
-        mocks.documentFiles.statFile.mockResolvedValue({size: PDF_BYTES.byteLength});
+        mocks.documentFiles.statFile.mockResolvedValue({ size: PDF_BYTES.byteLength });
         mocks.documentFiles.readFile.mockResolvedValue(PDF_BYTES);
 
         const staleOpen = openFlow.openFileDirect(requireDocumentRef('/stale.pdf'));
@@ -455,7 +455,7 @@ describe('createDocumentOpenFlow', () => {
     });
 
     it('adopts direct-open raster display profiles for the opened PDF only', async () => {
-        const {openFlow, state} = createOpenFlowHarness();
+        const { openFlow, state } = createOpenFlowHarness();
         const profile = {
             kind: 'trusted-raster-djvu' as const,
             sourcePagePixels: [
@@ -471,19 +471,19 @@ describe('createDocumentOpenFlow', () => {
             workingPath: `/tmp/${path.replaceAll('/', '')}`,
         }));
 
-        await expect(openFlow.openFileDirect(requireDocumentRef('/scan.pdf'), {rasterDisplayProfile: profile})).resolves.toMatchObject({
+        await expect(openFlow.openFileDirect(requireDocumentRef('/scan.pdf'), { rasterDisplayProfile: profile })).resolves.toMatchObject({
             status: 'opened',
         });
 
         expect(state.pdfRasterDisplayProfile.value).toStrictEqual(profile);
 
-        await expect(openFlow.openFileDirect(requireDocumentRef('/ordinary.pdf'))).resolves.toMatchObject({status: 'opened'});
+        await expect(openFlow.openFileDirect(requireDocumentRef('/ordinary.pdf'))).resolves.toMatchObject({ status: 'opened' });
 
         expect(state.pdfRasterDisplayProfile.value).toBeNull();
     });
 
     it('does not let a stale PDF open clobber dirty state or conformance after history reset', async () => {
-        const {deps, openFlow, state} = createOpenFlowHarness();
+        const { deps, openFlow, state } = createOpenFlowHarness();
         const firstResult: TOpenFileResult = {
             kind: 'pdf',
             originalPath: requireDocumentRef('/first.pdf'),
@@ -505,7 +505,7 @@ describe('createDocumentOpenFlow', () => {
             }
             return options?.isCurrent?.() !== false;
         });
-        mocks.documentFiles.statFile.mockResolvedValue({size: PDF_BYTES.byteLength});
+        mocks.documentFiles.statFile.mockResolvedValue({ size: PDF_BYTES.byteLength });
         mocks.documentFiles.readFile.mockResolvedValue(PDF_BYTES);
 
         const firstOpen = openFlow.openFile(firstResult);
@@ -528,15 +528,15 @@ describe('createDocumentOpenFlow', () => {
         expect(state.originalPath.value).toBe('/second.pdf');
         expect(state.isDirty.value).toBe(false);
         expect(deps.deferPdfConformanceProfile).toHaveBeenCalledTimes(1);
-        expect(deps.deferPdfConformanceProfile).toHaveBeenCalledWith('/tmp/second-working.pdf', {fileSize: PDF_BYTES.byteLength});
+        expect(deps.deferPdfConformanceProfile).toHaveBeenCalledWith('/tmp/second-working.pdf', { fileSize: PDF_BYTES.byteLength });
         expect(deps.cleanupPreviousWorkingCopy).toHaveBeenCalledWith('/tmp/first-working.pdf', '/tmp/second-working.pdf');
     });
 
     it('overlaps path-backed (>512 MiB) opening validation with publishPdfSource on an empty tab and rolls back on refusal', async () => {
-        const {deps, openFlow, state} = createOpenFlowHarness();
+        const { deps, openFlow, state } = createOpenFlowHarness();
         const largeSize = 600 * 1024 * 1024;
-        const validationGate = Promise.withResolvers<{isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[]}>();
-        mocks.documentFiles.statFile.mockResolvedValue({size: largeSize});
+        const validationGate = Promise.withResolvers<{ isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[] }>();
+        mocks.documentFiles.statFile.mockResolvedValue({ size: largeSize });
         mocks.documentPdf.validatePdfPath.mockImplementationOnce(() => validationGate.promise);
 
         const largeCandidate: TOpenFileResult = {
@@ -556,17 +556,17 @@ describe('createDocumentOpenFlow', () => {
             });
         });
 
-        validationGate.resolve({isValid: true, tool: 'qpdf', errors: [], warnings: []});
-        await expect(openPromise).resolves.toMatchObject({status: 'opened', result: largeCandidate});
+        validationGate.resolve({ isValid: true, tool: 'qpdf', errors: [], warnings: [] });
+        await expect(openPromise).resolves.toMatchObject({ status: 'opened', result: largeCandidate });
 
         // Reset to empty tab and verify a failing concurrent validation rolls back state and cleans up.
-        state.commitFile({originalPath: null, workingCopyPath: null, isDjvu: false}, null);
+        state.commitFile({ originalPath: null, workingCopyPath: null, isDjvu: false }, null);
         state.openedWorkingCopyPath.value = null;
         state.pdfSrc.value = null;
         state.pdfReloadSrc.value = null;
         state.pdfData.value = null;
 
-        const invalidGate = Promise.withResolvers<{isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[]}>();
+        const invalidGate = Promise.withResolvers<{ isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[] }>();
         mocks.documentPdf.validatePdfPath.mockImplementationOnce(() => invalidGate.promise);
         const invalidCandidate: TOpenFileResult = {
             kind: 'pdf',
@@ -577,16 +577,16 @@ describe('createDocumentOpenFlow', () => {
         await vi.waitFor(() => {
             expect(state.workingCopyPath.value).toBe('/tmp/corrupt-large-working.pdf');
         });
-        invalidGate.resolve({isValid: false, tool: 'qpdf', errors: ['broken'], warnings: []});
-        await expect(invalidOpen).resolves.toMatchObject({status: 'failed', error: 'errors.file.invalid'});
+        invalidGate.resolve({ isValid: false, tool: 'qpdf', errors: ['broken'], warnings: [] });
+        await expect(invalidOpen).resolves.toMatchObject({ status: 'failed', error: 'errors.file.invalid' });
         expect(state.workingCopyPath.value).toBeNull();
         expect(state.documentRevisionInfo.value).toBeNull();
         expect(state.pdfSrc.value).toBeNull();
         expect(deps.cleanupAbandonedWorkingCopy).toHaveBeenCalledWith('/tmp/corrupt-large-working.pdf');
 
         // Superseded unvalidated large open followed by a second refused open must leave the tab empty and clean up both copies.
-        const firstGate = Promise.withResolvers<{isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[]}>();
-        const secondGate = Promise.withResolvers<{isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[]}>();
+        const firstGate = Promise.withResolvers<{ isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[] }>();
+        const secondGate = Promise.withResolvers<{ isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[] }>();
         mocks.documentPdf.validatePdfPath.mockImplementationOnce(() => firstGate.promise).mockImplementationOnce(() => secondGate.promise);
         const firstBad: TOpenFileResult = {
             kind: 'pdf',
@@ -608,10 +608,10 @@ describe('createDocumentOpenFlow', () => {
             expect(state.workingCopyPath.value).toBe('/tmp/bad-2-working.pdf');
         });
 
-        secondGate.resolve({isValid: false, tool: 'qpdf', errors: ['bad 2'], warnings: []});
-        await expect(openTwo).resolves.toMatchObject({status: 'failed', error: 'errors.file.invalid'});
-        firstGate.resolve({isValid: false, tool: 'qpdf', errors: ['bad 1'], warnings: []});
-        await expect(openOne).resolves.toMatchObject({status: 'stale', result: firstBad});
+        secondGate.resolve({ isValid: false, tool: 'qpdf', errors: ['bad 2'], warnings: [] });
+        await expect(openTwo).resolves.toMatchObject({ status: 'failed', error: 'errors.file.invalid' });
+        firstGate.resolve({ isValid: false, tool: 'qpdf', errors: ['bad 1'], warnings: [] });
+        await expect(openOne).resolves.toMatchObject({ status: 'stale', result: firstBad });
 
         expect(state.workingCopyPath.value).toBeNull();
         expect(state.documentRevisionInfo.value).toBeNull();
@@ -628,7 +628,7 @@ describe('createDocumentOpenFlow', () => {
             contentRevision: number;
             mintedAt: ReturnType<typeof requireEpochMs>;
         }>();
-        const newerValidationGate = Promise.withResolvers<{isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[]}>();
+        const newerValidationGate = Promise.withResolvers<{ isValid: boolean; tool: 'qpdf'; errors: string[]; warnings: string[] }>();
         let slowGetRevCalls = 0;
         mocks.documentFiles.getDocumentRevision.mockImplementation((path: string) => {
             if (path === '/tmp/slow-stale-working.pdf') {
@@ -674,10 +674,10 @@ describe('createDocumentOpenFlow', () => {
             contentRevision: 1,
             mintedAt: requireEpochMs(1),
         });
-        await expect(slowOpen).resolves.toMatchObject({status: 'stale', result: slowStale});
+        await expect(slowOpen).resolves.toMatchObject({ status: 'stale', result: slowStale });
 
-        newerValidationGate.resolve({isValid: false, tool: 'qpdf', errors: ['bad newer'], warnings: []});
-        await expect(newerOpen).resolves.toMatchObject({status: 'failed', error: 'errors.file.invalid'});
+        newerValidationGate.resolve({ isValid: false, tool: 'qpdf', errors: ['bad newer'], warnings: [] });
+        await expect(newerOpen).resolves.toMatchObject({ status: 'failed', error: 'errors.file.invalid' });
         expect(state.workingCopyPath.value).toBeNull();
         expect(state.pdfSrc.value).toBeNull();
     });

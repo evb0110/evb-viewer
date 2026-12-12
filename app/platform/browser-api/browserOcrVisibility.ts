@@ -1,12 +1,12 @@
-import {loadBrowserPdfDocument} from '@app/platform/browser-api/loadBrowserPdfDocument';
-import {getPdfPageWithAbort} from '@app/platform/browser-api/pdfPageAbort';
-import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
-import {getErrorMessage} from '@app/utils/error';
-import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
-import type {IPdfOcrPageTextVisibility, TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
-import {probePdfPageTextAndBoxes} from '@ocr-core/paintedTextBoxes';
+import { loadBrowserPdfDocument } from '@app/platform/browser-api/loadBrowserPdfDocument';
+import { getPdfPageWithAbort } from '@app/platform/browser-api/pdfPageAbort';
+import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
+import { getErrorMessage } from '@app/utils/error';
+import { isBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
+import type { IPdfOcrPageTextVisibility, TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
+import { probePdfPageTextAndBoxes } from '@ocr-core/paintedTextBoxes';
 
 /** Bounded window size for browser visibility requests so large selections stay bounded and partial results are retained. */
 export const BROWSER_OCR_VISIBILITY_BATCH_PAGES = 256;
@@ -72,7 +72,7 @@ export async function readBrowserOcrVisibility(
             warning ??= `Existing-text inspection was unavailable: ${getErrorMessage(error)}`;
         }
     }
-    return warning === undefined ? {visibility} : {visibility, warning};
+    return warning === undefined ? { visibility } : { visibility, warning };
 }
 
 /**
@@ -111,8 +111,8 @@ export async function openBrowserEvbStrippedPdf(
         if (incrementBytes.byteLength === 0) {
             return null;
         }
-        const strippedBlob = new Blob([source, incrementBytes as BlobPart], {type: 'application/pdf'});
-        return await loadBrowserPdfDocument(strippedBlob, {signal});
+        const strippedBlob = new Blob([source, incrementBytes as BlobPart], { type: 'application/pdf' });
+        return await loadBrowserPdfDocument(strippedBlob, { signal });
     } catch {
         throwIfAborted(signal);
         return null;
@@ -129,7 +129,7 @@ export function isRepeatHybridVisibility(pageVisibility: IPdfOcrPageTextVisibili
  */
 export async function openBrowserEvbStrippedPdfForPages(
     source: Blob,
-    pages: readonly {pageNumber: number}[],
+    pages: readonly { pageNumber: number }[],
     visibility: ReadonlyMap<number, IPdfOcrPageTextVisibility>,
     signal: AbortSignal,
 ): Promise<IPdfDocument | null> {

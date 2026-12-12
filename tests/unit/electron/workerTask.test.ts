@@ -1,5 +1,5 @@
 import type * as TFsModule from 'fs';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted<{
     existsSync: ReturnType<typeof vi.fn<(path?: unknown) => boolean>>;
@@ -191,7 +191,7 @@ describe('workerTask', () => {
     });
 
     it.runIf(process.platform !== 'win32')('maps only a whole app.asar path segment to its unpacked worker sibling', async () => {
-        const {resolveUnpackedWorkerPath} = await import('@electron/utils/workerTask');
+        const { resolveUnpackedWorkerPath } = await import('@electron/utils/workerTask');
         const existing = new Set([
             '/Applications/EVB Viewer.app/Contents/Resources/app.asar.unpacked/dist-electron/pdf-text-worker.js',
             '/builds/my-app.asar.unpacked-tools/app.asar.unpacked/dist-electron/pdf-text-worker.js',
@@ -214,7 +214,7 @@ describe('workerTask', () => {
     });
 
     it.runIf(process.platform === 'win32')('maps a Windows app.asar segment to app.asar.unpacked', async () => {
-        const {resolveUnpackedWorkerPath} = await import('@electron/utils/workerTask');
+        const { resolveUnpackedWorkerPath } = await import('@electron/utils/workerTask');
         mocks.existsSync.mockImplementation((path?: unknown) => String(path).includes('app.asar.unpacked'));
 
         expect(resolveUnpackedWorkerPath('C:\\Program Files\\EVB Viewer\\resources\\app.asar\\dist-electron', 'pdf-text-worker.js')).toBe(
@@ -223,12 +223,12 @@ describe('workerTask', () => {
     });
 
     it('normalizes streaming worker constructor errors as startup errors', async () => {
-        const {startStreamingWorkerTask} = await import('@electron/utils/workerTask');
+        const { startStreamingWorkerTask } = await import('@electron/utils/workerTask');
 
         expect(() =>
             startStreamingWorkerTask({
                 workerPath: '/tmp/worker.js',
-                workerData: {ok: true},
+                workerData: { ok: true },
                 invalidPayloadMessage: 'invalid payload',
                 createStartupError: (message) => new Error(`startup: ${message}`),
                 createWorkerExitError: (code) => new Error(`exit: ${code}`),
@@ -240,12 +240,12 @@ describe('workerTask', () => {
         const abortController = new AbortController();
         const abortReason = new Error('stream canceled before start');
         abortController.abort(abortReason);
-        const {startStreamingWorkerTask} = await import('@electron/utils/workerTask');
+        const { startStreamingWorkerTask } = await import('@electron/utils/workerTask');
 
         expect(() =>
             startStreamingWorkerTask({
                 workerPath: '/tmp/worker.js',
-                workerData: {ok: true},
+                workerData: { ok: true },
                 invalidPayloadMessage: 'invalid payload',
                 createStartupError: (message) => new Error(`startup: ${message}`),
                 createWorkerExitError: (code) => new Error(`exit: ${code}`),
@@ -270,12 +270,12 @@ describe('workerTask', () => {
                 source: 'page-ops:crop-worker',
             },
         };
-        const {runResultWorkerTask, WorkerTaskError} = await import('@electron/utils/workerTask');
+        const { runResultWorkerTask, WorkerTaskError } = await import('@electron/utils/workerTask');
 
         try {
             await runResultWorkerTask({
                 workerPath: '/tmp/worker.js',
-                workerData: {ok: true},
+                workerData: { ok: true },
                 invalidPayloadMessage: 'invalid payload',
                 createWorkerExitError: (code) => new Error(`exit: ${code}`),
             });
@@ -297,12 +297,12 @@ describe('workerTask', () => {
         mocks.throwConstructorError = false;
         const abortController = new AbortController();
         const abortReason = new Error('user canceled task');
-        const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-        const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
+        const { runResultWorkerTask } = await import('@electron/utils/workerTask');
+        const { getUnprovenNativeTerminationDetail } = await import('@electron/utils/nativeTerminationProof');
 
         const taskPromise = runResultWorkerTask({
             workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
+            workerData: { ok: true },
             invalidPayloadMessage: 'invalid payload',
             createWorkerExitError: (code) => new Error(`exit: ${code}`),
             signal: abortController.signal,
@@ -329,12 +329,12 @@ describe('workerTask', () => {
         mocks.throwConstructorError = false;
         const abortController = new AbortController();
         const abortReason = new Error('navigation canceled task');
-        const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-        const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
+        const { runResultWorkerTask } = await import('@electron/utils/workerTask');
+        const { getUnprovenNativeTerminationDetail } = await import('@electron/utils/nativeTerminationProof');
 
         const taskPromise = runResultWorkerTask({
             workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
+            workerData: { ok: true },
             invalidPayloadMessage: 'invalid payload',
             createWorkerExitError: (code) => new Error(`exit: ${code}`),
             signal: abortController.signal,
@@ -359,11 +359,11 @@ describe('workerTask', () => {
         mocks.terminateResult = () => terminated.promise;
         const abortController = new AbortController();
         const abortReason = new Error('working copy is closing');
-        const {runResultWorkerTask} = await import('@electron/utils/workerTask');
+        const { runResultWorkerTask } = await import('@electron/utils/workerTask');
 
         const taskPromise = runResultWorkerTask({
             workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
+            workerData: { ok: true },
             invalidPayloadMessage: 'invalid payload',
             createWorkerExitError: (code) => new Error(`exit: ${code}`),
             signal: abortController.signal,
@@ -404,16 +404,16 @@ describe('workerTask', () => {
         mocks.terminateResult = () => new Promise<number>(() => {});
         const abortController = new AbortController();
         const abortReason = new Error('working copy is closing');
-        const {runResultWorkerTask, WORKER_TERMINATION_ESCALATION_INTERVAL_MS, WORKER_TERMINATION_ESCALATION_LIMIT} =
+        const { runResultWorkerTask, WORKER_TERMINATION_ESCALATION_INTERVAL_MS, WORKER_TERMINATION_ESCALATION_LIMIT } =
             await import('@electron/utils/workerTask');
 
         const taskPromise = runResultWorkerTask({
             workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
+            workerData: { ok: true },
             invalidPayloadMessage: 'invalid payload',
             createWorkerExitError: (code) => new Error(`exit: ${code}`),
             signal: abortController.signal,
-            createCancelMessage: () => ({type: 'cancel'}),
+            createCancelMessage: () => ({ type: 'cancel' }),
             cooperativeCancelDelayMs: 5,
         });
         let settled = false;
@@ -459,15 +459,15 @@ describe('workerTask', () => {
         mocks.terminateResult = () => Promise.reject(new Error('terminate failed'));
         const abortController = new AbortController();
         const abortReason = new Error('working copy is closing');
-        const {runResultWorkerTask} = await import('@electron/utils/workerTask');
+        const { runResultWorkerTask } = await import('@electron/utils/workerTask');
 
         const taskPromise = runResultWorkerTask({
             workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
+            workerData: { ok: true },
             invalidPayloadMessage: 'invalid payload',
             createWorkerExitError: (code) => new Error(`exit: ${code}`),
             signal: abortController.signal,
-            createCancelMessage: () => ({type: 'cancel'}),
+            createCancelMessage: () => ({ type: 'cancel' }),
             cooperativeCancelDelayMs: 5,
         });
         let settled = false;
@@ -501,18 +501,18 @@ describe('workerTask', () => {
         mocks.nextMessage = {
             type: 'result',
             ok: true,
-            data: {done: true},
+            data: { done: true },
         };
-        const {runResultWorkerTask} = await import('@electron/utils/workerTask');
+        const { runResultWorkerTask } = await import('@electron/utils/workerTask');
 
         await expect(
             runResultWorkerTask({
                 workerPath: '/tmp/worker.js',
-                workerData: {ok: true},
+                workerData: { ok: true },
                 invalidPayloadMessage: 'invalid payload',
                 createWorkerExitError: (code) => new Error(`exit: ${code}`),
             }),
-        ).resolves.toEqual({done: true});
+        ).resolves.toEqual({ done: true });
 
         // The task stopped listening, but the worker is still unwinding. An
         // 'error' with no listener is rethrown by Node into the main process.
@@ -536,11 +536,11 @@ describe('workerTask', () => {
                 source: 'scan-cleanup',
             },
         };
-        const {getWorkerTaskFailureReceipt, runResultWorkerTask} = await import('@electron/utils/workerTask');
+        const { getWorkerTaskFailureReceipt, runResultWorkerTask } = await import('@electron/utils/workerTask');
 
         const error = await runResultWorkerTask({
             workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
+            workerData: { ok: true },
             invalidPayloadMessage: 'invalid payload',
             createWorkerExitError: (code) => new Error(`exit: ${code}`),
         }).catch((cause: unknown) => cause);
@@ -550,7 +550,7 @@ describe('workerTask', () => {
             {
                 level: 'error',
                 message: 'Worker reported failure',
-                data: expect.objectContaining({error: 'node helper failed'}),
+                data: expect.objectContaining({ error: 'node helper failed' }),
             },
         ]);
     });
@@ -560,15 +560,16 @@ describe('workerTask', () => {
     // is the only link that carries it across, so it is asserted on both sides.
     it('carries an unproven native termination across the worker result frame', async () => {
         mocks.throwConstructorError = false;
-        const {createWorkerTaskErrorFrame, runResultWorkerTask} = await import('@electron/utils/workerTask');
-        const {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} = await import('@electron/utils/nativeTerminationProof');
+        const { createWorkerTaskErrorFrame, runResultWorkerTask } = await import('@electron/utils/workerTask');
+        const { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } =
+            await import('@electron/utils/nativeTerminationProof');
 
         const detail = 'node helper process tree (pid=4242) was not proven dead within 3500ms of termination';
         // What the worker thread posts after its sidecar could not confirm the
         // death of the Poppler tree it spawned.
         const workerFrame = createWorkerTaskErrorFrame(
             markUnprovenNativeTermination(new DOMException('Canceled scan cleanup detection', 'AbortError'), detail),
-            {source: 'scan-cleanup'},
+            { source: 'scan-cleanup' },
         );
         expect(workerFrame.terminationUnproven).toBe(detail);
         mocks.nextMessage = {
@@ -582,7 +583,7 @@ describe('workerTask', () => {
 
         const error = await runResultWorkerTask({
             workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
+            workerData: { ok: true },
             invalidPayloadMessage: 'invalid payload',
             createWorkerExitError: (code) => new Error(`exit: ${code}`),
         }).catch((cause: unknown) => cause);
@@ -600,16 +601,16 @@ describe('workerTask', () => {
         const abortController = new AbortController();
         const abortReason = new Error('working copy is closing');
         const detail = 'node helper process tree (pid=4242) was not proven dead within 3500ms of termination';
-        const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-        const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
+        const { runResultWorkerTask } = await import('@electron/utils/workerTask');
+        const { getUnprovenNativeTerminationDetail } = await import('@electron/utils/nativeTerminationProof');
 
         const taskPromise = runResultWorkerTask({
             workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
+            workerData: { ok: true },
             invalidPayloadMessage: 'invalid payload',
             createWorkerExitError: (code) => new Error(`exit: ${code}`),
             signal: abortController.signal,
-            createCancelMessage: () => ({type: 'cancel'}),
+            createCancelMessage: () => ({ type: 'cancel' }),
             cooperativeCancelDelayMs: 5_000,
         });
 
@@ -642,16 +643,16 @@ describe('workerTask', () => {
         mocks.throwConstructorError = false;
         const abortController = new AbortController();
         const abortReason = new Error('working copy is closing');
-        const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-        const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
+        const { runResultWorkerTask } = await import('@electron/utils/workerTask');
+        const { getUnprovenNativeTerminationDetail } = await import('@electron/utils/nativeTerminationProof');
 
         const taskPromise = runResultWorkerTask({
             workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
+            workerData: { ok: true },
             invalidPayloadMessage: 'invalid payload',
             createWorkerExitError: (code) => new Error(`exit: ${code}`),
             signal: abortController.signal,
-            createCancelMessage: () => ({type: 'cancel'}),
+            createCancelMessage: () => ({ type: 'cancel' }),
             cooperativeCancelDelayMs: 5_000,
         });
 
@@ -681,16 +682,16 @@ describe('workerTask', () => {
         mocks.throwConstructorError = false;
         const abortController = new AbortController();
         const abortReason = new Error('working copy is closing');
-        const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-        const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
+        const { runResultWorkerTask } = await import('@electron/utils/workerTask');
+        const { getUnprovenNativeTerminationDetail } = await import('@electron/utils/nativeTerminationProof');
 
         const taskPromise = runResultWorkerTask({
             workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
+            workerData: { ok: true },
             invalidPayloadMessage: 'invalid payload',
             createWorkerExitError: (code) => new Error(`exit: ${code}`),
             signal: abortController.signal,
-            createCancelMessage: () => ({type: 'cancel'}),
+            createCancelMessage: () => ({ type: 'cancel' }),
             cooperativeCancelDelayMs: 5_000,
         });
         const settled = taskPromise.catch((cause: unknown) => cause);
@@ -724,7 +725,7 @@ describe('workerTask', () => {
         };
 
         async function runUnderLease(task: (onTerminationProof: (proof: Promise<boolean>) => void) => Promise<unknown>) {
-            const {JobBroker} = await import('@electron/resources/jobBroker');
+            const { JobBroker } = await import('@electron/resources/jobBroker');
             const broker = new JobBroker(LEASE);
             const outcome = broker
                 .run(
@@ -735,7 +736,7 @@ describe('workerTask', () => {
                         memoryAdmissionTimeoutMs: null,
                         resources: LEASE,
                     },
-                    ({onTerminationProof}) => task(onTerminationProof),
+                    ({ onTerminationProof }) => task(onTerminationProof),
                 )
                 .catch((cause: unknown) => cause);
             return {
@@ -747,21 +748,21 @@ describe('workerTask', () => {
         it('keeps the lease of a force-terminated worker even when the abort reason was already unproven', async () => {
             vi.useFakeTimers();
             mocks.throwConstructorError = false;
-            const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-            const {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} =
+            const { runResultWorkerTask } = await import('@electron/utils/workerTask');
+            const { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } =
                 await import('@electron/utils/nativeTerminationProof');
             const jobAbort = new AbortController();
             // A sibling's child outlived its kill and stopped the shared job.
             const siblingReason = markUnprovenNativeTermination(new Error('sibling not proven dead'), 'sibling alive');
 
-            const {broker, outcome} = await runUnderLease((onTerminationProof) =>
+            const { broker, outcome } = await runUnderLease((onTerminationProof) =>
                 runResultWorkerTask({
                     workerPath: '/tmp/worker.js',
-                    workerData: {ok: true},
+                    workerData: { ok: true },
                     invalidPayloadMessage: 'invalid payload',
                     createWorkerExitError: (code) => new Error(`exit: ${code}`),
                     signal: jobAbort.signal,
-                    createCancelMessage: () => ({type: 'cancel'}),
+                    createCancelMessage: () => ({ type: 'cancel' }),
                     cooperativeCancelDelayMs: 5_000,
                     onTerminationProof,
                 }),
@@ -776,29 +777,30 @@ describe('workerTask', () => {
             expect(getUnprovenNativeTerminationDetail(await outcome)).toBeDefined();
             expect(broker.getSnapshot()).toMatchObject({
                 active: 1,
-                used: {nativeProcesses: 1},
+                used: { nativeProcesses: 1 },
             });
         });
 
         it('keeps the lease of a worker whose cancel reply makes the decoder throw', async () => {
             mocks.throwConstructorError = false;
-            const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-            const {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} =
+            const { runResultWorkerTask } = await import('@electron/utils/workerTask');
+            const { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } =
                 await import('@electron/utils/nativeTerminationProof');
             const jobAbort = new AbortController();
             const siblingReason = markUnprovenNativeTermination(new Error('sibling not proven dead'), 'sibling alive');
 
-            const {broker, outcome} = await runUnderLease((onTerminationProof) =>
+            const { broker, outcome } = await runUnderLease((onTerminationProof) =>
                 runResultWorkerTask({
                     workerPath: '/tmp/worker.js',
-                    workerData: {ok: true},
+                    workerData: { ok: true },
                     invalidPayloadMessage: 'invalid payload',
                     createWorkerExitError: (code) => new Error(`exit: ${code}`),
                     // As the conformance decoder does on a cloned reply whose
                     // `saveRestrictions` is not an array.
-                    decodeResult: (data) => ((data as {saveRestrictions: {every: () => boolean}}).saveRestrictions.every() ? data : null),
+                    decodeResult: (data) =>
+                        (data as { saveRestrictions: { every: () => boolean } }).saveRestrictions.every() ? data : null,
                     signal: jobAbort.signal,
-                    createCancelMessage: () => ({type: 'cancel'}),
+                    createCancelMessage: () => ({ type: 'cancel' }),
                     cooperativeCancelDelayMs: 5_000,
                     onTerminationProof,
                 }),
@@ -808,26 +810,26 @@ describe('workerTask', () => {
             mocks.workerRecords[0]!.emit('message', {
                 type: 'result',
                 ok: true,
-                data: {saveRestrictions: {every: 'not callable'}},
+                data: { saveRestrictions: { every: 'not callable' } },
             });
 
             expect(getUnprovenNativeTerminationDetail(await outcome)).toBeDefined();
             expect(mocks.workerRecords[0]!.terminateCalls).toBe(1);
             expect(broker.getSnapshot()).toMatchObject({
                 active: 1,
-                used: {nativeProcesses: 1},
+                used: { nativeProcesses: 1 },
             });
         });
 
         it('keeps the lease of a worker that crashed after starting, whatever its exit error says', async () => {
             mocks.throwConstructorError = false;
-            const {runResultWorkerTask} = await import('@electron/utils/workerTask');
-            const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
+            const { runResultWorkerTask } = await import('@electron/utils/workerTask');
+            const { getUnprovenNativeTerminationDetail } = await import('@electron/utils/nativeTerminationProof');
 
-            const {broker, outcome} = await runUnderLease((onTerminationProof) =>
+            const { broker, outcome } = await runUnderLease((onTerminationProof) =>
                 runResultWorkerTask({
                     workerPath: '/tmp/worker.js',
-                    workerData: {ok: true},
+                    workerData: { ok: true },
                     invalidPayloadMessage: 'invalid payload',
                     // A plain factory, as a generic owner writes it.
                     createWorkerExitError: (code) => new Error(`exit: ${code}`),
@@ -839,11 +841,11 @@ describe('workerTask', () => {
             mocks.workerRecords[0]!.emit('exit', 3);
 
             const error = await outcome;
-            expect(error).toMatchObject({message: 'exit: 3'});
+            expect(error).toMatchObject({ message: 'exit: 3' });
             expect(getUnprovenNativeTerminationDetail(error)).toContain('stopped without settling');
             expect(broker.getSnapshot()).toMatchObject({
                 active: 1,
-                used: {nativeProcesses: 1},
+                used: { nativeProcesses: 1 },
             });
         });
     });
@@ -856,16 +858,16 @@ describe('workerTask', () => {
             error: 'node helper failed',
             errorFrame: {
                 message: 'node helper failed',
-                terminationUnproven: {detail: 'not a string'},
+                terminationUnproven: { detail: 'not a string' },
             },
         };
-        const {runResultWorkerTask} = await import('@electron/utils/workerTask');
+        const { runResultWorkerTask } = await import('@electron/utils/workerTask');
 
         // A frame that fails validation invalidates the complete result rather
         // than letting the untyped fallback message hide a protocol error.
         const error = await runResultWorkerTask({
             workerPath: '/tmp/worker.js',
-            workerData: {ok: true},
+            workerData: { ok: true },
             invalidPayloadMessage: 'invalid payload',
             createWorkerExitError: (code) => new Error(`exit: ${code}`),
         }).catch((cause: unknown) => cause);
@@ -874,17 +876,17 @@ describe('workerTask', () => {
     });
 
     it('omits uncloneable details so the error frame still survives structured clone', async () => {
-        const {createWorkerTaskErrorFrame} = await import('@electron/utils/workerTask');
-        const {markUnprovenNativeTermination} = await import('@electron/utils/nativeTerminationProof');
+        const { createWorkerTaskErrorFrame } = await import('@electron/utils/workerTask');
+        const { markUnprovenNativeTermination } = await import('@electron/utils/nativeTerminationProof');
         const workerError = markUnprovenNativeTermination(
             Object.assign(new Error('disk error'), {
                 code: 'EIO',
-                details: {describe: () => 'disk error'},
+                details: { describe: () => 'disk error' },
             }),
             'child pid 99 still alive',
         );
 
-        const frame = createWorkerTaskErrorFrame(workerError, {source: 'image-export:tiff-combine-worker'});
+        const frame = createWorkerTaskErrorFrame(workerError, { source: 'image-export:tiff-combine-worker' });
         expect(frame).toEqual({
             message: 'disk error',
             name: 'Error',
@@ -908,12 +910,12 @@ describe('workerTask', () => {
                 code: '',
             },
         };
-        const {runResultWorkerTask} = await import('@electron/utils/workerTask');
+        const { runResultWorkerTask } = await import('@electron/utils/workerTask');
 
         await expect(
             runResultWorkerTask({
                 workerPath: '/tmp/worker.js',
-                workerData: {ok: true},
+                workerData: { ok: true },
                 invalidPayloadMessage: 'invalid payload',
                 createWorkerExitError: (code) => new Error(`exit: ${code}`),
             }),
@@ -924,9 +926,9 @@ describe('workerTask', () => {
         'surfaces the native owner runtime hook on %s',
         async (mode) => {
             mocks.throwConstructorError = false;
-            const {markUnprovenNativeTermination, getUnprovenNativeTerminationDetail} =
+            const { markUnprovenNativeTermination, getUnprovenNativeTerminationDetail } =
                 await import('@electron/utils/nativeTerminationProof');
-            const {runResultWorkerTask} = await import('@electron/utils/workerTask');
+            const { runResultWorkerTask } = await import('@electron/utils/workerTask');
             const marked = markUnprovenNativeTermination(new Error('native owner crashed'), 'native descendants unknown');
             const task = runResultWorkerTask({
                 workerPath: '/tmp/worker.js',
@@ -940,7 +942,7 @@ describe('workerTask', () => {
             await Promise.resolve();
             const worker = mocks.workerRecords[0]!;
             if (mode === 'invalid-payload') {
-                worker.emit('message', {type: 'unexpected'});
+                worker.emit('message', { type: 'unexpected' });
             } else if (mode === 'invalid-result') {
                 worker.emit('message', {
                     type: 'result',

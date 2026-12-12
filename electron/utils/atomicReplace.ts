@@ -1,17 +1,17 @@
-import {randomBytes} from 'node:crypto';
-import {chmod, link, lstat, open, readFile, copyFile, rename, stat, unlink, writeFile} from 'fs/promises';
-import {dirname, join} from 'path';
-import {isErrnoException} from '@contracts/runtimeGuards';
-import {isNoHardLinkError} from '@electron/utils/isNoHardLinkError';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {assertNoSymlinkPathSegments} from '@electron/file-access/assertNoSymlinkPathSegments';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {markActiveWorkingCopyMutationCommitStarted} from '@electron/file-access/workingCopyMutationCommitSignal';
-import {assertPathMatchesSaveWitnessSnapshot, capturePathSaveWitness} from '@electron/file-access/originalPathSaveWitness';
-import type {IOriginalPathSaveJournalSnapshot} from '@electron/file-access/originalPathSnapshot';
-import {fsyncDirectory, fsyncFile as fsyncPath} from '@electron/utils/fsyncPath';
-import {isSameFile} from '@electron/utils/fileIdentity';
+import { randomBytes } from 'node:crypto';
+import { chmod, link, lstat, open, readFile, copyFile, rename, stat, unlink, writeFile } from 'fs/promises';
+import { dirname, join } from 'path';
+import { isErrnoException } from '@contracts/runtimeGuards';
+import { isNoHardLinkError } from '@electron/utils/isNoHardLinkError';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { assertNoSymlinkPathSegments } from '@electron/file-access/assertNoSymlinkPathSegments';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { markActiveWorkingCopyMutationCommitStarted } from '@electron/file-access/workingCopyMutationCommitSignal';
+import { assertPathMatchesSaveWitnessSnapshot, capturePathSaveWitness } from '@electron/file-access/originalPathSaveWitness';
+import type { IOriginalPathSaveJournalSnapshot } from '@electron/file-access/originalPathSnapshot';
+import { fsyncDirectory, fsyncFile as fsyncPath } from '@electron/utils/fsyncPath';
+import { isSameFile } from '@electron/utils/fileIdentity';
 
 const logger = createLogger('atomicReplace');
 const ATOMIC_REPLACE_JOURNAL_VERSION = 1;
@@ -192,7 +192,7 @@ async function readWindowsAtomicReplaceJournal(destinationPath: string, retryOpt
         if (isErrnoException(error) && error.code === 'ENOENT') {
             return undefined;
         }
-        throw new Error(`Windows atomic replace journal is unreadable: ${path}`, {cause: error});
+        throw new Error(`Windows atomic replace journal is unreadable: ${path}`, { cause: error });
     }
     if (
         !value ||
@@ -211,7 +211,7 @@ async function readWindowsAtomicReplaceJournal(destinationPath: string, retryOpt
 
 export async function recoverWindowsAtomicReplace(
     destinationPath: string,
-    options: {windowsRetry?: IWindowsRetryOptions | undefined} = {},
+    options: { windowsRetry?: IWindowsRetryOptions | undefined } = {},
 ): Promise<boolean> {
     const retryOptions = options.windowsRetry;
     const journal = await readWindowsAtomicReplaceJournal(destinationPath, retryOptions);
@@ -244,7 +244,7 @@ export async function recoverWindowsAtomicReplace(
                 if (currentBackupState !== 'regular-file') {
                     throw new Error(`Windows atomic replace recovery could not inspect backup "${journal.backupPath}"`);
                 }
-                await assertPathMatchesSaveWitnessSnapshot(journal.backupPath, journal.destinationSnapshot, {contentOnly: true});
+                await assertPathMatchesSaveWitnessSnapshot(journal.backupPath, journal.destinationSnapshot, { contentOnly: true });
             }
             // The destination holds the recorded new file (renamed into place; when
             // <= 192 KiB the 3x64 KiB sample covers 100% of bytes so FAT32 inode
@@ -255,7 +255,7 @@ export async function recoverWindowsAtomicReplace(
             if (!linkedFromBackup) {
                 await assertPathMatchesSaveWitnessSnapshot(destinationPath, journal.sourceSnapshot, {
                     allowBackupMetadataChange: true,
-                    ...(sourceFullySampled ? {ignoreIdentity: true} : {}),
+                    ...(sourceFullySampled ? { ignoreIdentity: true } : {}),
                 })
                     .catch(() =>
                         assertPathMatchesSaveWitnessSnapshot(destinationPath, journal.destinationSnapshot, {
@@ -287,9 +287,9 @@ export async function recoverWindowsAtomicReplace(
         throw new Error(`Windows atomic replace recovery is missing its owned backup for "${destinationPath}"`);
     }
     // Validate the backup witness before restoring it into a missing destination.
-    await assertPathMatchesSaveWitnessSnapshot(journal.backupPath, journal.destinationSnapshot, {contentOnly: true});
-    await moveFileToMissingPath(journal.backupPath, destinationPath, {windowsRetry: retryOptions});
-    await assertPathMatchesSaveWitnessSnapshot(destinationPath, journal.destinationSnapshot, {contentOnly: true});
+    await assertPathMatchesSaveWitnessSnapshot(journal.backupPath, journal.destinationSnapshot, { contentOnly: true });
+    await moveFileToMissingPath(journal.backupPath, destinationPath, { windowsRetry: retryOptions });
+    await assertPathMatchesSaveWitnessSnapshot(destinationPath, journal.destinationSnapshot, { contentOnly: true });
     await retryOnWindowsTransientLock(() => unlink(atomicReplaceJournalPath(destinationPath)), retryOptions);
     return true;
 }
@@ -313,7 +313,7 @@ export function makeSiblingTempPath(targetPath: string) {
 export async function moveFileToMissingPath(
     sourcePath: string,
     destinationPath: string,
-    options: {windowsRetry?: IWindowsRetryOptions | undefined; ignoreSourceUnlinkError?: boolean} = {},
+    options: { windowsRetry?: IWindowsRetryOptions | undefined; ignoreSourceUnlinkError?: boolean } = {},
 ) {
     const retryOptions = options.windowsRetry;
     try {
@@ -332,7 +332,7 @@ export async function moveFileToMissingPath(
                 throw lookupError;
             });
             if (destination) {
-                throw Object.assign(new Error(`File exists: ${destinationPath}`), {code: 'EEXIST'});
+                throw Object.assign(new Error(`File exists: ${destinationPath}`), { code: 'EEXIST' });
             }
             await rename(sourcePath, destinationPath);
         }, retryOptions);
@@ -388,7 +388,7 @@ async function prepareReplacement(
                 if (((await stat(srcTemp)).mode & ~mode & 0o777) !== 0) {
                     throw error;
                 }
-                logger.warn('Could not keep file permissions', {destination: dst, errorMessage: getErrorMessage(error)});
+                logger.warn('Could not keep file permissions', { destination: dst, errorMessage: getErrorMessage(error) });
             });
         }
         await handle?.sync();
@@ -415,10 +415,10 @@ export async function atomicReplace(
     assertNoSymlinkPathSegments(srcTemp);
     assertNoSymlinkPathSegments(dst);
     const retryOptions = options.windowsRetry;
-    const postDisplacementRetry = retryOptions?.budget ? {...retryOptions, budget: undefined} : retryOptions;
+    const postDisplacementRetry = retryOptions?.budget ? { ...retryOptions, budget: undefined } : retryOptions;
     const platform = retryOptions?.platform ?? process.platform;
     if (platform === 'win32') {
-        await recoverWindowsAtomicReplace(dst, {windowsRetry: postDisplacementRetry});
+        await recoverWindowsAtomicReplace(dst, { windowsRetry: postDisplacementRetry });
     }
     const durable = options.durable !== false;
     const preDisplacementBudget = getRetryBudget(retryOptions);
@@ -433,7 +433,7 @@ export async function atomicReplace(
         const backupPath = options.destinationBackupPath;
         assertNoSymlinkPathSegments(backupPath);
         if (platform !== 'win32' && (await options.exchange?.(srcTemp, dst))) {
-            await moveFileToMissingPath(srcTemp, backupPath, {windowsRetry: postDisplacementRetry});
+            await moveFileToMissingPath(srcTemp, backupPath, { windowsRetry: postDisplacementRetry });
             await fsyncPath(backupPath);
             await fsyncParentDirectory(dst);
             return;
@@ -445,7 +445,7 @@ export async function atomicReplace(
             preDisplacementBudget,
         );
         await fsyncPath(backupPath);
-        await moveFileToMissingPath(srcTemp, dst, {windowsRetry: postDisplacementRetry});
+        await moveFileToMissingPath(srcTemp, dst, { windowsRetry: postDisplacementRetry });
         await fsyncParentDirectory(dst);
         return;
     }
@@ -477,7 +477,7 @@ export async function atomicReplace(
             throw error;
         }
         const backupPath = `${dst}.bak-${randomSuffix()}`;
-        const preDisplacementRetry = {...retryOptions, budget: preDisplacementBudget};
+        const preDisplacementRetry = { ...retryOptions, budget: preDisplacementBudget };
         await writeJsonAtomic(
             atomicReplaceJournalPath(dst),
             {
@@ -488,7 +488,7 @@ export async function atomicReplace(
                 destinationSnapshot: destinationWitness.getSnapshotForJournal(),
                 sourceSnapshot: sourceWitness.getSnapshotForJournal(),
             } satisfies IWindowsAtomicReplaceJournal,
-            {markMutationCommitStarted: false, windowsRetry: preDisplacementRetry},
+            { markMutationCommitStarted: false, windowsRetry: preDisplacementRetry },
         );
 
         try {
@@ -517,7 +517,7 @@ export async function atomicReplace(
                 throw promotionError;
             } else {
                 try {
-                    await recoverWindowsAtomicReplace(dst, {windowsRetry: postDisplacementRetry});
+                    await recoverWindowsAtomicReplace(dst, { windowsRetry: postDisplacementRetry });
                 } catch (restoreError) {
                     const receipt = logger.error(
                         'Failed to restore backup after atomic replace failure',
@@ -525,7 +525,7 @@ export async function atomicReplace(
                             code: 'MAIN_ATOMIC_REPLACE_RESTORE_FAILED',
                             cause: restoreError,
                         },
-                        {errorMessage: getErrorMessage(restoreError)},
+                        { errorMessage: getErrorMessage(restoreError) },
                     );
                     throw attachFailureReceipt(await createRestoreFailureError(dst, backupPath, promotionError, restoreError), receipt);
                 }
@@ -543,7 +543,7 @@ export async function atomicReplace(
             if (isErrnoException(cleanupError) && cleanupError.code === 'ENOENT') {
                 backupRemoved = true;
             } else {
-                logger.warn('Failed to remove atomic replace backup', {backupPath, errorMessage: getErrorMessage(cleanupError)});
+                logger.warn('Failed to remove atomic replace backup', { backupPath, errorMessage: getErrorMessage(cleanupError) });
             }
         }
         if (backupRemoved) {

@@ -1,7 +1,7 @@
-import {describe, expect, it} from 'vitest';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import {getAnnotationCommentPreviewText, matchesCommentQuery, splitByQueryMatches} from '@app/utils/pdfAnnotationComments';
-import {requireEpochMs} from '@contracts/timestamps';
+import { describe, expect, it } from 'vitest';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import { getAnnotationCommentPreviewText, matchesCommentQuery, splitByQueryMatches } from '@app/utils/pdfAnnotationComments';
+import { requireEpochMs } from '@contracts/timestamps';
 
 function createComment(overrides: Partial<IAnnotationCommentSummary> = {}): IAnnotationCommentSummary {
     return {

@@ -1,24 +1,24 @@
 // @vitest-environment happy-dom
 
-import {createRequire} from 'node:module';
-import {runInThisContext} from 'node:vm';
-import {build} from 'esbuild';
+import { createRequire } from 'node:module';
+import { runInThisContext } from 'node:vm';
+import { build } from 'esbuild';
 import AppFailureToastDescription from '@app/components/AppFailureToastDescription.vue';
-import {FULL_SCAN_CLEANUP_SUPPORT} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
-import {beforeEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {computed, createApp, nextTick, ref} from 'vue';
-import type {TJobId} from '@contracts/shared';
-import {requireJobId} from '@contracts/shared';
-import {requireEpochMs} from '@contracts/timestamps';
-import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import type {IScanCleanupCapability, IScanCleanupOptions, TScanCleanupJobState} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import type {IFailureToastTarget} from '@app/composables/useFailureToast';
-import type {TScanCleanupJobClosure} from '@contracts/scan-cleanup/ipc';
-import type {TTranslateFn} from '@i18n-app';
-import {toastDescriptionContaining} from '@tests/helpers/toastDescription';
+import { FULL_SCAN_CLEANUP_SUPPORT } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { computed, createApp, nextTick, ref } from 'vue';
+import type { TJobId } from '@contracts/shared';
+import { requireJobId } from '@contracts/shared';
+import { requireEpochMs } from '@contracts/timestamps';
+import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import type { IScanCleanupCapability, IScanCleanupOptions, TScanCleanupJobState } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureToastTarget } from '@app/composables/useFailureToast';
+import type { TScanCleanupJobClosure } from '@contracts/scan-cleanup/ipc';
+import type { TTranslateFn } from '@i18n-app';
+import { toastDescriptionContaining } from '@tests/helpers/toastDescription';
 
-const capability = vi.hoisted(() => ({value: null as IScanCleanupCapability | null}));
+const capability = vi.hoisted(() => ({ value: null as IScanCleanupCapability | null }));
 const diagnosticMocks = vi.hoisted(() => ({
     failure: {
         eventId: '0123456789abcdef0123456789abcdef',
@@ -37,7 +37,7 @@ vi.mock('@app/utils/browserLogger', () => ({
     },
 }));
 
-vi.mock('@app/utils/getScanCleanupCapability', () => ({getScanCleanupCapability: () => capability.value}));
+vi.mock('@app/utils/getScanCleanupCapability', () => ({ getScanCleanupCapability: () => capability.value }));
 
 function progress(processedCount = 0, totalPages = 4) {
     return {
@@ -45,7 +45,7 @@ function progress(processedCount = 0, totalPages = 4) {
         completedUnits: processedCount,
         totalUnits: totalPages,
         percent: (processedCount / totalPages) * 100,
-        completedPageNumbers: Array.from({length: processedCount}, (_, index) => index + 1),
+        completedPageNumbers: Array.from({ length: processedCount }, (_, index) => index + 1),
     };
 }
 
@@ -78,7 +78,7 @@ function createScanCleanupOptions(): IScanCleanupOptions {
     };
 }
 
-type TCompletedState = Extract<TScanCleanupJobState, {status: 'completed'}>;
+type TCompletedState = Extract<TScanCleanupJobState, { status: 'completed' }>;
 
 function completedState(
     jobId: string,
@@ -173,7 +173,7 @@ function coordinatorDeps(
         createCompletedOutputSaveAs: vi.fn(() => async () => undefined),
         t: translate,
         locale: () => 'en',
-        toast: {add: vi.fn()},
+        toast: { add: vi.fn() },
         ...overrides,
     };
 }
@@ -197,7 +197,7 @@ function completedOutputJournal(initial: readonly TDocumentRef[]) {
 async function loadClientCoordinator() {
     // Nuxt defines import.meta.client in the renderer build. The unit project
     // leaves it undefined, bypassing the sessionStorage recovery path.
-    const {outputFiles} = await build({
+    const { outputFiles } = await build({
         entryPoints: ['app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator.ts'],
         tsconfig: 'tsconfig.base.json',
         bundle: true,
@@ -210,13 +210,13 @@ async function loadClientCoordinator() {
             '@app/utils/browserLogger',
             '@app/utils/platform',
         ],
-        define: {'import.meta.client': 'true'},
-        banner: {js: 'const { computed, reactive, effectScope, toRaw, watch } = require("vue");'},
+        define: { 'import.meta.client': 'true' },
+        banner: { js: 'const { computed, reactive, effectScope, toRaw, watch } = require("vue");' },
     });
     const nodeRequire = createRequire(import.meta.url);
     const dependencies = new Map<string, unknown>([
         ['@app/components/AppFailureToastDescription.vue', AppFailureToastDescription],
-        ['@app/utils/getScanCleanupCapability', {getScanCleanupCapability: () => capability.value}],
+        ['@app/utils/getScanCleanupCapability', { getScanCleanupCapability: () => capability.value }],
         [
             '@app/utils/browserLogger',
             {
@@ -226,9 +226,9 @@ async function loadClientCoordinator() {
                 },
             },
         ],
-        ['@app/utils/platform', {isDesktopPlatformActive: () => false}],
+        ['@app/utils/platform', { isDesktopPlatformActive: () => false }],
     ]);
-    const module = {exports: {}};
+    const module = { exports: {} };
     const load = runInThisContext(`(function (module, require) { ${outputFiles[0]!.text}\n })`);
     load(module, (id: string) => dependencies.get(id) ?? nodeRequire(id));
     return module.exports as typeof import('@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator');
@@ -272,7 +272,7 @@ describe('scan cleanup run coordinator', () => {
         capability.value = bridge;
         const coordinator = await import('@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator');
         const opened: string[] = [];
-        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'Date']});
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
         const dispose = coordinator.installScanCleanupRunCoordinator(
             coordinatorDeps({
                 openGeneratedPdf: async (path) => {
@@ -320,7 +320,7 @@ describe('scan cleanup run coordinator', () => {
                 removeItem: (key: string) => storage.delete(key),
             });
             const opened: string[] = [];
-            vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'Date']});
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
             const dispose = coordinator.installScanCleanupRunCoordinator(
                 coordinatorDeps({
                     openGeneratedPdf: async (path) => {
@@ -385,7 +385,7 @@ describe('scan cleanup run coordinator', () => {
             await expect(openStarted.promise).resolves.toBe(terminal.outputPdfPath);
             expect(coordinator.isScanCleanupRunning.value).toBe(true);
 
-            emit({jobId: terminal.jobId, status});
+            emit({ jobId: terminal.jobId, status });
 
             expect(coordinator.scanCleanupRun.jobState).toEqual(terminal);
             expect(coordinator.scanCleanupRun.activeJobId).toBe(terminal.jobId);
@@ -479,7 +479,7 @@ describe('scan cleanup run coordinator', () => {
         expect(capability.value!.start).toHaveBeenCalledOnce();
         expect(coordinator.isScanCleanupRunning.value).toBe(true);
 
-        pendingStart.resolve({...startResult('single-flight-job', '/managed/single-flight.pdf')});
+        pendingStart.resolve({ ...startResult('single-flight-job', '/managed/single-flight.pdf') });
         await expect(first).resolves.toEqual(await second);
         expect(capability.value!.start).toHaveBeenCalledOnce();
     });
@@ -507,7 +507,7 @@ describe('scan cleanup run coordinator', () => {
         } satisfies IScanCleanupCapability;
         capability.value = pendingCapability;
         const coordinator = await import('@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator');
-        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({openGeneratedPdf}));
+        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({ openGeneratedPdf }));
         try {
             await vi.waitFor(() => expect(acknowledgeCompletedOutputs).toHaveBeenCalledWith(['/managed/recovered.pdf']));
         } finally {
@@ -548,7 +548,7 @@ describe('scan cleanup run coordinator', () => {
                     oldOpens.set(path, signal);
                     return path === blockedPath ? blockedOpen.promise : Promise.resolve(true);
                 },
-                toast: {add: oldToast},
+                toast: { add: oldToast },
             }),
         );
         const replacementOpen = Promise.withResolvers<boolean>();
@@ -572,7 +572,7 @@ describe('scan cleanup run coordinator', () => {
             disposeReplacement = coordinator.installScanCleanupRunCoordinator(
                 coordinatorDeps({
                     openGeneratedPdf: newViewer,
-                    toast: {add: newToast},
+                    toast: { add: newToast },
                 }),
             );
             // A terminal event can precede the reconnect snapshot. Only the
@@ -645,7 +645,7 @@ describe('scan cleanup run coordinator', () => {
             activeJobId: TJobId | null;
             inFlight: boolean;
         }
-        const currentRunState: {value: IRunState | undefined} = {value: undefined};
+        const currentRunState: { value: IRunState | undefined } = { value: undefined };
         const recoveryStateAtOpen: Array<{
             activeJobId: TJobId | null;
             inFlight: boolean;
@@ -673,7 +673,7 @@ describe('scan cleanup run coordinator', () => {
         } satisfies IScanCleanupCapability;
         const coordinator = await import('@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator');
         currentRunState.value = coordinator.scanCleanupRun;
-        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({openGeneratedPdf}));
+        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({ openGeneratedPdf }));
         try {
             await coordinator.startScanCleanup({
                 ...ownerContext,
@@ -732,7 +732,7 @@ describe('scan cleanup run coordinator', () => {
             acknowledgeCompletedOutputs,
         } satisfies IScanCleanupCapability;
         const coordinator = await import('@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator');
-        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({openGeneratedPdf}));
+        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({ openGeneratedPdf }));
         try {
             await vi.advanceTimersByTimeAsync(30_000);
             await vi.waitFor(() => expect(acknowledgeCompletedOutputs).toHaveBeenCalledWith([secondPath]));
@@ -761,7 +761,7 @@ describe('scan cleanup run coordinator', () => {
         const openGeneratedPdf = vi.fn(async () => true);
         const toastAdd = vi.fn();
         const coordinator = await import('@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator');
-        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({openGeneratedPdf, toast: {add: toastAdd}}));
+        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({ openGeneratedPdf, toast: { add: toastAdd } }));
 
         try {
             await coordinator.startScanCleanup({
@@ -773,7 +773,7 @@ describe('scan cleanup run coordinator', () => {
             await vi.advanceTimersByTimeAsync(coordinator.SCAN_CLEANUP_RUN_LIVENESS_CHECK_MS);
 
             expect(getJobState).toHaveBeenCalledWith('liveness-terminal-job', ownerContext);
-            expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({color: 'success'}));
+            expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({ color: 'success' }));
             expect(coordinator.scanCleanupRun.activeJobId).toBeNull();
             expect(coordinator.isScanCleanupRunning.value).toBe(false);
         } finally {
@@ -852,12 +852,12 @@ describe('scan cleanup run coordinator', () => {
         capability.value = bridge;
         const coordinator = await import('@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator');
         const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps());
-        const request = {...ownerContext, options: createScanCleanupOptions()};
+        const request = { ...ownerContext, options: createScanCleanupOptions() };
         try {
-            const first = coordinator.startScanCleanup({...request, sourcePdfPath: '/source/first.pdf'});
+            const first = coordinator.startScanCleanup({ ...request, sourcePdfPath: '/source/first.pdf' });
             await subscribing.promise;
-            emit({jobId: requireJobId('first-job'), status: 'retired'});
-            const second = coordinator.startScanCleanup({...request, sourcePdfPath: '/source/second.pdf'});
+            emit({ jobId: requireJobId('first-job'), status: 'retired' });
+            const second = coordinator.startScanCleanup({ ...request, sourcePdfPath: '/source/second.pdf' });
 
             firstReply.resolve(runningJobState(requireJobId('first-job')));
             await first;
@@ -874,7 +874,7 @@ describe('scan cleanup run coordinator', () => {
     });
 
     it('handles a restored selection before the document page count loads', async () => {
-        const {useScanCleanupRunSession} = await import('@app/modules/scan-cleanup/composables/useScanCleanupRunSession');
+        const { useScanCleanupRunSession } = await import('@app/modules/scan-cleanup/composables/useScanCleanupRunSession');
         const totalPages = ref(0);
         const app = createApp({
             setup() {
@@ -929,7 +929,7 @@ describe('scan cleanup run coordinator', () => {
             () => `visibility-${++nextJob}`,
         );
         const coordinator = await import('@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator');
-        const {useScanCleanupRunSession} = await import('@app/modules/scan-cleanup/composables/useScanCleanupRunSession');
+        const { useScanCleanupRunSession } = await import('@app/modules/scan-cleanup/composables/useScanCleanupRunSession');
         const sourcePath = requireDocumentRef('/source/book.pdf');
         const active = ref(true);
         const app = createApp({
@@ -968,10 +968,10 @@ describe('scan cleanup run coordinator', () => {
             mounted = false;
             app.unmount();
         };
-        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({toast: {add: toastAdd}}));
+        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({ toast: { add: toastAdd } }));
         try {
             const expectRouting = async (where: string, visible: boolean, changeVisibility?: () => void) => {
-                const {jobId} = await coordinator.startScanCleanup({
+                const { jobId } = await coordinator.startScanCleanup({
                     ...ownerContext,
                     sourcePdfPath: sourcePath,
                     options: createScanCleanupOptions(),
@@ -985,8 +985,8 @@ describe('scan cleanup run coordinator', () => {
                 changeVisibility?.();
                 emit(
                     status === 'failed'
-                        ? {...terminal, status, error: 'page 17 has invalid geometry', errorCode: 'internal'}
-                        : {...terminal, status},
+                        ? { ...terminal, status, error: 'page 17 has invalid geometry', errorCode: 'internal' }
+                        : { ...terminal, status },
                 );
 
                 expect.soft(toastAdd, where).toHaveBeenCalledTimes(status === 'canceled' && visible ? 0 : 1);
@@ -1004,7 +1004,7 @@ describe('scan cleanup run coordinator', () => {
                         )
                         .toBe(!visible);
                 } else if (!visible) {
-                    expect.soft(toast, where).toMatchObject({color: 'info', title: 'scanCleanup.canceled'});
+                    expect.soft(toast, where).toMatchObject({ color: 'info', title: 'scanCleanup.canceled' });
                 }
             };
 
@@ -1055,7 +1055,7 @@ describe('scan cleanup run coordinator', () => {
                     return true;
                 },
                 openScanCleanupForDocument,
-                toast: {add: toastAdd},
+                toast: { add: toastAdd },
             }),
         );
         try {
@@ -1064,12 +1064,12 @@ describe('scan cleanup run coordinator', () => {
                 sourcePdfPath: '/source/book.pdf',
                 options: createScanCleanupOptions(),
             });
-            expect(capability.value!.start).toHaveBeenCalledWith(expect.not.objectContaining({outputPdfPath: expect.anything()}));
+            expect(capability.value!.start).toHaveBeenCalledWith(expect.not.objectContaining({ outputPdfPath: expect.anything() }));
             listener({
-                ...completedState('job-1', '/managed/book — cleaned.pdf', {inputPages: 4, outputPages: 8, spreadsSplit: 4}),
+                ...completedState('job-1', '/managed/book — cleaned.pdf', { inputPages: 4, outputPages: 8, spreadsSplit: 4 }),
                 progress: progress(4),
             });
-            await vi.waitFor(() => expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({color: 'success'})));
+            await vi.waitFor(() => expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({ color: 'success' })));
             const completeToast = toastAdd.mock.calls.at(-1)?.[0];
             expect(savedOutput).toBeNull();
             const replacementCleanup = coordinator.installScanCleanupRunCoordinator(
@@ -1079,7 +1079,7 @@ describe('scan cleanup run coordinator', () => {
                         savedOutput = '/replacement.pdf';
                         return true;
                     },
-                    toast: {add: toastAdd},
+                    toast: { add: toastAdd },
                 }),
             );
             try {
@@ -1106,9 +1106,9 @@ describe('scan cleanup run coordinator', () => {
             });
             expect(coordinator.getScanCleanupRunError(ownerContext.ownerId)).toBe('scanCleanup.errors.nativeFailure (sidecar failed)');
             expect(coordinator.getScanCleanupRunError('another-owner')).toBe('');
-            await vi.waitFor(() => expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({color: 'error'})));
+            await vi.waitFor(() => expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({ color: 'error' })));
             const failureToast = toastAdd.mock.calls.at(-1)?.[0];
-            failureToast.actions.find((action: {label: string}) => action.label === 'scanCleanup.details').onClick();
+            failureToast.actions.find((action: { label: string }) => action.label === 'scanCleanup.details').onClick();
             expect(openScanCleanupForDocument).toHaveBeenCalledWith('/source/book.pdf');
             expect(diagnosticMocks.error).not.toHaveBeenCalledWith('scan-cleanup', 'Scan cleanup run failed', expect.anything());
 
@@ -1123,7 +1123,7 @@ describe('scan cleanup run coordinator', () => {
                 progress: progress(1),
                 updatedAtMs: requireEpochMs(Date.now()),
             });
-            await vi.waitFor(() => expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({color: 'info'})));
+            await vi.waitFor(() => expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({ color: 'info' })));
             expect(openGeneratedPdf).toHaveBeenCalledOnce();
         } finally {
             cleanup();
@@ -1142,7 +1142,7 @@ describe('scan cleanup run coordinator', () => {
         const firstToast = vi.fn();
         const coordinator = await import('@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator');
         const dispose = coordinator.installScanCleanupRunCoordinator(
-            coordinatorDeps({openGeneratedPdf: firstOpen, toast: {add: firstToast}}),
+            coordinatorDeps({ openGeneratedPdf: firstOpen, toast: { add: firstToast } }),
         );
         let reinstall: (() => void) | null = null;
         try {
@@ -1176,12 +1176,12 @@ describe('scan cleanup run coordinator', () => {
             // is still the persisted active one and nobody has reported it yet.
             expect(coordinator.scanCleanupRun.activeJobId).toBe('job-disposed');
             reinstall = coordinator.installScanCleanupRunCoordinator(
-                coordinatorDeps({openGeneratedPdf: secondOpen, toast: {add: secondToast}}),
+                coordinatorDeps({ openGeneratedPdf: secondOpen, toast: { add: secondToast } }),
             );
             listener(completedState('job-disposed'));
             expect(secondOpen).toHaveBeenCalledOnce();
 
-            await vi.waitFor(() => expect(secondToast).toHaveBeenCalledWith(expect.objectContaining({color: 'success'})));
+            await vi.waitFor(() => expect(secondToast).toHaveBeenCalledWith(expect.objectContaining({ color: 'success' })));
             expect(coordinator.scanCleanupRun.activeJobId).toBeNull();
 
             // The replayed run owns the state now, so the abandoned open cannot
@@ -1207,7 +1207,7 @@ describe('scan cleanup run coordinator', () => {
     });
 
     it('maps out-of-order completion to exact source-page ticks only for that workspace', async () => {
-        const {resolveScanCleanupProcessedPages} = await import('@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator');
+        const { resolveScanCleanupProcessedPages } = await import('@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator');
         const runningState: TScanCleanupJobState = {
             jobId: requireJobId('job-progress'),
             status: 'running',
@@ -1329,7 +1329,7 @@ describe('scan cleanup run coordinator', () => {
     });
 
     it('does not infer sparse page identities from a truncated completion count', async () => {
-        const {resolveScanCleanupProcessedPages} = await import('@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator');
+        const { resolveScanCleanupProcessedPages } = await import('@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator');
         const truncatedState: TScanCleanupJobState = {
             jobId: requireJobId('job-sparse-progress'),
             status: 'running',
@@ -1374,7 +1374,7 @@ describe('scan cleanup run coordinator', () => {
         const openGeneratedPdf = vi.fn(() => openGate.promise);
         const toastAdd = vi.fn();
         const coordinator = await import('@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator');
-        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({openGeneratedPdf, toast: {add: toastAdd}}));
+        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({ openGeneratedPdf, toast: { add: toastAdd } }));
         try {
             await coordinator.startScanCleanup({
                 ...ownerContext,
@@ -1397,7 +1397,7 @@ describe('scan cleanup run coordinator', () => {
             expect(openGeneratedPdf).toHaveBeenCalledOnce();
 
             openGate.resolve(true);
-            await vi.waitFor(() => expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({color: 'success'})));
+            await vi.waitFor(() => expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({ color: 'success' })));
             expect(coordinator.isScanCleanupRunning.value).toBe(false);
             expect(coordinator.scanCleanupRun.activeJobId).toBeNull();
         } finally {
@@ -1422,7 +1422,7 @@ describe('scan cleanup run coordinator', () => {
         });
         const toastAdd = vi.fn();
         const coordinator = await import('@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator');
-        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({openGeneratedPdf, toast: {add: toastAdd}}));
+        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({ openGeneratedPdf, toast: { add: toastAdd } }));
         try {
             await coordinator.startScanCleanup({
                 ...ownerContext,
@@ -1447,7 +1447,7 @@ describe('scan cleanup run coordinator', () => {
                     outputPdfPath: '/managed/missing.pdf',
                     error: 'Invalid or non-existent file',
                 },
-                {code: 'RENDERER_SCAN_CLEANUP_OPERATION_FAILED'},
+                { code: 'RENDERER_SCAN_CLEANUP_OPERATION_FAILED' },
             );
         } finally {
             cleanup();
@@ -1473,7 +1473,7 @@ describe('scan cleanup run coordinator', () => {
         };
         const openGeneratedPdf = vi.fn(async () => true);
         const coordinator = await import('@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator');
-        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({openGeneratedPdf}));
+        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({ openGeneratedPdf }));
         try {
             await coordinator.startScanCleanup({
                 ...ownerContext,
@@ -1507,7 +1507,7 @@ describe('scan cleanup run coordinator', () => {
             start: vi.fn(async () => startResult(nextJobId)),
         };
         const coordinator = await import('@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator');
-        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({openGeneratedPdf}));
+        const cleanup = coordinator.installScanCleanupRunCoordinator(coordinatorDeps({ openGeneratedPdf }));
         try {
             const completed = (jobId: string): TScanCleanupJobState => completedState(jobId);
             const runJobToCompletion = async (jobId: string) => {

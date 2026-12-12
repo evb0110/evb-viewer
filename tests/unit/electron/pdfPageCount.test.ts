@@ -1,10 +1,10 @@
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsHost';
-import {createAbortError} from '@electron/utils/abort';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PdfPageOpsNativeError } from '@node-runtime/pdfPageOpsHost';
+import { createAbortError } from '@electron/utils/abort';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 
 const mocks = vi.hoisted(() => ({
     resolvePdfPageOpsWasmPath: vi.fn<() => string | null>(() => '/fake/evb-pdf-page-ops.wasm'),
@@ -37,7 +37,7 @@ describe('getPdfPageCount', () => {
 
     afterEach(async () => {
         if (tempDir) {
-            await rm(tempDir, {recursive: true, force: true});
+            await rm(tempDir, { recursive: true, force: true });
             tempDir = '';
         }
     });
@@ -53,7 +53,7 @@ describe('getPdfPageCount', () => {
             exitCode: 3,
         });
 
-        const {getPdfPageCount} = await import('@electron/pdf/pdfPageCount');
+        const { getPdfPageCount } = await import('@electron/pdf/pdfPageCount');
         await expect(getPdfPageCount(join(tempDir, 'fallback.pdf'))).resolves.toBe(7);
 
         expect(mocks.runDesktopPageOpsWasm).toHaveBeenCalledOnce();
@@ -61,12 +61,12 @@ describe('getPdfPageCount', () => {
     });
 
     it('never falls back to qpdf on abort, timeout, or unproven termination', async () => {
-        const {getPdfPageCount} = await import('@electron/pdf/pdfPageCount');
+        const { getPdfPageCount } = await import('@electron/pdf/pdfPageCount');
 
         // Pre-aborted signal short-circuits immediately.
         const preAborted = new AbortController();
         preAborted.abort(createAbortError('canceled before start'));
-        await expect(getPdfPageCount(join(tempDir, 'a.pdf'), {signal: preAborted.signal})).rejects.toThrow('canceled before start');
+        await expect(getPdfPageCount(join(tempDir, 'a.pdf'), { signal: preAborted.signal })).rejects.toThrow('canceled before start');
         expect(mocks.runDesktopPageOpsWasm).not.toHaveBeenCalled();
         expect(mocks.runDesktopQpdfWasm).not.toHaveBeenCalled();
 

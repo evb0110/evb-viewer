@@ -68,8 +68,8 @@
 </template>
 
 <script setup lang="ts">
-import type {IDocumentPageSource, IDocumentSearchSession, TDocumentSidebarTab} from '@app/modules/document-viewer/public';
-import {useDocumentBookmarkSession} from '@app/modules/document-viewer/public';
+import type { IDocumentPageSource, IDocumentSearchSession, TDocumentSidebarTab } from '@app/modules/document-viewer/public';
+import { useDocumentBookmarkSession } from '@app/modules/document-viewer/public';
 import AppSidebarShell from '@app/components/sidebar/AppSidebarShell.vue';
 import DocumentPanelEmptyState from '@app/components/document-viewer/DocumentPanelEmptyState.vue';
 import DocumentBookmarkToolbar from '@app/components/document-viewer/DocumentBookmarkToolbar.vue';
@@ -78,8 +78,8 @@ import DocumentSearchPanel from '@app/components/document-viewer/DocumentSearchP
 import DocumentThumbnailList from '@app/components/document-viewer/DocumentThumbnailList.vue';
 import DocumentSidebarPagesPanel from '@app/components/document-viewer/DocumentSidebarPagesPanel.vue';
 
-const {t} = useTypedI18n();
-const {source, currentPage, documentOpening, isActive, searchSession, isResizing, searchFocusRequest, activeTab, availableTabs} =
+const { t } = useTypedI18n();
+const { source, currentPage, documentOpening, isActive, searchSession, isResizing, searchFocusRequest, activeTab, availableTabs } =
     defineProps<{
         source: IDocumentPageSource | null;
         currentPage: number;

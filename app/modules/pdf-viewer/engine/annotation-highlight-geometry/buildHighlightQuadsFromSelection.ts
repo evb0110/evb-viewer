@@ -1,11 +1,14 @@
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import {clamp01} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
-import {toCanonicalTextMarkupGeometry} from '@app/modules/pdf-viewer/engine/annotation-geometry/canonicalTextMarkupGeometry';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
+import { clamp01 } from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
+import { toCanonicalTextMarkupGeometry } from '@app/modules/pdf-viewer/engine/annotation-geometry/canonicalTextMarkupGeometry';
 import type {
     ITextLineBox,
     ITextLineRun,
 } from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildTextLineBoxesFromTextContent';
-import {ADJACENT_RUN_GAP, BASELINE_TOLERANCE} from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/mergeLineBoxesOnBaseline';
+import {
+    ADJACENT_RUN_GAP,
+    BASELINE_TOLERANCE,
+} from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/mergeLineBoxesOnBaseline';
 import type {
     IPdfTextPreviewItem,
     IPdfTextPreviewViewport,
@@ -212,12 +215,12 @@ export function buildHighlightQuadsFromSelection(range: Range, pages: readonly I
                 line,
                 selectedRuns: selectedRunsForLine(range, line),
             }))
-            .filter(({selectedRuns}) => selectedRuns.length > 0);
-        const selectedRuns = selectedLines.flatMap(({selectedRuns: runs}) => runs);
+            .filter(({ selectedRuns }) => selectedRuns.length > 0);
+        const selectedRuns = selectedLines.flatMap(({ selectedRuns: runs }) => runs);
         if (selectedRuns.length === 0) {
             return [];
         }
-        const quads = selectedLines.flatMap(({line, selectedRuns: runs}) => {
+        const quads = selectedLines.flatMap(({ line, selectedRuns: runs }) => {
             const rect = lineRect(line, runs, pageRect);
             return rect ? [rect] : [];
         });

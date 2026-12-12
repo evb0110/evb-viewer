@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
-import {afterEach, describe, expect, it} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref, type App} from 'vue';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createApp, defineComponent, h, nextTick, ref, type App } from 'vue';
 import PdfStatusBar from '@app/modules/pdf-viewer/components/PdfStatusBar.vue';
 
 const SlotStub = defineComponent({
     inheritAttrs: false,
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
             slots.default?.(),
 });

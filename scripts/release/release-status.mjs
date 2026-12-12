@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
-import {getCliErrorMessage} from '../lib/cli-error.mjs';
-import {fileURLToPath} from 'node:url';
+import { getCliErrorMessage } from '../lib/cli-error.mjs';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import {listWorkflowRuns} from './github-workflow-run.mjs';
-import {run} from './shared.mjs';
-import {verifyMirrorObjects} from './verifyReleaseMirror.mjs';
+import { listWorkflowRuns } from './github-workflow-run.mjs';
+import { run } from './shared.mjs';
+import { verifyMirrorObjects } from './verifyReleaseMirror.mjs';
 
 /** @param {string} version */
 const REQUIRED_ASSETS = (version) => [
@@ -27,7 +27,7 @@ const REQUIRED_ASSETS = (version) => [
 /** @param {string} tag @param {{runCommand?: TCommandRunner, listWorkflowRunsFn?: typeof listWorkflowRuns, env?: NodeJS.ProcessEnv, verifyMirrorObjectsFn?: typeof verifyMirrorObjects}} [deps] */
 export async function summarizeReleaseStatus(
     tag,
-    {runCommand = run, listWorkflowRunsFn = listWorkflowRuns, env = process.env, verifyMirrorObjectsFn = verifyMirrorObjects} = {},
+    { runCommand = run, listWorkflowRunsFn = listWorkflowRuns, env = process.env, verifyMirrorObjectsFn = verifyMirrorObjects } = {},
 ) {
     if (!/^v\d+\.\d+\.\d+$/u.test(tag)) {
         throw new Error(`Expected a release tag such as v1.2.3, received "${tag}"`);
@@ -39,7 +39,7 @@ export async function summarizeReleaseStatus(
     const assetNames = releaseAssets.map((asset) => asset.name);
     const assets = assetNames.filter((name) => typeof name === 'string').sort();
     const missing = REQUIRED_ASSETS(version).filter((name) => !assets.includes(name));
-    const runs = listWorkflowRunsFn('release.yml', {runCommand});
+    const runs = listWorkflowRunsFn('release.yml', { runCommand });
     // `Release v1.2.3` only: a substring would also take `Release v1.2.30`.
     const workflow = runs.find((item) => item.displayTitle === `Release ${tag}`) ?? null;
     let mirror = 'not checked';

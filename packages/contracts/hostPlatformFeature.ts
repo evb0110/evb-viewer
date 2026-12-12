@@ -12,7 +12,7 @@ import {
     type IHostResourceProfileSnapshot,
     type THostMemoryPressureLevel,
 } from '@contracts/hostResourceProfile';
-import {VIEWER_BUG_REPORT_MAX_JSON_CHARS} from '@contracts/diagnostics/viewerBugReport';
+import { VIEWER_BUG_REPORT_MAX_JSON_CHARS } from '@contracts/diagnostics/viewerBugReport';
 import * as v from 'valibot';
 
 const HOST_OS_SCALE_FACTOR_MAX = 8;
@@ -34,7 +34,7 @@ export type IHostEnvironmentSnapshot = v.InferOutput<typeof hostEnvironmentSchem
 export type THostPlatform = IHostEnvironmentSnapshot['platform'];
 
 export function decodeHostEnvironmentSnapshot(value: unknown): IHostEnvironmentSnapshot | null {
-    const result = v.safeParse(hostEnvironmentSchema, value, {abortEarly: true});
+    const result = v.safeParse(hostEnvironmentSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
@@ -148,7 +148,7 @@ export const HOST_PLATFORM_FEATURE = definePlatformFeature({
             kind: 'sync',
             args: noArgs,
             result: resourceProfileSchema,
-            browser: {method: 'getResourceProfile'},
+            browser: { method: 'getResourceProfile' },
             lazy: 'direct',
         },
         getRasterBudget: defineForwardedPlatformMethod({
@@ -223,4 +223,4 @@ export const HOST_PLATFORM_FEATURE = definePlatformFeature({
 });
 
 export type IHostCapability = TFeatureCapability<typeof HOST_PLATFORM_FEATURE>;
-export type {IHostResourceProfileSnapshot, THostMemoryPressureLevel};
+export type { IHostResourceProfileSnapshot, THostMemoryPressureLevel };

@@ -1,7 +1,7 @@
-import {extname, resolve} from 'path';
-import type {WebContents} from 'electron';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
-import {isReservedTempPath} from '@electron/utils/pathValidator';
+import { extname, resolve } from 'path';
+import type { WebContents } from 'electron';
+import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
+import { isReservedTempPath } from '@electron/utils/pathValidator';
 
 const DOCX_WRITE_PATH_MAX_ENTRIES = 64;
 const DOCX_WRITE_PATH_TTL_MS = 15 * 60 * 1000;
@@ -90,7 +90,7 @@ function registerOwnerCleanup(owner: TDocxWritePathOwner, senderWebContentsId: n
             stop();
             removeAllowedDocxWritePathsForOwner(senderWebContentsId);
         },
-        {navigation: true},
+        { navigation: true },
     );
 }
 

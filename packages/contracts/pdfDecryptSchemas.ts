@@ -9,7 +9,7 @@ export const PDF_DECRYPT_PASSWORD_SCHEMA = v.pipe(
     v.string(),
     v.check((value) => new TextEncoder().encode(value).byteLength <= PDF_DECRYPT_PASSWORD_MAX_BYTES),
 );
-export const PDF_DECRYPT_REQUEST_SCHEMA = v.optional(v.object({password: v.optional(PDF_DECRYPT_PASSWORD_SCHEMA)}));
+export const PDF_DECRYPT_REQUEST_SCHEMA = v.optional(v.object({ password: v.optional(PDF_DECRYPT_PASSWORD_SCHEMA) }));
 export const PDF_DECRYPT_OUTCOME_SCHEMA = v.picklist(PDF_DECRYPT_OUTCOMES);
 export const PDF_DECRYPT_RESULT_SCHEMA = v.pipe(
     v.object({
@@ -17,7 +17,7 @@ export const PDF_DECRYPT_RESULT_SCHEMA = v.pipe(
         wasEncrypted: v.boolean(),
         revision: v.nullable(v.pipe(v.number(), v.finite(), v.safeInteger(), v.minValue(1))),
     }),
-    v.check(({outcome, wasEncrypted, revision}) => {
+    v.check(({ outcome, wasEncrypted, revision }) => {
         if (outcome === 'opened') {
             return !wasEncrypted && revision === null;
         }

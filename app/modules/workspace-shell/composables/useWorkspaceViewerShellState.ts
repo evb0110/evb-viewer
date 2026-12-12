@@ -1,4 +1,4 @@
-import type {Ref} from 'vue';
+import type { Ref } from 'vue';
 import {
     createZoomState,
     getZoomMode,
@@ -9,19 +9,23 @@ import {
     type TPdfZoomState,
     type TZoomMode,
 } from '@contracts/shared';
-import {createPageIdentityDeltaPageMapper, getPageIdentityDeltaNextPageCount, type IPageIdentityDelta} from '@contracts/electronApiPageOps';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {ITabViewSessionState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
-import {useDropdownManager} from '@app/modules/workspace-shell/composables/useDropdownManager';
-import type {IDocumentViewerExpose, IPdfViewerExpose} from '@app/modules/pdf-viewer/public';
-import type {IPdfDocument} from '@app/types/pdfDocument';
+import {
+    createPageIdentityDeltaPageMapper,
+    getPageIdentityDeltaNextPageCount,
+    type IPageIdentityDelta,
+} from '@contracts/electronApiPageOps';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { ITabViewSessionState } from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
+import { useDropdownManager } from '@app/modules/workspace-shell/composables/useDropdownManager';
+import type { IDocumentViewerExpose, IPdfViewerExpose } from '@app/modules/pdf-viewer/public';
+import type { IPdfDocument } from '@app/types/pdfDocument';
 import {
     resolveDocumentViewportCurrentPage,
     type IDocumentOpenSurfaceSession,
     type IDocumentPageSource,
     type TDocumentSidebarTab,
 } from '@app/modules/document-viewer/public';
-import type {TPageSelection} from '@pdf-core/pdfPageSelection';
+import type { TPageSelection } from '@pdf-core/pdfPageSelection';
 import {
     createEmptyPageSelection,
     createExplicitPageSelection,
@@ -97,7 +101,7 @@ export const useWorkspaceViewerShellState = (
                 pendingDisplayedRevision.value = null;
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     // While the mounted viewer still presents the previous revision after a
     // committed remap, expose no actionable fallback from the next shape's mirror.
@@ -226,17 +230,17 @@ export const useWorkspaceViewerShellState = (
         armPendingDisplayedRevision(nextCount);
     }
 
-    function requestThumbnailInvalidation(pages: number[], expectedDocumentRevision?: string, options: {rotationOnly?: boolean} = {}) {
+    function requestThumbnailInvalidation(pages: number[], expectedDocumentRevision?: string, options: { rotationOnly?: boolean } = {}) {
         thumbnailInvalidationRequestId += 1;
         thumbnailInvalidationRequest.value = {
             id: thumbnailInvalidationRequestId,
             pages: [...pages],
-            ...(expectedDocumentRevision === undefined ? {} : {expectedDocumentRevision}),
-            ...(options.rotationOnly ? {rotationOnly: true} : {}),
+            ...(expectedDocumentRevision === undefined ? {} : { expectedDocumentRevision }),
+            ...(options.rotationOnly ? { rotationOnly: true } : {}),
         };
     }
 
-    const {closeAllDropdowns, closeOtherDropdowns, handleDropdownOpenChange, openDropdown} = useDropdownManager({
+    const { closeAllDropdowns, closeOtherDropdowns, handleDropdownOpenChange, openDropdown } = useDropdownManager({
         zoomOpen: zoomDropdownOpen,
         pageOpen: pageDropdownOpen,
         ocrOpen: ocrPopupOpen,
@@ -315,7 +319,7 @@ export const useWorkspaceViewerShellState = (
             const pages = boundedMirror.value.filter((page) => page >= 1 && page <= count);
             publishSelection(createExplicitPageSelection(count, pages));
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     const isLoading = computed(() => documentViewerRef.value?.isDocumentLoading?.() ?? false);
     // Default to text selection so reopened annotations remain immediately

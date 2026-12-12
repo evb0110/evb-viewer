@@ -1,4 +1,4 @@
-import {createWasmIdentityObserver, type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
+import { createWasmIdentityObserver, type TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
 import {
     getPageGeometryFromPdfBytes,
     parsePdfAnnotations,
@@ -37,14 +37,14 @@ import {
     runScanCleanupPageOpsFile,
     type TPageStructureSink,
 } from '@app/platform/browser/pdfPageEngine';
-import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
-import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
-import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
-import {getErrorMessage} from '@app/utils/error';
-import {BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES} from '@contracts/browserPageOpsLimits';
-import {OPERATION_CODES} from '@contracts/browserPageOpsWasm.generated';
+import { opfsFileHandle } from '@app/platform/browser/opfsFileHandle';
+import { handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
+import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
+import { getErrorMessage } from '@app/utils/error';
+import { BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES } from '@contracts/browserPageOpsLimits';
+import { OPERATION_CODES } from '@contracts/browserPageOpsWasm.generated';
 import * as v from 'valibot';
-import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
+import { WasmJobCollector } from '@wasm-runtime/wasmJobTelemetry';
 
 const COPY_CHUNK_BYTES = 1024 * 1024;
 const COPY_YIELD_BYTES = 16 * 1024 * 1024;
@@ -60,7 +60,7 @@ async function openStoreSink(output: string): Promise<TPageStructureSink> {
         write(bytes, at) {
             let written = 0;
             try {
-                written = handle.write(bytes, {at});
+                written = handle.write(bytes, { at });
             } finally {
                 countPdfPageOpsPhysicalWrite(written);
             }
@@ -72,7 +72,7 @@ async function openStoreSink(output: string): Promise<TPageStructureSink> {
         read(into, at) {
             let read = 0;
             try {
-                read = handle.read(into, {at});
+                read = handle.read(into, { at });
             } finally {
                 countPdfPageOpsPhysicalRead(read);
             }
@@ -92,13 +92,13 @@ async function withOutputSink<TResult>(
     output: string | null,
     memoryLabel: string | undefined,
     run: (sink: TPageStructureSink) => Promise<TResult>,
-): Promise<TResult | {status: 'storage-full'}> {
+): Promise<TResult | { status: 'storage-full' }> {
     const sink = output === null ? createBoundedMemorySink(BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES, memoryLabel) : await openStoreSink(output);
     try {
         return await run(sink);
     } catch (error) {
         if (error instanceof DOMException && error.name === 'QuotaExceededError') {
-            return {status: 'storage-full'};
+            return { status: 'storage-full' };
         }
         throw error;
     } finally {
@@ -110,7 +110,7 @@ function handlePageStructureRequest(
     request: IBrowserPageOpsWorkerRequest<'pageStructure'>,
     observeIdentity?: TObserveWasmIdentity,
 ): Promise<IBrowserPageOpsWorkerResultMap['pageStructure']> {
-    const {edit, sources, output} = request.payload;
+    const { edit, sources, output } = request.payload;
     return withOutputSink(output, 'The page structure output', async (sink) => {
         const reader = new FileReaderSync();
         const result = await runPageStructureEdit(
@@ -121,7 +121,7 @@ function handlePageStructureRequest(
                 // Copy stream ranges with bounded FileReaderSync chunks, yielding periodically on huge files.
                 async copy(copies) {
                     let copiedSinceYield = 0;
-                    for (const {source, from, length, at} of copies) {
+                    for (const { source, from, length, at } of copies) {
                         const blob = sources[source]!;
                         for (let done = 0; done < length; done += COPY_CHUNK_BYTES) {
                             const chunkLength = Math.min(length - done, COPY_CHUNK_BYTES);
@@ -149,7 +149,7 @@ function handlePageStructureRequest(
         return {
             status: 'written' as const,
             ...result,
-            ...(data ? {data} : {}),
+            ...(data ? { data } : {}),
         };
     });
 }
@@ -159,14 +159,14 @@ function handlePrintLayoutFileRequest(
     request: IBrowserPageOpsWorkerRequest<'printLayoutFile'>,
     observeIdentity?: TObserveWasmIdentity,
 ): Promise<IBrowserPageOpsWorkerResultMap['printLayoutFile']> {
-    const {output, ...layout} = request.payload;
+    const { output, ...layout } = request.payload;
     return withOutputSink(output, undefined, async (sink) => {
         const result = await runPrintLayoutFile(layout, sink, observeIdentity);
         if (isBrowserPageOpsWasmFailure(result)) {
             return result;
         }
         const data = sink.finish(result.length);
-        return {status: 'written' as const, ...result, ...(data ? {data} : {})};
+        return { status: 'written' as const, ...result, ...(data ? { data } : {}) };
     });
 }
 
@@ -204,14 +204,14 @@ function handleAppendedRevisionRequest(
         const data = sink.finish(result.length);
         const parsed = v.safeParse(
             BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS[request.type],
-            {status: 'written', ...result, ...(data ? {data: data.subarray(0, result.length)} : {})},
-            {abortEarly: true},
+            { status: 'written', ...result, ...(data ? { data: data.subarray(0, result.length) } : {}) },
+            { abortEarly: true },
         );
         return parsed.success
             ? parsed.output
             : {
                   status: 'failed' as const,
-                  error: {code: 'invalid-request' as const, message: 'Page operation WASM returned malformed output'},
+                  error: { code: 'invalid-request' as const, message: 'Page operation WASM returned malformed output' },
               };
     });
 }
@@ -245,7 +245,7 @@ function handleScanCleanupPageOpsFileRequest(
             return result;
         }
         const data = sink.finish(result.length - result.appendedTo);
-        return {status: 'written' as const, ...result, ...(data ? {data} : {})};
+        return { status: 'written' as const, ...result, ...(data ? { data } : {}) };
     });
 }
 
@@ -281,11 +281,11 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdent
             if (request.payload.source !== undefined || request.payload.closeSession !== undefined) {
                 return inspectScanCleanupPdfFile(
                     {
-                        ...(request.payload.source === undefined ? {} : {source: request.payload.source}),
+                        ...(request.payload.source === undefined ? {} : { source: request.payload.source }),
                         pages: request.payload.pages,
-                        ...(request.payload.pageRange === undefined ? {} : {pageRange: request.payload.pageRange}),
-                        ...(request.payload.sessionId === undefined ? {} : {sessionId: request.payload.sessionId}),
-                        ...(request.payload.closeSession === undefined ? {} : {closeSession: request.payload.closeSession}),
+                        ...(request.payload.pageRange === undefined ? {} : { pageRange: request.payload.pageRange }),
+                        ...(request.payload.sessionId === undefined ? {} : { sessionId: request.payload.sessionId }),
+                        ...(request.payload.closeSession === undefined ? {} : { closeSession: request.payload.closeSession }),
                     },
                     observeIdentity,
                 );
@@ -323,13 +323,13 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     const request = parseBrowserPageOpsWorkerRequest(event.data);
     let engineSha256: string | undefined;
     let requestTelemetry: WasmJobCollector | null = null;
-    const postResponse = (message: Record<string, unknown> & {ok: boolean}, transfer: Transferable[] = []) => {
+    const postResponse = (message: Record<string, unknown> & { ok: boolean }, transfer: Transferable[] = []) => {
         requestTelemetry?.end('executeMs');
         self.postMessage(
             {
                 ...message,
-                ...(message.ok && engineSha256 ? {engineSha256} : {}),
-                ...(requestTelemetry ? {telemetry: requestTelemetry.summary()} : {}),
+                ...(message.ok && engineSha256 ? { engineSha256 } : {}),
+                ...(requestTelemetry ? { telemetry: requestTelemetry.summary() } : {}),
             },
             transfer,
         );
@@ -408,7 +408,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
                       errorEnvelope: {
                           code: envelopeCode,
                           message,
-                          ...(errorName && errorName !== 'Error' ? {details: {name: errorName}} : {}),
+                          ...(errorName && errorName !== 'Error' ? { details: { name: errorName } } : {}),
                       },
                   }
                 : {}),

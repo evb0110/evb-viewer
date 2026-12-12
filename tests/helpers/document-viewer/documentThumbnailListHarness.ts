@@ -1,8 +1,8 @@
-import {vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref} from 'vue';
-import type {IDocumentPageRenderRequest, IDocumentPageSource} from '@app/modules/document-viewer/source/documentPageSource';
+import { vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, ref } from 'vue';
+import type { IDocumentPageRenderRequest, IDocumentPageSource } from '@app/modules/document-viewer/source/documentPageSource';
 import DocumentThumbnailList from '@app/components/document-viewer/DocumentThumbnailList.vue';
-import {requireDocumentRef} from '@contracts/documentRef';
+import { requireDocumentRef } from '@contracts/documentRef';
 
 /**
  * Shared mounting machinery for the thumbnail rail: the DOM globals it needs
@@ -69,7 +69,7 @@ const ICON_STUB = defineComponent({
             required: true,
         },
     },
-    setup: (props) => () => h('span', {'data-icon': props.name}),
+    setup: (props) => () => h('span', { 'data-icon': props.name }),
 });
 
 class ResizeObserverStub implements ResizeObserver {
@@ -181,7 +181,7 @@ export function createDocumentThumbnailSourceHarness(
     const renderCalls: number[] = [];
     const renderRequests: IDocumentThumbnailRenderRequestRecord[] = [];
     const runawayPages = new Set<number>();
-    const renderThumbnail = vi.fn((request: {pageNumber: number; widthPx: number; signal?: AbortSignal}) => {
+    const renderThumbnail = vi.fn((request: { pageNumber: number; widthPx: number; signal?: AbortSignal }) => {
         openThumbnailRenders += 1;
         let open = true;
         const close = () => {
@@ -190,12 +190,12 @@ export function createDocumentThumbnailSourceHarness(
                 openThumbnailRenders -= 1;
             }
         };
-        request.signal?.addEventListener('abort', close, {once: true});
+        request.signal?.addEventListener('abort', close, { once: true });
         const render = startThumbnailRender(request);
         void render.then(close, close);
         return render;
     });
-    async function startThumbnailRender(request: {pageNumber: number; widthPx: number}) {
+    async function startThumbnailRender(request: { pageNumber: number; widthPx: number }) {
         sourceActivity += 1;
         renderCalls.push(request.pageNumber);
         renderRequests.push({
@@ -255,7 +255,7 @@ export function createDocumentThumbnailSourceHarness(
                 release: vi.fn(),
             };
         }),
-        thumbnailProvider: {renderThumbnail},
+        thumbnailProvider: { renderThumbnail },
         dispose: vi.fn(),
     };
     return {
@@ -303,8 +303,8 @@ export function mountDocumentThumbnailList(
                 deferSlotShapeSampling: deferSlotShapeSampling.value,
                 isActive: active.value,
                 itemMetricsKey: itemMetricsKey.value,
-                ...(pageRevision === undefined ? {} : {pageRevision}),
-                ...(documentPage === undefined ? {} : {documentPage}),
+                ...(pageRevision === undefined ? {} : { pageRevision }),
+                ...(documentPage === undefined ? {} : { documentPage }),
                 onGoToPage: (pageNumber: number, event: MouseEvent) => {
                     navigations.push(pageNumber);
                     navigationEvents.push(event);

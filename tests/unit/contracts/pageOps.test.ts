@@ -1,7 +1,7 @@
-import {describe, expect, it} from 'vitest';
-import {PAGE_OPS_PLATFORM_FEATURE} from '@contracts/pageOpsPlatformFeature';
-import {invertPageIdentityDelta, mapPageNumberThroughPageIdentityDelta, type IPageIdentityDelta} from '@contracts/electronApiPageOps';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import { PAGE_OPS_PLATFORM_FEATURE } from '@contracts/pageOpsPlatformFeature';
+import { invertPageIdentityDelta, mapPageNumberThroughPageIdentityDelta, type IPageIdentityDelta } from '@contracts/electronApiPageOps';
+import { requirePageNumber } from '@contracts/pageNumbers';
 
 describe('page identity history round trips', () => {
     const cases: Array<{
@@ -13,7 +13,7 @@ describe('page identity history round trips', () => {
             name: 'legacy deletion and insertion',
             delta: {
                 previousPageCount: 3,
-                pages: [{fromPageNumber: 2}, {insertedId: 'new'}, {fromPageNumber: 3}],
+                pages: [{ fromPageNumber: 2 }, { insertedId: 'new' }, { fromPageNumber: 3 }],
             },
             forward: [null, 1, 3],
         },
@@ -89,7 +89,7 @@ describe('page identity history round trips', () => {
             forward: [2, 3, 1],
         },
     ];
-    it.each(cases)('returns surviving content through $name', ({delta, forward}) => {
+    it.each(cases)('returns surviving content through $name', ({ delta, forward }) => {
         const inverse = invertPageIdentityDelta(delta);
         expect(inverse.nextPageCount).toBe(delta.previousPageCount);
         for (const [index, destination] of forward.entries()) {
@@ -190,7 +190,7 @@ describe('page ops platform feature schemas', () => {
             pageCount: 2,
             pageIdentityDelta: {
                 previousPageCount: 2,
-                pages: [{fromPageNumber: 2}, {fromPageNumber: 1}],
+                pages: [{ fromPageNumber: 2 }, { fromPageNumber: 1 }],
             },
         });
         expect(reorderResult).toEqual({
@@ -199,7 +199,7 @@ describe('page ops platform feature schemas', () => {
             pageCount: 2,
             pageIdentityDelta: {
                 previousPageCount: 2,
-                pages: [{fromPageNumber: 2}, {fromPageNumber: 1}],
+                pages: [{ fromPageNumber: 2 }, { fromPageNumber: 1 }],
             },
         });
 
@@ -208,7 +208,7 @@ describe('page ops platform feature schemas', () => {
             documentRevision,
             pageIdentityDelta: {
                 previousPageCount: 1,
-                pages: [{fromPageNumber: 1}, {insertedId: 'inserted:1'}],
+                pages: [{ fromPageNumber: 1 }, { insertedId: 'inserted:1' }],
             },
         });
         expect(insertResult).toEqual({
@@ -216,7 +216,7 @@ describe('page ops platform feature schemas', () => {
             documentRevision,
             pageIdentityDelta: {
                 previousPageCount: 1,
-                pages: [{fromPageNumber: 1}, {insertedId: 'inserted:1'}],
+                pages: [{ fromPageNumber: 1 }, { insertedId: 'inserted:1' }],
             },
         });
 
@@ -254,7 +254,7 @@ describe('page ops platform feature schemas', () => {
                 ],
             },
         });
-        expect(moveResult).toMatchObject({pageIdentityDelta: {nextPageCount: 1_000_000}});
+        expect(moveResult).toMatchObject({ pageIdentityDelta: { nextPageCount: 1_000_000 } });
         expect(moveResult).not.toHaveProperty('pageIdentityDelta.pages');
     });
 });

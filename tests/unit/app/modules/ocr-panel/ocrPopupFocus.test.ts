@@ -2,16 +2,16 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {readFileSync} from 'node:fs';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireRequestId, type IOcrLanguage} from '@contracts/shared';
-import {LOCALE_MESSAGES} from '@i18n-app';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, createApp, defineComponent, effectScope, h, nextTick, ref, type EffectScope} from 'vue';
-import {createI18n} from 'vue-i18n';
-import type {IOcrResults, IOcrRunReport, IOcrSettings, IOcrUiProgress} from '@app/utils/ocr/ocrTypes';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
+import { readFileSync } from 'node:fs';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requireRequestId, type IOcrLanguage } from '@contracts/shared';
+import { LOCALE_MESSAGES } from '@i18n-app';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, createApp, defineComponent, effectScope, h, nextTick, ref, type EffectScope } from 'vue';
+import { createI18n } from 'vue-i18n';
+import type { IOcrResults, IOcrRunReport, IOcrSettings, IOcrUiProgress } from '@app/utils/ocr/ocrTypes';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
 const popupSource = readFileSync('app/modules/ocr-panel/components/OcrPopup.vue', 'utf8');
 
@@ -33,7 +33,7 @@ function resolveEnglishMessage(key: string, params?: Record<string, unknown>): s
     return value.replace(/\{(\w+)\}/gu, (_match, name: string) => String(params[name] ?? ''));
 }
 
-vi.mock('@app/composables/useOcr', () => ({useOcr: useOcrMock}));
+vi.mock('@app/composables/useOcr', () => ({ useOcr: useOcrMock }));
 vi.mock('vue-i18n', async (importOriginal) => importOriginal());
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
@@ -44,7 +44,7 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
 }));
 vi.mock('@vueuse/core', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@vueuse/core')>()),
-    useClipboard: () => ({copy: vi.fn(async () => {})}),
+    useClipboard: () => ({ copy: vi.fn(async () => {}) }),
     useTimeoutFn: () => ({
         start: vi.fn(),
         stop: vi.fn(),
@@ -56,25 +56,25 @@ vi.mock('@app/utils/platform', () => ({
     requestBrowserToolPanelPrewarm: vi.fn(),
 }));
 
-vi.stubGlobal('useToast', () => ({add: vi.fn()}));
-const {useOcrPopupPresenter} = await import('@app/modules/ocr-panel/runtime/useOcrPopupPresenter');
-const {default: OcrPopup} = await import('@app/modules/ocr-panel/components/OcrPopup.vue');
+vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
+const { useOcrPopupPresenter } = await import('@app/modules/ocr-panel/runtime/useOcrPopupPresenter');
+const { default: OcrPopup } = await import('@app/modules/ocr-panel/components/OcrPopup.vue');
 
 const ModalStub = defineComponent({
     props: {
-        open: {type: Boolean, default: false},
-        dismissible: {type: Boolean, default: true},
-        ui: {type: Object, required: true},
+        open: { type: Boolean, default: false },
+        dismissible: { type: Boolean, default: true },
+        ui: { type: Object, required: true },
     },
     setup:
-        (props, {slots}) =>
+        (props, { slots }) =>
         () =>
             props.open
-                ? h('div', {role: 'dialog', class: props.ui.content, 'data-dismissible': String(props.dismissible)}, [
+                ? h('div', { role: 'dialog', class: props.ui.content, 'data-dismissible': String(props.dismissible) }, [
                       slots.description?.(),
                       slots.default?.(),
-                      h('div', {class: props.ui.body}, slots.body?.()),
-                      h('div', {class: props.ui.footer}, slots.footer?.()),
+                      h('div', { class: props.ui.body }, slots.body?.()),
+                      h('div', { class: props.ui.footer }, slots.footer?.()),
                   ])
                 : null,
 });
@@ -82,43 +82,43 @@ const ModalStub = defineComponent({
 const SlotPassthroughStub = defineComponent({
     inheritAttrs: false,
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
-            h('div', [slots.legend?.(), slots.label?.(), slots.default?.({open: false}), slots.content?.()]),
+            h('div', [slots.legend?.(), slots.label?.(), slots.default?.({ open: false }), slots.content?.()]),
 });
 
 const RadioGroupStub = defineComponent({
     props: {
-        name: {type: String, required: true},
-        items: {type: Array<{label: string}>, required: true},
-        ui: {type: Object, required: true},
+        name: { type: String, required: true },
+        items: { type: Array<{ label: string }>, required: true },
+        ui: { type: Object, required: true },
     },
     setup: (props) => () =>
         h(
             'fieldset',
-            {'data-name': props.name},
-            props.items.map((item) => h('label', {class: props.ui.label}, item.label)),
+            { 'data-name': props.name },
+            props.items.map((item) => h('label', { class: props.ui.label }, item.label)),
         ),
 });
 
 const ButtonStub = defineComponent({
     inheritAttrs: false,
-    props: {label: {type: String, default: ''}, disabled: {type: Boolean, default: false}},
+    props: { label: { type: String, default: '' }, disabled: { type: Boolean, default: false } },
     setup:
-        (props, {attrs, slots}) =>
+        (props, { attrs, slots }) =>
         () =>
-            h('button', {...attrs, type: 'button', disabled: props.disabled}, slots.default?.() ?? props.label),
+            h('button', { ...attrs, type: 'button', disabled: props.disabled }, slots.default?.() ?? props.label),
 });
 
 const activeCleanups = new Set<() => void>();
 const updateOpen = vi.fn();
 
-function mountPopup(options: {isExportingDocx?: boolean} = {}) {
+function mountPopup(options: { isExportingDocx?: boolean } = {}) {
     const languages = ref<IOcrLanguage[]>([
-        {code: 'eng', script: 'latin', direction: 'ltr', modelState: 'installed'},
-        {code: 'heb', script: 'hebrew', direction: 'rtl', modelState: 'installed'},
-        {code: 'grc', script: 'greek', direction: 'ltr', modelState: 'missing'},
-        {code: 'rus', script: 'cyrillic', direction: 'ltr', modelState: 'installed'},
+        { code: 'eng', script: 'latin', direction: 'ltr', modelState: 'installed' },
+        { code: 'heb', script: 'hebrew', direction: 'rtl', modelState: 'installed' },
+        { code: 'grc', script: 'greek', direction: 'ltr', modelState: 'missing' },
+        { code: 'rus', script: 'cyrillic', direction: 'ltr', modelState: 'installed' },
     ]);
     const settings = ref<IOcrSettings>({
         pageRange: 'all',
@@ -160,7 +160,7 @@ function mountPopup(options: {isExportingDocx?: boolean} = {}) {
         progressPercent: computed(() => 0),
         loadLanguages: vi.fn(async () => {}),
         runOcr: vi.fn(async () => {}),
-        cancelOcr: vi.fn(async () => ({canceled: true})),
+        cancelOcr: vi.fn(async () => ({ canceled: true })),
         clearResults: vi.fn(),
         clearLastRunReport: vi.fn(),
         clearRunSettingsHistory: vi.fn(),
@@ -198,10 +198,10 @@ function mountPopup(options: {isExportingDocx?: boolean} = {}) {
         }),
     );
     app.use(
-        createI18n<[{ocr: {processingPages: string}}], 'en', false>({
+        createI18n<[{ ocr: { processingPages: string } }], 'en', false>({
             legacy: false,
             locale: 'en',
-            messages: {en: {ocr: {processingPages: LOCALE_MESSAGES.en.ocr.processingPages}}},
+            messages: { en: { ocr: { processingPages: LOCALE_MESSAGES.en.ocr.processingPages } } },
         }),
     );
     app.component('UModal', ModalStub);
@@ -250,19 +250,19 @@ afterEach(() => {
 
 describe('OcrPopup language picker keyboard focus and accessible controls', () => {
     it('keeps the pointer scroll offset and the list ahead of the multilingual note when a second language moves groups', async () => {
-        const {host, chipToggle, settings} = mountPopup();
+        const { host, chipToggle, settings } = mountPopup();
         await nextTick();
         const list = host.querySelector<HTMLElement>('.language-picker-list')!;
         Object.defineProperties(list, {
-            clientHeight: {value: 100},
-            scrollHeight: {value: 400},
+            clientHeight: { value: 100 },
+            scrollHeight: { value: 400 },
         });
         list.scrollTop = 160;
 
         const hebrewBefore = chipToggle('heb')!;
         hebrewBefore.focus();
         const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
-        hebrewBefore.dispatchEvent(new MouseEvent('click', {bubbles: true, detail: 1}));
+        hebrewBefore.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
         // Model the browser adjusting the offset when the clicked chip leaves the list group.
         list.scrollTop = 130;
         await nextTick();
@@ -272,14 +272,14 @@ describe('OcrPopup language picker keyboard focus and accessible controls', () =
         expect(settings.value.selectedLanguages).toEqual(['eng', 'heb']);
         expect(hebrewAfter).not.toBe(hebrewBefore);
         expect(document.activeElement).toBe(hebrewAfter);
-        expect(focusSpy).toHaveBeenCalledWith({preventScroll: true});
+        expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
         focusSpy.mockRestore();
         expect(list.scrollTop).toBe(160);
         expect(list.nextElementSibling?.getAttribute('role')).toBe('note');
     });
 
     it('restores focus to the affected language checkbox after toggling and after clicking Make primary', async () => {
-        const {chipToggle, promoteButton, settings} = mountPopup();
+        const { chipToggle, promoteButton, settings } = mountPopup();
         await nextTick();
 
         // Checking Hebrew moves it from Installed to Selected (remounting the checkbox) and restores focus to it.
@@ -320,7 +320,7 @@ describe('OcrPopup language picker keyboard focus and accessible controls', () =
 
 describe('OcrPopup layout', () => {
     it('anchors only Configure and reserves a button row from Running through Applying to Results', async () => {
-        const {host, progress, results, applyResult} = mountPopup();
+        const { host, progress, results, applyResult } = mountPopup();
         const dialog = host.querySelector('[role="dialog"]')!;
         const footer = dialog.querySelector('.ocr-dialog-footer')!;
         expect(dialog.classList.contains('is-configuring')).toBe(true);
@@ -358,7 +358,7 @@ describe('OcrPopup layout', () => {
     });
 
     it('stacks the settings row and allows the Recognition mode labels to wrap at narrow dialog widths', () => {
-        const {host} = mountPopup();
+        const { host } = mountPopup();
         const row = host.querySelector('.section-row')!;
         expect(row.querySelector('[data-name="ocrPreprocessingMode"]')).not.toBeNull();
         expect(row.querySelectorAll('.section')).toHaveLength(2);
@@ -373,8 +373,8 @@ describe('OcrPopup layout', () => {
     });
 
     it('announces the complete progress phrase and preserves the counter width through a digit boundary', async () => {
-        const {host, progress} = mountPopup();
-        progress.value = {...progress.value, isRunning: true, phase: 'processing', processedCount: 9, totalPages: 500};
+        const { host, progress } = mountPopup();
+        progress.value = { ...progress.value, isRunning: true, phase: 'processing', processedCount: 9, totalPages: 500 };
         await nextTick();
         const status = host.querySelector('[role="status"][aria-live="polite"]')!;
         const counter = status.querySelector<HTMLElement>('.progress-page-count')!;
@@ -389,7 +389,7 @@ describe('OcrPopup layout', () => {
     });
 
     it('hides on Esc or Close in every state: running, applying, and results with a DOCX export underway', async () => {
-        const {host, progress, results, applyResult} = mountPopup({isExportingDocx: true});
+        const { host, progress, results, applyResult } = mountPopup({ isExportingDocx: true });
         const dialog = host.querySelector<HTMLElement>('[role="dialog"]')!;
         progress.value.isRunning = true;
         await nextTick();

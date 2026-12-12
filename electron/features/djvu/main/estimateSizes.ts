@@ -1,20 +1,20 @@
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {join} from 'path';
-import {randomUUID} from 'node:crypto';
-import {stat} from 'fs/promises';
-import {sortBy} from 'es-toolkit/array';
-import {cancelConversion, convertDjvuPageToImage, getDjvuPageSizeForViewing} from '@electron/features/djvu/public';
-import {getDjvuResolution} from '@electron/features/djvu/main/metadata';
-import {buildOptimizedPdf} from '@electron/features/djvu/main/buildOptimizedPdf';
-import {te} from '@electron/te';
-import {mainJobBroker} from '@electron/resources/jobBroker';
-import {resolvePdfImageCombineResidentBytes, resolvePdfImageCombineThreads} from '@electron/native-tools/pdfImageCombineBudget';
-import {createLogger} from '@electron/utils/createLogger';
-import {measureElectronPerfAsync} from '@electron/utils/measureElectronPerfAsync';
-import type {IDjvuSizeEstimate} from '@contracts/electronApiDjvu';
-import {abortErrorFromSignal, createAbortError} from '@electron/utils/abort';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { join } from 'path';
+import { randomUUID } from 'node:crypto';
+import { stat } from 'fs/promises';
+import { sortBy } from 'es-toolkit/array';
+import { cancelConversion, convertDjvuPageToImage, getDjvuPageSizeForViewing } from '@electron/features/djvu/public';
+import { getDjvuResolution } from '@electron/features/djvu/main/metadata';
+import { buildOptimizedPdf } from '@electron/features/djvu/main/buildOptimizedPdf';
+import { te } from '@electron/te';
+import { mainJobBroker } from '@electron/resources/jobBroker';
+import { resolvePdfImageCombineResidentBytes, resolvePdfImageCombineThreads } from '@electron/native-tools/pdfImageCombineBudget';
+import { createLogger } from '@electron/utils/createLogger';
+import { measureElectronPerfAsync } from '@electron/utils/measureElectronPerfAsync';
+import type { IDjvuSizeEstimate } from '@contracts/electronApiDjvu';
+import { abortErrorFromSignal, createAbortError } from '@electron/utils/abort';
 
 const logger = createLogger('djvu-estimate');
 const DJVU_ESTIMATE_MAX_SAMPLE_PIXELS = 12_000_000;
@@ -77,7 +77,7 @@ async function estimatePdfSizeBytes(imagePath: string, dpi: number, signal: Abor
         },
         {
             thresholdMs: 25,
-            details: {dpi},
+            details: { dpi },
         },
     );
 }
@@ -161,7 +161,7 @@ function waitForInFlightEstimate(entry: IDjvuEstimateInFlightEntry, signal?: Abo
         };
 
         if (signal) {
-            signal.addEventListener('abort', handleAbort, {once: true});
+            signal.addEventListener('abort', handleAbort, { once: true });
         }
 
         entry.promise.then(
@@ -179,13 +179,13 @@ function waitForInFlightEstimate(entry: IDjvuEstimateInFlightEntry, signal?: Abo
 
 async function computeEstimateSizes(djvuPath: string, pageCount: number, signal: AbortSignal): Promise<IDjvuSizeEstimate[]> {
     throwIfAborted(signal);
-    const sourceDpi = await getDjvuResolution(djvuPath, {signal});
+    const sourceDpi = await getDjvuResolution(djvuPath, { signal });
     throwIfAborted(signal);
 
     // Sample a page from the middle third of the document for accurate estimation.
     // First/last pages (covers, end matter) are typically much smaller than content pages.
     const samplePage = Math.max(1, Math.floor(pageCount * 0.33));
-    const samplePageSize = await getDjvuPageSizeForViewing(djvuPath, samplePage, {signal, memoryAdmissionTimeoutMs: null});
+    const samplePageSize = await getDjvuPageSizeForViewing(djvuPath, samplePage, { signal, memoryAdmissionTimeoutMs: null });
 
     const presets = [
         {
@@ -214,7 +214,7 @@ async function computeEstimateSizes(djvuPath: string, pageCount: number, signal:
         }
     };
 
-    signal.addEventListener('abort', cancelActiveEstimateJobs, {once: true});
+    signal.addEventListener('abort', cancelActiveEstimateJobs, { once: true });
     try {
         for (const preset of presets) {
             throwIfAborted(signal);
@@ -265,7 +265,7 @@ async function computeEstimateSizes(djvuPath: string, pageCount: number, signal:
                     throw abortErrorFromSignal(signal);
                 }
                 if (getUnprovenNativeTerminationDetail(error) === undefined) {
-                    logger.debug('Failed to estimate DjVu size', {subsample: preset.subsample, djvuPath, error: String(error)});
+                    logger.debug('Failed to estimate DjVu size', { subsample: preset.subsample, djvuPath, error: String(error) });
                 }
                 // Unavailable, as a failed preset always was; the other presets keep their estimates.
                 estimates.push({

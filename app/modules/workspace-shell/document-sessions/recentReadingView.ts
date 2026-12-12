@@ -1,15 +1,15 @@
-import type {IRecentReadingView} from '@contracts/recentReadingView';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
-import {createPageNavigationRequest, type IDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
+import type { IRecentReadingView } from '@contracts/recentReadingView';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
+import { createPageNavigationRequest, type IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
 import type {
     IWorkspaceDocumentController,
     IWorkspaceDocumentIdentity,
     IWorkspaceDocumentView,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import type {IWorkspaceViewerLifecycleHooks} from '@app/modules/workspace-shell/viewers/workspaceViewerAdapterTypes';
-import {getDocumentRecentFilesCapability} from '@app/utils/platformDocuments';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import type { IWorkspaceViewerLifecycleHooks } from '@app/modules/workspace-shell/viewers/workspaceViewerAdapterTypes';
+import { getDocumentRecentFilesCapability } from '@app/utils/platformDocuments';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 /** The reader followed from an open's start, so their moves outrank a restored place. */
 type TOpeningViewSeed = Parameters<IWorkspaceExpose['restoreViewState']>[0];
@@ -52,7 +52,7 @@ function captureReadingView(view: IWorkspaceDocumentView): IRecentReadingView | 
         continuousScroll: place.continuousScroll,
         viewRotation: place.viewRotation ?? 0,
         // An anchor on another page than the toolbar's is not the place the reader sees.
-        ...(anchor?.page === currentPage ? {anchor} : {}),
+        ...(anchor?.page === currentPage ? { anchor } : {}),
     };
 }
 
@@ -72,7 +72,7 @@ export async function rememberReadingView(controller: IWorkspaceDocumentControll
     try {
         await getDocumentRecentFilesCapability().recentFiles.rememberReadingView(sourceRef, reading);
     } catch (error) {
-        BrowserLogger.error('recent-files', 'The reading view was not remembered', error, {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'});
+        BrowserLogger.error('recent-files', 'The reading view was not remembered', error, { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' });
     }
 }
 
@@ -82,7 +82,7 @@ export async function rememberReadingView(controller: IWorkspaceDocumentControll
  * view still shows the old place.)
  */
 export function createReadingViewLifecycleHooks(controller: IWorkspaceDocumentController): IWorkspaceViewerLifecycleHooks {
-    return {beforeSourcePresented: (source, pageCount) => seedOpeningSource(controller, source, pageCount)};
+    return { beforeSourcePresented: (source, pageCount) => seedOpeningSource(controller, source, pageCount) };
 }
 
 type TOpeningSurface = Pick<IDocumentOpenSurfaceSession, 'navigate'>;

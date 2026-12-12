@@ -1,35 +1,35 @@
-import {EventEmitter} from 'node:events';
-import {existsSync} from 'node:fs';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import type {Worker} from 'node:worker_threads';
-import {afterEach, beforeEach, describe, expect, it} from 'vitest';
-import type {TNativeScanCleanupProgressV3} from '@contracts/scan-cleanup/nativeProtocolV3';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
-import type {IScanCleanupEngineWorkerCallMessage} from '@electron/features/scan-cleanup/engine/scanCleanupEngineProtocol';
+import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Worker } from 'node:worker_threads';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { TNativeScanCleanupProgressV3 } from '@contracts/scan-cleanup/nativeProtocolV3';
+import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
+import type { IScanCleanupEngineWorkerCallMessage } from '@electron/features/scan-cleanup/engine/scanCleanupEngineProtocol';
 import {
     getScanCleanupEngineStatsForTests,
     resetScanCleanupEngineStatsForTests,
     setScanCleanupEngineLaneOpenerForTests,
     shutdownScanCleanupEngineClient,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
-import {createScanCleanupEngineHostAdapter} from '@electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter';
+import { createScanCleanupEngineHostAdapter } from '@electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter';
 import {
     clearScanCleanupEngineIdentityCacheForTests,
     resolveScanCleanupSingleWasmPath,
     resolveScanCleanupThreadsWasmPath,
     setScanCleanupEngineWasmPathOverrideForTests,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineModule';
-import {runScanCleanupEngineManifest} from '@electron/features/scan-cleanup/engine/runScanCleanupEngineManifest';
+import { runScanCleanupEngineManifest } from '@electron/features/scan-cleanup/engine/runScanCleanupEngineManifest';
 import {
     getScanCleanupPublicationJournalPath,
     recoverAndSweepAbandonedScanCleanupScratchDirs,
     ScanCleanupEnginePublicationTransaction,
     setBeforeDestinationRenameHookForTests,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEnginePublication';
-import {replayScanCleanupPublicationJournal} from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
-import {JobBroker} from '@electron/resources/jobBroker';
+import { replayScanCleanupPublicationJournal } from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
+import { JobBroker } from '@electron/resources/jobBroker';
 import {
     createDesktopEngineHostController,
     type IDesktopEngineHostController,
@@ -43,7 +43,7 @@ import {
     type IDesktopEngineGroupLaneInstance,
     type TDesktopEngineHostEvent,
 } from '@electron/utils/desktopEngineHostProtocol';
-import {buildScanCleanupStampBuildIds} from '@evb/scan-cleanup/core/buildManifest';
+import { buildScanCleanupStampBuildIds } from '@evb/scan-cleanup/core/buildManifest';
 import {
     openScanCleanupConversionCheckpoint,
     resolveScanCleanupCheckpointNativeToolIdentity,
@@ -53,8 +53,8 @@ import {
     encodeScanCleanupProvenanceStampHex,
     verifyScanCleanupProvenanceStampHex,
 } from '@evb/scan-cleanup/core/provenanceStamp';
-import {sha256ScanCleanupFile} from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
-import type {IScanCleanupExecutedEngineModule} from '@evb/scan-cleanup/core/types';
+import { sha256ScanCleanupFile } from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
+import type { IScanCleanupExecutedEngineModule } from '@evb/scan-cleanup/core/types';
 
 const GIB = 1024 * 1024 * 1024;
 const tempDirs: string[] = [];
@@ -62,7 +62,7 @@ let activeHostController: IDesktopEngineHostController | null = null;
 
 class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopEngineUtilityProcess {
     readonly pid = 44_000;
-    private readonly lanes = new Map<number, {controller: IDesktopEngineGroupLaneInstance; exited: boolean}>();
+    private readonly lanes = new Map<number, { controller: IDesktopEngineGroupLaneInstance; exited: boolean }>();
     private exited = false;
 
     constructor(
@@ -108,7 +108,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                         callbacks: {
                             emitReady: (details) => {
                                 if (!entry.exited) {
-                                    this.emitEvent({type: 'ready', lane: laneId, ...(details !== undefined ? {details} : {})});
+                                    this.emitEvent({ type: 'ready', lane: laneId, ...(details !== undefined ? { details } : {}) });
                                 }
                             },
                             emitReply: (message, opts) => {
@@ -116,8 +116,8 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                     this.emitEvent({
                                         type: 'reply',
                                         lane: laneId,
-                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
-                                        ...(opts?.progress !== undefined ? {progress: opts.progress} : {}),
+                                        ...(opts?.requestId !== undefined ? { requestId: opts.requestId } : {}),
+                                        ...(opts?.progress !== undefined ? { progress: opts.progress } : {}),
                                         message,
                                     });
                                 }
@@ -127,7 +127,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                     this.emitEvent({
                                         type: 'error',
                                         lane: laneId,
-                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
+                                        ...(opts?.requestId !== undefined ? { requestId: opts.requestId } : {}),
                                         error: serializeDesktopEngineError(error),
                                     });
                                 }
@@ -138,7 +138,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                 }
                                 entry.exited = true;
                                 this.lanes.delete(laneId);
-                                this.emitEvent({type: 'exited', lane: laneId, code});
+                                this.emitEvent({ type: 'exited', lane: laneId, code });
                             },
                         },
                     });
@@ -148,15 +148,15 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                     entry.controller = instance;
                     this.lanes.set(laneId, entry);
                 } catch (error) {
-                    this.emitEvent({type: 'error', lane: laneId, error: serializeDesktopEngineError(error)});
-                    this.emitEvent({type: 'exited', lane: laneId, code: 1});
+                    this.emitEvent({ type: 'error', lane: laneId, error: serializeDesktopEngineError(error) });
+                    this.emitEvent({ type: 'exited', lane: laneId, code: 1 });
                 }
                 return;
             }
             case 'run': {
                 const entry = this.lanes.get(request.lane);
                 if (entry && !entry.exited) {
-                    entry.controller.run(request.message, request.requestId !== undefined ? {requestId: request.requestId} : undefined);
+                    entry.controller.run(request.message, request.requestId !== undefined ? { requestId: request.requestId } : undefined);
                 }
                 return;
             }
@@ -164,9 +164,9 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                 const entry = this.lanes.get(request.lane);
                 if (entry && !entry.exited) {
                     entry.controller.cancel?.({
-                        ...(request.requestId !== undefined ? {requestId: request.requestId} : {}),
-                        ...(request.reason !== undefined ? {reason: request.reason} : {}),
-                        ...(request.message !== undefined ? {message: request.message} : {}),
+                        ...(request.requestId !== undefined ? { requestId: request.requestId } : {}),
+                        ...(request.reason !== undefined ? { reason: request.reason } : {}),
+                        ...(request.message !== undefined ? { message: request.message } : {}),
                     });
                 }
                 return;
@@ -174,7 +174,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
             case 'end': {
                 const entry = this.lanes.get(request.lane);
                 if (!entry) {
-                    this.emitEvent({type: 'exited', lane: request.lane, code: 1});
+                    this.emitEvent({ type: 'exited', lane: request.lane, code: 1 });
                     return;
                 }
                 void entry.controller.terminate();
@@ -268,7 +268,7 @@ afterEach(async () => {
     setScanCleanupEngineLaneOpenerForTests(null);
     while (tempDirs.length > 0) {
         const dir = tempDirs.pop()!;
-        await rm(dir, {recursive: true, force: true}).catch(() => undefined);
+        await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
 });
 
@@ -333,8 +333,8 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 manifestPath: nativeManifestPath,
                 committed: false,
                 entries: [
-                    {original: nativeTarget, backup: nativeBackup, remove: false},
-                    {original: nativeNewFile, backup: null, remove: true},
+                    { original: nativeTarget, backup: nativeBackup, remove: false },
+                    { original: nativeNewFile, backup: null, remove: true },
                 ],
             }),
         );
@@ -364,8 +364,8 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                         inputPath: outsideInput,
                         sourcePageIndex: 0,
                         pageMetadataPath: join(rootDir, 'page.json'),
-                        options: {dpi: 150, outputMode: 'bw', layout: 'force-single'},
-                        outputs: [{outputPath: join(rootDir, 'out.png'), metadataPath: join(rootDir, 'out.json')}],
+                        options: { dpi: 150, outputMode: 'bw', layout: 'force-single' },
+                        outputs: [{ outputPath: join(rootDir, 'out.png'), metadataPath: join(rootDir, 'out.json') }],
                     },
                 ],
             }),
@@ -379,7 +379,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 kind: 'scan-cleanup',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 2, estimatedResidentBytes: 512 * 1024 * 1024, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 2, estimatedResidentBytes: 512 * 1024 * 1024, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 await expect(
@@ -389,7 +389,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                         new AbortController().signal,
                         () => undefined,
                         () => undefined,
-                        {allowedPathRoot: rootDir, brokerRun},
+                        { allowedPathRoot: rootDir, brokerRun },
                     ),
                 ).rejects.toThrow(/outside its allowed root/u);
             },
@@ -417,7 +417,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 outputMode: 'bw',
                 layout: 'force-single',
             },
-            outputs: [{outputPath: join(dir, `out-${String(i)}.png`), metadataPath: join(dir, `out-${String(i)}.json`)}],
+            outputs: [{ outputPath: join(dir, `out-${String(i)}.png`), metadataPath: join(dir, `out-${String(i)}.json`) }],
         }));
         const manifestPath = join(dir, 'abort-manifest.json');
         await writeFile(
@@ -439,7 +439,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 kind: 'scan-cleanup',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 2, estimatedResidentBytes: 1 * GIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 2, estimatedResidentBytes: 1 * GIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 await expect(
@@ -453,7 +453,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                                 controller.abort(new DOMException('Aborted after first page', 'AbortError'));
                             }
                         },
-                        {allowedPathRoot: dir, brokerRun},
+                        { allowedPathRoot: dir, brokerRun },
                     ),
                 ).rejects.toThrow(/Abort/u);
             },
@@ -469,7 +469,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
     it('shares one recovery promise per scratch root so concurrent sweeps never clobber restored backups (S3 R2)', async () => {
         const tempRoot = await createTempDir('evb-p211-s3-r2-concurrent-');
         const deadScratchDir = join(tempRoot, 'scan-cleanup-run-99999999-dead');
-        await mkdir(deadScratchDir, {recursive: true});
+        await mkdir(deadScratchDir, { recursive: true });
         const manifestPath = join(deadScratchDir, 'manifest.json');
         const dest1 = join(tempRoot, 'restored-1.json');
         const dest2 = join(tempRoot, 'restored-2.json');
@@ -489,8 +489,8 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
 
         // Simulate two concurrent sweeps (e.g., app startup + first conversion) targeting the same scratch root.
         const [sweepA, sweepB] = await Promise.all([
-            recoverAndSweepAbandonedScanCleanupScratchDirs(tempRoot, {isProcessAlive: () => false}),
-            recoverAndSweepAbandonedScanCleanupScratchDirs(tempRoot, {isProcessAlive: () => false}),
+            recoverAndSweepAbandonedScanCleanupScratchDirs(tempRoot, { isProcessAlive: () => false }),
+            recoverAndSweepAbandonedScanCleanupScratchDirs(tempRoot, { isProcessAlive: () => false }),
         ]);
         expect(sweepA.recoveredJournals).toBe(1);
         expect(sweepB.recoveredJournals).toBe(1);
@@ -576,7 +576,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                             outputMode: 'bw',
                             layout: 'force-single',
                         },
-                        outputs: [{outputPath: join(dir, 'ex-out.png'), metadataPath: join(dir, 'ex-out.json')}],
+                        outputs: [{ outputPath: join(dir, 'ex-out.png'), metadataPath: join(dir, 'ex-out.json') }],
                     },
                 ],
             }),
@@ -590,7 +590,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 kind: 'scan-cleanup',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 2, estimatedResidentBytes: 1 * GIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 2, estimatedResidentBytes: 1 * GIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 await runScanCleanupEngineManifest(
@@ -609,7 +609,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 );
             },
         );
-        expect(executedModules).toEqual([{variant: 'threads', moduleSha256: realThreadsSha}]);
+        expect(executedModules).toEqual([{ variant: 'threads', moduleSha256: realThreadsSha }]);
 
         const buildIds = await buildScanCleanupStampBuildIds({
             paths: {
@@ -622,7 +622,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
             },
             assemblerBackend: 'host-wasm-pdf-image-combine',
             transportMode: 'file-ppm',
-            ...(executedModules === undefined ? {} : {executedScanCleanupModules: executedModules}),
+            ...(executedModules === undefined ? {} : { executedScanCleanupModules: executedModules }),
         });
         expect(buildIds.nativeBinarySha256s.scanCleanup).toBe(realThreadsSha);
         expect(buildIds.nativeBinarySha256s.scanCleanup).not.toBe(realSingleSha);
@@ -660,13 +660,13 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                         manualContentBoxes: {},
                         automaticSkewDegrees: {},
                         automaticContentBoxes: {},
-                        manualZones: {picture: [], fill: []},
+                        manualZones: { picture: [], fill: [] },
                         cropContent: false,
                         matchPageSize: false,
                         pageAlignment: 'top-center',
                         placementOverrides: {},
-                        margins: {leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0},
-                        experimental: {autoDewarp: false, autoDewarpDepth: null},
+                        margins: { leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0 },
+                        experimental: { autoDewarp: false, autoDewarpDepth: null },
                         rotationDegrees: 0,
                         excluded: false,
                         skipBlankPages: false,
@@ -675,14 +675,14 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                     },
                 },
             ],
-            outputMappings: [{sourcePage: 1, half: 'full', outputOrdinal: 1, rotationDegrees: 0, excluded: false, blank: false}],
+            outputMappings: [{ sourcePage: 1, half: 'full', outputOrdinal: 1, rotationDegrees: 0, excluded: false, blank: false }],
             pagePlanDigests: [],
             buildIds,
         });
         expect(
             verifyScanCleanupProvenanceStampHex(encodeScanCleanupProvenanceStampHex(threadsStamp), {
                 expectedSourceSha256: sourceSha256,
-                expectedNativeBinarySha256s: {scanCleanup: realThreadsSha},
+                expectedNativeBinarySha256s: { scanCleanup: realThreadsSha },
             }).status,
         ).toBe('valid');
     });
@@ -695,7 +695,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
         const checkpointRoot = join(dir, 'checkpoints');
         const scratch1 = join(dir, 'scratch-1');
         const scratch2 = join(dir, 'scratch-2');
-        await Promise.all([mkdir(scratch1, {recursive: true}), mkdir(scratch2, {recursive: true})]);
+        await Promise.all([mkdir(scratch1, { recursive: true }), mkdir(scratch2, { recursive: true })]);
 
         // Produce real page artifacts via a 1-page exclusive Rayon Host B render.
         const inputPath = join(scratch1, 'input-1.ppm');
@@ -725,7 +725,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                             outputMode: 'bw',
                             layout: 'force-single',
                         },
-                        outputs: [{outputPath: outputPngPath, metadataPath: outputMetaPath}],
+                        outputs: [{ outputPath: outputPngPath, metadataPath: outputMetaPath }],
                     },
                 ],
             }),
@@ -738,7 +738,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 kind: 'scan-cleanup',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 2, estimatedResidentBytes: 1 * GIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 2, estimatedResidentBytes: 1 * GIB, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 await runScanCleanupEngineManifest(
@@ -757,7 +757,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 );
             },
         );
-        expect(executedModules).toEqual([{variant: 'threads', moduleSha256: realThreadsSha}]);
+        expect(executedModules).toEqual([{ variant: 'threads', moduleSha256: realThreadsSha }]);
 
         const planSig = 'a'.repeat(64);
         const witness = {
@@ -781,9 +781,9 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                     pageNumber: 1,
                     executedEngineModules: executedModules,
                     artifacts: [
-                        {scratchPath: pageMetaPath, fileName: 'clean-1-page.json'},
-                        {scratchPath: outputPngPath, fileName: 'clean-1-0.png'},
-                        {scratchPath: outputMetaPath, fileName: 'clean-1-0.json'},
+                        { scratchPath: pageMetaPath, fileName: 'clean-1-page.json' },
+                        { scratchPath: outputPngPath, fileName: 'clean-1-0.png' },
+                        { scratchPath: outputMetaPath, fileName: 'clean-1-0.json' },
                     ],
                 },
             ],
@@ -811,7 +811,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
         await cp2!.close();
 
         expect([...restored]).toEqual([1]);
-        expect(restoredModules).toEqual([{variant: 'threads', moduleSha256: realThreadsSha}]);
+        expect(restoredModules).toEqual([{ variant: 'threads', moduleSha256: realThreadsSha }]);
         const fakeCombineWasm = join(dir, 'combine.wasm');
         const fakeQpdf = join(dir, 'qpdf');
         const fakePdftoppm = join(dir, 'pdftoppm');
@@ -885,11 +885,11 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
         // 4. Disallowed roots (checkpoint directories and durable output directories) MUST never elide journals.
         const checkpointRoot = join(scratchDir, 'scan-cleanup-checkpoints');
         const durableOutputRoot = join(scratchDir, 'scan-cleanup', 'output');
-        await Promise.all([mkdir(checkpointRoot, {recursive: true}), mkdir(durableOutputRoot, {recursive: true})]);
+        await Promise.all([mkdir(checkpointRoot, { recursive: true }), mkdir(durableOutputRoot, { recursive: true })]);
         const cpTx = await ScanCleanupEnginePublicationTransaction.begin(
             join(checkpointRoot, 'manifest.json'),
             [join(checkpointRoot, 'out.json')],
-            {disposableScratchRoot: checkpointRoot},
+            { disposableScratchRoot: checkpointRoot },
         );
         expect(cpTx.isJournalElided).toBe(false);
         expect(existsSync(getScanCleanupPublicationJournalPath(join(checkpointRoot, 'manifest.json')))).toBe(true);
@@ -898,7 +898,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
         const durableTx = await ScanCleanupEnginePublicationTransaction.begin(
             join(durableOutputRoot, 'manifest.json'),
             [join(durableOutputRoot, 'out.pdf')],
-            {disposableScratchRoot: durableOutputRoot},
+            { disposableScratchRoot: durableOutputRoot },
         );
         expect(durableTx.isJournalElided).toBe(false);
         expect(existsSync(getScanCleanupPublicationJournalPath(join(durableOutputRoot, 'manifest.json')))).toBe(true);
@@ -945,7 +945,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 kind: 'scan-cleanup',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 4, estimatedResidentBytes: 1024 * 1024 * 1024, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 4, estimatedResidentBytes: 1024 * 1024 * 1024, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 await runScanCleanupEngineManifest(
@@ -954,7 +954,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                     new AbortController().signal,
                     () => undefined,
                     () => undefined,
-                    {allowedPathRoot: dir, brokerRun, maxThreads: 4},
+                    { allowedPathRoot: dir, brokerRun, maxThreads: 4 },
                 );
             },
         );
@@ -1031,7 +1031,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
             });
 
         let planCallCount = 0;
-        let receivedSecondaryAnalyses: Array<{job: {index: number; view: string; rerun: boolean}; pageMetadataJson?: string}> = [];
+        let receivedSecondaryAnalyses: Array<{ job: { index: number; view: string; rerun: boolean }; pageMetadataJson?: string }> = [];
         let activeSecondaryAnalyze = 0;
         let peakSecondaryConcurrent = 0;
         let activeAtAlternateLease = 0;
@@ -1051,7 +1051,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                             if (msg.type !== 'call') {
                                 return;
                             }
-                            const {callId, request} = msg;
+                            const { callId, request } = msg;
                             const replyOk = (pageMetadataJson: string, detailsJson: string) => {
                                 this.emit('message', {
                                     type: 'call-result',
@@ -1064,14 +1064,14 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                                         detailsJson,
                                         outputs: [],
                                         linearMemoryBytes: 64 * 1024,
-                                        timings: {totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0},
+                                        timings: { totalMs: 1, ioReadMs: 0, wasmRunMs: 1, ioWriteMs: 0 },
                                     },
                                 });
                             };
                             if (request.operation === 'plan-analysis') {
                                 planCallCount += 1;
                                 const parsed = JSON.parse(request.requestJson) as {
-                                    analyses: Array<{job: {index: number; view: string; rerun: boolean}; pageMetadataJson?: string}>;
+                                    analyses: Array<{ job: { index: number; view: string; rerun: boolean }; pageMetadataJson?: string }>;
                                 };
                                 if (planCallCount === 1) {
                                     replyOk(
@@ -1079,10 +1079,10 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                                         JSON.stringify({
                                             kind: 'analyze',
                                             jobs: [
-                                                {index: 0, view: 'primary', rerun: false},
-                                                {index: 1, view: 'primary', rerun: false},
-                                                {index: 2, view: 'primary', rerun: false},
-                                                {index: 3, view: 'primary', rerun: false},
+                                                { index: 0, view: 'primary', rerun: false },
+                                                { index: 1, view: 'primary', rerun: false },
+                                                { index: 2, view: 'primary', rerun: false },
+                                                { index: 3, view: 'primary', rerun: false },
                                             ],
                                         }),
                                     );
@@ -1094,12 +1094,12 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                                         JSON.stringify({
                                             kind: 'analyze',
                                             jobs: [
-                                                {index: 0, view: 'primary', rerun: true},
-                                                {index: 2, view: 'primary', rerun: true},
-                                                {index: 1, view: 'alternate', rerun: true},
-                                                {index: 3, view: 'primary', rerun: true},
-                                                {index: 3, view: 'primary', rerun: true},
-                                                {index: 1, view: 'primary', rerun: true},
+                                                { index: 0, view: 'primary', rerun: true },
+                                                { index: 2, view: 'primary', rerun: true },
+                                                { index: 1, view: 'alternate', rerun: true },
+                                                { index: 3, view: 'primary', rerun: true },
+                                                { index: 3, view: 'primary', rerun: true },
+                                                { index: 1, view: 'primary', rerun: true },
                                             ],
                                         }),
                                     );
@@ -1116,11 +1116,11 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                                 return;
                             }
                             if (request.operation === 'analyze-page') {
-                                const parsed = JSON.parse(request.requestJson) as {sourcePageIndex: number};
+                                const parsed = JSON.parse(request.requestJson) as { sourcePageIndex: number };
                                 if (planCallCount === 1) {
                                     replyOk(
                                         makePageMeta(parsed.sourcePageIndex, `primary-${String(parsed.sourcePageIndex)}`),
-                                        JSON.stringify({reconciliation: {pass: 1, index: parsed.sourcePageIndex}}),
+                                        JSON.stringify({ reconciliation: { pass: 1, index: parsed.sourcePageIndex } }),
                                     );
                                     return;
                                 }
@@ -1129,7 +1129,10 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                                 peakSecondaryConcurrent = Math.max(peakSecondaryConcurrent, activeSecondaryAnalyze);
                                 const finish = (tag: string) => {
                                     activeSecondaryAnalyze -= 1;
-                                    replyOk(makePageMeta(parsed.sourcePageIndex, tag), JSON.stringify({reconciliation: {pass: 2, tag}}));
+                                    replyOk(
+                                        makePageMeta(parsed.sourcePageIndex, tag),
+                                        JSON.stringify({ reconciliation: { pass: 2, tag } }),
+                                    );
                                 };
                                 // Run 1: [primary(0), primary(2)] must run concurrently; finish page 2 BEFORE page 0
                                 // to prove output order preserves original input order [0, 2].
@@ -1191,14 +1194,14 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
         });
         setScanCleanupEngineLaneOpenerForTests((start, options) => activeHostController!.openLane(start, options));
 
-        const alternateEvents: Array<{stage: string; pageNumber?: number | undefined; alternateView?: boolean | undefined}> = [];
+        const alternateEvents: Array<{ stage: string; pageNumber?: number | undefined; alternateView?: boolean | undefined }> = [];
         const broker = createTestBroker(4);
         await broker.run(
             {
                 ownerId: 'test:opt07-secondary-pool',
                 kind: 'scan-cleanup',
                 priority: 'user',
-                resources: {cpuTokens: 4, estimatedResidentBytes: 1 * GIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 4, estimatedResidentBytes: 1 * GIB, nativeProcesses: 0, ioWeight: 1 },
                 memoryAdmissionTimeoutMs: null,
             },
             async (brokerRun) => {
@@ -1220,7 +1223,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                             });
                         }
                     },
-                    {allowedPathRoot: dir, brokerRun, maxThreads: 4},
+                    { allowedPathRoot: dir, brokerRun, maxThreads: 4 },
                 );
             },
         );
@@ -1230,21 +1233,21 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
         // Alternate view ran sequentially with no secondary primary jobs in flight and preserved its acquire/release events.
         expect(activeAtAlternateLease).toBe(0);
         expect(alternateEvents).toEqual([
-            {stage: 'page-input-required', pageNumber: 2, alternateView: true},
-            {stage: 'page-input-released', pageNumber: 2, alternateView: true},
+            { stage: 'page-input-required', pageNumber: 2, alternateView: true },
+            { stage: 'page-input-released', pageNumber: 2, alternateView: true },
         ]);
         // Returned secondary analyses preserve exact original input order and preserve `{job}` for empty alternate.
         expect(receivedSecondaryAnalyses.map((entry) => entry.job)).toEqual([
-            {index: 0, view: 'primary', rerun: true},
-            {index: 2, view: 'primary', rerun: true},
-            {index: 1, view: 'alternate', rerun: true},
-            {index: 3, view: 'primary', rerun: true},
-            {index: 3, view: 'primary', rerun: true},
-            {index: 1, view: 'primary', rerun: true},
+            { index: 0, view: 'primary', rerun: true },
+            { index: 2, view: 'primary', rerun: true },
+            { index: 1, view: 'alternate', rerun: true },
+            { index: 3, view: 'primary', rerun: true },
+            { index: 3, view: 'primary', rerun: true },
+            { index: 1, view: 'primary', rerun: true },
         ]);
         expect(receivedSecondaryAnalyses[0]?.pageMetadataJson).toContain('"sec-0"');
         expect(receivedSecondaryAnalyses[1]?.pageMetadataJson).toContain('"sec-2"');
-        expect(receivedSecondaryAnalyses[2]).toEqual({job: {index: 1, view: 'alternate', rerun: true}});
+        expect(receivedSecondaryAnalyses[2]).toEqual({ job: { index: 1, view: 'alternate', rerun: true } });
         expect(receivedSecondaryAnalyses[3]?.pageMetadataJson).toContain('"sec-3"');
         expect(receivedSecondaryAnalyses[4]?.pageMetadataJson).toContain('"sec-3"');
         expect(receivedSecondaryAnalyses[5]?.pageMetadataJson).toContain('"sec-1"');
@@ -1306,7 +1309,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 ownerId: 'test:opt08-fit-band',
                 kind: 'scan-cleanup',
                 priority: 'user',
-                resources: {cpuTokens: 4, estimatedResidentBytes: 240 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 4, estimatedResidentBytes: 240 * MIB, nativeProcesses: 0, ioWeight: 1 },
                 memoryAdmissionTimeoutMs: null,
             },
             async (brokerRun) => {
@@ -1327,7 +1330,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 );
             },
         );
-        expect(fitExecutedModules).toEqual([{variant: 'threads', moduleSha256: realThreadsSha}]);
+        expect(fitExecutedModules).toEqual([{ variant: 'threads', moduleSha256: realThreadsSha }]);
 
         // 2. Lease resident budget = 150 MiB (still 1-in-flight band, but < ~128.5 MiB + 2 * 32 MiB = ~192.5 MiB -> must stay Host A!).
         const tightManifestPath = await makeManifest('tight-band');
@@ -1337,7 +1340,7 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 ownerId: 'test:opt08-tight-band',
                 kind: 'scan-cleanup',
                 priority: 'user',
-                resources: {cpuTokens: 4, estimatedResidentBytes: 150 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 4, estimatedResidentBytes: 150 * MIB, nativeProcesses: 0, ioWeight: 1 },
                 memoryAdmissionTimeoutMs: null,
             },
             async (brokerRun) => {
@@ -1358,6 +1361,6 @@ describe('scanCleanupEnginePublication and runScanCleanupEngineManifest', () => 
                 );
             },
         );
-        expect(tightExecutedModules).toEqual([{variant: 'single', moduleSha256: realSingleSha}]);
+        expect(tightExecutedModules).toEqual([{ variant: 'single', moduleSha256: realSingleSha }]);
     });
 });

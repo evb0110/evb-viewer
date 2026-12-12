@@ -1,8 +1,8 @@
-import type {TTranslationKey} from '@i18n-app';
-import {useRuntimeEnvironment} from '@app/composables/useRuntimeEnvironment';
-import {isMacClientPlatform} from '@app/utils/clientPlatform';
+import type { TTranslationKey } from '@i18n-app';
+import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
+import { isMacClientPlatform } from '@app/utils/clientPlatform';
 
-export {isMacPlatformHint} from '@app/utils/clientPlatform';
+export { isMacPlatformHint } from '@app/utils/clientPlatform';
 
 type TModifier = 'mod' | 'shift' | 'alt';
 
@@ -147,7 +147,7 @@ export type TShortcutName = keyof typeof SHORTCUTS;
 
 function createShortcutRecord<TValue>(createValue: (name: TShortcutName, def: IShortcutDef) => TValue) {
     const entries = Object.entries(SHORTCUTS).map(([name, def]) => [name, createValue(name as TShortcutName, def)]);
-    return Object.fromEntries(entries) as {[TName in TShortcutName]: TValue};
+    return Object.fromEntries(entries) as { [TName in TShortcutName]: TValue };
 }
 
 function resolveModifierLabel(m: TModifier, isMac: boolean): string {
@@ -181,7 +181,7 @@ export function getShortcutLabels(isMac = isMacClientPlatform(), isDesktop = fal
 
 /** The labels Settings' shortcut reference uses, each one without parameters. */
 type TShortcutHelpLabelKey = {
-    [TName in TShortcutName]: (typeof SHORTCUTS)[TName] extends {helpLabelKey: infer TKey} ? TKey : never;
+    [TName in TShortcutName]: (typeof SHORTCUTS)[TName] extends { helpLabelKey: infer TKey } ? TKey : never;
 }[TShortcutName];
 
 /** Settings' shortcut reference: the shortcuts with a help label, in registry order. */
@@ -209,12 +209,12 @@ function useMountedIsMac() {
 
 export const useShortcutHelpItems = () => {
     const isMac = useMountedIsMac();
-    const {isDesktopRuntime} = useRuntimeEnvironment();
+    const { isDesktopRuntime } = useRuntimeEnvironment();
     return computed(() => getShortcutHelpItems(isMac.value, isDesktopRuntime.value));
 };
 
 export const useShortcutLabels = () => {
     const isMac = useMountedIsMac();
-    const {isDesktopRuntime} = useRuntimeEnvironment();
+    const { isDesktopRuntime } = useRuntimeEnvironment();
     return computed(() => getShortcutLabels(isMac.value, isDesktopRuntime.value));
 };

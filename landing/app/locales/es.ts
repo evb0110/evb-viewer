@@ -3,7 +3,7 @@ export default {
         title: 'EVB Viewer',
         description:
             'Herramientas sin conexión para limpiar escaneos sin procesar y archivos DjVu, hacer OCR, añadir anotaciones y exportar PDF en macOS, Windows y Linux. Gratis y con licencia MIT.',
-        seo: {titleTemplate: '{title} · EVB Viewer'},
+        seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
         nav: {

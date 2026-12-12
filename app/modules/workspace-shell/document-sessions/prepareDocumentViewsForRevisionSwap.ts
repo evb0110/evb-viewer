@@ -1,12 +1,12 @@
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import {
     getPageIdentityDeltaNextPageCount,
     mapPageNumberThroughPageIdentityDelta,
     type IPageIdentityDelta,
 } from '@contracts/electronApiPageOps';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import type {TDocumentViews} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import type { TDocumentViews } from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
 
 interface IDocumentRevisionSwap {
     documentRevision: TDocumentRevisionToken;
@@ -23,7 +23,7 @@ interface IDocumentRevisionSwap {
  * prepared.
  */
 export async function prepareDocumentViewsForRevisionSwap(views: Pick<TDocumentViews, 'viewPorts'>, swap: IDocumentRevisionSwap) {
-    const {mapPageNumber, ...revisionSwap} = swap;
+    const { mapPageNumber, ...revisionSwap } = swap;
     let didPrepare = false;
     for (const port of views.viewPorts.value.values()) {
         if (swap.rotationDelta !== undefined) {
@@ -36,7 +36,7 @@ export async function prepareDocumentViewsForRevisionSwap(views: Pick<TDocumentV
                     pageNumber: mapPageNumber?.(port.view.currentPage.value) ?? port.view.currentPage.value,
                 })) === true || didPrepare;
         } catch (error) {
-            BrowserLogger.warn('pdf-document', 'A view could not keep its surface through the revision swap', {error});
+            BrowserLogger.warn('pdf-document', 'A view could not keep its surface through the revision swap', { error });
         }
     }
     return didPrepare;
@@ -56,7 +56,7 @@ export async function prepareDocumentViewsForHistorySwap(
     const pageCount = (delta ? getPageIdentityDeltaNextPageCount(delta) : undefined) ?? totalPages;
     await prepareDocumentViewsForRevisionSwap(views, {
         documentRevision,
-        invalidatedPages: Array.from({length: pageCount}, (_, index) => index + 1),
+        invalidatedPages: Array.from({ length: pageCount }, (_, index) => index + 1),
         ...(delta
             ? {
                   pageIdentityDelta: delta,

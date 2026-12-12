@@ -1,5 +1,5 @@
-import type {Simplify} from 'type-fest';
-import type {IPluralMessage, TTranslationLeaf} from '@i18n-core/messageFormat';
+import type { Simplify } from 'type-fest';
+import type { IPluralMessage, TTranslationLeaf } from '@i18n-core/messageFormat';
 
 export type TLocaleSchemaFrom<TNode> = {
     [TKey in keyof TNode]: TNode[TKey] extends TTranslationLeaf
@@ -68,7 +68,7 @@ type TMessageParamNames<TLeaf> =
 
 type TParamsFromMessage<TLeaf> = [TMessageParamNames<TLeaf>] extends [never]
     ? undefined
-    : Simplify<{[TKey in TMessageParamNames<TLeaf>]: TPlaceholderValue<TKey>}>;
+    : Simplify<{ [TKey in TMessageParamNames<TLeaf>]: TPlaceholderValue<TKey> }>;
 
 export type TTranslationLeafFromSchema<TSchema extends object, TKey extends TTranslationKeyFromNode<TSchema>> =
     TValueAtPath<TSchema, TKey> extends TTranslationLeaf ? TValueAtPath<TSchema, TKey> : never;

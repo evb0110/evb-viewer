@@ -1,4 +1,4 @@
-import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
+import type { INativeErrorEnvelope } from '@contracts/nativeErrors';
 import type {
     HostBuildPdfResponse,
     HostCombineRequest,
@@ -6,7 +6,7 @@ import type {
     HostPreparePageRequest,
     HostSinglePageSpec,
 } from '@contracts/pdfImageCombineHostWire.generated';
-import type {TPdfImageCombineProgress} from '@contracts/pdfImageCombineProgress';
+import type { TPdfImageCombineProgress } from '@contracts/pdfImageCombineProgress';
 
 export interface IWorkerFileIdentity {
     dev: bigint;
@@ -73,15 +73,15 @@ export type TStagedHostWorkerMessage =
     | {
           type: 'staged';
           result: unknown;
-          metrics: {wasmLinearMemoryHighWaterBytes: number; wasmLinearMemoryEndBytes: number; elapsedMs: number};
+          metrics: { wasmLinearMemoryHighWaterBytes: number; wasmLinearMemoryEndBytes: number; elapsedMs: number };
       }
-    | {type: 'progress'; progress: TPdfImageCombineProgress}
+    | { type: 'progress'; progress: TPdfImageCombineProgress }
     | IWorkerError;
 
 export type TPrepareWorkerMessage =
-    | {type: 'prepared'; seq: number; payload: Uint8Array; wasmMemoryHighWaterBytes: number; wasmMemoryEndBytes: number}
-    | (IWorkerError & {seq: number});
+    | { type: 'prepared'; seq: number; payload: Uint8Array; wasmMemoryHighWaterBytes: number; wasmMemoryEndBytes: number }
+    | (IWorkerError & { seq: number });
 
 export type TPrepareWorkerRequest =
-    | {type: 'shutdown'}
-    | {type: 'prepare'; seq: number; spec: HostSinglePageSpec; maxInFlightBytes?: number; maxExclusivePageBytes?: number};
+    | { type: 'shutdown' }
+    | { type: 'prepare'; seq: number; spec: HostSinglePageSpec; maxInFlightBytes?: number; maxExclusivePageBytes?: number };

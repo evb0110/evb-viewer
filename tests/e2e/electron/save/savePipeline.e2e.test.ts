@@ -1,33 +1,33 @@
-import {execFile} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {existsSync} from 'node:fs';
-import {chmod, mkdir, open, readFile, rename, writeFile} from 'node:fs/promises';
-import {dirname, join} from 'node:path';
-import {promisify} from 'node:util';
-import {afterEach, describe, expect, it, onTestFinished} from 'vitest';
-import {PDFDocument} from 'pdf-lib';
-import type {Page} from 'puppeteer-core';
-import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
-import {findSessionOwnedElectronPids} from '@scripts/electron-run/electronRunProcessIdentity';
-import {collectDescendantPidsUnix, isProcessAlive} from '@scripts/electron-run/electronRunProcessTree';
-import {getSessionInfo} from '@scripts/electron-run/electronRunSessionArtifacts';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { existsSync } from 'node:fs';
+import { chmod, mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
+import { PDFDocument } from 'pdf-lib';
+import type { Page } from 'puppeteer-core';
+import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
+import { findSessionOwnedElectronPids } from '@scripts/electron-run/electronRunProcessIdentity';
+import { collectDescendantPidsUnix, isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
+import { getSessionInfo } from '@scripts/electron-run/electronRunSessionArtifacts';
 import {
     createFixturePath,
     createMultiPageTextFixturePdf,
     readPdfAnnotationSummary,
     readPdfTextAnnotationRecords,
 } from '@tests/e2e/electron/helpers/fixtures';
-import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {openAnnotationsTab, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
+import { startElectronE2ESession, type IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { openAnnotationsTab, waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
 import {
     clickLatestVisibleNoteWindowClose,
     createFreeTextAnnotationWithPointer,
     createStickyNoteWithPointer,
     waitForNoOpenNoteWindows,
 } from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {waitForVisibleMountedPdfCanvases} from '@tests/e2e/electron/helpers/viewerVirtualizationContract';
-import {stopCommittedSurfaceSampler} from '@tests/e2e/electron/helpers/viewerCommittedSurfaceContract';
+import { waitForVisibleMountedPdfCanvases } from '@tests/e2e/electron/helpers/viewerVirtualizationContract';
+import { stopCommittedSurfaceSampler } from '@tests/e2e/electron/helpers/viewerCommittedSurfaceContract';
 import {
     callWorkspaceCommand,
     getLatestAutomationEventId,
@@ -35,9 +35,9 @@ import {
     waitForSaveFrontierReady,
     waitForWorkspaceToolbarIdle,
 } from '@tests/e2e/electron/helpers/workspaceExpose';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {extractPdfDocumentText} from '@electron/features/search/pdfTextExtraction';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { extractPdfDocumentText } from '@electron/features/search/pdfTextExtraction';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
 
 const E2E_TIMEOUT_MS = 180_000;
 const SAVE_TIMEOUT_MS = 60_000;
@@ -91,13 +91,13 @@ async function waitForOpenedPdf(page: Page, path: string) {
 
 async function createDirtyStickyNote(page: Page) {
     await openAnnotationsTab(page, 30_000);
-    const created = await callWorkspaceCommand<boolean>(page, 'commentAtPoint', [1, 0.72, 0.24, {preferTextAnchor: false}]);
+    const created = await callWorkspaceCommand<boolean>(page, 'commentAtPoint', [1, 0.72, 0.24, { preferTextAnchor: false }]);
     expect(created).toEqual({
         called: true,
         value: true,
     });
     await page.keyboard.press('Escape');
-    await waitForWorkspaceToolbarIdle(page, {timeoutMs: 20_000});
+    await waitForWorkspaceToolbarIdle(page, { timeoutMs: 20_000 });
     await waitForSaveFrontierReady(page);
 }
 
@@ -175,8 +175,8 @@ const GENERATED_TEXT_FIXTURE = join(process.cwd(), 'tests', 'fixtures', 'electro
 // base is first written with a classic table and no object streams, so that
 // qpdf can rebuild its cross-reference table and the file still opens.
 async function appendRevisionWithBrokenPrev(source: Buffer) {
-    const document = await PDFDocument.load(source, {updateMetadata: false});
-    const pdf = Buffer.from(await document.save({useObjectStreams: false}));
+    const document = await PDFDocument.load(source, { updateMetadata: false });
+    const pdf = Buffer.from(await document.save({ useObjectStreams: false }));
     const text = pdf.toString('latin1');
     const root = /\/Root\s+(\d+\s+\d+\s+R)/u.exec(text)?.[1];
     const size = /\/Size\s+(\d+)/u.exec(text)?.[1];
@@ -207,7 +207,7 @@ const DAMAGED_XREF_CASES = [
 // The saved file must be structurally clean, not merely recoverable, and carry
 // every page's original text.
 async function expectSavedPdfKeepsGeneratedText(path: string) {
-    await runDesktopQpdfWasm({command: 'check', inputPath: path}, {commandLabel: 'qpdf(e2e-save-pipeline-check)'});
+    await runDesktopQpdfWasm({ command: 'check', inputPath: path }, { commandLabel: 'qpdf(e2e-save-pipeline-check)' });
     expect(await extractPdfDocumentText(path)).toEqual(await extractPdfDocumentText(GENERATED_TEXT_FIXTURE));
 }
 
@@ -219,7 +219,7 @@ async function waitForVisibleSidebarNoteText(page: Page, text: string) {
                 const rect = item.getBoundingClientRect();
                 return rect.width > 0 && rect.height > 0 && item.textContent?.includes(expectedText);
             }),
-        {timeout: SAVE_TIMEOUT_MS},
+        { timeout: SAVE_TIMEOUT_MS },
         text,
     );
 }
@@ -277,7 +277,7 @@ function readSessionProcessTree(sessionName: string) {
 // `lsof -t` exits 1 when no process holds any of the paths.
 async function readOpenHandlePids(paths: readonly string[]) {
     try {
-        const {stdout} = await execFileAsync('lsof', ['-t', '--', ...paths]);
+        const { stdout } = await execFileAsync('lsof', ['-t', '--', ...paths]);
         return stdout
             .split('\n')
             .map(Number)
@@ -309,7 +309,7 @@ describe('Electron E2E - save pipeline diagnostics', () => {
             await stopCommittedSurfaceSampler(session.page).catch(() => undefined);
         }
         if (session) {
-            await waitForWorkspaceToolbarIdle(session.page, {timeoutMs: SAVE_TIMEOUT_MS}).catch(() => undefined);
+            await waitForWorkspaceToolbarIdle(session.page, { timeoutMs: SAVE_TIMEOUT_MS }).catch(() => undefined);
         }
         await session?.stop();
         session = null;
@@ -322,7 +322,7 @@ describe('Electron E2E - save pipeline diagnostics', () => {
             session = await startElectronE2ESession(`e2e-save-late-edit-${Date.now()}`, {
                 clean: true,
                 initialOpenPaths: [source],
-                extraEnv: {EVB_E2E_SAVE_DIALOG_PATH: source},
+                extraEnv: { EVB_E2E_SAVE_DIALOG_PATH: source },
             });
             const page = session.page;
             await waitForOpenedPdf(page, source);
@@ -334,7 +334,7 @@ describe('Electron E2E - save pipeline diagnostics', () => {
                     y: 0.3,
                 },
                 1,
-                {allowClearPointSearch: true},
+                { allowClearPointSearch: true },
             );
             await clickLatestVisibleNoteWindowClose(page);
             await waitForNoOpenNoteWindows(page);
@@ -350,12 +350,12 @@ describe('Electron E2E - save pipeline diagnostics', () => {
                     y: 0.4,
                 },
                 1,
-                {allowClearPointSearch: true},
+                { allowClearPointSearch: true },
             );
             await clickLatestVisibleNoteWindowClose(page);
             await waitForNoOpenNoteWindows(page);
             await page.evaluate(() => (window as TSaveReceiptProbeWindow).__resumeSaveReceiptCommit?.());
-            await waitForWorkspaceToolbarIdle(page, {timeoutMs: SAVE_TIMEOUT_MS});
+            await waitForWorkspaceToolbarIdle(page, { timeoutMs: SAVE_TIMEOUT_MS });
             await waitForViewerInteractive(page, SAVE_TIMEOUT_MS);
             await waitForVisibleMountedPdfCanvases(page, SAVE_TIMEOUT_MS);
             await expect.poll(() => page.$$eval('.pdf-annotation-editor-note', (notes) => notes.length)).toBe(2);
@@ -364,13 +364,13 @@ describe('Electron E2E - save pipeline diagnostics', () => {
             if (await isSaveButtonEnabled(page)) {
                 await waitForSaveFrontierReady(page);
                 await saveFromWorkspace(page, source);
-                await waitForWorkspaceToolbarIdle(page, {timeoutMs: SAVE_TIMEOUT_MS});
+                await waitForWorkspaceToolbarIdle(page, { timeoutMs: SAVE_TIMEOUT_MS });
             }
             expect((await readPdfTextAnnotationRecords(source)).map((note) => note.contents).sort()).toEqual([
                 'Accepted later note',
                 'Captured note',
             ]);
-            await page.waitForSelector('.editor-pane.is-active .tab.is-active.is-dirty', {hidden: true});
+            await page.waitForSelector('.editor-pane.is-active .tab.is-active.is-dirty', { hidden: true });
         },
         E2E_TIMEOUT_MS,
     );
@@ -382,7 +382,7 @@ describe('Electron E2E - save pipeline diagnostics', () => {
         async () => {
             const fixture = await createMultiPageTextFixturePdf(`native-save-permission-${Date.now()}.pdf`, 1);
             const directory = join(dirname(fixture), `native-save-permission-${Date.now()}`);
-            await mkdir(directory, {recursive: true});
+            await mkdir(directory, { recursive: true });
             const source = join(directory, 'source.pdf');
             const destination = join(dirname(fixture), `native-save-permission-recovered-${Date.now()}.pdf`);
             await writeFile(source, await readFile(fixture));
@@ -390,10 +390,10 @@ describe('Electron E2E - save pipeline diagnostics', () => {
             onTestFinished(() => chmod(directory, 0o755));
             session = await startElectronE2ESession(`e2e-native-save-permission-${Date.now()}`, {
                 clean: true,
-                extraEnv: {EVB_E2E_SAVE_DIALOG_PATH: destination},
+                extraEnv: { EVB_E2E_SAVE_DIALOG_PATH: destination },
                 initialOpenPaths: [source],
             });
-            const {page} = session;
+            const { page } = session;
             await waitForOpenedPdf(page, source);
             const noteText = 'Accepted note retained after permission refusal';
             await createStickyNoteWithPointer(page, noteText, {
@@ -409,7 +409,7 @@ describe('Electron E2E - save pipeline diagnostics', () => {
                 visible: true,
                 timeout: SAVE_TIMEOUT_MS,
             });
-            await waitForWorkspaceToolbarIdle(page, {timeoutMs: SAVE_TIMEOUT_MS});
+            await waitForWorkspaceToolbarIdle(page, { timeoutMs: SAVE_TIMEOUT_MS });
             await waitForVisibleSidebarNoteText(page, noteText);
             expect(await readFile(source)).toEqual(originalBytes);
             expect(await isSaveButtonEnabled(page)).toBe(true);
@@ -431,7 +431,7 @@ describe('Electron E2E - save pipeline diagnostics', () => {
                         (button) => button.textContent?.trim() === 'Copy details',
                     ),
                 null,
-                {description: 'Copy save failure details'},
+                { description: 'Copy save failure details' },
             );
             const copied = await page.evaluate(() => navigator.clipboard.readText());
             expect(copied).toMatch(/EACCES|permission denied/iu);
@@ -446,10 +446,10 @@ describe('Electron E2E - save pipeline diagnostics', () => {
                         button.textContent?.trim().startsWith('Save As'),
                     ),
                 null,
-                {description: 'Save As'},
+                { description: 'Save As' },
             );
-            await expect.poll(() => existsSync(destination), {timeout: SAVE_TIMEOUT_MS}).toBe(true);
-            await waitForWorkspaceToolbarIdle(page, {timeoutMs: SAVE_TIMEOUT_MS});
+            await expect.poll(() => existsSync(destination), { timeout: SAVE_TIMEOUT_MS }).toBe(true);
+            await waitForWorkspaceToolbarIdle(page, { timeoutMs: SAVE_TIMEOUT_MS });
             expect((await readPdfTextAnnotationRecords(destination)).filter((note) => note.contents === noteText)).toHaveLength(1);
             expect(await readFile(source)).toEqual(originalBytes);
             await waitForVisibleSidebarNoteText(page, noteText);
@@ -466,9 +466,9 @@ describe('Electron E2E - save pipeline diagnostics', () => {
             session = await startElectronE2ESession(`e2e-save-external-replace-${Date.now()}`, {
                 clean: true,
                 initialOpenPaths: [pdfPath],
-                extraEnv: {EVB_E2E_SAVE_DIALOG_PATH: destination},
+                extraEnv: { EVB_E2E_SAVE_DIALOG_PATH: destination },
             });
-            const {page} = session;
+            const { page } = session;
             await waitForOpenedPdf(page, pdfPath);
             await openAnnotationsTab(page, 30_000);
             const text = `Unsaved edit ${Date.now()}`;
@@ -504,13 +504,13 @@ describe('Electron E2E - save pipeline diagnostics', () => {
                     Array.from(document.querySelectorAll('[role="status"], [role="alert"]')).some((notification) =>
                         notification.textContent?.includes('Failed to save file'),
                     ),
-                {timeout: SAVE_TIMEOUT_MS},
+                { timeout: SAVE_TIMEOUT_MS },
             );
             await page.waitForSelector('[aria-label="Last save failed"]', {
                 timeout: SAVE_TIMEOUT_MS,
                 visible: true,
             });
-            await waitForWorkspaceToolbarIdle(page, {timeoutMs: SAVE_TIMEOUT_MS});
+            await waitForWorkspaceToolbarIdle(page, { timeoutMs: SAVE_TIMEOUT_MS });
             const failureText = await page.$eval('.app-toast-failure:not([data-state="closed"])', (element) => element.textContent ?? '');
             expect(failureText).toContain(
                 'The file changed on disk since you opened it. Your changes are kept. Use Save As to keep both versions.',
@@ -531,13 +531,13 @@ describe('Electron E2E - save pipeline diagnostics', () => {
                         (button) => button.textContent?.trim().startsWith('Save As'),
                     ),
                 null,
-                {description: 'changed-original failure Save As'},
+                { description: 'changed-original failure Save As' },
             );
-            await expect.poll(() => existsSync(destination), {timeout: SAVE_TIMEOUT_MS}).toBe(true);
-            await waitForWorkspaceToolbarIdle(page, {timeoutMs: SAVE_TIMEOUT_MS});
+            await expect.poll(() => existsSync(destination), { timeout: SAVE_TIMEOUT_MS }).toBe(true);
+            await waitForWorkspaceToolbarIdle(page, { timeoutMs: SAVE_TIMEOUT_MS });
             expect((await readPdfTextAnnotationRecords(destination)).some((annotation) => annotation.contents === text)).toBe(true);
             await expect(readFile(pdfPath)).resolves.toEqual(externalBytes);
-            await expect.poll(() => isSaveButtonEnabled(page), {timeout: SAVE_TIMEOUT_MS}).toBe(false);
+            await expect.poll(() => isSaveButtonEnabled(page), { timeout: SAVE_TIMEOUT_MS }).toBe(false);
         },
         E2E_TIMEOUT_MS,
     );
@@ -554,7 +554,7 @@ describe('Electron E2E - save pipeline diagnostics', () => {
                 initialOpenPaths: [pdfPath],
             });
             await waitForOpenedPdf(session.page, pdfPath);
-            await waitForWorkspaceToolbarIdle(session.page, {timeoutMs: SAVE_TIMEOUT_MS});
+            await waitForWorkspaceToolbarIdle(session.page, { timeoutMs: SAVE_TIMEOUT_MS });
             // Opening alone writes nothing and leaves nothing to save.
             expect(await isSaveButtonEnabled(session.page)).toBe(false);
             expect(await hashFile(pdfPath)).toBe(damagedHash);
@@ -570,7 +570,7 @@ describe('Electron E2E - save pipeline diagnostics', () => {
 
             await expectSavedPdfKeepsGeneratedText(pdfPath);
             const savedNotes = (await readPdfTextAnnotationRecords(pdfPath)).filter((note) => note.contents === noteText);
-            expect(savedNotes).toEqual([expect.objectContaining({subtype: '/Text'})]);
+            expect(savedNotes).toEqual([expect.objectContaining({ subtype: '/Text' })]);
             expect(savedNotes[0]?.popup).not.toBeNull();
 
             await session.stop();
@@ -617,7 +617,7 @@ describe('Electron E2E - save pipeline diagnostics', () => {
             const interrupted = session;
             session = null;
             await interrupted.browser.disconnect();
-            await interrupted.stop({crashElectronBeforeStop: true});
+            await interrupted.stop({ crashElectronBeforeStop: true });
             const saveOutcome = await savePromise;
 
             const survivors = processTree.filter(isProcessAlive);
@@ -691,7 +691,7 @@ describe('Electron E2E - save pipeline diagnostics', () => {
             if (receiptProbeError) {
                 throw receiptProbeError;
             }
-            await waitForWorkspaceToolbarIdle(session.page, {timeoutMs: SAVE_TIMEOUT_MS});
+            await waitForWorkspaceToolbarIdle(session.page, { timeoutMs: SAVE_TIMEOUT_MS });
             await session.page.waitForSelector('[aria-label="Last save failed"]', {
                 timeout: SAVE_TIMEOUT_MS,
                 visible: true,

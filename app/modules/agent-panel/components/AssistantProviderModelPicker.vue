@@ -1,12 +1,12 @@
 <template>
     <AppTooltip
         :text="triggerDetail"
-        :content="{side: 'top'}"
+        :content="{ side: 'top' }"
         :disabled="open"
     >
         <UPopover
             v-model:open="open"
-            :content="{side: 'top', align: 'start', sideOffset: 6, collisionPadding: 12}"
+            :content="{ side: 'top', align: 'start', sideOffset: 6, collisionPadding: 12 }"
         >
             <button
                 type="button"
@@ -103,20 +103,20 @@
 </template>
 
 <script setup lang="ts">
-import type {IAssistantInstanceStatus, IAssistantSelection} from '@contracts/assistant';
-import {resolveAssistantSelection} from '@app/modules/agent-panel/utils/assistantSelectionPreference';
-import {instanceBadge} from '@app/modules/agent-panel/utils/assistantModelPicker';
+import type { IAssistantInstanceStatus, IAssistantSelection } from '@contracts/assistant';
+import { resolveAssistantSelection } from '@app/modules/agent-panel/utils/assistantSelectionPreference';
+import { instanceBadge } from '@app/modules/agent-panel/utils/assistantModelPicker';
 import AssistantProviderIcon from '@app/modules/agent-panel/components/AssistantProviderIcon.vue';
 import AssistantModelPickerContent from '@app/modules/agent-panel/components/AssistantModelPickerContent.vue';
 import AssistantModelEffortColumn from '@app/modules/agent-panel/components/AssistantModelEffortColumn.vue';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
 
-const {instances, selection} = defineProps<{
+const { instances, selection } = defineProps<{
     instances: IAssistantInstanceStatus[];
     selection: IAssistantSelection | null;
 }>();
-const emit = defineEmits<{select: [selection: IAssistantSelection]}>();
-const {t} = useTypedI18n();
+const emit = defineEmits<{ select: [selection: IAssistantSelection] }>();
+const { t } = useTypedI18n();
 const open = ref(false);
 const content = ref<InstanceType<typeof AssistantModelPickerContent> | null>(null);
 const effortColumn = ref<InstanceType<typeof AssistantModelEffortColumn> | null>(null);

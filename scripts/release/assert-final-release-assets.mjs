@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
-import {readFileSync, readdirSync} from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import {assertPublishUpdaterMetadataPolicy, assertPublishUpdaterMetadataReferences, assertUpdaterMetadataVersion} from './policy.mjs';
-import {assertMacUpdaterMetadataHashes} from './notarize-macos-dmgs.mjs';
-import {assertUpdaterArtifactIntegrity, createCachedArtifactInfoReader} from './assert-updater-artifact-integrity.mjs';
+import { assertPublishUpdaterMetadataPolicy, assertPublishUpdaterMetadataReferences, assertUpdaterMetadataVersion } from './policy.mjs';
+import { assertMacUpdaterMetadataHashes } from './notarize-macos-dmgs.mjs';
+import { assertUpdaterArtifactIntegrity, createCachedArtifactInfoReader } from './assert-updater-artifact-integrity.mjs';
 
 const artifactsDir = path.resolve(process.argv[2] ?? 'artifacts');
 const version = process.argv[3] ?? JSON.parse(readFileSync('package.json', 'utf8')).version;
@@ -26,7 +26,7 @@ for (const pattern of expected) {
         throw new Error(`Missing final release asset matching ${pattern}`);
     }
 }
-assertPublishUpdaterMetadataPolicy(files, {EVB_RELEASE_HAS_MAC_SIGNING: String(signedMac)});
+assertPublishUpdaterMetadataPolicy(files, { EVB_RELEASE_HAS_MAC_SIGNING: String(signedMac) });
 /** @param {string} name */
 const readMetadata = (name) => readFileSync(path.join(artifactsDir, name), 'utf8');
 assertPublishUpdaterMetadataReferences(files, readMetadata);

@@ -1,7 +1,7 @@
-import {randomUUID} from 'node:crypto';
-import {open, rename, rm} from 'node:fs/promises';
-import {join} from 'node:path';
-import type {TDjvuCompactFidelityPreset} from '@contracts/djvuConversionPolicy';
+import { randomUUID } from 'node:crypto';
+import { open, rename, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { TDjvuCompactFidelityPreset } from '@contracts/djvuConversionPolicy';
 
 interface ICompactDjvuFidelityPage {
     pageNumber: number;
@@ -14,17 +14,17 @@ interface ICompactDjvuFidelityPage {
 export interface ICompactDjvuFidelityManifestWriter {
     append(pages: readonly ICompactDjvuFidelityPage[]): Promise<void>;
     close(): Promise<void>;
-    abort(options?: {remove?: boolean}): Promise<void>;
+    abort(options?: { remove?: boolean }): Promise<void>;
 }
 
 function serializePage(page: ICompactDjvuFidelityPage) {
-    const {pageNumber, kind, reason, effectivePpi, jpegQuality} = page;
+    const { pageNumber, kind, reason, effectivePpi, jpegQuality } = page;
     return JSON.stringify({
         pageNumber,
         kind,
         reason,
         effectivePpi,
-        ...(jpegQuality === undefined ? {} : {jpegQuality}),
+        ...(jpegQuality === undefined ? {} : { jpegQuality }),
     });
 }
 
@@ -61,24 +61,24 @@ export async function openCompactDjvuFidelityManifestWriter(
                     await rename(temporary, destination);
                 } catch (error) {
                     await handle.close().catch(() => undefined);
-                    await rm(temporary, {force: true});
+                    await rm(temporary, { force: true });
                     throw error;
                 }
             },
-            async abort(options?: {remove?: boolean}) {
+            async abort(options?: { remove?: boolean }) {
                 if (closed) {
                     return;
                 }
                 closed = true;
                 await handle.close().catch(() => undefined);
                 if (options?.remove !== false) {
-                    await rm(temporary, {force: true});
+                    await rm(temporary, { force: true });
                 }
             },
         };
     } catch (error) {
         await handle.close().catch(() => undefined);
-        await rm(temporary, {force: true});
+        await rm(temporary, { force: true });
         throw error;
     }
 }

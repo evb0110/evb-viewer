@@ -50,7 +50,7 @@
                         variant="card"
                         :ui="recommendedRadioGroupUi"
                     >
-                        <template #label="{item}">
+                        <template #label="{ item }">
                             <span class="convert-preset-label">
                                 {{ item.label }}
                                 <UBadge
@@ -64,7 +64,7 @@
                                 </UBadge>
                             </span>
                         </template>
-                        <template #description="{item}">
+                        <template #description="{ item }">
                             <span class="convert-preset-description">
                                 {{ item.description }}
                                 <span class="convert-preset-note">
@@ -80,7 +80,7 @@
                         class="convert-advanced flex flex-col"
                         @update:open="setAdvancedRasterOpen"
                     >
-                        <template #default="{open: isAdvancedOpen}">
+                        <template #default="{ open: isAdvancedOpen }">
                             <button
                                 type="button"
                                 class="convert-advanced-toggle"
@@ -107,7 +107,7 @@
                                     variant="card"
                                     :ui="advancedRadioGroupUi"
                                 >
-                                    <template #label="{item}">
+                                    <template #label="{ item }">
                                         <span class="convert-preset-label">
                                             {{ item.label }}
                                             <span
@@ -127,7 +127,7 @@
                                             </UBadge>
                                         </span>
                                     </template>
-                                    <template #description="{item}">
+                                    <template #description="{ item }">
                                         <span class="convert-preset-description">
                                             {{ item.description }}
                                             <span v-if="item.disabledReason">
@@ -137,7 +137,7 @@
                                                 {{ t('djvu.convertDialog.estimating') }}
                                             </span>
                                             <span v-else-if="(item.estimatedBytes ?? 0) > 0">
-                                                ~{{ formatBytes(item.estimatedBytes ?? 0, {t, locale}) }}
+                                                ~{{ formatBytes(item.estimatedBytes ?? 0, { t, locale }) }}
                                             </span>
                                         </span>
                                     </template>
@@ -149,7 +149,7 @@
 
                 <div
                     class="convert-option"
-                    :class="{invisible: !info?.hasBookmarks}"
+                    :class="{ invisible: !info?.hasBookmarks }"
                 >
                     <UCheckbox
                         v-model="preserveBookmarks"
@@ -160,7 +160,7 @@
             </div>
         </template>
 
-        <template #footer="{close}">
+        <template #footer="{ close }">
             <UButton
                 :label="t('common.cancel')"
                 color="neutral"
@@ -192,10 +192,10 @@
 
 <script setup lang="ts">
 import AppSpinner from '@app/components/AppSpinner.vue';
-import {formatBytes} from '@app/utils/formatters';
+import { formatBytes } from '@app/utils/formatters';
 
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IDjvuPageSize, IDjvuSizeEstimate} from '@contracts/electronApiDjvu';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IDjvuPageSize, IDjvuSizeEstimate } from '@contracts/electronApiDjvu';
 import {
     DJVU_PDF_CONVERSION_PRESET_SUBSAMPLES,
     estimateDjvuPdfConversionSource,
@@ -212,17 +212,17 @@ import {
     type TDjvuConvertDialogPdfStrategy,
     type TDjvuConvertDialogPresetValue,
 } from '@app/modules/djvu-viewer/runtime/djvuConvertDialogPresets';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getDocumentRefBaseName} from '@app/utils/documentRef';
-import {getDjvuCapability} from '@app/utils/getDjvuCapability';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getDocumentRefBaseName } from '@app/utils/documentRef';
+import { getDjvuCapability } from '@app/utils/getDjvuCapability';
 
-const {t, locale} = useTypedI18n();
+const { t, locale } = useTypedI18n();
 
-const {djvuPath} = defineProps<{djvuPath: TDocumentRef | null}>();
+const { djvuPath } = defineProps<{ djvuPath: TDocumentRef | null }>();
 
 const emit = defineEmits<IDjvuConvertDialogEmits>();
 
-const open = defineModel<boolean>('open', {required: true});
+const open = defineModel<boolean>('open', { required: true });
 
 interface IInfo {
     pageCount: number;
@@ -323,7 +323,7 @@ const conversionSource = computed(() =>
         ? estimateDjvuPdfConversionSource({
               pageCount: info.value.pageCount,
               sourceDpi: info.value.sourceDpi,
-              ...(info.value.pageSizes === undefined ? {} : {pageSizes: info.value.pageSizes}),
+              ...(info.value.pageSizes === undefined ? {} : { pageSizes: info.value.pageSizes }),
           })
         : null,
 );
@@ -346,10 +346,10 @@ const advancedDirectPresets = computed<IResolvedPreset[]>(() => {
             description: estimate?.description ?? resolveEstimateDescription(subsample),
             isEstimateLoading: estimatesLoading.value && !estimate,
             isRecommended: value === recommendedDirectValue,
-            ...(resultingDpi === undefined ? {} : {resultingDpi}),
-            ...(estimate?.estimatedBytes === undefined ? {} : {estimatedBytes: estimate.estimatedBytes}),
-            ...(isBlocked ? {disabledReason: t('djvu.convertDialog.directDisabledReason')} : {}),
-            ...(estimatesLoading.value || isBlocked ? {disabled: true} : {}),
+            ...(resultingDpi === undefined ? {} : { resultingDpi }),
+            ...(estimate?.estimatedBytes === undefined ? {} : { estimatedBytes: estimate.estimatedBytes }),
+            ...(isBlocked ? { disabledReason: t('djvu.convertDialog.directDisabledReason') } : {}),
+            ...(estimatesLoading.value || isBlocked ? { disabled: true } : {}),
         };
     });
 });
@@ -456,7 +456,7 @@ async function loadInfo() {
     }
 }
 
-watch([open, () => djvuPath], loadInfo, {immediate: true});
+watch([open, () => djvuPath], loadInfo, { immediate: true });
 
 function setAdvancedRasterOpen(nextOpen: boolean) {
     const wasOpen = advancedRasterOpen.value;

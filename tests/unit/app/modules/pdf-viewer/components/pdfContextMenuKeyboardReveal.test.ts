@@ -2,13 +2,13 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, h, nextTick} from 'vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, h, nextTick } from 'vue';
 import PdfContextMenuBase from '@app/modules/pdf-viewer/components/PdfContextMenuBase.vue';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 const ITEM_HEIGHT = 30;
@@ -42,8 +42,8 @@ async function mountClippedMenu() {
     document.body.append(host);
     const app = createApp({
         render: () =>
-            h(PdfContextMenuBase, {visible: true}, () =>
-                Array.from({length: ITEM_COUNT}, (_, index) =>
+            h(PdfContextMenuBase, { visible: true }, () =>
+                Array.from({ length: ITEM_COUNT }, (_, index) =>
                     h('button', {
                         type: 'button',
                         role: 'menuitem',
@@ -98,7 +98,7 @@ async function mountClippedMenu() {
 
 describe('PdfContextMenuBase keyboard reveal', () => {
     it('scrolls its own scrollport so End and Home show the focused item', async () => {
-        const {items, menu, press, scrollIntoView} = await mountClippedMenu();
+        const { items, menu, press, scrollIntoView } = await mountClippedMenu();
 
         await press('End');
 
@@ -113,7 +113,7 @@ describe('PdfContextMenuBase keyboard reveal', () => {
     });
 
     it('leaves the scroll offset alone when the next item is already visible', async () => {
-        const {items, menu, press} = await mountClippedMenu();
+        const { items, menu, press } = await mountClippedMenu();
 
         await press('ArrowDown');
         await press('ArrowDown');

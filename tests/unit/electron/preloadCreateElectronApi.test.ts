@@ -1,14 +1,14 @@
 import type * as TViMockOriginalModule from '@electron/preload/debugLogBuffer';
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireRequestId} from '@contracts/shared';
-import {DOCUMENTS_CHANNELS} from '@electron/features/documents/contract';
-import {CORE_IPC_EVENT_CHANNELS, CORE_IPC_SEND_CHANNELS, DIAGNOSTICS_POLICY_ARGUMENT_PREFIX} from '@electron/platform-ipc/coreContract';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireRequestId } from '@contracts/shared';
+import { DOCUMENTS_CHANNELS } from '@electron/features/documents/contract';
+import { CORE_IPC_EVENT_CHANNELS, CORE_IPC_SEND_CHANNELS, DIAGNOSTICS_POLICY_ARGUMENT_PREFIX } from '@electron/platform-ipc/coreContract';
 import type * as TIpcClientModule from '@electron/preload/ipcClient';
 
 const documentsClientMock = vi.hoisted(() => ({
-    openDocumentDirect: vi.fn(async (path: string) => ({path})),
+    openDocumentDirect: vi.fn(async (path: string) => ({ path })),
     openDocumentDirectBatch: vi.fn(async (paths: string[]) => paths),
 }));
 // The open client is the one these tests observe: preload must hold a direct
@@ -59,8 +59,8 @@ async function createApiHarness(
         removeListener: vi.fn(),
         send: vi.fn(),
     };
-    const {createElectronApi} = await import('@electron/preload/createElectronApi');
-    const api = createElectronApi(ipcRenderer as never, {getPathForFile: options.getPathForFile ?? (() => '')});
+    const { createElectronApi } = await import('@electron/preload/createElectronApi');
+    const api = createElectronApi(ipcRenderer as never, { getPathForFile: options.getPathForFile ?? (() => '') });
     return {
         api,
         ipcRenderer,
@@ -80,7 +80,7 @@ describe('createElectronApi', () => {
     });
 
     it('forwards one renderer close decision and reports when no handler remains', async () => {
-        const {api, ipcRenderer, listeners} = await createApiHarness();
+        const { api, ipcRenderer, listeners } = await createApiHarness();
         if (!api.system.onWindowCloseRequest) {
             throw new Error('Expected the native window close hook to be available');
         }
@@ -92,7 +92,7 @@ describe('createElectronApi', () => {
             throw new Error('Expected native window close listener to be registered');
         }
 
-        listener({}, {requestId: 'close-1'});
+        listener({}, { requestId: 'close-1' });
         await vi.waitFor(() => {
             expect(ipcRenderer.send.mock.calls).toEqual([
                 [
@@ -111,11 +111,11 @@ describe('createElectronApi', () => {
                 ],
             ]);
         });
-        expect(callback).toHaveBeenCalledWith({requestId: 'close-1'});
+        expect(callback).toHaveBeenCalledWith({ requestId: 'close-1' });
 
         unsubscribe();
         ipcRenderer.send.mockClear();
-        listener({}, {requestId: 'close-2'});
+        listener({}, { requestId: 'close-2' });
         await vi.waitFor(() => {
             expect(ipcRenderer.send.mock.calls).toEqual([
                 [
@@ -132,7 +132,7 @@ describe('createElectronApi', () => {
         const first = api.system.onWindowCloseRequest(callback);
         const second = api.system.onWindowCloseRequest(vi.fn(() => 'save' as const));
         ipcRenderer.send.mockClear();
-        listener({}, {requestId: 'close-3'});
+        listener({}, { requestId: 'close-3' });
         await vi.waitFor(() => {
             expect(ipcRenderer.send.mock.calls).toEqual([
                 [
@@ -150,7 +150,7 @@ describe('createElectronApi', () => {
     });
 
     it('does not run the close handler when its acknowledgment cannot be sent', async () => {
-        const {api, ipcRenderer, listeners} = await createApiHarness();
+        const { api, ipcRenderer, listeners } = await createApiHarness();
         if (!api.system.onWindowCloseRequest) {
             throw new Error('Expected the native window close hook to be available');
         }
@@ -160,7 +160,7 @@ describe('createElectronApi', () => {
             throw new Error('channel closed');
         });
 
-        listeners.get(CORE_IPC_EVENT_CHANNELS.windowCloseRequest)?.({}, {requestId: 'close-ack-fail'});
+        listeners.get(CORE_IPC_EVENT_CHANNELS.windowCloseRequest)?.({}, { requestId: 'close-ack-fail' });
         await Promise.resolve();
         await Promise.resolve();
 
@@ -169,7 +169,7 @@ describe('createElectronApi', () => {
     });
 
     it('reports a renderer close handler failure without converting it to cancel', async () => {
-        const {api, ipcRenderer, listeners} = await createApiHarness();
+        const { api, ipcRenderer, listeners } = await createApiHarness();
         if (!api.system.onWindowCloseRequest) {
             throw new Error('Expected the native window close hook to be available');
         }
@@ -181,7 +181,7 @@ describe('createElectronApi', () => {
         if (!listener) {
             throw new Error('Expected native window close listener to be registered');
         }
-        listener({}, {requestId: 'close-error'});
+        listener({}, { requestId: 'close-error' });
 
         await vi.waitFor(() => {
             expect(ipcRenderer.send).toHaveBeenCalledWith(CORE_IPC_SEND_CHANNELS.windowCloseResponse, {
@@ -193,7 +193,7 @@ describe('createElectronApi', () => {
     });
 
     it('includes reclaimable macOS memory in the available host headroom', async () => {
-        const {decodeSystemMemoryInfo} = await import('@electron/preload/createElectronApi');
+        const { decodeSystemMemoryInfo } = await import('@electron/preload/createElectronApi');
 
         expect(
             decodeSystemMemoryInfo({
@@ -210,7 +210,7 @@ describe('createElectronApi', () => {
     });
 
     it('uses the kernel MemAvailable as Linux headroom instead of MemFree plus page cache', async () => {
-        const {decodeSystemMemoryInfo} = await import('@electron/preload/createElectronApi');
+        const { decodeSystemMemoryInfo } = await import('@electron/preload/createElectronApi');
 
         expect(
             decodeSystemMemoryInfo({
@@ -226,21 +226,21 @@ describe('createElectronApi', () => {
     });
 
     it('decodes diagnostics startup policy arguments fail-closed', async () => {
-        const {readDiagnosticsPolicyArgument} = await import('@electron/preload/startupArguments');
-        const validArgument = `${DIAGNOSTICS_POLICY_ARGUMENT_PREFIX}${Buffer.from(JSON.stringify({mode: 'granted'}), 'utf8').toString(
+        const { readDiagnosticsPolicyArgument } = await import('@electron/preload/startupArguments');
+        const validArgument = `${DIAGNOSTICS_POLICY_ARGUMENT_PREFIX}${Buffer.from(JSON.stringify({ mode: 'granted' }), 'utf8').toString(
             'base64url',
         )}`;
 
-        expect(readDiagnosticsPolicyArgument(['electron'])).toEqual({mode: 'unknown'});
-        expect(readDiagnosticsPolicyArgument([validArgument, validArgument])).toEqual({mode: 'unknown'});
-        expect(readDiagnosticsPolicyArgument([`${DIAGNOSTICS_POLICY_ARGUMENT_PREFIX}%%%`])).toEqual({mode: 'unknown'});
-        expect(readDiagnosticsPolicyArgument([validArgument])).toEqual({mode: 'granted'});
+        expect(readDiagnosticsPolicyArgument(['electron'])).toEqual({ mode: 'unknown' });
+        expect(readDiagnosticsPolicyArgument([validArgument, validArgument])).toEqual({ mode: 'unknown' });
+        expect(readDiagnosticsPolicyArgument([`${DIAGNOSTICS_POLICY_ARGUMENT_PREFIX}%%%`])).toEqual({ mode: 'unknown' });
+        expect(readDiagnosticsPolicyArgument([validArgument])).toEqual({ mode: 'granted' });
         expect(Object.isFrozen(readDiagnosticsPolicyArgument([validArgument]))).toBe(true);
     });
 
     it('decodes settings debug-log events before invoking callbacks', async () => {
         const warningSpy = silenceExpectedDecodedEventWarnings();
-        const {api, ipcRenderer, listeners} = await createApiHarness();
+        const { api, ipcRenderer, listeners } = await createApiHarness();
         const callback = vi.fn();
         api.settings.onDebugLog(callback);
         const listener = listeners.get(CORE_IPC_EVENT_CHANNELS.debugLog);
@@ -276,7 +276,7 @@ describe('createElectronApi', () => {
         });
         expect(warningSpy).toHaveBeenCalledWith(
             `Dropped invalid decoded IPC event payload for ${CORE_IPC_EVENT_CHANNELS.debugLog}`,
-            expect.objectContaining({level: 'TRACE'}),
+            expect.objectContaining({ level: 'TRACE' }),
         );
         expect(ipcRenderer.send).toHaveBeenCalledWith(
             CORE_IPC_SEND_CHANNELS.rendererLog,
@@ -301,9 +301,9 @@ describe('createElectronApi', () => {
     });
 
     it('awaits renderer file-open authorization before single-file direct open', async () => {
-        vi.stubGlobal('crypto', {randomUUID: () => '00000000-0000-4000-8000-000000000001'});
+        vi.stubGlobal('crypto', { randomUUID: () => '00000000-0000-4000-8000-000000000001' });
         const invocations: string[] = [];
-        const allowDeferred: {resolve?: (allowed: boolean) => void} = {};
+        const allowDeferred: { resolve?: (allowed: boolean) => void } = {};
         const ipcRenderer = {
             invoke: vi.fn((channel: string) => {
                 invocations.push(channel);
@@ -320,8 +320,8 @@ describe('createElectronApi', () => {
             on: vi.fn(),
             send: vi.fn(),
         };
-        const {createElectronApi} = await import('@electron/preload/createElectronApi');
-        const api = createElectronApi(ipcRenderer as never, {getPathForFile: () => '/tmp/from-picker.pdf'});
+        const { createElectronApi } = await import('@electron/preload/createElectronApi');
+        const api = createElectronApi(ipcRenderer as never, { getPathForFile: () => '/tmp/from-picker.pdf' });
 
         expect(api.documentPicker.getPathForFile({} as File)).toBe('/tmp/from-picker.pdf');
         const openPromise = api.documentOpen.openDocumentDirect(requireDocumentRef('/tmp/from-picker.pdf'));
@@ -334,13 +334,13 @@ describe('createElectronApi', () => {
             throw new Error('Expected renderer file-open authorization to be pending');
         }
         allowDeferred.resolve(true);
-        await expect(openPromise).resolves.toEqual({path: '/tmp/from-picker.pdf'});
+        await expect(openPromise).resolves.toEqual({ path: '/tmp/from-picker.pdf' });
         expect(invocations).toContain(DOCUMENTS_CHANNELS.allowRendererFileOpen);
         expect(documentsClientMock.openDocumentDirect).toHaveBeenCalledWith('/tmp/from-picker.pdf');
     });
 
     it('does not direct-open a picked file when renderer file-open authorization is denied', async () => {
-        vi.stubGlobal('crypto', {randomUUID: () => '00000000-0000-4000-8000-000000000002'});
+        vi.stubGlobal('crypto', { randomUUID: () => '00000000-0000-4000-8000-000000000002' });
         const ipcRenderer = {
             invoke: vi.fn((channel: string) => {
                 if (channel === DOCUMENTS_CHANNELS.registerRendererFileOpenToken) {
@@ -354,8 +354,8 @@ describe('createElectronApi', () => {
             on: vi.fn(),
             send: vi.fn(),
         };
-        const {createElectronApi} = await import('@electron/preload/createElectronApi');
-        const api = createElectronApi(ipcRenderer as never, {getPathForFile: () => '/tmp/denied-from-picker.pdf'});
+        const { createElectronApi } = await import('@electron/preload/createElectronApi');
+        const api = createElectronApi(ipcRenderer as never, { getPathForFile: () => '/tmp/denied-from-picker.pdf' });
 
         expect(api.documentPicker.getPathForFile({} as File)).toBe('/tmp/denied-from-picker.pdf');
 
@@ -364,7 +364,7 @@ describe('createElectronApi', () => {
     });
 
     it('chunks large renderer file-open authorization without widening the IPC grant bound', async () => {
-        const filePaths = Array.from({length: 129}, (_, index) => `/tmp/large-batch-${index}.pdf`);
+        const filePaths = Array.from({ length: 129 }, (_, index) => `/tmp/large-batch-${index}.pdf`);
         const paths = filePaths.map((path) => requireDocumentRef(path));
         const randomUUID = vi.fn(
             (() => {
@@ -372,7 +372,7 @@ describe('createElectronApi', () => {
                 return () => `00000000-0000-4000-8000-${String(index++).padStart(12, '0')}`;
             })(),
         );
-        vi.stubGlobal('crypto', {randomUUID});
+        vi.stubGlobal('crypto', { randomUUID });
         const ipcRenderer = {
             invoke: vi.fn(async (channel: string, _payload?: unknown) => {
                 if (
@@ -386,10 +386,10 @@ describe('createElectronApi', () => {
             on: vi.fn(),
             send: vi.fn(),
         };
-        const getPathForFile = vi.fn((file: File) => (file as File & {path: string}).path);
-        const {createElectronApi} = await import('@electron/preload/createElectronApi');
-        const api = createElectronApi(ipcRenderer as never, {getPathForFile});
-        const files = filePaths.map((path) => ({path}) as File & {path: string});
+        const getPathForFile = vi.fn((file: File) => (file as File & { path: string }).path);
+        const { createElectronApi } = await import('@electron/preload/createElectronApi');
+        const api = createElectronApi(ipcRenderer as never, { getPathForFile });
+        const files = filePaths.map((path) => ({ path }) as File & { path: string });
 
         expect(api.documentPicker.getPathsForFiles(files)).toEqual(paths);
         await expect(api.documentOpen.openDocumentDirectBatch(paths, requireRequestId('large-batch-open'))).resolves.toEqual(paths);

@@ -1,10 +1,10 @@
-import {loadVerifiedWasmModule, isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
-import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {parentPort, workerData} from 'node:worker_threads';
-import {createTesseractEngine, type TTesseractModuleFactory} from '@ocr-core/tesseractEngine';
-import type {IOcrEngineLaneReply, IOcrEngineLaneRequest} from '@electron/features/ocr/main/ocrEngineHostProtocol';
-import {readFileBytes, readOcrEngineImage} from '@electron/features/ocr/main/ocrEngineImage';
+import { loadVerifiedWasmModule, isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parentPort, workerData } from 'node:worker_threads';
+import { createTesseractEngine, type TTesseractModuleFactory } from '@ocr-core/tesseractEngine';
+import type { IOcrEngineLaneReply, IOcrEngineLaneRequest } from '@electron/features/ocr/main/ocrEngineHostProtocol';
+import { readFileBytes, readOcrEngineImage } from '@electron/features/ocr/main/ocrEngineImage';
 
 /** Where the engine and the installed models are; the pool passes it to each worker. */
 export interface IOcrEngineWorkerData {
@@ -12,14 +12,14 @@ export interface IOcrEngineWorkerData {
     tessdataDir: string;
 }
 
-const {engineDir, tessdataDir} = workerData as IOcrEngineWorkerData;
+const { engineDir, tessdataDir } = workerData as IOcrEngineWorkerData;
 
 /** Desktop's host for the browser's engine: the same module and models, read from disk. */
 const recognize = createTesseractEngine({
     loadEngine: async () => {
         const [imported, module] = await Promise.all([
-            import(pathToFileURL(join(engineDir, 'evb-tesseract.mjs')).href) as Promise<{default: TTesseractModuleFactory}>,
-            loadVerifiedWasmModule({role: 'ocr', filePath: join(engineDir, 'evb-tesseract.wasm')}).then(({module}) => module),
+            import(pathToFileURL(join(engineDir, 'evb-tesseract.mjs')).href) as Promise<{ default: TTesseractModuleFactory }>,
+            loadVerifiedWasmModule({ role: 'ocr', filePath: join(engineDir, 'evb-tesseract.wasm') }).then(({ module }) => module),
         ]);
         return {
             factory: imported.default,
@@ -29,7 +29,7 @@ const recognize = createTesseractEngine({
     loadModel: (code) => readFileBytes(join(tessdataDir, `${code}.traineddata`)),
 });
 
-parentPort!.on('message', async ({id, request}: IOcrEngineLaneRequest) => {
+parentPort!.on('message', async ({ id, request }: IOcrEngineLaneRequest) => {
     try {
         const result = await recognize({
             ...request,
@@ -48,7 +48,7 @@ parentPort!.on('message', async ({id, request}: IOcrEngineLaneRequest) => {
         parentPort!.postMessage({
             id,
             ok: false,
-            ...(isWasmIntegrityError(error) ? {errorCode: error.code} : {}),
+            ...(isWasmIntegrityError(error) ? { errorCode: error.code } : {}),
             error: error instanceof Error ? error.message : String(error),
             wasmMemoryBytes: recognize.getWasmMemoryBytes(),
         } satisfies IOcrEngineLaneReply);

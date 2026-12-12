@@ -16,7 +16,7 @@
             <button
                 v-if="disabled"
                 class="zoom-controls-display"
-                :class="{'is-loading': !hasZoom}"
+                :class="{ 'is-loading': !hasZoom }"
                 :aria-busy="!hasZoom ? 'true' : undefined"
                 disabled
             >
@@ -36,11 +36,11 @@
                 v-else
                 v-model:open="isOpen"
                 mode="click"
-                :content="{collisionPadding: 8}"
+                :content="{ collisionPadding: 8 }"
             >
                 <button
                     class="zoom-controls-display"
-                    :class="{'is-loading': !hasZoom}"
+                    :class="{ 'is-loading': !hasZoom }"
                     :aria-busy="!hasZoom ? 'true' : undefined"
                 >
                     <span
@@ -61,7 +61,7 @@
                             <button
                                 v-for="preset in zoomPresets"
                                 :key="preset.value"
-                                :class="['zoom-chip', {'is-active': isPresetActive(preset.value)}]"
+                                :class="['zoom-chip', { 'is-active': isPresetActive(preset.value) }]"
                                 :aria-pressed="isPresetActive(preset.value)"
                                 @click="handleSetZoom(preset.value)"
                             >
@@ -86,7 +86,7 @@
 
                         <div class="zoom-toggle-group zoom-toggle-group--fit">
                             <button
-                                :class="['zoom-toggle-btn', {'is-active': isFitModeActive('width')}]"
+                                :class="['zoom-toggle-btn', { 'is-active': isFitModeActive('width') }]"
                                 :aria-pressed="isFitModeActive('width')"
                                 @click="handleSetFitMode('width')"
                             >
@@ -97,7 +97,7 @@
                                 <span class="zoom-toggle-label">{{ t('zoom.fitWidth') }}</span>
                             </button>
                             <button
-                                :class="['zoom-toggle-btn', {'is-active': isFitModeActive('height')}]"
+                                :class="['zoom-toggle-btn', { 'is-active': isFitModeActive('height') }]"
                                 :aria-pressed="isFitModeActive('height')"
                                 @click="handleSetFitMode('height')"
                             >
@@ -115,7 +115,7 @@
                         >
                             <button
                                 type="button"
-                                :class="['zoom-toggle-btn', {'is-active': equalizePageWidths}]"
+                                :class="['zoom-toggle-btn', { 'is-active': equalizePageWidths }]"
                                 :aria-pressed="equalizePageWidths"
                                 @click="handleToggleEqualizePageWidths"
                             >
@@ -137,7 +137,7 @@
                             class="zoom-toggle-group zoom-toggle-group--view-modes"
                         >
                             <button
-                                :class="['zoom-toggle-btn', {'is-active': isViewModeActive('single')}]"
+                                :class="['zoom-toggle-btn', { 'is-active': isViewModeActive('single') }]"
                                 :aria-pressed="isViewModeActive('single')"
                                 :aria-label="t('zoom.singlePage')"
                                 @click="handleSetViewMode('single')"
@@ -149,7 +149,7 @@
                                 <span class="zoom-toggle-label">{{ t('zoom.singleShort') }}</span>
                             </button>
                             <button
-                                :class="['zoom-toggle-btn', {'is-active': isViewModeActive('facing')}]"
+                                :class="['zoom-toggle-btn', { 'is-active': isViewModeActive('facing') }]"
                                 :aria-pressed="isViewModeActive('facing')"
                                 :aria-label="t('zoom.facingPages')"
                                 @click="handleSetViewMode('facing')"
@@ -161,7 +161,7 @@
                                 <span class="zoom-toggle-label">{{ t('zoom.facingShort') }}</span>
                             </button>
                             <button
-                                :class="['zoom-toggle-btn', {'is-active': isViewModeActive('facing-first-single')}]"
+                                :class="['zoom-toggle-btn', { 'is-active': isViewModeActive('facing-first-single') }]"
                                 :aria-pressed="isViewModeActive('facing-first-single')"
                                 :aria-label="t('zoom.facingWithFirstSingle')"
                                 @click="handleSetViewMode('facing-first-single')"
@@ -196,14 +196,14 @@
 </template>
 
 <script setup lang="ts">
-import {stepDocumentZoom} from '@app/modules/document-viewer/public';
-import type {TFitMode, TZoomMode, TPdfViewMode} from '@contracts/shared';
-import {ZOOM} from '@app/constants/pdfLayout';
-import {clampPdfManualZoom} from '@app/modules/pdf-viewer/runtime/zoom/resolvePdfZoomScale';
-import {useShortcutLabels} from '@app/constants/shortcuts';
+import { stepDocumentZoom } from '@app/modules/document-viewer/public';
+import type { TFitMode, TZoomMode, TPdfViewMode } from '@contracts/shared';
+import { ZOOM } from '@app/constants/pdfLayout';
+import { clampPdfManualZoom } from '@app/modules/pdf-viewer/runtime/zoom/resolvePdfZoomScale';
+import { useShortcutLabels } from '@app/constants/shortcuts';
 import ToolbarButton from '@app/components/ToolbarButton.vue';
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 interface IProps {
     zoom: number;
@@ -291,7 +291,7 @@ watch(
             });
         }
     },
-    {immediate: true},
+    { immediate: true },
 );
 
 function isCoarsePointer() {

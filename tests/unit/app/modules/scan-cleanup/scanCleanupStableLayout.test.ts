@@ -2,11 +2,11 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref, type Component} from 'vue';
-import {createScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import type {IScanCleanupPageFacts} from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
-import type {IScanCleanupActivity} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, ref, type Component } from 'vue';
+import { createScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import type { IScanCleanupPageFacts } from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
+import type { IScanCleanupActivity } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
 import ScanCleanupActivityMeter from '@app/modules/scan-cleanup/components/ScanCleanupActivityMeter.vue';
 import ScanCleanupToolbar from '@app/modules/scan-cleanup/components/ScanCleanupToolbar.vue';
 import ZoneEditorControls from '@app/modules/scan-cleanup/components/preview/ZoneEditorControls.vue';
@@ -45,16 +45,16 @@ const ButtonStub = defineComponent({
         },
     },
     setup:
-        (props, {attrs}) =>
+        (props, { attrs }) =>
         () =>
-            h('button', {...attrs, disabled: props.disabled}, props.label),
+            h('button', { ...attrs, disabled: props.disabled }, props.label),
 });
 const SelectStub = defineComponent({
     inheritAttrs: false,
-    props: {modelValue: {type: String, default: ''}},
+    props: { modelValue: { type: String, default: '' } },
     emits: ['update:modelValue'],
     setup:
-        (props, {attrs, emit}) =>
+        (props, { attrs, emit }) =>
         () =>
             h('select', {
                 ...attrs,
@@ -65,11 +65,11 @@ const SelectStub = defineComponent({
 });
 const SlotStub = defineComponent({
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
             h('span', [slots.default?.(), slots.content?.()]),
 });
-const IconStub = defineComponent({setup: () => () => h('span', {'data-ui-icon': ''})});
+const IconStub = defineComponent({ setup: () => () => h('span', { 'data-ui-icon': '' }) });
 
 const unmounts = new Set<() => void>();
 afterEach(() => {
@@ -137,8 +137,8 @@ describe('Scan cleanup stable layout', () => {
         const host = mount(
             defineComponent({
                 setup: () => () =>
-                    h(ScanCleanupSettingLabel, {control: 'margins', label: 'Margins', overridden: overridden.value}, () =>
-                        h('button', {'data-margins-link': ''}),
+                    h(ScanCleanupSettingLabel, { control: 'margins', label: 'Margins', overridden: overridden.value }, () =>
+                        h('button', { 'data-margins-link': '' }),
                     ),
             }),
         );
@@ -159,7 +159,7 @@ describe('Scan cleanup stable layout', () => {
     });
 
     it('reserves no Reset slot on a label that cannot carry an override', () => {
-        const host = mount(defineComponent({setup: () => () => h(ScanCleanupSettingLabel, {label: 'Reading order'})}));
+        const host = mount(defineComponent({ setup: () => () => h(ScanCleanupSettingLabel, { label: 'Reading order' }) }));
         expect(host.querySelector('[data-reset-slot]')).toBeNull();
     });
 
@@ -172,7 +172,7 @@ describe('Scan cleanup stable layout', () => {
             recommendedOutputMode: undefined,
             recommendedOutputModeConfidence: undefined,
             recommendedOutputModeReason: undefined,
-            textAxis: sideways ? {sideways: true, confidence: 0.98} : undefined,
+            textAxis: sideways ? { sideways: true, confidence: 0.98 } : undefined,
         });
 
         function mountFindings(pageFacts: IScanCleanupPageFacts | (() => IScanCleanupPageFacts), pageNumber = ref(1)) {
@@ -229,7 +229,7 @@ describe('Scan cleanup stable layout', () => {
         });
 
         it('keeps the summary line reserved on a page with no findings', () => {
-            const host = mountFindings({...facts(false), layoutConfidence: 0.99});
+            const host = mountFindings({ ...facts(false), layoutConfidence: 0.99 });
             const root = host.querySelector('[data-page-findings="1"]');
             expect(root).not.toBeNull();
             expect(root!.querySelector('[data-page-findings-summary]')).toBeNull();
@@ -244,11 +244,11 @@ describe('Scan cleanup stable layout', () => {
             phase: 'analyze',
             step: 'compare',
             detail: 'compare',
-            count: {completed: 3, bound: 148},
+            count: { completed: 3, bound: 148 },
             fraction: null,
             steps: [],
         };
-        const host = mount(defineComponent({setup: () => () => h(ScanCleanupActivityMeter, {activity})}));
+        const host = mount(defineComponent({ setup: () => () => h(ScanCleanupActivityMeter, { activity }) }));
         const count = host.querySelector('.scan-cleanup-activity-count')!;
         expect(count.querySelector('.scan-cleanup-stable-width-sizer')!.textContent).toBe('148 pages re-checked');
         expect(count.querySelector('.scan-cleanup-stable-width-value')!.textContent).toBe('3 pages re-checked');
@@ -294,12 +294,12 @@ describe('Scan cleanup stable layout', () => {
         cancel().click();
         expect(cancelOther).toHaveBeenCalledOnce();
 
-        otherDocumentRun.value = {...otherDocumentRun.value, canceling: true};
+        otherDocumentRun.value = { ...otherDocumentRun.value, canceling: true };
         await nextTick();
         expect(cancel().disabled).toBe(true);
         expect(cancel().textContent).toBe('Canceling…');
 
-        otherDocumentRun.value = {...otherDocumentRun.value, canceling: false, showable: false};
+        otherDocumentRun.value = { ...otherDocumentRun.value, canceling: false, showable: false };
         await nextTick();
         expect(notice.querySelector('[data-other-document-run-show]')).toBeNull();
         expect(cancel().disabled).toBe(false);
@@ -347,7 +347,7 @@ describe('Scan cleanup stable layout', () => {
         notice()!.querySelector<HTMLButtonElement>('[data-other-document-run-cancel]')!.click();
         expect(cancelOther).toHaveBeenCalledOnce();
 
-        otherDocumentRun.value = {...otherDocumentRun.value!, showable: true};
+        otherDocumentRun.value = { ...otherDocumentRun.value!, showable: true };
         await nextTick();
         notice()!.querySelector<HTMLButtonElement>('[data-other-document-run-show]')!.click();
         expect(show).toHaveBeenCalledOnce();

@@ -1,14 +1,14 @@
-import {createHash} from 'node:crypto';
-import {readFileSync, writeFileSync, rmSync, mkdtempSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {resolve} from 'node:path';
-import {PDFDocument, PDFName} from 'pdf-lib';
-import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {type BrowserContext} from 'playwright';
-import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it} from 'vitest';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
-import {openPdfFromChooser, lifecycle, waitForOpenFileReady, addNote, noteTexts} from './documentLifecycleTestHelpers';
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { PDFDocument, PDFName } from 'pdf-lib';
+import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { type BrowserContext } from 'playwright';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
+import { openPdfFromChooser, lifecycle, waitForOpenFileReady, addNote, noteTexts } from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
     let temporaryDirectory: string;
@@ -35,7 +35,7 @@ describe('browser document lifecycle UI', () => {
         } finally {
             persistentContext = undefined;
             if (temporaryDirectory) {
-                rmSync(temporaryDirectory, {recursive: true, force: true});
+                rmSync(temporaryDirectory, { recursive: true, force: true });
             }
         }
     });
@@ -59,7 +59,7 @@ describe('browser document lifecycle UI', () => {
             pdf.catalog.set(
                 PDFName.of('Fixture'),
                 pdf.context.obj(
-                    Array.from({length: 2000}, (_, index) =>
+                    Array.from({ length: 2000 }, (_, index) =>
                         pdf.context.register(
                             pdf.context.obj({
                                 Index: index,
@@ -69,13 +69,13 @@ describe('browser document lifecycle UI', () => {
                     ),
                 ),
             );
-            const original = Buffer.from(await pdf.save({useObjectStreams: false}));
+            const original = Buffer.from(await pdf.save({ useObjectStreams: false }));
             await page.addInitScript(() => {
                 Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
             });
-            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
             await waitForOpenFileReady(page);
-            await page.locator('.rail-item', {hasText: 'Settings'}).click();
+            await page.locator('.rail-item', { hasText: 'Settings' }).click();
             const optimize = page.getByRole('switch', {
                 name: 'PDF Save As',
                 exact: true,
@@ -102,7 +102,7 @@ describe('browser document lifecycle UI', () => {
                 const capability = api.getAutomationPlatformCapabilities!().documentFiles;
                 const saveAs = capability.savePdfAs.bind(capability);
                 capability.savePdfAs = async (working, options, revision) => {
-                    const saveOptions = options as {stagedOutput?: {path?: string}; optimizeLossless?: boolean} | undefined;
+                    const saveOptions = options as { stagedOutput?: { path?: string }; optimizeLossless?: boolean } | undefined;
                     const targetPath = saveOptions?.stagedOutput?.path ?? (working as string);
                     Reflect.set(window, '__qp2FrontierSize', (await capability.statFile(targetPath)).size);
                     Reflect.set(window, '__qp2HasStage', Boolean(saveOptions?.stagedOutput));
@@ -117,7 +117,7 @@ describe('browser document lifecycle UI', () => {
                     exact: true,
                 })
                 .click();
-            await page.getByRole('menuitem', {name: /^Save As/u}).click();
+            await page.getByRole('menuitem', { name: /^Save As/u }).click();
             await (await downloaded).saveAs(savedPath);
             const saved = readFileSync(savedPath);
             expect(await page.evaluate(() => Reflect.get(window, '__qp2OptimizeRequested'))).toBe(true);
@@ -125,7 +125,7 @@ describe('browser document lifecycle UI', () => {
             expect(saved.length).toBeLessThan(await page.evaluate(() => Number(Reflect.get(window, '__qp2FrontierSize'))));
             expect(await page.evaluate(() => Reflect.get(window, '__qp2HasStage'))).toBe(true);
             const check = await runDesktopQpdfWasm(
-                {command: 'check', inputPath: savedPath},
+                { command: 'check', inputPath: savedPath },
                 {
                     allowedExitCodes: [0],
                     commandLabel: 'qpdf(browser-saveas-check)',

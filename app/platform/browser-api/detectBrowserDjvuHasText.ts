@@ -1,11 +1,11 @@
-import {isAbortError} from '@contracts/isAbortError';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IDjvuWorker} from '@app/platform/browser-api/browserDjvuWorkerClient';
-import {getBrowserDjvuWorkerSource} from '@app/platform/browser-api/createDjvuWorkerFromPath';
-import {throwIfDjvuCanceled} from '@app/platform/browser-api/browserDjvuRasterizer';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
-import {yieldToBrowser} from '@app/utils/yieldToBrowser';
+import { isAbortError } from '@contracts/isAbortError';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IDjvuWorker } from '@app/platform/browser-api/browserDjvuWorkerClient';
+import { getBrowserDjvuWorkerSource } from '@app/platform/browser-api/createDjvuWorkerFromPath';
+import { throwIfDjvuCanceled } from '@app/platform/browser-api/browserDjvuRasterizer';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
+import { yieldToBrowser } from '@app/utils/yieldToBrowser';
 
 const DJVU_TEXT_SCAN_YIELD_PAGES = 16;
 const DJVU_TEXT_SCAN_CACHE_ENTRIES = 16;
@@ -39,7 +39,7 @@ async function scanBrowserDjvuPagesForText(
         return cached;
     }
     let hasText = false;
-    let readFailure: {error: unknown} | undefined;
+    let readFailure: { error: unknown } | undefined;
     for (let index = 0; index < pageNumbers.length && !hasText; index += 1) {
         throwIfDjvuCanceled(signal);
         try {
@@ -50,7 +50,7 @@ async function scanBrowserDjvuPagesForText(
             if (isAbortError(error)) {
                 throw readFailure?.error ?? error;
             }
-            readFailure ??= {error};
+            readFailure ??= { error };
         }
         if ((index + 1) % DJVU_TEXT_SCAN_YIELD_PAGES === 0) {
             await yieldToBrowser();
@@ -76,7 +76,7 @@ async function scanBrowserDjvuPagesForText(
  * that cannot be read counts as none, as desktop document info reports.
  */
 export function detectBrowserDjvuHasText(djvuPath: TDocumentRef, worker: IDjvuWorker, pageCount: number) {
-    const pageNumbers = Array.from({length: pageCount}, (_, index) => index + 1);
+    const pageNumbers = Array.from({ length: pageCount }, (_, index) => index + 1);
     return scanBrowserDjvuPagesForText(djvuPath, worker, pageNumbers, pageCount).catch(() => false);
 }
 
@@ -98,7 +98,7 @@ export function browserDjvuPagesMayHaveText(
         if (isAbortError(error)) {
             throw error;
         }
-        BrowserLogger.warn('djvu-browser', 'Source text notice probe failed', {error: getErrorMessage(error)});
+        BrowserLogger.warn('djvu-browser', 'Source text notice probe failed', { error: getErrorMessage(error) });
         return true;
     });
 }

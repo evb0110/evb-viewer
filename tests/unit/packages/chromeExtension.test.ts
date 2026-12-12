@@ -1,4 +1,4 @@
-import {describe, expect, it, vi, afterEach} from 'vitest';
+import { describe, expect, it, vi, afterEach } from 'vitest';
 import {
     BROWSER_EXTENSION_OPEN_NATIVELY_MESSAGE,
     readBrowserExtensionDocumentUrl,
@@ -7,7 +7,7 @@ import {
 
 type TServiceWorkerMessageListener = (
     message: unknown,
-    sender: {id?: string; tab?: {id?: number}},
+    sender: { id?: string; tab?: { id?: number } },
     sendResponse: (res: boolean) => void,
 ) => boolean;
 
@@ -49,26 +49,26 @@ describe('Chrome extension serviceWorker openNatively rollback', () => {
             runtime: {
                 id: 'ext-id',
                 getURL: (p: string) => `chrome-extension://ext-id/${p}`,
-                onInstalled: {addListener: vi.fn()},
+                onInstalled: { addListener: vi.fn() },
                 onMessage: {
                     addListener: (fn: TServiceWorkerMessageListener) => {
                         onMessage = fn;
                     },
                 },
             },
-            action: {onClicked: {addListener: vi.fn()}},
+            action: { onClicked: { addListener: vi.fn() } },
             webNavigation: {
-                onBeforeNavigate: {addListener: vi.fn()},
-                onCommitted: {addListener: vi.fn()},
+                onBeforeNavigate: { addListener: vi.fn() },
+                onCommitted: { addListener: vi.fn() },
             },
             tabs: {
                 create: vi.fn(),
                 update: tabsUpdate,
-                onRemoved: {addListener: vi.fn()},
+                onRemoved: { addListener: vi.fn() },
             },
             storage: {
                 session: {
-                    get: vi.fn(async (key: string) => ({[key]: storageData.get(key)})),
+                    get: vi.fn(async (key: string) => ({ [key]: storageData.get(key) })),
                     set: vi.fn(async (entries: Record<string, unknown>) => {
                         for (const [key, value] of Object.entries(entries)) {
                             storageData.set(key, value);
@@ -84,7 +84,7 @@ describe('Chrome extension serviceWorker openNatively rollback', () => {
                 updateDynamicRules: vi.fn(async () => undefined),
                 updateSessionRules,
             },
-            extension: {isAllowedFileSchemeAccess: vi.fn(async () => false)},
+            extension: { isAllowedFileSchemeAccess: vi.fn(async () => false) },
         });
 
         await import(/* @vite-ignore */ SERVICE_WORKER_MODULE);
@@ -92,22 +92,22 @@ describe('Chrome extension serviceWorker openNatively rollback', () => {
 
         const reply = await new Promise<boolean>((resolve) => {
             const keptAlive = onMessage!(
-                {type: BROWSER_EXTENSION_OPEN_NATIVELY_MESSAGE, url: 'https://papers.example/book.pdf'},
-                {id: 'ext-id', tab: {id: 12}},
+                { type: BROWSER_EXTENSION_OPEN_NATIVELY_MESSAGE, url: 'https://papers.example/book.pdf' },
+                { id: 'ext-id', tab: { id: 12 } },
                 resolve,
             );
             expect(keptAlive).toBe(true);
         });
 
         expect(reply).toBe(false);
-        expect(tabsUpdate).toHaveBeenCalledExactlyOnceWith(12, {url: 'https://papers.example/book.pdf'});
+        expect(tabsUpdate).toHaveBeenCalledExactlyOnceWith(12, { url: 'https://papers.example/book.pdf' });
         expect(storagePresentBeforeUpdate).toBe(true);
         expect(rulesInstalledBeforeUpdate).toBe(true);
         expect(storageData.has('nativeDocumentTab:12')).toBe(false);
         expect(updateSessionRules).toHaveBeenCalledTimes(2);
         expect(updateSessionRules).toHaveBeenNthCalledWith(1, {
             removeRuleIds: [12],
-            addRules: [expect.objectContaining({id: 12, action: {type: 'allow'}})],
+            addRules: [expect.objectContaining({ id: 12, action: { type: 'allow' } })],
         });
         expect(updateSessionRules).toHaveBeenNthCalledWith(2, {
             removeRuleIds: [12],

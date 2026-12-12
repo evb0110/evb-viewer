@@ -1,6 +1,6 @@
-import {lstatSync, realpathSync, statSync} from 'fs';
-import {basename, dirname, isAbsolute, join, normalize, relative, sep} from 'path';
-import {ScanCleanupContractError} from '@evb/scan-cleanup/core/errors';
+import { lstatSync, realpathSync, statSync } from 'fs';
+import { basename, dirname, isAbsolute, join, normalize, relative, sep } from 'path';
+import { ScanCleanupContractError } from '@evb/scan-cleanup/core/errors';
 
 /**
  * A root that has already been resolved to the real directory it names. Only

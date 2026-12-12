@@ -10,9 +10,9 @@ import type {
     TScanCleanupSummary,
     TScanCleanupWarningEvent,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
-import {getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
+import { getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {
     createEmptyScanCleanupSummary,
     createScanCleanupProgressReporter,
@@ -51,10 +51,10 @@ import {
     materializeScanCleanupStampOptions,
     type TScanCleanupStampBuildIds,
 } from '@evb/scan-cleanup/core/provenanceStamp';
-import {mapScanCleanupPageScope, resolveScanCleanupPageScopeLazy, type TScanCleanupPageScope} from '@evb/scan-cleanup/core/pageScope';
-import {ScanCleanupContractError, ScanCleanupMissingOutputError} from '@evb/scan-cleanup/core/errors';
-import {buildScanCleanupPageOpsInstructions} from '@evb/scan-cleanup/core/compactManifest';
-import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
+import { mapScanCleanupPageScope, resolveScanCleanupPageScopeLazy, type TScanCleanupPageScope } from '@evb/scan-cleanup/core/pageScope';
+import { ScanCleanupContractError, ScanCleanupMissingOutputError } from '@evb/scan-cleanup/core/errors';
+import { buildScanCleanupPageOpsInstructions } from '@evb/scan-cleanup/core/compactManifest';
+import type { IPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
 import type {
     IDetectedPageRaster,
     IPdfPageSize,
@@ -236,7 +236,7 @@ export async function coordinateScanCleanupConversion<
     const emitProgress = createScanCleanupProgressReporter(onProgress, () => losslessRun);
     try {
         emitProgress('normalizing', 0, 1, []);
-        const {documentPageCount, preparedWarnings, prepared} = await host.prepareSource({
+        const { documentPageCount, preparedWarnings, prepared } = await host.prepareSource({
             request: inputRequest,
             signal,
             emitProgress,
@@ -262,7 +262,7 @@ export async function coordinateScanCleanupConversion<
                           documentPages,
                       ))(
                       inputRequest.detectionResultStore,
-                      Array.from({length: documentPageCount}, (_, index) => index + 1),
+                      Array.from({ length: documentPageCount }, (_, index) => index + 1),
                   )
                 : null;
         const request = smallStoreFields === null ? inputRequest : withBoundedDetectionFields(inputRequest, smallStoreFields);
@@ -273,8 +273,8 @@ export async function coordinateScanCleanupConversion<
                 summary,
                 {
                     event,
-                    ...(pageNumber === undefined ? {} : {pageNumber: requirePageNumber(pageNumber)}),
-                    ...(half === undefined ? {} : {half}),
+                    ...(pageNumber === undefined ? {} : { pageNumber: requirePageNumber(pageNumber) }),
+                    ...(half === undefined ? {} : { half }),
                 },
                 warn,
             );
@@ -305,11 +305,11 @@ export async function coordinateScanCleanupConversion<
                 pageSizeStore: probed.pageSizeStore,
                 rasterSource: probed.rasterSource,
                 rasterDetectionAvailable: probed.rasterDetectionAvailable,
-                ...(probed.rasterMaxPixels === undefined ? {} : {rasterMaxPixels: probed.rasterMaxPixels}),
+                ...(probed.rasterMaxPixels === undefined ? {} : { rasterMaxPixels: probed.rasterMaxPixels }),
                 signal,
                 warn,
                 warnEvent,
-                ...(probed.onGeometryPage === undefined ? {} : {onGeometryPage: (page) => Promise.resolve(probed.onGeometryPage!(page))}),
+                ...(probed.onGeometryPage === undefined ? {} : { onGeometryPage: (page) => Promise.resolve(probed.onGeometryPage!(page)) }),
             });
         } catch (error) {
             if (probed.afterQualityPlan !== undefined) {
@@ -390,7 +390,7 @@ export function stripScanCleanupLosslessPlacement(metadata: INativeScanCleanupPa
         ? metadata
         : {
               ...metadata,
-              outputs: metadata.outputs.map(({pdfPlacement: _pdfPlacement, ...rest}) => rest),
+              outputs: metadata.outputs.map(({ pdfPlacement: _pdfPlacement, ...rest }) => rest),
           };
 }
 
@@ -407,7 +407,7 @@ export function reduceScanCleanupLosslessPage(input: {
     summary: TScanCleanupSummary;
     pageMetadataBySource: Map<number, INativeScanCleanupPageMetadataV3>;
 }): IScanCleanupAnalyzedLosslessPage | null {
-    const {request, pageNumber, metadata, sourceDpi, sourceRasterDetected, summary, pageMetadataBySource} = input;
+    const { request, pageNumber, metadata, sourceDpi, sourceRasterDetected, summary, pageMetadataBySource } = input;
     pageMetadataBySource.set(pageNumber, stripScanCleanupLosslessPlacement(metadata));
     if (metadata.excluded) {
         summary.excludedPages += 1;
@@ -459,7 +459,7 @@ export function finalizeScanCleanupLosslessOutputs(input: {
     warnEvent: TScanCleanupWarnEvent;
     allowEmptyOutputs?: boolean;
 }) {
-    const {request, pageNumbers, analyzedPages, pageMetadataBySource, summary, warnEvent, allowEmptyOutputs = false} = input;
+    const { request, pageNumbers, analyzedPages, pageMetadataBySource, summary, warnEvent, allowEmptyOutputs = false } = input;
     const allOutputs = analyzedPages.flatMap((page) =>
         page.outputs.map((output) => ({
             ...output,
@@ -474,7 +474,7 @@ export function finalizeScanCleanupLosslessOutputs(input: {
     const scaledRasterPages = new Set<number>();
     const placementEvents: Array<[TScanCleanupWarningEvent, number, TScanCleanupOutputHalf]> = [];
     for (const page of analyzedPages) {
-        for (const {half, placement} of page.outputs) {
+        for (const { half, placement } of page.outputs) {
             for (const event of placement.warningEvents ?? []) {
                 placementEvents.push([event, page.sourcePageIndex + 1, half]);
             }
@@ -542,10 +542,10 @@ export function buildScanCleanupLosslessPageOpsInstructions(
         analyzedPages.map((page) => ({
             sourcePageIndex: page.sourcePageIndex,
             rotationQuarterTurns: page.rotationQuarterTurns,
-            outputs: page.outputs.map(({placement}) => ({
+            outputs: page.outputs.map(({ placement }) => ({
                 cropRect: placement.cropRect,
-                ...(placement.contentTransform ? {contentTransform: placement.contentTransform} : {}),
-                ...(placement.sourceClipRect ? {sourceClipRect: placement.sourceClipRect} : {}),
+                ...(placement.contentTransform ? { contentTransform: placement.contentTransform } : {}),
+                ...(placement.sourceClipRect ? { sourceClipRect: placement.sourceClipRect } : {}),
             })),
         })),
         provenanceStampHex,
@@ -566,7 +566,8 @@ export function buildScanCleanupConversionProvenanceStamp(input: {
     outputMappings: readonly IScanCleanupOutputMapping[];
     buildIds: TScanCleanupStampBuildIds;
 }) {
-    const {options, pageNumbers, qualityPath, sourceSha256, nativeOptionsBySource, pageMetadataBySource, outputMappings, buildIds} = input;
+    const { options, pageNumbers, qualityPath, sourceSha256, nativeOptionsBySource, pageMetadataBySource, outputMappings, buildIds } =
+        input;
     const effectiveOptions = mapScanCleanupPageScope(pageNumbers, (sourcePage) => {
         const nativeOptions = nativeOptionsBySource.get(sourcePage);
         if (nativeOptions === undefined) {
@@ -590,7 +591,7 @@ export function buildScanCleanupConversionProvenanceStamp(input: {
             buildScanCleanupPagePlanDigest(
                 record.sourcePage,
                 record.options,
-                pageMetadataBySource.get(record.sourcePage) ?? {excluded: true},
+                pageMetadataBySource.get(record.sourcePage) ?? { excluded: true },
             ),
         ),
         buildIds,
@@ -615,7 +616,7 @@ export interface IScanCleanupProducedOutput<TPlane> {
     readLayerDimensions: (
         plane: TPlane,
         role: TScanCleanupProducedPlaneRole,
-    ) => Promise<{width: number; height: number; isColor?: boolean}>;
+    ) => Promise<{ width: number; height: number; isColor?: boolean }>;
     /** Stands in for a missing composite when the whole source page replaces the output; absent where none can. */
     writeSourceFallbackComposite?: () => Promise<TPlane>;
 }
@@ -642,7 +643,7 @@ export async function resolveScanCleanupRenderedPage<TPlane>(input: {
     pageNumber: number;
     pageMetadata: INativeScanCleanupPageMetadataV3;
     /** The page's produced outputs in order, and how many it skipped as blank; read only for a page that is not excluded. */
-    readOutputs: () => Promise<{outputs: readonly IScanCleanupProducedOutput<TPlane>[]; intentionallyBlankOutputCount: number}>;
+    readOutputs: () => Promise<{ outputs: readonly IScanCleanupProducedOutput<TPlane>[]; intentionallyBlankOutputCount: number }>;
     /** The DPI the page was planned at, for an output whose metadata names none. */
     plannedDpi: number;
     resolvePageOutputMode: (pageNumber: number) => TScanCleanupOutputMode | undefined;
@@ -650,7 +651,7 @@ export async function resolveScanCleanupRenderedPage<TPlane>(input: {
     detectedRaster: IDetectedPageRaster | undefined;
     plannedSourceCleanupGeometry?: IScanCleanupSourceCleanupGeometry | null | undefined;
 }): Promise<IScanCleanupRenderedPage<TPlane>> {
-    const {request, pageNumber, pageMetadata} = input;
+    const { request, pageNumber, pageMetadata } = input;
     const page: IScanCleanupRenderedPage<TPlane> = {
         pageNumber,
         pageMetadata,
@@ -671,9 +672,9 @@ export async function resolveScanCleanupRenderedPage<TPlane>(input: {
         });
         return page;
     }
-    const {outputs, intentionallyBlankOutputCount} = await input.readOutputs();
+    const { outputs, intentionallyBlankOutputCount } = await input.readOutputs();
     for (const output of outputs) {
-        const {metadata} = output;
+        const { metadata } = output;
         const dpi = metadata.renderDpi ?? input.plannedDpi;
         let layers: Pick<
             IScanCleanupRenderedOutput<TPlane>,
@@ -700,8 +701,8 @@ export async function resolveScanCleanupRenderedPage<TPlane>(input: {
             if (mismatch === null) {
                 layers = {
                     backgroundPath: background,
-                    ...(foregroundRole === 'foreground-alpha' ? {foregroundAlphaPath: foreground} : {foregroundMaskPath: foreground}),
-                    ...(backgroundSize.isColor === undefined ? {} : {backgroundIsColor: backgroundSize.isColor}),
+                    ...(foregroundRole === 'foreground-alpha' ? { foregroundAlphaPath: foreground } : { foregroundMaskPath: foreground }),
+                    ...(backgroundSize.isColor === undefined ? {} : { backgroundIsColor: backgroundSize.isColor }),
                 };
             } else {
                 try {
@@ -728,7 +729,7 @@ export async function resolveScanCleanupRenderedPage<TPlane>(input: {
                 );
             }
         } else if (metadata.bilevelWritten) {
-            layers = {bilevelPath: await output.requirePlane('bilevel', 'bilevel output')};
+            layers = { bilevelPath: await output.requirePlane('bilevel', 'bilevel output') };
         } else {
             path = await output.requirePlane('composite', 'composite output');
         }
@@ -746,7 +747,7 @@ export async function resolveScanCleanupRenderedPage<TPlane>(input: {
         const preservedSource =
             sourceFallback ??
             resolveCompactSourcePreservation(request, pageNumber, pageMetadata, renderedOutput, input.pageGeometry, input.detectedRaster);
-        page.pageOutputs.push(preservedSource === undefined ? renderedOutput : {...renderedOutput, preservedSource});
+        page.pageOutputs.push(preservedSource === undefined ? renderedOutput : { ...renderedOutput, preservedSource });
         if (!metadata.skewApplied) {
             page.deskewSkipped += 1;
         }
@@ -779,7 +780,7 @@ export function createScanCleanupRenderedPageReducer(
     return {
         emptyOutputMappings,
         commit<TPlane>(page: IScanCleanupRenderedPage<TPlane>) {
-            const {pageNumber, pageMetadata} = page;
+            const { pageNumber, pageMetadata } = page;
             emptyOutputMappings.push(...page.pageEmptyOutputMappings);
             if (pageMetadata.excluded) {
                 summary.excludedPages += 1;

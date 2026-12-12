@@ -1,12 +1,12 @@
-import {EventEmitter} from 'node:events';
-import {existsSync} from 'node:fs';
-import {copyFile, mkdtemp, readFile, rename, rm, utimes, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {Worker} from 'node:worker_threads';
-import {afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance} from 'vitest';
-import {createOcrScanCleanupOptions} from '@contracts/scan-cleanup/ocrPreprocessing';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { createOcrScanCleanupOptions } from '@contracts/scan-cleanup/ocrPreprocessing';
+import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     getScanCleanupEngineStatsForTests,
     resetScanCleanupEngineStatsForTests,
@@ -16,7 +16,7 @@ import {
     shutdownScanCleanupEngineClient,
     withScanCleanupEngineSession,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
-import {createScanCleanupEngineHostAdapter} from '@electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter';
+import { createScanCleanupEngineHostAdapter } from '@electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter';
 import {
     clearScanCleanupEngineIdentityCacheForTests,
     resolveScanCleanupSingleWasmPath,
@@ -32,9 +32,9 @@ import {
     type IScanCleanupEngineThreadWorkerData,
     type IScanCleanupEngineWorkerData,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineProtocol';
-import {prepareOcrPageRasterFile} from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
-import {JobBroker, type IJobBrokerRunContext} from '@electron/resources/jobBroker';
-import {isAbortError} from '@electron/utils/abort';
+import { prepareOcrPageRasterFile } from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
+import { JobBroker, type IJobBrokerRunContext } from '@electron/resources/jobBroker';
+import { isAbortError } from '@electron/utils/abort';
 import {
     createDesktopEngineHostController,
     type IDesktopEngineHostController,
@@ -48,18 +48,18 @@ import {
     type IDesktopEngineGroupLaneInstance,
     type TDesktopEngineHostEvent,
 } from '@electron/utils/desktopEngineHostProtocol';
-import {hashFileSha256} from '@electron/utils/hashFileSha256';
-import {isWasmIntegrityError, readExpectedDesktopWasmSha256, readWasmFileIdentity} from '@node-runtime/verifiedWasmLoader';
+import { hashFileSha256 } from '@electron/utils/hashFileSha256';
+import { isWasmIntegrityError, readExpectedDesktopWasmSha256, readWasmFileIdentity } from '@node-runtime/verifiedWasmLoader';
 
 // Count the verified loader's reads: each read is hashed once before compile.
-const fsSpies = vi.hoisted(() => ({readFile: null as unknown as ReturnType<typeof vi.fn>}));
+const fsSpies = vi.hoisted(() => ({ readFile: null as unknown as ReturnType<typeof vi.fn> }));
 vi.mock('node:fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
     fsSpies.readFile = vi.fn(actual.readFile);
-    return {...actual, default: {...actual, readFile: fsSpies.readFile}, readFile: fsSpies.readFile};
+    return { ...actual, default: { ...actual, readFile: fsSpies.readFile }, readFile: fsSpies.readFile };
 });
-vi.mock('@electron/utils/hashFileSha256', {spy: true});
-vi.mock('@node-runtime/verifiedWasmLoader', {spy: true});
+vi.mock('@electron/utils/hashFileSha256', { spy: true });
+vi.mock('@node-runtime/verifiedWasmLoader', { spy: true });
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
@@ -91,20 +91,20 @@ function renderRequest(inputPath: string, outputPath: string): IScanCleanupEngin
             canvasScope: 'page',
             renderMode: 'preview',
         }),
-        attachments: [{role: 'input', path: inputPath}],
-        outputs: [{outputIndex: 0, role: 'composite', path: outputPath, encoding: 'pnm'}],
+        attachments: [{ role: 'input', path: inputPath }],
+        outputs: [{ outputIndex: 0, role: 'composite', path: outputPath, encoding: 'pnm' }],
     };
 }
 
 function withBrokerRun<T>(fn: (brokerRun: IJobBrokerRunContext) => Promise<T>): Promise<T> {
-    const broker = new JobBroker({cpuTokens: 4, estimatedResidentBytes: 8 * GIB, nativeProcesses: 2, ioWeight: 4});
+    const broker = new JobBroker({ cpuTokens: 4, estimatedResidentBytes: 8 * GIB, nativeProcesses: 2, ioWeight: 4 });
     return broker.run(
         {
             ownerId: 'test:scan-cleanup-module-sharing',
             kind: 'ocr-preprocess',
             priority: 'user',
             memoryAdmissionTimeoutMs: null,
-            resources: {cpuTokens: 4, estimatedResidentBytes: 512 * MIB, nativeProcesses: 0, ioWeight: 1},
+            resources: { cpuTokens: 4, estimatedResidentBytes: 512 * MIB, nativeProcesses: 0, ioWeight: 1 },
         },
         fn,
     );
@@ -123,7 +123,7 @@ function appendInertCustomSection(bytes: Buffer): Buffer {
 
 class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopEngineUtilityProcess {
     readonly pid = 43_000;
-    private readonly lanes = new Map<number, {controller: IDesktopEngineGroupLaneInstance; exited: boolean}>();
+    private readonly lanes = new Map<number, { controller: IDesktopEngineGroupLaneInstance; exited: boolean }>();
     private exited = false;
 
     constructor(
@@ -169,7 +169,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                         callbacks: {
                             emitReady: (details) => {
                                 if (!entry.exited) {
-                                    this.emitEvent({type: 'ready', lane: laneId, ...(details !== undefined ? {details} : {})});
+                                    this.emitEvent({ type: 'ready', lane: laneId, ...(details !== undefined ? { details } : {}) });
                                 }
                             },
                             emitReply: (message, opts) => {
@@ -177,8 +177,8 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                     this.emitEvent({
                                         type: 'reply',
                                         lane: laneId,
-                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
-                                        ...(opts?.progress !== undefined ? {progress: opts.progress} : {}),
+                                        ...(opts?.requestId !== undefined ? { requestId: opts.requestId } : {}),
+                                        ...(opts?.progress !== undefined ? { progress: opts.progress } : {}),
                                         message,
                                     });
                                 }
@@ -188,7 +188,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                     this.emitEvent({
                                         type: 'error',
                                         lane: laneId,
-                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
+                                        ...(opts?.requestId !== undefined ? { requestId: opts.requestId } : {}),
                                         error: serializeDesktopEngineError(error),
                                     });
                                 }
@@ -199,7 +199,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                 }
                                 entry.exited = true;
                                 this.lanes.delete(laneId);
-                                this.emitEvent({type: 'exited', lane: laneId, code});
+                                this.emitEvent({ type: 'exited', lane: laneId, code });
                             },
                         },
                     });
@@ -209,15 +209,15 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                     entry.controller = instance;
                     this.lanes.set(laneId, entry);
                 } catch (error) {
-                    this.emitEvent({type: 'error', lane: laneId, error: serializeDesktopEngineError(error)});
-                    this.emitEvent({type: 'exited', lane: laneId, code: 1});
+                    this.emitEvent({ type: 'error', lane: laneId, error: serializeDesktopEngineError(error) });
+                    this.emitEvent({ type: 'exited', lane: laneId, code: 1 });
                 }
                 return;
             }
             case 'run': {
                 const entry = this.lanes.get(request.lane);
                 if (entry && !entry.exited) {
-                    entry.controller.run(request.message, request.requestId !== undefined ? {requestId: request.requestId} : undefined);
+                    entry.controller.run(request.message, request.requestId !== undefined ? { requestId: request.requestId } : undefined);
                 }
                 return;
             }
@@ -225,9 +225,9 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                 const entry = this.lanes.get(request.lane);
                 if (entry && !entry.exited) {
                     entry.controller.cancel?.({
-                        ...(request.requestId !== undefined ? {requestId: request.requestId} : {}),
-                        ...(request.reason !== undefined ? {reason: request.reason} : {}),
-                        ...(request.message !== undefined ? {message: request.message} : {}),
+                        ...(request.requestId !== undefined ? { requestId: request.requestId } : {}),
+                        ...(request.reason !== undefined ? { reason: request.reason } : {}),
+                        ...(request.message !== undefined ? { message: request.message } : {}),
                     });
                 }
                 return;
@@ -235,7 +235,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
             case 'end': {
                 const entry = this.lanes.get(request.lane);
                 if (!entry) {
-                    this.emitEvent({type: 'exited', lane: request.lane, code: 1});
+                    this.emitEvent({ type: 'exited', lane: request.lane, code: 1 });
                     return;
                 }
                 void entry.controller.terminate();
@@ -293,7 +293,7 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
         setScanCleanupEngineThreadsWasmPathOverrideForTests(threadsPath);
         const inputPath = join(dir, 'scan.ppm');
         await writeFile(inputPath, createSyntheticTextPpm(160, 120));
-        return {singlePath, threadsPath, inputPath};
+        return { singlePath, threadsPath, inputPath };
     }
 
     function gateNextCompile() {
@@ -309,14 +309,14 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
         brokerRun: IJobBrokerRunContext,
         inputPath: string,
         outputPath: string,
-        extra: {signal?: AbortSignal; timeoutMs?: number} = {},
+        extra: { signal?: AbortSignal; timeoutMs?: number } = {},
     ) {
         return runScanCleanupEngineCall(renderRequest(inputPath, outputPath), {
             brokerRun,
             cpuTokens: 4,
             exclusivePage: false,
             signal: extra.signal ?? new AbortController().signal,
-            ...(extra.timeoutMs === undefined ? {} : {timeoutMs: extra.timeoutMs}),
+            ...(extra.timeoutMs === undefined ? {} : { timeoutMs: extra.timeoutMs }),
         });
     }
 
@@ -341,17 +341,17 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
             workerFactories: {
                 single: (workerPath, workerData) => {
                     singleWorkerData.push(workerData);
-                    const worker = new Worker(workerPath, {workerData});
+                    const worker = new Worker(workerPath, { workerData });
                     singleWorkers.push(worker);
                     return worker;
                 },
                 controller: (workerPath, workerData) => {
                     controllerWorkerData.push(workerData);
-                    return new Worker(workerPath, {workerData});
+                    return new Worker(workerPath, { workerData });
                 },
                 thread: (workerPath, workerData) => {
                     threadWorkerData.push(workerData);
-                    return new Worker(workerPath, {workerData});
+                    return new Worker(workerPath, { workerData });
                 },
             },
         });
@@ -379,15 +379,15 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
         setScanCleanupEngineThreadsWasmPathOverrideForTests(undefined);
         clearScanCleanupEngineIdentityCacheForTests();
         expect(getScanCleanupEngineStatsForTests().liveWorkers).toBe(0);
-        await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, {recursive: true, force: true})));
+        await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
     });
 
     it('uses the staged pin only without an embedded manifest and rejects changed WASM bytes', async () => {
         const dir = await makeTempDir();
-        const {singlePath, inputPath} = await stageCopies(dir);
+        const { singlePath, inputPath } = await stageCopies(dir);
         await withBrokerRun((brokerRun) =>
             withScanCleanupEngineSession(brokerRun, async (sessionBrokerRun) => {
-                for (const manifest of [{}, {'scan-cleanup': 'invalid'}]) {
+                for (const manifest of [{}, { 'scan-cleanup': 'invalid' }]) {
                     vi.stubGlobal('__EVB_DESKTOP_WASM_SHA256__', manifest);
                     await expect(singleCall(sessionBrokerRun, inputPath, join(dir, 'blocked.pnm'))).rejects.toMatchObject({
                         code: 'wasm-integrity',
@@ -414,14 +414,14 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
     it('verifies and compiles each variant once across concurrent and repeated worker spawns without cross-variant reuse', async () => {
         vi.mocked(hashFileSha256).mockClear();
         const dir = await makeTempDir();
-        const {singlePath, threadsPath, inputPath} = await stageCopies(dir);
+        const { singlePath, threadsPath, inputPath } = await stageCopies(dir);
         const singlePin = readExpectedDesktopWasmSha256('scan-cleanup');
         const threadsPin = readExpectedDesktopWasmSha256('scan-cleanup-threads');
 
         const results = await withBrokerRun(async (brokerRun) => {
             const burst = await Promise.all([0, 1, 2].map((index) => singleCall(brokerRun, inputPath, join(dir, `single-${index}.pnm`))));
             const repeat = await singleCall(brokerRun, inputPath, join(dir, 'single-3.pnm'));
-            setScanCleanupEngineThreadsTestOptionsForTests({forceThreads: 2});
+            setScanCleanupEngineThreadsTestOptionsForTests({ forceThreads: 2 });
             const threaded = await Promise.all(
                 [0, 1].map((index) =>
                     runScanCleanupEngineCall(renderRequest(inputPath, join(dir, `threads-${index}.pnm`)), {
@@ -432,7 +432,7 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
                     }),
                 ),
             );
-            return {single: [...burst, repeat], threaded};
+            return { single: [...burst, repeat], threaded };
         });
 
         expect(wasmReads(singlePath)).toBe(1);
@@ -442,16 +442,16 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
 
         // Four serial groups each instantiated the one shared serial module.
         expect(singleWorkerData).toHaveLength(4);
-        expect(new Set(singleWorkerData.map(({module}) => module)).size).toBe(1);
-        expect(singleWorkerData.every(({moduleSha256}) => moduleSha256 === singlePin)).toBe(true);
+        expect(new Set(singleWorkerData.map(({ module }) => module)).size).toBe(1);
+        expect(singleWorkerData.every(({ moduleSha256 }) => moduleSha256 === singlePin)).toBe(true);
         // Two threaded controllers shared one threaded module, never the serial one. Each controller
         // forwards a structured clone of it to its Rayon children, so no child compiled either.
         expect(controllerWorkerData).toHaveLength(2);
         expect(threadWorkerData).toHaveLength(4);
         expect(controllerWorkerData[1]!.module).toBe(controllerWorkerData[0]!.module);
         expect(controllerWorkerData[0]!.module).not.toBe(singleWorkerData[0]!.module);
-        expect(threadWorkerData.every(({module}) => module instanceof WebAssembly.Module)).toBe(true);
-        expect(controllerWorkerData.every(({moduleSha256}) => moduleSha256 === threadsPin)).toBe(true);
+        expect(threadWorkerData.every(({ module }) => module instanceof WebAssembly.Module)).toBe(true);
+        expect(controllerWorkerData.every(({ moduleSha256 }) => moduleSha256 === threadsPin)).toBe(true);
         // Each threaded group still owns its own shared linear memory.
         expect(threadWorkerData[0]!.memory).not.toBe(threadWorkerData[2]!.memory);
 
@@ -470,7 +470,7 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
 
     it('re-instantiates a restarted worker from the shared module and re-verifies a replaced binary before warm reuse', async () => {
         const dir = await makeTempDir();
-        const {singlePath, inputPath} = await stageCopies(dir);
+        const { singlePath, inputPath } = await stageCopies(dir);
 
         await withBrokerRun((brokerRun) =>
             withScanCleanupEngineSession(brokerRun, async (sessionBrokerRun) => {
@@ -509,7 +509,7 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
 
     it('fails closed on a tampered binary before compile or spawn, caches nothing, and recovers on the next healthy call', async () => {
         const dir = await makeTempDir();
-        const {singlePath, threadsPath, inputPath} = await stageCopies(dir);
+        const { singlePath, threadsPath, inputPath } = await stageCopies(dir);
         const original = await readFile(stagedSinglePath);
 
         await withBrokerRun(async (brokerRun) => {
@@ -524,7 +524,7 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
             const equalSizeOutput = join(dir, 'equal-size.pnm');
             const equalSizeError = await singleCall(brokerRun, inputPath, equalSizeOutput).catch((error: unknown) => error);
             expect(isWasmIntegrityError(equalSizeError)).toBe(true);
-            expect(equalSizeError).toMatchObject({code: 'wasm-integrity', message: expect.stringContaining('SHA-256 mismatch')});
+            expect(equalSizeError).toMatchObject({ code: 'wasm-integrity', message: expect.stringContaining('SHA-256 mismatch') });
             expect(wasmReads(singlePath)).toBe(2);
 
             // A valid module with an inert custom section is still not the pinned module.
@@ -559,7 +559,7 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
             dpi: 300,
             cleanupMode: 'clean',
             cleanupThreads: 4,
-            broker: new JobBroker({cpuTokens: 4, estimatedResidentBytes: 8 * GIB, nativeProcesses: 2, ioWeight: 4}),
+            broker: new JobBroker({ cpuTokens: 4, estimatedResidentBytes: 8 * GIB, nativeProcesses: 2, ioWeight: 4 }),
             brokerOwnerId: 'ocr:tampered',
             log: () => undefined,
             signal: new AbortController().signal,
@@ -569,12 +569,12 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
 
     it('settles an aborted waiter promptly while another waiter finishes from the same load', async () => {
         const dir = await makeTempDir();
-        const {singlePath, inputPath} = await stageCopies(dir);
+        const { singlePath, inputPath } = await stageCopies(dir);
         const gate = gateNextCompile();
 
         await withBrokerRun(async (brokerRun) => {
             const abortController = new AbortController();
-            const aborted = singleCall(brokerRun, inputPath, join(dir, 'aborted.pnm'), {signal: abortController.signal});
+            const aborted = singleCall(brokerRun, inputPath, join(dir, 'aborted.pnm'), { signal: abortController.signal });
             const survivor = singleCall(brokerRun, inputPath, join(dir, 'survivor.pnm'));
             await vi.waitFor(() => expect(compileSpy).toHaveBeenCalledTimes(1));
 
@@ -593,11 +593,11 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
 
     it('lets the last waiter time out and a shutdown cancel startup, while the late compile still fills the cache', async () => {
         const dir = await makeTempDir();
-        const {singlePath, inputPath} = await stageCopies(dir);
+        const { singlePath, inputPath } = await stageCopies(dir);
 
         await withBrokerRun(async (brokerRun) => {
             const timeoutGate = gateNextCompile();
-            const timedOut = await singleCall(brokerRun, inputPath, join(dir, 'timeout.pnm'), {timeoutMs: 50}).catch(
+            const timedOut = await singleCall(brokerRun, inputPath, join(dir, 'timeout.pnm'), { timeoutMs: 50 }).catch(
                 (error: unknown) => error,
             );
             expect(timedOut).toBeInstanceOf(Error);
@@ -631,19 +631,19 @@ describe('scan-cleanup verified module sharing (PW-01b)', () => {
 
     it('releases the dispatch on timeout while the WASM file identity check is still pending', async () => {
         const dir = await makeTempDir();
-        const {singlePath, inputPath} = await stageCopies(dir);
+        const { singlePath, inputPath } = await stageCopies(dir);
         const identity = await readWasmFileIdentity(singlePath);
         const witness = Promise.withResolvers<string | null>();
         vi.mocked(readWasmFileIdentity).mockReturnValueOnce(witness.promise);
         let error: unknown;
         const outputPath = join(dir, 'witness-timeout.pnm');
-        const call = withBrokerRun((brokerRun) => singleCall(brokerRun, inputPath, outputPath, {timeoutMs: 50})).catch(
+        const call = withBrokerRun((brokerRun) => singleCall(brokerRun, inputPath, outputPath, { timeoutMs: 50 })).catch(
             (reason: unknown) => {
                 error = reason;
             },
         );
         try {
-            await vi.waitFor(() => expect(error).toMatchObject({message: expect.stringContaining('timed out after 50ms')}));
+            await vi.waitFor(() => expect(error).toMatchObject({ message: expect.stringContaining('timed out after 50ms') }));
             expect(compileSpy).not.toHaveBeenCalled();
             expect(getScanCleanupEngineStatsForTests().totalWorkersSpawned).toBe(0);
             expect(existsSync(outputPath)).toBe(false);

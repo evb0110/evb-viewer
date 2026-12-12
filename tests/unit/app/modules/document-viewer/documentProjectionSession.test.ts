@@ -1,17 +1,17 @@
-import {readFileSync} from 'node:fs';
+import { readFileSync } from 'node:fs';
 // @vitest-environment happy-dom
 
-import {describe, expect, it, vi} from 'vitest';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import type {IPagePreviewSource} from '@app/modules/document-viewer/pagePreviewSource';
-import {createDjvuPagePreviewSourceFromPath} from '@app/platform/browser-api/createDjvuWorkerFromPath';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {createDjvuPageSource} from '@app/modules/document-viewer/source/createDjvuPageSource';
-import {createDocumentProjectionSession, ensurePdfProjection} from '@app/modules/document-viewer/session/documentProjectionSession';
-import {createWorkspaceSurfaceBudgetController} from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
+import { describe, expect, it, vi } from 'vitest';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import type { IPagePreviewSource } from '@app/modules/document-viewer/pagePreviewSource';
+import { createDjvuPagePreviewSourceFromPath } from '@app/platform/browser-api/createDjvuWorkerFromPath';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { createDjvuPageSource } from '@app/modules/document-viewer/source/createDjvuPageSource';
+import { createDocumentProjectionSession, ensurePdfProjection } from '@app/modules/document-viewer/session/documentProjectionSession';
+import { createWorkspaceSurfaceBudgetController } from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
 
-const djvuRouteMocks = vi.hoisted(() => ({createBrowserDjvuWorker: vi.fn()}));
+const djvuRouteMocks = vi.hoisted(() => ({ createBrowserDjvuWorker: vi.fn() }));
 
 vi.mock(import('@app/platform/browser-api/browserDjvuWorkerClient'), async (importOriginal) => ({
     ...(await importOriginal()),
@@ -79,8 +79,8 @@ describe('document page sources', () => {
         // the DjVu.js route then reads this file's own 501-page table.
         const sourceBytes = new Uint8Array(readFileSync('tests/fixtures/djvu/sources/browser-boundary-501-pages.djvu'));
         const browserGetComponentDirectory = vi.fn(async () => ({
-            names: Array.from({length: 501}, (_, index) => `page-${index}.djvu`),
-            flags: Array.from({length: 501}, () => 1),
+            names: Array.from({ length: 501 }, (_, index) => `page-${index}.djvu`),
+            flags: Array.from({ length: 501 }, () => 1),
         }));
         const worker = {
             open: vi.fn(async () => undefined),
@@ -101,7 +101,7 @@ describe('document page sources', () => {
             documentFiles: {
                 readFile: vi.fn(async () => sourceBytes),
                 readFileRange: vi.fn(async (_path: string, offset: number, length: number) => sourceBytes.slice(offset, offset + length)),
-                statFile: vi.fn(async () => ({size: sourceBytes.byteLength})),
+                statFile: vi.fn(async () => ({ size: sourceBytes.byteLength })),
             },
             djvu: {
                 getInfo: nativeGetInfo,
@@ -109,7 +109,7 @@ describe('document page sources', () => {
                 getPageSizes: nativeGetPageSizes,
             },
         });
-        vi.stubGlobal('window', {electronAPI: electronApi});
+        vi.stubGlobal('window', { electronAPI: electronApi });
 
         try {
             const browserPreview = await createDjvuPagePreviewSourceFromPath(requireDocumentRef('/tmp/small-many-pages.djvu'));
@@ -190,7 +190,7 @@ describe('document page sources', () => {
             terminate: vi.fn(),
         } satisfies IPagePreviewSource;
         const transientRelease = vi.fn();
-        const tryReserve = vi.fn().mockReturnValueOnce({release: transientRelease}).mockReturnValueOnce(null);
+        const tryReserve = vi.fn().mockReturnValueOnce({ release: transientRelease }).mockReturnValueOnce(null);
         const source = await createDjvuPageSource(requireDocumentRef('/book.djvu'), previewSource, {
             reserve: vi.fn(),
             tryReserve,
@@ -253,7 +253,7 @@ describe('document page sources', () => {
     });
 
     it('holds the transient DjVu reservation across abort until canceled native work settles', async () => {
-        let resolveRender!: (value: {objectUrl: string; renderedPx: number}) => void;
+        let resolveRender!: (value: { objectUrl: string; renderedPx: number }) => void;
         const previewSource = {
             cancelPagePreview: vi.fn(),
             getPageSizes: vi.fn().mockResolvedValue([
@@ -306,7 +306,7 @@ describe('document page sources', () => {
     });
 
     it('keeps a shared browser DjVu worker alive when one pane disposes, skips RGBA copy on abort, and holds transient budget until settlement', async () => {
-        const {browserDocumentStore} = await import('@app/platform/browserDocumentStore');
+        const { browserDocumentStore } = await import('@app/platform/browserDocumentStore');
         const sourceBytes = new Uint8Array(readFileSync('tests/fixtures/djvu/sources/photo-art.djvu'));
         const docRef = requireDocumentRef('browser://documents/shared-djvu-panes/photo-art.djvu');
         const statSpy = vi.spyOn(browserDocumentStore, 'stat').mockResolvedValue({
@@ -317,7 +317,7 @@ describe('document page sources', () => {
             .spyOn(browserDocumentStore, 'readRange')
             .mockImplementation(async (_ref, offset, length) => sourceBytes.slice(offset, offset + length));
 
-        const pane1Decode = Promise.withResolvers<{width: number; height: number; bytes: Uint8Array}>();
+        const pane1Decode = Promise.withResolvers<{ width: number; height: number; bytes: Uint8Array }>();
         let renderCalls = 0;
         const sharedWorker = {
             open: vi.fn(async () => undefined),
@@ -369,10 +369,10 @@ describe('document page sources', () => {
                     public height: number,
                 ) {}
                 public getContext() {
-                    return {putImageData: vi.fn()};
+                    return { putImageData: vi.fn() };
                 }
                 public convertToBlob() {
-                    return Promise.resolve(new Blob([new Uint8Array([137, 80, 78, 71])], {type: 'image/png'}));
+                    return Promise.resolve(new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }));
                 }
             },
         );
@@ -490,7 +490,7 @@ describe('document page sources', () => {
                     dpi: 300,
                 },
             ]),
-            renderPageObjectUrl: vi.fn(async (_pageNumber: number, options?: {targetWidthPx?: number; targetHeightPx?: number}) => {
+            renderPageObjectUrl: vi.fn(async (_pageNumber: number, options?: { targetWidthPx?: number; targetHeightPx?: number }) => {
                 callIndex += 1;
                 const width = options?.targetWidthPx ?? 2_000;
                 const height = options?.targetHeightPx ?? width;

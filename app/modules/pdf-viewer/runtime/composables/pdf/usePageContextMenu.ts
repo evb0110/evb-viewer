@@ -1,5 +1,5 @@
-import {usePositionedMenu} from '@app/composables/usePositionedMenu';
-import type {IPageContextMenuState} from '@app/types/pdfContextMenu';
+import { usePositionedMenu } from '@app/composables/usePositionedMenu';
+import type { IPageContextMenuState } from '@app/types/pdfContextMenu';
 
 export const usePageContextMenu = () => {
     function createInitialPageContextMenuState(): IPageContextMenuState {

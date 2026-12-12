@@ -1,15 +1,15 @@
-import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {decode as decodePng} from 'fast-png';
-import type {IDjvuRenderPageOptions, IDjvuScopedRenderedPage} from '@djvu-core/djvuLibreTypes';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { decode as decodePng } from 'fast-png';
+import type { IDjvuRenderPageOptions, IDjvuScopedRenderedPage } from '@djvu-core/djvuLibreTypes';
 import {
     BROWSER_RASTER_IO_WASM_PATH,
     loadBrowserRasterIoWasmTool,
     registerReadyBrowserRasterIoWasmModule,
     resetBrowserRasterIoWasmForTests,
 } from '@app/platform/browser-api/browserRasterIoWasm';
-import {encodeBrowserDjvuPagePng} from '@app/platform/browser-api/encodeBrowserDjvuPagePng';
+import { encodeBrowserDjvuPagePng } from '@app/platform/browser-api/encodeBrowserDjvuPagePng';
 
 const rasterIoWasmModule = new WebAssembly.Module(readFileSync(resolve(process.cwd(), 'public/wasm/evb-raster-io.wasm')));
 
@@ -49,25 +49,25 @@ describe('encodeBrowserDjvuPagePng', () => {
         const width = 61;
         const height = 23;
         const rgb = createRgbPage(width, height);
-        const doc = createScopedDoc({width, height, bytes: rgb});
+        const doc = createScopedDoc({ width, height, bytes: rgb });
 
         const encoded = await encodeBrowserDjvuPagePng(doc, loadBrowserRasterIoWasmTool, 4);
 
-        expect(doc.renderPageScoped).toHaveBeenCalledWith(4, {mode: 'color', pixelFormat: 'rgb'}, expect.any(Function));
-        expect(encoded).toMatchObject({width, height});
+        expect(doc.renderPageScoped).toHaveBeenCalledWith(4, { mode: 'color', pixelFormat: 'rgb' }, expect.any(Function));
+        expect(encoded).toMatchObject({ width, height });
         const decoded = decodePng(encoded!.png);
-        expect(decoded).toMatchObject({width, height, channels: 3, depth: 8});
+        expect(decoded).toMatchObject({ width, height, channels: 3, depth: 8 });
         expect(Buffer.from(decoded.data as Uint8Array).equals(Buffer.from(rgb))).toBe(true);
     });
 
     it('returns null without rendering when the raster I/O WASM cannot load', async () => {
-        const doc = createScopedDoc({width: 2, height: 2, bytes: createRgbPage(2, 2)});
+        const doc = createScopedDoc({ width: 2, height: 2, bytes: createRgbPage(2, 2) });
         const encoded = await encodeBrowserDjvuPagePng(doc, () => Promise.reject(new Error('404')), 1);
         expect(encoded).toBeNull();
         expect(doc.renderPageScoped).not.toHaveBeenCalled();
     });
 
-    it.each([['an absent image', {present: false, width: 2, height: 2, bytes: new Uint8Array(12)}]])(
+    it.each([['an absent image', { present: false, width: 2, height: 2, bytes: new Uint8Array(12) }]])(
         'returns null for %s',
         async (_label, page) => {
             const encoded = await encodeBrowserDjvuPagePng(createScopedDoc(page), loadBrowserRasterIoWasmTool, 1);

@@ -21,7 +21,7 @@
             <button
                 type="button"
                 data-text-edit-menu
-                :class="['app-menu-trigger', {'is-open': menuOpen}]"
+                :class="['app-menu-trigger', { 'is-open': menuOpen }]"
                 :aria-label="t('toolbar.appMenu')"
                 aria-haspopup="menu"
                 :aria-expanded="menuOpen"
@@ -57,7 +57,7 @@
                 </span>
             </template>
 
-            <template #item-trailing="{item}">
+            <template #item-trailing="{ item }">
                 <UIcon
                     v-if="hasMenuChildren(item)"
                     name="i-ph-caret-right"
@@ -75,14 +75,14 @@
 </template>
 
 <script setup lang="ts">
-import {useEventListener, useMediaQuery} from '@vueuse/core';
-import {useShortcutLabels} from '@app/constants/shortcuts';
+import { useEventListener, useMediaQuery } from '@vueuse/core';
+import { useShortcutLabels } from '@app/constants/shortcuts';
 import PrintCurrentPageIcon from '@app/components/icons/PrintCurrentPageIcon.vue';
-import {isReaderPrintCommandDisabled} from '@app/utils/isReaderPrintCommandDisabled';
-import {useRuntimeEnvironment} from '@app/composables/useRuntimeEnvironment';
-import {getReaderCommandMenuIcon} from '@app/utils/readerCommandIcons';
-import {keepMenuFocusWhenItemsChange, keepMovedFocus} from '@app/utils/menuFocus';
-import {useRecentFiles} from '@app/composables/useRecentFiles';
+import { isReaderPrintCommandDisabled } from '@app/utils/isReaderPrintCommandDisabled';
+import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
+import { getReaderCommandMenuIcon } from '@app/utils/readerCommandIcons';
+import { keepMenuFocusWhenItemsChange, keepMovedFocus } from '@app/utils/menuFocus';
+import { useRecentFiles } from '@app/composables/useRecentFiles';
 import {
     dispatchBrowserMenuEvent,
     onBrowserMenuDocumentStateChange,
@@ -91,10 +91,10 @@ import {
     type TBrowserMenuEventName,
 } from '@app/platform/browserMenuBar';
 
-const {t} = useTypedI18n();
-const {isBrowserRuntime} = useRuntimeEnvironment();
+const { t } = useTypedI18n();
+const { isBrowserRuntime } = useRuntimeEnvironment();
 const appVersion = String(useRuntimeConfig().public.appVersion);
-const {recentFiles} = useRecentFiles();
+const { recentFiles } = useRecentFiles();
 
 type TToolbarAppMenuItem = IToolbarAppMenuStructuralItem | IToolbarAppMenuCommandItem | IToolbarAppMenuSubmenuItem;
 
@@ -207,7 +207,7 @@ const menuContentOptions = {
     align: 'start' as const,
     sideOffset: 8,
     collisionPadding: 8,
-    onPointerDownOutside: (event: CustomEvent<{originalEvent: Event}>) =>
+    onPointerDownOutside: (event: CustomEvent<{ originalEvent: Event }>) =>
         inTextEditMenu(event.detail.originalEvent.target) || (textEditSource.value = null),
     onCloseAutoFocus: (event: Event) => {
         // Dismissing the menu returns to the text it was opened over.
@@ -272,7 +272,7 @@ function editingHost(element: Element | null) {
 
 function currentRanges() {
     const selection = window.getSelection();
-    return selection === null ? [] : Array.from({length: selection.rangeCount}, (_, index) => selection.getRangeAt(index).cloneRange());
+    return selection === null ? [] : Array.from({ length: selection.rangeCount }, (_, index) => selection.getRangeAt(index).cloneRange());
 }
 
 function readTextEditSource(focused: Element | null): ITextEditSource | null {
@@ -322,7 +322,7 @@ useEventListener(
             captureTextEditSource(event.target);
         }
     },
-    {capture: true},
+    { capture: true },
 );
 
 function isTextEditSourceCurrent(source: ITextEditSource) {
@@ -338,7 +338,7 @@ function restoreTextEditSource(source: ITextEditSource) {
     if (!isTextEditSourceCurrent(source)) {
         return false;
     }
-    source.element.focus({preventScroll: true});
+    source.element.focus({ preventScroll: true });
     if (Array.isArray(source.selection)) {
         const selection = window.getSelection();
         selection?.removeAllRanges();
@@ -371,7 +371,7 @@ function textEditState() {
 function warnTextEdit(key: 'menu.cutUnavailable' | 'menu.copyUnavailable' | 'menu.pasteUnavailable', shortcut: string) {
     toast.add({
         color: 'warning',
-        title: t(key, {shortcut}),
+        title: t(key, { shortcut }),
     });
 }
 
@@ -492,10 +492,10 @@ const desktopMenuItems = computed((): TToolbarAppMenuItem[][] => [
                     void navigateTo('/about');
                 },
             },
-            {type: 'separator'},
+            { type: 'separator' },
             {
                 type: 'label',
-                label: t('about.version', {version: appVersion}),
+                label: t('about.version', { version: appVersion }),
                 class: 'app-menu-version',
             },
         ]),
@@ -608,7 +608,7 @@ function buildFileItems(): TToolbarAppMenuItem[] {
             disabled: isPrintCommandDisabled.value,
             slot: 'print-current-page',
         }),
-        {type: 'separator'},
+        { type: 'separator' },
         {
             label: t('menu.combineFiles'),
             icon: 'i-ph-stack-plus',
@@ -617,7 +617,7 @@ function buildFileItems(): TToolbarAppMenuItem[] {
                 close();
             },
         },
-        {type: 'separator'},
+        { type: 'separator' },
         // Desktop's File > Export submenu.
         createSubmenu(t('menu.export'), 'i-ph-export', [
             createMenuEventItem(
@@ -629,7 +629,7 @@ function buildFileItems(): TToolbarAppMenuItem[] {
                     shortcut: shortcutLabels.value.exportDocx,
                 },
             ),
-            createMenuEventItem('onMenuExportImages', t('menu.exportImages'), 'i-ph-image', {disabled: !hasExportableRasterSource.value}),
+            createMenuEventItem('onMenuExportImages', t('menu.exportImages'), 'i-ph-image', { disabled: !hasExportableRasterSource.value }),
             createMenuEventItem('onMenuExportMultiPageTiff', t('menu.exportMultiPageTiff'), 'i-ph-images', {
                 disabled: !hasExportableRasterSource.value,
             }),
@@ -637,7 +637,7 @@ function buildFileItems(): TToolbarAppMenuItem[] {
     ];
     if (isDjvuMode) {
         items.push(
-            {type: 'separator'},
+            { type: 'separator' },
             {
                 label: t('menu.convertToPdf'),
                 icon: 'i-ph-arrows-clockwise',
@@ -650,9 +650,9 @@ function buildFileItems(): TToolbarAppMenuItem[] {
         );
     }
     items.push(
-        {type: 'separator'},
+        { type: 'separator' },
         createMenuEventItem('onMenuNewTab', t('menu.newTab'), 'i-ph-plus'),
-        createMenuEventItem('onMenuCloseTab', t('menu.closeTab'), 'i-ph-x', {disabled: menuState.value?.canCloseTab !== true}),
+        createMenuEventItem('onMenuCloseTab', t('menu.closeTab'), 'i-ph-x', { disabled: menuState.value?.canCloseTab !== true }),
     );
     return items;
 }
@@ -661,7 +661,7 @@ function buildEditItems(): TToolbarAppMenuItem[] {
     const editDisabled = !hasInteractiveDocument.value || isDjvuMode;
     const historyDisabled = editDisabled || isAnySaving || isHistoryBusy;
     return [
-        {type: 'separator'},
+        { type: 'separator' },
         {
             type: 'label',
             label: t('menu.edit'),
@@ -674,18 +674,18 @@ function buildEditItems(): TToolbarAppMenuItem[] {
             disabled: historyDisabled || !canRedo,
             shortcut: shortcutLabels.value.redo,
         }),
-        {type: 'separator'},
+        { type: 'separator' },
         ...buildTextEditItems(),
         createMenuEventItem('onMenuFind', t('menu.find'), 'i-ph-magnifying-glass', {
             disabled: !hasInteractiveDocument.value,
             shortcut: shortcutLabels.value.search,
         }),
-        {type: 'separator'},
-        createMenuEventItem('onMenuInsertImageFromFile', t('menu.insertImageFromFile'), 'i-ph-image', {disabled: editDisabled}),
+        { type: 'separator' },
+        createMenuEventItem('onMenuInsertImageFromFile', t('menu.insertImageFromFile'), 'i-ph-image', { disabled: editDisabled }),
         createMenuEventItem('onMenuPasteImageFromClipboard', t('menu.pasteImageFromClipboard'), 'i-ph-clipboard-text', {
             disabled: editDisabled,
         }),
-        {type: 'separator'},
+        { type: 'separator' },
     ];
 }
 
@@ -719,7 +719,7 @@ function buildOpenRecentItems(): TToolbarAppMenuItem[] {
 
     return [
         ...recentFiles.value.map((file) => createMenuEventItem('onMenuOpenRecentFile', file.fileName, undefined, {}, file.originalPath)),
-        {type: 'separator'},
+        { type: 'separator' },
         createMenuEventItem('onMenuClearRecentFiles', t('menu.clearRecentFiles')),
     ];
 }
@@ -733,13 +733,13 @@ function buildPagesItems(): TToolbarAppMenuItem[] {
         createMenuEventItem('onMenuDeletePages', t('menu.deleteSelectedPages'), 'i-ph-trash', {
             disabled: !canOperateOnSelection || selectedPageCount >= (state?.totalPages ?? 0),
         }),
-        createMenuEventItem('onMenuExtractPages', t('menu.extractSelectedPages'), 'i-ph-export', {disabled: !canOperateOnSelection}),
-        {type: 'separator'},
-        createMenuEventItem('onMenuRotateCw', t('menu.rotateClockwise'), 'i-ph-arrow-clockwise', {disabled: !canOperateOnSelection}),
+        createMenuEventItem('onMenuExtractPages', t('menu.extractSelectedPages'), 'i-ph-export', { disabled: !canOperateOnSelection }),
+        { type: 'separator' },
+        createMenuEventItem('onMenuRotateCw', t('menu.rotateClockwise'), 'i-ph-arrow-clockwise', { disabled: !canOperateOnSelection }),
         createMenuEventItem('onMenuRotateCcw', t('menu.rotateCounterclockwise'), 'i-ph-arrow-counter-clockwise', {
             disabled: !canOperateOnSelection,
         }),
-        {type: 'separator'},
+        { type: 'separator' },
         createMenuEventItem('onMenuInsertPages', t('menu.insertPages'), 'i-ph-file-plus', {
             disabled: !(state?.canMutatePages ?? state?.hasDocument ?? false),
         }),
@@ -761,7 +761,7 @@ function buildViewItems(): TToolbarAppMenuItem[] {
             disabled,
             shortcut: shortcutLabels.value.zoomOut,
         }),
-        {type: 'separator'},
+        { type: 'separator' },
         createMenuEventItem('onMenuActualSize', t('menu.actualSize'), 'i-ph-frame-corners', {
             disabled,
             shortcut: shortcutLabels.value.actualSize,
@@ -780,7 +780,7 @@ function buildViewItems(): TToolbarAppMenuItem[] {
     ];
     if (state?.supportsContinuousScroll ?? state?.canContinuousScroll) {
         items.push(
-            {type: 'separator'},
+            { type: 'separator' },
             createMenuEventItem('onMenuToggleContinuousScroll', t('zoom.continuousScroll'), getReaderCommandMenuIcon('continuous-scroll'), {
                 disabled: disabled || state?.canContinuousScroll !== true,
                 checked: state?.continuousScroll === true,
@@ -790,7 +790,7 @@ function buildViewItems(): TToolbarAppMenuItem[] {
     if (state?.supportsViewMode ?? hasDocument) {
         const viewMode = state?.viewMode ?? 'single';
         items.push(
-            {type: 'separator'},
+            { type: 'separator' },
             createMenuEventItem('onMenuViewModeSingle', t('menu.singlePage'), 'i-ph-file', {
                 disabled,
                 checked: viewMode === 'single',
@@ -808,13 +808,15 @@ function buildViewItems(): TToolbarAppMenuItem[] {
     }
     if (state?.supportsViewRotation ?? hasDocument) {
         items.push(
-            {type: 'separator'},
-            createMenuEventItem('onMenuViewRotationCw', t('menu.rotateViewClockwise'), 'i-ph-arrow-clockwise', {disabled}),
-            createMenuEventItem('onMenuViewRotationCcw', t('menu.rotateViewCounterclockwise'), 'i-ph-arrow-counter-clockwise', {disabled}),
+            { type: 'separator' },
+            createMenuEventItem('onMenuViewRotationCw', t('menu.rotateViewClockwise'), 'i-ph-arrow-clockwise', { disabled }),
+            createMenuEventItem('onMenuViewRotationCcw', t('menu.rotateViewCounterclockwise'), 'i-ph-arrow-counter-clockwise', {
+                disabled,
+            }),
         );
     }
     items.push(
-        {type: 'separator'},
+        { type: 'separator' },
         createMenuEventItem('onMenuNavigateBack', t('menu.navigateBack'), getReaderCommandMenuIcon('navigate-back'), {
             disabled: disabled || state?.canNavigateBack !== true,
         }),
@@ -824,7 +826,7 @@ function buildViewItems(): TToolbarAppMenuItem[] {
     );
     const paneDisabled = state?.canCreatePane === false;
     items.push(
-        {type: 'separator'},
+        { type: 'separator' },
         createMenuEventItem(
             'onMenuSplitEditor',
             t('menu.newPaneRight'),
@@ -835,7 +837,7 @@ function buildViewItems(): TToolbarAppMenuItem[] {
             },
             'right',
         ),
-        createMenuEventItem('onMenuSplitEditor', t('menu.newPaneDown'), 'i-ph-square-split-vertical', {disabled: paneDisabled}, 'down'),
+        createMenuEventItem('onMenuSplitEditor', t('menu.newPaneDown'), 'i-ph-square-split-vertical', { disabled: paneDisabled }, 'down'),
     );
     return items;
 }
@@ -896,7 +898,7 @@ function hasMenuChildren(item: unknown) {
     return (
         typeof item === 'object' &&
         item !== null &&
-        ('children' in item || ('isSubmenuTrigger' in item && (item as {isSubmenuTrigger?: boolean}).isSubmenuTrigger === true))
+        ('children' in item || ('isSubmenuTrigger' in item && (item as { isSubmenuTrigger?: boolean }).isSubmenuTrigger === true))
     );
 }
 

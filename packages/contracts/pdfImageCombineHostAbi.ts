@@ -1,4 +1,4 @@
-import type {HostBuildPdfResponse, HostConvertImageResponse, NetpbmProbe} from '@contracts/pdfImageCombineHostWire.generated';
+import type { HostBuildPdfResponse, HostConvertImageResponse, NetpbmProbe } from '@contracts/pdfImageCombineHostWire.generated';
 import * as v from 'valibot';
 
 /**

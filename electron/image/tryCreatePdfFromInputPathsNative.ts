@@ -1,19 +1,19 @@
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {createManagedScratchTempDir, removeManagedScratchTempDir} from '@electron/utils/managedScratchTemp';
-import {copyFile, rm, stat, statfs} from 'fs/promises';
-import {randomUUID} from 'crypto';
-import {extname, dirname, join} from 'path';
-import {cancelConversion, convertDjvuToPdfFile, getDjvuPageCount} from '@electron/features/djvu/public';
-import {assertNonEmptyPdfOutput, getPdfPageCount, runPageStructureCommand} from '@electron/features/page-ops/publicNative';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {isNativePdfImageCombineBitmapPath, tryWritePdfWithNativeImageCombiner} from '@electron/image/tryCreatePdfWithNativeImageCombiner';
-import {resolvePdfImageCombineThreads} from '@electron/native-tools/pdfImageCombineBudget';
-import type {IJobBrokerRunContext, TTerminationProofSink} from '@electron/resources/jobBroker';
-import {PdfCombineCapabilityError, isPdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { createManagedScratchTempDir, removeManagedScratchTempDir } from '@electron/utils/managedScratchTemp';
+import { copyFile, rm, stat, statfs } from 'fs/promises';
+import { randomUUID } from 'crypto';
+import { extname, dirname, join } from 'path';
+import { cancelConversion, convertDjvuToPdfFile, getDjvuPageCount } from '@electron/features/djvu/public';
+import { assertNonEmptyPdfOutput, getPdfPageCount, runPageStructureCommand } from '@electron/features/page-ops/publicNative';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { isNativePdfImageCombineBitmapPath, tryWritePdfWithNativeImageCombiner } from '@electron/image/tryCreatePdfWithNativeImageCombiner';
+import { resolvePdfImageCombineThreads } from '@electron/native-tools/pdfImageCombineBudget';
+import type { IJobBrokerRunContext, TTerminationProofSink } from '@electron/resources/jobBroker';
+import { PdfCombineCapabilityError, isPdfCombineCapabilityError } from '@contracts/pdfCombineErrors';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { atomicReplace, makeSiblingTempPath } from '@electron/utils/atomicReplace';
 import {
     createPdfCombineOutputTooLargeError,
     isPdfCombineOutputTooLargeError,
@@ -65,7 +65,7 @@ function isStrictNativeFailure(options: INativePdfAssemblerOptions | undefined) 
 
 function createNativeCapabilityError(code: 'native-unavailable' | 'native-failure', message: string, cause?: unknown) {
     return new PdfCombineCapabilityError(code, message, {
-        ...(cause === undefined ? {} : {cause}),
+        ...(cause === undefined ? {} : { cause }),
         operation: 'pdf-combine',
     });
 }
@@ -219,13 +219,13 @@ async function flushImageChunk(
         maxPages: limits.maxPages,
         maxOutputBytes: limits.maxOutputBytes,
         outputMode: limits.outputMode,
-        ...(options?.failureMode === 'capability-error' ? {maxInputBytes: NATIVE_IMAGE_COMBINER_MAX_INPUT_BYTES} : {}),
-        ...(options?.brokerRun ? {combineThreads: resolvePdfImageCombineThreads(options.brokerRun.lease.resources)} : {}),
-        ...(options?.imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints: options.imagePageWidthPoints}),
+        ...(options?.failureMode === 'capability-error' ? { maxInputBytes: NATIVE_IMAGE_COMBINER_MAX_INPUT_BYTES } : {}),
+        ...(options?.brokerRun ? { combineThreads: resolvePdfImageCombineThreads(options.brokerRun.lease.resources) } : {}),
+        ...(options?.imagePageWidthPoints === undefined ? {} : { imagePageWidthPoints: options.imagePageWidthPoints }),
         onProgress,
-        ...(options?.brokerRun ? {brokerRun: options.brokerRun} : {}),
-        ...(options?.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
-        ...(options?.signal ? {signal: options.signal} : {}),
+        ...(options?.brokerRun ? { brokerRun: options.brokerRun } : {}),
+        ...(options?.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
+        ...(options?.signal ? { signal: options.signal } : {}),
     });
     throwIfAborted(options?.signal);
     if (!ok) {
@@ -239,8 +239,8 @@ async function flushImageChunk(
     const pageCountTerminationProof = options?.brokerRun?.onTerminationProof ?? options?.onTerminationProof;
     const chunkPageCount = countGeneratedPages
         ? await getPdfPageCount(chunkPath, {
-              ...(options?.signal ? {signal: options.signal} : {}),
-              ...(pageCountTerminationProof ? {onTerminationProof: pageCountTerminationProof} : {}),
+              ...(options?.signal ? { signal: options.signal } : {}),
+              ...(pageCountTerminationProof ? { onTerminationProof: pageCountTerminationProof } : {}),
           })
         : 0;
     if (countGeneratedPages) {
@@ -263,15 +263,15 @@ async function convertDjvuChunk(inputPath: string, tempDir: string, options?: IN
           }
         : null;
     if (options?.signal && abortHandler) {
-        options.signal.addEventListener('abort', abortHandler, {once: true});
+        options.signal.addEventListener('abort', abortHandler, { once: true });
     }
     try {
         const pageCount = await getOptionalDjvuPageCount(inputPath, options?.signal);
         throwIfAborted(options?.signal);
         const result = await convertDjvuToPdfFile(inputPath, outputPath, jobId, {
             subsample: 1,
-            ...(pageCount > 0 ? {pageCount} : {}),
-            ...(options?.signal ? {signal: options.signal} : {}),
+            ...(pageCount > 0 ? { pageCount } : {}),
+            ...(options?.signal ? { signal: options.signal } : {}),
         });
         throwIfAborted(options?.signal);
         if (!result.success) {
@@ -289,12 +289,12 @@ async function convertDjvuChunk(inputPath: string, tempDir: string, options?: IN
 
 async function getOptionalDjvuPageCount(inputPath: string, signal?: AbortSignal) {
     try {
-        return await getDjvuPageCount(inputPath, signal ? {signal} : {});
+        return await getDjvuPageCount(inputPath, signal ? { signal } : {});
     } catch (error) {
         if (signal?.aborted || isAbortError(error)) {
             throw error;
         }
-        log.debug('Failed to read DjVu page count before native assemble conversion', {errorMessage: getErrorMessage(error)});
+        log.debug('Failed to read DjVu page count before native assemble conversion', { errorMessage: getErrorMessage(error) });
         return 0;
     }
 }
@@ -303,10 +303,10 @@ async function getOptionalDjvuPageCount(inputPath: string, signal?: AbortSignal)
 async function mergePdfChunks(chunkPaths: string[], outputPath: string, signal?: AbortSignal, brokerRun?: IJobBrokerRunContext) {
     const [first, ...rest] = chunkPaths;
     await runPageStructureCommand(
-        {kind: 'mergePages', inputPath: first!, outputPath, sourcePaths: rest},
+        { kind: 'mergePages', inputPath: first!, outputPath, sourcePaths: rest },
         {
-            ...(signal ? {signal} : {}),
-            ...(brokerRun ? {brokerRun} : {}),
+            ...(signal ? { signal } : {}),
+            ...(brokerRun ? { brokerRun } : {}),
         },
     );
 }
@@ -344,13 +344,13 @@ async function writePdfFromInputPathsNativeWithTempDir(
             pageCount = addPageCounts(pageCount, addedImagePages);
 
             if (isPdfPath(inputPath)) {
-                const sourcePageCount = await getPdfPageCount(inputPath, options?.signal ? {signal: options.signal} : {});
+                const sourcePageCount = await getPdfPageCount(inputPath, options?.signal ? { signal: options.signal } : {});
                 assertPageLimit(addPageCounts(pageCount, sourcePageCount), limits);
                 chunkPaths.push(inputPath);
                 pageCount = addPageCounts(pageCount, sourcePageCount);
             } else if (isDjvuPath(inputPath)) {
                 const convertedPath = await convertDjvuChunk(inputPath, tempDir, options);
-                const sourcePageCount = await getPdfPageCount(convertedPath, options?.signal ? {signal: options.signal} : {});
+                const sourcePageCount = await getPdfPageCount(convertedPath, options?.signal ? { signal: options.signal } : {});
                 assertPageLimit(addPageCounts(pageCount, sourcePageCount), limits);
                 chunkPaths.push(convertedPath);
                 pageCount = addPageCounts(pageCount, sourcePageCount);
@@ -404,7 +404,7 @@ async function writePdfFromInputPathsNativeWithTempDir(
             }
             throw createNativeCapabilityError('native-failure', `Native PDF assembler failed: ${getErrorMessage(error)}`, error);
         }
-        log.warn('Native PDF assembler failed, falling back to JS combine', {errorMessage: getErrorMessage(error)});
+        log.warn('Native PDF assembler failed, falling back to JS combine', { errorMessage: getErrorMessage(error) });
         return null;
     }
 }
@@ -416,7 +416,7 @@ async function assertNativeCombineDiskSpace(inputPaths: string[], outputPath: st
     const inputStats = await Promise.all(
         inputPaths.map(async (path) => ({
             path,
-            stat: await stat(path, {bigint: true}),
+            stat: await stat(path, { bigint: true }),
         })),
     );
     const totalInputBytes = inputStats.reduce(
@@ -427,7 +427,7 @@ async function assertNativeCombineDiskSpace(inputPaths: string[], outputPath: st
         limits.maxOutputBytes,
         Math.max(MIN_NATIVE_DISK_RESERVATION_BYTES, multiplySafeByteCount(totalInputBytes, 2, 'Estimated PDF combine output')),
     );
-    const filesystem = await statfs(dirname(outputPath), {bigint: true});
+    const filesystem = await statfs(dirname(outputPath), { bigint: true });
     const availableBytes = multiplySafeByteCount(
         toSafeByteCount(filesystem.bavail, 'Available filesystem blocks'),
         toSafeByteCount(filesystem.bsize, 'Filesystem block size'),
@@ -490,7 +490,7 @@ export async function tryWritePdfFromInputPathsNative(
 
         const outputStat = await stat(stagedOutputPath);
         assertOutputLimit(toSafeByteCount(outputStat.size, `Native PDF output ${stagedOutputPath}`), limits);
-        const outputPageCount = await getPdfPageCount(stagedOutputPath, options?.signal ? {signal: options.signal} : {});
+        const outputPageCount = await getPdfPageCount(stagedOutputPath, options?.signal ? { signal: options.signal } : {});
         if (outputPageCount !== expectedPageCount || outputPageCount < 1) {
             throw new Error(`Combined PDF page-count postcondition failed: expected ${expectedPageCount}, got ${outputPageCount}`);
         }
@@ -518,7 +518,7 @@ export async function tryWritePdfFromInputPathsNative(
         throw createNativeCapabilityError('native-failure', `Native PDF assembler failed: ${getErrorMessage(error)}`, error);
     } finally {
         if (!retainNativeCleanup) {
-            await rm(stagedOutputPath, {force: true}).catch(() => undefined);
+            await rm(stagedOutputPath, { force: true }).catch(() => undefined);
             await removeManagedScratchTempDir(tempDir, 'pdfExport-scope-', scratchRoot).catch(() => undefined);
         }
     }

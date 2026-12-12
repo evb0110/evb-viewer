@@ -1,8 +1,8 @@
 // Main landing film: open a raw 1880 scan, clean it up, run OCR on every page in German,
 // then search the new text layer for "Edessa".
-import {copyFileSync, mkdirSync} from 'node:fs';
+import { copyFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
-import {LANDING} from '../recorder.mjs';
+import { LANDING } from '../recorder.mjs';
 
 export const title = 'EVB Viewer';
 export const size = {
@@ -18,12 +18,12 @@ const BEFORE_AFTER = [8, 64, 944, 590];
 const SEARCH = [0, 44, 944, 590];
 
 /** A fresh copy of the scan per run (OCR saves into it) and the German model the flow selects. */
-export function prepare({profile, userData, repo}) {
+export function prepare({ profile, userData, repo }) {
     const folder = path.join(profile, 'Documents');
-    mkdirSync(folder, {recursive: true});
+    mkdirSync(folder, { recursive: true });
     const document = path.join(folder, FILE_NAME);
     copyFileSync(SOURCE, document);
-    mkdirSync(path.join(userData, 'tessdata'), {recursive: true});
+    mkdirSync(path.join(userData, 'tessdata'), { recursive: true });
     copyFileSync(path.join(repo, 'resources/tesseract/tessdata/deu.traineddata'), path.join(userData, 'tessdata/deu.traineddata'));
     return {
         documentPath: document,
@@ -32,13 +32,13 @@ export function prepare({profile, userData, repo}) {
     };
 }
 
-export default async function flow(win, rec, {app, documentPath, folder, userData}) {
+export default async function flow(win, rec, { app, documentPath, folder, userData }) {
     // Labels come from the app's own messages, so one flow records every interface language.
     const t = (key) => win.evaluate((k) => document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$t(k), key);
     // Show home-relative folders instead of this machine's scratch profile, including in title attributes.
     const tidy = () =>
         win.evaluate(
-            ({roots, shown}) => {
+            ({ roots, shown }) => {
                 const escaped = roots.map((root) => root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
                 // Cleaned copies live in a folder named by a random id.
                 const pattern = new RegExp(`(?:${escaped.join('|')})(?:/[0-9a-f-]{36})?`, 'g');
@@ -65,7 +65,7 @@ export default async function flow(win, rec, {app, documentPath, folder, userDat
         await tidy();
         await rec.snap(options);
     };
-    await app.evaluate(({dialog}, file) => {
+    await app.evaluate(({ dialog }, file) => {
         dialog.showOpenDialog = async () => ({
             canceled: false,
             filePaths: [file],
@@ -109,14 +109,14 @@ export default async function flow(win, rec, {app, documentPath, folder, userDat
         click: true,
     });
     await cleanup.click();
-    await win.getByRole('button', {name: await t('scanCleanup.firstRun.dismiss')}).click();
+    await win.getByRole('button', { name: await t('scanCleanup.firstRun.dismiss') }).click();
     const cleanUp = win.getByRole('button', {
         name: await t('scanCleanup.cleanUp'),
         exact: true,
     });
     await cleanUp.waitFor();
     await win
-        .waitForFunction(() => !document.querySelector('.scan-cleanup-workspace [aria-busy="true"]'), null, {timeout: 60_000})
+        .waitForFunction(() => !document.querySelector('.scan-cleanup-workspace [aria-busy="true"]'), null, { timeout: 60_000 })
         .catch(() => {});
     await win.waitForTimeout(4000);
     await snap({
@@ -125,8 +125,8 @@ export default async function flow(win, rec, {app, documentPath, folder, userDat
         fade: 10,
         cursor: [760, 700],
     });
-    const original = win.locator('.scan-cleanup-segmented-option', {hasText: await t('scanCleanup.preview.original')});
-    const cleaned = win.locator('.scan-cleanup-segmented-option', {hasText: await t('scanCleanup.preview.cleaned')});
+    const original = win.locator('.scan-cleanup-segmented-option', { hasText: await t('scanCleanup.preview.original') });
+    const cleaned = win.locator('.scan-cleanup-segmented-option', { hasText: await t('scanCleanup.preview.cleaned') });
     await snap({
         dur: 20,
         cursor: await rec.center(original),
@@ -163,7 +163,7 @@ export default async function flow(win, rec, {app, documentPath, folder, userDat
     await cleanUp.click();
 
     // The cleaned copy opens in a new tab.
-    await win.waitForFunction(() => document.querySelectorAll('.tab-close').length > 1, null, {timeout: 120_000});
+    await win.waitForFunction(() => document.querySelectorAll('.tab-close').length > 1, null, { timeout: 120_000 });
     await win.waitForTimeout(3500);
     await snap({
         dur: 50,
@@ -194,7 +194,7 @@ export default async function flow(win, rec, {app, documentPath, folder, userDat
     });
 
     // The radios are visually hidden; people click the labels around them.
-    const option = (value) => dialog.locator('label').filter({has: win.locator(`[role=radio][value="${value}"]`)});
+    const option = (value) => dialog.locator('label').filter({ has: win.locator(`[role=radio][value="${value}"]`) });
     const allPages = option('all');
     await snap({
         dur: 16,
@@ -213,9 +213,9 @@ export default async function flow(win, rec, {app, documentPath, folder, userDat
     });
     await german.click();
     await win.waitForTimeout(500);
-    await snap({dur: 26});
+    await snap({ dur: 26 });
 
-    const start = dialog.getByRole('button', {name: await t('ocr.languagePicker.startWithoutDownload')});
+    const start = dialog.getByRole('button', { name: await t('ocr.languagePicker.startWithoutDownload') });
     await snap({
         dur: 20,
         cursor: await rec.center(start),
@@ -258,7 +258,7 @@ export default async function flow(win, rec, {app, documentPath, folder, userDat
         click: true,
     });
     await close.click();
-    await dialog.waitFor({state: 'hidden'});
+    await dialog.waitFor({ state: 'hidden' });
     await win.waitForTimeout(2500);
     await snap({
         dur: 34,
@@ -279,7 +279,7 @@ export default async function flow(win, rec, {app, documentPath, folder, userDat
     for (const character of 'Edessa') {
         await win.keyboard.type(character);
         await win.waitForTimeout(120);
-        await snap({dur: 5});
+        await snap({ dur: 5 });
     }
     await win.keyboard.press('Enter');
     await win.waitForTimeout(2500);

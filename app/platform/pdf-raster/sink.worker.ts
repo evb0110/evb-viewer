@@ -1,4 +1,4 @@
-import {getErrorMessage} from '@contracts/getErrorMessage';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 import {
     parsePdfRasterRendererToSinkMessage,
     type TPdfRasterChannels,
@@ -7,7 +7,7 @@ import {
     type TPdfRasterRendererToSinkMessage,
     type TPdfRasterSinkToRendererMessage,
 } from '@contracts/pdfRasterJob';
-import {computePnmByteLength, packRgbaRowToPnm} from '@ocr-core/ppmRaster';
+import { computePnmByteLength, packRgbaRowToPnm } from '@ocr-core/ppmRaster';
 
 interface IActivePageStream {
     job: string;
@@ -57,7 +57,7 @@ export function createPdfRasterSinkController(postReply: (message: TPdfRasterSin
         }
     }
 
-    function handleBegin(message: Extract<TPdfRasterRendererToSinkMessage, {type: 'begin'}>) {
+    function handleBegin(message: Extract<TPdfRasterRendererToSinkMessage, { type: 'begin' }>) {
         if (activeStream !== null) {
             throw new PdfRasterSinkError(
                 'sink',
@@ -65,7 +65,7 @@ export function createPdfRasterSinkController(postReply: (message: TPdfRasterSin
                 `Cannot begin page seq ${message.seq} while seq ${activeStream.seq} is still active`,
             );
         }
-        const {headerBytes, totalBytes} = computePnmByteLength(message.width, message.height, message.channels);
+        const { headerBytes, totalBytes } = computePnmByteLength(message.width, message.height, message.channels);
         const columns = Math.ceil(message.width / message.tileCapPx);
         const rows = Math.ceil(message.height / message.tileCapPx);
         const expectedTiles = columns * rows;
@@ -101,7 +101,7 @@ export function createPdfRasterSinkController(postReply: (message: TPdfRasterSin
         });
     }
 
-    function handleTile(message: Extract<TPdfRasterRendererToSinkMessage, {type: 'tile'}>) {
+    function handleTile(message: Extract<TPdfRasterRendererToSinkMessage, { type: 'tile' }>) {
         const stream = activeStream;
         if (!stream || stream.state !== 'packing') {
             throw new PdfRasterSinkError('sink', 'INVALID_STATE', 'Received tile with no active page stream');
@@ -181,7 +181,7 @@ export function createPdfRasterSinkController(postReply: (message: TPdfRasterSin
         );
     }
 
-    function handleFinish(message: Extract<TPdfRasterRendererToSinkMessage, {type: 'finish'}>) {
+    function handleFinish(message: Extract<TPdfRasterRendererToSinkMessage, { type: 'finish' }>) {
         const stream = activeStream;
         if (!stream || stream.state !== 'packing') {
             throw new PdfRasterSinkError('sink', 'INVALID_STATE', 'Received finish with no active page stream');
@@ -215,7 +215,7 @@ export function createPdfRasterSinkController(postReply: (message: TPdfRasterSin
         });
     }
 
-    function handleRelease(message: Extract<TPdfRasterRendererToSinkMessage, {type: 'release'}>) {
+    function handleRelease(message: Extract<TPdfRasterRendererToSinkMessage, { type: 'release' }>) {
         if (activeStream !== null && (activeStream.job !== message.job || activeStream.seq !== message.seq)) {
             throw new PdfRasterSinkError('release', 'STALE_JOB', `Release mismatch: got ${message.job}#${message.seq}`);
         }
@@ -227,12 +227,12 @@ export function createPdfRasterSinkController(postReply: (message: TPdfRasterSin
         });
     }
 
-    function handleAbort(message: Extract<TPdfRasterRendererToSinkMessage, {type: 'abort'}>) {
+    function handleAbort(message: Extract<TPdfRasterRendererToSinkMessage, { type: 'abort' }>) {
         clearActiveStream();
         postReply({
             type: 'aborted',
             job: message.job,
-            ...(message.seq === undefined ? {} : {seq: message.seq}),
+            ...(message.seq === undefined ? {} : { seq: message.seq }),
         });
     }
 
@@ -281,7 +281,7 @@ export function createPdfRasterSinkController(postReply: (message: TPdfRasterSin
             postReply({
                 type: 'error',
                 job: parsed.job,
-                ...('seq' in parsed && parsed.seq !== undefined ? {seq: parsed.seq} : {}),
+                ...('seq' in parsed && parsed.seq !== undefined ? { seq: parsed.seq } : {}),
                 stage: sinkError.stage,
                 code: sinkError.code,
                 reason: sinkError.message,
@@ -310,13 +310,13 @@ export function createPdfRasterSinkController(postReply: (message: TPdfRasterSin
 
 const isDedicatedWorkerGlobal =
     typeof self !== 'undefined' &&
-    typeof (self as unknown as {window?: unknown}).window === 'undefined' &&
+    typeof (self as unknown as { window?: unknown }).window === 'undefined' &&
     typeof self.postMessage === 'function';
 
 if (isDedicatedWorkerGlobal) {
     const controller = createPdfRasterSinkController((message, transfer) => {
         if (transfer && transfer.length > 0) {
-            self.postMessage(message, {transfer});
+            self.postMessage(message, { transfer });
         } else {
             self.postMessage(message);
         }

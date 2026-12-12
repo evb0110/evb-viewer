@@ -1,5 +1,5 @@
-import {describe, expect, it, vi} from 'vitest';
-import {useWorkspaceCommandLedger} from '@app/modules/workspace-shell/composables/useWorkspaceCommandLedger';
+import { describe, expect, it, vi } from 'vitest';
+import { useWorkspaceCommandLedger } from '@app/modules/workspace-shell/composables/useWorkspaceCommandLedger';
 
 function createDeferred<T>() {
     let resolve!: (value: T) => void;

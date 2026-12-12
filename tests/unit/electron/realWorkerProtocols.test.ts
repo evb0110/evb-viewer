@@ -1,10 +1,10 @@
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {describe, expect, it, onTestFinished} from 'vitest';
-import {JobBroker} from '@electron/resources/jobBroker';
-import {runResultWorkerTask} from '@electron/utils/workerTask';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { JobBroker } from '@electron/resources/jobBroker';
+import { runResultWorkerTask } from '@electron/utils/workerTask';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 
 const LEASE = {
     cpuTokens: 1,
@@ -48,7 +48,7 @@ describe('result worker task on a real worker thread', () => {
                     memoryAdmissionTimeoutMs: null,
                     resources: LEASE,
                 },
-                ({onTerminationProof}) =>
+                ({ onTerminationProof }) =>
                     runResultWorkerTask({
                         workerPath,
                         workerData: null,
@@ -58,7 +58,7 @@ describe('result worker task on a real worker thread', () => {
                             return capturedExitError;
                         },
                         onProgressMessage: (payload) => {
-                            if ((payload as {type?: unknown} | null)?.type !== 'ready') {
+                            if ((payload as { type?: unknown } | null)?.type !== 'ready') {
                                 return false;
                             }
                             ready.resolve();
@@ -80,7 +80,7 @@ describe('result worker task on a real worker thread', () => {
         expect(getUnprovenNativeTerminationDetail(error)).toContain('stopped without settling');
         expect(broker.getSnapshot()).toMatchObject({
             active: 1,
-            used: {nativeProcesses: 1},
+            used: { nativeProcesses: 1 },
         });
     });
 });

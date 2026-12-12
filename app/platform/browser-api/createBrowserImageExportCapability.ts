@@ -1,7 +1,7 @@
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import {loadBrowserPdfDocument} from '@app/platform/browser-api/loadBrowserPdfDocument';
-import {range, sumBy, clamp} from 'es-toolkit/math';
-import {isAbortError} from '@contracts/isAbortError';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import { loadBrowserPdfDocument } from '@app/platform/browser-api/loadBrowserPdfDocument';
+import { range, sumBy, clamp } from 'es-toolkit/math';
+import { isAbortError } from '@contracts/isAbortError';
 import {
     assertCaptureImageBudget,
     CAPTURE_MAX_BYTES,
@@ -10,12 +10,12 @@ import {
     type IImageExportProgress,
     type TImageExportProgressFormat,
 } from '@contracts/imageExportPlatformFeature';
-import type {TFeatureBrowserBindings} from '@contracts/platformFeature';
-import {browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
-import {browserImageExportConfig} from '@app/platform/browser-api/browserImageExportConfig';
-import {toUint8Array} from '@app/platform/browser-api/browserBytes';
-import {runBrowserLock} from '@app/platform/browser/runBrowserLock';
-import {yieldToBrowser} from '@app/utils/yieldToBrowser';
+import type { TFeatureBrowserBindings } from '@contracts/platformFeature';
+import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
+import { browserImageExportConfig } from '@app/platform/browser-api/browserImageExportConfig';
+import { toUint8Array } from '@app/platform/browser-api/browserBytes';
+import { runBrowserLock } from '@app/platform/browser/runBrowserLock';
+import { yieldToBrowser } from '@app/utils/yieldToBrowser';
 import {
     BrowserFileWriteOutcomeError,
     openBrowserOutputSink,
@@ -25,19 +25,19 @@ import {
     type IBrowserOutputSink,
     type TBrowserOutputTarget,
 } from '@app/platform/browser-api/browserFilePickerAdapter';
-import {buildImageExportPickerTypes, buildTiffSaveTypes} from '@app/platform/browser-api/browserFileAccepts';
-import {encodeMultiPageTiffHeader, splitTiffPageDescriptorsForClassicLimit} from '@pdf-core/tiffEncoding';
-import {crc32, encodeUtf8, makeCentralHeader, makeEndOfCentralDirectory, makeLocalHeader} from '@app/utils/docxStreaming';
-import type {ITiffImageDescriptor} from '@pdf-core/tiffEncoding';
-import {addJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
-import {addPngPhysicalResolution} from '@pdf-core/addPngPhysicalResolution';
-import {createDjvuWorkerFromPath, getDjvuWorkerPageSizes} from '@app/platform/browser-api/createDjvuWorkerFromPath';
-import {assertBrowserDjvuRasterDimensions} from '@app/platform/browser-api/assertBrowserDjvuRasterDimensions';
-import {openBrowserTiffStageClient, type IBrowserTiffStageClient} from '@app/platform/browser-api/browserTiffExportWorkerClient';
-import type {IStagedTiffPart} from '@app/platform/browser-api/browserTiffStage';
-import {isNativeLegacyDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {parseRequestId, type TRequestId} from '@contracts/shared';
-import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
+import { buildImageExportPickerTypes, buildTiffSaveTypes } from '@app/platform/browser-api/browserFileAccepts';
+import { encodeMultiPageTiffHeader, splitTiffPageDescriptorsForClassicLimit } from '@pdf-core/tiffEncoding';
+import { crc32, encodeUtf8, makeCentralHeader, makeEndOfCentralDirectory, makeLocalHeader } from '@app/utils/docxStreaming';
+import type { ITiffImageDescriptor } from '@pdf-core/tiffEncoding';
+import { addJpegJfifDensity } from '@pdf-core/addJpegJfifDensity';
+import { addPngPhysicalResolution } from '@pdf-core/addPngPhysicalResolution';
+import { createDjvuWorkerFromPath, getDjvuWorkerPageSizes } from '@app/platform/browser-api/createDjvuWorkerFromPath';
+import { assertBrowserDjvuRasterDimensions } from '@app/platform/browser-api/assertBrowserDjvuRasterDimensions';
+import { openBrowserTiffStageClient, type IBrowserTiffStageClient } from '@app/platform/browser-api/browserTiffExportWorkerClient';
+import type { IStagedTiffPart } from '@app/platform/browser-api/browserTiffStage';
+import { isNativeLegacyDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { parseRequestId, type TRequestId } from '@contracts/shared';
+import { PdfCombineCapabilityError } from '@contracts/pdfCombineErrors';
 
 import {
     IMAGE_EXPORT_FORMATS,
@@ -157,8 +157,8 @@ async function withRenderedPdfPageCanvas<T>(
     let canvas: HTMLCanvasElement | null = null;
 
     try {
-        const viewport = page.getViewport({scale: dpi / 72});
-        const size = page.getViewport({scale: 1});
+        const viewport = page.getViewport({ scale: dpi / 72 });
+        const size = page.getViewport({ scale: 1 });
         canvas = document.createElement('canvas');
         canvas.width = Math.ceil((size.width * dpi) / 72);
         canvas.height = Math.ceil((size.height * dpi) / 72);
@@ -190,8 +190,8 @@ async function withRenderedPdfPageCanvas<T>(
 }
 
 async function renderPdfPage(pdfDocument: Pick<IPdfDocument, 'getPage'>, pageNumber: number, dpi: number): Promise<IRenderedPdfPage> {
-    return withRenderedPdfPageCanvas(pdfDocument, pageNumber, dpi, ({canvas, context}) => {
-        const {data} = context.getImageData(0, 0, canvas.width, canvas.height);
+    return withRenderedPdfPageCanvas(pdfDocument, pageNumber, dpi, ({ canvas, context }) => {
+        const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
         return {
             rgba: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
             width: canvas.width,
@@ -223,7 +223,7 @@ async function encodeCanvasAs(canvas: HTMLCanvasElement, format: TBrowserImageEx
         if (!context) {
             throw new Error('Canvas 2D context is unavailable');
         }
-        const {data} = context.getImageData(0, 0, canvas.width, canvas.height);
+        const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
         const rgba = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
         return encodeRenderedTiffToBytes(
             [
@@ -255,7 +255,7 @@ function renderPdfPageToImageBytes(
     format: TBrowserImageExportFormat,
     dpi: number,
 ) {
-    return withRenderedPdfPageCanvas(pdfDocument, pageNumber, dpi, ({canvas}) => encodeCanvasAs(canvas, format, dpi));
+    return withRenderedPdfPageCanvas(pdfDocument, pageNumber, dpi, ({ canvas }) => encodeCanvasAs(canvas, format, dpi));
 }
 
 async function collectTiffPageDescriptors(
@@ -269,7 +269,7 @@ async function collectTiffPageDescriptors(
     for (const pageNumber of pageNumbers) {
         signal?.throwIfAborted();
         const page = await pdfDocument.getPage(pageNumber);
-        const viewport = page.getViewport({scale: 1});
+        const viewport = page.getViewport({ scale: 1 });
         const width = Math.ceil((viewport.width * dpi) / 72);
         const height = Math.ceil((viewport.height * dpi) / 72);
         descriptors.push({
@@ -297,7 +297,7 @@ async function collectTiffPageDescriptors(
 }
 
 function createMultiPageTiffOutput(pageDescriptors: IBrowserTiffPageDescriptor[]) {
-    const {header, firstDataOffset} = encodeMultiPageTiffHeader(pageDescriptors);
+    const { header, firstDataOffset } = encodeMultiPageTiffHeader(pageDescriptors);
     const output = new Uint8Array(firstDataOffset + sumBy(pageDescriptors, (descriptor) => descriptor.dataLength));
     output.set(header);
     return {
@@ -318,7 +318,7 @@ async function writeRenderedTiff(
     signal?: AbortSignal,
 ) {
     signal?.throwIfAborted();
-    const {header, firstDataOffset} = encodeMultiPageTiffHeader(pageDescriptors);
+    const { header, firstDataOffset } = encodeMultiPageTiffHeader(pageDescriptors);
     await sink.write(header);
     const paddingLength = firstDataOffset - header.length;
     if (paddingLength > 0) {
@@ -351,7 +351,7 @@ async function encodeRenderedTiffToBytes(
     renderPage: TTiffPageRenderer,
     onPageWritten?: (processed: number) => void,
 ) {
-    const {output, firstDataOffset} = createMultiPageTiffOutput(pageDescriptors);
+    const { output, firstDataOffset } = createMultiPageTiffOutput(pageDescriptors);
     let offset = firstDataOffset;
 
     for (let index = 0; index < pageDescriptors.length; index += 1) {
@@ -405,14 +405,14 @@ async function saveImageExport(
     let saveName = saveTarget.fileName;
     let saveHandle = saveTarget.handle;
     if (saveHandle) {
-        await writeBytesToHandle(saveHandle, bytes, signal, onCommitStarted ? {onCommitStarted} : undefined);
+        await writeBytesToHandle(saveHandle, bytes, signal, onCommitStarted ? { onCommitStarted } : undefined);
     } else {
         const downloadResult = await saveBytesToPickerOrDownload(bytes, {
             suggestedName: normalizeImageExportFileName(saveName, format),
             mimeType,
             pickerTypes: buildImageExportPickerTypes(format),
-            ...(signal === undefined ? {} : {signal}),
-            ...(onCommitStarted === undefined ? {} : {onCommitStarted}),
+            ...(signal === undefined ? {} : { signal }),
+            ...(onCommitStarted === undefined ? {} : { onCommitStarted }),
         });
         if (downloadResult.canceled) {
             return null;
@@ -426,7 +426,7 @@ async function saveImageExport(
         kind: 'output',
         retention: 'transient',
         saveHandle,
-        ...(saveHandle ? {storageMode: 'handle' as const} : {}),
+        ...(saveHandle ? { storageMode: 'handle' as const } : {}),
     });
     if (saveHandle) {
         await browserDocumentStore.replaceWithHandleBackedDocument(outputRef, {
@@ -445,7 +445,7 @@ async function releaseImageExports(outputRefs: TDocumentRef[]) {
     await Promise.allSettled(outputRefs.map((outputRef) => browserDocumentStore.remove(outputRef)));
 }
 
-function getTargetPages(pdfDocument: {numPages: number}, pageNumbers?: number[]) {
+function getTargetPages(pdfDocument: { numPages: number }, pageNumbers?: number[]) {
     // Only the dense all-pages fallback materializes range(1, numPages + 1);
     // partial explicit selections stay below the contract collection budget.
     if (!pageNumbers?.length && pdfDocument.numPages > BROWSER_IMAGE_EXPORT_MAX_TARGET_PAGES) {
@@ -461,14 +461,14 @@ function getTargetPages(pdfDocument: {numPages: number}, pageNumbers?: number[])
 
 type TImagePageRenderer = (pageNumber: number, format: TBrowserImageExportFormat) => Promise<Uint8Array>;
 
-type TBrowserOutputDirectoryPicker = (options?: {mode?: 'read' | 'readwrite'; id?: string}) => Promise<FileSystemDirectoryHandle>;
+type TBrowserOutputDirectoryPicker = (options?: { mode?: 'read' | 'readwrite'; id?: string }) => Promise<FileSystemDirectoryHandle>;
 
 /** The chosen output folder, null when the person cancels, undefined when this browser has no folder picker. */
 async function pickImageExportDirectory() {
     const showDirectoryPicker =
         typeof window === 'undefined'
             ? undefined
-            : (window as Window & {showDirectoryPicker?: TBrowserOutputDirectoryPicker}).showDirectoryPicker;
+            : (window as Window & { showDirectoryPicker?: TBrowserOutputDirectoryPicker }).showDirectoryPicker;
     if (typeof showDirectoryPicker !== 'function') {
         return undefined;
     }
@@ -558,7 +558,7 @@ async function exportImagePagesToDirectory(
             signal?.throwIfAborted();
             const fileName = await claimDirectoryFileName(directory, names[index]!, claimed);
             signal?.throwIfAborted();
-            const handle = await directory.getFileHandle(fileName, {create: true});
+            const handle = await directory.getFileHandle(fileName, { create: true });
             const initial = await handle.getFile();
             const isFinalFile = index === targetPages.length - 1;
             const outputRef = await saveImageExport(
@@ -616,8 +616,8 @@ async function exportImagePagesAsZip(
             },
             {
                 mimeType: 'application/zip',
-                ...(signal === undefined ? {} : {signal}),
-                ...(onCommitStarted === undefined ? {} : {onCommitStarted}),
+                ...(signal === undefined ? {} : { signal }),
+                ...(onCommitStarted === undefined ? {} : { onCommitStarted }),
             },
         );
         try {
@@ -664,7 +664,7 @@ type TImageExportDestination =
           kind: 'directory';
           directory: FileSystemDirectoryHandle;
       }
-    | {kind: 'download'};
+    | { kind: 'download' };
 
 // Keep directory claims, publication and cleanup under their own origin-wide
 // owner. Document saves use a separate lock and remain available.
@@ -703,7 +703,7 @@ async function chooseImageExportDestination(
               kind: 'directory',
               directory,
           }
-        : {kind: 'download'};
+        : { kind: 'download' };
 }
 
 const CANCELED_IMAGE_EXPORT = {
@@ -791,10 +791,10 @@ async function exportBrowserDjvuPagesAsImages(
         return CANCELED_IMAGE_EXPORT;
     }
     signal?.throwIfAborted();
-    const worker = await createDjvuWorkerFromPath(workingCopyPath, {priority: 'batch'});
+    const worker = await createDjvuWorkerFromPath(workingCopyPath, { priority: 'batch' });
     try {
         const sizes = await getDjvuWorkerPageSizes(worker);
-        const targetPages = getTargetPages({numPages: sizes.length}, pageNumbers);
+        const targetPages = getTargetPages({ numPages: sizes.length }, pageNumbers);
         const pageSizes = targetPages.map((pageNumber) => {
             const pageSize = sizes[pageNumber - 1];
             if (!pageSize) {
@@ -833,7 +833,7 @@ async function exportBrowserDjvuPagesAsImages(
                 try {
                     canvas.width = rendered.width;
                     canvas.height = rendered.height;
-                    const context = canvas.getContext('2d', {willReadFrequently: true});
+                    const context = canvas.getContext('2d', { willReadFrequently: true });
                     if (!context) {
                         throw new Error('Canvas 2D context is unavailable for DjVu image export');
                     }
@@ -912,19 +912,19 @@ async function exportBrowserDjvuAsTiff(
     if (!destination) {
         return CANCELED_IMAGE_EXPORT;
     }
-    const worker = await createDjvuWorkerFromPath(workingCopyPath, {priority: 'batch'});
+    const worker = await createDjvuWorkerFromPath(workingCopyPath, { priority: 'batch' });
     const onAbort = () => worker.terminate();
     if (signal) {
         if (signal.aborted) {
             worker.terminate();
             signal.throwIfAborted();
         }
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
     }
     try {
         const sizes = await getDjvuWorkerPageSizes(worker);
         signal?.throwIfAborted();
-        const targetPages = getTargetPages({numPages: sizes.length}, pageNumbers);
+        const targetPages = getTargetPages({ numPages: sizes.length }, pageNumbers);
         if (targetPages.length === 0) {
             return {
                 success: false as const,
@@ -942,8 +942,8 @@ async function exportBrowserDjvuAsTiff(
                 fileName,
                 requestId,
                 {
-                    ...(signal === undefined ? {} : {signal}),
-                    ...(onCommitStarted === undefined ? {} : {onCommitStarted}),
+                    ...(signal === undefined ? {} : { signal }),
+                    ...(onCommitStarted === undefined ? {} : { onCommitStarted }),
                 },
             );
         });
@@ -984,7 +984,7 @@ async function publishTiffPartToDestination(
         handle = destination.saveTarget.handle;
     } else if (destination.kind === 'directory') {
         fileName = await claimDirectoryFileName(destination.directory, fileName, claimed);
-        handle = await destination.directory.getFileHandle(fileName, {create: true});
+        handle = await destination.directory.getFileHandle(fileName, { create: true });
         initial = await handle.getFile();
     }
     const target: TBrowserOutputTarget = handle
@@ -1006,8 +1006,8 @@ async function publishTiffPartToDestination(
     try {
         const sink = await openBrowserOutputSink(target, {
             mimeType: 'image/tiff',
-            ...(signal === undefined ? {} : {signal}),
-            ...(onCommitStarted === undefined ? {} : {onCommitStarted}),
+            ...(signal === undefined ? {} : { signal }),
+            ...(onCommitStarted === undefined ? {} : { onCommitStarted }),
         });
         let fileSize: number;
         try {
@@ -1058,7 +1058,7 @@ export async function exportRenderedPagesAsTiff(
 
     const stageClient = await (options?.openStageClient
         ? options.openStageClient()
-        : openBrowserTiffStageClient(signal === undefined ? {} : {signal}));
+        : openBrowserTiffStageClient(signal === undefined ? {} : { signal }));
 
     if (stageClient !== null) {
         let isMultiPart = false;
@@ -1096,12 +1096,12 @@ export async function exportRenderedPagesAsTiff(
                 if (rendered.rgba.byteLength !== descriptor.dataLength) {
                     throw new Error('Rendered TIFF page size did not match the expected descriptor size');
                 }
-                const {completedPart} = await stageClient.appendPage({
+                const { completedPart } = await stageClient.appendPage({
                     width: rendered.width,
                     height: rendered.height,
                     rgba: rendered.rgba,
-                    ...(descriptor.dpiX === undefined ? {} : {dpiX: descriptor.dpiX}),
-                    ...(descriptor.dpiY === undefined ? {} : {dpiY: descriptor.dpiY}),
+                    ...(descriptor.dpiX === undefined ? {} : { dpiX: descriptor.dpiX }),
+                    ...(descriptor.dpiY === undefined ? {} : { dpiY: descriptor.dpiY }),
                 });
                 if (completedPart !== null) {
                     isMultiPart = true;
@@ -1111,7 +1111,7 @@ export async function exportRenderedPagesAsTiff(
                 await yieldToBrowser();
             }
             signal?.throwIfAborted();
-            const {completedPart: finalPart} = await stageClient.finish();
+            const { completedPart: finalPart } = await stageClient.finish();
             if (finalPart !== null) {
                 await publishStagedPart(finalPart, isMultiPart, true);
             }
@@ -1191,10 +1191,10 @@ interface ICaptureHandleTrack extends MediaStreamTrack {
     cropTo(target: object): Promise<void>;
 }
 interface ICaptureHandleDevices extends MediaDevices {
-    setCaptureHandleConfig(config: {handle: string; exposeOrigin: boolean; permittedOrigins: string[]}): void;
+    setCaptureHandleConfig(config: { handle: string; exposeOrigin: boolean; permittedOrigins: string[] }): void;
 }
 interface IRegionCaptureGlobal {
-    CropTarget?: {fromElement(element: Element): Promise<object>};
+    CropTarget?: { fromElement(element: Element): Promise<object> };
 }
 
 export function createBrowserImageExportCapability(): IImageExportCapability {
@@ -1215,7 +1215,8 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
     }
     return {
         async captureCurrentView(region, local) {
-            const constraints = devices?.getSupportedConstraints() as (MediaTrackSupportedConstraints & {resizeMode?: boolean}) | undefined;
+            const constraints = devices?.getSupportedConstraints() as
+                (MediaTrackSupportedConstraints & { resizeMode?: boolean }) | undefined;
             if (
                 !local ||
                 !handle ||
@@ -1232,7 +1233,7 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
             try {
                 const options: DisplayMediaStreamOptions & Record<string, unknown> = {
                     audio: false,
-                    video: {displaySurface: 'browser'},
+                    video: { displaySurface: 'browser' },
                     preferCurrentTab: true,
                     selfBrowserSurface: 'include',
                     surfaceSwitching: 'exclude',
@@ -1274,11 +1275,11 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
             try {
                 local.signal.throwIfAborted();
                 assertSource();
-                local.signal.addEventListener('abort', stop, {once: true});
+                local.signal.addEventListener('abort', stop, { once: true });
                 events.forEach((name) => track!.addEventListener(name, invalidate));
                 await local.prepareFrame();
                 assertSource();
-                await track!.applyConstraints({resizeMode: 'none'} as MediaTrackConstraints);
+                await track!.applyConstraints({ resizeMode: 'none' } as MediaTrackConstraints);
                 assertSource();
                 if (!local.target.isConnected) {
                     throw new DOMException('The capture target retired', 'AbortError');
@@ -1426,8 +1427,8 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
                         outputFileName,
                         requestId,
                         {
-                            ...(signal === undefined ? {} : {signal}),
-                            ...(local?.onCommitStarted === undefined ? {} : {onCommitStarted: local.onCommitStarted}),
+                            ...(signal === undefined ? {} : { signal }),
+                            ...(local?.onCommitStarted === undefined ? {} : { onCommitStarted: local.onCommitStarted }),
                         },
                     );
                 });

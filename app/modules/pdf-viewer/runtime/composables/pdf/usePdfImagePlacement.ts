@@ -1,24 +1,24 @@
-import {captureFailureForPresentation} from '@app/utils/failureReporter';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {createAbortError} from '@contracts/isAbortError';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import { captureFailureForPresentation } from '@app/utils/failureReporter';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { createAbortError } from '@contracts/isAbortError';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import type {Ref} from 'vue';
-import {clamp} from 'es-toolkit/math';
-import {findPdfPageContainer} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
-import {computeInitialImagePlacementDimensions} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/computeInitialImagePlacementDimensions';
-import type {IImagePlacementDimensions} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementGeometry';
-import {getInitialImagePlacementRect} from '@app/modules/pdf-viewer/engine/image-placement/getInitialImagePlacementRect';
-import type {IImagePlacementTarget} from '@app/modules/pdf-viewer/engine/image-placement/getInitialImagePlacementRect';
-import type {IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate, IPdfPlacedImageFinalizePayload} from '@app/types/pdfImagePlacement';
+import type { Ref } from 'vue';
+import { clamp } from 'es-toolkit/math';
+import { findPdfPageContainer } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
+import { computeInitialImagePlacementDimensions } from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/computeInitialImagePlacementDimensions';
+import type { IImagePlacementDimensions } from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementGeometry';
+import { getInitialImagePlacementRect } from '@app/modules/pdf-viewer/engine/image-placement/getInitialImagePlacementRect';
+import type { IImagePlacementTarget } from '@app/modules/pdf-viewer/engine/image-placement/getInitialImagePlacementRect';
+import type { IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate, IPdfPlacedImageFinalizePayload } from '@app/types/pdfImagePlacement';
 import {
     createStaticBrowserImagePreview,
     PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS,
     probeBrowserImageFile,
 } from '@app/platform/browser-api/public';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 import {
     rotateAnnotationPlacementRect,
     unrotateAnnotationPlacementRect,
@@ -49,7 +49,7 @@ function resolveDevicePixelRatio() {
 const MIN_PLACED_IMAGE_TARGET_LONG_EDGE_PX = 64;
 const MIN_PLACED_IMAGE_TARGET_SHORT_EDGE_PX = 16;
 
-function resolvePlacedImageTargetPixels(options: {width: number; height: number}) {
+function resolvePlacedImageTargetPixels(options: { width: number; height: number }) {
     const requestedWidth = Math.max(1, Math.round(options.width));
     const requestedHeight = Math.max(1, Math.round(options.height));
     const longEdge = Math.max(requestedWidth, requestedHeight);
@@ -100,8 +100,8 @@ function resolvePlacementCoordinate(value: number | null | undefined) {
 }
 
 export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
-    const {t} = useTypedI18n();
-    const {presentFailureToast} = useFailureToast();
+    const { t } = useTypedI18n();
+    const { presentFailureToast } = useFailureToast();
     const {
         viewerContainer,
         currentPage,
@@ -148,7 +148,7 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
     }
 
     if (options.viewRotation) {
-        watch(options.viewRotation, (next) => reprojectPendingPlacement(next), {flush: 'sync'});
+        watch(options.viewRotation, (next) => reprojectPendingPlacement(next), { flush: 'sync' });
     }
 
     function revokePendingImagePlacementPreview() {
@@ -158,7 +158,7 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
         }
     }
 
-    function clearPendingImagePlacement(options: {invalidatePendingStarts?: boolean} = {}) {
+    function clearPendingImagePlacement(options: { invalidatePendingStarts?: boolean } = {}) {
         if (options.invalidatePendingStarts !== false) {
             latestImagePlacementRequestId += 1;
             imagePlacementAbortController?.abort(createAbortError('Image placement superseded'));
@@ -236,11 +236,11 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
             const previewUrl = URL.createObjectURL(previewBlob);
             const placementRect = getInitialImagePlacementRect(target, initialDimensions);
 
-            clearPendingImagePlacement({invalidatePendingStarts: false});
+            clearPendingImagePlacement({ invalidatePendingStarts: false });
             pendingImagePlacement.value = {
-                ...(optionsOverride?.appAnnotationId ? {appAnnotationId: optionsOverride.appAnnotationId} : {}),
+                ...(optionsOverride?.appAnnotationId ? { appAnnotationId: optionsOverride.appAnnotationId } : {}),
                 stableKey: optionsOverride?.stableKey ?? `placed-image-${crypto.randomUUID()}`,
-                ...(optionsOverride?.annotationId ? {annotationId: optionsOverride.annotationId} : {}),
+                ...(optionsOverride?.annotationId ? { annotationId: optionsOverride.annotationId } : {}),
                 ...placementRect,
                 rotationDegrees: 0,
                 viewRotation: initialViewRotation,
@@ -248,7 +248,7 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
                 fileName: file.name,
                 mimeType: file.type || 'image/png',
                 bytes,
-                ...(image.orientation === undefined ? {} : {sourceOrientation: image.orientation}),
+                ...(image.orientation === undefined ? {} : { sourceOrientation: image.orientation }),
                 sourceFrameCount: image.frameCount,
                 sourcePixelWidth: image.width,
                 sourcePixelHeight: image.height,
@@ -262,9 +262,9 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
                 presentFailureToast({
                     ...captureFailureForPresentation({
                         code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
-                        local: {source: 'annotations', message: 'Failed to read image for placement', cause: error},
+                        local: { source: 'annotations', message: 'Failed to read image for placement', cause: error },
                     }),
-                    title: t('assistant.imageReadFailed', {name: file.name}),
+                    title: t('assistant.imageReadFailed', { name: file.name }),
                 });
             }
             logPdfRenderTrace('pdf-image-placement-start-failed', {
@@ -328,9 +328,9 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
             result = finalizePlacement({
                 viewRotation: placement.viewRotation,
                 signal: finalizationAbortController.signal,
-                ...(placement.appAnnotationId ? {appAnnotationId: placement.appAnnotationId} : {}),
-                ...(placement.stableKey ? {stableKey: placement.stableKey} : {}),
-                ...(placement.annotationId ? {annotationId: placement.annotationId} : {}),
+                ...(placement.appAnnotationId ? { appAnnotationId: placement.appAnnotationId } : {}),
+                ...(placement.stableKey ? { stableKey: placement.stableKey } : {}),
+                ...(placement.annotationId ? { annotationId: placement.annotationId } : {}),
                 pageNumber: placement.pageNumber,
                 x: placement.x,
                 y: placement.y,
@@ -340,8 +340,8 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
                 fileName: placement.fileName,
                 mimeType: placement.mimeType,
                 bytes: placement.bytes.slice(),
-                ...(placement.sourceOrientation === undefined ? {} : {sourceOrientation: placement.sourceOrientation}),
-                ...(placement.sourceFrameCount === undefined ? {} : {sourceFrameCount: placement.sourceFrameCount}),
+                ...(placement.sourceOrientation === undefined ? {} : { sourceOrientation: placement.sourceOrientation }),
+                ...(placement.sourceFrameCount === undefined ? {} : { sourceFrameCount: placement.sourceFrameCount }),
                 sourcePixelWidth: placement.sourcePixelWidth,
                 sourcePixelHeight: placement.sourcePixelHeight,
                 targetPixelWidth: targetPixels.width,

@@ -1,10 +1,10 @@
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {spawn, type ChildProcess} from 'node:child_process';
-import {existsSync, mkdirSync, readFileSync, rmSync} from 'node:fs';
-import {join} from 'node:path';
-import type {Browser, Page} from 'puppeteer-core';
-import {delay} from 'es-toolkit/promise';
-import {safeJsonParse} from '@contracts/safeJsonParse';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Browser, Page } from 'puppeteer-core';
+import { delay } from 'es-toolkit/promise';
+import { safeJsonParse } from '@contracts/safeJsonParse';
 import {
     buildElectronAutomationArgs,
     buildElectronExecutablePath,
@@ -16,20 +16,20 @@ import {
     shouldBootstrapInteractiveDevProfile,
     shouldUseMacOSHiddenAppLauncher,
 } from '@scripts/electron-run/electronRunLaunchConfig';
-import {getNuxtPort} from '@scripts/electron-run/electronRunPortConfig';
-import {getActiveDevServerOutputTee} from '@scripts/electron-run/devServerOutputTee';
-import {ELECTRON_SERVER_PATH, startNuxtServer} from '@scripts/electron-run/electronRunNuxtServer';
-import {findFreePort, isProcessAlive, killProcessTrees, killSpawnedProcessTree} from '@scripts/electron-run/electronRunProcessTree';
-import {findSessionOwnedElectronPids} from '@scripts/electron-run/electronRunProcessIdentity';
-import {formatElectronStartupDiagnostics} from '@scripts/electron-run/electronRunStartupDiagnostics';
-import {projectRoot} from '@scripts/electron-run/projectRoot';
+import { getNuxtPort } from '@scripts/electron-run/electronRunPortConfig';
+import { getActiveDevServerOutputTee } from '@scripts/electron-run/devServerOutputTee';
+import { ELECTRON_SERVER_PATH, startNuxtServer } from '@scripts/electron-run/electronRunNuxtServer';
+import { findFreePort, isProcessAlive, killProcessTrees, killSpawnedProcessTree } from '@scripts/electron-run/electronRunProcessTree';
+import { findSessionOwnedElectronPids } from '@scripts/electron-run/electronRunProcessIdentity';
+import { formatElectronStartupDiagnostics } from '@scripts/electron-run/electronRunStartupDiagnostics';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
 import {
     createElectronOutputRecordStream,
     logLauncher,
     printTerminalLogRecord,
     resolveTerminalLogLevel,
 } from '@scripts/electron-run/terminalLog';
-import {recordSessionStartingAttempt} from '@scripts/electron-run/electronRunSessionArtifacts';
+import { recordSessionStartingAttempt } from '@scripts/electron-run/electronRunSessionArtifacts';
 import {
     electronAppStatePath,
     electronUserDataPath,
@@ -37,7 +37,7 @@ import {
     sessionDir,
     resolveAutomationFileLogDir,
 } from '@scripts/electron-run/electronRunSessionPaths';
-import {connectToBrowser, isRendererReadinessError, isViteOptimizeDepError} from '@scripts/electron-run/rendererReadiness';
+import { connectToBrowser, isRendererReadinessError, isViteOptimizeDepError } from '@scripts/electron-run/rendererReadiness';
 
 const ELECTRON_START_TIMEOUT_MS = 45_000;
 const ELECTRON_LAUNCH_ATTEMPTS = 3;
@@ -96,7 +96,7 @@ function createElectronStartupLog() {
             const exitInfo = `code=${details.code ?? 'null'}, signal=${details.signal ?? 'null'}`;
             const baseMessage = tail ? `${reason} (${exitInfo})\n--- Electron output tail ---\n${tail}` : `${reason} (${exitInfo})`;
             const includeMacOSLog = details.signal === 'SIGKILL';
-            return `${baseMessage}\n${formatElectronStartupDiagnostics({includeMacOSLog})}`;
+            return `${baseMessage}\n${formatElectronStartupDiagnostics({ includeMacOSLog })}`;
         },
     };
 }
@@ -154,7 +154,7 @@ function buildElectronLaunchPlan(cdpPort: number, mainJs: string, initialOpenPat
         destinationRoot: join(sessionDir(), 'automation-electron-app-entry'),
         mainJs,
     }).appPath;
-    const {electronRuntimeEnv, electronArgs} = buildElectronRuntimeEnv(cdpPort, automationAppEntryPath, initialOpenPaths);
+    const { electronRuntimeEnv, electronArgs } = buildElectronRuntimeEnv(cdpPort, automationAppEntryPath, initialOpenPaths);
     const electronPath = buildElectronExecutablePath();
     const electronAppPath = join(projectRoot, 'node_modules', 'electron', 'dist', 'Electron.app');
     const launchViaHiddenMacApp = shouldUseMacOSHiddenAppLauncher(electronRuntimeEnv) && existsSync(electronAppPath);
@@ -163,7 +163,9 @@ function buildElectronLaunchPlan(cdpPort: number, mainJs: string, initialOpenPat
             `Electron executable not found at ${electronPath}. ` + 'Ensure pnpm install completed Electron binary download successfully.',
         );
     }
-    const hiddenAutomationBundlePaths = launchViaHiddenMacApp ? prepareSharedMacOSHiddenAppBundle({sourceAppPath: electronAppPath}) : null;
+    const hiddenAutomationBundlePaths = launchViaHiddenMacApp
+        ? prepareSharedMacOSHiddenAppBundle({ sourceAppPath: electronAppPath })
+        : null;
     if (hiddenAutomationBundlePaths && hiddenAutomationBundlePaths.removedStaleBundleDirs.length > 0) {
         logLauncher(
             'info',
@@ -186,7 +188,7 @@ function spawnElectronProcess(
     startupLog: ReturnType<typeof createElectronStartupLog>,
     initialOpenPaths: string[] = [],
 ) {
-    const {launchCommand, launchArgs, electronRuntimeEnv} = buildElectronLaunchPlan(cdpPort, mainJs, initialOpenPaths);
+    const { launchCommand, launchArgs, electronRuntimeEnv } = buildElectronLaunchPlan(cdpPort, mainJs, initialOpenPaths);
     const electron = spawn(launchCommand, launchArgs, {
         cwd: projectRoot,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -198,7 +200,7 @@ function spawnElectronProcess(
     const onElectronOutput = (stream: 'stdout' | 'stderr', data: Buffer) => {
         // Raw output stays in the run directory only; the session log gets
         // the formatted terminal line instead.
-        getActiveDevServerOutputTee()?.write('electron-main-process', stream, data, {aggregate: false});
+        getActiveDevServerOutputTee()?.write('electron-main-process', stream, data, { aggregate: false });
         const text = data.toString();
         startupLog.push(stream, text);
         if (text.includes('DevTools listening')) {
@@ -260,7 +262,7 @@ async function waitForElectronCdp(
         if (browserPath) {
             try {
                 const res = await fetch(`http://127.0.0.1:${cdpPort}/json/version`);
-                const version = res.ok ? ((await res.json()) as {webSocketDebuggerUrl?: unknown}) : null;
+                const version = res.ok ? ((await res.json()) as { webSocketDebuggerUrl?: unknown }) : null;
                 if (version?.webSocketDebuggerUrl === `ws://127.0.0.1:${cdpPort}${browserPath}`) {
                     logLauncher('debug', 'electron', 'App started');
                     return electron;
@@ -279,9 +281,9 @@ async function startElectron(cdpPort: number, initialOpenPaths: string[] = []): 
         throw new Error('dist-electron/main.js not found. Run `pnpm run build:electron` first.');
     }
 
-    logLauncher('info', 'electron', 'Starting Electron', {cdpPort});
-    mkdirSync(sessionDir(), {recursive: true});
-    rmSync(join(electronUserDataPath(), DEVTOOLS_ACTIVE_PORT_FILE), {force: true});
+    logLauncher('info', 'electron', 'Starting Electron', { cdpPort });
+    mkdirSync(sessionDir(), { recursive: true });
+    rmSync(join(electronUserDataPath(), DEVTOOLS_ACTIVE_PORT_FILE), { force: true });
 
     const startupLog = createElectronStartupLog();
     const electron = spawnElectronProcess(cdpPort, mainJs, startupLog, initialOpenPaths);
@@ -373,10 +375,10 @@ export async function launchAutomationSessionWithRecovery(options: {
             });
             electronProcess = await startElectron(cdpPort, options.initialOpenPaths);
             if (electronProcess.pid) {
-                recordSessionStartingAttempt({electronPids: [electronProcess.pid]});
+                recordSessionStartingAttempt({ electronPids: [electronProcess.pid] });
             }
             options.logTiming('Electron process/CDP ready');
-            const {browser, page} = await connectToBrowser(cdpPort);
+            const { browser, page } = await connectToBrowser(cdpPort);
             options.logTiming('Browser automation attached');
             return {
                 electronProcess,

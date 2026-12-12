@@ -1,4 +1,4 @@
-import {resolveElectronE2EHeadlessRunnerConfig} from '@scripts/electron-run/electronRunLaunchConfig';
+import { resolveElectronE2EHeadlessRunnerConfig } from '@scripts/electron-run/electronRunLaunchConfig';
 
 const platform = process.argv[2] as NodeJS.Platform | undefined;
 if (!platform) {

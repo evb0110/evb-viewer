@@ -1,12 +1,12 @@
-import {existsSync, rmSync} from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import {
     electronAppTempDirPath,
     electronUserDataPath,
     getCurrentSessionName,
     sessionPreserveWorkspaceCheckpointMarkerPath,
 } from '@scripts/electron-run/electronRunSessionPaths';
-import {findSessionOwnedElectronPids} from '@scripts/electron-run/electronRunProcessIdentity';
-import {hasWorkspaceCrashCheckpoint} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
+import { findSessionOwnedElectronPids } from '@scripts/electron-run/electronRunProcessIdentity';
+import { hasWorkspaceCrashCheckpoint } from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
 
 export function hasWorkspaceRecoveryEvidence(name = getCurrentSessionName()) {
     return existsSync(sessionPreserveWorkspaceCheckpointMarkerPath(name)) || hasWorkspaceCrashCheckpoint(name);

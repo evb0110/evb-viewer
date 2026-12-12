@@ -1,5 +1,5 @@
-import {createHash} from 'node:crypto';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
+import { createHash } from 'node:crypto';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import {
     MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES,
     MAX_DOCUMENT_TEXT_CATALOG_WINDOW_TOTAL_TEXT_LENGTH,
@@ -8,9 +8,9 @@ import {
     type IDocumentTextCatalogWindow,
     type IDocumentTextSnapshot,
 } from '@contracts/documentTextCatalog';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {streamPdfPageTexts} from '@electron/features/search/public';
-import {assertWorkingCopyRevisionCurrent} from '@electron/file-access/documentStore';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { streamPdfPageTexts } from '@electron/features/search/public';
+import { assertWorkingCopyRevisionCurrent } from '@electron/file-access/documentStore';
 
 // The PDF text layer is the document's only text; OCR writes into it.
 
@@ -64,8 +64,8 @@ async function readTextPages(
             pageNumber: requirePageNumber(page.pageNumber),
             text: page.text,
             source: 'pdf-native',
-            ...(page.textUnavailable ? {textUnavailable: true} : {}),
-            ...(page.layout === undefined ? {} : {layout: page.layout}),
+            ...(page.textUnavailable ? { textUnavailable: true } : {}),
+            ...(page.layout === undefined ? {} : { layout: page.layout }),
             contentDigest: digest([String(page.pageNumber), page.text]),
         });
     }
@@ -83,9 +83,9 @@ export async function readDocumentTextSnapshot(
     signal?: AbortSignal,
 ): Promise<IDocumentTextSnapshot> {
     await assertWorkingCopyRevisionCurrent(workingCopyPath, documentRevision);
-    const {pageCount: readPageCount, pages} = await readTextPages(
+    const { pageCount: readPageCount, pages } = await readTextPages(
         pdfPath,
-        pageCount === undefined ? {} : {lastPage: pageCount},
+        pageCount === undefined ? {} : { lastPage: pageCount },
         MAX_DOCUMENT_TEXT_SNAPSHOT_TOTAL_TEXT_LENGTH,
         signal,
     );
@@ -114,7 +114,7 @@ export async function readDocumentTextWindow(
         throw new RangeError(`Document text windows hold 1-${MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES} pages`);
     }
     await assertWorkingCopyRevisionCurrent(workingCopyPath, documentRevision);
-    const {pages} = await readTextPages(
+    const { pages } = await readTextPages(
         pdfPath,
         {
             firstPage: window.firstPage,

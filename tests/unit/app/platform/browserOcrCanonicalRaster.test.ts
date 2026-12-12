@@ -1,8 +1,8 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {encodePnm} from '@ocr-core/ppmRaster';
-import {tesseractHocr} from '@tests/helpers/tesseractHocr';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { encodePnm } from '@ocr-core/ppmRaster';
+import { tesseractHocr } from '@tests/helpers/tesseractHocr';
 
 const MOCKED_MODULES = [
     '@app/platform/browser-api/browserOcrEngineClient',
@@ -27,7 +27,7 @@ function makeHocrResult(word: string, box: readonly [number, number, number, num
                                 lines: [
                                     {
                                         box,
-                                        words: Array.from({length: wordCount}, (_, index) => ({
+                                        words: Array.from({ length: wordCount }, (_, index) => ({
                                             text: `${word}${index}`,
                                             box,
                                         })),
@@ -53,7 +53,7 @@ function makeFakeTile() {
 describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy deferral', () => {
     beforeEach(() => {
         vi.resetModules();
-        vi.stubGlobal('navigator', {deviceMemory: 4, hardwareConcurrency: 4});
+        vi.stubGlobal('navigator', { deviceMemory: 4, hardwareConcurrency: 4 });
     });
 
     afterEach(() => {
@@ -67,36 +67,36 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
         lanes: number;
         workerSlotCount: number;
         sourceDpi?: number;
-        preprocessImpl?: (payload: {image: unknown; mode: string; dpi: number; detectOrientation?: boolean}) => Promise<unknown>;
+        preprocessImpl?: (payload: { image: unknown; mode: string; dpi: number; detectOrientation?: boolean }) => Promise<unknown>;
         runEngineImpl?: (
             payload: Record<string, unknown>,
             signal: AbortSignal,
-            options?: {copyImage?: boolean; onImageTransferred?: () => void},
+            options?: { copyImage?: boolean; onImageTransferred?: () => void },
         ) => Promise<unknown>;
     }) {
-        const renderedTiles: Array<{pageNumber: number; dpi: number; tile: ImageBitmap}> = [];
-        const preprocessCalls: Array<{mode: string; dpi: number; detectOrientation?: boolean}> = [];
+        const renderedTiles: Array<{ pageNumber: number; dpi: number; tile: ImageBitmap }> = [];
+        const preprocessCalls: Array<{ mode: string; dpi: number; detectOrientation?: boolean }> = [];
         const orientationCalls: Array<{
             payload: Record<string, unknown>;
-            options: {copyImage?: boolean} | undefined;
+            options: { copyImage?: boolean } | undefined;
         }> = [];
         const engineCalls: Array<{
             payload: Record<string, unknown>;
-            options: {copyImage?: boolean; onImageTransferred?: () => void} | undefined;
+            options: { copyImage?: boolean; onImageTransferred?: () => void } | undefined;
         }> = [];
         const releasedRasterIds: string[] = [];
         const takenRasterIds: string[] = [];
         const layoutCalls: Array<{
             payload: Record<string, unknown>;
-            options: {copyImage?: boolean; onImageTransferred?: () => void} | undefined;
+            options: { copyImage?: boolean; onImageTransferred?: () => void } | undefined;
         }> = [];
 
         const preprocessBrowserOcrRasterMock = vi.fn(
-            async (payload: {image: unknown; mode: string; dpi: number; detectOrientation?: boolean}) => {
+            async (payload: { image: unknown; mode: string; dpi: number; detectOrientation?: boolean }) => {
                 preprocessCalls.push({
                     mode: payload.mode,
                     dpi: payload.dpi,
-                    ...(payload.detectOrientation === undefined ? {} : {detectOrientation: payload.detectOrientation}),
+                    ...(payload.detectOrientation === undefined ? {} : { detectOrientation: payload.detectOrientation }),
                 });
                 if (config.preprocessImpl) {
                     return config.preprocessImpl(payload);
@@ -105,8 +105,8 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
             },
         );
         const detectBrowserOcrOrientationInWorkerMock = vi.fn(
-            async (payload: Record<string, unknown>, _signal: AbortSignal, _concurrency?: number, options?: {copyImage?: boolean}) => {
-                orientationCalls.push({payload, options});
+            async (payload: Record<string, unknown>, _signal: AbortSignal, _concurrency?: number, options?: { copyImage?: boolean }) => {
+                orientationCalls.push({ payload, options });
                 return {
                     prediction: {
                         detectedDegrees: 0,
@@ -122,9 +122,9 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
             async (
                 payload: Record<string, unknown>,
                 signal: AbortSignal,
-                options?: {copyImage?: boolean; onImageTransferred?: () => void},
+                options?: { copyImage?: boolean; onImageTransferred?: () => void },
             ) => {
-                engineCalls.push({payload, options});
+                engineCalls.push({ payload, options });
                 if ('image' in payload && options?.copyImage === false) {
                     options.onImageTransferred?.();
                 }
@@ -139,13 +139,13 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
                 payload: Record<string, unknown>,
                 _signal: AbortSignal,
                 _concurrency?: number,
-                options?: {copyImage?: boolean; onImageTransferred?: () => void},
+                options?: { copyImage?: boolean; onImageTransferred?: () => void },
             ) => {
-                layoutCalls.push({payload, options});
+                layoutCalls.push({ payload, options });
                 if (options?.copyImage === false) {
                     options.onImageTransferred?.();
                 }
-                return {analysis: null};
+                return { analysis: null };
             },
         );
         const takeBrowserOcrCanonicalRasterMock = vi.fn(async (rasterId: string) => {
@@ -160,7 +160,7 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
         vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
             BrowserOcrCanonicalRasterLostError: class BrowserOcrCanonicalRasterLostError extends Error {},
             BrowserOcrEngineUnavailableError: MockBrowserOcrEngineUnavailableError,
-            resolveBrowserOcrLanes: () => ({lanes: config.lanes, preprocessLanes: config.preprocessImpl ? 1 : 0}),
+            resolveBrowserOcrLanes: () => ({ lanes: config.lanes, preprocessLanes: config.preprocessImpl ? 1 : 0 }),
             getBrowserOcrRecognizeLaneCount: () => config.workerSlotCount,
             preprocessBrowserOcrRaster: preprocessBrowserOcrRasterMock,
             detectBrowserOcrOrientationInWorker: detectBrowserOcrOrientationInWorkerMock,
@@ -178,11 +178,11 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
             const actual = await importOriginal<typeof import('@app/platform/browser-api/browserOcrRaster')>();
             return {
                 ...actual,
-                getBrowserOcrRasterSize: () => ({width: 200, height: 200}),
-                renderBrowserOcrRaster: vi.fn(async (page: {pageNumber: number}, dpi: number) => {
+                getBrowserOcrRasterSize: () => ({ width: 200, height: 200 }),
+                renderBrowserOcrRaster: vi.fn(async (page: { pageNumber: number }, dpi: number) => {
                     const tile = makeFakeTile();
-                    renderedTiles.push({pageNumber: page.pageNumber, dpi, tile});
-                    return {image: {width: 200, height: 200, tiles: [tile]}};
+                    renderedTiles.push({ pageNumber: page.pageNumber, dpi, tile });
+                    return { image: { width: 200, height: 200, tiles: [tile] } };
                 }),
             };
         });
@@ -198,25 +198,25 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
                 numPages: 3,
                 getPage: async (pageNumber: number) => ({
                     pageNumber,
-                    getTextContent: async () => ({items: []}),
-                    getViewport: () => ({width: 612, height: 792, userUnit: 1}),
+                    getTextContent: async () => ({ items: [] }),
+                    getViewport: () => ({ width: 612, height: 792, userUnit: 1 }),
                     getSourceDpi: vi.fn(async () => config.sourceDpi ?? 200),
                     cleanup: vi.fn(),
                 }),
-                loadingTask: {destroy: vi.fn(async () => undefined)},
+                loadingTask: { destroy: vi.fn(async () => undefined) },
             })),
         }));
         vi.doMock('@app/platform/browserDocumentStore', () => ({
             browserDocumentStore: {
-                stores: async () => ({durable: null, memory: null}),
-                readableRevision: async () => ({token: 'drt1:browser:doc:1', blob: new Blob([new Uint8Array(100)])}),
+                stores: async () => ({ durable: null, memory: null }),
+                readableRevision: async () => ({ token: 'drt1:browser:doc:1', blob: new Blob([new Uint8Array(100)]) }),
                 stageAppend: async (_ref: string, _token: string, append: (file: unknown, base: number) => Promise<number | null>) =>
                     (await append({}, 100)) === null ? null : 'lease-1',
                 discardAppend: vi.fn(async () => undefined),
             },
         }));
         vi.doMock('@app/platform/browser/browserStorePort', () => ({
-            appendPdfMutationsToStoreFile: vi.fn(async (_file: unknown, base: number, request: {instructions: {pages: unknown[]}}) => ({
+            appendPdfMutationsToStoreFile: vi.fn(async (_file: unknown, base: number, request: { instructions: { pages: unknown[] } }) => ({
                 pageCount: request.instructions.pages.length,
                 length: base + 50,
                 identityBindings: [],
@@ -224,17 +224,17 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
             })),
         }));
 
-        return {renderedTiles, preprocessCalls, orientationCalls, engineCalls, releasedRasterIds, takenRasterIds, layoutCalls};
+        return { renderedTiles, preprocessCalls, orientationCalls, engineCalls, releasedRasterIds, takenRasterIds, layoutCalls };
     }
 
     it('transfers one canonical raster once on 1-lane multilingual pages, reuses it across script passes, and takes it zero-copy for layout', async () => {
-        const harness = installJobHarness({lanes: 1, workerSlotCount: 1});
-        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const harness = installJobHarness({ lanes: 1, workerSlotCount: 1 });
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
 
         const outcome = await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/canonical/multilingual.pdf'),
-            selection: [{pageNumber: requirePageNumber(1), languages: ['eng', 'rus']}],
-            options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            selection: [{ pageNumber: requirePageNumber(1), languages: ['eng', 'rus'] }],
+            options: { supersessionPolicy: 'replace-all', replaceAllAcknowledged: true },
             signal: new AbortController().signal,
             emit: () => undefined,
         });
@@ -273,12 +273,12 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
                 return makeHocrResult('crisp', [10, 10, 60, 42], 12);
             },
         });
-        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
 
         const outcome = await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/canonical/upsample.pdf'),
-            selection: [{pageNumber: requirePageNumber(1), languages: ['eng', 'rus']}],
-            options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            selection: [{ pageNumber: requirePageNumber(1), languages: ['eng', 'rus'] }],
+            options: { supersessionPolicy: 'replace-all', replaceAllAcknowledged: true },
             signal: new AbortController().signal,
             emit: () => undefined,
         });
@@ -309,20 +309,20 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
             preprocessImpl: async () => {
                 preprocessCall += 1;
                 if (preprocessCall === 1) {
-                    return {image: cleanedBytes, width: 200, height: 200};
+                    return { image: cleanedBytes, width: 200, height: 200 };
                 }
-                return {image: rawBytes, width: 200, height: 200, failure: 'cleanup timeout'};
+                return { image: rawBytes, width: 200, height: 200, failure: 'cleanup timeout' };
             },
         });
-        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
 
         const outcome = await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/canonical/raw-fallback.pdf'),
             selection: [
-                {pageNumber: requirePageNumber(1), languages: ['eng']},
-                {pageNumber: requirePageNumber(2), languages: ['eng']},
+                { pageNumber: requirePageNumber(1), languages: ['eng'] },
+                { pageNumber: requirePageNumber(2), languages: ['eng'] },
             ],
-            options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true, preprocessingMode: 'clean'},
+            options: { supersessionPolicy: 'replace-all', replaceAllAcknowledged: true, preprocessingMode: 'clean' },
             signal: new AbortController().signal,
             emit: () => undefined,
         });
@@ -348,29 +348,29 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
                 return makeHocrResult('Hello');
             },
         });
-        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
 
         await expect(
             runBrowserOcrJob({
                 sourceRef: requireDocumentRef('browser://documents/canonical/cancel.pdf'),
-                selection: [{pageNumber: requirePageNumber(1), languages: ['eng', 'rus']}],
-                options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+                selection: [{ pageNumber: requirePageNumber(1), languages: ['eng', 'rus'] }],
+                options: { supersessionPolicy: 'replace-all', replaceAllAcknowledged: true },
                 signal: controller.signal,
                 emit: () => undefined,
             }),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
         expect(harness.engineCalls).toHaveLength(1);
     });
 
     it('keeps multi-lane scheduling unchanged and defers copying behind admission when workerCount > 1', async () => {
-        vi.stubGlobal('navigator', {deviceMemory: 8, hardwareConcurrency: 8});
-        const harness = installJobHarness({lanes: 2, workerSlotCount: 2});
-        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        vi.stubGlobal('navigator', { deviceMemory: 8, hardwareConcurrency: 8 });
+        const harness = installJobHarness({ lanes: 2, workerSlotCount: 2 });
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
 
         const outcome = await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/canonical/multi-lane.pdf'),
-            selection: [{pageNumber: requirePageNumber(1), languages: ['eng', 'rus']}],
-            options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            selection: [{ pageNumber: requirePageNumber(1), languages: ['eng', 'rus'] }],
+            options: { supersessionPolicy: 'replace-all', replaceAllAcknowledged: true },
             signal: new AbortController().signal,
             emit: () => undefined,
         });
@@ -402,10 +402,10 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
             preprocessImpl: async () => {
                 preprocessAttempt += 1;
                 if (preprocessAttempt === 1) {
-                    return {image: cleanedBytes, width: 200, height: 200, inverseMatrix: [1, 0, 0, 1, 5, 10]};
+                    return { image: cleanedBytes, width: 200, height: 200, inverseMatrix: [1, 0, 0, 1, 5, 10] };
                 }
                 // Recovery preprocessing fails: must NOT silently substitute raw pixels into a deskewed cleaned page!
-                return {image: rawBytes, width: 200, height: 200, failure: 'cleanup worker died'};
+                return { image: rawBytes, width: 200, height: 200, failure: 'cleanup worker died' };
             },
             runEngineImpl: async (payload) => {
                 engineAttempt += 1;
@@ -415,14 +415,14 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
                 return makeHocrResult('Hello');
             },
         });
-        const {BrowserOcrEngineUnavailableError} = await import('@app/platform/browser-api/browserOcrEngineClient');
+        const { BrowserOcrEngineUnavailableError } = await import('@app/platform/browser-api/browserOcrEngineClient');
         unavailableErrorCtor = BrowserOcrEngineUnavailableError;
-        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
 
         const outcome = await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/canonical/no-mix-recovery.pdf'),
-            selection: [{pageNumber: requirePageNumber(1), languages: ['eng', 'rus']}],
-            options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true, preprocessingMode: 'clean'},
+            selection: [{ pageNumber: requirePageNumber(1), languages: ['eng', 'rus'] }],
+            options: { supersessionPolicy: 'replace-all', replaceAllAcknowledged: true, preprocessingMode: 'clean' },
             signal: new AbortController().signal,
             emit: () => undefined,
         });
@@ -462,10 +462,10 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
                 }
                 if (preprocessCall === 2) {
                     // Upsample re-render of page 1.
-                    return {image: cleanedBytes, width: 200, height: 200};
+                    return { image: cleanedBytes, width: 200, height: 200 };
                 }
                 // Page 2 preprocessing fails -> falls back to raw -> must call standalone orientation!
-                return {image: rawBytes, width: 200, height: 200, failure: 'cleanup error'};
+                return { image: rawBytes, width: 200, height: 200, failure: 'cleanup error' };
             },
             runEngineImpl: async () => {
                 engineCall += 1;
@@ -476,15 +476,15 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
                 return makeHocrResult('crisp', [10, 10, 60, 42], 12);
             },
         });
-        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
 
         const outcome = await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/canonical/fused-orientation.pdf'),
             selection: [
-                {pageNumber: requirePageNumber(1), languages: ['eng']},
-                {pageNumber: requirePageNumber(2), languages: ['eng']},
+                { pageNumber: requirePageNumber(1), languages: ['eng'] },
+                { pageNumber: requirePageNumber(2), languages: ['eng'] },
             ],
-            options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true, preprocessingMode: 'clean'},
+            options: { supersessionPolicy: 'replace-all', replaceAllAcknowledged: true, preprocessingMode: 'clean' },
             signal: new AbortController().signal,
             emit: () => undefined,
         });

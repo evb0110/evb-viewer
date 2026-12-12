@@ -4,10 +4,10 @@ import {
     createOcrPassInitKey,
     type IOcrPassPlan,
 } from '@contracts/browserOcrEngine';
-import type {IOcrSearchablePdfOptions} from '@contracts/electronApiOcr';
-import {AGENT_OCR_PAGE_SEGMENTATION_MODES, isSupportedPageSegmentationMode} from '@contracts/agentOcr';
-import {withOcrModelSublanguages, type TOcrModelCode} from '@contracts/ocrLanguages';
-import {resolveTesseractLanguageConfig, type TTesseractVariable} from '@ocr-core/resolveTesseractLanguageConfig';
+import type { IOcrSearchablePdfOptions } from '@contracts/electronApiOcr';
+import { AGENT_OCR_PAGE_SEGMENTATION_MODES, isSupportedPageSegmentationMode } from '@contracts/agentOcr';
+import { withOcrModelSublanguages, type TOcrModelCode } from '@contracts/ocrLanguages';
+import { resolveTesseractLanguageConfig, type TTesseractVariable } from '@ocr-core/resolveTesseractLanguageConfig';
 
 /**
  * The Tesseract command line every OCR pass runs, on desktop and in the
@@ -59,8 +59,8 @@ export function resolveTesseractRecipe(languages: readonly string[], options: IO
     return {
         languages: languageConfig.orderedLanguages,
         initVariables: languageConfig.initVariables,
-        ...(psm === undefined ? {} : {psm}),
-        ...(options?.qualityProfile === 'poor-scan' ? {thresholdingMethod: 'sauvola' as const} : {}),
+        ...(psm === undefined ? {} : { psm }),
+        ...(options?.qualityProfile === 'poor-scan' ? { thresholdingMethod: 'sauvola' as const } : {}),
     };
 }
 
@@ -89,8 +89,8 @@ export function createTesseractPassPlan(request: ITesseractPassRequest): IOcrPas
         initKey: createOcrPassInitKey(init),
         runtime: {
             dpi: request.dpi,
-            ...(recipe.psm === undefined ? {} : {psm: recipe.psm}),
-            ...(recipe.thresholdingMethod === undefined ? {} : {thresholdingMethod: recipe.thresholdingMethod}),
+            ...(recipe.psm === undefined ? {} : { psm: recipe.psm }),
+            ...(recipe.thresholdingMethod === undefined ? {} : { thresholdingMethod: recipe.thresholdingMethod }),
             hocrCharBoxes: request.characters === true,
         },
         outputBase: request.outputBase,
@@ -107,8 +107,8 @@ export function tesseractPassOutputPath(plan: Pick<IOcrPassPlan, 'outputBase'>) 
  * Sauvola thresholding binarizes a gray or color page; a page the cleanup
  * already made bilevel is read as it is.
  */
-export function buildTesseractPassArgv(plan: IOcrPassPlan, raster: {bilevel: boolean}) {
-    const {runtime} = plan;
+export function buildTesseractPassArgv(plan: IOcrPassPlan, raster: { bilevel: boolean }) {
+    const { runtime } = plan;
     return [
         BROWSER_OCR_ENGINE_IMAGE_PATH,
         plan.outputBase,

@@ -1,5 +1,5 @@
-import {isRecord} from '@contracts/runtimeGuards';
-import {SERIALIZABLE_ERROR_ENVELOPE_SCHEMA} from '@contracts/serializableError';
+import { isRecord } from '@contracts/runtimeGuards';
+import { SERIALIZABLE_ERROR_ENVELOPE_SCHEMA } from '@contracts/serializableError';
 import * as v from 'valibot';
 
 const WORKER_TASK_ERROR_FRAME_OBJECT_SCHEMA = v.object({
@@ -20,11 +20,11 @@ const WORKER_TASK_ERROR_FRAME_OBJECT_SCHEMA = v.object({
 export const WORKER_TASK_ERROR_FRAME_SCHEMA = v.pipe(
     v.unknown(),
     v.check(isRecord, 'Expected worker task error frame object'),
-    v.rawTransform(({dataset, addIssue, NEVER}) => {
-        const result = v.safeParse(WORKER_TASK_ERROR_FRAME_OBJECT_SCHEMA, dataset.value, {abortEarly: true});
+    v.rawTransform(({ dataset, addIssue, NEVER }) => {
+        const result = v.safeParse(WORKER_TASK_ERROR_FRAME_OBJECT_SCHEMA, dataset.value, { abortEarly: true });
         if (!result.success) {
             for (const issue of result.issues) {
-                addIssue({message: issue.message});
+                addIssue({ message: issue.message });
             }
             return NEVER;
         }
@@ -35,6 +35,6 @@ export const WORKER_TASK_ERROR_FRAME_SCHEMA = v.pipe(
 export type IWorkerTaskErrorFrame = v.InferOutput<typeof WORKER_TASK_ERROR_FRAME_SCHEMA>;
 
 export function parseWorkerTaskErrorFrame(value: unknown): IWorkerTaskErrorFrame | null {
-    const result = v.safeParse(WORKER_TASK_ERROR_FRAME_SCHEMA, value, {abortEarly: true});
+    const result = v.safeParse(WORKER_TASK_ERROR_FRAME_SCHEMA, value, { abortEarly: true });
     return result.success ? result.output : null;
 }

@@ -1,4 +1,4 @@
-import {STORAGE_KEYS} from '@app/constants/storageKeys';
+import { STORAGE_KEYS } from '@app/constants/storageKeys';
 import {
     getHighlightMatchBoundsInSpan,
     getRelevantHighlightMatches,
@@ -52,7 +52,7 @@ export function createHighlightRangesInSpan(
 
     const ranges: IHighlightRange[] = [];
     for (const match of relevantMatches) {
-        const {start: matchStartInSpan, end: matchEndInSpan} = getHighlightMatchBoundsInSpan(text.length, spanStartOffset, match);
+        const { start: matchStartInSpan, end: matchEndInSpan } = getHighlightMatchBoundsInSpan(text.length, spanStartOffset, match);
 
         if (matchStartInSpan >= matchEndInSpan) {
             continue;

@@ -1,25 +1,29 @@
-import type {ComputedRef, Ref} from 'vue';
-import {until} from '@vueuse/core';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IWorkspaceOpenFailure, IWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import type {IDocumentNavigationTicket, IDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
-import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
-import type {ITabViewSessionState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
+import type { ComputedRef, Ref } from 'vue';
+import { until } from '@vueuse/core';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IWorkspaceOpenFailure, IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
+import type { IDocumentNavigationTicket, IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
+import type { ITabViewSessionState } from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
 import {
     identityHasDocument,
     type IWorkspaceDocumentController,
     type IWorkspaceDocumentView,
     type IWorkspaceOpenRequest,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {admitOpenedDocument, didPresent, type TDocumentOpenOutcome, type TWorkspaceOpenFinish} from '@app/types/documentOpenOutcome';
-import {useRecentFiles} from '@app/composables/useRecentFiles';
-import {rememberReadingView, seedOpeningPreflight, seedOpeningView} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
+import { admitOpenedDocument, didPresent, type TDocumentOpenOutcome, type TWorkspaceOpenFinish } from '@app/types/documentOpenOutcome';
+import { useRecentFiles } from '@app/composables/useRecentFiles';
+import {
+    rememberReadingView,
+    seedOpeningPreflight,
+    seedOpeningView,
+} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import {
     beginOpenSurfaceWithPageShape,
     readPdfPageShape,
 } from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
-import type {IDocumentDirectOpenOptions} from '@app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow';
-import type {IPdfOpeningGeometry} from '@contracts/electronApiDocuments';
+import type { IDocumentDirectOpenOptions } from '@app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow';
+import type { IPdfOpeningGeometry } from '@contracts/electronApiDocuments';
 
 type TReadableRef<T> = ComputedRef<T> | Ref<T>;
 
@@ -86,12 +90,12 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
             computed((): TWorkspaceOpenFinish | null => {
                 const failure = options.readOpenFailure();
                 if (activeOpen.value?.id !== transactionId) {
-                    return {status: 'superseded'};
+                    return { status: 'superseded' };
                 }
                 if (failure) {
-                    return {status: 'failed', failure};
+                    return { status: 'failed', failure };
                 }
-                return options.documentOpenSettled.value ? {status: 'presented'} : null;
+                return options.documentOpenSettled.value ? { status: 'presented' } : null;
             }),
         ).not.toBeNull();
     }
@@ -129,7 +133,7 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
         const pageShape = request.pageShape?.path === shapeSource ? request.pageShape : readPdfPageShape(shapeSource);
         let transactionId = null as string | null;
         let stopMeasuredFit = () => {};
-        let finish: TWorkspaceOpenFinish = {status: 'cancelled'};
+        let finish: TWorkspaceOpenFinish = { status: 'cancelled' };
         try {
             finish = await session.runOpen(
                 {
@@ -165,7 +169,7 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
                                     seedFit(measured);
                                 }
                             },
-                            {flush: 'sync'},
+                            { flush: 'sync' },
                         );
                     }
                     const surface = options.openSurface.snapshot.value;
@@ -199,11 +203,11 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
                     // source job's load, unless it is staged to be shown painted.
                     return (
                         admission && {
-                            presentation: (admission.presentation ?? Promise.resolve({status: 'presented'})).then((finish) =>
+                            presentation: (admission.presentation ?? Promise.resolve({ status: 'presented' })).then((finish) =>
                                 finish.status !== 'presented'
                                     ? finish
                                     : request.acceptDocumentWithoutVisual && !staged
-                                      ? {status: 'accepted-without-visual'}
+                                      ? { status: 'accepted-without-visual' }
                                       : presentInView(id),
                             ),
                         }
@@ -271,7 +275,7 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
             // Reloading a tab the session already held is not the reader
             // opening the file: Recent Files keeps their last open. A file the
             // reader opened into a hidden tab opens as theirs.
-            const openOptions = session.isDeferredReaderOpen() ? {} : {recordRecent: false};
+            const openOptions = session.isDeferredReaderOpen() ? {} : { recordRecent: false };
             void runOpen(
                 {
                     kind: 'restore',
@@ -297,7 +301,7 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
                 presentWhenShown();
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
 
     // While an open has not claimed a surface yet, a page command waits for it.

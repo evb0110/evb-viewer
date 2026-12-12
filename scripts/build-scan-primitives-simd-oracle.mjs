@@ -1,17 +1,17 @@
-import {execFileSync, spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { fileURLToPath } from 'node:url';
 import {
     getCargoBuildEnvironment,
     getCargoConfigurationInputs,
     getCargoFingerprintEnvironment,
     getCargoRustflags,
 } from './lib/build-environment.mjs';
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {assertWasmBinaryAbi} from './lib/wasm-binary-abi.mjs';
-import {WASM_TARGET, WASM_TARGET_RUSTFLAGS} from './wasm-artifacts.mjs';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { assertWasmBinaryAbi } from './lib/wasm-binary-abi.mjs';
+import { WASM_TARGET, WASM_TARGET_RUSTFLAGS } from './wasm-artifacts.mjs';
 
 /**
  * @typedef {{
@@ -66,13 +66,13 @@ function createOracleCargoArgs(packageName) {
 const SCAN_PRIMITIVES_ORACLE_SPEC = {
     abi: {
         exports: {
-            memory: {kind: 'memory'},
-            evb_scan_simd_distance: {kind: 'func', params: [], results: ['i32']},
-            evb_scan_simd_morphology: {kind: 'func', params: [], results: ['i32']},
-            evb_scan_simd_background: {kind: 'func', params: [], results: ['i32']},
+            memory: { kind: 'memory' },
+            evb_scan_simd_distance: { kind: 'func', params: [], results: ['i32'] },
+            evb_scan_simd_morphology: { kind: 'func', params: [], results: ['i32'] },
+            evb_scan_simd_background: { kind: 'func', params: [], results: ['i32'] },
         },
         imports: [],
-        memory: {direction: 'defined', shared: false, memory64: false},
+        memory: { direction: 'defined', shared: false, memory64: false },
     },
     builtFileName: 'scan_primitives.wasm',
     cargoArgs: createOracleCargoArgs('scan-primitives'),
@@ -86,11 +86,11 @@ const SCAN_PRIMITIVES_ORACLE_SPEC = {
 const EVB_ML_ORACLE_SPEC = {
     abi: {
         exports: {
-            memory: {kind: 'memory'},
-            evb_ml_simd_parity: {kind: 'func', params: [], results: ['i32']},
+            memory: { kind: 'memory' },
+            evb_ml_simd_parity: { kind: 'func', params: [], results: ['i32'] },
         },
         imports: [],
-        memory: {direction: 'defined', shared: false, memory64: false},
+        memory: { direction: 'defined', shared: false, memory64: false },
     },
     builtFileName: 'evb_ml.wasm',
     cargoArgs: createOracleCargoArgs('evb-ml'),
@@ -107,13 +107,13 @@ function sha256Hex(bytes) {
 
 /** @param {string} filePath @param {Uint8Array | string} content */
 function writeFileAtomic(filePath, content) {
-    mkdirSync(path.dirname(filePath), {recursive: true});
+    mkdirSync(path.dirname(filePath), { recursive: true });
     const partialPath = `${filePath}.${process.pid}.partial`;
     try {
         writeFileSync(partialPath, content);
         renameSync(partialPath, filePath);
     } finally {
-        rmSync(partialPath, {force: true});
+        rmSync(partialPath, { force: true });
     }
 }
 
@@ -134,7 +134,7 @@ function readRustcVersion(root, env) {
  * @param {NodeJS.ProcessEnv} [env]
  */
 async function computeSimdOracleIdentity(spec, root = projectRoot, env = process.env) {
-    const {computeNativeWasmBuildId} = /** @type {INativeBuildIdModule} */ (
+    const { computeNativeWasmBuildId } = /** @type {INativeBuildIdModule} */ (
         await import(new URL('./native-build-id.mjs', import.meta.url).href)
     );
     const sourceBuildId = computeNativeWasmBuildId(root, spec.crateName);
@@ -156,7 +156,7 @@ async function computeSimdOracleIdentity(spec, root = projectRoot, env = process
         }),
     );
     for (const input of [
-        ...getCargoConfigurationInputs({env, projectRoot: root}),
+        ...getCargoConfigurationInputs({ env, projectRoot: root }),
         path.join(root, 'native', 'rust-toolchain.toml'),
         path.join(root, 'scripts', 'build-scan-primitives-simd-oracle.mjs'),
         path.join(root, 'scripts', 'wasm-artifacts.mjs'),
@@ -189,7 +189,7 @@ async function computeSimdOracleIdentity(spec, root = projectRoot, env = process
  * @param {string} [root]
  * @param {{env?: NodeJS.ProcessEnv}} [options]
  */
-async function readValidSimdOracleStage(spec, root = projectRoot, {env = process.env} = {}) {
+async function readValidSimdOracleStage(spec, root = projectRoot, { env = process.env } = {}) {
     const wasmPath = path.join(root, spec.stagedPath);
     const receiptPath = path.join(root, spec.receiptPath);
     if (!existsSync(wasmPath) || !existsSync(receiptPath)) {
@@ -232,14 +232,14 @@ async function readValidSimdOracleStage(spec, root = projectRoot, {env = process
  * @param {ISimdOracleSpec} spec
  * @param {{env?: NodeJS.ProcessEnv, root?: string}} [options]
  */
-async function buildSimdOracle(spec, {env = process.env, root = projectRoot} = {}) {
-    const existing = await readValidSimdOracleStage(spec, root, {env});
+async function buildSimdOracle(spec, { env = process.env, root = projectRoot } = {}) {
+    const existing = await readValidSimdOracleStage(spec, root, { env });
     if (existing) {
         console.log(`Reused ${spec.label}: ${spec.stagedPath} (${existing.bytes} bytes, sha256=${existing.sha256.slice(0, 12)})`);
         return existing;
     }
 
-    const {discardCargoBuildFromOtherWrapperFlags, getCargoArtifactPath, resolveCargoTargetDirectory} =
+    const { discardCargoBuildFromOtherWrapperFlags, getCargoArtifactPath, resolveCargoTargetDirectory } =
         /** @type {ICargoArtifactsModule} */ (await import(new URL('./cargo-artifacts.mjs', import.meta.url).href));
     const identity = await computeSimdOracleIdentity(spec, root, env);
     const targetDirectory = resolveCargoTargetDirectory({
@@ -247,7 +247,7 @@ async function buildSimdOracle(spec, {env = process.env, root = projectRoot} = {
         manifestPath: MANIFEST_PATH,
         projectRoot: root,
     });
-    const {env: buildEnv} = getCargoBuildEnvironment({
+    const { env: buildEnv } = getCargoBuildEnvironment({
         env,
         extraRustflags: WASM_TARGET_RUSTFLAGS,
         projectRoot: root,

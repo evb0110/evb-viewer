@@ -1,5 +1,5 @@
-import type {IScanCleanupOwnerContext, TScanCleanupJobClosure} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {TJobId} from '@contracts/shared';
+import type { IScanCleanupOwnerContext, TScanCleanupJobClosure } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { TJobId } from '@contracts/shared';
 
 /** Terminal records answer late reads and subscriptions this long, as desktop's registry does. */
 const TERMINAL_RECORD_TTL_MS = 60_000;
@@ -67,7 +67,7 @@ export function createBrowserScanCleanupJobRegistry<TState extends IJobState, TR
                 return;
             }
             records.delete(state.jobId);
-            options.onRetired({jobId: state.jobId, status: 'retired'});
+            options.onRetired({ jobId: state.jobId, status: 'retired' });
         }, TERMINAL_RECORD_TTL_MS);
     };
     return {
@@ -88,7 +88,7 @@ export function createBrowserScanCleanupJobRegistry<TState extends IJobState, TR
             };
             records.set(input.jobId, record);
             store(record, input.initial);
-            const {signal} = record.controller;
+            const { signal } = record.controller;
             const settled = (async () => {
                 try {
                     const result = await input.run({
@@ -108,7 +108,7 @@ export function createBrowserScanCleanupJobRegistry<TState extends IJobState, TR
                     settle(record, signal.aborted ? options.terminal.canceled(record.state) : options.terminal.failed(record.state, error));
                 }
             })();
-            return {settled};
+            return { settled };
         },
         get(jobId: string, owner: IScanCleanupOwnerContext): TState | null {
             const record = records.get(jobId);

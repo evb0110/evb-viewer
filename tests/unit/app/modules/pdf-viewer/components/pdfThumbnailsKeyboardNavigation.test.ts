@@ -2,10 +2,10 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, reactive} from 'vue';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/scrollToPageOptions';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, reactive } from 'vue';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/scrollToPageOptions';
 import PdfThumbnails from '@app/modules/pdf-viewer/components/PdfThumbnails.vue';
 import {
     createDocumentThumbnailSourceHarness,
@@ -46,7 +46,7 @@ vi.mock('@app/modules/pdf-viewer/runtime/composables/pdf/usePageDragDrop', async
 
 const PassThroughStub = defineComponent({
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
             h('span', slots.default?.()),
 });
@@ -79,7 +79,7 @@ async function mountThumbnails(overrides: Partial<IThumbnailHarnessState> = {}) 
         ...overrides,
     });
     const harness = createDocumentThumbnailSourceHarness(state.totalPages);
-    const {source} = harness;
+    const { source } = harness;
     const goToPage: Array<{
         page: number;
         options?: IScrollToPageOptions | undefined;
@@ -156,7 +156,7 @@ function pressKey(target: HTMLElement, key: string, init: KeyboardEventInit = {}
 
 describe('PdfThumbnails keyboard navigation', () => {
     it('moves the tab stop and DOM focus with arrow keys without changing selection', async () => {
-        const {goToPage, host, state} = await mountThumbnails();
+        const { goToPage, host, state } = await mountThumbnails();
         const currentRow = row(host, 3);
         currentRow.focus();
 
@@ -171,7 +171,7 @@ describe('PdfThumbnails keyboard navigation', () => {
     });
 
     it('activates the focused row with Enter and Space', async () => {
-        const {goToPage, host} = await mountThumbnails();
+        const { goToPage, host } = await mountThumbnails();
         const currentRow = row(host, 3);
         currentRow.focus();
         pressKey(currentRow, 'ArrowDown');
@@ -184,21 +184,21 @@ describe('PdfThumbnails keyboard navigation', () => {
         expect(goToPage).toEqual([
             {
                 page: 4,
-                options: {navigationSource: 'thumbnail'},
+                options: { navigationSource: 'thumbnail' },
             },
             {
                 page: 4,
-                options: {navigationSource: 'thumbnail'},
+                options: { navigationSource: 'thumbnail' },
             },
         ]);
     });
 
     it('extends the selection with Shift+Arrow and carries the roving focus along', async () => {
-        const {host, state} = await mountThumbnails({selectedPages: []});
+        const { host, state } = await mountThumbnails({ selectedPages: [] });
         const currentRow = row(host, 3);
         currentRow.focus();
 
-        pressKey(currentRow, 'ArrowDown', {shiftKey: true});
+        pressKey(currentRow, 'ArrowDown', { shiftKey: true });
         await settleDocumentThumbnailList();
         expect(document.activeElement).toBe(row(host, 4));
 
@@ -208,7 +208,7 @@ describe('PdfThumbnails keyboard navigation', () => {
     });
 
     it('reveals a row outside the mounted window before moving focus to it', async () => {
-        const {host} = await mountThumbnails({
+        const { host } = await mountThumbnails({
             currentPage: 3,
             selectedPages: [],
             totalPages: 300,

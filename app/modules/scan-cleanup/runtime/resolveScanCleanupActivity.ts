@@ -112,7 +112,7 @@ function stepViews<TStep extends TScanCleanupActivityStep>(
     return ids.map((id) => ({
         id,
         state: states[id],
-        ...(counts[id] === undefined ? {} : {count: counts[id]}),
+        ...(counts[id] === undefined ? {} : { count: counts[id] }),
     }));
 }
 
@@ -144,12 +144,12 @@ function resolveAnalysis(detection: IScanCleanupDetectionActivityInput, queuedRu
         run: queuedRun,
         queuedRun,
         phase: 'analyze' as const,
-        ...(progress?.etaSeconds === undefined || verdictsComplete ? {} : {etaSeconds: progress.etaSeconds}),
+        ...(progress?.etaSeconds === undefined || verdictsComplete ? {} : { etaSeconds: progress.etaSeconds }),
         ...(progress?.activeSubPageStage === undefined ||
         queued ||
         (verdictsComplete && !(progress.activePageNumbers && progress.activePageNumbers.length > 0))
             ? {}
-            : {activeSubPageStage: progress.activeSubPageStage}),
+            : { activeSubPageStage: progress.activeSubPageStage }),
     };
     if (queued) {
         return {
@@ -197,7 +197,7 @@ function resolveAnalysis(detection: IScanCleanupDetectionActivityInput, queuedRu
                 {
                     read: readCount,
                     detect: analyzedCount,
-                    ...(recheckCount === null ? {} : {compare: recheckCount}),
+                    ...(recheckCount === null ? {} : { compare: recheckCount }),
                 },
             ),
         };
@@ -219,7 +219,7 @@ function resolveAnalysis(detection: IScanCleanupDetectionActivityInput, queuedRu
                     detect: 'waiting',
                     compare: 'waiting',
                 },
-                {read: readCount},
+                { read: readCount },
             ),
         };
     }
@@ -283,10 +283,10 @@ export function resolveScanCleanupRunActivity(run: IScanCleanupRunActivityInput)
         detail,
         count: cleanCount,
         fraction,
-        ...(progress?.etaSeconds === undefined || step !== 'clean' ? {} : {etaSeconds: progress.etaSeconds}),
+        ...(progress?.etaSeconds === undefined || step !== 'clean' ? {} : { etaSeconds: progress.etaSeconds }),
         ...(progress?.activeSubPageStage === undefined || step !== 'clean' || run.committing || run.starting
             ? {}
-            : {activeSubPageStage: progress.activeSubPageStage}),
+            : { activeSubPageStage: progress.activeSubPageStage }),
         steps: stepViews(
             RUN_STEPS,
             {
@@ -296,8 +296,8 @@ export function resolveScanCleanupRunActivity(run: IScanCleanupRunActivityInput)
                 open: stateAt(3),
             },
             {
-                ...(PREPARE_STAGES.has(stage) && count !== undefined ? {prepare: count} : {}),
-                ...(cleanCount === null ? {} : {clean: cleanCount}),
+                ...(PREPARE_STAGES.has(stage) && count !== undefined ? { prepare: count } : {}),
+                ...(cleanCount === null ? {} : { clean: cleanCount }),
             },
         ),
     };

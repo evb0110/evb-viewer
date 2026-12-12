@@ -1,4 +1,4 @@
-import {existsSync, readdirSync, readFileSync, statSync} from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 const WORKSPACE_FILE_NAME = 'pnpm-workspace.yaml';
@@ -76,7 +76,7 @@ export function parseWorkspacePackagePatterns(sourceText) {
 }
 
 /** @param {{projectRoot?: string}} options @returns {string[]} */
-export function getWorkspacePackagePatterns({projectRoot = process.cwd()} = {}) {
+export function getWorkspacePackagePatterns({ projectRoot = process.cwd() } = {}) {
     const workspaceFilePath = path.join(projectRoot, WORKSPACE_FILE_NAME);
     if (!existsSync(workspaceFilePath)) {
         return isDirectory(path.join(projectRoot, 'packages')) ? [FALLBACK_PACKAGE_PATTERN] : [];
@@ -86,7 +86,7 @@ export function getWorkspacePackagePatterns({projectRoot = process.cwd()} = {}) 
 }
 
 /** @param {string} pattern @param {{projectRoot: string}} options @returns {string[]} */
-function expandWorkspacePattern(pattern, {projectRoot}) {
+function expandWorkspacePattern(pattern, { projectRoot }) {
     const normalizedPattern = normalizeRelativePath(pattern);
     if (normalizedPattern.startsWith('!')) {
         throw new Error(`Unsupported negated workspace package pattern: ${normalizedPattern}`);
@@ -131,21 +131,21 @@ function expandWorkspacePattern(pattern, {projectRoot}) {
 }
 
 /** @param {{includeWorkspaceRoot?: boolean, projectRoot?: string}} options @returns {string[]} */
-export function getWorkspacePackageRoots({includeWorkspaceRoot = false, projectRoot = process.cwd()} = {}) {
-    const patterns = getWorkspacePackagePatterns({projectRoot});
+export function getWorkspacePackageRoots({ includeWorkspaceRoot = false, projectRoot = process.cwd() } = {}) {
+    const patterns = getWorkspacePackagePatterns({ projectRoot });
     const roots = patterns
-        .flatMap((pattern) => expandWorkspacePattern(pattern, {projectRoot}))
+        .flatMap((pattern) => expandWorkspacePattern(pattern, { projectRoot }))
         .filter((root) => includeWorkspaceRoot || root !== '.');
 
     return uniqueOrdered(roots.sort((left, right) => left.localeCompare(right)));
 }
 
 /** @param {{projectRoot?: string}} options @returns {string[]} */
-export function getFocusedArchitectureRoots({projectRoot = process.cwd()} = {}) {
-    return uniqueOrdered([...FOCUSED_ARCHITECTURE_STATIC_ROOTS, ...getWorkspacePackageRoots({projectRoot})]);
+export function getFocusedArchitectureRoots({ projectRoot = process.cwd() } = {}) {
+    return uniqueOrdered([...FOCUSED_ARCHITECTURE_STATIC_ROOTS, ...getWorkspacePackageRoots({ projectRoot })]);
 }
 
 /** @param {{projectRoot?: string}} options @returns {string[]} */
-export function getAllArchitectureRoots({projectRoot = process.cwd()} = {}) {
-    return uniqueOrdered([...ALL_ARCHITECTURE_STATIC_ROOTS, ...getWorkspacePackageRoots({projectRoot})]);
+export function getAllArchitectureRoots({ projectRoot = process.cwd() } = {}) {
+    return uniqueOrdered([...ALL_ARCHITECTURE_STATIC_ROOTS, ...getWorkspacePackageRoots({ projectRoot })]);
 }

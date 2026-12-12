@@ -1,8 +1,8 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as v from 'valibot';
-import {PDF_PAGE_DISPLAY_LIST_SCHEMA, type TPdfPageDisplayList} from '@contracts/pdfPageDisplayList';
-import {paintPdfDisplayList} from '@app/modules/pdf-viewer/runtime/rendering/paintPdfDisplayList';
-import {cast} from '@tests/helpers/cast';
+import { PDF_PAGE_DISPLAY_LIST_SCHEMA, type TPdfPageDisplayList } from '@contracts/pdfPageDisplayList';
+import { paintPdfDisplayList } from '@app/modules/pdf-viewer/runtime/rendering/paintPdfDisplayList';
+import { cast } from '@tests/helpers/cast';
 
 interface IRecordedOp {
     kind: 'fill' | 'stroke' | 'drawImage';
@@ -29,7 +29,7 @@ function createFakeContext(width = 100, height = 100) {
     let dash: number[] = [];
 
     const ctx = {
-        canvas: {width, height},
+        canvas: { width, height },
         globalAlpha: 1,
         globalCompositeOperation: 'source-over' as GlobalCompositeOperation,
         fillStyle: '#000',
@@ -71,7 +71,7 @@ function createFakeContext(width = 100, height = 100) {
         }),
         transform: vi.fn(),
         scale: vi.fn(),
-        getTransform: vi.fn(() => ({a: 1, b: 0, c: 0, d: 1, e: 0, f: 0})),
+        getTransform: vi.fn(() => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 })),
         setLineDash: vi.fn((next: number[]) => {
             dash = [...next];
         }),
@@ -114,7 +114,7 @@ function createFakeContext(width = 100, height = 100) {
         }),
     };
 
-    return {ctx, ops, stack};
+    return { ctx, ops, stack };
 }
 
 describe('PDF_PAGE_DISPLAY_LIST_SCHEMA alpha and blend mode contracts', () => {
@@ -134,26 +134,26 @@ describe('PDF_PAGE_DISPLAY_LIST_SCHEMA alpha and blend mode contracts', () => {
             'exclusion',
         ] as const;
         const commands: TPdfPageDisplayList = [
-            {op: 'setFillAlpha', alpha: 0},
-            {op: 'setStrokeAlpha', alpha: 1},
-            {op: 'setFillAlpha', alpha: 0.35},
-            {op: 'setStrokeAlpha', alpha: 0.85},
-            ...modes.map((mode) => ({op: 'setBlendMode' as const, mode})),
+            { op: 'setFillAlpha', alpha: 0 },
+            { op: 'setStrokeAlpha', alpha: 1 },
+            { op: 'setFillAlpha', alpha: 0.35 },
+            { op: 'setStrokeAlpha', alpha: 0.85 },
+            ...modes.map((mode) => ({ op: 'setBlendMode' as const, mode })),
         ];
         expect(v.safeParse(PDF_PAGE_DISPLAY_LIST_SCHEMA, commands).success).toBe(true);
     });
 
     it('rejects out-of-range alpha, non-finite alpha, and non-separable or unknown blend modes', () => {
         for (const bad of [
-            [{op: 'setFillAlpha', alpha: -0.01}],
-            [{op: 'setFillAlpha', alpha: 1.01}],
-            [{op: 'setStrokeAlpha', alpha: Number.NaN}],
-            [{op: 'setStrokeAlpha', alpha: Number.POSITIVE_INFINITY}],
-            [{op: 'setBlendMode', mode: 'hue'}],
-            [{op: 'setBlendMode', mode: 'saturation'}],
-            [{op: 'setBlendMode', mode: 'color'}],
-            [{op: 'setBlendMode', mode: 'luminosity'}],
-            [{op: 'setBlendMode', mode: 'destination-over'}],
+            [{ op: 'setFillAlpha', alpha: -0.01 }],
+            [{ op: 'setFillAlpha', alpha: 1.01 }],
+            [{ op: 'setStrokeAlpha', alpha: Number.NaN }],
+            [{ op: 'setStrokeAlpha', alpha: Number.POSITIVE_INFINITY }],
+            [{ op: 'setBlendMode', mode: 'hue' }],
+            [{ op: 'setBlendMode', mode: 'saturation' }],
+            [{ op: 'setBlendMode', mode: 'color' }],
+            [{ op: 'setBlendMode', mode: 'luminosity' }],
+            [{ op: 'setBlendMode', mode: 'destination-over' }],
         ]) {
             expect(v.safeParse(PDF_PAGE_DISPLAY_LIST_SCHEMA, bad).success).toBe(false);
         }
@@ -169,31 +169,31 @@ describe('paintPdfDisplayList separate fill/stroke alpha and isolated blend back
         const offscreenCtor = vi.fn();
         vi.stubGlobal('OffscreenCanvas', offscreenCtor);
 
-        const {ctx, ops, stack} = createFakeContext();
+        const { ctx, ops, stack } = createFakeContext();
         const commands: TPdfPageDisplayList = [
-            {op: 'setFillColor', rgb: [255, 0, 0]},
-            {op: 'setStrokeColor', rgb: [0, 0, 255]},
-            {op: 'setFillAlpha', alpha: 0.25},
-            {op: 'setStrokeAlpha', alpha: 0.75},
+            { op: 'setFillColor', rgb: [255, 0, 0] },
+            { op: 'setStrokeColor', rgb: [0, 0, 255] },
+            { op: 'setFillAlpha', alpha: 0.25 },
+            { op: 'setStrokeAlpha', alpha: 0.75 },
             {
                 op: 'paint',
-                path: {ops: [3], coords: [10, 10, 40, 40]},
+                path: { ops: [3], coords: [10, 10, 40, 40] },
                 fill: 'nonzero',
                 stroke: true,
             },
-            {op: 'save'},
-            {op: 'setFillAlpha', alpha: 0.5},
-            {op: 'setStrokeAlpha', alpha: 0.9},
+            { op: 'save' },
+            { op: 'setFillAlpha', alpha: 0.5 },
+            { op: 'setStrokeAlpha', alpha: 0.9 },
             {
                 op: 'paint',
-                path: {ops: [3], coords: [20, 20, 20, 20]},
+                path: { ops: [3], coords: [20, 20, 20, 20] },
                 fill: 'nonzero',
                 stroke: true,
             },
-            {op: 'restore'},
+            { op: 'restore' },
             {
                 op: 'paint',
-                path: {ops: [3], coords: [50, 50, 10, 10]},
+                path: { ops: [3], coords: [50, 50, 10, 10] },
                 fill: 'nonzero',
                 stroke: true,
             },
@@ -251,7 +251,7 @@ describe('paintPdfDisplayList separate fill/stroke alpha and isolated blend back
 
     it('routes non-normal blend modes through an isolated transparent OffscreenCanvas layer and composites onto white once', () => {
         const layerTarget = createFakeContext(120, 80);
-        const createdLayers: Array<{width: number; height: number; getContext: (type: string) => unknown}> = [];
+        const createdLayers: Array<{ width: number; height: number; getContext: (type: string) => unknown }> = [];
         vi.stubGlobal(
             'OffscreenCanvas',
             class {
@@ -270,13 +270,13 @@ describe('paintPdfDisplayList separate fill/stroke alpha and isolated blend back
 
         const main = createFakeContext(120, 80);
         const commands: TPdfPageDisplayList = [
-            {op: 'setBlendMode', mode: 'difference'},
-            {op: 'setFillColor', rgb: [204, 51, 25]},
-            {op: 'setFillAlpha', alpha: 0.8},
-            {op: 'setStrokeAlpha', alpha: 0.4},
+            { op: 'setBlendMode', mode: 'difference' },
+            { op: 'setFillColor', rgb: [204, 51, 25] },
+            { op: 'setFillAlpha', alpha: 0.8 },
+            { op: 'setStrokeAlpha', alpha: 0.4 },
             {
                 op: 'paint',
-                path: {ops: [3], coords: [10, 10, 60, 40]},
+                path: { ops: [3], coords: [10, 10, 60, 40] },
                 fill: 'nonzero',
                 stroke: true,
             },

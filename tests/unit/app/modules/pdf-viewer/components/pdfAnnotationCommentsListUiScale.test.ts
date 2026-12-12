@@ -2,11 +2,11 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {defineComponent, h, nextTick} from 'vue';
-import {resolveAnnotationCommentRowMetrics} from '@app/modules/pdf-viewer/engine/pdfAnnotationCommentRowMetrics';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
-import {BASE_ROOT_FONT_SIZE_PX} from '@app/utils/rootFontSize';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { defineComponent, h, nextTick } from 'vue';
+import { resolveAnnotationCommentRowMetrics } from '@app/modules/pdf-viewer/engine/pdfAnnotationCommentRowMetrics';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
+import { BASE_ROOT_FONT_SIZE_PX } from '@app/utils/rootFontSize';
 import {
     ANNOTATION_COMMENT_FIXTURE_COUNT,
     applyUiScale,
@@ -20,7 +20,7 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
         t: (key: string) => key,
-        locale: {value: 'en'},
+        locale: { value: 'en' },
     }),
 }));
 
@@ -29,7 +29,7 @@ function stub(marker: string) {
         default: defineComponent({
             inheritAttrs: false,
             setup:
-                (_props, {attrs}) =>
+                (_props, { attrs }) =>
                 () =>
                     h('div', {
                         ...attrs,
@@ -52,7 +52,7 @@ afterEach(() => {
  * this spec mocked above pins the whole label without restating either the mock's
  * output or a shipped translation.
  */
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 function expectedPageLabel(rowIndex: number) {
     return `${t('annotations.page')} ${rowIndex + 1}`;
@@ -97,7 +97,7 @@ async function waitForRenderedStride(host: HTMLElement, expectedStridePx: number
 describe('annotation comments list under UI scaling', () => {
     it('keeps the same comment at the top of the viewport when the UI scale changes', async () => {
         applyUiScale(1);
-        const {container, host, scrollTo} = mountAnnotationCommentsList();
+        const { container, host, scrollTo } = mountAnnotationCommentsList();
         await nextTick();
 
         const before = resolveAnnotationCommentRowMetrics(BASE_ROOT_FONT_SIZE_PX);

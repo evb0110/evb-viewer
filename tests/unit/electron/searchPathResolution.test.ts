@@ -1,6 +1,6 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {cast} from '@tests/helpers/cast';
-import type {IOpenDocument} from '@electron/file-access/documentStore';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { cast } from '@tests/helpers/cast';
+import type { IOpenDocument } from '@electron/file-access/documentStore';
 
 const mocks = vi.hoisted(() => ({
     app: {
@@ -13,17 +13,17 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({
     app: mocks.app,
-    ipcMain: {handle: vi.fn()},
-    webContents: {fromId: vi.fn(() => null)},
+    ipcMain: { handle: vi.fn() },
+    webContents: { fromId: vi.fn(() => null) },
 }));
 
-vi.mock('@electron/utils/pathValidator', () => ({resolveAllowedReadPath: mocks.resolveAllowedReadPath}));
+vi.mock('@electron/utils/pathValidator', () => ({ resolveAllowedReadPath: mocks.resolveAllowedReadPath }));
 
 // The service resolves the request's document and reports what it admitted.
 vi.mock('@electron/features/search/main/searchService', () => ({
     searchPathDeniedError: () => new Error('SEARCH_PATH_DENIED'),
     createSearchService: () => ({
-        async run(_context: unknown, request: {resolveDocument: (signal: AbortSignal) => Promise<{documentRevision: string}>}) {
+        async run(_context: unknown, request: { resolveDocument: (signal: AbortSignal) => Promise<{ documentRevision: string }> }) {
             return (await request.resolveDocument(new AbortController().signal)).documentRevision;
         },
     }),
@@ -32,7 +32,7 @@ vi.mock('@electron/features/search/main/searchService', () => ({
 vi.mock('@electron/file-access/documentStore', async (importOriginal) => ({
     ...(await importOriginal<Record<string, unknown>>()),
     findWorkingCopyPathByOriginalPath: mocks.findWorkingCopyPathByOriginalPath,
-    ensureWorkingCopyMaterialized: async (path: string) => ({physicalWorkingCopyPath: path}),
+    ensureWorkingCopyMaterialized: async (path: string) => ({ physicalWorkingCopyPath: path }),
 }));
 
 const STORE_ROOT = '/tmp/evb-search-store';
@@ -41,7 +41,7 @@ const STORE_ROOT = '/tmp/evb-search-store';
 function documentEntry(path: string, ownerWebContentsId: number) {
     return cast<IOpenDocument>({
         ref: path,
-        doc: {id: path.split('/').at(-2)},
+        doc: { id: path.split('/').at(-2) },
         ownerWebContentsId,
         registrationId: 1,
         role: 'current',
@@ -57,12 +57,12 @@ describe('resolveSearchablePdfPath', () => {
     it("refuses to search another window's working copy, whatever revision it names", async () => {
         const path = `${STORE_ROOT}/documents/victim/document.pdf`;
         mocks.resolveAllowedReadPath.mockResolvedValue(path);
-        const {openDocuments: workingCopyMap, setDocumentStoreRootForTests} = await import('@electron/file-access/documentStore');
+        const { openDocuments: workingCopyMap, setDocumentStoreRootForTests } = await import('@electron/file-access/documentStore');
         await setDocumentStoreRootForTests(STORE_ROOT);
         workingCopyMap.set(path, documentEntry(path, 222));
         try {
-            const {prepareSearchMainBindings} = await import('@electron/features/search/main/ipc');
-            const {SEARCH_PLATFORM_FEATURE} = await import('@contracts/searchPlatformFeature');
+            const { prepareSearchMainBindings } = await import('@electron/features/search/main/ipc');
+            const { SEARCH_PLATFORM_FEATURE } = await import('@contracts/searchPlatformFeature');
             const [request] = SEARCH_PLATFORM_FEATURE.ipcCodecs['pdf:search'].decodeArgs([
                 {
                     pdfPath: path,
@@ -73,7 +73,7 @@ describe('resolveSearchablePdfPath', () => {
             const search = (senderId: number) =>
                 prepareSearchMainBindings().run(
                     cast({
-                        sender: {id: senderId},
+                        sender: { id: senderId },
                         senderId,
                     }),
                     request,
@@ -89,11 +89,11 @@ describe('resolveSearchablePdfPath', () => {
     it('refuses to search a retired copy kept in quarantine, but not an open one', async () => {
         const path = `${STORE_ROOT}/documents/retired/document.pdf`;
         mocks.resolveAllowedReadPath.mockResolvedValue(path);
-        const {openDocuments: workingCopyMap, setDocumentStoreRootForTests} = await import('@electron/file-access/documentStore');
+        const { openDocuments: workingCopyMap, setDocumentStoreRootForTests } = await import('@electron/file-access/documentStore');
         await setDocumentStoreRootForTests(STORE_ROOT);
-        const {clearWorkingCopyQuarantinesForTests, quarantineWorkingCopy} = await import('@electron/file-access/workingCopyQuarantine');
-        const {prepareSearchMainBindings} = await import('@electron/features/search/main/ipc');
-        const {SEARCH_PLATFORM_FEATURE} = await import('@contracts/searchPlatformFeature');
+        const { clearWorkingCopyQuarantinesForTests, quarantineWorkingCopy } = await import('@electron/file-access/workingCopyQuarantine');
+        const { prepareSearchMainBindings } = await import('@electron/features/search/main/ipc');
+        const { SEARCH_PLATFORM_FEATURE } = await import('@contracts/searchPlatformFeature');
         const [request] = SEARCH_PLATFORM_FEATURE.ipcCodecs['pdf:search'].decodeArgs([
             {
                 pdfPath: path,
@@ -104,7 +104,7 @@ describe('resolveSearchablePdfPath', () => {
         const search = (senderId: number) =>
             prepareSearchMainBindings().run(
                 cast({
-                    sender: {id: senderId},
+                    sender: { id: senderId },
                     senderId,
                 }),
                 request,

@@ -1,10 +1,10 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {requireEpochMs} from '@contracts/timestamps';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { requireEpochMs } from '@contracts/timestamps';
 
-const mocks = vi.hoisted(() => ({browserLogger: {error: vi.fn()}}));
+const mocks = vi.hoisted(() => ({ browserLogger: { error: vi.fn() } }));
 
-vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: mocks.browserLogger}));
+vi.mock('@app/utils/browserLogger', () => ({ BrowserLogger: mocks.browserLogger }));
 
 function createFailure(eventId: string): FailureReceipt {
     return {
@@ -33,7 +33,7 @@ describe('renderer bootstrap failure ownership', () => {
     });
 
     it('reuses one receipt and presentation for the same closed bootstrap key', async () => {
-        const {getOrCaptureRendererBootstrapFailure} = await import('@app/utils/getOrCaptureRendererBootstrapFailure');
+        const { getOrCaptureRendererBootstrapFailure } = await import('@app/utils/getOrCaptureRendererBootstrapFailure');
 
         const first = getOrCaptureRendererBootstrapFailure(createOptions('electron-preload-bridge'));
         const second = getOrCaptureRendererBootstrapFailure({

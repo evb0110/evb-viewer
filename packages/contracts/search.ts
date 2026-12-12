@@ -1,9 +1,9 @@
-import {parsePageNumber} from '@contracts/pageNumbers';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {parseRequestId, requireRequestId, type IOcrWord, type TRequestId} from '@contracts/shared';
-import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import {findSerializableErrorEnvelope, SERIALIZABLE_ERROR_ENVELOPE_SCHEMA} from '@contracts/serializableError';
-import {isEpochMs, type TEpochMs} from '@contracts/timestamps';
+import { parsePageNumber } from '@contracts/pageNumbers';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { parseRequestId, requireRequestId, type IOcrWord, type TRequestId } from '@contracts/shared';
+import { parseDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
+import { findSerializableErrorEnvelope, SERIALIZABLE_ERROR_ENVELOPE_SCHEMA } from '@contracts/serializableError';
+import { isEpochMs, type TEpochMs } from '@contracts/timestamps';
 import * as v from 'valibot';
 
 /** Shared user-visible search limits. Keep every runtime on these values. */
@@ -96,10 +96,10 @@ export const pdfSearchResultSchema = v.pipe(
         startOffset: value.startOffset,
         endOffset: value.endOffset,
         excerpt: value.excerpt,
-        ...(value.words === undefined ? {} : {words: value.words}),
-        ...(value.pageWidth === undefined ? {} : {pageWidth: value.pageWidth}),
-        ...(value.pageHeight === undefined ? {} : {pageHeight: value.pageHeight}),
-        ...(value.rotation === undefined ? {} : {rotation: value.rotation}),
+        ...(value.words === undefined ? {} : { words: value.words }),
+        ...(value.pageWidth === undefined ? {} : { pageWidth: value.pageWidth }),
+        ...(value.pageHeight === undefined ? {} : { pageHeight: value.pageHeight }),
+        ...(value.rotation === undefined ? {} : { rotation: value.rotation }),
     })),
 );
 export type IPdfSearchResult = v.InferOutput<typeof pdfSearchResultSchema>;
@@ -121,7 +121,7 @@ export const SEARCH_INDEX_COVERAGE_SCHEMA = v.pipe(
         missingTextPageSample: v.array(v.pipe(count, v.minValue(1))),
     }),
     v.check(
-        ({pageCount, pagesScanned, pagesWritten, truncated, missingTextPageSample}) =>
+        ({ pageCount, pagesScanned, pagesWritten, truncated, missingTextPageSample }) =>
             pagesWritten <= pagesScanned &&
             pagesScanned <= pageCount &&
             (!truncated || pagesScanned < pageCount) &&
@@ -145,24 +145,24 @@ export const pdfSearchResponseSchema = v.pipe(
     v.transform((value) => ({
         results: value.results,
         truncated: value.truncated,
-        ...(value.coverage === undefined ? {} : {coverage: value.coverage}),
-        ...(value.canceled === undefined ? {} : {canceled: value.canceled}),
+        ...(value.coverage === undefined ? {} : { coverage: value.coverage }),
+        ...(value.canceled === undefined ? {} : { canceled: value.canceled }),
     })),
 );
 export type IPdfSearchResponse = v.InferOutput<typeof pdfSearchResponseSchema>;
 
 function decodeExcerpt(value: unknown): IPdfSearchExcerpt | null {
-    const result = v.safeParse(searchExcerptSchema, value, {abortEarly: true});
+    const result = v.safeParse(searchExcerptSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
 function decodeResult(value: unknown, pageCount?: number): IPdfSearchResult | null {
-    const result = v.safeParse(pdfSearchResultSchema, value, {abortEarly: true});
+    const result = v.safeParse(pdfSearchResultSchema, value, { abortEarly: true });
     return result.success && parsePageNumber(result.output.pageNumber, pageCount) !== null ? result.output : null;
 }
 
 function decodeResponse(value: unknown, pageCount?: number): IPdfSearchResponse | null {
-    const result = v.safeParse(pdfSearchResponseSchema, value, {abortEarly: true});
+    const result = v.safeParse(pdfSearchResponseSchema, value, { abortEarly: true });
     return result.success && result.output.results.every((item) => parsePageNumber(item.pageNumber, pageCount) !== null)
         ? result.output
         : null;
@@ -213,22 +213,22 @@ export const pdfSearchProgressSchema = v.pipe(
     v.transform((progress) => ({
         requestId: progress.requestId,
         processed: progress.processed,
-        ...(progress.coverage === undefined ? {} : {coverage: progress.coverage}),
+        ...(progress.coverage === undefined ? {} : { coverage: progress.coverage }),
         total: progress.total,
-        ...(progress.results === undefined ? {} : {results: progress.results}),
+        ...(progress.results === undefined ? {} : { results: progress.results }),
         ...(progress.results === undefined || typeof progress.resultsStartIndex !== 'number'
             ? {}
-            : {resultsStartIndex: progress.resultsStartIndex}),
-        ...(progress.truncated === undefined ? {} : {truncated: progress.truncated}),
-        ...(progress.canceled === undefined ? {} : {canceled: progress.canceled}),
-        ...(progress.status === undefined ? {} : {status: progress.status}),
-        ...(progress.error === undefined ? {} : {error: progress.error}),
+            : { resultsStartIndex: progress.resultsStartIndex }),
+        ...(progress.truncated === undefined ? {} : { truncated: progress.truncated }),
+        ...(progress.canceled === undefined ? {} : { canceled: progress.canceled }),
+        ...(progress.status === undefined ? {} : { status: progress.status }),
+        ...(progress.error === undefined ? {} : { error: progress.error }),
     })),
 );
 export type IPdfSearchProgress = v.InferOutput<typeof pdfSearchProgressSchema>;
 
 function decodeProgress(value: unknown): IPdfSearchProgress | null {
-    const result = v.safeParse(pdfSearchProgressSchema, value, {abortEarly: true});
+    const result = v.safeParse(pdfSearchProgressSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
@@ -262,7 +262,7 @@ export interface ISearchErrorEnvelopeCarrier {
 }
 
 export function isSearchErrorEnvelope(value: unknown): value is ISearchErrorEnvelope {
-    return v.safeParse(SEARCH_ERROR_ENVELOPE_SCHEMA, value, {abortEarly: true}).success;
+    return v.safeParse(SEARCH_ERROR_ENVELOPE_SCHEMA, value, { abortEarly: true }).success;
 }
 
 export function findSearchErrorEnvelope(value: unknown): ISearchErrorEnvelope | null {
@@ -479,10 +479,10 @@ function normalizePdfSearchRequest(raw: v.InferOutput<typeof searchRequestInputS
     return {
         ...normalizePdfSearchWarmIndexRequest(raw),
         query: raw.query,
-        ...(raw.resultOffset === undefined ? {} : {resultOffset: raw.resultOffset}),
-        ...(matchCase === undefined ? {} : {matchCase}),
-        ...(wholeWord === undefined ? {} : {wholeWord}),
-        ...(useRegex === undefined ? {} : {useRegex}),
+        ...(raw.resultOffset === undefined ? {} : { resultOffset: raw.resultOffset }),
+        ...(matchCase === undefined ? {} : { matchCase }),
+        ...(wholeWord === undefined ? {} : { wholeWord }),
+        ...(useRegex === undefined ? {} : { useRegex }),
     };
 }
 
@@ -495,9 +495,9 @@ function normalizePdfSearchWarmIndexRequest(
 
     return {
         pdfPath: normalizeSearchPdfPath(raw.pdfPath),
-        ...(pageCount === undefined ? {} : {pageCount}),
-        ...(requestId === undefined ? {} : {requestId}),
-        ...(documentRevision === undefined ? {} : {documentRevision}),
+        ...(pageCount === undefined ? {} : { pageCount }),
+        ...(requestId === undefined ? {} : { requestId }),
+        ...(documentRevision === undefined ? {} : { documentRevision }),
     };
 }
 
@@ -522,9 +522,9 @@ export type INormalizedPdfSearchRequest = v.InferOutput<typeof pdfSearchRequestS
 export type INormalizedPdfSearchWarmIndexRequest = v.InferOutput<typeof pdfSearchWarmIndexRequestSchema>;
 
 export function normalizePdfSearchRequestPayload(raw: unknown): INormalizedPdfSearchRequest {
-    return v.parse(pdfSearchRequestSchema, raw, {abortEarly: true});
+    return v.parse(pdfSearchRequestSchema, raw, { abortEarly: true });
 }
 
 export function normalizePdfSearchWarmIndexPayload(raw: unknown): INormalizedPdfSearchWarmIndexRequest {
-    return v.parse(pdfSearchWarmIndexRequestSchema, raw, {abortEarly: true});
+    return v.parse(pdfSearchWarmIndexRequestSchema, raw, { abortEarly: true });
 }

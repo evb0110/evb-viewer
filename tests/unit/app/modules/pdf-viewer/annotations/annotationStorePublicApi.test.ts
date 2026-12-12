@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { describe, expect, it } from 'vitest';
+import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
 import {
     asAnnotationId,
     type AnnotationEntity,
@@ -9,9 +9,9 @@ import {
     type ITextBoxEntity,
     type ITextMarkupEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import {
     captureCanonicalAnnotationRecovery,
     restoreCanonicalAnnotationRecovery,
@@ -27,7 +27,7 @@ const rect = {
 
 function base(id: string) {
     return {
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(1),
         revision: 0,
         persistedRevision: -1,
@@ -128,7 +128,7 @@ function legacyVersion1(store: AnnotationStore, drafts: ICanonicalAnnotationReco
     return {
         version: 1 as const,
         annotationMutationGeneration: store.mutationEpoch,
-        entities: store.list({includeDeleted: true}),
+        entities: store.list({ includeDeleted: true }),
         foreign: store.foreign,
         drafts,
     };
@@ -162,7 +162,7 @@ describe('AnnotationStore public API', () => {
         const deleted = source.createNote(note('deleted-note'));
         const save = source.beginSave();
         source.markPersisted(save);
-        source.updateNote(original.identity.id, {contents: 'changed'});
+        source.updateNote(original.identity.id, { contents: 'changed' });
         source.delete(deleted.identity.id);
         const pendingShape = source.createShape(shape('recovery-shape'));
         const recovery = captureCanonicalAnnotationRecovery(source, [
@@ -185,7 +185,7 @@ describe('AnnotationStore public API', () => {
         });
         expect(recovery).not.toHaveProperty('foreign');
         const restored = new AnnotationStore();
-        const read = {...foreign, name: 'parsed-baseline-widget'};
+        const read = { ...foreign, name: 'parsed-baseline-widget' };
         restored.replaceFromDocument(
             [
                 {
@@ -227,7 +227,7 @@ describe('AnnotationStore public API', () => {
     it('replays an undone saved deletion as an annotation of its own, beside an identical one', () => {
         const twin = (id: string, pdfRef: string): INoteEntity => ({
             ...note(id),
-            identity: {id: asAnnotationId(id), pdfRef},
+            identity: { id: asAnnotationId(id), pdfRef },
             persistedRevision: 0,
         });
         const store = new AnnotationStore();
@@ -258,12 +258,12 @@ describe('AnnotationStore public API', () => {
                 return store;
             })(),
         );
-        const corrupt = {...recovery, entities: recovery.entities.map((entity) => ({...entity, contents: null}))};
+        const corrupt = { ...recovery, entities: recovery.entities.map((entity) => ({ ...entity, contents: null })) };
         expect(() => restoreCanonicalAnnotationRecovery(new AnnotationStore(), corrupt)).toThrow('Recovery entity is invalid');
         expect(() =>
             restoreCanonicalAnnotationRecovery(new AnnotationStore(), {
                 ...recovery,
-                entities: recovery.entities.map((entity) => ({...entity, identity: {...entity.identity, pdfRef: 5}})),
+                entities: recovery.entities.map((entity) => ({ ...entity, identity: { ...entity.identity, pdfRef: 5 } })),
             }),
         ).toThrow('Recovery entity is invalid');
     });
@@ -280,7 +280,7 @@ describe('AnnotationStore public API', () => {
                 generation: 3,
             },
         ]);
-        store.updateNote(entity.identity.id, {contents: 'later edit'});
+        store.updateNote(entity.identity.id, { contents: 'later edit' });
         expect(recovery.entities).toEqual([entity]);
         const restored = new AnnotationStore();
         const result = restoreCanonicalAnnotationRecovery(restored, recovery);
@@ -348,7 +348,7 @@ describe('AnnotationStore public API', () => {
                 error: expect.stringContaining('active canonical entity'),
             },
         ]);
-        expect(store.get(entity.identity.id)).toMatchObject({text: 'Text'});
+        expect(store.get(entity.identity.id)).toMatchObject({ text: 'Text' });
     });
 
     describe('drafts captured while a re-read of other bytes was pending', () => {
@@ -397,11 +397,11 @@ describe('AnnotationStore public API', () => {
                 ],
                 'rev-1',
             );
-            captured.updateNote(asAnnotationId('moved-note'), {position: moved});
-            captured.updateNote(asAnnotationId('typed-note'), {contents: 'Typed'});
-            captured.updateNote(asAnnotationId('moved-up-note'), {contents: 'Typed'});
+            captured.updateNote(asAnnotationId('moved-note'), { position: moved });
+            captured.updateNote(asAnnotationId('typed-note'), { contents: 'Typed' });
+            captured.updateNote(asAnnotationId('moved-up-note'), { contents: 'Typed' });
             captured.delete(asAnnotationId('deleted-note'));
-            captured.updateTextBox(asAnnotationId('moved-label'), {rect: moved});
+            captured.updateTextBox(asAnnotationId('moved-label'), { rect: moved });
             const created = captured.createShape(shape('new-shape'));
             const drafts = [editorDraft('label', 0, rect), editorDraft('moved-label', 1, moved)];
             const recovery = captureCanonicalAnnotationRecovery(captured, drafts);
@@ -410,35 +410,35 @@ describe('AnnotationStore public API', () => {
             readInto(
                 recovered,
                 [
-                    ...['saved-note', 'moved-note', 'typed-note', 'deleted-note'].map((id) => ({...note(id), position: rotated})),
-                    {...note('moved-up-note'), position: rotated, pageIndex: requirePageIndex(0)},
-                    {...textBox('label'), rect: rotated, rotation: 90},
-                    {...textBox('moved-label'), rect: rotated, rotation: 90},
+                    ...['saved-note', 'moved-note', 'typed-note', 'deleted-note'].map((id) => ({ ...note(id), position: rotated })),
+                    { ...note('moved-up-note'), position: rotated, pageIndex: requirePageIndex(0) },
+                    { ...textBox('label'), rect: rotated, rotation: 90 },
+                    { ...textBox('moved-label'), rect: rotated, rotation: 90 },
                     // On a page the recovered bytes added after the capture.
-                    {...note('read-only-note'), position: rotated},
+                    { ...note('read-only-note'), position: rotated },
                 ],
                 'rev-2',
                 [foreignFreeText],
             );
-            return {recovery, legacy, recovered, created};
+            return { recovery, legacy, recovered, created };
         }
 
         it('replays a plan taken after the read of the recovered bytes as captured, over that read', () => {
-            const {recovery, recovered} = captureDuringReread();
+            const { recovery, recovered } = captureDuringReread();
             const result = restoreCanonicalAnnotationRecovery(
                 recovered,
-                JSON.parse(JSON.stringify({...recovery, annotationReadRevision: 'rev-2'})),
+                JSON.parse(JSON.stringify({ ...recovery, annotationReadRevision: 'rev-2' })),
             );
 
-            expect(recovered.get(asAnnotationId('saved-note'))).toMatchObject({position: rotated, contents: 'Contents'});
-            expect(recovered.get(asAnnotationId('typed-note'))).toMatchObject({position: rect, contents: 'Typed'});
+            expect(recovered.get(asAnnotationId('saved-note'))).toMatchObject({ position: rotated, contents: 'Contents' });
+            expect(recovered.get(asAnnotationId('typed-note'))).toMatchObject({ position: rect, contents: 'Typed' });
             expect(recovered.get(asAnnotationId('free-text'))).toBeNull();
             expect(recovered.foreign).toEqual([foreignFreeText]);
-            expect(result.drafts[0]).toMatchObject({text: 'label editor text', geometry: rect});
+            expect(result.drafts[0]).toMatchObject({ text: 'label editor text', geometry: rect });
         });
 
         it('records the revision of the read the plan holds, and only the annotations it changes or drafts name', () => {
-            const {recovery} = captureDuringReread();
+            const { recovery } = captureDuringReread();
             expect(recovery.entities.map((entity) => entity.identity.id)).toEqual([
                 'moved-note',
                 'typed-note',
@@ -462,17 +462,17 @@ describe('AnnotationStore public API', () => {
         });
 
         it("keeps the fields the user changed and takes the read's position and page for the others", () => {
-            const {recovery, recovered} = captureDuringReread();
+            const { recovery, recovered } = captureDuringReread();
             restoreCanonicalAnnotationRecovery(recovered, recovery);
 
-            expect(recovered.get(asAnnotationId('typed-note'))).toMatchObject({position: rotated, pageIndex: 1, contents: 'Typed'});
-            expect(recovered.get(asAnnotationId('moved-up-note'))).toMatchObject({position: rotated, pageIndex: 0, contents: 'Typed'});
-            expect(recovered.get(asAnnotationId('deleted-note'))).toMatchObject({position: rotated, deleted: true});
+            expect(recovered.get(asAnnotationId('typed-note'))).toMatchObject({ position: rotated, pageIndex: 1, contents: 'Typed' });
+            expect(recovered.get(asAnnotationId('moved-up-note'))).toMatchObject({ position: rotated, pageIndex: 0, contents: 'Typed' });
+            expect(recovered.get(asAnnotationId('deleted-note'))).toMatchObject({ position: rotated, deleted: true });
             expect(recovered.hasChangesSinceSavedBaseline('note')).toBe(true);
         });
 
         it('keeps moved geometry when the app stops again before the restored read is recorded', () => {
-            const {recovery} = captureDuringReread();
+            const { recovery } = captureDuringReread();
             const readOfSameBytes = () => {
                 const store = new AnnotationStore();
                 readInto(
@@ -487,28 +487,28 @@ describe('AnnotationStore public API', () => {
             const secondRestore = readOfSameBytes();
             restoreCanonicalAnnotationRecovery(secondRestore, captureCanonicalAnnotationRecovery(firstRestore));
 
-            expect(secondRestore.get(asAnnotationId('moved-note'))).toMatchObject({position: moved});
-            expect(secondRestore.get(asAnnotationId('moved-label'))).toMatchObject({rect: moved});
-            expect(secondRestore.get(asAnnotationId('saved-note'))).toMatchObject({position: rect});
-            expect(secondRestore.get(asAnnotationId('typed-note'))).toMatchObject({position: rect, contents: 'Typed'});
+            expect(secondRestore.get(asAnnotationId('moved-note'))).toMatchObject({ position: moved });
+            expect(secondRestore.get(asAnnotationId('moved-label'))).toMatchObject({ rect: moved });
+            expect(secondRestore.get(asAnnotationId('saved-note'))).toMatchObject({ position: rect });
+            expect(secondRestore.get(asAnnotationId('typed-note'))).toMatchObject({ position: rect, contents: 'Typed' });
         });
 
         it('restores an edit beside an unchanged imported annotation named like an object property', () => {
             const notes = [note('constructor'), note('edited-note')];
             const captured = new AnnotationStore();
             readInto(captured, notes, 'rev-1');
-            captured.updateNote(asAnnotationId('edited-note'), {contents: 'Typed'});
+            captured.updateNote(asAnnotationId('edited-note'), { contents: 'Typed' });
             const recovery = JSON.parse(JSON.stringify(captureCanonicalAnnotationRecovery(captured)));
             const recovered = new AnnotationStore();
             readInto(
                 recovered,
-                notes.map((entry) => ({...entry, position: rotated})),
+                notes.map((entry) => ({ ...entry, position: rotated })),
                 'rev-2',
             );
             restoreCanonicalAnnotationRecovery(recovered, recovery);
 
-            expect(recovered.get(asAnnotationId('edited-note'))).toMatchObject({contents: 'Typed', position: rotated});
-            expect(recovered.get(asAnnotationId('constructor'))).toMatchObject({contents: 'Contents', position: rotated});
+            expect(recovered.get(asAnnotationId('edited-note'))).toMatchObject({ contents: 'Typed', position: rotated });
+            expect(recovered.get(asAnnotationId('constructor'))).toMatchObject({ contents: 'Contents', position: rotated });
         });
     });
 
@@ -517,11 +517,11 @@ describe('AnnotationStore public API', () => {
         // reordered bytes names the same PDF object anew.
         const onPage = (id: string, pageIndex: number): INoteEntity => ({
             ...note(id),
-            identity: {id: asAnnotationId(id), pdfRef: '5 0 R'},
+            identity: { id: asAnnotationId(id), pdfRef: '5 0 R' },
             pageIndex: requirePageIndex(pageIndex),
         });
 
-        const swapPages = {previousPageCount: 2, pages: [{fromPageNumber: 2}, {fromPageNumber: 1}]};
+        const swapPages = { previousPageCount: 2, pages: [{ fromPageNumber: 2 }, { fromPageNumber: 1 }] };
         const noteDraft = (store: AnnotationStore) => ({
             annotationId: asAnnotationId('first-read-id'),
             kind: 'note' as const,
@@ -540,7 +540,7 @@ describe('AnnotationStore public API', () => {
             const recovery = JSON.parse(JSON.stringify(captureCanonicalAnnotationRecovery(live, [noteDraft(live)])));
             const recovered = new AnnotationStore();
             readInto(recovered, [onPage('reordered-read-id', 0)], 'rev-2');
-            return {live, recovery, recovered};
+            return { live, recovery, recovered };
         }
 
         it.each([
@@ -548,13 +548,13 @@ describe('AnnotationStore public API', () => {
             ['after the re-read', true, 2],
             ['after the re-read, from version 1', true, 1],
         ])('keeps a committed edit and a deletion through a reorder whose crash came %s', (_label, rereadLanded, version) => {
-            const edited = reorder((store) => store.updateNote(asAnnotationId('first-read-id'), {contents: 'Committed'}), rereadLanded);
+            const edited = reorder((store) => store.updateNote(asAnnotationId('first-read-id'), { contents: 'Committed' }), rereadLanded);
             restoreCanonicalAnnotationRecovery(
                 edited.recovered,
                 version === 1 ? legacyVersion1(edited.live, edited.recovery.drafts) : edited.recovery,
             );
-            expect(edited.recovered.list({includeDeleted: true})).toEqual([
-                expect.objectContaining({identity: {id: 'reordered-read-id', pdfRef: '5 0 R'}, pageIndex: 0, contents: 'Committed'}),
+            expect(edited.recovered.list({ includeDeleted: true })).toEqual([
+                expect.objectContaining({ identity: { id: 'reordered-read-id', pdfRef: '5 0 R' }, pageIndex: 0, contents: 'Committed' }),
             ]);
             expect(edited.recovered.hasChangesSinceSavedBaseline('note')).toBe(true);
 
@@ -563,25 +563,25 @@ describe('AnnotationStore public API', () => {
                 return;
             }
             const deleted = reorder((store) => store.delete(asAnnotationId('first-read-id')), rereadLanded);
-            restoreCanonicalAnnotationRecovery(deleted.recovered, {...deleted.recovery, drafts: []});
+            restoreCanonicalAnnotationRecovery(deleted.recovered, { ...deleted.recovery, drafts: [] });
             expect(deleted.recovered.list()).toEqual([]);
             expect(deleted.recovered.dirtyEntities()).toEqual([
-                expect.objectContaining({identity: {id: 'reordered-read-id', pdfRef: '5 0 R'}, deleted: true}),
+                expect.objectContaining({ identity: { id: 'reordered-read-id', pdfRef: '5 0 R' }, deleted: true }),
             ]);
         });
 
         it("takes the recovered read's page for an edited note captured on the page it left", () => {
             const live = new AnnotationStore();
             readInto(live, [onPage('first-read-id', 1)], 'rev-1');
-            live.updateNote(asAnnotationId('first-read-id'), {contents: 'Committed'});
+            live.updateNote(asAnnotationId('first-read-id'), { contents: 'Committed' });
             const recovery = JSON.parse(JSON.stringify(captureCanonicalAnnotationRecovery(live)));
             const recovered = new AnnotationStore();
             readInto(recovered, [onPage('reordered-read-id', 0)], 'rev-2');
             restoreCanonicalAnnotationRecovery(recovered, recovery);
 
-            expect(recovery.entities[0]).toMatchObject({pageIndex: 1});
-            expect(recovered.list({includeDeleted: true})).toEqual([
-                expect.objectContaining({identity: {id: 'reordered-read-id', pdfRef: '5 0 R'}, pageIndex: 0, contents: 'Committed'}),
+            expect(recovery.entities[0]).toMatchObject({ pageIndex: 1 });
+            expect(recovered.list({ includeDeleted: true })).toEqual([
+                expect.objectContaining({ identity: { id: 'reordered-read-id', pdfRef: '5 0 R' }, pageIndex: 0, contents: 'Committed' }),
             ]);
         });
     });
@@ -591,13 +591,13 @@ describe('AnnotationStore public API', () => {
         // note A's object 5 0 R, and A becomes 6 0 R. Neither has /NM, so the parser names both anew.
         const noteAt = (id: string, pdfRef: string, pageIndex: number, contents: string): INoteEntity => ({
             ...note(id),
-            identity: {id: asAnnotationId(id), pdfRef},
+            identity: { id: asAnnotationId(id), pdfRef },
             pageIndex: requirePageIndex(pageIndex),
             contents,
         });
         const firstRead = [noteAt('a-first', '5 0 R', 0, 'A text'), noteAt('b-first', '9 0 R', 2, 'B text')];
         const reorderedRead = [noteAt('b-second', '5 0 R', 1, 'B text'), noteAt('a-second', '6 0 R', 2, 'A text')];
-        const moveFirstPageLast = {previousPageCount: 3, pages: [{fromPageNumber: 2}, {fromPageNumber: 3}, {fromPageNumber: 1}]};
+        const moveFirstPageLast = { previousPageCount: 3, pages: [{ fromPageNumber: 2 }, { fromPageNumber: 3 }, { fromPageNumber: 1 }] };
         function liveStore(edit: (store: AnnotationStore) => void = () => {}) {
             const store = new AnnotationStore();
             readInto(store, firstRead, 'rev-1');
@@ -607,7 +607,7 @@ describe('AnnotationStore public API', () => {
         }
         const summary = (store: AnnotationStore) =>
             store
-                .list({includeDeleted: true})
+                .list({ includeDeleted: true })
                 .map((entity) => [
                     entity.identity.id,
                     entity.identity.pdfRef,
@@ -631,7 +631,7 @@ describe('AnnotationStore public API', () => {
         );
 
         it('merges a note edited while the read was pending into its own object', () => {
-            const store = liveStore((live) => live.updateNote(asAnnotationId('a-first'), {contents: 'A edited'}));
+            const store = liveStore((live) => live.updateNote(asAnnotationId('a-first'), { contents: 'A edited' }));
             readInto(store, reorderedRead, 'rev-2', [], true);
 
             expect(summary(store)).toEqual([
@@ -641,7 +641,7 @@ describe('AnnotationStore public API', () => {
         });
 
         it("keeps an edit off the annotation a reorder gave the edited one's id", () => {
-            const live = liveStore((store) => store.updateNote(asAnnotationId('a-first'), {contents: 'A edited'}));
+            const live = liveStore((store) => store.updateNote(asAnnotationId('a-first'), { contents: 'A edited' }));
             const recovery = JSON.parse(JSON.stringify(captureCanonicalAnnotationRecovery(live)));
             const recovered = new AnnotationStore();
             // The new read names note B by note A's minted id.
@@ -658,8 +658,8 @@ describe('AnnotationStore public API', () => {
             const stacked = [noteAt('a-first', '5 0 R', 1, 'A text'), noteAt('b-first', '6 0 R', 1, 'B text')];
             const live = new AnnotationStore();
             readInto(live, stacked, 'rev-1');
-            live.remapPages({previousPageCount: 2, pages: [{fromPageNumber: 2}, {fromPageNumber: 1}]});
-            live.updateNote(asAnnotationId('a-first'), {contents: 'A edited'});
+            live.remapPages({ previousPageCount: 2, pages: [{ fromPageNumber: 2 }, { fromPageNumber: 1 }] });
+            live.updateNote(asAnnotationId('a-first'), { contents: 'A edited' });
             const recovery = JSON.parse(JSON.stringify(captureCanonicalAnnotationRecovery(live)));
             const recovered = new AnnotationStore();
             readInto(recovered, [noteAt('b-second', '3 0 R', 0, 'B text'), noteAt('a-second', '4 0 R', 0, 'A text')], 'rev-2');
@@ -673,10 +673,10 @@ describe('AnnotationStore public API', () => {
         });
 
         it('binds an edited annotation without a ref that a new read of the same bytes names anew', () => {
-            const unbound = (id: string, contents: string): INoteEntity => ({...note(id), contents, persistedRevision: 0});
+            const unbound = (id: string, contents: string): INoteEntity => ({ ...note(id), contents, persistedRevision: 0 });
             const live = new AnnotationStore();
             readInto(live, [unbound('x-first', 'X text'), unbound('y-first', 'Y text')], 'rev-1');
-            live.updateNote(asAnnotationId('x-first'), {contents: 'X edited'});
+            live.updateNote(asAnnotationId('x-first'), { contents: 'X edited' });
             const recovery = JSON.parse(JSON.stringify(captureCanonicalAnnotationRecovery(live)));
             const recovered = new AnnotationStore();
             readInto(recovered, [unbound('y-second', 'Y text'), unbound('x-second', 'X text')], 'rev-1');
@@ -697,7 +697,7 @@ describe('AnnotationStore public API', () => {
             const store = new AnnotationStore();
             readInto(store, [noteAt('minted-a', '5 0 R', 0, 'A text')], 'rev-1');
             // A page inserted before page one: its note takes A's old page and object, and so A's minted id.
-            store.remapPages({previousPageCount: 1, pages: [{insertedId: 'inserted-page'}, {fromPageNumber: 1}]});
+            store.remapPages({ previousPageCount: 1, pages: [{ insertedId: 'inserted-page' }, { fromPageNumber: 1 }] });
             readInto(store, [noteAt('minted-a', '5 0 R', 0, 'Inserted'), noteAt('minted-moved', '7 0 R', 1, 'A text')], 'rev-2', [], true);
 
             const notes = store.list().map((entity) => [entity.identity.pdfRef, entity.pageIndex, (entity as INoteEntity).contents]);
@@ -705,20 +705,20 @@ describe('AnnotationStore public API', () => {
                 ['5 0 R', 0, 'Inserted'],
                 ['7 0 R', 1, 'A text'],
             ]);
-            expect(store.get(asAnnotationId('minted-a'))).toMatchObject({contents: 'A text', identity: {pdfRef: '7 0 R'}});
+            expect(store.get(asAnnotationId('minted-a'))).toMatchObject({ contents: 'A text', identity: { pdfRef: '7 0 R' } });
         });
 
         it('leaves notes the working bytes hold twice unmatched rather than deleting one of them', () => {
             const twin = (id: string, pdfRef: string) => noteAt(id, pdfRef, 1, 'Twin');
             const store = new AnnotationStore();
             readInto(store, [twin('t1-first', '5 0 R'), twin('t2-first', '6 0 R')], 'rev-1');
-            store.remapPages({previousPageCount: 2, pages: [{fromPageNumber: 2}, {fromPageNumber: 1}]});
+            store.remapPages({ previousPageCount: 2, pages: [{ fromPageNumber: 2 }, { fromPageNumber: 1 }] });
             store.delete(asAnnotationId('t1-first'));
             readInto(
                 store,
                 [
-                    {...twin('t-x', '3 0 R'), pageIndex: requirePageIndex(0)},
-                    {...twin('t-y', '4 0 R'), pageIndex: requirePageIndex(0)},
+                    { ...twin('t-x', '3 0 R'), pageIndex: requirePageIndex(0) },
+                    { ...twin('t-y', '4 0 R'), pageIndex: requirePageIndex(0) },
                 ],
                 'rev-2',
                 [],
@@ -745,13 +745,13 @@ describe('AnnotationStore public API', () => {
             const store = new AnnotationStore();
             readInto(
                 store,
-                [{...noteAt('parent-first', '5 0 R', 0, 'Parent'), replies: [reply(7)], recoveryData: 'graph-before'}],
+                [{ ...noteAt('parent-first', '5 0 R', 0, 'Parent'), replies: [reply(7)], recoveryData: 'graph-before' }],
                 'rev-1',
             );
-            store.remapPages({previousPageCount: 2, pages: [{fromPageNumber: 2}, {fromPageNumber: 1}]});
-            store.updateNote(asAnnotationId('parent-first'), {contents: 'Parent edited'});
+            store.remapPages({ previousPageCount: 2, pages: [{ fromPageNumber: 2 }, { fromPageNumber: 1 }] });
+            store.updateNote(asAnnotationId('parent-first'), { contents: 'Parent edited' });
             const recovery = JSON.parse(JSON.stringify(captureCanonicalAnnotationRecovery(store)));
-            const reread = {...noteAt('parent-second', '3 0 R', 1, 'Parent'), replies: [reply(4)], recoveryData: 'graph-after'};
+            const reread = { ...noteAt('parent-second', '3 0 R', 1, 'Parent'), replies: [reply(4)], recoveryData: 'graph-after' };
             readInto(store, [reread], 'rev-2', [], true);
             expect(store.get(asAnnotationId('parent-first'))).toMatchObject({
                 contents: 'Parent edited',
@@ -764,7 +764,7 @@ describe('AnnotationStore public API', () => {
             restoreCanonicalAnnotationRecovery(recovered, recovery);
             expect(recovered.list()).toEqual([
                 expect.objectContaining({
-                    identity: {id: 'parent-second', pdfRef: '3 0 R'},
+                    identity: { id: 'parent-second', pdfRef: '3 0 R' },
                     contents: 'Parent edited',
                     replies: [reply(4)],
                     recoveryData: 'graph-after',
@@ -790,13 +790,13 @@ describe('AnnotationStore public API', () => {
                 const recovery = JSON.parse(JSON.stringify(captureCanonicalAnnotationRecovery(live, draft)));
                 const recovered = new AnnotationStore();
                 readInto(recovered, reorderedRead, 'rev-2');
-                return {recovered, result: restoreCanonicalAnnotationRecovery(recovered, recovery)};
+                return { recovered, result: restoreCanonicalAnnotationRecovery(recovered, recovery) };
             }
 
             it("gives a draft typed into note A, in note B's words, to note A and leaves B as read", () => {
-                const {recovered, result} = recoverReordered(() => {}, 'B text');
+                const { recovered, result } = recoverReordered(() => {}, 'B text');
 
-                expect(result.drafts).toEqual([expect.objectContaining({annotationId: 'a-second', text: 'B text'})]);
+                expect(result.drafts).toEqual([expect.objectContaining({ annotationId: 'a-second', text: 'B text' })]);
                 expect(summary(recovered)).toEqual([
                     ['a-second', '6 0 R', 2, false, 'A text'],
                     ['b-second', '5 0 R', 1, false, 'B text'],
@@ -807,7 +807,7 @@ describe('AnnotationStore public API', () => {
                 const twin = (id: string, pdfRef: string, pageIndex: number) => noteAt(id, pdfRef, pageIndex, 'Twin');
                 const live = new AnnotationStore();
                 readInto(live, [twin('t1-first', '5 0 R', 1), twin('t2-first', '6 0 R', 1)], 'rev-1');
-                live.remapPages({previousPageCount: 2, pages: [{fromPageNumber: 2}, {fromPageNumber: 1}]});
+                live.remapPages({ previousPageCount: 2, pages: [{ fromPageNumber: 2 }, { fromPageNumber: 1 }] });
                 const recovery = JSON.parse(
                     JSON.stringify(
                         captureCanonicalAnnotationRecovery(live, [
@@ -826,10 +826,10 @@ describe('AnnotationStore public API', () => {
                 readInto(recovered, reread, 'rev-2');
                 const result = restoreCanonicalAnnotationRecovery(recovered, recovery);
 
-                expect(result.drafts).toEqual([expect.objectContaining({annotationId: 't1-first', text: 'Typed'})]);
-                expect(recovered.get(asAnnotationId('t1-first'))).toMatchObject({identity: {id: 't1-first'}, persistedRevision: -1});
-                expect(recovered.get(asAnnotationId('t-x'))).toEqual(expect.objectContaining({contents: 'Twin', deleted: false}));
-                expect(recovered.get(asAnnotationId('t-y'))).toEqual(expect.objectContaining({contents: 'Twin', deleted: false}));
+                expect(result.drafts).toEqual([expect.objectContaining({ annotationId: 't1-first', text: 'Typed' })]);
+                expect(recovered.get(asAnnotationId('t1-first'))).toMatchObject({ identity: { id: 't1-first' }, persistedRevision: -1 });
+                expect(recovered.get(asAnnotationId('t-x'))).toEqual(expect.objectContaining({ contents: 'Twin', deleted: false }));
+                expect(recovered.get(asAnnotationId('t-y'))).toEqual(expect.objectContaining({ contents: 'Twin', deleted: false }));
             });
         });
     });
@@ -838,15 +838,15 @@ describe('AnnotationStore public API', () => {
         const typed = `Typed${'a'.repeat(60_000)}`;
         // Saved notes, each edited within the note text limit.
         function editedStore(count: number) {
-            const notes = Array.from({length: count}, (_, index) => note(`note-${index}`));
+            const notes = Array.from({ length: count }, (_, index) => note(`note-${index}`));
             const store = new AnnotationStore();
             readInto(store, notes, 'rev-1');
-            notes.forEach((_entry, index) => store.updateNote(asAnnotationId(`note-${index}`), {contents: typed}));
-            return {store, entries: notes};
+            notes.forEach((_entry, index) => store.updateNote(asAnnotationId(`note-${index}`), { contents: typed }));
+            return { store, entries: notes };
         }
 
         it('captures and replays edits past the 4 MiB the drafts once refused', () => {
-            const {store, entries} = editedStore(80);
+            const { store, entries } = editedStore(80);
             const stored = JSON.parse(JSON.stringify(captureCanonicalAnnotationRecovery(store)));
             const recovered = new AnnotationStore();
             readInto(recovered, entries, 'rev-2');
@@ -856,7 +856,7 @@ describe('AnnotationStore public API', () => {
             // Each stays unsaved, so Save writes it.
             for (const id of ['note-0', 'note-79']) {
                 const recoveredNote = recovered.get(asAnnotationId(id));
-                expect(recoveredNote).toMatchObject({contents: typed});
+                expect(recoveredNote).toMatchObject({ contents: typed });
                 expect(recoveredNote!.persistedRevision).toBeLessThan(recoveredNote!.revision);
             }
         });
@@ -868,15 +868,15 @@ describe('AnnotationStore public API', () => {
         create(store, entity);
         const before = store.get(entity.identity.id);
         if (entity.kind === 'text-box') {
-            store.updateTextBox(entity.identity.id, {text: 'Changed'});
+            store.updateTextBox(entity.identity.id, { text: 'Changed' });
         } else if (entity.kind === 'note') {
-            store.updateNote(entity.identity.id, {contents: 'Changed'});
+            store.updateNote(entity.identity.id, { contents: 'Changed' });
         } else if (entity.kind === 'text-markup') {
-            store.updateTextMarkup(entity.identity.id, {contents: 'Changed'});
+            store.updateTextMarkup(entity.identity.id, { contents: 'Changed' });
         } else if (entity.kind === 'placed-image') {
-            store.updatePlacedImage(entity.identity.id, {rotation: 180});
+            store.updatePlacedImage(entity.identity.id, { rotation: 180 });
         } else {
-            store.updateShape(entity.identity.id, {strokeWidth: 4});
+            store.updateShape(entity.identity.id, { strokeWidth: 4 });
         }
         const after = store.get(entity.identity.id);
 
@@ -909,7 +909,7 @@ describe('AnnotationStore public API', () => {
             revision: 2,
         });
         expect(store.redo()).toBe(true);
-        expect(store.get(entity.identity.id)).toMatchObject({deleted: true});
+        expect(store.get(entity.identity.id)).toMatchObject({ deleted: true });
     });
 
     it('keeps a read-only label exactly as its producer wrote it', () => {
@@ -926,7 +926,7 @@ describe('AnnotationStore public API', () => {
             readOnly: true,
         };
         store.import(label);
-        expect(() => store.updateTextBox(label.identity.id, {color: '#f59e0b'})).toThrow('Annotation dashed-label is read-only');
+        expect(() => store.updateTextBox(label.identity.id, { color: '#f59e0b' })).toThrow('Annotation dashed-label is read-only');
         expect(() =>
             store.updateTextBox(label.identity.id, {
                 rect: {

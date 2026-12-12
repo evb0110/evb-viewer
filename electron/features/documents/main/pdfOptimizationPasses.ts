@@ -1,11 +1,11 @@
-import {constants as fsConstants} from 'fs';
-import {open, type FileHandle} from 'fs/promises';
-import {resolve} from 'path';
-import type {IInspectPdfOptimizeReport, IRecompressImagesInstructions} from '@contracts/browserPageOpsWriters';
-import type {IDesktopPageOpsReplyMap, TDesktopPageOpsKind, TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import {runDesktopPageOpsWasm, type IRunDesktopPageOpsWasmOptions} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
-import {captureManagedScratchTerminationProofSink} from '@electron/utils/managedScratchTemp';
+import { constants as fsConstants } from 'fs';
+import { open, type FileHandle } from 'fs/promises';
+import { resolve } from 'path';
+import type { IInspectPdfOptimizeReport, IRecompressImagesInstructions } from '@contracts/browserPageOpsWriters';
+import type { IDesktopPageOpsReplyMap, TDesktopPageOpsKind, TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import { runDesktopPageOpsWasm, type IRunDesktopPageOpsWasmOptions } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public';
+import { captureManagedScratchTerminationProofSink } from '@electron/utils/managedScratchTemp';
 import {
     APPEND_EXTENT_MAX_TAILS,
     AppendExtentError,
@@ -14,7 +14,7 @@ import {
     type IAppendExtentManifest,
     type IExtentSegment,
 } from '@node-runtime/pdfAppendExtents';
-import {MAX_BYTE_RATIO, PDF_OPTIMIZE_PASS_TIMEOUT_MS} from '@pdf-core/pdfOptimization';
+import { MAX_BYTE_RATIO, PDF_OPTIMIZE_PASS_TIMEOUT_MS } from '@pdf-core/pdfOptimization';
 
 /**
  * The page-ops passes of an optimization. The in-place passes rewrite what
@@ -72,7 +72,7 @@ function runPageOpsPass<K extends TDesktopPageOpsKind>(
         timeoutMs: PDF_OPTIMIZE_PASS_TIMEOUT_MS,
         maxResponseBytes: PASS_MAX_RESPONSE_BYTES,
         ...cancellation,
-        ...(scratchProofSink ? {onTerminationProof: scratchProofSink} : {}),
+        ...(scratchProofSink ? { onTerminationProof: scratchProofSink } : {}),
         ...extra,
     });
 }
@@ -92,7 +92,7 @@ export class OptimizeAppendChain {
         private readonly source: IExtentSegment,
         readonly simulateCloneMiss: boolean,
     ) {
-        this.manifest = {segments: [source]};
+        this.manifest = { segments: [source] };
     }
 
     static async open(inputPath: string, simulateCloneMiss: boolean) {
@@ -100,7 +100,7 @@ export class OptimizeAppendChain {
         const handle = await open(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
         try {
             const witness = await readExtentWitnessAsync(path, handle);
-            return new OptimizeAppendChain(handle, {path, witness}, simulateCloneMiss);
+            return new OptimizeAppendChain(handle, { path, witness }, simulateCloneMiss);
         } catch (error) {
             await handle.close();
             throw error;
@@ -123,22 +123,22 @@ export class OptimizeAppendChain {
     /** Runs one append pass on the chain and extends it with what the pass left: a sealed tail, a complete PDF, or nothing. */
     async runPass<K extends 'replacePageImages' | 'recompressImages'>(request: TDesktopPageOpsRequest<K>, cancellation: IPassCancellation) {
         await this.assertSourceUnchanged();
-        const outcome: {sealed: IExtentSegment | null} = {sealed: null};
+        const outcome: { sealed: IExtentSegment | null } = { sealed: null };
         const reply = await runPageOpsPass(request, cancellation, {
             appendExtents: {
                 input: this.manifest,
                 allowTail: this.manifest.segments.length <= APPEND_EXTENT_MAX_TAILS,
-                ...(this.simulateCloneMiss ? {simulateCloneMiss: true} : {}),
+                ...(this.simulateCloneMiss ? { simulateCloneMiss: true } : {}),
                 onSealed: (segment) => {
                     outcome.sealed = segment;
                 },
             },
         });
         if (outcome.sealed !== null) {
-            this.manifest = {segments: [...this.manifest.segments, outcome.sealed]};
+            this.manifest = { segments: [...this.manifest.segments, outcome.sealed] };
         } else if (reply.written) {
             const path = resolve(request.outputPath);
-            this.manifest = {segments: [{path, witness: await readExtentWitnessAsync(path)}]};
+            this.manifest = { segments: [{ path, witness: await readExtentWitnessAsync(path) }] };
         }
         await this.assertSourceUnchanged();
         return reply;
@@ -160,8 +160,8 @@ export async function classifyPageImages(
     lastPage: number,
     cancellation: IPassCancellation,
 ): Promise<Map<number, IClassifiedPage>> {
-    const pages = Array.from({length: lastPage - firstPage + 1}, (_, offset) => firstPage + offset);
-    const report = await runPageOpsPass({kind: 'classifyPageImages', inputPath: input, pages}, cancellation);
+    const pages = Array.from({ length: lastPage - firstPage + 1 }, (_, offset) => firstPage + offset);
+    const report = await runPageOpsPass({ kind: 'classifyPageImages', inputPath: input, pages }, cancellation);
     return new Map(
         report.pages.map((page) => [
             page.pageNumber,
@@ -176,7 +176,7 @@ export async function classifyPageImages(
 
 /** Where the bytes of `input` are and what its images and pages are like. */
 export function inspectPdfOptimize(input: string, cancellation: IPassCancellation): Promise<IInspectPdfOptimizeReport> {
-    return runPageOpsPass({kind: 'inspectPdfOptimize', inputPath: input}, cancellation);
+    return runPageOpsPass({ kind: 'inspectPdfOptimize', inputPath: input }, cancellation);
 }
 
 /**
@@ -197,9 +197,9 @@ export async function replacePageImages(
         kind: 'replacePageImages',
         inputPath: paths.input,
         outputPath: paths.output,
-        instructions: {pages, maxByteRatio: MAX_BYTE_RATIO},
+        instructions: { pages, maxByteRatio: MAX_BYTE_RATIO },
     };
-    const {report} = await (chain ? chain.runPass(request, cancellation) : runPageOpsPass(request, cancellation));
+    const { report } = await (chain ? chain.runPass(request, cancellation) : runPageOpsPass(request, cancellation));
     return report.pages.filter((page) => page.outcome === 'replaced').map((page) => page.pageNumber);
 }
 
@@ -221,6 +221,6 @@ export async function recompressImages(
         outputPath: paths.output,
         instructions,
     };
-    const {report} = await (chain ? chain.runPass(request, cancellation) : runPageOpsPass(request, cancellation));
+    const { report } = await (chain ? chain.runPass(request, cancellation) : runPageOpsPass(request, cancellation));
     return report;
 }

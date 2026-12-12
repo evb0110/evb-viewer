@@ -1,6 +1,6 @@
-import type {Page} from 'puppeteer-core';
-import type {IPdfNavLogEntry, IPdfRenderTraceEntry} from '@contracts/pdfDiagnostics';
-import {PDF_RENDER_TRACE_BUFFER_LIMIT} from '@app/utils/pdfRenderTrace';
+import type { Page } from 'puppeteer-core';
+import type { IPdfNavLogEntry, IPdfRenderTraceEntry } from '@contracts/pdfDiagnostics';
+import { PDF_RENDER_TRACE_BUFFER_LIMIT } from '@app/utils/pdfRenderTrace';
 
 interface IPdfDiagnosticWindow extends Window {
     __clearPdfNavLog?: () => void;
@@ -23,7 +23,7 @@ export interface IPdfDiagnosticSessionOptions {
 
 export async function enablePdfDiagnosticSession(page: Pick<Page, 'evaluate'>, options: IPdfDiagnosticSessionOptions = {}) {
     await page.evaluate(
-        (sessionOptions: IPdfDiagnosticSessionOptions & {renderTraceBufferLimit: number}) => {
+        (sessionOptions: IPdfDiagnosticSessionOptions & { renderTraceBufferLimit: number }) => {
             const diagnosticWindow = window as IPdfDiagnosticWindow;
             const consoleEnabled = sessionOptions.console === true;
             if (sessionOptions.navigation === true) {

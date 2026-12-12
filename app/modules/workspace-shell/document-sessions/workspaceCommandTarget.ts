@@ -1,8 +1,8 @@
-import type {TDocumentBackend, TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TDocumentInstanceId} from '@contracts/documentInstanceId';
-import type {TSessionId} from '@contracts/shared';
-import type {TTabId} from '@contracts/windowTabs';
+import type { TDocumentBackend, TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TDocumentInstanceId } from '@contracts/documentInstanceId';
+import type { TSessionId } from '@contracts/shared';
+import type { TTabId } from '@contracts/windowTabs';
 
 export type TWorkspaceCommandTarget =
     | {

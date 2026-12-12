@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {decodeHostEnvironmentSnapshot, HOST_PLATFORM_FEATURE} from '@contracts/hostPlatformFeature';
+import { describe, expect, it } from 'vitest';
+import { decodeHostEnvironmentSnapshot, HOST_PLATFORM_FEATURE } from '@contracts/hostPlatformFeature';
 import {
     HOST_RASTER_POOL_MAX_BYTES,
     HOST_RASTER_POOL_MIN_BYTES,

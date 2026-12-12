@@ -1,15 +1,15 @@
-import {describe, expect, it, vi} from 'vitest';
-import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { describe, expect, it, vi } from 'vitest';
+import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {
     applyParsedHighlightTextToStore,
     commitPdfAnnotationParseToStore,
     type ICommitPdfAnnotationParseToStoreOptions,
 } from '@app/modules/pdf-viewer/runtime/sessions/commitPdfAnnotationParseToStore';
-import type {ITextMarkupEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import type {IPdfAnnotationParseResult, TPdfAnnotationParseEntity} from '@contracts/pdfAnnotationParseTypes';
+import type { ITextMarkupEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import type { IPdfAnnotationParseResult, TPdfAnnotationParseEntity } from '@contracts/pdfAnnotationParseTypes';
 
 const revisionToken = requireDocumentRevisionToken('drt1:annotation-session-behavior-test');
 
@@ -131,7 +131,7 @@ describe('PDF annotation session behavior', () => {
             selectedTextByPdfRef: new Map([['12 0 R', 'selected text']]),
             parsedEntities,
         });
-        expect(store.get(created.identity.id)).toMatchObject({selectedText: 'selected text'});
+        expect(store.get(created.identity.id)).toMatchObject({ selectedText: 'selected text' });
 
         store.updateTextMarkup(created.identity.id, {
             color: '#00ff00',
@@ -148,13 +148,13 @@ describe('PDF annotation session behavior', () => {
             selectedText: 'selected text',
         });
 
-        store.updateTextMarkup(created.identity.id, {quadPoints: movedQuadPoints});
+        store.updateTextMarkup(created.identity.id, { quadPoints: movedQuadPoints });
         applyParsedHighlightTextToStore({
             targetStore: store,
             selectedTextByPdfRef: new Map([['12 0 R', 'stale text']]),
             parsedEntities,
         });
-        expect(store.get(created.identity.id)).toMatchObject({selectedText: null});
+        expect(store.get(created.identity.id)).toMatchObject({ selectedText: null });
     });
 
     it('commits current writer results and keeps edits made during the parse', () => {
@@ -167,7 +167,7 @@ describe('PDF annotation session behavior', () => {
             {
                 kind: 'text-box',
                 text: 'writer text',
-                identity: {pdfRef: '11 0 R'},
+                identity: { pdfRef: '11 0 R' },
             },
         ]);
         expect(store.foreign).toMatchObject([
@@ -179,7 +179,7 @@ describe('PDF annotation session behavior', () => {
 
         const staleStore = new AnnotationStore();
         const local = staleStore.createTextBox({
-            identity: {id: asAnnotationId('local-text-box')},
+            identity: { id: asAnnotationId('local-text-box') },
             pageIndex: requirePageIndex(0),
             revision: 0,
             persistedRevision: -1,
@@ -199,10 +199,10 @@ describe('PDF annotation session behavior', () => {
             fontSize: 12,
             color: '#336699',
         });
-        staleStore.updateTextBox(local.identity.id, {text: 'local edit'});
+        staleStore.updateTextBox(local.identity.id, { text: 'local edit' });
 
         expect(commitPdfAnnotationParseToStore(commitOptions(staleStore))).toBe(true);
-        expect(staleStore.get(local.identity.id)).toMatchObject({text: 'local edit'});
+        expect(staleStore.get(local.identity.id)).toMatchObject({ text: 'local edit' });
         expect(staleStore.list().map((entity) => entity.kind === 'text-box' && entity.text)).toEqual(['local edit', 'writer text']);
     });
 });

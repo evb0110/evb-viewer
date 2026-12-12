@@ -1,6 +1,6 @@
-import type {IAnnotationCommentSummary, IAnnotationSettings} from '@app/types/annotations';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import {isTextMarkupSubtype} from '@app/services/pdf/annotationSubtype';
+import type { IAnnotationCommentSummary, IAnnotationSettings } from '@app/types/annotations';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import { isTextMarkupSubtype } from '@app/services/pdf/annotationSubtype';
 
 export function getEditedTextMarkupThumbnailComments(comments: readonly IAnnotationCommentSummary[]) {
     return comments.filter(

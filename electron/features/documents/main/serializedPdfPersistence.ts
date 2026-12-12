@@ -1,17 +1,17 @@
-import {createHash, type Hash} from 'node:crypto';
-import {open, rm} from 'fs/promises';
-import type {FileHandle} from 'fs/promises';
-import {isDeepStrictEqual} from 'node:util';
-import type {IpcMainEvent, MessagePortMain, WebContents} from 'electron';
-import {createAbortError} from '@contracts/isAbortError';
-import type {IPdfValidationResult} from '@contracts/pdfConformance';
-import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {createSessionId, parseSessionId, type TSessionId} from '@contracts/shared';
-import type {IPdfSerializedSaveOptions} from '@contracts/electronApiDocuments';
-import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import {createMissingRevisionError, getDocumentMutationErrorPayload, isStaleRevisionError} from '@contracts/documentMutationErrors';
-import {getErrorMessage} from '@contracts/getErrorMessage';
+import { createHash, type Hash } from 'node:crypto';
+import { open, rm } from 'fs/promises';
+import type { FileHandle } from 'fs/promises';
+import { isDeepStrictEqual } from 'node:util';
+import type { IpcMainEvent, MessagePortMain, WebContents } from 'electron';
+import { createAbortError } from '@contracts/isAbortError';
+import type { IPdfValidationResult } from '@contracts/pdfConformance';
+import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { createSessionId, parseSessionId, type TSessionId } from '@contracts/shared';
+import type { IPdfSerializedSaveOptions } from '@contracts/electronApiDocuments';
+import { parseDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
+import { createMissingRevisionError, getDocumentMutationErrorPayload, isStaleRevisionError } from '@contracts/documentMutationErrors';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 import type {
     IBeginSerializedPdfPersistenceResult,
     IPdfPersistenceErrorFrame,
@@ -34,22 +34,22 @@ import {
     isPdfPersistencePreloadToMainPayload,
     normalizePdfPersistencePreloadToMainPayload,
 } from '@contracts/documentPersistenceFrames';
-import {makeSiblingTempPath} from '@electron/utils/atomicReplace';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
-import {syncFileHandleForDurability} from '@electron/utils/syncFileHandleForDurability';
-import {validatePdfFile} from '@electron/features/documents/main/pdfConformance';
-import {allowOpenPath, removeAllowedOpenPath} from '@electron/file-access/openPathCapabilities';
-import {enqueueWorkingCopyMutation} from '@electron/file-access/workingCopyMutationQueue';
+import { makeSiblingTempPath } from '@electron/utils/atomicReplace';
+import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
+import { syncFileHandleForDurability } from '@electron/utils/syncFileHandleForDurability';
+import { validatePdfFile } from '@electron/features/documents/main/pdfConformance';
+import { allowOpenPath, removeAllowedOpenPath } from '@electron/file-access/openPathCapabilities';
+import { enqueueWorkingCopyMutation } from '@electron/file-access/workingCopyMutationQueue';
 import {
     assertQueuedWorkingCopyMutationPreconditions,
     commitDocumentMutation,
     requireOpenDocument,
 } from '@electron/file-access/documentStore';
-import {verifyPdfTempFile} from '@electron/features/documents/main/verifyPdfTempFile';
-import type {IDocumentsSenderIdContext, IDocumentsWebContentsContext} from '@electron/features/documents/documentsContexts';
-import {registerMainOperation, type IRegisteredMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {createTypedStagedArtifact, releaseManagedTempFileHandle} from '@electron/features/documents/main/managedTempFileHandles';
-import {writeFileHandleFully} from '@electron/file-access/writeFileHandleFully';
+import { verifyPdfTempFile } from '@electron/features/documents/main/verifyPdfTempFile';
+import type { IDocumentsSenderIdContext, IDocumentsWebContentsContext } from '@electron/features/documents/documentsContexts';
+import { registerMainOperation, type IRegisteredMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import { createTypedStagedArtifact, releaseManagedTempFileHandle } from '@electron/features/documents/main/managedTempFileHandles';
+import { writeFileHandleFully } from '@electron/file-access/writeFileHandleFully';
 
 function createPdfPersistenceErrorFrame(
     error: unknown,
@@ -76,7 +76,7 @@ function createPdfPersistenceErrorFrame(
         expected: options.expected ?? code === 'STALE_REVISION',
         // Unwrapped in main so preload shows the frame text without a validator.
         error: getDocumentMutationErrorPayload(message)?.message ?? message,
-        ...(options.seq === undefined ? {} : {seq: options.seq}),
+        ...(options.seq === undefined ? {} : { seq: options.seq }),
     };
 }
 
@@ -156,7 +156,7 @@ function requireDocumentRef(value: unknown): TDocumentRef {
 function normalizeExpectedDocumentRevisionToken(workingPath: string, options?: IPdfSerializedSaveOptions | null) {
     const token = options?.expectedDocumentRevisionToken;
     if (token === undefined) {
-        throw createMissingRevisionError({documentRef: requireDocumentRef(workingPath)});
+        throw createMissingRevisionError({ documentRef: requireDocumentRef(workingPath) });
     }
     const parsedToken = parseDocumentRevisionToken(token);
     if (parsedToken === null) {
@@ -258,12 +258,12 @@ function cleanupSession(session: ISerializedPdfPersistenceSession) {
         session.releaseSenderReservation();
         sessions.delete(session.id);
         if (session.stagedOutput !== null) {
-            releaseManagedTempFileHandle({senderId: session.senderId}, session.stagedOutput.leaseId);
+            releaseManagedTempFileHandle({ senderId: session.senderId }, session.stagedOutput.leaseId);
             session.stagedOutput = null;
         }
         removeAllowedOpenPath(session.tempPath);
         await session.handle.close().catch(() => undefined);
-        await rm(session.tempPath, {force: true}).catch(() => undefined);
+        await rm(session.tempPath, { force: true }).catch(() => undefined);
         session.lifecycleOperation.complete();
     })();
     session.cleanupPromise = cleanupPromise;
@@ -281,7 +281,7 @@ function finishSessionLifecycle(session: ISerializedPdfPersistenceSession) {
     session.releaseSenderReservation();
     sessions.delete(session.id);
     if (session.stagedOutput !== null) {
-        releaseManagedTempFileHandle({senderId: session.senderId}, session.stagedOutput.leaseId);
+        releaseManagedTempFileHandle({ senderId: session.senderId }, session.stagedOutput.leaseId);
         session.stagedOutput = null;
     }
     removeAllowedOpenPath(session.tempPath);
@@ -295,7 +295,7 @@ function registerSessionSenderCleanup(sender: WebContents, getSession: () => ISe
             void cleanupSession(session);
         }
     };
-    return onSenderLifetimeEnd(sender, cleanup, {navigation: true});
+    return onSenderLifetimeEnd(sender, cleanup, { navigation: true });
 }
 
 async function createSession(options: {
@@ -411,9 +411,9 @@ async function stageSession(session: ISerializedPdfPersistenceSession): Promise<
 
     await syncFileHandleForDurability(session.handle);
     // The file this session wrote, as it is now: the receipt below must name this file object unchanged.
-    const writtenFile = await session.handle.stat({bigint: true});
+    const writtenFile = await session.handle.stat({ bigint: true });
     await session.handle.close();
-    const validation = await validatePdfFile(session.tempPath, {signal: session.lifecycleOperation.signal});
+    const validation = await validatePdfFile(session.tempPath, { signal: session.lifecycleOperation.signal });
     if (!validation.isValid) {
         return {
             validation,
@@ -437,7 +437,7 @@ async function stageSession(session: ISerializedPdfPersistenceSession): Promise<
         },
     };
     const stagedOutput = await createTypedStagedArtifact(
-        {senderId: session.senderId},
+        { senderId: session.senderId },
         session.tempPath,
         {
             qpdfCheck: true,
@@ -480,18 +480,18 @@ async function commitSession(
                 ownerId: `serialized-pdf:${session.id}`,
                 receipt: {
                     artifact: stagedOutput,
-                    context: {senderId: session.senderId},
+                    context: { senderId: session.senderId },
                 },
-                ...(session.changedObjectRefs.length ? {changedObjectRefs: session.changedObjectRefs} : {}),
+                ...(session.changedObjectRefs.length ? { changedObjectRefs: session.changedObjectRefs } : {}),
             });
             await commitDocumentMutation(
                 requireOpenDocument(session.workingPath, session.senderId),
                 session.expectedDocumentRevisionToken,
-                {kind: 'move', file: session.tempPath},
+                { kind: 'move', file: session.tempPath },
                 'replace-working-copy',
             );
         },
-        {ownerWebContentsId: session.senderId},
+        { ownerWebContentsId: session.senderId },
     );
 
     return {
@@ -546,7 +546,7 @@ export async function commitStagedSerializedPdf(
             const path = result.targetWriteCommitted ? requireDocumentRef(session.targetPath) : null;
             if (result.targetWriteCommitted) {
                 finishSessionLifecycle(session);
-                await rm(session.tempPath, {force: true}).catch(() => undefined);
+                await rm(session.tempPath, { force: true }).catch(() => undefined);
             } else {
                 await cleanupSession(session);
             }
@@ -713,7 +713,7 @@ async function handlePortMessage(session: ISerializedPdfPersistenceSession, port
         const errorFrameOptions: {
             phase: TPdfPersistenceErrorPhase;
             seq?: number;
-        } = {phase: errorPhase};
+        } = { phase: errorPhase };
         if (errorSeq !== undefined) {
             errorFrameOptions.seq = errorSeq;
         }

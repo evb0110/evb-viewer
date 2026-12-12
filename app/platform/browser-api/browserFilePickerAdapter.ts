@@ -1,15 +1,15 @@
-import {isAbortError} from '@contracts/isAbortError';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {BROWSER_DOCUMENT_CHUNK_SIZE, browserDocumentStore} from '@app/platform/browserDocumentStore';
-import type {IFilePickerAcceptType} from '@app/platform/browser-api/browserFileAccepts';
-import {toBrowserOwnedArrayBuffer} from '@app/platform/browser-api/browserPlatformHelpers';
-import {yieldToBrowser} from '@app/utils/yieldToBrowser';
-import {resolveBrowserCapabilityTier} from '@app/platform/browser/browserCapabilityTier';
-import {downloadBlob as downloadPublishedBlob} from '@app/platform/browser/browserPublication';
-import {safeGetSessionStorageItem, safeSetSessionStorageItem} from '@app/utils/browserSafe';
-import {BrowserFilePickerSetupDeniedError, isBrowserFilePickerSetupDeniedError} from '@app/utils/browserOpenErrors';
+import { isAbortError } from '@contracts/isAbortError';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { BROWSER_DOCUMENT_CHUNK_SIZE, browserDocumentStore } from '@app/platform/browserDocumentStore';
+import type { IFilePickerAcceptType } from '@app/platform/browser-api/browserFileAccepts';
+import { toBrowserOwnedArrayBuffer } from '@app/platform/browser-api/browserPlatformHelpers';
+import { yieldToBrowser } from '@app/utils/yieldToBrowser';
+import { resolveBrowserCapabilityTier } from '@app/platform/browser/browserCapabilityTier';
+import { downloadBlob as downloadPublishedBlob } from '@app/platform/browser/browserPublication';
+import { safeGetSessionStorageItem, safeSetSessionStorageItem } from '@app/utils/browserSafe';
+import { BrowserFilePickerSetupDeniedError, isBrowserFilePickerSetupDeniedError } from '@app/utils/browserOpenErrors';
 
-export {BrowserFilePickerSetupDeniedError, isBrowserFilePickerSetupDeniedError};
+export { BrowserFilePickerSetupDeniedError, isBrowserFilePickerSetupDeniedError };
 
 export interface IPickedBrowserFile {
     file: File;
@@ -25,8 +25,8 @@ const BROWSER_INPUT_PICKER_FOCUS_CANCEL_RETRIES = 3;
 type TFileSystemPermissionMode = 'read' | 'readwrite';
 type TFileSystemPermissionState = 'granted' | 'denied' | 'prompt';
 type TPermissionCapableFileHandle = FileSystemFileHandle & {
-    queryPermission?: (descriptor?: {mode?: TFileSystemPermissionMode}) => Promise<TFileSystemPermissionState>;
-    requestPermission?: (descriptor?: {mode?: TFileSystemPermissionMode}) => Promise<TFileSystemPermissionState>;
+    queryPermission?: (descriptor?: { mode?: TFileSystemPermissionMode }) => Promise<TFileSystemPermissionState>;
+    requestPermission?: (descriptor?: { mode?: TFileSystemPermissionMode }) => Promise<TFileSystemPermissionState>;
 };
 let browserFilePickerMessages = {
     saveExtensionMismatch: (extensions: string) => `File was not saved. Choose a file name ending in ${extensions}.`,
@@ -134,14 +134,14 @@ function waitForPermissionAnswer<T>(answer: Promise<T>, signal?: AbortSignal) {
             onAbort();
             return;
         }
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
         answer.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
     });
 }
 
 async function queryFileHandleWritePermission(handle: FileSystemFileHandle) {
     const permissionHandle = handle as TPermissionCapableFileHandle;
-    const descriptor = {mode: 'readwrite' as const};
+    const descriptor = { mode: 'readwrite' as const };
     const queryPermission = permissionHandle.queryPermission?.bind(permissionHandle);
 
     return queryPermission ? queryPermission(descriptor) : 'granted';
@@ -149,7 +149,7 @@ async function queryFileHandleWritePermission(handle: FileSystemFileHandle) {
 
 export async function ensureFileHandleWritePermission(handle: FileSystemFileHandle, signal?: AbortSignal) {
     const permissionHandle = handle as TPermissionCapableFileHandle;
-    const descriptor = {mode: 'readwrite' as const};
+    const descriptor = { mode: 'readwrite' as const };
     const requestPermission = permissionHandle.requestPermission?.bind(permissionHandle);
 
     const currentPermission = await queryFileHandleWritePermission(handle);
@@ -185,13 +185,13 @@ export async function pickFiles(options: {
     pickerTypes?: IFilePickerAcceptType[];
     preferFileSystemAccess?: boolean;
 }) {
-    const {openFilePicker} = resolveBrowserCapabilityTier();
+    const { openFilePicker } = resolveBrowserCapabilityTier();
     const preferFileSystemAccess = options.preferFileSystemAccess ?? true;
     if (openFilePicker && shouldUseFileSystemAccessOpenPicker(preferFileSystemAccess)) {
         try {
             const handles = await openFilePicker({
                 multiple: options.multiple ?? false,
-                ...(options.pickerTypes ? {types: options.pickerTypes} : {}),
+                ...(options.pickerTypes ? { types: options.pickerTypes } : {}),
             });
 
             return await Promise.all(
@@ -223,7 +223,7 @@ export async function pickFiles(options: {
 }
 
 /** Files chosen through a file input, or null when the choice was cancelled. */
-function pickInputFiles(options: {accept: string; multiple?: boolean}) {
+function pickInputFiles(options: { accept: string; multiple?: boolean }) {
     if (typeof document === 'undefined' || typeof window === 'undefined') {
         return Promise.resolve(null);
     }
@@ -301,7 +301,7 @@ function pickInputFiles(options: {accept: string; multiple?: boolean}) {
                 () => {
                     finish(null);
                 },
-                {once: true},
+                { once: true },
             );
         }
         input.addEventListener(
@@ -309,18 +309,18 @@ function pickInputFiles(options: {accept: string; multiple?: boolean}) {
             () => {
                 finish(Array.from(input.files ?? []));
             },
-            {once: true},
+            { once: true },
         );
 
         document.body.append(input);
         if (!supportsCancelEvent) {
-            window.addEventListener('focus', handleFocus, {once: true});
+            window.addEventListener('focus', handleFocus, { once: true });
         }
         input.click();
     });
 }
 
-export async function pickSingleFile(options: {accept: string; pickerTypes?: IFilePickerAcceptType[]}) {
+export async function pickSingleFile(options: { accept: string; pickerTypes?: IFilePickerAcceptType[] }) {
     const files = await pickFiles(options);
     return files[0] ?? null;
 }
@@ -338,7 +338,7 @@ function downloadBlob(blob: Blob, fileName: string, signal?: AbortSignal) {
  * the document's size.
  */
 export async function readBrowserDocumentBlob(ref: TDocumentRef, mimeType: string, signal?: AbortSignal) {
-    const {size} = await browserDocumentStore.stat(ref);
+    const { size } = await browserDocumentStore.stat(ref);
     const parts: Blob[] = [];
     for (let offset = 0; offset < size; offset += BROWSER_DOCUMENT_CHUNK_SIZE) {
         throwIfAborted(signal);
@@ -352,7 +352,7 @@ export async function readBrowserDocumentBlob(ref: TDocumentRef, mimeType: strin
             await yieldToBrowser();
         }
     }
-    return new Blob(parts, {type: mimeType});
+    return new Blob(parts, { type: mimeType });
 }
 
 /** Downloads a stored document without holding it in one buffer. */
@@ -363,7 +363,7 @@ export async function downloadBrowserDocument(ref: TDocumentRef, fileName: strin
 /** Downloads bytes already in hand, or a Blob read in place. It never opens a picker. */
 export function downloadBrowserBytes(bytes: Uint8Array | Blob, fileName: string, mimeType: string, signal?: AbortSignal) {
     const blob =
-        bytes instanceof Blob ? bytes.slice(0, bytes.size, mimeType) : new Blob([toBrowserOwnedArrayBuffer(bytes)], {type: mimeType});
+        bytes instanceof Blob ? bytes.slice(0, bytes.size, mimeType) : new Blob([toBrowserOwnedArrayBuffer(bytes)], { type: mimeType });
     downloadBlob(blob, fileName, signal);
 }
 
@@ -444,7 +444,7 @@ async function openBrowserOutput(
 ): Promise<IBrowserOutput> {
     throwIfAborted(signal);
     if ('handle' in target) {
-        const {handle} = target;
+        const { handle } = target;
         await ensureFileHandleWritePermission(handle, signal);
         throwIfAborted(signal);
         const writable = await handle.createWritable();
@@ -467,11 +467,11 @@ async function openBrowserOutput(
         };
     }
 
-    const {stagingRef} = target;
+    const { stagingRef } = target;
     const stream = await browserDocumentStore.writeStream(stagingRef);
     // A cancel ends the stream at once, as it holds its document until it ends: writes and close fail with the cancel.
     const cancel = () => void stream.abort(signal.reason);
-    signal.addEventListener('abort', cancel, {once: true});
+    signal.addEventListener('abort', cancel, { once: true });
     if (signal.aborted) {
         await stream.abort(signal.reason);
         throwIfAborted(signal);
@@ -493,10 +493,10 @@ async function saveBlobToPickerOrDownload(
     blob: Blob,
     suggestedName: string,
     pickerTypes: IFilePickerAcceptType[],
-    options: {signal?: AbortSignal; onCommitStarted?: () => void} = {},
+    options: { signal?: AbortSignal; onCommitStarted?: () => void } = {},
 ) {
     throwIfAborted(options.signal);
-    const {saveFilePicker} = resolveBrowserCapabilityTier();
+    const { saveFilePicker } = resolveBrowserCapabilityTier();
     if (saveFilePicker) {
         try {
             throwIfAborted(options.signal);
@@ -554,8 +554,8 @@ async function saveBlobToPickerOrDownload(
     };
 }
 
-export async function pickSaveTarget(options: {suggestedName: string; pickerTypes: IFilePickerAcceptType[]}) {
-    const {saveFilePicker} = resolveBrowserCapabilityTier();
+export async function pickSaveTarget(options: { suggestedName: string; pickerTypes: IFilePickerAcceptType[] }) {
+    const { saveFilePicker } = resolveBrowserCapabilityTier();
     if (!saveFilePicker) {
         return {
             canceled: false,
@@ -601,12 +601,12 @@ export async function saveBytesToPickerOrDownload(
     },
 ) {
     return saveBlobToPickerOrDownload(
-        bytes instanceof Blob ? bytes : new Blob([toBrowserOwnedArrayBuffer(bytes)], {type: options.mimeType}),
+        bytes instanceof Blob ? bytes : new Blob([toBrowserOwnedArrayBuffer(bytes)], { type: options.mimeType }),
         options.suggestedName,
         options.pickerTypes,
         {
-            ...(options.signal === undefined ? {} : {signal: options.signal}),
-            ...(options.onCommitStarted === undefined ? {} : {onCommitStarted: options.onCommitStarted}),
+            ...(options.signal === undefined ? {} : { signal: options.signal }),
+            ...(options.onCommitStarted === undefined ? {} : { onCommitStarted: options.onCommitStarted }),
         },
     );
 }
@@ -615,7 +615,7 @@ export async function writeBytesToHandle(
     handle: FileSystemFileHandle,
     data: Uint8Array | Blob,
     signal?: AbortSignal,
-    options?: {onCommitStarted?: () => void},
+    options?: { onCommitStarted?: () => void },
 ) {
     throwIfAborted(signal);
     await ensureFileHandleWritePermission(handle, signal);
@@ -626,7 +626,7 @@ async function writeBytesAfterPermission(
     handle: FileSystemFileHandle,
     data: Uint8Array | Blob,
     signal?: AbortSignal,
-    options?: {onCommitStarted?: () => void},
+    options?: { onCommitStarted?: () => void },
 ) {
     throwIfAborted(signal);
     const writable = await handle.createWritable();

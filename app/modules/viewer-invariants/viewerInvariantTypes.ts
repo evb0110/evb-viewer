@@ -2,7 +2,7 @@
  * Viewer behavior checks use observations of the rendered document.
  * Internal state can be compared against those observations.
  */
-import type {TViewerInvariantId, TViewerUnresolvedId} from '@contracts/diagnostics/viewerBugReport';
+import type { TViewerInvariantId, TViewerUnresolvedId } from '@contracts/diagnostics/viewerBugReport';
 
 /**
  * Each id names the contract statement it checks. `S0-viewer-settled` is the
@@ -14,7 +14,7 @@ import type {TViewerInvariantId, TViewerUnresolvedId} from '@contracts/diagnosti
  * reported so a reader of a bug bundle can see it, and it is never a
  * violation: an undecided rule cannot establish a defect.
  */
-export type {TViewerInvariantId, TViewerUnresolvedId};
+export type { TViewerInvariantId, TViewerUnresolvedId };
 
 export type TViewerViewMode = 'facing' | 'facing-first-single' | 'single';
 export type TViewerZoomMode = 'custom' | 'fit-height' | 'fit-width';

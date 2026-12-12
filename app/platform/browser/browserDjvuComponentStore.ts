@@ -1,5 +1,5 @@
-import {isRecord} from '@contracts/runtimeGuards';
-import {getErrorMessage} from '@app/utils/error';
+import { isRecord } from '@contracts/runtimeGuards';
+import { getErrorMessage } from '@app/utils/error';
 
 export const DJVU_COMPONENT_DB_NAME = 'evb-viewer-djvu-components';
 export const DJVU_COMPONENT_STORE_NAME = 'groups';
@@ -14,7 +14,7 @@ export interface IStoredDjvuComponentGroup {
 
 export interface IBrowserDjvuGroupReadLease {
     readonly id: string;
-    release: (options?: {skipCleanup?: boolean}) => void;
+    release: (options?: { skipCleanup?: boolean }) => void;
     waitForRelease: () => Promise<void>;
 }
 
@@ -287,7 +287,7 @@ export async function acquireBrowserDjvuGroupReadLock(id: string): Promise<IBrow
             created.granted = grantedDeferred.promise;
             created.releaseLock = () => heldDeferred.resolve();
             created.done = locks
-                .request(browserDjvuComponentGroupLockName(id), {mode: 'shared'}, () => {
+                .request(browserDjvuComponentGroupLockName(id), { mode: 'shared' }, () => {
                     grantedDeferred.resolve();
                     if (created.released) {
                         return undefined;
@@ -303,7 +303,7 @@ export async function acquireBrowserDjvuGroupReadLock(id: string): Promise<IBrow
     }
     entry.count += 1;
     let leaseReleased = false;
-    const release = (options?: {skipCleanup?: boolean}) => {
+    const release = (options?: { skipCleanup?: boolean }) => {
         if (leaseReleased) {
             return;
         }
@@ -353,7 +353,7 @@ export async function tryDeleteBrowserDjvuComponentGroup(
     if (!locks || activeLocalReaders.has(id)) {
         return false;
     }
-    return locks.request(browserDjvuComponentGroupLockName(id), {mode: 'exclusive', ifAvailable: true}, async (lock) => {
+    return locks.request(browserDjvuComponentGroupLockName(id), { mode: 'exclusive', ifAvailable: true }, async (lock) => {
         if (!lock || activeLocalReaders.has(id)) {
             return false;
         }
@@ -372,7 +372,7 @@ export async function rollbackNewBrowserDjvuComponentGroup(id: string) {
         return;
     }
     await locks
-        .request(browserDjvuComponentGroupLockName(id), {mode: 'exclusive', ifAvailable: true}, async (lock) => {
+        .request(browserDjvuComponentGroupLockName(id), { mode: 'exclusive', ifAvailable: true }, async (lock) => {
             if (!lock || activeLocalReaders.has(id)) {
                 return;
             }

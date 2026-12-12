@@ -1,24 +1,27 @@
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TScanCleanupPageOutputMapping} from '@contracts/scan-cleanup/domain';
-import type {TScanCleanupPlacementAnchorsByPage} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import {resolveScanCleanupDocumentPlacementAnchors} from '@evb/scan-cleanup/core/placementAnchors';
-import {isScanCleanupSourceSha256, toPlainScanCleanupOptions} from '@contracts/scan-cleanup/scanCleanupSettings';
-import {createScanCleanupMatchedSizeSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
-import type {IScanCleanupMatchedSizeReview, IScanCleanupMatchedSizeReviewEntry} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
-import {getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {selectScanCleanupPrincipalSizeEntry} from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
-import {isScanCleanupRunning} from '@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator';
-import {isScanCleanupLifecycleIdentityPromotion} from '@app/modules/scan-cleanup/runtime/scanCleanupDetectionSessionCache';
-import {useScanCleanupSelection} from '@app/modules/scan-cleanup/composables/useScanCleanupSelection';
-import {useScanCleanupDocumentSettings} from '@app/modules/scan-cleanup/composables/useScanCleanupDocumentSettings';
-import {useScanCleanupDetectionSession} from '@app/modules/scan-cleanup/composables/useScanCleanupDetectionSession';
-import {useScanCleanupPreviewSession} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewSession';
-import {useScanCleanupRunSession} from '@app/modules/scan-cleanup/composables/useScanCleanupRunSession';
-import {useScanCleanupActivityTimeline} from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
-import {resolveScanCleanupActivity} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
-import type {IScanCleanupPdfPageBorrow} from '@app/utils/desktopScanCleanupPdfPageBorrow';
-import type {IScanCleanupTabSessionState} from '@app/modules/workspace-shell/public';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TScanCleanupPageOutputMapping } from '@contracts/scan-cleanup/domain';
+import type { TScanCleanupPlacementAnchorsByPage } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import { resolveScanCleanupDocumentPlacementAnchors } from '@evb/scan-cleanup/core/placementAnchors';
+import { isScanCleanupSourceSha256, toPlainScanCleanupOptions } from '@contracts/scan-cleanup/scanCleanupSettings';
+import { createScanCleanupMatchedSizeSignature } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
+import type {
+    IScanCleanupMatchedSizeReview,
+    IScanCleanupMatchedSizeReviewEntry,
+} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
+import { getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { selectScanCleanupPrincipalSizeEntry } from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
+import { isScanCleanupRunning } from '@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator';
+import { isScanCleanupLifecycleIdentityPromotion } from '@app/modules/scan-cleanup/runtime/scanCleanupDetectionSessionCache';
+import { useScanCleanupSelection } from '@app/modules/scan-cleanup/composables/useScanCleanupSelection';
+import { useScanCleanupDocumentSettings } from '@app/modules/scan-cleanup/composables/useScanCleanupDocumentSettings';
+import { useScanCleanupDetectionSession } from '@app/modules/scan-cleanup/composables/useScanCleanupDetectionSession';
+import { useScanCleanupPreviewSession } from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewSession';
+import { useScanCleanupRunSession } from '@app/modules/scan-cleanup/composables/useScanCleanupRunSession';
+import { useScanCleanupActivityTimeline } from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
+import { resolveScanCleanupActivity } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
+import type { IScanCleanupPdfPageBorrow } from '@app/utils/desktopScanCleanupPdfPageBorrow';
+import type { IScanCleanupTabSessionState } from '@app/modules/workspace-shell/public';
 
 interface IUseScanCleanupWorkspaceSessionOptions {
     active: () => boolean;
@@ -81,7 +84,7 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
             ownerId,
             previewPage: selection.leader.value,
             previewViewMode: previewResult?.viewMode.value ?? initialPreviewViewMode,
-            ...(pageMapping ? {pageMapping} : {}),
+            ...(pageMapping ? { pageMapping } : {}),
         });
     }
     const documentIdentity = computed(() => `${options.documentSessionKey?.() ?? sourcePath.value ?? ''}\u0000${documentRevision.value}`);
@@ -110,14 +113,14 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
                 selection.reconcileDocumentReplacement({
                     defaultPage: options.currentPage(),
                     pageCount: normalizedPageCount,
-                    ...(pageMapping === undefined ? {} : {pageMapping}),
+                    ...(pageMapping === undefined ? {} : { pageMapping }),
                 });
                 saveViewState(null);
             } else if (pageCount > 0 && pageCount !== previous[2]) {
                 selection.reconcilePageCount(normalizedPageCount, options.currentPage());
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
     const documentSettingsReady = computed(() => settings.documentSettingsReady.value);
     const detection = useScanCleanupDetectionSession({
@@ -265,7 +268,7 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
         }
         matchedSizeReviews.value = next;
     }
-    watch(detection.matchedSizeReview, acceptMatchedSizeReview, {immediate: true});
+    watch(detection.matchedSizeReview, acceptMatchedSizeReview, { immediate: true });
     // Only the base preview on screen for the current request: a detail tile
     // is a separate result and never carries one.
     watch(() => (previewResult.resultCurrent.value ? previewResult.result.value?.matchedSizeReview : undefined), acceptMatchedSizeReview, {

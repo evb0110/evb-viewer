@@ -1,5 +1,5 @@
-import type {Page} from 'puppeteer-core';
-import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
+import type { Page } from 'puppeteer-core';
+import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 
 interface IPdfWheelSettlement {
     finalScrollTop: number;
@@ -30,7 +30,7 @@ interface IPdfSettlementProbeWindow extends Window {
 export async function waitForVisibleMountedPdfCanvases(page: Page, timeoutMs = 15_000) {
     await evaluateInPage(
         page,
-        async ({stabilityMs, timeout, viewportSelector}) => {
+        async ({ stabilityMs, timeout, viewportSelector }) => {
             const deadline = performance.now() + timeout;
             const canvasIds = new WeakMap<HTMLCanvasElement, number>();
             let nextCanvasId = 1;
@@ -149,7 +149,7 @@ export async function waitForAnimationFrames(page: Page, frameCount: number) {
 export async function wheelPdfViewportAndWaitForSettlement(page: Page, deltaY: number, timeoutMs = 10_000): Promise<IPdfWheelSettlement> {
     const point = await evaluateInPage(
         page,
-        ({pageTrackSelector, viewportSelector}) => {
+        ({ pageTrackSelector, viewportSelector }) => {
             const visibleHosts = Array.from(document.querySelectorAll<HTMLElement>('.workspace-host')).filter((host) => {
                 const rect = host.getBoundingClientRect();
                 const style = window.getComputedStyle(host);
@@ -220,7 +220,7 @@ export async function wheelPdfViewportAndWaitForSettlement(page: Page, deltaY: n
                 childList: true,
                 subtree: true,
             });
-            viewport.addEventListener('scroll', handleScroll, {passive: true});
+            viewport.addEventListener('scroll', handleScroll, { passive: true });
             const sampleFrame = () => {
                 frame += 1;
                 probe.finalScrollTop = viewport.scrollTop;
@@ -253,7 +253,7 @@ export async function wheelPdfViewportAndWaitForSettlement(page: Page, deltaY: n
     }
 
     await page.mouse.move(point.x, point.y);
-    await page.mouse.wheel({deltaY});
+    await page.mouse.wheel({ deltaY });
     try {
         await waitForFunctionInPage(page, () => (window as IPdfSettlementProbeWindow).__pdfWheelSettlementProbe?.settled === true, {
             timeout: timeoutMs,

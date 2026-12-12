@@ -1,6 +1,6 @@
 import * as v from 'valibot';
-import type {TPdfViewRotation, TPdfViewMode, TZoomMode} from '@contracts/shared';
-import {djvuOpenSourceSchema} from '@contracts/electronApiDjvu';
+import type { TPdfViewRotation, TPdfViewMode, TZoomMode } from '@contracts/shared';
+import { djvuOpenSourceSchema } from '@contracts/electronApiDjvu';
 
 export const ZOOM_MODE_SCHEMA = v.picklist(['custom', 'fit-height', 'fit-width'] satisfies TZoomMode[]);
 export const VIEW_MODE_SCHEMA = v.picklist(['single', 'facing', 'facing-first-single'] satisfies TPdfViewMode[]);
@@ -34,7 +34,7 @@ const RECENT_READING_VIEW_ENTRIES = {
 interface IReadingViewPages {
     currentPage: number;
     pageCount: number;
-    anchor?: {page: number} | undefined;
+    anchor?: { page: number } | undefined;
 }
 
 /** Every reading view, sent or stored, has its pages inside its document. */

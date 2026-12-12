@@ -1,9 +1,9 @@
-import {execFileSync} from 'node:child_process';
-import {mkdirSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
-import {join} from 'node:path';
-import {PDFDocument} from 'pdf-lib';
-import {chromium, type Page} from 'playwright';
-import {describe, expect, it} from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { PDFDocument } from 'pdf-lib';
+import { chromium, type Page } from 'playwright';
+import { describe, expect, it } from 'vitest';
 import {
     addNote,
     installPickerHandleFixture,
@@ -13,7 +13,7 @@ import {
     settleActiveOpen,
     waitForOpenFileReady,
 } from './documentLifecycleTestHelpers';
-import {createReadingBook, readReadingView} from './documentReadingTestHelpers';
+import { createReadingBook, readReadingView } from './documentReadingTestHelpers';
 
 const FILE_NAME = 'crash-recovery.pdf';
 const NOTE = 'Unsaved note that outlives a killed browser';
@@ -21,7 +21,7 @@ const NOTE = 'Unsaved note that outlives a killed browser';
 async function launch(profile: string) {
     const context = await chromium.launchPersistentContext(profile, {
         headless: true,
-        viewport: {width: 1280, height: 900},
+        viewport: { width: 1280, height: 900 },
         acceptDownloads: true,
     });
     try {
@@ -33,9 +33,9 @@ async function launch(profile: string) {
             Reflect.set(window, 'showOpenFilePicker', async () => [new File([], fileName)]);
         }, FILE_NAME);
         const page = context.pages()[0] ?? (await context.newPage());
-        await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+        await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
         await waitForOpenFileReady(page);
-        return {context, page};
+        return { context, page };
     } catch (error) {
         await context.close().catch(() => undefined);
         throw error;
@@ -49,7 +49,7 @@ function killBrowser(profile: string) {
         .split('\n')
         .flatMap((line) => {
             const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/u.exec(line);
-            return match ? [{pid: Number(match[1]), ppid: Number(match[2]), command: match[3]!}] : [];
+            return match ? [{ pid: Number(match[1]), ppid: Number(match[2]), command: match[3]! }] : [];
         });
     const victims = new Set(processes.filter((row) => row.command.includes(profile)).map((row) => row.pid));
     for (let grew = true; grew;) {
@@ -82,13 +82,13 @@ function readUserFile(page: Page) {
 
 function writeUserFile(page: Page, bytes: Uint8Array, position = 0) {
     return page.evaluate(
-        async ({fileName, content, at}) => {
-            const handle = await (await navigator.storage.getDirectory()).getFileHandle(fileName, {create: true});
-            const output = await handle.createWritable({keepExistingData: at > 0});
-            await output.write({type: 'write', position: at, data: Uint8Array.from(content)});
+        async ({ fileName, content, at }) => {
+            const handle = await (await navigator.storage.getDirectory()).getFileHandle(fileName, { create: true });
+            const output = await handle.createWritable({ keepExistingData: at > 0 });
+            await output.write({ type: 'write', position: at, data: Uint8Array.from(content) });
             await output.close();
         },
-        {fileName: FILE_NAME, content: Array.from(bytes), at: position},
+        { fileName: FILE_NAME, content: Array.from(bytes), at: position },
     );
 }
 
@@ -102,17 +102,17 @@ describe('browser document lifecycle UI', () => {
             // Trailing comment bytes, so changing one keeps the file a PDF.
             const original = Buffer.concat([book.buffer, Buffer.from('\n%'), Buffer.alloc(4096, 32)]);
             const changedAt = original.length - 10;
-            mkdirSync(join(process.cwd(), '.devkit'), {recursive: true});
+            mkdirSync(join(process.cwd(), '.devkit'), { recursive: true });
             const profile = mkdtempSync(join(process.cwd(), '.devkit', 'crash-recovery-profile-'));
-            let {context, page} = await launch(profile);
+            let { context, page } = await launch(profile);
             try {
                 await writeUserFile(page, original);
-                await page.getByRole('button', {name: 'Open File', exact: true}).first().click();
-                await expect.poll(async () => (await readReadingView(page)).visibleText, {timeout: 30_000}).toBe('Crash recovery page 1');
+                await page.getByRole('button', { name: 'Open File', exact: true }).first().click();
+                await expect.poll(async () => (await readReadingView(page)).visibleText, { timeout: 30_000 }).toBe('Crash recovery page 1');
                 await settleActiveOpen(page);
-                await addNote(page, NOTE, {x: 90, y: 100});
+                await addNote(page, NOTE, { x: 90, y: 100 });
                 await expect
-                    .poll(async () => (await readRecoveries(page)).some((record) => record.notes.has(NOTE)), {timeout: 15_000})
+                    .poll(async () => (await readRecoveries(page)).some((record) => record.notes.has(NOTE)), { timeout: 15_000 })
                     .toBe(true);
                 if (scenario === 'changed-elsewhere') {
                     await writeUserFile(page, Uint8Array.of(88), changedAt);
@@ -120,27 +120,27 @@ describe('browser document lifecycle UI', () => {
 
                 killBrowser(profile);
                 await context.close().catch(() => undefined);
-                ({context, page} = await launch(profile));
+                ({ context, page } = await launch(profile));
 
                 // The document comes back unsaved, at its file, with the note.
-                await expect.poll(async () => (await readReadingView(page)).visibleText, {timeout: 30_000}).toBe('Crash recovery page 1');
+                await expect.poll(async () => (await readReadingView(page)).visibleText, { timeout: 30_000 }).toBe('Crash recovery page 1');
                 await settleActiveOpen(page);
                 const save = page.locator('.save-split-primary').first();
-                await expect.poll(() => save.isDisabled(), {timeout: 15_000}).toBe(false);
+                await expect.poll(() => save.isDisabled(), { timeout: 15_000 }).toBe(false);
                 await save.click();
-                await expect.poll(() => save.getAttribute('aria-busy'), {timeout: 15_000}).toBe('false');
+                await expect.poll(() => save.getAttribute('aria-busy'), { timeout: 15_000 }).toBe('false');
                 const saved = await readUserFile(page);
                 expect(saved[changedAt]).toBe(88);
                 expect(noteTexts(await PDFDocument.load(saved))).not.toContain(NOTE);
                 expect(await save.isDisabled()).toBe(false);
-                await page.getByRole('button', {name: 'Save options', exact: true}).click();
+                await page.getByRole('button', { name: 'Save options', exact: true }).click();
                 const download = page.waitForEvent('download');
                 await page.evaluate(() => Reflect.set(window, 'showSaveFilePicker', undefined));
-                await page.getByRole('menuitem', {name: /^Save As/u}).click();
+                await page.getByRole('menuitem', { name: /^Save As/u }).click();
                 expect(noteTexts(await PDFDocument.load(readFileSync(await (await download).path())))).toContain(NOTE);
             } finally {
                 await context.close().catch(() => undefined);
-                rmSync(profile, {recursive: true, force: true});
+                rmSync(profile, { recursive: true, force: true });
             }
         },
         180_000,

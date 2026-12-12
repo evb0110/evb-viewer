@@ -1,16 +1,16 @@
 // @vitest-environment happy-dom
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {useDocumentWorkspaceScanCleanupSurface} from '@app/modules/workspace-shell/composables/useDocumentWorkspaceScanCleanupSurface';
-import {discardScanCleanupDocumentState} from '@app/modules/scan-cleanup/public/runtime';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useDocumentWorkspaceScanCleanupSurface } from '@app/modules/workspace-shell/composables/useDocumentWorkspaceScanCleanupSurface';
+import { discardScanCleanupDocumentState } from '@app/modules/scan-cleanup/public/runtime';
 import type {
     IWorkspaceDocumentController,
     IWorkspaceDocumentView,
     IWorkspaceDocumentIdentity,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import type {ITabViewSessionState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireEpochMs} from '@contracts/timestamps';
-import {requireJobId} from '@contracts/shared';
+import type { ITabViewSessionState } from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireEpochMs } from '@contracts/timestamps';
+import { requireJobId } from '@contracts/shared';
 import {
     scanCleanupAutoDetectionCanceledDocuments,
     scanCleanupDetectionSessionCache,
@@ -116,7 +116,7 @@ describe('useDocumentWorkspaceScanCleanupSurface', () => {
     });
 
     it('reads, writes, and clears the document session view state', () => {
-        const {applyViewState, documentSession} = createSession(
+        const { applyViewState, documentSession } = createSession(
             identity(),
             viewState({
                 scanCleanup: {
@@ -142,7 +142,7 @@ describe('useDocumentWorkspaceScanCleanupSurface', () => {
     });
 
     it('leaves the scan-cleanup surface when the document identity empties', async () => {
-        const {documentSession, snapshot} = createSession(
+        const { documentSession, snapshot } = createSession(
             identity(),
             viewState({
                 surfaceMode: 'scan-cleanup',
@@ -177,7 +177,7 @@ describe('useDocumentWorkspaceScanCleanupSurface', () => {
         const documentKey = '/docs/current.pdf';
         const provisionalKey = `${documentKey}\u0000revision-1`;
         const authoritativeKey = `${sourceSha256}\u0000revision-1`;
-        const {documentSession} = createSession(identity(), viewState({surfaceMode: 'scan-cleanup'}));
+        const { documentSession } = createSession(identity(), viewState({ surfaceMode: 'scan-cleanup' }));
         const surface = useDocumentWorkspaceScanCleanupSurface({
             documentSession,
             documentView: viewOf(documentSession),
@@ -201,5 +201,5 @@ describe('useDocumentWorkspaceScanCleanupSurface', () => {
 });
 
 beforeEach(() => {
-    vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+    vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
 });

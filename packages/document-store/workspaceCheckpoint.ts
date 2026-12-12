@@ -1,5 +1,5 @@
-import {decodeJson, encodeJson, isRecord, STORE_ID_PATTERN} from './documentDirectory';
-import type {IStorePort} from './storePort';
+import { decodeJson, encodeJson, isRecord, STORE_ID_PATTERN } from './documentDirectory';
+import type { IStorePort } from './storePort';
 
 export const WORKSPACES_DIR = 'workspaces';
 const CHECKPOINT_SUFFIX = '.json';
@@ -42,13 +42,13 @@ function decodeCheckpoint(bytes: Uint8Array): IWorkspaceCheckpoint | null {
         if (!isRecord(tab) || typeof tab.directory !== 'string' || !STORE_ID_PATTERN.test(tab.directory)) {
             return null;
         }
-        tabs[tabId] = {directory: tab.directory, view: tab.view};
+        tabs[tabId] = { directory: tab.directory, view: tab.view };
     }
-    return {tabs, layout: value.layout};
+    return { tabs, layout: value.layout };
 }
 
 export function writeWorkspaceCheckpoint(port: IStorePort, windowId: string, checkpoint: IWorkspaceCheckpoint) {
-    return port.writeAtomic(checkpointPath(windowId), encodeJson({version: 1, ...checkpoint}));
+    return port.writeAtomic(checkpointPath(windowId), encodeJson({ version: 1, ...checkpoint }));
 }
 
 /** Recovery data that exists but cannot be read: kept as it is, for the host to report. */
@@ -77,7 +77,7 @@ export async function readWorkspaceCheckpoints(port: IStorePort, unreadable: IUn
                 .then(decodeCheckpoint)
                 .then((checkpoint) => checkpoint ?? Promise.reject(new Error('Not a workspace checkpoint')))
                 .catch((error: unknown) => {
-                    unreadable.push({path, error});
+                    unreadable.push({ path, error });
                     return null;
                 }),
         );

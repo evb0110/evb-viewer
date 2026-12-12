@@ -1,9 +1,9 @@
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {describe, expect, it} from 'vitest';
-import {commitPdfLoadedOpeningPageGeometry} from '@app/modules/pdf-viewer/runtime/lifecycle/commitPdfLoadedOpeningPageGeometry';
-import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
-import type {IDocumentViewerRuntime} from '@app/modules/document-viewer/runtime/documentViewerRuntime';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import { commitPdfLoadedOpeningPageGeometry } from '@app/modules/pdf-viewer/runtime/lifecycle/commitPdfLoadedOpeningPageGeometry';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
 
 function createHarness(surfaceDocumentId = '/tmp/scan.pdf') {
     const source = {
@@ -17,7 +17,7 @@ function createHarness(surfaceDocumentId = '/tmp/scan.pdf') {
         documentRevision: 'open:4',
     });
     // This lifecycle unit reads only the open surface from the viewer runtime.
-    const authority = {openSurface: surface} as IDocumentViewerRuntime;
+    const authority = { openSurface: surface } as IDocumentViewerRuntime;
     const input = {
         expectedGeneration: generation,
         documentId: '/tmp/scan.pdf',
@@ -26,7 +26,7 @@ function createHarness(surfaceDocumentId = '/tmp/scan.pdf') {
         pageNumber: requirePageNumber(1),
         currentPage: 1,
         pageCount: 431,
-        pageMetrics: Array.from({length: 431}, () => ({
+        pageMetrics: Array.from({ length: 431 }, () => ({
             width: 860,
             height: 1112.94,
             rotation: 0,

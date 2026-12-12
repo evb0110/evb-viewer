@@ -1,8 +1,8 @@
-import {execFileSync, spawn, spawnSync} from 'node:child_process';
-import {once} from 'node:events';
-import {existsSync, mkdirSync, rmSync, writeFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
     BROWSER_SHARD_MODES,
     LANDING_BROWSER_ENTRY_TEST,
@@ -11,7 +11,7 @@ import {
     listNuxtUiBrowserSpecs,
     selectBrowserShardSpecs,
 } from './lib/browser-integration-shards.mjs';
-import {nuxtOutputDirectory, readBuildEnvironment} from './lib/build-environment.mjs';
+import { nuxtOutputDirectory, readBuildEnvironment } from './lib/build-environment.mjs';
 
 // One app server (prebuilt Nitro production server when
 // EVB_BROWSER_INTEGRATION_USE_PREBUILT=1, otherwise Nuxt dev for local runs)
@@ -238,7 +238,7 @@ function forceKillTrackedProcessesSync(targets, processTree) {
 
     if (process.platform === 'win32') {
         for (const pid of liveRoots) {
-            spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {stdio: 'ignore'});
+            spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
         }
         return;
     }
@@ -254,7 +254,7 @@ function forceKillTrackedProcessesSync(targets, processTree) {
                 expanded.add(descendant);
             }
         }
-        processTree.killPids([...expanded], {signal: 'SIGKILL'});
+        processTree.killPids([...expanded], { signal: 'SIGKILL' });
     }
     for (const target of trackedList) {
         if (!target.isRootRunning() && !isProcessGroupPresentUnix(target.pid)) {
@@ -470,18 +470,18 @@ export function parseBrowserRunnerArgs(rawArgs, env = process.env) {
  *   onPhase?: (phase: string) => void,
  * }} options
  */
-async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer, onPhase}) {
-    const {tsImport} = await import('tsx/esm/api');
-    const [processTree, {buildNuxtDevServerEnv}, playwrightModule] = await Promise.all([
+async function startBrowserIntegrationHarness({ abortSignal, launchChromiumServer, onPhase }) {
+    const { tsImport } = await import('tsx/esm/api');
+    const [processTree, { buildNuxtDevServerEnv }, playwrightModule] = await Promise.all([
         tsImport('./electron-run/electronRunProcessTree.ts', import.meta.url),
         tsImport('./electron-run/electronRunLaunchConfig.ts', import.meta.url),
         launchChromiumServer ? import('playwright') : Promise.resolve(null),
     ]);
-    const {findFreePort} = processTree;
+    const { findFreePort } = processTree;
 
     const sessionName = `browser-lifecycle-${process.pid}`;
     const outputPath = resolve('.devkit', `${sessionName}.log`);
-    mkdirSync(resolve('.devkit'), {recursive: true});
+    mkdirSync(resolve('.devkit'), { recursive: true });
 
     /** @type {Promise<import('playwright').BrowserServer | null> | null} */
     let browserServerPromise = null;
@@ -496,7 +496,7 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
     // so reparented descendants are killed without ever signaling recycled PIDs.
     const forceKillOnExit = () => {
         forceKillTrackedProcessesSync([trackedBrowser, trackedDevServer], processTree);
-        rmSync(outputPath, {force: true});
+        rmSync(outputPath, { force: true });
     };
     process.on('exit', forceKillOnExit);
 
@@ -533,7 +533,7 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
             await terminateTrackedProcessTree(trackedDevServer, 'browser lifecycle Nuxt', processTree);
             trackedDevServer = null;
         } finally {
-            rmSync(outputPath, {force: true});
+            rmSync(outputPath, { force: true });
         }
     };
 
@@ -672,7 +672,7 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
                 const requestSignal = abortSignal
                     ? AbortSignal.any([abortSignal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))])
                     : AbortSignal.timeout(Math.max(1, deadline - Date.now()));
-                const response = await fetch(origin, {signal: requestSignal});
+                const response = await fetch(origin, { signal: requestSignal });
                 const contentType = response.headers.get('content-type')?.toLowerCase() ?? '';
                 if (response.ok && contentType.includes('text/html')) {
                     const body = await response.text();
@@ -702,7 +702,7 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
                     onAbort();
                     return;
                 }
-                abortSignal.addEventListener('abort', onAbort, {once: true});
+                abortSignal.addEventListener('abort', onAbort, { once: true });
             });
         }
         return {
@@ -726,7 +726,7 @@ async function runSupervisedCli() {
         rawArgs.shift();
     }
 
-    const {mode, shardCount, vitestArgs: args} = parseBrowserRunnerArgs(rawArgs);
+    const { mode, shardCount, vitestArgs: args } = parseBrowserRunnerArgs(rawArgs);
     const specsJson = process.env.EVB_BROWSER_INTEGRATION_SPECS;
     const shardNumber = process.env.EVB_BROWSER_INTEGRATION_SHARD;
     if (specsJson !== undefined || shardNumber !== undefined) {
@@ -736,7 +736,7 @@ async function runSupervisedCli() {
         const effectiveShard = shardNumber ?? '1';
         const files = selectBrowserShardSpecs(effectiveSpecsJson, effectiveShard, {
             mode,
-            ...(shardCount === undefined ? {} : {shardCount}),
+            ...(shardCount === undefined ? {} : { shardCount }),
         });
         if (files.length === 0) {
             process.stdout.write(`No selected browser integration specs for shard ${effectiveShard}.\n`);
@@ -765,7 +765,7 @@ async function runSupervisedCli() {
     const skipAppServer = process.env[BROWSER_SKIP_APP_SERVER_ENV] === '1' || mode === 'esbuild';
     const launchChromiumServer = !skipAppServer && shouldLaunchSharedChromiumServer(args);
 
-    const {tsImport} = await import('tsx/esm/api');
+    const { tsImport } = await import('tsx/esm/api');
     const processTree = await tsImport('./electron-run/electronRunProcessTree.ts', import.meta.url);
 
     const abortController = new AbortController();
@@ -871,7 +871,7 @@ async function runSupervisedCli() {
         }
         setPhase('running Vitest');
         /** @type {NodeJS.ProcessEnv} */
-        const vitestEnv = {...process.env};
+        const vitestEnv = { ...process.env };
         delete vitestEnv[BROWSER_WS_ENDPOINT_ENV];
         if (skipAppServer) {
             vitestEnv[BROWSER_SKIP_APP_SERVER_ENV] = '1';

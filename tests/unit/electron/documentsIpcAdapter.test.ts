@@ -1,12 +1,12 @@
-import type {TRegisteredHandler} from '@tests/unit/electron/helpers/ipcRegistryHarness';
-import type {IpcMainEvent} from 'electron';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {mkdtempSync, rmSync, writeFileSync} from 'fs';
-import {join} from 'path';
-import {tmpdir} from 'os';
-import {EventEmitter} from 'node:events';
-import {DOCUMENTS_CHANNELS} from '@electron/features/documents/contract';
-import {registerMainOperation, resetMainOperationLifecycleForTests} from '@electron/operation-lifecycle/mainOperationLifecycle';
+import type { TRegisteredHandler } from '@tests/unit/electron/helpers/ipcRegistryHarness';
+import type { IpcMainEvent } from 'electron';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { join } from 'path';
+import { tmpdir } from 'os';
+import { EventEmitter } from 'node:events';
+import { DOCUMENTS_CHANNELS } from '@electron/features/documents/contract';
+import { registerMainOperation, resetMainOperationLifecycleForTests } from '@electron/operation-lifecycle/mainOperationLifecycle';
 
 type TRegisteredEventHandler = (event: IpcMainEvent, ...args: unknown[]) => void;
 
@@ -50,9 +50,9 @@ function createRegistrationHarness() {
     };
 }
 
-vi.mock('node:fs/promises', () => ({access: (path: string) => mocks.access(path)}));
+vi.mock('node:fs/promises', () => ({ access: (path: string) => mocks.access(path) }));
 vi.mock('electron', () => ({
-    app: {isPackaged: false},
+    app: { isPackaged: false },
     BrowserWindow: {
         fromWebContents: (...args: unknown[]) => mocks.fromWebContents(...args),
         getAllWindows: () => mocks.getAllWindows(),
@@ -68,7 +68,7 @@ vi.mock('@electron/file-access/openPathCapabilities', () => ({
     allowOpenPaths: (filePaths: string[], owner: unknown) => filePaths.map((filePath) => mocks.allowOpenPath(filePath, owner)),
     requireOpenPath: (...args: unknown[]) => mocks.requireOpenPath(...args),
 }));
-vi.mock('@electron/image/pdfConversion', () => ({isSupportedOpenPath: (path: unknown) => mocks.isSupportedOpenPath(path)}));
+vi.mock('@electron/image/pdfConversion', () => ({ isSupportedOpenPath: (path: unknown) => mocks.isSupportedOpenPath(path) }));
 vi.mock('@electron/file-access/documentStore', async (importOriginal) => ({
     ...(await importOriginal<Record<string, unknown>>()),
     requireManagedWorkingCopyPath: (path: unknown, owner: unknown) => mocks.requireManagedWorkingCopyPath(path, owner),
@@ -90,24 +90,24 @@ describe('documents direct ipc', () => {
         writeFileSync(firstFilePath, new Uint8Array([1]));
         const tokenCount = 128;
         mocks.allowOpenPath.mockImplementation((filePath: string) => filePath);
-        const {eventRegistrar, handlers, registrar} = createRegistrationHarness();
-        const sender = new EventEmitter() as EventEmitter & {id: number};
+        const { eventRegistrar, handlers, registrar } = createRegistrationHarness();
+        const sender = new EventEmitter() as EventEmitter & { id: number };
         sender.id = 43;
-        const {registerDocumentsDirectIpc} = await import('@electron/features/documents/documentsMainBindings');
+        const { registerDocumentsDirectIpc } = await import('@electron/features/documents/documentsMainBindings');
 
         try {
             registerDocumentsDirectIpc(registrar as never, eventRegistrar);
 
-            expect(handlers.get(DOCUMENTS_CHANNELS.registerRendererFileOpenToken)?.({sender}, 'token-0')).toBe(false);
+            expect(handlers.get(DOCUMENTS_CHANNELS.registerRendererFileOpenToken)?.({ sender }, 'token-0')).toBe(false);
 
             for (let index = 0; index < tokenCount; index += 1) {
-                expect(handlers.get(DOCUMENTS_CHANNELS.registerRendererFileOpenToken)?.({sender}, makeUuid(index))).toBe(true);
+                expect(handlers.get(DOCUMENTS_CHANNELS.registerRendererFileOpenToken)?.({ sender }, makeUuid(index))).toBe(true);
             }
 
-            expect(handlers.get(DOCUMENTS_CHANNELS.registerRendererFileOpenToken)?.({sender}, makeUuid(tokenCount))).toBe(false);
+            expect(handlers.get(DOCUMENTS_CHANNELS.registerRendererFileOpenToken)?.({ sender }, makeUuid(tokenCount))).toBe(false);
             await expect(
                 handlers.get(DOCUMENTS_CHANNELS.allowRendererFileOpen)?.(
-                    {sender},
+                    { sender },
                     {
                         filePath: firstFilePath,
                         token: makeUuid(0),
@@ -131,17 +131,17 @@ describe('documents direct ipc', () => {
         writeFileSync(firstFilePath, new Uint8Array([1]));
         writeFileSync(secondFilePath, new Uint8Array([2]));
         mocks.allowOpenPath.mockImplementation((filePath: string) => filePath);
-        const {eventRegistrar, handlers, registrar} = createRegistrationHarness();
-        const sender = new EventEmitter() as EventEmitter & {id: number};
+        const { eventRegistrar, handlers, registrar } = createRegistrationHarness();
+        const sender = new EventEmitter() as EventEmitter & { id: number };
         sender.id = 46;
-        const {registerDocumentsDirectIpc} = await import('@electron/features/documents/documentsMainBindings');
+        const { registerDocumentsDirectIpc } = await import('@electron/features/documents/documentsMainBindings');
 
         try {
             registerDocumentsDirectIpc(registrar as never, eventRegistrar);
 
-            expect(handlers.get(DOCUMENTS_CHANNELS.registerRendererFileOpenTokens)?.({sender}, [makeUuid(60), makeUuid(61)])).toBe(true);
+            expect(handlers.get(DOCUMENTS_CHANNELS.registerRendererFileOpenTokens)?.({ sender }, [makeUuid(60), makeUuid(61)])).toBe(true);
             await expect(
-                handlers.get(DOCUMENTS_CHANNELS.allowRendererFileOpenBatch)?.({sender}, [
+                handlers.get(DOCUMENTS_CHANNELS.allowRendererFileOpenBatch)?.({ sender }, [
                     {
                         filePath: firstFilePath,
                         token: makeUuid(60),
@@ -168,21 +168,21 @@ describe('documents direct ipc', () => {
         const filePath = join(tempRoot, 'opened-after-navigation.pdf');
         writeFileSync(filePath, new Uint8Array([1]));
         mocks.allowOpenPath.mockReturnValue(filePath);
-        const {eventRegistrar, handlers, registrar} = createRegistrationHarness();
-        const sender = new EventEmitter() as EventEmitter & {id: number};
+        const { eventRegistrar, handlers, registrar } = createRegistrationHarness();
+        const sender = new EventEmitter() as EventEmitter & { id: number };
         sender.id = 44;
-        const {registerDocumentsDirectIpc} = await import('@electron/features/documents/documentsMainBindings');
+        const { registerDocumentsDirectIpc } = await import('@electron/features/documents/documentsMainBindings');
 
         try {
             registerDocumentsDirectIpc(registrar as never, eventRegistrar);
 
-            expect(handlers.get(DOCUMENTS_CHANNELS.registerRendererFileOpenToken)?.({sender}, makeUuid(50))).toBe(true);
+            expect(handlers.get(DOCUMENTS_CHANNELS.registerRendererFileOpenToken)?.({ sender }, makeUuid(50))).toBe(true);
 
             sender.emit('did-start-navigation', {}, 'https://example.test/', false, true);
 
             await expect(
                 handlers.get(DOCUMENTS_CHANNELS.allowRendererFileOpen)?.(
-                    {sender},
+                    { sender },
                     {
                         filePath,
                         token: makeUuid(50),
@@ -204,8 +204,8 @@ describe('documents direct ipc', () => {
     it.each([['destroyed', (sender: EventEmitter) => sender.emit('destroyed')] as const])(
         'does not cancel a detach-configured operation during sender %s cleanup',
         async (_name, emit) => {
-            const {eventRegistrar, handlers, registrar} = createRegistrationHarness();
-            const sender = new EventEmitter() as EventEmitter & {id: number};
+            const { eventRegistrar, handlers, registrar } = createRegistrationHarness();
+            const sender = new EventEmitter() as EventEmitter & { id: number };
             sender.id = 47;
             const cancel = vi.fn();
             const operation = registerMainOperation({
@@ -224,10 +224,10 @@ describe('documents direct ipc', () => {
                 ownerWebContentsId: sender.id,
                 cancel: fallbackCancel,
             });
-            const {registerDocumentsDirectIpc} = await import('@electron/features/documents/documentsMainBindings');
+            const { registerDocumentsDirectIpc } = await import('@electron/features/documents/documentsMainBindings');
 
             registerDocumentsDirectIpc(registrar as never, eventRegistrar);
-            expect(handlers.get(DOCUMENTS_CHANNELS.registerRendererFileOpenToken)?.({sender}, makeUuid(70))).toBe(true);
+            expect(handlers.get(DOCUMENTS_CHANNELS.registerRendererFileOpenToken)?.({ sender }, makeUuid(70))).toBe(true);
 
             emit(sender);
 
@@ -241,11 +241,11 @@ describe('documents direct ipc', () => {
     );
 });
 
-vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({resolveNativePageOpsPath: () => null}));
+vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({ resolveNativePageOpsPath: () => null }));
 
 describe('path printing without native layout', () => {
     it('keeps single Auto PDFs printable when no native layout tool is installed', async () => {
-        const {buildPrintablePdfPath} = await import('@electron/features/documents/main/buildPrintablePdfPath');
+        const { buildPrintablePdfPath } = await import('@electron/features/documents/main/buildPrintablePdfPath');
         await expect(
             buildPrintablePdfPath({
                 inputPath: '/source.pdf',

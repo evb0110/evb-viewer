@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { describe, expect, it } from 'vitest';
+import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
 import {
     asAnnotationId,
     semanticSnapshot,
@@ -9,12 +9,12 @@ import {
     type INoteEntity,
     type IShapeEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 function inkShape(id: string, pageIndex = 0): IShapeEntity {
     return {
         kind: 'shape',
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(pageIndex),
         revision: 0,
         persistedRevision: -1,
@@ -57,7 +57,7 @@ function differsFromSavedRecomputed(store: AnnotationStore, kind?: AnnotationEnt
 function note(id = 'baseline-note', pageIndex = 0): INoteEntity {
     return {
         kind: 'note',
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(pageIndex),
         revision: 0,
         persistedRevision: -1,
@@ -123,10 +123,10 @@ describe('AnnotationStore saved baseline', () => {
         save();
         expectDirty(false, false, false);
 
-        store.updateShape(ink.identity.id, {strokeColor: '#00ff00'});
+        store.updateShape(ink.identity.id, { strokeColor: '#00ff00' });
         expectDirty(true, true, false);
         // Editing back to what the file holds is no unsaved change.
-        store.updateShape(ink.identity.id, {strokeColor: '#d92626'});
+        store.updateShape(ink.identity.id, { strokeColor: '#d92626' });
         expectDirty(false, false, false);
 
         const comment = store.createNote(note('comment'));

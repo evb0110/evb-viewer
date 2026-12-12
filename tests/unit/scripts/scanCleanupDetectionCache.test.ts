@@ -1,23 +1,23 @@
-import {createHash} from 'node:crypto';
-import {copyFile, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import type {IScanCleanupDetectionResult, IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {createFileBackedScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/fileBackedResultStore';
-import {buildScanCleanupPlacementAnchorSummary} from '@evb/scan-cleanup/core/placementAnchors';
-import {PDFDocument, PDFHexString, PDFName} from 'pdf-lib';
+import { createHash } from 'node:crypto';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { IScanCleanupDetectionResult, IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { createFileBackedScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/fileBackedResultStore';
+import { buildScanCleanupPlacementAnchorSummary } from '@evb/scan-cleanup/core/placementAnchors';
+import { PDFDocument, PDFHexString, PDFName } from 'pdf-lib';
 import * as cliAdapters from '@scripts/scanCleanupCliAdapters';
 import * as detectionCache from '@scripts/scanCleanupDetectionCache';
 import * as conversion from '@evb/scan-cleanup/core/runScanCleanupConversion';
-import {assembleWithCompactSourcePages} from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
-import {main, buildScanCleanupCliDetectionRequestFields} from '@scripts/scan-cleanup-convert';
+import { assembleWithCompactSourcePages } from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
+import { main, buildScanCleanupCliDetectionRequestFields } from '@scripts/scan-cleanup-convert';
 import {
     createScanCleanupDetectionCacheKey,
     readScanCleanupDetectionCache,
     writeScanCleanupDetectionCache,
 } from '@scripts/scanCleanupDetectionCache';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const temporaryDirectories: string[] = [];
 
@@ -26,7 +26,7 @@ function detectorPaths(moduleBytes: string): detectionCache.IScanCleanupDetectio
         pdftoppmBinaryPath: process.execPath,
         scanCleanupEngineIdentity: {
             engine: 'wasm',
-            modules: {single: createHash('sha256').update(moduleBytes).digest('hex'), threads: null},
+            modules: { single: createHash('sha256').update(moduleBytes).digest('hex'), threads: null },
             runner: 'test-runner',
         },
     };
@@ -123,9 +123,9 @@ describe('scan-cleanup detection cache', () => {
                     throw new Error(`unexpected PageOps request ${request.kind}`);
                 }
                 await copyFile(request.sourcePath, request.outputPath);
-                return {written: true, report: {textOmittedSourcePages: []}} as never;
+                return { written: true, report: { textOmittedSourcePages: [] } } as never;
             });
-            vi.spyOn(detectionCache, 'runScanCleanupDetectionWithCache').mockResolvedValue({results: [result]});
+            vi.spyOn(detectionCache, 'runScanCleanupDetectionWithCache').mockResolvedValue({ results: [result] });
             vi.spyOn(conversion, 'runScanCleanupConversion').mockImplementation(
                 async (request, paths, signal, _progress, _policy, log, dependencies) => {
                     const raster = join(paths.tempDir, 'raster.pdf');
@@ -202,8 +202,8 @@ describe('scan-cleanup detection cache', () => {
         // The bounded calibration keeps 256 evenly spaced outputs; the 44 it
         // skips start higher. The unsampled sheets cannot set a different
         // top edge in export from what was already shown in preview.
-        const calibrated = new Set(Array.from({length: 256}, (_, index) => Math.floor((index * 299) / 255)));
-        const records: IScanCleanupDetectionResult[] = Array.from({length: 300}, (_, index) => {
+        const calibrated = new Set(Array.from({ length: 256 }, (_, index) => Math.floor((index * 299) / 255)));
+        const records: IScanCleanupDetectionResult[] = Array.from({ length: 300 }, (_, index) => {
             const pageNumber = requirePageNumber(index + 1);
             return {
                 ...result,
@@ -262,9 +262,9 @@ describe('scan-cleanup detection cache', () => {
                 inkOptions,
             );
             expect(placementAnchorSummary.topEdgeNormalized).toBe(0.2);
-            expect(fields.placementAnchorsByPage?.['1']).toEqual({full: {yNormalized: 0}});
-            const skippedPage = Array.from({length: 300}, (_, index) => index).find((index) => !calibrated.has(index))! + 1;
-            expect(fields.placementAnchorsByPage?.[String(skippedPage)]).toEqual({full: {yNormalized: 0}});
+            expect(fields.placementAnchorsByPage?.['1']).toEqual({ full: { yNormalized: 0 } });
+            const skippedPage = Array.from({ length: 300 }, (_, index) => index).find((index) => !calibrated.has(index))! + 1;
+            expect(fields.placementAnchorsByPage?.[String(skippedPage)]).toEqual({ full: { yNormalized: 0 } });
         } finally {
             await store.close();
         }

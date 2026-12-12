@@ -1,12 +1,12 @@
-import {createHash} from 'node:crypto';
-import {resolve} from 'node:path';
-import {PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFString} from 'pdf-lib';
-import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {decodeScanCleanupProvenanceStampHex, verifyScanCleanupProvenanceStampHex} from '@evb/scan-cleanup/core/provenanceStamp';
-import type {Locator, Page} from 'playwright';
-import {expect} from 'vitest';
-import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
-import {openPdfFromChooser} from './documentLifecycleTestHelpers';
+import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
+import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFString } from 'pdf-lib';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { decodeScanCleanupProvenanceStampHex, verifyScanCleanupProvenanceStampHex } from '@evb/scan-cleanup/core/provenanceStamp';
+import type { Locator, Page } from 'playwright';
+import { expect } from 'vitest';
+import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
+import { openPdfFromChooser } from './documentLifecycleTestHelpers';
 
 /** Shared by the browser Scan Cleanup workspace suites. */
 export const evidenceRoot = resolve(process.env.SC3B_EVIDENCE_DIR ?? `.devkit/parity/sc3b-ui-${String(process.pid)}`);
@@ -139,7 +139,7 @@ export async function showScanCleanupSurface(page: Page) {
         name: 'Scan cleanup',
         exact: true,
     });
-    await expect.poll(() => trigger.count(), {timeout: 15_000}).toBe(1);
+    await expect.poll(() => trigger.count(), { timeout: 15_000 }).toBe(1);
     await trigger.click();
     await page.locator('.scan-cleanup-surface').waitFor();
 }
@@ -147,10 +147,10 @@ export async function showScanCleanupSurface(page: Page) {
 export async function waitForPixels(page: Page, pageNumber: number, totalPages = 3) {
     await page
         .locator('.page-label .scan-cleanup-stable-width-value')
-        .filter({hasText: `Page ${String(pageNumber)} of ${String(totalPages)}`})
+        .filter({ hasText: `Page ${String(pageNumber)} of ${String(totalPages)}` })
         .waitFor();
     await page.waitForFunction(
-        ({selector, pageNumber}) => {
+        ({ selector, pageNumber }) => {
             const images = [...document.querySelectorAll<HTMLImageElement>(selector)];
             return (
                 images.length > 0 &&
@@ -170,7 +170,7 @@ export async function waitForPixels(page: Page, pageNumber: number, totalPages =
             selector: cleanedImage,
             pageNumber,
         },
-        {timeout: 30_000},
+        { timeout: 30_000 },
     );
 }
 
@@ -198,7 +198,7 @@ export async function assertBrowserScope(page: Page) {
     // The workspace detects every page on its own, as desktop does: the
     // control to detect again is offered, and matched page sizes settle.
     await expect
-        .poll(() => page.locator('.scan-cleanup-surface').getAttribute('data-detection-status'), {timeout: 60_000})
+        .poll(() => page.locator('.scan-cleanup-surface').getAttribute('data-detection-status'), { timeout: 60_000 })
         .toBe('completed');
     expect(
         await page
@@ -208,16 +208,16 @@ export async function assertBrowserScope(page: Page) {
             })
             .isDisabled(),
     ).toBe(false);
-    await expect.poll(() => page.getByText(provisionalPageSizeNotice, {exact: true}).count(), {timeout: 30_000}).toBe(0);
+    await expect.poll(() => page.getByText(provisionalPageSizeNotice, { exact: true }).count(), { timeout: 30_000 }).toBe(0);
     expect(
         await page
             .locator('.scan-cleanup-toolbar button')
-            .filter({hasText: /^Clean up/u})
+            .filter({ hasText: /^Clean up/u })
             .isDisabled(),
         'browser Scan Cleanup conversion must enable Clean up',
     ).toBe(false);
-    expect(await page.getByText(browserOnlyReason, {exact: true}).count()).toBe(0);
-    expect(await page.getByText('Aligning page placement', {exact: true}).count()).toBe(0);
+    expect(await page.getByText(browserOnlyReason, { exact: true }).count()).toBe(0);
+    expect(await page.getByText('Aligning page placement', { exact: true }).count()).toBe(0);
     expect(
         await page.evaluate(() => {
             const api = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi;
@@ -315,7 +315,7 @@ export async function prepareConversionSource(page: Page) {
         .setChecked(false);
     // Layout changes invalidate detection; use its durable terminal state.
     await expect
-        .poll(() => page.locator('.scan-cleanup-surface').getAttribute('data-detection-status'), {timeout: 60_000})
+        .poll(() => page.locator('.scan-cleanup-surface').getAttribute('data-detection-status'), { timeout: 60_000 })
         .toBe('completed');
 }
 
@@ -478,7 +478,7 @@ export function assertConversionPdf(
     }
     expect(output.stamps, 'one run-level PDF provenance stamp').toHaveLength(1);
     const hex = output.stamps[0]!;
-    expect(verifyScanCleanupProvenanceStampHex(hex, {expectedSourceSha256: sha256(sourceBytes)}).status).toBe('valid');
+    expect(verifyScanCleanupProvenanceStampHex(hex, { expectedSourceSha256: sha256(sourceBytes) }).status).toBe('valid');
     const stamp = decodeScanCleanupProvenanceStampHex(hex);
     expect(stamp.effectiveOptions.perSourcePage.map((record) => record.sourcePage)).toEqual([1, 2, 3, 4]);
     expect(stamp.pagePlanDigests.map((record) => record.sourcePage)).toEqual([1, 2, 3, 4]);
@@ -497,7 +497,7 @@ export function assertConversionPdf(
             blank: false,
         })),
     );
-    for (const {options} of stamp.effectiveOptions.perSourcePage) {
+    for (const { options } of stamp.effectiveOptions.perSourcePage) {
         expect(options).toMatchObject({
             preserveOriginalQuality: mode.name === 'Keep original images',
             layoutMode: 'force-single',
@@ -537,6 +537,6 @@ export async function drag(page: Page, locator: Locator, dx: number, dy: number)
     expect(box).not.toBeNull();
     await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
     await page.mouse.down();
-    await page.mouse.move(box!.x + box!.width / 2 + dx, box!.y + box!.height / 2 + dy, {steps: 8});
+    await page.mouse.move(box!.x + box!.width / 2 + dx, box!.y + box!.height / 2 + dy, { steps: 8 });
     await page.mouse.up();
 }

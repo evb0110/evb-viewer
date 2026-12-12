@@ -1,4 +1,4 @@
-import type {IOcrStructuredLine, IOcrStructuredPageLayer, IOcrStructuredWord} from '@contracts/ocrStructuredPageLayer';
+import type { IOcrStructuredLine, IOcrStructuredPageLayer, IOcrStructuredWord } from '@contracts/ocrStructuredPageLayer';
 
 export interface ITableGridDecodedCell {
     readonly row: number;
@@ -74,7 +74,7 @@ function trimLineWithBaseline(line: IOcrStructuredLine, keptWords: IOcrStructure
     return {
         ...line,
         bbox: newBbox,
-        ...(adjustedBaseline === undefined ? {} : {baseline: adjustedBaseline}),
+        ...(adjustedBaseline === undefined ? {} : { baseline: adjustedBaseline }),
         words: keptWords,
     };
 }
@@ -104,7 +104,7 @@ export function applyTableGridsToStructuredLayer(
         return layer;
     }
 
-    const {rasterWidthPx: rw, rasterHeightPx: rh} = layer;
+    const { rasterWidthPx: rw, rasterHeightPx: rh } = layer;
 
     // Guard against turning a two-column continuous-prose block into a tall N×2
     // line-by-line grid table before removing any words from the layer's blocks.
@@ -165,8 +165,8 @@ export function applyTableGridsToStructuredLayer(
     // Split blocks into ordered runs of non-table lines and table insertion placeholders
     // so both leading prose and trailing captions stay in exact order around emitted cells.
     type TOrderedSlot =
-        | {readonly kind: 'block'; readonly block: IOcrStructuredPageLayer['blocks'][number]}
-        | {readonly kind: 'table'; readonly tableIndex: number};
+        | { readonly kind: 'block'; readonly block: IOcrStructuredPageLayer['blocks'][number] }
+        | { readonly kind: 'table'; readonly tableIndex: number };
 
     const orderedSlots: TOrderedSlot[] = [];
     const tableWordBuckets: ICapturedTableWord[][] = validTables.map(() => []);
@@ -176,7 +176,7 @@ export function applyTableGridsToStructuredLayer(
         let pendingLines: IOcrStructuredLine[] = [];
         const flushPending = () => {
             if (pendingLines.length > 0) {
-                orderedSlots.push({kind: 'block', block: {...block, lines: pendingLines}});
+                orderedSlots.push({ kind: 'block', block: { ...block, lines: pendingLines } });
                 pendingLines = [];
             }
         };
@@ -202,8 +202,8 @@ export function applyTableGridsToStructuredLayer(
                     tableWordBuckets[assignedTable]!.push({
                         word,
                         lineDirection: line.direction,
-                        ...(line.textAngle === undefined ? {} : {textAngle: line.textAngle}),
-                        ...(carriedParagraphBreak ? {paragraphBreak: true} : {}),
+                        ...(line.textAngle === undefined ? {} : { textAngle: line.textAngle }),
+                        ...(carriedParagraphBreak ? { paragraphBreak: true } : {}),
                     });
                     carriedParagraphBreak = false;
                 } else {
@@ -218,7 +218,7 @@ export function applyTableGridsToStructuredLayer(
                 for (const ti of capturedTablesInLine) {
                     if (!tableSlotEmitted[ti]) {
                         flushPending();
-                        orderedSlots.push({kind: 'table', tableIndex: ti});
+                        orderedSlots.push({ kind: 'table', tableIndex: ti });
                         tableSlotEmitted[ti] = true;
                     }
                 }
@@ -266,11 +266,11 @@ export function applyTableGridsToStructuredLayer(
         }
 
         const sortedCells = table.grid.cells
-            .map((cell, ci) => ({cell, ci}))
+            .map((cell, ci) => ({ cell, ci }))
             .sort((a, b) => a.cell.row - b.cell.row || a.cell.col - b.cell.col);
 
         const cellBlocks: IOcrStructuredPageLayer['blocks'][number][] = [];
-        for (const {cell, ci} of sortedCells) {
+        for (const { cell, ci } of sortedCells) {
             const items = cellWordMap.get(ci);
             if (!items || items.length === 0) {
                 continue;
@@ -289,8 +289,8 @@ export function applyTableGridsToStructuredLayer(
                     cellLines.push({
                         bbox: [...entry.word.bbox],
                         direction: entry.lineDirection,
-                        ...(entry.textAngle === undefined ? {} : {textAngle: entry.textAngle}),
-                        ...(isNewParagraph ? {paragraphBreak: true} : {}),
+                        ...(entry.textAngle === undefined ? {} : { textAngle: entry.textAngle }),
+                        ...(isNewParagraph ? { paragraphBreak: true } : {}),
                         words: [entry.word],
                     });
                 }
@@ -304,8 +304,8 @@ export function applyTableGridsToStructuredLayer(
                     tableId: table.tableId,
                     row: cell.row,
                     col: cell.col,
-                    ...(cell.rowSpan > 1 ? {rowSpan: cell.rowSpan} : {}),
-                    ...(cell.colSpan > 1 ? {colSpan: cell.colSpan} : {}),
+                    ...(cell.rowSpan > 1 ? { rowSpan: cell.rowSpan } : {}),
+                    ...(cell.colSpan > 1 ? { colSpan: cell.colSpan } : {}),
                 },
                 lines: cellLines,
             });

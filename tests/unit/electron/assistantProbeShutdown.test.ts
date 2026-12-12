@@ -1,9 +1,9 @@
-import type {ChildProcess, SpawnOptions} from 'node:child_process';
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {expect, it, vi} from 'vitest';
-import {terminateDetachedChildProcess} from '@electron/utils/nativeChildProcess';
+import type { ChildProcess, SpawnOptions } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import { terminateDetachedChildProcess } from '@electron/utils/nativeChildProcess';
 
 const fixture = vi.hoisted(() => ({
     root: '',
@@ -11,10 +11,13 @@ const fixture = vi.hoisted(() => ({
     children: [] as ChildProcess[],
     ready: Promise.withResolvers<ChildProcess>(),
 }));
-const config = {id: 'pi', driver: 'pi', enabled: true, displayName: 'Pi'};
+const config = { id: 'pi', driver: 'pi', enabled: true, displayName: 'Pi' };
 
-vi.mock('electron', () => ({default: {app: {getPath: () => fixture.root}}, app: {getPath: () => fixture.root, getVersion: () => 'test'}}));
-vi.mock('@electron/settings', () => ({loadSettings: async () => ({assistantPanelEnabled: true})}));
+vi.mock('electron', () => ({
+    default: { app: { getPath: () => fixture.root } },
+    app: { getPath: () => fixture.root, getVersion: () => 'test' },
+}));
+vi.mock('@electron/settings', () => ({ loadSettings: async () => ({ assistantPanelEnabled: true }) }));
 vi.mock('@electron/window/registry', () => ({
     getAllRegisteredAppWindows: () => [],
     getWindowByIdFromRegistry: () => null,
@@ -24,10 +27,10 @@ vi.mock('@electron/features/agent/assistantInstances', () => ({
     getAssistantInstanceConfigs: async () => [config],
     getAssistantInstanceFingerprints: async () => new Map([['pi', 'fixture']]),
     onAssistantInstancesChanged: () => undefined,
-    resolveAssistantLaunchContext: async () => ({binaryPath: process.execPath, env: process.env, launchArgs: []}),
+    resolveAssistantLaunchContext: async () => ({ binaryPath: process.execPath, env: process.env, launchArgs: [] }),
 }));
-vi.mock('@electron/features/agent/mcpServer', () => ({shutdownEmbeddedMcpServer: async () => undefined}));
-vi.mock('@electron/utils/nativeChildProcess', {spy: true});
+vi.mock('@electron/features/agent/mcpServer', () => ({ shutdownEmbeddedMcpServer: async () => undefined }));
+vi.mock('@electron/utils/nativeChildProcess', { spy: true });
 vi.mock('child_process', async (importOriginal) => {
     const original = await importOriginal<typeof import('child_process')>();
     return {
@@ -64,7 +67,7 @@ it.each(['--version', '--mode'])('terminates a stalled Pi %s child during assist
     const service = await import('@electron/features/agent/assistantService');
     let shutdown: Promise<void> | undefined;
     try {
-        await service.getAgentAssistantState({probe: true});
+        await service.getAgentAssistantState({ probe: true });
         const child = await fixture.ready.promise;
         expect(child.exitCode ?? child.signalCode).toBeNull();
 
@@ -79,6 +82,6 @@ it.each(['--version', '--mode'])('terminates a stalled Pi %s child during assist
             }
         }
         await (shutdown ?? service.shutdownAgentAssistant());
-        await rm(fixture.root, {recursive: true, force: true});
+        await rm(fixture.root, { recursive: true, force: true });
     }
 });

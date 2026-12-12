@@ -1,17 +1,17 @@
 // @vitest-environment happy-dom
 
-import {createApp, defineComponent, effectScope, h, nextTick, ref} from 'vue';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import type {TTranslateFn} from '@i18n-app';
+import { createApp, defineComponent, effectScope, h, nextTick, ref } from 'vue';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { TTranslateFn } from '@i18n-app';
 import EN_MESSAGES from '@i18n-app/messages/en';
-import {CombinePdfError} from '@app/modules/combine/combinePdfFiles';
+import { CombinePdfError } from '@app/modules/combine/combinePdfFiles';
 import CombinePdfPage from '@app/modules/combine/components/CombinePdfPage.vue';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {useCombinePdfOperation} from '@app/modules/combine/useCombinePdfOperation';
-import {useCombinePdfQueue} from '@app/modules/combine/useCombinePdfQueue';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { useCombinePdfOperation } from '@app/modules/combine/useCombinePdfOperation';
+import { useCombinePdfQueue } from '@app/modules/combine/useCombinePdfQueue';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
 const mocks = vi.hoisted(() => ({
     combinePdfFiles: vi.fn(),
@@ -40,20 +40,20 @@ vi.mock('@app/modules/combine/combinePdfFiles', () => ({
                 cause?: unknown;
             },
         ) {
-            super(`PDF combine failed (${code})`, {cause: options?.cause});
+            super(`PDF combine failed (${code})`, { cause: options?.cause });
             this.failure = options?.failure;
         }
     },
     combinePdfFiles: mocks.combinePdfFiles,
     isCombineCancellationSupported: mocks.isCombineCancellationSupported,
-    getCombinePdfCapabilities: () => ({supportedExtensions: ['.pdf']}),
+    getCombinePdfCapabilities: () => ({ supportedExtensions: ['.pdf'] }),
 }));
 const platformApi = createElectronPlatformApiFixture({
     documentFiles: {
         savePdfAs: mocks.savePdfAs,
         getDocumentRevision: mocks.getDocumentRevision,
     },
-    documentWorkingCopy: {cleanupFile: mocks.cleanupFile},
+    documentWorkingCopy: { cleanupFile: mocks.cleanupFile },
 });
 vi.mock('@app/utils/platform', () => ({
     getPlatformAPI: () => platformApi,
@@ -68,16 +68,16 @@ vi.mock('@app/composables/useTypedI18n', () => ({
 vi.mock('@app/modules/combine/components/CombinePdfFileList.vue', () => ({
     default: defineComponent({
         props: {
-            files: {type: Array, default: () => []},
-            queueMutationLocked: {type: Boolean, default: false},
+            files: { type: Array, default: () => [] },
+            queueMutationLocked: { type: Boolean, default: false },
         },
         setup() {
-            return () => h('div', {'data-combine-file-list-stub': ''});
+            return () => h('div', { 'data-combine-file-list-stub': '' });
         },
     }),
 }));
-vi.stubGlobal('useToast', () => ({add: vi.fn()}));
-vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: {error: mocks.logError}}));
+vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
+vi.mock('@app/utils/browserLogger', () => ({ BrowserLogger: { error: mocks.logError } }));
 
 interface IQueueFile {
     id: string;
@@ -117,7 +117,7 @@ async function flushUpdates() {
 }
 
 function createQueueFile(id: string): IQueueFile {
-    const file = new File([new Uint8Array([1])], `${id}.pdf`, {type: 'application/pdf'});
+    const file = new File([new Uint8Array([1])], `${id}.pdf`, { type: 'application/pdf' });
     return {
         id,
         file,
@@ -149,7 +149,7 @@ async function mountCombinePageStateMachine(openResult: (result: TOpenFileResult
             });
 
             return () =>
-                h('section', {class: 'combine-page-state-machine'}, [
+                h('section', { class: 'combine-page-state-machine' }, [
                     h(
                         'ol',
                         files.value.map((item) =>
@@ -219,8 +219,8 @@ async function mountCombinePageStateMachine(openResult: (result: TOpenFileResult
                         },
                         operation.pendingCombinedResult.value ? 'Retry' : 'Combine',
                     ),
-                    operation.combineError.value ? h('output', {class: 'error'}, operation.combineError.value) : null,
-                    h('output', {class: 'phase'}, operation.phase.value),
+                    operation.combineError.value ? h('output', { class: 'error' }, operation.combineError.value) : null,
+                    h('output', { class: 'phase' }, operation.phase.value),
                 ]);
         },
     });
@@ -240,7 +240,7 @@ describe('mounted Combine PDF page state machine', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.savePdfAs.mockResolvedValue('/tmp/saved.pdf');
-        mocks.getDocumentRevision.mockImplementation(async (path: string) => ({token: `current-revision-of:${path}`}));
+        mocks.getDocumentRevision.mockImplementation(async (path: string) => ({ token: `current-revision-of:${path}` }));
         mocks.logError.mockReturnValue(mocks.failure);
         mocks.isCombineCancellationSupported.mockReturnValue(true);
     });
@@ -504,12 +504,12 @@ describe('mounted Combine PDF page state machine', () => {
         const openResult = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
 
         const app = createApp({
-            render: () => h(CombinePdfPage, {openResult}),
+            render: () => h(CombinePdfPage, { openResult }),
         });
         app.component(
             'AppToolPageShell',
             defineComponent({
-                setup(_props, {slots}) {
+                setup(_props, { slots }) {
                     return () => h('div', slots.default?.());
                 },
             }),
@@ -517,7 +517,7 @@ describe('mounted Combine PDF page state machine', () => {
         app.component(
             'AppProgressBar',
             defineComponent({
-                props: {value: {type: Number, default: null}},
+                props: { value: { type: Number, default: null } },
                 setup() {
                     return () => h('div');
                 },
@@ -526,7 +526,7 @@ describe('mounted Combine PDF page state machine', () => {
         app.component(
             'UProgress',
             defineComponent({
-                props: {modelValue: {type: Number, default: null}},
+                props: { modelValue: { type: Number, default: null } },
                 setup() {
                     return () => h('div');
                 },
@@ -535,7 +535,7 @@ describe('mounted Combine PDF page state machine', () => {
         app.component(
             'UIcon',
             defineComponent({
-                props: {name: {type: String, default: ''}},
+                props: { name: { type: String, default: '' } },
                 setup() {
                     return () => h('span');
                 },
@@ -545,12 +545,12 @@ describe('mounted Combine PDF page state machine', () => {
             'UButton',
             defineComponent({
                 props: {
-                    label: {type: String, default: ''},
-                    disabled: {type: Boolean, default: false},
-                    loading: {type: Boolean, default: false},
+                    label: { type: String, default: '' },
+                    disabled: { type: Boolean, default: false },
+                    loading: { type: Boolean, default: false },
                 },
                 emits: ['click'],
-                setup(props, {emit}) {
+                setup(props, { emit }) {
                     return () =>
                         h(
                             'button',
@@ -569,13 +569,13 @@ describe('mounted Combine PDF page state machine', () => {
             'USwitch',
             defineComponent({
                 props: {
-                    modelValue: {type: Boolean, default: false},
-                    disabled: {type: Boolean, default: false},
-                    label: {type: String, default: ''},
-                    description: {type: String, default: ''},
+                    modelValue: { type: Boolean, default: false },
+                    disabled: { type: Boolean, default: false },
+                    label: { type: String, default: '' },
+                    description: { type: String, default: '' },
                 },
                 emits: ['update:modelValue'],
-                setup(props, {emit}) {
+                setup(props, { emit }) {
                     return () =>
                         h('input', {
                             type: 'checkbox',
@@ -594,8 +594,8 @@ describe('mounted Combine PDF page state machine', () => {
             expect(host.querySelector('input[role="switch"]')).toBeNull();
 
             const fileInput = host.querySelector('input[type="file"]') as HTMLInputElement;
-            const file = new File([new Uint8Array([1])], 'scan.pdf', {type: 'application/pdf'});
-            Object.defineProperty(fileInput, 'files', {value: [file], configurable: true});
+            const file = new File([new Uint8Array([1])], 'scan.pdf', { type: 'application/pdf' });
+            Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
             fileInput.dispatchEvent(new Event('change'));
             await flushUpdates();
 
@@ -615,7 +615,7 @@ describe('mounted Combine PDF page state machine', () => {
             findCombineButton().click();
             await flushUpdates();
             expect(toggle.disabled).toBe(true);
-            expect(mocks.combinePdfFiles).toHaveBeenLastCalledWith(expect.not.objectContaining({matchImagePageWidths: true}));
+            expect(mocks.combinePdfFiles).toHaveBeenLastCalledWith(expect.not.objectContaining({ matchImagePageWidths: true }));
 
             firstCombine.resolve({
                 kind: 'pdf',
@@ -641,7 +641,7 @@ describe('mounted Combine PDF page state machine', () => {
             findCombineButton().click();
             await flushUpdates();
             expect(mocks.combinePdfFiles).toHaveBeenCalledTimes(2);
-            expect(mocks.combinePdfFiles).toHaveBeenLastCalledWith(expect.objectContaining({matchImagePageWidths: true}));
+            expect(mocks.combinePdfFiles).toHaveBeenLastCalledWith(expect.objectContaining({ matchImagePageWidths: true }));
 
             secondCombine.resolve({
                 kind: 'pdf',
@@ -674,7 +674,7 @@ describe('mounted Combine PDF page state machine', () => {
                 isGenerated: true,
             });
 
-        const files = ref([{id: '1', file: new File([new Uint8Array([1])], 'scan.pdf'), name: 'scan.pdf'}]);
+        const files = ref([{ id: '1', file: new File([new Uint8Array([1])], 'scan.pdf'), name: 'scan.pdf' }]);
         const matchImagePageWidths = ref(false);
         const scope = effectScope();
         const op = scope.run(() =>

@@ -1,5 +1,5 @@
-import {lstatSync, readFileSync, readdirSync, rmSync, statSync} from 'node:fs';
-import {isAbsolute, join, resolve} from 'node:path';
+import { lstatSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -34,7 +34,7 @@ function parseJsonFile(filePath: string) {
 
 function listDirectories(parentDir: string) {
     try {
-        return readdirSync(parentDir, {withFileTypes: true})
+        return readdirSync(parentDir, { withFileTypes: true })
             .filter((entry) => entry.isDirectory())
             .map((entry) => join(parentDir, entry.name));
     } catch {
@@ -44,7 +44,7 @@ function listDirectories(parentDir: string) {
 
 function listFiles(parentDir: string) {
     try {
-        return readdirSync(parentDir, {withFileTypes: true})
+        return readdirSync(parentDir, { withFileTypes: true })
             .filter((entry) => entry.isFile())
             .map((entry) => join(parentDir, entry.name));
     } catch {
@@ -56,7 +56,7 @@ function getDirectorySizeBytes(directoryPath: string): number {
     let totalBytes = 0;
     let entries;
     try {
-        entries = readdirSync(directoryPath, {withFileTypes: true});
+        entries = readdirSync(directoryPath, { withFileTypes: true });
     } catch {
         return 0;
     }

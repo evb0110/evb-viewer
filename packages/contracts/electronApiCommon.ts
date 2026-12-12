@@ -1,6 +1,6 @@
-import {isFailureCode, isFailureEventId, type FailureReceipt, type FailureSeverity} from '@contracts/diagnostics/failureReceipt';
-import {isOneOf, isRecord} from '@contracts/runtimeGuards';
-import {parseIsoTimestamp, type TIsoTimestamp} from '@contracts/timestamps';
+import { isFailureCode, isFailureEventId, type FailureReceipt, type FailureSeverity } from '@contracts/diagnostics/failureReceipt';
+import { isOneOf, isRecord } from '@contracts/runtimeGuards';
+import { parseIsoTimestamp, type TIsoTimestamp } from '@contracts/timestamps';
 
 export type TMenuEventCallback = () => void;
 
@@ -104,7 +104,7 @@ export function decodeDebugLogEntry(value: unknown): IDebugLogEntry | null {
                 source: value.source,
                 message: value.message,
                 timestamp,
-                ...(value.level === undefined ? {} : {level: value.level}),
+                ...(value.level === undefined ? {} : { level: value.level }),
             };
         }
 

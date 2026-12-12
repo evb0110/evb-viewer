@@ -1,9 +1,9 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {createCombinedPdfFromPaths} from '@app/platform/browser-api/createCombinedPdfFromPaths';
-import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createCombinedPdfFromPaths } from '@app/platform/browser-api/createCombinedPdfFromPaths';
+import { PdfCombineCapabilityError } from '@contracts/pdfCombineErrors';
 
 const browserDocumentStoreMock = vi.hoisted(() => ({
-    stat: vi.fn(async () => ({size: 1_024})),
+    stat: vi.fn(async () => ({ size: 1_024 })),
     read: vi.fn(),
     write: vi.fn(async () => {}),
     createStoredDocument: vi.fn(),
@@ -19,7 +19,7 @@ vi.mock('@app/platform/browserDocumentStore', () => ({
     getBrowserDocumentFileName: (ref: string) => ref.split('/').at(-1) ?? 'document.pdf',
     browserDocumentStore: browserDocumentStoreMock,
 }));
-vi.mock('@app/platform/browser-api/browserDjvuCapability', () => ({browserDjvuCapability: browserDjvuCapabilityMock}));
+vi.mock('@app/platform/browser-api/browserDjvuCapability', () => ({ browserDjvuCapability: browserDjvuCapabilityMock }));
 vi.mock('@app/platform/browser-api/browserDjvuConversionPipeline', () => ({
     getBrowserDjvuBookmarksForCombine: async () => [],
     runBrowserDjvuConversion: browserDjvuCapabilityMock.runConversion,
@@ -28,7 +28,7 @@ vi.mock('@app/platform/browser-api/browserDjvuConversionPipeline', () => ({
 describe('browser combine DjVu abort window', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 1_024});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 1_024 });
     });
 
     it('refuses absolute native paths before consulting the browser document store', async () => {
@@ -54,8 +54,8 @@ describe('browser combine DjVu abort window', () => {
         });
 
         await expect(
-            createCombinedPdfFromPaths(['browser://documents/library/scan.djvu'], {signal: controller.signal}),
-        ).rejects.toMatchObject({name: 'AbortError'});
+            createCombinedPdfFromPaths(['browser://documents/library/scan.djvu'], { signal: controller.signal }),
+        ).rejects.toMatchObject({ name: 'AbortError' });
 
         expect(browserDjvuCapabilityMock.runConversion).not.toHaveBeenCalled();
         expect(browserDocumentStoreMock.remove).toHaveBeenCalledWith('browser://documents/converted.pdf');

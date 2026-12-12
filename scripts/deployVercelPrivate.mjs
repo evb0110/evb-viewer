@@ -1,5 +1,5 @@
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {resolveViewerAppVersion} from './lib/release-version.mjs';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { resolveViewerAppVersion } from './lib/release-version.mjs';
 import {
     closeSync,
     constants,
@@ -16,11 +16,11 @@ import {
     writeFileSync,
     writeSync,
 } from 'node:fs';
-import {devNull, homedir, hostname, tmpdir} from 'node:os';
+import { devNull, homedir, hostname, tmpdir } from 'node:os';
 import path from 'node:path';
-import {spawn, spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {fileURLToPath, pathToFileURL} from 'node:url';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
     assertCleanTrackedWebDeploySource,
     getTrackedWebDeploySourcePaths,
@@ -29,11 +29,11 @@ import {
     isExcludedWebDeploySourceFileName,
     isRootVendorPath,
 } from './check-web-deploy-source.mjs';
-import {assertWasmArtifactsCurrent} from './ensure-wasm-artifacts.mjs';
-import {promoteCiBrowserWasm} from './promote-ci-browser-wasm.mjs';
-import {assertTransferredWasm, assertTransferredWasmOutput} from './wasm-transfer.mjs';
-import {BROWSER_WASM_PUBLIC_PATHS} from './wasm-artifacts.mjs';
-export {promoteLandingVercelOutput} from './promoteLandingVercelOutput.mjs';
+import { assertWasmArtifactsCurrent } from './ensure-wasm-artifacts.mjs';
+import { promoteCiBrowserWasm } from './promote-ci-browser-wasm.mjs';
+import { assertTransferredWasm, assertTransferredWasmOutput } from './wasm-transfer.mjs';
+import { BROWSER_WASM_PUBLIC_PATHS } from './wasm-artifacts.mjs';
+export { promoteLandingVercelOutput } from './promoteLandingVercelOutput.mjs';
 
 const defaultProjectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const supportedDeployTargets = new Set(['landing', 'viewer']);
@@ -175,7 +175,7 @@ function configureDeployManifest(sourceRoot, deployTarget) {
 // The remote viewer build has no Rust sources. Send the WASM inputs with the source snapshot.
 function copyBrowserWasm(projectRoot, sourceRoot) {
     for (const publicRelativePath of BROWSER_WASM_PUBLIC_PATHS) {
-        mkdirSync(path.dirname(path.join(sourceRoot, publicRelativePath)), {recursive: true});
+        mkdirSync(path.dirname(path.join(sourceRoot, publicRelativePath)), { recursive: true });
         cpSync(path.join(projectRoot, publicRelativePath), path.join(sourceRoot, publicRelativePath));
     }
 }
@@ -196,8 +196,8 @@ function copyTrackedDeploySource(projectRoot, sourceRoot, deployTarget) {
         if (!sourceStat.isFile()) {
             throw new Error(`Tracked web deploy source is not a regular file: ${relativePath}`);
         }
-        mkdirSync(path.dirname(destinationPath), {recursive: true});
-        cpSync(sourcePath, destinationPath, {force: true});
+        mkdirSync(path.dirname(destinationPath), { recursive: true });
+        cpSync(sourcePath, destinationPath, { force: true });
     }
 }
 
@@ -239,12 +239,12 @@ export function preparePrivateDeploySource({
 
     // A failed preparation would otherwise leave the copied source tree behind.
     try {
-        mkdirSync(sourceRoot, {recursive: true});
+        mkdirSync(sourceRoot, { recursive: true });
         copyTrackedDeploySource(projectRoot, sourceRoot, deployTarget);
         if (deployTarget === 'viewer' && !prebuilt) {
             copyBrowserWasm(verifiedWasmRoot ?? projectRoot, sourceRoot);
         }
-        mkdirSync(path.join(sourceRoot, '.vercel'), {recursive: true});
+        mkdirSync(path.join(sourceRoot, '.vercel'), { recursive: true });
         cpSync(projectJson, path.join(sourceRoot, '.vercel', 'project.json'));
         if (prebuilt) {
             const outputRoot = path.join(projectRoot, '.vercel', 'output');
@@ -303,7 +303,7 @@ export function parsePrivateDeployOptions(rawArgs = []) {
     };
 }
 
-export function buildPrivateDeployArgs(sourceRoot, rawArgs = [], {appVersion, prebuilt = false} = {}) {
+export function buildPrivateDeployArgs(sourceRoot, rawArgs = [], { appVersion, prebuilt = false } = {}) {
     const deployArgs = [...rawArgs];
     const hasArchive = deployArgs.some((arg) => arg === '--archive' || arg.startsWith('--archive='));
     const hasYes = deployArgs.includes('--yes') || deployArgs.includes('-y');
@@ -329,7 +329,7 @@ function getViewerBuildEnvironment(env, isProduction, appVersion) {
     };
 }
 
-function runViewerPrebuiltBuild({appVersion, env, isProduction, projectRoot, spawnSyncImpl}) {
+function runViewerPrebuiltBuild({ appVersion, env, isProduction, projectRoot, spawnSyncImpl }) {
     // Windows command shims require cmd.exe. Pass one fixed command string
     // so shell argument concatenation cannot reinterpret dynamic values.
     const result = spawnSyncImpl(
@@ -373,7 +373,7 @@ function parseHttpsAcceptanceUrls(rawValue) {
         });
 }
 
-export function resolveProductionAcceptanceUrls({deployTarget, env}) {
+export function resolveProductionAcceptanceUrls({ deployTarget, env }) {
     const configuredUrl = env.EVB_DEPLOY_ACCEPTANCE_URL?.trim();
     if (configuredUrl) {
         const configuredUrls = parseHttpsAcceptanceUrls(configuredUrl);
@@ -398,12 +398,12 @@ function resolveProductionAliasUrl(deployTarget) {
 }
 
 // The deployment an alias serves, as `vercel inspect` reports it.
-function parseVercelDeployment(output, {expectedProjectName} = {}) {
+function parseVercelDeployment(output, { expectedProjectName } = {}) {
     let parsed;
     try {
         parsed = JSON.parse(output);
     } catch (error) {
-        throw new Error('Vercel inspect did not return valid JSON.', {cause: error});
+        throw new Error('Vercel inspect did not return valid JSON.', { cause: error });
     }
     const id = typeof parsed?.id === 'string' ? parsed.id.trim() : '';
     const url = typeof parsed?.url === 'string' ? parsed.url.trim() : '';
@@ -458,7 +458,7 @@ function formatVercelCommandFailure(result) {
     return detail ? ` (${detail.slice(0, 300)})` : '';
 }
 
-function inspectDeployment({url, expectedProjectName, runCommand}) {
+function inspectDeployment({ url, expectedProjectName, runCommand }) {
     // Inspect resolves this exact URL. Its aliases list can omit custom domains after promotion.
     const result = runCommand(['inspect', url, '--json']);
     if ((result.status ?? 1) !== 0) {
@@ -466,7 +466,7 @@ function inspectDeployment({url, expectedProjectName, runCommand}) {
             `Vercel inspect exited with ${result.status ?? 1}; refusing a production deploy without a rollback target${formatVercelCommandFailure(result)}.`,
         );
     }
-    const deployment = parseVercelDeployment(result.stdout ?? '', {expectedProjectName});
+    const deployment = parseVercelDeployment(result.stdout ?? '', { expectedProjectName });
     if (!deployment.id) {
         throw new Error('Vercel inspect did not return an immutable deployment id.');
     }
@@ -479,7 +479,7 @@ function readVercelProjectLink(sourceRoot) {
     try {
         projectLink = JSON.parse(readFileSync(projectLinkPath, 'utf8'));
     } catch (error) {
-        throw new Error('Production deploy locking requires valid Vercel project linkage.', {cause: error});
+        throw new Error('Production deploy locking requires valid Vercel project linkage.', { cause: error });
     }
     const projectId = typeof projectLink?.projectId === 'string' ? projectLink.projectId.trim() : '';
     if (!projectId) {
@@ -524,12 +524,12 @@ while True:
 
 // Runs the helper against the lock descriptor this process holds (inherited as fd 3).
 // It resolves once the helper has the flock, and the descriptor keeps the lock.
-function takeProductionDeployLock(fd, {waitMs}) {
+function takeProductionDeployLock(fd, { waitMs }) {
     return new Promise((resolve, reject) => {
         const helper = spawn(
             'python3',
             ['-I', '-c', PRODUCTION_DEPLOY_LOCK_HELPER, String(waitMs), String(PRODUCTION_DEPLOY_LOCK_POLL_MS / 1000)],
-            {stdio: ['ignore', 'pipe', 'pipe', fd]},
+            { stdio: ['ignore', 'pipe', 'pipe', fd] },
         );
         let locked = false;
         let stderr = '';
@@ -540,7 +540,7 @@ function takeProductionDeployLock(fd, {waitMs}) {
             stderr += chunk;
         });
         helper.once('error', (error) =>
-            reject(new Error('Production deploy locking requires python3 with fcntl on macOS or Linux.', {cause: error})),
+            reject(new Error('Production deploy locking requires python3 with fcntl on macOS or Linux.', { cause: error })),
         );
         helper.once('close', (code) => {
             if (locked && code === 0) {
@@ -554,20 +554,20 @@ function takeProductionDeployLock(fd, {waitMs}) {
     });
 }
 
-export async function acquireProductionDeployLock({env, projectId}) {
+export async function acquireProductionDeployLock({ env, projectId }) {
     if (process.platform === 'win32') {
         throw new Error('Production deploys require macOS or Linux for the inherited flock; previews support Windows.');
     }
     const lockPath = getProductionDeployLockPath(projectId);
     const configuredWaitMs = Number(env.EVB_PRODUCTION_DEPLOY_LOCK_WAIT_MS);
     const waitMs = Number.isSafeInteger(configuredWaitMs) && configuredWaitMs >= 0 ? configuredWaitMs : PRODUCTION_DEPLOY_LOCK_WAIT_MS;
-    mkdirSync(path.dirname(lockPath), {recursive: true});
+    mkdirSync(path.dirname(lockPath), { recursive: true });
 
     // The lock file is never removed while in use: a replaced file would be a
     // second lock on a new inode.
     const fd = openSync(lockPath, constants.O_RDWR | constants.O_CREAT, 0o600);
     try {
-        await takeProductionDeployLock(fd, {waitMs});
+        await takeProductionDeployLock(fd, { waitMs });
         ftruncateSync(fd, 0);
         writeSync(
             fd,
@@ -595,7 +595,7 @@ export async function acquireProductionDeployLock({env, projectId}) {
             ftruncateSync(fd, 0);
             closeSync(fd);
         },
-        {fd},
+        { fd },
     );
 }
 
@@ -682,7 +682,7 @@ export function quoteWindowsShellArg(arg) {
 // deployment this run promoted. Another deploy that promoted since would be
 // overwritten by the rollback, so the alias is left as it is and the outcome says
 // which deployment holds it.
-function rollBackPromotedDeployment({aliasUrl, expectedProjectName, previous, promoted, runCommand}) {
+function rollBackPromotedDeployment({ aliasUrl, expectedProjectName, previous, promoted, runCommand }) {
     let production;
     try {
         production = inspectDeployment({
@@ -718,7 +718,7 @@ export async function runPrivateVercelDeploy({
     spawnSyncImpl = spawnSync,
     promoteWasm,
 } = {}) {
-    const {deployArgs, deployTarget, prebuilt: explicitPrebuilt} = parsePrivateDeployOptions(rawArgs);
+    const { deployArgs, deployTarget, prebuilt: explicitPrebuilt } = parsePrivateDeployOptions(rawArgs);
     // A viewer deploy that reports to Sentry builds locally so its source maps
     // can be uploaded and removed before the prebuilt output is deployed.
     const reportsToSentry = deployTarget === 'viewer' && Boolean(env.SENTRY_BROWSER_DSN?.trim());
@@ -743,7 +743,7 @@ export async function runPrivateVercelDeploy({
         if (reportsToSentry) {
             runViewerPrebuiltBuild({
                 appVersion,
-                env: verifiedWasmRoot ? {...env, EVB_CONSUME_WASM_TRANSFER: '1'} : env,
+                env: verifiedWasmRoot ? { ...env, EVB_CONSUME_WASM_TRANSFER: '1' } : env,
                 isProduction,
                 projectRoot,
                 spawnSyncImpl,
@@ -752,10 +752,10 @@ export async function runPrivateVercelDeploy({
         if (verifiedWasmRoot && prebuilt) {
             assertTransferredWasmOutput(verifiedWasmRoot, path.join(projectRoot, '.vercel/output/static'));
         }
-        prepared = preparePrivateDeploySource({deployTarget, prebuilt, projectRoot, verifiedWasmRoot});
+        prepared = preparePrivateDeploySource({ deployTarget, prebuilt, projectRoot, verifiedWasmRoot });
     } finally {
         if (verifiedWasmRoot && verifiedWasmRoot !== projectRoot) {
-            rmSync(verifiedWasmRoot, {recursive: true, force: true});
+            rmSync(verifiedWasmRoot, { recursive: true, force: true });
         }
     }
     const commandArgs = buildPrivateDeployArgs(prepared.sourceRoot, deployArgs, {
@@ -860,7 +860,7 @@ export async function runPrivateVercelDeploy({
                 promoted: deployment,
                 runCommand,
             });
-            throw new Error(`Production deploy acceptance failed: ${getCliErrorMessage(error)}. ${outcome}`, {cause: error});
+            throw new Error(`Production deploy acceptance failed: ${getCliErrorMessage(error)}. ${outcome}`, { cause: error });
         }
 
         return 0;
@@ -878,6 +878,6 @@ if (isMain) {
         console.error('Production deploys require macOS or Linux for the inherited flock; previews support Windows.');
         process.exitCode = 1;
     } else {
-        process.exitCode = await runPrivateVercelDeploy({promoteWasm: promoteCiBrowserWasm});
+        process.exitCode = await runPrivateVercelDeploy({ promoteWasm: promoteCiBrowserWasm });
     }
 }

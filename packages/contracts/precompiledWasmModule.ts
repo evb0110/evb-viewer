@@ -28,9 +28,9 @@ export function parsePrecompiledWasmModuleMessage(data: unknown): IPrecompiledWa
     if (!isPrecompiledWasmModuleMessage(data)) {
         return null;
     }
-    const {path, module, digest} = data as Record<string, unknown>;
+    const { path, module, digest } = data as Record<string, unknown>;
     if (typeof path !== 'string' || path.length === 0 || !isRealWasmModule(module) || !isWasmSha256(digest)) {
         return null;
     }
-    return {type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, path, module, digest};
+    return { type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, path, module, digest };
 }

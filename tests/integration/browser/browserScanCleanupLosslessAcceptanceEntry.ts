@@ -1,14 +1,14 @@
 // fallow-ignore-file unused-file -- bundled by browserScanCleanupLosslessAcceptance.test.ts.
 
-import {createBrowserScanCleanupScratch} from '@app/platform/browser-api/browserScanCleanupScratch';
-import {loadBrowserPdfDocument} from '@app/platform/browser-api/loadBrowserPdfDocument';
-import {runBrowserScanCleanupConversion} from '@app/platform/browser-api/runBrowserScanCleanupConversion';
-import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import type {IBrowserScanCleanupSource} from '@app/platform/browser-api/browserScanCleanupJob';
-import type {IBrowserPageOpsWorkerResultMap} from '@contracts/browserPageOpsWorker';
-import {reduceScanCleanupRasterRows} from '@evb/scan-cleanup/core/sourceRasterFacts';
-import {SCAN_CLEANUP_OVERLAY, scanCleanupLosslessFixture} from '@tests/helpers/scanCleanupLosslessFixture';
+import { createBrowserScanCleanupScratch } from '@app/platform/browser-api/browserScanCleanupScratch';
+import { loadBrowserPdfDocument } from '@app/platform/browser-api/loadBrowserPdfDocument';
+import { runBrowserScanCleanupConversion } from '@app/platform/browser-api/runBrowserScanCleanupConversion';
+import { opfsFileHandle } from '@app/platform/browser/opfsFileHandle';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import type { IBrowserScanCleanupSource } from '@app/platform/browser-api/browserScanCleanupJob';
+import type { IBrowserPageOpsWorkerResultMap } from '@contracts/browserPageOpsWorker';
+import { reduceScanCleanupRasterRows } from '@evb/scan-cleanup/core/sourceRasterFacts';
+import { SCAN_CLEANUP_OVERLAY, scanCleanupLosslessFixture } from '@tests/helpers/scanCleanupLosslessFixture';
 
 type TScenario = 'split-small' | 'split-large' | 'overlay' | 'noop' | 'quota' | 'cancel' | 'too-large' | 'memory';
 
@@ -16,7 +16,7 @@ async function documents() {
     const root = await navigator.storage.getDirectory();
     try {
         const dir = await root.getDirectoryHandle('documents');
-        return Array.fromAsync((dir as unknown as {keys(): AsyncIterable<string>}).keys());
+        return Array.fromAsync((dir as unknown as { keys(): AsyncIterable<string> }).keys());
     } catch (error) {
         if (error instanceof DOMException && error.name === 'NotFoundError') {
             return [];
@@ -28,7 +28,7 @@ async function documents() {
 async function run(scenario: TScenario) {
     const initialDocuments = await documents();
     if (scenario === 'memory') {
-        Object.defineProperty(navigator.storage, 'getDirectory', {value: undefined, configurable: true});
+        Object.defineProperty(navigator.storage, 'getDirectory', { value: undefined, configurable: true });
     }
     const keepsFiles = await browserDocumentStore.keepsFiles();
     const large = scenario === 'split-large' || scenario === 'overlay' || scenario === 'noop';
@@ -39,19 +39,19 @@ async function run(scenario: TScenario) {
         large || scenario === 'too-large'
             ? document.querySelector<HTMLInputElement>('#fixture')!.files![0]!
             : new Blob(
-                  fixture.segments.map(({bytes}) => bytes),
-                  {type: 'application/pdf'},
+                  fixture.segments.map(({ bytes }) => bytes),
+                  { type: 'application/pdf' },
               );
     let sourcePdf: Awaited<ReturnType<typeof loadBrowserPdfDocument>> | undefined;
-    const blank = scanCleanupLosslessFixture({withText: false});
+    const blank = scanCleanupLosslessFixture({ withText: false });
     const target = new Blob(
-        blank.segments.map(({bytes}) => bytes),
-        {type: 'application/pdf'},
+        blank.segments.map(({ bytes }) => bytes),
+        { type: 'application/pdf' },
     );
     const controller = new AbortController();
     const faults = new BroadcastChannel('scan-cleanup-test-sink');
     const faultEvents: unknown[] = [];
-    faults.onmessage = ({data}) => {
+    faults.onmessage = ({ data }) => {
         faultEvents.push(data);
         if (scenario === 'cancel') {
             controller.abort(new DOMException('Canceled with the OPFS sink locked', 'AbortError'));
@@ -82,11 +82,11 @@ async function run(scenario: TScenario) {
             }
             super(instrumented, options);
             if (pageOps) {
-                this.addEventListener('message', ({data}) => {
+                this.addEventListener('message', ({ data }) => {
                     if (data.type === 'splitPagesFile' || data.type === 'overlayTextFile') {
                         const result = data.data;
                         if (result) {
-                            const {data: _bytes, ...report} = result;
+                            const { data: _bytes, ...report } = result;
                             writerResults.push(report);
                         }
                     }
@@ -95,7 +95,7 @@ async function run(scenario: TScenario) {
         }
 
         public override postMessage(message: unknown, options?: Transferable[] | StructuredSerializeOptions) {
-            const request = message as {type?: string; payload?: {output: string | null}};
+            const request = message as { type?: string; payload?: { output: string | null } };
             if (request.type === 'splitPagesFile' || request.type === 'overlayTextFile') {
                 this.isWriter = true;
                 scratchPath = request.payload!.output;
@@ -126,7 +126,7 @@ async function run(scenario: TScenario) {
                 ref: '/source.pdf',
                 revision: 'fixture',
                 source,
-                pageSizes: [{pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 240, heightPoints: 160, rotation: 0}],
+                pageSizes: [{ pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 240, heightPoints: 160, rotation: 0 }],
                 pageOpsEngineSha256: null,
                 incompleteRasterPages: new Set(),
                 rasterFacts: reduceScanCleanupRasterRows([]),
@@ -146,7 +146,7 @@ async function run(scenario: TScenario) {
                         crop: false,
                         matchPageSize: false,
                         pageAlignment: 'top-center',
-                        marginsMm: {leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0},
+                        marginsMm: { leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0 },
                         despeckle: false,
                         skipBlankPages: false,
                         pageOverrides: {},
@@ -163,8 +163,8 @@ async function run(scenario: TScenario) {
             pdf = result.pdf;
             release = result.release;
         } else {
-            const pages = SCAN_CLEANUP_OVERLAY.pages.map((page) => (scenario === 'noop' ? {...page, linkOnly: true} : page));
-            pdf = (await scratch.overlayText(target, source, {pages}, {signal: controller.signal})).pdf;
+            const pages = SCAN_CLEANUP_OVERLAY.pages.map((page) => (scenario === 'noop' ? { ...page, linkOnly: true } : page));
+            pdf = (await scratch.overlayText(target, source, { pages }, { signal: controller.signal })).pdf;
         }
         const lastWrite = writerResults.at(-1);
         const appendedTo = lastWrite?.status === 'written' ? lastWrite.appendedTo : 0;
@@ -196,7 +196,7 @@ async function run(scenario: TScenario) {
         if (!(error instanceof Error)) {
             throw error;
         }
-        return {error: {name: error.name, message: error.message, code: Reflect.get(error, 'code')}};
+        return { error: { name: error.name, message: error.message, code: Reflect.get(error, 'code') } };
     } finally {
         await release();
         await sourcePdf?.loadingTask.destroy();

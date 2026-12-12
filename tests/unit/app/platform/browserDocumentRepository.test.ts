@@ -1,15 +1,15 @@
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, expect, it, vi} from 'vitest';
-import {BrowserDocumentStore} from '@app/platform/browser/browserDocumentRepository';
-import {browserPublication, rememberFileHandle} from '@app/platform/browser/browserPublication';
-import {openDocument} from '@document-store/documentDirectory';
-import {createNodeStorePort} from '@document-store/nodeStorePort';
-import {BROWSER_DOCUMENT_CHUNK_SIZE} from '@app/platform/browser/browserDocumentConstants';
-import {createMemoryStorePort} from '@app/platform/browser/browserStorePort';
-import {browserDocumentRefId, createBrowserDocumentRef} from '@app/platform/browser/browserDocumentRefs';
-import {createFileSystemFileHandle, FakeIndexedDbFactory, MemoryStorage} from '@tests/unit/app/platform/browserPlatformTestDoubles';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import { BrowserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
+import { browserPublication, rememberFileHandle } from '@app/platform/browser/browserPublication';
+import { openDocument } from '@document-store/documentDirectory';
+import { createNodeStorePort } from '@document-store/nodeStorePort';
+import { BROWSER_DOCUMENT_CHUNK_SIZE } from '@app/platform/browser/browserDocumentConstants';
+import { createMemoryStorePort } from '@app/platform/browser/browserStorePort';
+import { browserDocumentRefId, createBrowserDocumentRef } from '@app/platform/browser/browserDocumentRefs';
+import { createFileSystemFileHandle, FakeIndexedDbFactory, MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
 
 const encode = (text: string) => new TextEncoder().encode(text);
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
@@ -23,7 +23,7 @@ afterEach(async () => {
         // Releasing ends a stream a failed test left open before the entry's directory closes.
         await Promise.all(repositories.splice(0).flatMap((repo) => repo.openEntries().map((entry) => repo.release(entry.ref))));
     } finally {
-        await Promise.all(roots.splice(0).map((root) => rm(root, {recursive: true, force: true})));
+        await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
     }
 });
 
@@ -33,17 +33,17 @@ async function repository() {
     repositories.push(repo);
     const root = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'browser-repository-'));
     roots.push(root);
-    const store = {port: createNodeStorePort(root), publication: browserPublication};
-    vi.spyOn(repo, 'stores').mockResolvedValue({durable: store, memory: store});
-    return {repo, store};
+    const store = { port: createNodeStorePort(root), publication: browserPublication };
+    vi.spyOn(repo, 'stores').mockResolvedValue({ durable: store, memory: store });
+    return { repo, store };
 }
 
 /** A file the person picked, which another program may write too: `disk` holds its bytes and modification time. */
 function pickedFile(name: string, text: string) {
-    const disk = {bytes: encode(text), lastModified: 100, afterClose: () => {}};
-    const file = () => new File([disk.bytes], name, {lastModified: disk.lastModified});
+    const disk = { bytes: encode(text), lastModified: 100, afterClose: () => {} };
+    const file = () => new File([disk.bytes], name, { lastModified: disk.lastModified });
     const handle: FileSystemFileHandle = {
-        ...createFileSystemFileHandle({name, getFile: async () => file()}),
+        ...createFileSystemFileHandle({ name, getFile: async () => file() }),
         createWritable: async () => {
             const chunks: Uint8Array<ArrayBuffer>[] = [];
             return Object.assign(new WritableStream(), {
@@ -64,7 +64,7 @@ function pickedFile(name: string, text: string) {
             }) satisfies FileSystemWritableFileStream;
         },
     };
-    return {disk, handle, file};
+    return { disk, handle, file };
 }
 
 function gate() {
@@ -72,7 +72,7 @@ function gate() {
     const promise = new Promise<void>((done) => {
         resolve = done;
     });
-    return {promise, resolve};
+    return { promise, resolve };
 }
 
 /** Appends `text` past the revision `token` names, uncommitted, as a native edit does. */
@@ -88,21 +88,21 @@ async function stageText(repo: BrowserDocumentStore, ref: string, token: Paramet
 }
 
 async function workingDocument(repo: BrowserDocumentStore, text: string) {
-    const ref = await repo.createStoredDocument('test.pdf', encode(text), {mimeType: 'application/pdf', kind: 'working'});
+    const ref = await repo.createStoredDocument('test.pdf', encode(text), { mimeType: 'application/pdf', kind: 'working' });
     const entry = await repo.requireEntry(ref);
-    return {ref, entry, doc: entry.doc!};
+    return { ref, entry, doc: entry.doc! };
 }
 
 it('keeps the edits a failed Save committed as the current work and tells every window, through pruning and reopening', async () => {
-    const {repo, store} = await repository();
-    const {ref, entry, doc} = await workingDocument(repo, 'old bytes');
-    await doc.setDrafts(1, {note: 'unsaved note'});
+    const { repo, store } = await repository();
+    const { ref, entry, doc } = await workingDocument(repo, 'old bytes');
+    await doc.setDrafts(1, { note: 'unsaved note' });
     const events: string[] = [];
     repo.onDocumentRevisionChanged((event) => events.push(`${event.reason} ${event.token}`));
     vi.spyOn(browserPublication, 'publish').mockRejectedValue(new Error('publication failed'));
 
     const lease = await stageText(repo, ref, repo.tokenOf(entry), ' committed save edits');
-    await expect(repo.save(ref, repo.tokenOf(entry), {commit: lease, saveAs: 'download:test.pdf'})).rejects.toThrow('publication failed');
+    await expect(repo.save(ref, repo.tokenOf(entry), { commit: lease, saveAs: 'download:test.pdf' })).rejects.toThrow('publication failed');
     expect(events).toEqual([`save-sync ${repo.tokenOf(entry)}`]);
     await repo.retainRevisions(ref, []);
     await doc.close();
@@ -114,9 +114,9 @@ it('keeps the edits a failed Save committed as the current work and tells every 
 });
 
 it("leaves a Save its file's change refused on the revision it committed, so Save As writes the edits once", async () => {
-    const {repo} = await repository();
+    const { repo } = await repository();
     const picked = pickedFile('picked.pdf', 'base');
-    const working = await repo.cloneAsWorkingCopy(await repo.registerFile(picked.file(), {saveHandle: picked.handle}));
+    const working = await repo.cloneAsWorkingCopy(await repo.registerFile(picked.file(), { saveHandle: picked.handle }));
     const entry = await repo.requireEntry(working);
     const token = repo.tokenOf(entry);
     const events: string[] = [];
@@ -129,7 +129,7 @@ it("leaves a Save its file's change refused on the revision it committed, so Sav
     });
 
     const lease = await stageText(repo, working, token, ' new save bytes');
-    expect(await repo.save(working, token, {commit: lease})).toEqual({status: 'conflict'});
+    expect(await repo.save(working, token, { commit: lease })).toEqual({ status: 'conflict' });
     const committed = repo.tokenOf(entry);
     expect(committed).not.toBe(token);
     expect(events).toEqual([committed]);
@@ -137,13 +137,13 @@ it("leaves a Save its file's change refused on the revision it committed, so Sav
 
     const copy = pickedFile('copy.pdf', '');
     rememberFileHandle('copy', copy.handle);
-    expect(await repo.save(working, committed, {saveAs: 'handle:copy'})).toMatchObject({status: 'saved'});
+    expect(await repo.save(working, committed, { saveAs: 'handle:copy' })).toMatchObject({ status: 'saved' });
     expect(decode(copy.disk.bytes)).toBe('base new save bytes');
 });
 
 it('leaves an edit committed before a stale Save in place', async () => {
-    const {repo} = await repository();
-    const {ref, entry, doc} = await workingDocument(repo, 'old bytes');
+    const { repo } = await repository();
+    const { ref, entry, doc } = await workingDocument(repo, 'old bytes');
     const token = repo.tokenOf(entry);
     const lease = await stageText(repo, ref, token, ' stale save');
     const entered = gate();
@@ -151,7 +151,7 @@ it('leaves an edit committed before a stale Save in place', async () => {
     const edit = doc.run(async () => {
         entered.resolve();
         await resume.promise;
-        return doc.applyMutation(1, {kind: 'rewrite', source: new Blob(['other committed edit']), drafts: 'keep'});
+        return doc.applyMutation(1, { kind: 'rewrite', source: new Blob(['other committed edit']), drafts: 'keep' });
     });
     await entered.promise;
     const queued = gate();
@@ -161,7 +161,7 @@ it('leaves an edit committed before a stale Save in place', async () => {
         return run(task);
     });
 
-    const save = repo.save(ref, token, {commit: lease, saveAs: 'download:test.pdf'}).catch(() => undefined);
+    const save = repo.save(ref, token, { commit: lease, saveAs: 'download:test.pdf' }).catch(() => undefined);
     await queued.promise;
     resume.resolve();
     await edit;
@@ -172,9 +172,9 @@ it('leaves an edit committed before a stale Save in place', async () => {
 });
 
 it('refuses to acknowledge a Save when another program wrote the file right after it, so the next Save keeps that write', async () => {
-    const {repo} = await repository();
+    const { repo } = await repository();
     const picked = pickedFile('picked.pdf', 'base');
-    const working = await repo.cloneAsWorkingCopy(await repo.registerFile(picked.file(), {saveHandle: picked.handle}));
+    const working = await repo.cloneAsWorkingCopy(await repo.registerFile(picked.file(), { saveHandle: picked.handle }));
     const entry = await repo.requireEntry(working);
     picked.disk.afterClose = () => {
         picked.disk.afterClose = () => {};
@@ -183,16 +183,16 @@ it('refuses to acknowledge a Save when another program wrote the file right afte
     };
 
     const first = await stageText(repo, working, repo.tokenOf(entry), ' EVB B');
-    expect(await repo.save(working, repo.tokenOf(entry), {commit: first})).toEqual({status: 'conflict'});
+    expect(await repo.save(working, repo.tokenOf(entry), { commit: first })).toEqual({ status: 'conflict' });
     const next = await stageText(repo, working, repo.tokenOf(entry), ' EVB D next save');
-    expect(await repo.save(working, repo.tokenOf(entry), {commit: next})).toEqual({status: 'conflict'});
+    expect(await repo.save(working, repo.tokenOf(entry), { commit: next })).toEqual({ status: 'conflict' });
     expect(decode(picked.disk.bytes)).toBe('FOREIGN distinct length edit');
     expect(decode(await repo.read(working))).toBe('base EVB B EVB D next save');
 });
 
 it('refuses a streamed document the full browser store cut short, rather than keeping what was left of the stream in memory', async () => {
-    const {repo, store} = await repository();
-    const memory = {port: createMemoryStorePort(), publication: browserPublication};
+    const { repo, store } = await repository();
+    const memory = { port: createMemoryStorePort(), publication: browserPublication };
     const open = store.port.open.bind(store.port);
     // The browser's store fills up after the first batch reached it.
     const full = {
@@ -211,11 +211,11 @@ it('refuses a streamed document the full browser store cut short, rather than ke
             };
         },
     };
-    vi.spyOn(repo, 'stores').mockResolvedValue({durable: {port: full, publication: browserPublication}, memory});
+    vi.spyOn(repo, 'stores').mockResolvedValue({ durable: { port: full, publication: browserPublication }, memory });
     const bytes = new Uint8Array(BROWSER_DOCUMENT_CHUNK_SIZE * 2 + 5).fill(7);
     const stream = new Blob([bytes]).stream();
 
-    await expect(repo.createStoredDocument('streamed.pdf', stream, {mimeType: 'application/pdf'})).rejects.toThrow(
+    await expect(repo.createStoredDocument('streamed.pdf', stream, { mimeType: 'application/pdf' })).rejects.toThrow(
         'A streamed document can be stored only once',
     );
     expect(await memory.port.list('documents')).toEqual([]);
@@ -225,10 +225,10 @@ it('refuses a streamed document the full browser store cut short, rather than ke
 it.each(['QuotaExceededError', 'NotReadableError'])(
     'cleans a failed fork and only falls back to memory on storage quota (%s)',
     async (name) => {
-        const {repo, store: durable} = await repository();
-        const memory = {port: createMemoryStorePort(), publication: browserPublication};
-        vi.mocked(repo.stores).mockResolvedValue({durable, memory});
-        const {ref, entry} = await workingDocument(repo, 'committed');
+        const { repo, store: durable } = await repository();
+        const memory = { port: createMemoryStorePort(), publication: browserPublication };
+        vi.mocked(repo.stores).mockResolvedValue({ durable, memory });
+        const { ref, entry } = await workingDocument(repo, 'committed');
         await stageText(repo, ref, repo.tokenOf(entry), ' uncommitted tail');
         const target = createBrowserDocumentRef('fork.pdf');
         const id = browserDocumentRefId(target);
@@ -259,22 +259,22 @@ it.each(['QuotaExceededError', 'NotReadableError'])(
 
 function fullDurableRepository(repo: BrowserDocumentStore) {
     const quotaError = new DOMException('No space to publish the PDF', 'QuotaExceededError');
-    const durable = {port: createMemoryStorePort(), publication: browserPublication};
-    const memory = {port: createMemoryStorePort(), publication: browserPublication};
+    const durable = { port: createMemoryStorePort(), publication: browserPublication };
+    const memory = { port: createMemoryStorePort(), publication: browserPublication };
     const durableCopy = vi.spyOn(durable.port, 'copyIn').mockRejectedValue(quotaError);
     const memoryCopy = vi.spyOn(memory.port, 'copyIn');
-    vi.spyOn(repo, 'stores').mockResolvedValue({durable, memory});
-    return {quotaError, durableCopy, memoryCopy};
+    vi.spyOn(repo, 'stores').mockResolvedValue({ durable, memory });
+    return { quotaError, durableCopy, memoryCopy };
 }
 
 it('propagates QuotaExceededError when createStoredDocument disables memory fallback', async () => {
     const repo = new BrowserDocumentStore();
     repositories.push(repo);
-    const {quotaError, durableCopy, memoryCopy} = fullDurableRepository(repo);
+    const { quotaError, durableCopy, memoryCopy } = fullDurableRepository(repo);
     const pdf = new Blob([encode('%PDF-')]);
     const arrayBuffer = vi.spyOn(pdf, 'arrayBuffer');
 
-    await expect(repo.createStoredDocument('output.pdf', pdf, {mimeType: 'application/pdf', memoryFallback: false})).rejects.toBe(
+    await expect(repo.createStoredDocument('output.pdf', pdf, { mimeType: 'application/pdf', memoryFallback: false })).rejects.toBe(
         quotaError,
     );
     expect(durableCopy).toHaveBeenCalledExactlyOnceWith(pdf, expect.any(String), true);
@@ -284,9 +284,9 @@ it('propagates QuotaExceededError when createStoredDocument disables memory fall
 });
 
 it('leaves the document openable with its old bytes when replacing its content fails, and replaces it cleanly otherwise, a file or not', async () => {
-    const {repo, store} = await repository();
-    const {ref, doc} = await workingDocument(repo, 'old bytes');
-    const source = await repo.createStoredDocument('source.pdf', encode('replacement'), {mimeType: 'application/pdf'});
+    const { repo, store } = await repository();
+    const { ref, doc } = await workingDocument(repo, 'old bytes');
+    const source = await repo.createStoredDocument('source.pdf', encode('replacement'), { mimeType: 'application/pdf' });
     const writeAtomic = store.port.writeAtomic.bind(store.port);
     const full = vi.spyOn(store.port, 'writeAtomic').mockImplementation(async (path, bytes) => {
         if (path === doc.path('manifest.json')) {
@@ -302,54 +302,54 @@ it('leaves the document openable with its old bytes when replacing its content f
     expect(decode(await reopened.read(0, 100))).toBe('old bytes');
     await reopened.close();
 
-    const {ref: other, doc: otherDoc} = await workingDocument(repo, 'other old bytes');
+    const { ref: other, doc: otherDoc } = await workingDocument(repo, 'other old bytes');
     await repo.replaceContent(other, source);
     expect(decode(await repo.read(other))).toBe('replacement');
-    expect(otherDoc.state()).toMatchObject({dirty: false, history: []});
+    expect(otherDoc.state()).toMatchObject({ dirty: false, history: [] });
 
     // A stored copy can have a destination, such as a working copy a tab names as its source after a download.
     const picked = pickedFile('picked.pdf', 'picked bytes');
-    const withFile = await repo.cloneAsWorkingCopy(await repo.registerFile(picked.file(), {saveHandle: picked.handle}));
+    const withFile = await repo.cloneAsWorkingCopy(await repo.registerFile(picked.file(), { saveHandle: picked.handle }));
     await repo.replaceContent(withFile, source);
     expect(decode(await repo.read(withFile))).toBe('replacement');
-    expect((await repo.requireEntry(withFile)).doc!.state()).toMatchObject({destination: expect.any(String), dirty: false, history: []});
+    expect((await repo.requireEntry(withFile)).doc!.state()).toMatchObject({ destination: expect.any(String), dirty: false, history: [] });
 });
 
 it('pairs a readable Blob only with the revision whose bytes it holds, even across an edit undone while it was read', async () => {
-    const {repo, store} = await repository();
-    const {ref, entry} = await workingDocument(repo, 'revision A');
+    const { repo, store } = await repository();
+    const { ref, entry } = await workingDocument(repo, 'revision A');
     const revisionA = repo.tokenOf(entry);
     const blobText = async (blob: Blob) => decode(new Uint8Array(await blob.arrayBuffer()));
     // An edit lands as the Blob is read, and is undone before the Blob is handed over.
     const read = store.port.read.bind(store.port);
     vi.spyOn(store.port, 'read').mockImplementationOnce(async (path) => {
-        await repo.write(ref, encode('revision B'), {expectedDocumentRevisionToken: revisionA});
+        await repo.write(ref, encode('revision B'), { expectedDocumentRevisionToken: revisionA });
         const bytes = await read(path);
         await repo.restoreRevision(ref, revisionA, repo.tokenOf(entry));
         return bytes;
     });
 
-    await expect(repo.readableRevision(ref)).rejects.toMatchObject({code: 'STALE_REVISION'});
+    await expect(repo.readableRevision(ref)).rejects.toMatchObject({ code: 'STALE_REVISION' });
     expect(repo.tokenOf(entry)).toBe(revisionA);
-    const {blob, token} = await repo.readableRevision(ref);
+    const { blob, token } = await repo.readableRevision(ref);
     expect([await blobText(blob), token]).toEqual(['revision A', revisionA]);
     // Read for a revision the document has left, it refuses too.
-    await repo.write(ref, encode('revision C'), {expectedDocumentRevisionToken: revisionA});
-    await expect(repo.readableRevision(ref, {token: revisionA})).rejects.toMatchObject({code: 'STALE_REVISION'});
+    await repo.write(ref, encode('revision C'), { expectedDocumentRevisionToken: revisionA });
+    await expect(repo.readableRevision(ref, { token: revisionA })).rejects.toMatchObject({ code: 'STALE_REVISION' });
 });
 
 it('#1609 explains browser undo refusal when Save could not retain the opened bytes', async () => {
-    const {repo, store} = await repository();
+    const { repo, store } = await repository();
     const picked = pickedFile('picked.pdf', 'opened bytes');
-    const ref = await repo.cloneAsWorkingCopy(await repo.registerFile(picked.file(), {saveHandle: picked.handle}));
+    const ref = await repo.cloneAsWorkingCopy(await repo.registerFile(picked.file(), { saveHandle: picked.handle }));
     const entry = await repo.requireEntry(ref);
     const opened = repo.tokenOf(entry);
-    await repo.write(ref, encode('edited bytes'), {expectedDocumentRevisionToken: opened});
+    await repo.write(ref, encode('edited bytes'), { expectedDocumentRevisionToken: opened });
     const copyIn = store.port.copyIn.bind(store.port);
     vi.spyOn(store.port, 'copyIn').mockImplementation((source, target) =>
         target.endsWith('/r1.pdf') ? Promise.reject(new Error('NotReadableError injected opened-byte retention')) : copyIn(source, target),
     );
-    expect(await repo.save(ref, repo.tokenOf(entry))).toMatchObject({status: 'saved'});
+    expect(await repo.save(ref, repo.tokenOf(entry))).toMatchObject({ status: 'saved' });
     expect(decode(picked.disk.bytes)).toBe('edited bytes');
     await expect(repo.restoreRevision(ref, opened, repo.tokenOf(entry))).rejects.toMatchObject({
         code: 'SOURCE_BACKING_UNAVAILABLE',
@@ -358,14 +358,14 @@ it('#1609 explains browser undo refusal when Save could not retain the opened by
 });
 
 async function outputDocument(repo: BrowserDocumentStore, text: string) {
-    const ref = await repo.createStoredDocument('out.pdf', encode(text), {mimeType: 'application/pdf', kind: 'output'});
-    return {ref, doc: (await repo.requireEntry(ref)).doc!};
+    const ref = await repo.createStoredDocument('out.pdf', encode(text), { mimeType: 'application/pdf', kind: 'output' });
+    return { ref, doc: (await repo.requireEntry(ref)).doc! };
 }
 
 it("stores the bytes the app streams as the document's clean baseline, names no work for recovery, and keeps no buffer it was given", async () => {
-    const {repo} = await repository();
+    const { repo } = await repository();
     const named = vi.spyOn(repo, 'onDirectoryEdited');
-    const {ref, doc} = await outputDocument(repo, '');
+    const { ref, doc } = await outputDocument(repo, '');
     const stream = await repo.writeStream(ref);
     // One buffer longer than a store chunk, refilled by the caller as soon as each write resolves.
     const buffer = new Uint8Array(BROWSER_DOCUMENT_CHUNK_SIZE + 3);
@@ -378,18 +378,18 @@ it("stores the bytes the app streams as the document's clean baseline, names no 
     const bytes = await repo.read(ref);
     expect(bytes.byteLength).toBe(2 * buffer.byteLength);
     expect(bytes.findIndex((byte, index) => byte !== (index < buffer.byteLength ? 1 : 2))).toBe(-1);
-    expect(doc.state()).toMatchObject({dirty: false, history: []});
+    expect(doc.state()).toMatchObject({ dirty: false, history: [] });
     expect(named).not.toHaveBeenCalled();
 });
 
 it('keeps the bytes a document had when its stream is aborted or the store fails to take it, and fails the writer with why', async () => {
-    const {repo, store} = await repository();
-    const {ref, doc} = await outputDocument(repo, 'earlier');
+    const { repo, store } = await repository();
+    const { ref, doc } = await outputDocument(repo, 'earlier');
     const aborted = await repo.writeStream(ref);
     await aborted.write(encode('partial'));
     await aborted.abort();
-    await expect(aborted.write(encode('more'))).rejects.toMatchObject({name: 'AbortError'});
-    await expect(aborted.close()).rejects.toMatchObject({name: 'AbortError'});
+    await expect(aborted.write(encode('more'))).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(aborted.close()).rejects.toMatchObject({ name: 'AbortError' });
     expect(decode(await repo.read(ref))).toBe('earlier');
 
     const open = store.port.open.bind(store.port);
@@ -403,16 +403,16 @@ it('keeps the bytes a document had when its stream is aborted or the store fails
         };
     });
     const failed = await repo.writeStream(ref);
-    await expect(failed.write(new Uint8Array(BROWSER_DOCUMENT_CHUNK_SIZE + 1))).rejects.toMatchObject({name: 'QuotaExceededError'});
-    await expect(failed.close()).rejects.toMatchObject({name: 'QuotaExceededError'});
+    await expect(failed.write(new Uint8Array(BROWSER_DOCUMENT_CHUNK_SIZE + 1))).rejects.toMatchObject({ name: 'QuotaExceededError' });
+    await expect(failed.close()).rejects.toMatchObject({ name: 'QuotaExceededError' });
     full.mockRestore();
     expect(decode(await repo.read(ref))).toBe('earlier');
-    expect(doc.state()).toMatchObject({dirty: false});
+    expect(doc.state()).toMatchObject({ dirty: false });
 });
 
 it('commits a stream whose close began before an abort, and lets the abort wait for the commit', async () => {
-    const {repo} = await repository();
-    const {ref, doc} = await outputDocument(repo, 'earlier');
+    const { repo } = await repository();
+    const { ref, doc } = await outputDocument(repo, 'earlier');
     const stream = await repo.writeStream(ref);
     await stream.write(encode('replacement'));
     const closed = stream.close();
@@ -420,25 +420,25 @@ it('commits a stream whose close began before an abort, and lets the abort wait 
 
     await expect(closed).resolves.toBeUndefined();
     expect(decode(await repo.read(ref))).toBe('replacement');
-    expect(doc.state()).toMatchObject({dirty: false});
+    expect(doc.state()).toMatchObject({ dirty: false });
 });
 
 it('ends the earlier of two streams started together on one document, so the later one owns it', async () => {
-    const {repo} = await repository();
-    const {ref, doc} = await outputDocument(repo, 'earlier');
+    const { repo } = await repository();
+    const { ref, doc } = await outputDocument(repo, 'earlier');
     const [first, second] = await Promise.all([repo.writeStream(ref), repo.writeStream(ref)]);
 
-    await expect(first.write(encode('first'))).rejects.toMatchObject({name: 'AbortError'});
+    await expect(first.write(encode('first'))).rejects.toMatchObject({ name: 'AbortError' });
     await second.write(encode('second'));
     await second.close();
     expect(decode(await repo.read(ref))).toBe('second');
-    expect(doc.state()).toMatchObject({dirty: false});
+    expect(doc.state()).toMatchObject({ dirty: false });
 });
 
 it('rejects default baseline-checked stageAppend on externally replaced picked files without committing foreign revision 1:s', async () => {
-    const {repo, store} = await repository();
+    const { repo, store } = await repository();
     const picked = pickedFile('external-change.pdf', '%PDF-1.7 original');
-    const sourceRef = await repo.registerFile(picked.file(), {saveHandle: picked.handle});
+    const sourceRef = await repo.registerFile(picked.file(), { saveHandle: picked.handle });
     const workingRef = await repo.cloneAsWorkingCopy(sourceRef);
     const entry = await repo.requireEntry(workingRef);
     const docId = entry.doc!.id;
@@ -454,7 +454,7 @@ it('rejects default baseline-checked stageAppend on externally replaced picked f
             await file.writeAt(base, encode(' +rotate'));
             return base + 8;
         }),
-    ).rejects.toMatchObject({name: 'BrowserDocumentSourceChangedError'});
+    ).rejects.toMatchObject({ name: 'BrowserDocumentSourceChangedError' });
 
     expect(entry.doc!.state().current).toBeNull();
     expect(repo.tokenOf(entry)).toBe(tokenA);
@@ -472,10 +472,10 @@ class MemoryDirectory {
     public readonly kind = 'directory';
     public readonly entries = new Map<string, MemoryDirectory | MemoryFile>();
     public constructor(public readonly name: string) {}
-    public async getDirectoryHandle(name: string, options: {create?: boolean} = {}) {
+    public async getDirectoryHandle(name: string, options: { create?: boolean } = {}) {
         return this.entry(name, options.create, () => new MemoryDirectory(name));
     }
-    public async getFileHandle(name: string, options: {create?: boolean} = {}) {
+    public async getFileHandle(name: string, options: { create?: boolean } = {}) {
         return this.entry(name, options.create, () => new MemoryFile(name));
     }
     public async removeEntry(name: string) {
@@ -521,16 +521,16 @@ function pickedFileBrowser(userAgent: string) {
     vi.stubGlobal('indexedDB', new FakeIndexedDbFactory());
     const localStorage = new MemoryStorage();
     vi.stubGlobal('localStorage', localStorage);
-    vi.stubGlobal('window', {localStorage});
+    vi.stubGlobal('window', { localStorage });
     vi.stubGlobal(
         'FileSystemFileHandle',
         class {
             public createWritable() {}
         },
     );
-    vi.stubGlobal('navigator', {userAgent, locks: navigator.locks, storage: {getDirectory: async () => origin}});
+    vi.stubGlobal('navigator', { userAgent, locks: navigator.locks, storage: { getDirectory: async () => origin } });
     const picked = pickedFile('picked.pdf', 'opened bytes');
-    const permission = {state: 'granted' as PermissionState, asks: 0};
+    const permission = { state: 'granted' as PermissionState, asks: 0 };
     Object.assign(picked.handle, {
         queryPermission: async () => permission.state,
         requestPermission: async () => {
@@ -545,24 +545,24 @@ function pickedFileBrowser(userAgent: string) {
         [...(copies()?.entries.values() ?? [])]
             .flatMap((file) => [...(file as MemoryDirectory).entries.values()].map((copy) => decode((copy as MemoryFile).bytes)))
             .sort();
-    return {picked, permission, copies, copiedTexts};
+    return { picked, permission, copies, copiedTexts };
 }
 
 const ANDROID_CHROME =
     'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Mobile Safari/537.36';
 
 it('reopens a picked file whose read permission ended with its tabs from its copy on Android, and reads the file once it may', async () => {
-    const {picked, permission, copies, copiedTexts} = pickedFileBrowser(ANDROID_CHROME);
-    const {repo: first} = await repository();
-    const ref = await first.registerFile(picked.file(), {saveHandle: picked.handle});
+    const { picked, permission, copies, copiedTexts } = pickedFileBrowser(ANDROID_CHROME);
+    const { repo: first } = await repository();
+    const ref = await first.registerFile(picked.file(), { saveHandle: picked.handle });
     await first.getDocumentRevision(ref);
     await vi.waitFor(() => expect(copiedTexts()).toEqual(['opened bytes']));
     await first.release(ref);
 
     // A new session: Chrome forgot the permission, and another program then changed the file.
     permission.state = 'prompt';
-    Object.assign(picked.disk, {bytes: encode('changed bytes'), lastModified: 200});
-    const {repo: second} = await repository();
+    Object.assign(picked.disk, { bytes: encode('changed bytes'), lastModified: 200 });
+    const { repo: second } = await repository();
     const reopened = await second.requireEntry(ref);
     expect(permission.asks).toBe(0);
     expect(decode(await second.readRange(ref, 0, 100))).toBe('opened bytes');
@@ -579,14 +579,14 @@ it('reopens a picked file whose read permission ended with its tabs from its cop
 });
 
 it('builds a Save As of a document reopened from its copy on the file as it is now, asking to read it', async () => {
-    const {picked, permission} = pickedFileBrowser(ANDROID_CHROME);
-    const {repo} = await repository();
-    const working = await repo.cloneAsWorkingCopy(await repo.registerFile(picked.file(), {saveHandle: picked.handle}));
+    const { picked, permission } = pickedFileBrowser(ANDROID_CHROME);
+    const { repo } = await repository();
+    const working = await repo.cloneAsWorkingCopy(await repo.registerFile(picked.file(), { saveHandle: picked.handle }));
     await repo.getDocumentRevision(working);
     await repo.release(working);
 
     permission.state = 'prompt';
-    Object.assign(picked.disk, {bytes: encode('changed bytes'), lastModified: 200});
+    Object.assign(picked.disk, { bytes: encode('changed bytes'), lastModified: 200 });
     const reopened = await repo.requireEntry(working);
     expect(permission.asks).toBe(0);
     let base = -1;
@@ -597,7 +597,7 @@ it('builds a Save As of a document reopened from its copy on the file as it is n
             base = at;
             return null;
         },
-        {allowForeignBase: true},
+        { allowForeignBase: true },
     );
     expect(permission.asks).toBe(1);
     expect(base).toBe(encode('changed bytes').byteLength);
@@ -605,15 +605,15 @@ it('builds a Save As of a document reopened from its copy on the file as it is n
 
 it('releases a memory-only source and its stored bytes on last close while keeping shared, opening, durable and adopted sources alive', async () => {
     const localStorage = new MemoryStorage();
-    vi.stubGlobal('window', {localStorage});
+    vi.stubGlobal('window', { localStorage });
     const repo = new BrowserDocumentStore();
     repositories.push(repo);
-    const memory = {port: createMemoryStorePort(), publication: browserPublication};
-    vi.spyOn(repo, 'stores').mockResolvedValue({durable: null, memory});
+    const memory = { port: createMemoryStorePort(), publication: browserPublication };
+    vi.spyOn(repo, 'stores').mockResolvedValue({ durable: null, memory });
 
     // Repeated register/open/unload/close cycles leave neither entries nor memory-port directories behind.
     for (let index = 1; index <= 4; index += 1) {
-        const source = await repo.registerFile(new File([encode(`doc-${index}`)], `drop-${index}.pdf`, {type: 'application/pdf'}));
+        const source = await repo.registerFile(new File([encode(`doc-${index}`)], `drop-${index}.pdf`, { type: 'application/pdf' }));
         const working = await repo.cloneAsWorkingCopy(source);
         // Open-time unload must keep the memory-only source readable for the live working copy.
         repo.unload(source);
@@ -629,7 +629,7 @@ it('releases a memory-only source and its stored bytes on last close while keepi
     }
 
     // Two working copies sharing one memory-only source keep it alive until the last owner closes.
-    const shared = await repo.registerFile(new File([encode('shared-base')], 'shared.pdf', {type: 'application/pdf'}));
+    const shared = await repo.registerFile(new File([encode('shared-base')], 'shared.pdf', { type: 'application/pdf' }));
     const first = await repo.cloneAsWorkingCopy(shared);
     const second = await repo.cloneAsWorkingCopy(shared);
     repo.unload(shared);
@@ -641,10 +641,10 @@ it('releases a memory-only source and its stored bytes on last close while keepi
 
     // The remaining working copy stays editable and saveable.
     const secondEntry = await repo.requireEntry(second);
-    await repo.write(second, encode('shared-edited'), {expectedDocumentRevisionToken: repo.tokenOf(secondEntry)});
+    await repo.write(second, encode('shared-edited'), { expectedDocumentRevisionToken: repo.tokenOf(secondEntry) });
     const saved = pickedFile('saved.pdf', '');
     rememberFileHandle('shared-save', saved.handle);
-    expect(await repo.save(second, repo.tokenOf(secondEntry), {saveAs: 'handle:shared-save'})).toMatchObject({status: 'saved'});
+    expect(await repo.save(second, repo.tokenOf(secondEntry), { saveAs: 'handle:shared-save' })).toMatchObject({ status: 'saved' });
     expect(decode(saved.disk.bytes)).toBe('shared-edited');
 
     // A concurrent open referencing the source prevents cleanup during the overlap window.
@@ -672,7 +672,7 @@ it('releases a memory-only source and its stored bytes on last close while keepi
 
     // Closing the last working copy during a second open that rejects must still
     // release the memory-only source once the failed open settles.
-    const failSource = await repo.registerFile(new File([encode('fail-open-base')], 'fail-open.pdf', {type: 'application/pdf'}));
+    const failSource = await repo.registerFile(new File([encode('fail-open-base')], 'fail-open.pdf', { type: 'application/pdf' }));
     const failWorking = await repo.cloneAsWorkingCopy(failSource);
     const failEntered = gate();
     const failRelease = gate();
@@ -690,7 +690,7 @@ it('releases a memory-only source and its stored bytes on last close while keepi
     expect(await memory.port.list('documents')).toEqual([]);
 
     // Keeping the source for a password retry during a concurrent close retains it until unlocked or cleaned up.
-    const retrySource = await repo.registerFile(new File([encode('retry-base')], 'retry.pdf', {type: 'application/pdf'}));
+    const retrySource = await repo.registerFile(new File([encode('retry-base')], 'retry.pdf', { type: 'application/pdf' }));
     const retryWorking = await repo.cloneAsWorkingCopy(retrySource);
     const retryEntered = gate();
     const retryRelease = gate();
@@ -699,7 +699,7 @@ it('releases a memory-only source and its stored bytes on last close while keepi
         async () => {
             retryEntered.resolve();
             await retryRelease.promise;
-            return {kind: 'pdf-needs-password' as const};
+            return { kind: 'pdf-needs-password' as const };
         },
         (result) => result?.kind === 'pdf-needs-password',
     );
@@ -707,13 +707,13 @@ it('releases a memory-only source and its stored bytes on last close while keepi
     await expect(repo.cleanupDetachedDocument(retryWorking)).resolves.toBe(true);
     await expect(repo.cleanupDetachedDocument(retrySource)).resolves.toBe(false);
     retryRelease.resolve();
-    await expect(passwordOpen).resolves.toEqual({kind: 'pdf-needs-password'});
+    await expect(passwordOpen).resolves.toEqual({ kind: 'pdf-needs-password' });
     expect(decode(await repo.read(retrySource))).toBe('retry-base');
     await expect(repo.cleanupDetachedDocument(retrySource)).resolves.toBe(true);
     expect(await memory.port.list('documents')).toEqual([]);
 
     // Save As / handle adoption clears memoryOnly so closing the working copy keeps the durable handle-backed source.
-    const adopted = await repo.registerFile(new File([encode('adopt-me')], 'adopt.pdf', {type: 'application/pdf'}));
+    const adopted = await repo.registerFile(new File([encode('adopt-me')], 'adopt.pdf', { type: 'application/pdf' }));
     const adoptedWorking = await repo.cloneAsWorkingCopy(adopted);
     const adoptedDisk = pickedFile('adopted.pdf', 'adopt-me');
     await repo.replaceWithHandleBackedDocument(adopted, {
@@ -726,12 +726,12 @@ it('releases a memory-only source and its stored bytes on last close while keepi
     expect(decode(await repo.read(adopted))).toBe('adopt-me');
 
     // Durable store sources keep their lifetime across last close.
-    const {repo: durableRepo, store: durableStore} = await repository();
+    const { repo: durableRepo, store: durableStore } = await repository();
     vi.spyOn(durableRepo, 'stores').mockResolvedValue({
         durable: durableStore,
-        memory: {port: createMemoryStorePort(), publication: browserPublication},
+        memory: { port: createMemoryStorePort(), publication: browserPublication },
     });
-    const durableSource = await durableRepo.registerFile(new File([encode('durable-doc')], 'durable.pdf', {type: 'application/pdf'}));
+    const durableSource = await durableRepo.registerFile(new File([encode('durable-doc')], 'durable.pdf', { type: 'application/pdf' }));
     const durableWorking = await durableRepo.cloneAsWorkingCopy(durableSource);
     await expect(durableRepo.cleanupDetachedDocument(durableWorking)).resolves.toBe(true);
     await expect(durableRepo.cleanupDetachedDocument(durableSource)).resolves.toBe(false);

@@ -3,9 +3,9 @@ import type {
     IScanCleanupPlatformCapability,
     IScanCleanupRawPreviewEvent,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {IScanCleanupSupport} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
-import type {IScanCleanupRendererPreviewOwner} from '@app/platform/browser-api/public';
-import {getPlatformAPI} from '@app/utils/platform';
+import type { IScanCleanupSupport } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import type { IScanCleanupRendererPreviewOwner } from '@app/platform/browser-api/public';
+import { getPlatformAPI } from '@app/utils/platform';
 
 type TPreviewRawListener = (event: IScanCleanupRawPreviewEvent) => void;
 
@@ -47,8 +47,8 @@ function createDesktopComposedScanCleanupCapability(raw: IScanCleanupPlatformCap
             return Promise.resolve(loaded);
         }
         pending ??= import('@app/platform/browser-api/public').then(
-            ({createDesktopScanCleanupRendererPreview}) => {
-                const owner = createDesktopScanCleanupRendererPreview({platform: raw});
+            ({ createDesktopScanCleanupRendererPreview }) => {
+                const owner = createDesktopScanCleanupRendererPreview({ platform: raw });
                 loaded = owner;
                 for (const entry of bufferedRawListeners) {
                     entry.unsubscribe = owner.onPreviewRaw(entry.listener);

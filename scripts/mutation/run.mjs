@@ -12,11 +12,11 @@
  * Advisory report only: never exits non-zero solely on survivor percentage.
  */
 
-import {spawnSync} from 'node:child_process';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import {fileURLToPath} from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 export const MUTANTS_CONFIG_PATH = 'scripts/mutation/mutants.toml';
 export const STRYKER_CONFIG_PATH = 'scripts/mutation/stryker.config.mjs';
@@ -364,7 +364,7 @@ export function createSeededRandom(seed) {
  */
 export function sampleWithCap(items, maxMutants, seed) {
     if (items.length <= maxMutants) {
-        return {selected: [...items], unexaminedTail: 0};
+        return { selected: [...items], unexaminedTail: 0 };
     }
     const pool = [...items];
     const nextRandom = createSeededRandom(seed);
@@ -422,7 +422,7 @@ export function buildTsCommandPlan(options, scratchDir, extra = {}) {
         EVB_MUTATION_VITEST_CONFIG: vitestConfigPath,
         EVB_MUTATION_REPORT_JSON: reportJsonPath,
         EVB_MUTATION_TEMP_DIR: tempDirName,
-        ...(options.testFile ? {EVB_MUTATION_TEST_FILE: options.testFile} : {}),
+        ...(options.testFile ? { EVB_MUTATION_TEST_FILE: options.testFile } : {}),
     };
 
     return {
@@ -576,11 +576,11 @@ export function summarizeMutationReport(input) {
             case 'survived':
                 counts.survived += 1;
                 survivors.push({
-                    ...(entry.id !== undefined ? {id: entry.id} : {}),
-                    ...(entry.file !== undefined ? {file: entry.file} : {}),
-                    ...(entry.line !== undefined ? {line: entry.line} : {}),
-                    ...(entry.mutator !== undefined ? {mutator: entry.mutator} : {}),
-                    ...(entry.replacement !== undefined ? {replacement: entry.replacement} : {}),
+                    ...(entry.id !== undefined ? { id: entry.id } : {}),
+                    ...(entry.file !== undefined ? { file: entry.file } : {}),
+                    ...(entry.line !== undefined ? { line: entry.line } : {}),
+                    ...(entry.mutator !== undefined ? { mutator: entry.mutator } : {}),
+                    ...(entry.replacement !== undefined ? { replacement: entry.replacement } : {}),
                 });
                 break;
             case 'equivalent':
@@ -613,8 +613,8 @@ export function summarizeMutationReport(input) {
         dryRun: input.dryRun,
         target: {
             file: input.targetFile,
-            ...(input.testFile ? {testFile: input.testFile} : {}),
-            ...(input.rustPackage ? {package: input.rustPackage} : {}),
+            ...(input.testFile ? { testFile: input.testFile } : {}),
+            ...(input.rustPackage ? { package: input.rustPackage } : {}),
         },
         caps: input.caps,
         toolVersions:
@@ -636,8 +636,8 @@ export function summarizeMutationReport(input) {
             executionMs: Math.max(0, Math.round(input.timings.executionMs)),
         },
         survivors,
-        ...(input.toolErrorMessage ? {toolErrorMessage: input.toolErrorMessage} : {}),
-        ...(input.commandPlan ? {commandPlan: input.commandPlan} : {}),
+        ...(input.toolErrorMessage ? { toolErrorMessage: input.toolErrorMessage } : {}),
+        ...(input.commandPlan ? { commandPlan: input.commandPlan } : {}),
     };
 }
 
@@ -789,11 +789,11 @@ export function parseStrykerJsonReport(rawReport) {
  */
 export function parseCargoMutantsOutcomes(rawOutcomes) {
     if (!rawOutcomes || typeof rawOutcomes !== 'object') {
-        return {entries: [], baselineMs: 0};
+        return { entries: [], baselineMs: 0 };
     }
     const outcomes = /** @type {{outcomes?: Array<Record<string, unknown>>}} */ (rawOutcomes).outcomes;
     if (!Array.isArray(outcomes)) {
-        return {entries: [], baselineMs: 0};
+        return { entries: [], baselineMs: 0 };
     }
     /** @type {IMutantEntry[]} */
     const entries = [];
@@ -825,7 +825,7 @@ export function parseCargoMutantsOutcomes(rawOutcomes) {
         });
     }
 
-    return {entries, baselineMs};
+    return { entries, baselineMs };
 }
 
 /**
@@ -836,7 +836,7 @@ function createScratchDir(repoRoot) {
     // Keep scratch inside the repository so generated Vitest configs resolve
     // `vitest/config` from `repoRoot/node_modules` even when TMPDIR is `/var/folders/...`.
     const baseDir = path.join(repoRoot, '.devkit', 'tmp');
-    mkdirSync(baseDir, {recursive: true});
+    mkdirSync(baseDir, { recursive: true });
     return mkdtempSync(path.join(baseDir, 'evb-mutation-'));
 }
 
@@ -904,7 +904,7 @@ export function buildCappedStrykerMutateSpec(targetFile, repoRoot, discoveredTot
             }
         }
         const eligibleLines = [...countsByLine.keys()].sort((a, b) => a - b);
-        const {selected: shuffledLines} = sampleWithCap(eligibleLines, eligibleLines.length, seed);
+        const { selected: shuffledLines } = sampleWithCap(eligibleLines, eligibleLines.length, seed);
         /** @type {number[]} */
         const chosenLines = [];
         let totalSelected = 0;
@@ -933,7 +933,7 @@ export function buildCappedStrykerMutateSpec(targetFile, repoRoot, discoveredTot
     }
     const avgMutantsPerLine = Math.max(1, discoveredTotal / candidateLines.length);
     const lineBudget = Math.max(1, Math.floor(maxMutants / avgMutantsPerLine));
-    const {selected: chosenLines} = sampleWithCap(candidateLines, lineBudget, seed);
+    const { selected: chosenLines } = sampleWithCap(candidateLines, lineBudget, seed);
     chosenLines.sort((a, b) => a - b);
     return chosenLines.map((line) => `${targetFile}:${line}-${line}`).join(',');
 }
@@ -946,7 +946,7 @@ export function buildCappedStrykerMutateSpec(targetFile, repoRoot, discoveredTot
  */
 function executeTsMutationRun(options, repoRoot, scratchDir) {
     const setupStart = performance.now();
-    const dryPlan = buildTsCommandPlan(options, scratchDir, {dryRunOnly: true});
+    const dryPlan = buildTsCommandPlan(options, scratchDir, { dryRunOnly: true });
     writeFileSync(dryPlan.vitestConfigPath, renderUnitCoreVitestConfig(options.testFile), 'utf8');
     const setupMs = performance.now() - setupStart;
 
@@ -958,12 +958,12 @@ function executeTsMutationRun(options, repoRoot, scratchDir) {
                 mode: 'ts',
                 targetFile: options.targetFile,
                 testFile: options.testFile,
-                caps: {maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed},
+                caps: { maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed },
                 dryRun: true,
                 entries: [],
                 unexaminedTail: 0,
-                timings: {setupMs, baselineMs: 0, executionMs: 0},
-                commandPlan: {command: fullPlan.command, args: fullPlan.args},
+                timings: { setupMs, baselineMs: 0, executionMs: 0 },
+                commandPlan: { command: fullPlan.command, args: fullPlan.args },
             }),
         };
     }
@@ -972,7 +972,7 @@ function executeTsMutationRun(options, repoRoot, scratchDir) {
     const baselineStart = performance.now();
     const baselineResult = spawnSync(dryPlan.command, dryPlan.args, {
         cwd: repoRoot,
-        env: {...process.env, ...dryPlan.env},
+        env: { ...process.env, ...dryPlan.env },
         encoding: 'utf8',
         timeout: Math.max(1000, deadlineMs - Date.now()),
     });
@@ -988,13 +988,13 @@ function executeTsMutationRun(options, repoRoot, scratchDir) {
                 mode: 'ts',
                 targetFile: options.targetFile,
                 testFile: options.testFile,
-                caps: {maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed},
+                caps: { maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed },
                 dryRun: false,
-                entries: [{bucket: 'toolError', file: options.targetFile, status: 'BaselineFailed'}],
+                entries: [{ bucket: 'toolError', file: options.targetFile, status: 'BaselineFailed' }],
                 unexaminedTail: 0,
-                timings: {setupMs, baselineMs, executionMs: 0},
+                timings: { setupMs, baselineMs, executionMs: 0 },
                 toolErrorMessage: message,
-                commandPlan: {command: dryPlan.command, args: dryPlan.args},
+                commandPlan: { command: dryPlan.command, args: dryPlan.args },
             }),
         };
     }
@@ -1004,7 +1004,7 @@ function executeTsMutationRun(options, repoRoot, scratchDir) {
     if (existsSync(dryPlan.reportJsonPath)) {
         dryEntries = parseStrykerJsonReport(JSON.parse(readFileSync(dryPlan.reportJsonPath, 'utf8')));
         discoveredTotal = Math.max(discoveredTotal, dryEntries.length);
-        rmSync(dryPlan.reportJsonPath, {force: true});
+        rmSync(dryPlan.reportJsonPath, { force: true });
     }
 
     const mutateSpec = buildCappedStrykerMutateSpec(
@@ -1024,21 +1024,21 @@ function executeTsMutationRun(options, repoRoot, scratchDir) {
                 mode: 'ts',
                 targetFile: options.targetFile,
                 testFile: options.testFile,
-                caps: {maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed},
+                caps: { maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed },
                 dryRun: false,
-                entries: [{bucket: 'timeout', file: options.targetFile, status: 'WallClockCap'}],
+                entries: [{ bucket: 'timeout', file: options.targetFile, status: 'WallClockCap' }],
                 unexaminedTail: discoveredTotal,
-                timings: {setupMs, baselineMs, executionMs: 0},
+                timings: { setupMs, baselineMs, executionMs: 0 },
                 toolErrorMessage: `Wall-clock timeout cap (${options.timeoutSec}s) exhausted during baseline.`,
             }),
         };
     }
 
-    const execPlan = buildTsCommandPlan(options, scratchDir, {mutateSpec});
+    const execPlan = buildTsCommandPlan(options, scratchDir, { mutateSpec });
     const execStart = performance.now();
     const execResult = spawnSync(execPlan.command, execPlan.args, {
         cwd: repoRoot,
-        env: {...process.env, ...execPlan.env},
+        env: { ...process.env, ...execPlan.env },
         encoding: 'utf8',
         timeout: remainingMs,
     });
@@ -1053,11 +1053,11 @@ function executeTsMutationRun(options, repoRoot, scratchDir) {
     let exitCode = 0;
     if (execResult.error) {
         toolErrorMessage = execResult.error.message;
-        entries.push({bucket: 'toolError', file: options.targetFile, status: 'RunnerError'});
+        entries.push({ bucket: 'toolError', file: options.targetFile, status: 'RunnerError' });
         exitCode = 2;
     } else if (execResult.status !== 0 && entries.length === 0) {
         toolErrorMessage = `Stryker exited with status ${execResult.status}: ${(execResult.stderr || execResult.stdout || '').trim().slice(-600)}`;
-        entries.push({bucket: 'toolError', file: options.targetFile, status: 'RunnerError'});
+        entries.push({ bucket: 'toolError', file: options.targetFile, status: 'RunnerError' });
         exitCode = 2;
     }
 
@@ -1069,13 +1069,13 @@ function executeTsMutationRun(options, repoRoot, scratchDir) {
             mode: 'ts',
             targetFile: options.targetFile,
             testFile: options.testFile,
-            caps: {maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed},
+            caps: { maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed },
             dryRun: false,
             entries,
             unexaminedTail,
-            timings: {setupMs, baselineMs, executionMs},
+            timings: { setupMs, baselineMs, executionMs },
             toolErrorMessage,
-            commandPlan: {command: execPlan.command, args: execPlan.args},
+            commandPlan: { command: execPlan.command, args: execPlan.args },
         }),
     };
 }
@@ -1102,11 +1102,11 @@ function executeRustMutationRun(options, repoRoot, scratchDir) {
                     mode: 'rust',
                     targetFile: options.targetFile,
                     rustPackage: options.rustPackage,
-                    caps: {maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed},
+                    caps: { maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed },
                     dryRun: false,
-                    entries: [{bucket: 'toolError', file: options.targetFile, status: 'GitDiffFailed'}],
+                    entries: [{ bucket: 'toolError', file: options.targetFile, status: 'GitDiffFailed' }],
                     unexaminedTail: 0,
-                    timings: {setupMs, baselineMs: 0, executionMs: 0},
+                    timings: { setupMs, baselineMs: 0, executionMs: 0 },
                     toolErrorMessage: `git diff ${options.inDiff} -- ${options.targetFile} failed: ${(diffOutput.stderr || '').trim()}`,
                 }),
             };
@@ -1127,12 +1127,12 @@ function executeRustMutationRun(options, repoRoot, scratchDir) {
                 mode: 'rust',
                 targetFile: options.targetFile,
                 rustPackage: options.rustPackage,
-                caps: {maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed},
+                caps: { maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed },
                 dryRun: true,
                 entries: [],
                 unexaminedTail: 0,
-                timings: {setupMs, baselineMs: 0, executionMs: 0},
-                commandPlan: {command: plan.command, args: plan.args},
+                timings: { setupMs, baselineMs: 0, executionMs: 0 },
+                commandPlan: { command: plan.command, args: plan.args },
             }),
         };
     }
@@ -1148,19 +1148,19 @@ function executeRustMutationRun(options, repoRoot, scratchDir) {
                 mode: 'rust',
                 targetFile: options.targetFile,
                 rustPackage: options.rustPackage,
-                caps: {maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed},
+                caps: { maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed },
                 dryRun: false,
-                entries: [{bucket: 'toolError', file: options.targetFile, status: 'ToolMissing'}],
+                entries: [{ bucket: 'toolError', file: options.targetFile, status: 'ToolMissing' }],
                 unexaminedTail: 0,
-                timings: {setupMs, baselineMs: 0, executionMs: 0},
+                timings: { setupMs, baselineMs: 0, executionMs: 0 },
                 toolErrorMessage: `cargo-mutants is not installed. Install pinned version with: cargo install --locked cargo-mutants --version ${PINNED_TOOL_VERSIONS.cargoMutants}`,
-                commandPlan: {command: plan.command, args: plan.args},
+                commandPlan: { command: plan.command, args: plan.args },
             }),
         };
     }
 
     const deadlineMs = Date.now() + options.timeoutSec * 1000;
-    const listPlan = buildRustCommandPlan(options, scratchDir, {diffFilePath, listOnly: true});
+    const listPlan = buildRustCommandPlan(options, scratchDir, { diffFilePath, listOnly: true });
     const listResult = spawnSync(listPlan.command, listPlan.args, {
         cwd: repoRoot,
         encoding: 'utf8',
@@ -1187,13 +1187,13 @@ function executeRustMutationRun(options, repoRoot, scratchDir) {
                 mode: 'rust',
                 targetFile: options.targetFile,
                 rustPackage: options.rustPackage,
-                caps: {maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed},
+                caps: { maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed },
                 dryRun: false,
-                entries: [{bucket: 'toolError', file: options.targetFile, status: 'DiscoveryFailed'}],
+                entries: [{ bucket: 'toolError', file: options.targetFile, status: 'DiscoveryFailed' }],
                 unexaminedTail: 0,
-                timings: {setupMs, baselineMs: 0, executionMs: 0},
+                timings: { setupMs, baselineMs: 0, executionMs: 0 },
                 toolErrorMessage: message,
-                commandPlan: {command: listPlan.command, args: listPlan.args},
+                commandPlan: { command: listPlan.command, args: listPlan.args },
             }),
         };
     }
@@ -1207,20 +1207,20 @@ function executeRustMutationRun(options, repoRoot, scratchDir) {
                 mode: 'rust',
                 targetFile: options.targetFile,
                 rustPackage: options.rustPackage,
-                caps: {maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed},
+                caps: { maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed },
                 dryRun: false,
-                entries: [{bucket: 'timeout', file: options.targetFile, status: 'WallClockCap'}],
+                entries: [{ bucket: 'timeout', file: options.targetFile, status: 'WallClockCap' }],
                 unexaminedTail: totalListed,
-                timings: {setupMs, baselineMs: 0, executionMs: 0},
+                timings: { setupMs, baselineMs: 0, executionMs: 0 },
                 toolErrorMessage: `Wall-clock timeout cap (${options.timeoutSec}s) exhausted during Rust discovery.`,
-                commandPlan: {command: listPlan.command, args: listPlan.args},
+                commandPlan: { command: listPlan.command, args: listPlan.args },
             }),
         };
     }
 
     const shardCount = totalListed > options.maxMutants ? Math.ceil(totalListed / options.maxMutants) : 1;
     const shardArg = shardCount > 1 ? `1/${shardCount}` : null;
-    const execPlan = buildRustCommandPlan(options, scratchDir, {diffFilePath, shard: shardArg});
+    const execPlan = buildRustCommandPlan(options, scratchDir, { diffFilePath, shard: shardArg });
 
     const execStart = performance.now();
     const execResult = spawnSync(execPlan.command, execPlan.args, {
@@ -1231,7 +1231,7 @@ function executeRustMutationRun(options, repoRoot, scratchDir) {
     const totalExecMs = performance.now() - execStart;
 
     const outcomesPath = path.join(execPlan.outputDir, 'mutants.out', 'outcomes.json');
-    let parsedOutcomes = {entries: /** @type {IMutantEntry[]} */ ([]), baselineMs: 0};
+    let parsedOutcomes = { entries: /** @type {IMutantEntry[]} */ ([]), baselineMs: 0 };
     if (existsSync(outcomesPath)) {
         parsedOutcomes = parseCargoMutantsOutcomes(JSON.parse(readFileSync(outcomesPath, 'utf8')));
     }
@@ -1247,11 +1247,11 @@ function executeRustMutationRun(options, repoRoot, scratchDir) {
     if (execResult.error) {
         exitCode = 2;
         toolErrorMessage = execResult.error.message;
-        parsedOutcomes.entries.push({bucket: 'toolError', file: options.targetFile, status: 'RunnerError'});
+        parsedOutcomes.entries.push({ bucket: 'toolError', file: options.targetFile, status: 'RunnerError' });
     } else if (!advisoryStatus) {
         exitCode = 2;
         toolErrorMessage = `cargo-mutants exited with status ${execResult.status}: ${(execResult.stderr || execResult.stdout || '').trim().slice(-600)}`;
-        parsedOutcomes.entries.push({bucket: 'toolError', file: options.targetFile, status: 'RunnerError'});
+        parsedOutcomes.entries.push({ bucket: 'toolError', file: options.targetFile, status: 'RunnerError' });
     }
 
     return {
@@ -1260,7 +1260,7 @@ function executeRustMutationRun(options, repoRoot, scratchDir) {
             mode: 'rust',
             targetFile: options.targetFile,
             rustPackage: options.rustPackage,
-            caps: {maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed},
+            caps: { maxMutants: options.maxMutants, timeoutSec: options.timeoutSec, seed: options.seed },
             dryRun: false,
             entries: parsedOutcomes.entries,
             unexaminedTail,
@@ -1270,7 +1270,7 @@ function executeRustMutationRun(options, repoRoot, scratchDir) {
                 executionMs,
             },
             toolErrorMessage,
-            commandPlan: {command: execPlan.command, args: execPlan.args},
+            commandPlan: { command: execPlan.command, args: execPlan.args },
         }),
     };
 }
@@ -1329,13 +1329,13 @@ export function main(argv = process.argv.slice(2), repoRoot = process.cwd()) {
         const jsonText = `${JSON.stringify(result.report, null, 2)}\n`;
         if (options.jsonOut) {
             const outPath = path.resolve(repoRoot, options.jsonOut);
-            mkdirSync(path.dirname(outPath), {recursive: true});
+            mkdirSync(path.dirname(outPath), { recursive: true });
             writeFileSync(outPath, jsonText, 'utf8');
         }
         process.stdout.write(`${formatHumanSummary(result.report)}\n\n${jsonText}`);
         return result.exitCode;
     } finally {
-        rmSync(scratchDir, {recursive: true, force: true});
+        rmSync(scratchDir, { recursive: true, force: true });
     }
 }
 

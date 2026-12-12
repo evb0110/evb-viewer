@@ -1,8 +1,8 @@
-import {readFileSync} from 'node:fs';
-import {join} from 'node:path';
-import {gunzipSync} from 'node:zlib';
-import {describe, expect, it, vi} from 'vitest';
-import type {TOcrModelCode} from '@contracts/ocrLanguages';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
+import { describe, expect, it, vi } from 'vitest';
+import type { TOcrModelCode } from '@contracts/ocrLanguages';
 import {
     canReadEarlyPrint,
     confirmsEarlyPrintLongS,
@@ -11,13 +11,13 @@ import {
     hasLongSSignature,
     planEarlyPrintWordEdits,
 } from '@ocr-core/earlyPrintReading';
-import {hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, type IHocrLine, type THocrBox} from '@ocr-core/hocrReading';
-import {ocrPageLayerText, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
-import {readTraineddataWordList} from '@ocr-core/readTraineddataWordList';
-import {recognizeOcrPages, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
-import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
-import type {IOcrWordEdit} from '@ocr-core/types';
-import {tesseractHocr} from '@tests/helpers/tesseractHocr';
+import { hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, type IHocrLine, type THocrBox } from '@ocr-core/hocrReading';
+import { ocrPageLayerText, ocrPageLayerWords } from '@ocr-core/ocrPageLayer';
+import { readTraineddataWordList } from '@ocr-core/readTraineddataWordList';
+import { recognizeOcrPages, type IOcrRecognizedPage } from '@ocr-core/recognizeOcrPages';
+import { createTesseractPassPlan } from '@ocr-core/tesseractRecipe';
+import type { IOcrWordEdit } from '@ocr-core/types';
+import { tesseractHocr } from '@tests/helpers/tesseractHocr';
 
 const FIXTURES = join(process.cwd(), 'tests/fixtures/electron/early-print');
 
@@ -63,7 +63,7 @@ describe('early-print reading', () => {
     });
 
     it('reads the long s, æ, œ and the ct ligature as the page prints them', () => {
-        const {base, ...others} = readings();
+        const { base, ...others } = readings();
         expect(hasLongSSignature(base.flatMap((line) => line.words.map(hocrWordText)))).toBe(true);
         const before = pageText(base);
         const after = pageText(
@@ -74,7 +74,7 @@ describe('early-print reading', () => {
                     ...others,
                 },
                 dictionary,
-                {latin: true},
+                { latin: true },
             ),
         );
 
@@ -103,7 +103,7 @@ describe('early-print reading', () => {
     });
 
     it('keeps the page as its own model read it when the early-print model finds no long s', () => {
-        const {base, ligatures} = readings();
+        const { base, ligatures } = readings();
         expect(
             planEarlyPrintWordEdits(
                 {
@@ -112,7 +112,7 @@ describe('early-print reading', () => {
                     ligatures,
                 },
                 dictionary,
-                {latin: true},
+                { latin: true },
             ),
         ).toEqual([]);
     });
@@ -139,7 +139,7 @@ describe('early-print reading', () => {
                 )
                 .join('');
         const buildCharBoxHocr = (feftoSpelling: string) => {
-            const wordsXml = Array.from({length: 20}, (_, index) => {
+            const wordsXml = Array.from({ length: 20 }, (_, index) => {
                 const left = 10 + index * 30;
                 return `      <span class='ocrx_word' id='word_1_${index + 1}' title='bbox ${left} 10 ${left + 25} 30; x_wconf 95'>${wordChars([...feftoSpelling], left)}</span>`;
             });
@@ -168,11 +168,11 @@ ${wordsXml.join('\n')}
                         {
                             box: [10, 10, 640, 30],
                             words: [
-                                ...Array.from({length: 20}, (_, index) => ({
+                                ...Array.from({ length: 20 }, (_, index) => ({
                                     text: 'fefto',
                                     box: [10 + index * 30, 10, 35 + index * 30, 30] as const,
                                 })),
-                                {text: 'e\u0301', box: [620, 10, 640, 30] as const},
+                                { text: 'e\u0301', box: [620, 10, 640, 30] as const },
                             ],
                         },
                     ],
@@ -185,22 +185,22 @@ ${wordsXml.join('\n')}
         const accepted: IOcrRecognizedPage[] = [];
 
         const result = await recognizeOcrPages({
-            pages: [{pageNumber: 1, languages: ['lat']}],
+            pages: [{ pageNumber: 1, languages: ['lat'] }],
             extractionDpi: 300,
             sourceDpiByPage: new Map(),
             options: {},
             lanes: 1,
             signal: new AbortController().signal,
-            renderPage: async () => ({image: new Uint8Array([1]), width: 700, height: 100}),
+            renderPage: async () => ({ image: new Uint8Array([1]), width: 700, height: 100 }),
             runEngine: async (request) => ({
                 passes: request.passes.map((pass) => {
                     if (pass.languages[0] === 'ita_old') {
-                        return {stderr: '', outputs: [rereadLongS]};
+                        return { stderr: '', outputs: [rereadLongS] };
                     }
                     if (pass.languages[0] === 'fra') {
-                        return {stderr: '', outputs: [firstPassHocr]};
+                        return { stderr: '', outputs: [firstPassHocr] };
                     }
-                    return {stderr: '', outputs: [pass.runtime.hocrCharBoxes ? rereadBase : firstPassHocr]};
+                    return { stderr: '', outputs: [pass.runtime.hocrCharBoxes ? rereadBase : firstPassHocr] };
                 }),
             }),
             prepareEarlyPrintModels: async () => undefined,
@@ -212,7 +212,7 @@ ${wordsXml.join('\n')}
 
         expect(result.acceptedPages).toEqual([1]);
         expect(result.errors.items).toEqual([]);
-        expect(result.diagnostics.items).not.toContainEqual(expect.objectContaining({code: 'OCR_EARLY_PRINT_UNAVAILABLE'}));
+        expect(result.diagnostics.items).not.toContainEqual(expect.objectContaining({ code: 'OCR_EARLY_PRINT_UNAVAILABLE' }));
         const words = ocrPageLayerWords(accepted[0]!.layer).map((word) => word.text);
         expect(words[0]).toBe('feſto');
         expect(words.at(-1)?.normalize('NFC')).toBe('é');
@@ -226,9 +226,9 @@ ${wordsXml.join('\n')}
         expect(hasAlignedLongSUnderBaseF(breviaryBasePages, breviaryLongS)).toBe(true);
         expect(confirmsEarlyPrintLongS(breviaryBasePages, breviaryLongS)).toBe(true);
 
-        const buildCharLine = (wordsList: ReadonlyArray<{text: string; left: number; right: number}>, lineBox = [10, 10, 500, 30]) => {
+        const buildCharLine = (wordsList: ReadonlyArray<{ text: string; left: number; right: number }>, lineBox = [10, 10, 500, 30]) => {
             const wordSpans = wordsList
-                .map(({text, left, right}, wIdx) => {
+                .map(({ text, left, right }, wIdx) => {
                     const letters = [...text];
                     const step = Math.max(1, Math.floor((right - left) / Math.max(1, letters.length)));
                     const charSpans = letters
@@ -246,16 +246,16 @@ ${wordsXml.join('\n')}
 
         const baseModern = readHocrPages(
             buildCharLine([
-                {text: 'coffee', left: 10, right: 90},
-                {text: 'office', left: 100, right: 180},
-                {text: 'effect', left: 190, right: 270},
+                { text: 'coffee', left: 10, right: 90 },
+                { text: 'office', left: 100, right: 180 },
+                { text: 'effect', left: 190, right: 270 },
             ]),
         );
         const itaModern = readHocrLines(
             buildCharLine([
-                {text: 'coffee', left: 10, right: 90},
-                {text: 'office', left: 100, right: 180},
-                {text: 'effect', left: 190, right: 270},
+                { text: 'coffee', left: 10, right: 90 },
+                { text: 'office', left: 100, right: 180 },
+                { text: 'effect', left: 190, right: 270 },
             ]),
         );
         expect(hasAlignedLongSUnderBaseF(baseModern, itaModern)).toBe(false);
@@ -264,20 +264,20 @@ ${wordsXml.join('\n')}
         // Same line and overlapping word box, but ſ is under a non-f letter ('o') or final 'f'.
         const baseFinalF = readHocrPages(
             buildCharLine([
-                {text: 'of', left: 10, right: 40},
-                {text: 'staff', left: 50, right: 120},
+                { text: 'of', left: 10, right: 40 },
+                { text: 'staff', left: 50, right: 120 },
             ]),
         );
         const itaUnderNonInWordF = readHocrLines(
             buildCharLine([
-                {text: 'oſ', left: 10, right: 40},
-                {text: 'ſtaff', left: 50, right: 120},
+                { text: 'oſ', left: 10, right: 40 },
+                { text: 'ſtaff', left: 50, right: 120 },
             ]),
         );
         expect(hasAlignedLongSUnderBaseF(baseFinalF, itaUnderNonInWordF)).toBe(false);
 
         // Inserted ſ attached to a preceding f (`coffee` -> `cofſfee`) is not a 1-to-1 f -> ſ substitution.
-        const eighteenCoffee = Array.from({length: 18}, (_, index) => ({
+        const eighteenCoffee = Array.from({ length: 18 }, (_, index) => ({
             text: 'coffee',
             left: 10 + index * 45,
             right: 50 + index * 45,
@@ -305,8 +305,8 @@ ${wordsXml.join('\n')}
                 .join('');
             return `<span class='ocrx_word' id='word_1_${id}' title='bbox ${left} 10 ${right} 30; x_wconf 95'>${charSpans}</span>`;
         };
-        const leftWords = Array.from({length: 9}, (_, idx) => ({left: 10 + idx * 45, right: 50 + idx * 45}));
-        const rightWords = Array.from({length: 9}, (_, idx) => ({left: 500 + idx * 45, right: 540 + idx * 45}));
+        const leftWords = Array.from({ length: 9 }, (_, idx) => ({ left: 10 + idx * 45, right: 50 + idx * 45 }));
+        const rightWords = Array.from({ length: 9 }, (_, idx) => ({ left: 500 + idx * 45, right: 540 + idx * 45 }));
 
         const baseTwoColHocr = `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 1000 100'><span class='ocr_line' id='line_1_1' title="bbox 10 10 905 30; x_size 20">${[
             ...leftWords.map((pos, idx) => buildWordSpan('fefto', pos.left, pos.right, idx + 1)),
@@ -363,10 +363,10 @@ ${wordsXml.join('\n')}
         const fraProjectedLines = hocrPagesToLines(readHocrPages(fraPlainDecomposedHocr));
         const emptyDict = createEarlyPrintDictionary([], false);
 
-        const charBoxEdits = planEarlyPrintWordEdits({base: baseLines, longS: itaLines, ligatures: fraCharBoxLines}, emptyDict, {
+        const charBoxEdits = planEarlyPrintWordEdits({ base: baseLines, longS: itaLines, ligatures: fraCharBoxLines }, emptyDict, {
             latin: false,
         });
-        const projectedEdits = planEarlyPrintWordEdits({base: baseLines, longS: itaLines, ligatures: fraProjectedLines}, emptyDict, {
+        const projectedEdits = planEarlyPrintWordEdits({ base: baseLines, longS: itaLines, ligatures: fraProjectedLines }, emptyDict, {
             latin: false,
         });
 
@@ -421,9 +421,9 @@ describe('early-print gating in recognizeOcrPages', () => {
     });
 
     it.each([
-        {label: 'one long s per six in-word fs', count: 6, confirmed: false},
-        {label: 'one long s per five in-word fs', count: 5, confirmed: true},
-    ])('tests the confirmation threshold at $label', ({count, confirmed}) => {
+        { label: 'one long s per six in-word fs', count: 6, confirmed: false },
+        { label: 'one long s per five in-word fs', count: 5, confirmed: true },
+    ])('tests the confirmation threshold at $label', ({ count, confirmed }) => {
         const decoder = new TextDecoder();
         const baseWords = Array<string>(count).fill('fa');
         const base = readHocrPages(decoder.decode(buildWordCharHocr(baseWords, false)));
@@ -433,10 +433,10 @@ describe('early-print gating in recognizeOcrPages', () => {
     });
 
     it.each([
-        {label: 'a long s that aligns only if spaces are ignored', baseWords: ['fff', 'fa'], rereadWords: ['ſa', 'ffa']},
-        {label: 'a long s before punctuation', baseWords: ['af-', 'fa'], rereadWords: ['aſ-', 'fa']},
-        {label: 'a long s on a line too different to align', baseWords: ['fa'], rereadWords: ['zzzzzſ']},
-    ])('rejects $label', ({baseWords, rereadWords}) => {
+        { label: 'a long s that aligns only if spaces are ignored', baseWords: ['fff', 'fa'], rereadWords: ['ſa', 'ffa'] },
+        { label: 'a long s before punctuation', baseWords: ['af-', 'fa'], rereadWords: ['aſ-', 'fa'] },
+        { label: 'a long s on a line too different to align', baseWords: ['fa'], rereadWords: ['zzzzzſ'] },
+    ])('rejects $label', ({ baseWords, rereadWords }) => {
         const decoder = new TextDecoder();
         const base = readHocrPages(decoder.decode(buildWordCharHocr(baseWords, false)));
         const reread = readHocrLines(decoder.decode(buildWordCharHocr(rereadWords)));
@@ -453,22 +453,22 @@ describe('early-print gating in recognizeOcrPages', () => {
         const accepted: string[] = [];
 
         const result = await recognizeOcrPages({
-            pages: [{pageNumber: 1, languages: ['eng']}],
+            pages: [{ pageNumber: 1, languages: ['eng'] }],
             extractionDpi: 300,
             sourceDpiByPage: new Map(),
             options: {},
             lanes: 1,
             signal: new AbortController().signal,
-            renderPage: async () => ({image: 1, width: 1000, height: 100}),
-            runEngine: async ({passes}) => ({
-                passes: passes.map(({languages: [language]}) => {
+            renderPage: async () => ({ image: 1, width: 1000, height: 100 }),
+            runEngine: async ({ passes }) => ({
+                passes: passes.map(({ languages: [language] }) => {
                     passesRun.push(language!);
-                    return {stderr: '', outputs: [language === 'ita_old' ? reread : base]};
+                    return { stderr: '', outputs: [language === 'ita_old' ? reread : base] };
                 }),
             }),
             prepareEarlyPrintModels: async () => {},
             readModel: async () => new Uint8Array(),
-            acceptPage: async ({layer}) => {
+            acceptPage: async ({ layer }) => {
                 accepted.push(ocrPageLayerText(layer));
             },
         });
@@ -479,9 +479,9 @@ describe('early-print gating in recognizeOcrPages', () => {
     });
 
     it('gates in fra without lstm_choice_mode=2 (sharing standard initKey) when ita_old confirms aligned ſ', async () => {
-        const baseWords = ['Pafchz', ...Array.from({length: 17}, () => 'fefto')];
-        const itaOldWords = ['Paſchz', ...Array.from({length: 17}, () => 'feſto')];
-        const fraWords = ['Pafchæ', ...Array.from({length: 17}, () => 'fefto')];
+        const baseWords = ['Pafchz', ...Array.from({ length: 17 }, () => 'fefto')];
+        const itaOldWords = ['Paſchz', ...Array.from({ length: 17 }, () => 'feſto')];
+        const fraWords = ['Pafchæ', ...Array.from({ length: 17 }, () => 'fefto')];
         const basePlain = buildWordCharHocr(baseWords, false);
         const baseChars = buildWordCharHocr(baseWords, true);
         const itaOldChars = buildWordCharHocr(itaOldWords, true);
@@ -491,24 +491,24 @@ describe('early-print gating in recognizeOcrPages', () => {
         let accepted: IOcrRecognizedPage | undefined;
 
         await recognizeOcrPages({
-            pages: [{pageNumber: 1, languages: ['lat']}],
+            pages: [{ pageNumber: 1, languages: ['lat'] }],
             extractionDpi: 300,
             sourceDpiByPage: new Map(),
             options: {},
             lanes: 1,
             signal: new AbortController().signal,
-            renderPage: async () => ({image: new Uint8Array([1]), width: 1000, height: 100}),
+            renderPage: async () => ({ image: new Uint8Array([1]), width: 1000, height: 100 }),
             runEngine: async (request) => {
                 recordedPlans.push(...request.passes);
                 return {
                     passes: request.passes.map((pass) => {
                         if (pass.languages[0] === 'ita_old') {
-                            return {stderr: '', outputs: [itaOldChars]};
+                            return { stderr: '', outputs: [itaOldChars] };
                         }
                         if (pass.languages[0] === 'fra') {
-                            return {stderr: '', outputs: [fraPlain]};
+                            return { stderr: '', outputs: [fraPlain] };
                         }
-                        return {stderr: '', outputs: [pass.runtime.hocrCharBoxes ? baseChars : basePlain]};
+                        return { stderr: '', outputs: [pass.runtime.hocrCharBoxes ? baseChars : basePlain] };
                     }),
                 };
             },
@@ -528,7 +528,7 @@ describe('early-print gating in recognizeOcrPages', () => {
         expect(itaOldPlan.initVariables).toContainEqual(['lstm_choice_mode', '2']);
 
         const fraPlan = recordedPlans[3]!;
-        const standardFraPlan = createTesseractPassPlan({outputBase: '/work/fra', languages: ['fra'], dpi: 300});
+        const standardFraPlan = createTesseractPassPlan({ outputBase: '/work/fra', languages: ['fra'], dpi: 300 });
         expect(fraPlan.initVariables.some(([name]) => name === 'lstm_choice_mode')).toBe(false);
         expect(fraPlan.runtime.hocrCharBoxes).toBe(false);
         expect(fraPlan.initKey).toBe(standardFraPlan.initKey);
@@ -538,9 +538,9 @@ describe('early-print gating in recognizeOcrPages', () => {
     });
 
     it('tracks early-print model preparation per model code so a lat_dictionary failure does not poison fra for an eng page', async () => {
-        const baseWords = ['Pafchz', ...Array.from({length: 17}, () => 'fefto')];
-        const itaOldWords = ['Paſchz', ...Array.from({length: 17}, () => 'feſto')];
-        const fraWords = ['Pafchæ', ...Array.from({length: 17}, () => 'fefto')];
+        const baseWords = ['Pafchz', ...Array.from({ length: 17 }, () => 'fefto')];
+        const itaOldWords = ['Paſchz', ...Array.from({ length: 17 }, () => 'feſto')];
+        const fraWords = ['Pafchæ', ...Array.from({ length: 17 }, () => 'fefto')];
         const basePlain = buildWordCharHocr(baseWords, false);
         const baseChars = buildWordCharHocr(baseWords, true);
         const itaOldChars = buildWordCharHocr(itaOldWords, true);
@@ -551,15 +551,15 @@ describe('early-print gating in recognizeOcrPages', () => {
 
         const result = await recognizeOcrPages({
             pages: [
-                {pageNumber: 1, languages: ['lat']},
-                {pageNumber: 2, languages: ['eng']},
+                { pageNumber: 1, languages: ['lat'] },
+                { pageNumber: 2, languages: ['eng'] },
             ],
             extractionDpi: 300,
             sourceDpiByPage: new Map(),
             options: {},
             lanes: 2,
             signal: new AbortController().signal,
-            renderPage: async (pageNumber) => ({image: new Uint8Array([pageNumber]), width: 1000, height: 100}),
+            renderPage: async (pageNumber) => ({ image: new Uint8Array([pageNumber]), width: 1000, height: 100 }),
             runEngine: async (request) => {
                 const pageNumber = (request.image as Uint8Array)[0]!;
                 return {
@@ -569,12 +569,12 @@ describe('early-print gating in recognizeOcrPages', () => {
                                 if (pageNumber === 2) {
                                     await releaseEngIta.promise;
                                 }
-                                return {stderr: '', outputs: [itaOldChars]};
+                                return { stderr: '', outputs: [itaOldChars] };
                             }
                             if (pass.languages[0] === 'fra') {
-                                return {stderr: '', outputs: [fraPlain]};
+                                return { stderr: '', outputs: [fraPlain] };
                             }
-                            return {stderr: '', outputs: [pass.runtime.hocrCharBoxes ? baseChars : basePlain]};
+                            return { stderr: '', outputs: [pass.runtime.hocrCharBoxes ? baseChars : basePlain] };
                         }),
                     ),
                 };
@@ -597,17 +597,19 @@ describe('early-print gating in recognizeOcrPages', () => {
 
         expect(result.acceptedPages.sort((a, b) => a - b)).toEqual([1, 2]);
         expect(result.errors.items).toEqual([]);
-        expect(result.diagnostics.items).toContainEqual(expect.objectContaining({pageNumber: 1, code: 'OCR_EARLY_PRINT_UNAVAILABLE'}));
-        expect(result.diagnostics.items).not.toContainEqual(expect.objectContaining({pageNumber: 2, code: 'OCR_EARLY_PRINT_UNAVAILABLE'}));
+        expect(result.diagnostics.items).toContainEqual(expect.objectContaining({ pageNumber: 1, code: 'OCR_EARLY_PRINT_UNAVAILABLE' }));
+        expect(result.diagnostics.items).not.toContainEqual(
+            expect.objectContaining({ pageNumber: 2, code: 'OCR_EARLY_PRINT_UNAVAILABLE' }),
+        );
         const engText = ocrPageLayerText(acceptedByPage.get(2)!.layer);
         expect(engText).toContain('Paſchæ');
         expect(engText).toContain('feſto');
     });
 
     it('evicts rejected preparedEarlyPrintModels entries so later pages in the same batch retry and succeed', async () => {
-        const baseWords = ['Pafchz', ...Array.from({length: 17}, () => 'fefto')];
-        const itaOldWords = ['Paſchz', ...Array.from({length: 17}, () => 'feſto')];
-        const fraWords = ['Pafchæ', ...Array.from({length: 17}, () => 'fefto')];
+        const baseWords = ['Pafchz', ...Array.from({ length: 17 }, () => 'fefto')];
+        const itaOldWords = ['Paſchz', ...Array.from({ length: 17 }, () => 'feſto')];
+        const fraWords = ['Pafchæ', ...Array.from({ length: 17 }, () => 'fefto')];
         const basePlain = buildWordCharHocr(baseWords, false);
         const baseChars = buildWordCharHocr(baseWords, true);
         const itaOldChars = buildWordCharHocr(itaOldWords, true);
@@ -617,24 +619,24 @@ describe('early-print gating in recognizeOcrPages', () => {
 
         const result = await recognizeOcrPages({
             pages: [
-                {pageNumber: 1, languages: ['eng']},
-                {pageNumber: 2, languages: ['eng']},
+                { pageNumber: 1, languages: ['eng'] },
+                { pageNumber: 2, languages: ['eng'] },
             ],
             extractionDpi: 300,
             sourceDpiByPage: new Map(),
             options: {},
             lanes: 1,
             signal: new AbortController().signal,
-            renderPage: async (pageNumber) => ({image: new Uint8Array([pageNumber]), width: 1000, height: 100}),
+            renderPage: async (pageNumber) => ({ image: new Uint8Array([pageNumber]), width: 1000, height: 100 }),
             runEngine: async (request) => ({
                 passes: request.passes.map((pass) => {
                     if (pass.languages[0] === 'ita_old') {
-                        return {stderr: '', outputs: [itaOldChars]};
+                        return { stderr: '', outputs: [itaOldChars] };
                     }
                     if (pass.languages[0] === 'fra') {
-                        return {stderr: '', outputs: [fraPlain]};
+                        return { stderr: '', outputs: [fraPlain] };
                     }
-                    return {stderr: '', outputs: [pass.runtime.hocrCharBoxes ? baseChars : basePlain]};
+                    return { stderr: '', outputs: [pass.runtime.hocrCharBoxes ? baseChars : basePlain] };
                 }),
             }),
             prepareEarlyPrintModels: async (codes) => {
@@ -654,8 +656,10 @@ describe('early-print gating in recognizeOcrPages', () => {
         expect(result.acceptedPages).toEqual([1, 2]);
         expect(result.errors.items).toEqual([]);
         expect(fraAttempts).toBe(2);
-        expect(result.diagnostics.items).toContainEqual(expect.objectContaining({pageNumber: 1, code: 'OCR_EARLY_PRINT_UNAVAILABLE'}));
-        expect(result.diagnostics.items).not.toContainEqual(expect.objectContaining({pageNumber: 2, code: 'OCR_EARLY_PRINT_UNAVAILABLE'}));
+        expect(result.diagnostics.items).toContainEqual(expect.objectContaining({ pageNumber: 1, code: 'OCR_EARLY_PRINT_UNAVAILABLE' }));
+        expect(result.diagnostics.items).not.toContainEqual(
+            expect.objectContaining({ pageNumber: 2, code: 'OCR_EARLY_PRINT_UNAVAILABLE' }),
+        );
         expect(ocrPageLayerText(acceptedByPage.get(1)!.layer)).not.toContain('ſ');
         const page2Text = ocrPageLayerText(acceptedByPage.get(2)!.layer);
         expect(page2Text).toContain('Paſchæ');
@@ -663,8 +667,8 @@ describe('early-print gating in recognizeOcrPages', () => {
     });
 
     it('checks abort immediately after ita_old and skips dictionary reads and confirmation passes', async () => {
-        const baseWords = Array.from({length: 18}, () => 'fefto');
-        const itaOldWords = Array.from({length: 18}, () => 'ſeſto');
+        const baseWords = Array.from({ length: 18 }, () => 'fefto');
+        const itaOldWords = Array.from({ length: 18 }, () => 'ſeſto');
         const basePlain = buildWordCharHocr(baseWords, false);
         const itaOldChars = buildWordCharHocr(itaOldWords, true);
 
@@ -676,20 +680,20 @@ describe('early-print gating in recognizeOcrPages', () => {
 
             await expect(
                 recognizeOcrPages({
-                    pages: [{pageNumber: 1, languages: [...languages]}],
+                    pages: [{ pageNumber: 1, languages: [...languages] }],
                     extractionDpi: 300,
                     sourceDpiByPage: new Map(),
                     options: {},
                     lanes: 1,
                     signal: controller.signal,
-                    renderPage: async () => ({image: new Uint8Array([1]), width: 1000, height: 100}),
+                    renderPage: async () => ({ image: new Uint8Array([1]), width: 1000, height: 100 }),
                     runEngine: async (request) => {
                         engineBatches.push(request.passes.map((pass) => pass.languages.join('+')));
                         if (request.passes[0]!.languages[0] === 'ita_old') {
                             controller.abort(new DOMException('OCR canceled during ita_old', 'AbortError'));
-                            return {passes: [{stderr: '', outputs: [itaOldChars]}]};
+                            return { passes: [{ stderr: '', outputs: [itaOldChars] }] };
                         }
-                        return {passes: [{stderr: '', outputs: [basePlain]}]};
+                        return { passes: [{ stderr: '', outputs: [basePlain] }] };
                     },
                     prepareEarlyPrintModels: async (codes) => {
                         preparedCodes.push([...codes]);
@@ -697,7 +701,7 @@ describe('early-print gating in recognizeOcrPages', () => {
                     readModel,
                     acceptPage: async () => undefined,
                 }),
-            ).rejects.toMatchObject({name: 'AbortError'});
+            ).rejects.toMatchObject({ name: 'AbortError' });
 
             expect(engineBatches).toEqual([[languages[0]], ['ita_old']]);
             expect(preparedCodes).toEqual([['ita_old']]);
@@ -725,7 +729,7 @@ describe('early-print gating in recognizeOcrPages', () => {
         const longS = makeLine(['feſto', 'San6torum', 'prædićta', 'Defunćti']);
         const ligatures = makeLine(['fefto', 'San6torum', 'prædićta', 'Defunćti']);
         const latinDict = createEarlyPrintDictionary(['festo', 'Sanctorum', 'praedicta', 'Defuncti'], true);
-        const after = pageText(base, planEarlyPrintWordEdits({base, longS, ligatures}, latinDict, {latin: true}));
+        const after = pageText(base, planEarlyPrintWordEdits({ base, longS, ligatures }, latinDict, { latin: true }));
         expect(after).toBe('feſto Sanctorum prædicta Defuncti');
     });
 });

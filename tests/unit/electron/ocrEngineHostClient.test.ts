@@ -1,6 +1,6 @@
-import {EventEmitter} from 'node:events';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {TOcrEngineHostEvent, TOcrEngineHostRequest} from '@electron/features/ocr/main/ocrEngineHostProtocol';
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TOcrEngineHostEvent, TOcrEngineHostRequest } from '@electron/features/ocr/main/ocrEngineHostProtocol';
 
 const GIB = 1024 ** 3;
 
@@ -24,7 +24,7 @@ class FakeOcrUtilityChild extends EventEmitter {
         }
         this.requests.push(request);
         if (request.type === 'end') {
-            this.emit('message', {type: 'exit', lane: request.lane, code: 0} satisfies TOcrEngineHostEvent);
+            this.emit('message', { type: 'exit', lane: request.lane, code: 0 } satisfies TOcrEngineHostEvent);
         } else if (request.type === 'shutdown' && this.exitOnShutdown) {
             this.exit(0);
         }
@@ -94,11 +94,11 @@ describe('ocrEngineHostClient predecessor exit gating', () => {
 
     it('gates successor OCR host launch on predecessor exit proof on constrained (<=4 GiB) hosts', async () => {
         mocks.totalRamBytes = 4 * GIB;
-        const {createOcrEngineHost} = await import('@electron/features/ocr/main/ocrEngineHostClient');
+        const { createOcrEngineHost } = await import('@electron/features/ocr/main/ocrEngineHostClient');
         const host = createOcrEngineHost({
             hostPath: '/app/ocr-engine-host.js',
             workerPath: '/app/ocr-engine.js',
-            workerData: {engineDir: '/app/wasm', tessdataDir: '/app/tessdata'},
+            workerData: { engineDir: '/app/wasm', tessdataDir: '/app/tessdata' },
         });
 
         const lane1 = host.startLane();
@@ -114,7 +114,7 @@ describe('ocrEngineHostClient predecessor exit gating', () => {
 
         // Starting lane2 while child1 is still alive MUST NOT fork a second OCR utility process.
         const lane2 = host.startLane();
-        lane2.postMessage({id: 1, request: {} as never}, []);
+        lane2.postMessage({ id: 1, request: {} as never }, []);
         expect(mocks.children).toHaveLength(1);
 
         // Canceling a third queued lane before child1 exits cleans up without spawning.
@@ -128,8 +128,8 @@ describe('ocrEngineHostClient predecessor exit gating', () => {
         const child2 = mocks.children[1]!;
         child2.spawn();
         expect(child2.requests.map((r) => r.type)).toEqual(['start', 'run']);
-        expect(child2.requests[0]).toMatchObject({type: 'start', lane: 1});
-        expect(child2.requests[1]).toMatchObject({type: 'run', lane: 1, message: {id: 1}});
+        expect(child2.requests[0]).toMatchObject({ type: 'start', lane: 1 });
+        expect(child2.requests[1]).toMatchObject({ type: 'run', lane: 1, message: { id: 1 } });
 
         host.shutdown();
         child2.exit(0);
@@ -137,11 +137,11 @@ describe('ocrEngineHostClient predecessor exit gating', () => {
 
     it('keeps immediate successor launch unchanged on >4 GiB hosts', async () => {
         mocks.totalRamBytes = 8 * GIB;
-        const {createOcrEngineHost} = await import('@electron/features/ocr/main/ocrEngineHostClient');
+        const { createOcrEngineHost } = await import('@electron/features/ocr/main/ocrEngineHostClient');
         const host = createOcrEngineHost({
             hostPath: '/app/ocr-engine-host.js',
             workerPath: '/app/ocr-engine.js',
-            workerData: {engineDir: '/app/wasm', tessdataDir: '/app/tessdata'},
+            workerData: { engineDir: '/app/wasm', tessdataDir: '/app/tessdata' },
         });
 
         const lane1 = host.startLane();

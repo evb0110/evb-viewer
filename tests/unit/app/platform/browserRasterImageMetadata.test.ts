@@ -1,11 +1,11 @@
-import {readFileSync} from 'node:fs';
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {describe, expect, it, vi} from 'vitest';
-import type {TPdfViewerQuery} from '@contracts/pdfViewerData';
-import {classifyBrowserDirectWasmImage, readBrowserRasterImageMetadata} from '@app/platform/browser-api/browserRasterImageMetadata';
-import {assertBrowserCombinedPdfOutputBytes} from '@app/platform/browser-api/createCombinedPdfFromPaths';
-import {probeBrowserImageFile, PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS} from '@app/platform/browser-api/browserImageResourcePolicy';
+import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import type { TPdfViewerQuery } from '@contracts/pdfViewerData';
+import { classifyBrowserDirectWasmImage, readBrowserRasterImageMetadata } from '@app/platform/browser-api/browserRasterImageMetadata';
+import { assertBrowserCombinedPdfOutputBytes } from '@app/platform/browser-api/createCombinedPdfFromPaths';
+import { probeBrowserImageFile, PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS } from '@app/platform/browser-api/browserImageResourcePolicy';
 
 const NativeWebAssembly = WebAssembly;
 
@@ -88,7 +88,7 @@ describe('browserRasterImageMetadata', () => {
             height: 1200,
             orientation,
         });
-        const file = new File([jpegWithExifOrientation(orientation)], 'oriented.jpg', {type: 'image/jpeg'});
+        const file = new File([jpegWithExifOrientation(orientation)], 'oriented.jpg', { type: 'image/jpeg' });
         const probed = await probeBrowserImageFile(file, PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS);
         expect(probed.width).toBe(orientation >= 5 ? 1200 : 800);
         expect(probed.height).toBe(orientation >= 5 ? 800 : 1200);
@@ -102,7 +102,7 @@ describe('browserRasterImageMetadata', () => {
         const sofOffset = 38;
         const bytes = new Uint8Array([...jpeg.subarray(0, sofOffset), ...app1, ...jpeg.subarray(sofOffset)]);
 
-        expect(readBrowserRasterImageMetadata(bytes, '.jpg')).toMatchObject({width: 800, height: 1200, orientation: 6});
+        expect(readBrowserRasterImageMetadata(bytes, '.jpg')).toMatchObject({ width: 800, height: 1200, orientation: 6 });
     });
 
     it('reads WebP extended canvas dimensions before decode', () => {
@@ -126,7 +126,7 @@ describe('browserRasterImageMetadata', () => {
             const view = new DataView(bytes.buffer);
             view.setUint32(2, totalLength, true);
             view.setUint32(14, dibSize, true);
-            return {bytes, view};
+            return { bytes, view };
         };
 
         // 12-byte BITMAPCOREHEADER (16 x 10, 1 plane, 24 bpp)
@@ -141,7 +141,7 @@ describe('browserRasterImageMetadata', () => {
             dpi: 72,
             orientation: 1,
         });
-        const coreFile = new File([core.bytes], 'core.bmp', {type: 'image/bmp'});
+        const coreFile = new File([core.bytes], 'core.bmp', { type: 'image/bmp' });
         await expect(probeBrowserImageFile(coreFile, PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS)).resolves.toMatchObject({
             width: 16,
             height: 10,
@@ -152,7 +152,7 @@ describe('browserRasterImageMetadata', () => {
             const os2 = writeBmpHeader(dibSize, 14 + dibSize);
             os2.view.setUint32(18, 32, true);
             os2.view.setUint32(22, 24, true);
-            expect(readBrowserRasterImageMetadata(os2.bytes, '.bmp')).toMatchObject({width: 32, height: 24});
+            expect(readBrowserRasterImageMetadata(os2.bytes, '.bmp')).toMatchObject({ width: 32, height: 24 });
         }
 
         // 40-byte BITMAPINFOHEADER (bottom-up +10, top-down -10) and 124-byte BITMAPV5HEADER
@@ -165,15 +165,15 @@ describe('browserRasterImageMetadata', () => {
             const info = writeBmpHeader(dibSize, 14 + dibSize);
             info.view.setInt32(18, 16, true);
             info.view.setInt32(22, height, true);
-            expect(readBrowserRasterImageMetadata(info.bytes, '.bmp')).toMatchObject({width: 16, height: 10});
+            expect(readBrowserRasterImageMetadata(info.bytes, '.bmp')).toMatchObject({ width: 16, height: 10 });
         }
 
         // Oversized BMP still trips the placement pixel cap
         const huge = writeBmpHeader(40, 54);
         huge.view.setInt32(18, 40_000, true);
         huge.view.setInt32(22, 40_000, true);
-        expect(readBrowserRasterImageMetadata(huge.bytes, '.bmp')).toMatchObject({width: 40_000, height: 40_000});
-        const hugeFile = new File([huge.bytes], 'huge.bmp', {type: 'image/bmp'});
+        expect(readBrowserRasterImageMetadata(huge.bytes, '.bmp')).toMatchObject({ width: 40_000, height: 40_000 });
+        const hugeFile = new File([huge.bytes], 'huge.bmp', { type: 'image/bmp' });
         await expect(probeBrowserImageFile(hugeFile, PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS)).rejects.toThrow();
 
         // Invalid dimensions, unknown pre-INFO DIB sizes, and truncated declared headers return null
@@ -252,7 +252,7 @@ describe('browserRasterImageMetadata', () => {
         new DataView(os2Bmp.buffer).setUint32(14, 12, true);
         new DataView(os2Bmp.buffer).setUint16(18, 16, true);
         new DataView(os2Bmp.buffer).setUint16(20, 8, true);
-        expect(readBrowserRasterImageMetadata(os2Bmp, '.bmp')).toMatchObject({width: 16, height: 8});
+        expect(readBrowserRasterImageMetadata(os2Bmp, '.bmp')).toMatchObject({ width: 16, height: 8 });
         expect(classifyBrowserDirectWasmImage(os2Bmp, '.bmp').canDirectDecode).toBe(false);
         const os2Short16Bmp = new Uint8Array(30);
         os2Short16Bmp[0] = 0x42;
@@ -260,7 +260,7 @@ describe('browserRasterImageMetadata', () => {
         new DataView(os2Short16Bmp.buffer).setUint32(14, 16, true);
         new DataView(os2Short16Bmp.buffer).setUint32(18, 24, true);
         new DataView(os2Short16Bmp.buffer).setUint32(22, 16, true);
-        expect(readBrowserRasterImageMetadata(os2Short16Bmp, '.bmp')).toMatchObject({width: 24, height: 16});
+        expect(readBrowserRasterImageMetadata(os2Short16Bmp, '.bmp')).toMatchObject({ width: 24, height: 16 });
         expect(classifyBrowserDirectWasmImage(os2Short16Bmp, '.bmp').canDirectDecode).toBe(false);
         const biJpegBmp = fixture('bmp-24-no-density.bmp').slice();
         new DataView(biJpegBmp.buffer).setUint32(30, 4, true); // BI_JPEG
@@ -311,19 +311,19 @@ describe('browserRasterImageMetadata', () => {
 
 describe('browser image export DPI planning', () => {
     it('samples source DPI within the selected pages and guards even unprobed page dimensions', async () => {
-        const {createCanvas} = await import('@napi-rs/canvas');
-        const {PDFDocument} = await import('pdf-lib');
-        const {browserImageExportConfig} = await import('@app/platform/browser-api/browserImageExportConfig');
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        const {loadBrowserPdfDocument} = await import('@app/platform/browser-api/loadBrowserPdfDocument');
+        const { createCanvas } = await import('@napi-rs/canvas');
+        const { PDFDocument } = await import('pdf-lib');
+        const { browserImageExportConfig } = await import('@app/platform/browser-api/browserImageExportConfig');
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const { loadBrowserPdfDocument } = await import('@app/platform/browser-api/loadBrowserPdfDocument');
         const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
 
         class RangeBlob extends Blob {
-            public readonly log: {wholeReads: number};
+            public readonly log: { wholeReads: number };
 
             public constructor(
                 private readonly payload: Uint8Array,
-                log: {wholeReads: number} = {wholeReads: 0},
+                log: { wholeReads: number } = { wholeReads: 0 },
             ) {
                 super([]);
                 this.log = log;
@@ -347,7 +347,7 @@ describe('browser image export DPI planning', () => {
             }
         }
 
-        vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+        vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
         vi.stubGlobal('WebAssembly', NativeWebAssembly);
         vi.stubGlobal(
             'fetch',
@@ -364,7 +364,7 @@ describe('browser image export DPI planning', () => {
                 }
             },
         );
-        pageOpsWorkerMock.run.mockImplementation(async (type: 'readViewerData', payload: {source: Blob; query: TPdfViewerQuery}) =>
+        pageOpsWorkerMock.run.mockImplementation(async (type: 'readViewerData', payload: { source: Blob; query: TPdfViewerQuery }) =>
             tryRunBrowserPageOpsWithWasm(type, payload),
         );
 

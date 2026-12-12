@@ -1,6 +1,6 @@
-import {randomBytes} from 'node:crypto';
-import {chmod, link, lstat, open, readdir, realpath, rename, rm, unlink, type FileHandle} from 'node:fs/promises';
-import {basename, dirname, join, resolve, sep} from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { chmod, link, lstat, open, readdir, realpath, rename, rm, unlink, type FileHandle } from 'node:fs/promises';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import {
     replayScanCleanupPublicationJournal,
     SCAN_CLEANUP_PUBLICATION_JOURNAL_SUFFIX,
@@ -163,12 +163,12 @@ function nextNonce(): string {
     return `${String(process.pid)}-${String(tempCounter)}-${randomBytes(8).toString('hex')}`;
 }
 
-async function openRandomizedTemporary(basePath: string, suffixPrefix: string): Promise<{handle: FileHandle; path: string}> {
+async function openRandomizedTemporary(basePath: string, suffixPrefix: string): Promise<{ handle: FileHandle; path: string }> {
     for (let attempt = 0; attempt < ATOMIC_TEMP_ATTEMPTS; attempt += 1) {
         const candidatePath = `${basePath}${suffixPrefix}${nextNonce()}`;
         try {
             const handle = await open(candidatePath, 'wx', 0o600);
-            return {handle, path: candidatePath};
+            return { handle, path: candidatePath };
         } catch (error) {
             if (isAlreadyExists(error)) {
                 continue;
@@ -182,7 +182,7 @@ async function openRandomizedTemporary(basePath: string, suffixPrefix: string): 
 async function writeAllHandle(handle: FileHandle, bytes: Uint8Array): Promise<void> {
     let offset = 0;
     while (offset < bytes.byteLength) {
-        const {bytesWritten} = await handle.write(bytes, offset, bytes.byteLength - offset);
+        const { bytesWritten } = await handle.write(bytes, offset, bytes.byteLength - offset);
         if (bytesWritten <= 0) {
             throw new Error('Short write while writing scan-cleanup publication artifact');
         }
@@ -191,7 +191,7 @@ async function writeAllHandle(handle: FileHandle, bytes: Uint8Array): Promise<vo
 }
 
 async function writeBytesAtomic(targetPath: string, bytes: Uint8Array): Promise<void> {
-    const {handle, path: tempPath} = await openRandomizedTemporary(targetPath, '.evb-tmp-');
+    const { handle, path: tempPath } = await openRandomizedTemporary(targetPath, '.evb-tmp-');
     try {
         await writeAllHandle(handle, bytes);
         await handle.sync();
@@ -249,7 +249,7 @@ async function takeFileSnapshot(originalPath: string): Promise<IFileSnapshot> {
         backupPath = reserved.path;
         const buffer = Buffer.allocUnsafe(COPY_CHUNK_BYTES);
         for (;;) {
-            const {bytesRead} = await sourceHandle.read(buffer, 0, buffer.byteLength, null);
+            const { bytesRead } = await sourceHandle.read(buffer, 0, buffer.byteLength, null);
             if (bytesRead <= 0) {
                 break;
             }
@@ -360,7 +360,7 @@ export class ScanCleanupEnginePublicationTransaction {
                         });
                         continue;
                     }
-                    throw new Error(`Unable to inspect output destination ${destPath}: ${formatError(error)}`, {cause: error});
+                    throw new Error(`Unable to inspect output destination ${destPath}: ${formatError(error)}`, { cause: error });
                 }
                 hasPreExistingTarget = true;
                 if (stats.isFile()) {
@@ -420,7 +420,7 @@ export class ScanCleanupEnginePublicationTransaction {
             const reason = formatError(error);
             const restoreError = await transaction.restoreBackups().catch((err: unknown) => formatError(err));
             if (typeof restoreError === 'string') {
-                throw new Error(`${reason}; restoring prior snapshots was incomplete: ${restoreError}`, {cause: error});
+                throw new Error(`${reason}; restoring prior snapshots was incomplete: ${restoreError}`, { cause: error });
             }
             if (!transaction.journalElided) {
                 try {
@@ -431,7 +431,7 @@ export class ScanCleanupEnginePublicationTransaction {
                     });
                 }
             }
-            throw new Error(reason, {cause: error});
+            throw new Error(reason, { cause: error });
         }
     }
 
@@ -444,12 +444,12 @@ export class ScanCleanupEnginePublicationTransaction {
 
     /** Writes a UTF-8 JSON file into a private exclusive sibling staging path. */
     async stageJsonFile(destinationPath: string, content: string): Promise<IStagedDestinationFile> {
-        const {handle, path: stagedPath} = await openRandomizedTemporary(destinationPath, '.evb-stage-');
+        const { handle, path: stagedPath } = await openRandomizedTemporary(destinationPath, '.evb-stage-');
         this.activeStagedPaths.add(stagedPath);
         try {
             await writeAllHandle(handle, Buffer.from(content, 'utf8'));
             await handle.close();
-            return {stagedPath, destinationPath};
+            return { stagedPath, destinationPath };
         } catch (error) {
             await handle.close().catch(() => undefined);
             this.activeStagedPaths.delete(stagedPath);
@@ -499,7 +499,7 @@ export class ScanCleanupEnginePublicationTransaction {
                             if (targetExists) {
                                 throw new Error(
                                     `Destination file appeared unexpectedly during scratch publication: ${file.destinationPath}`,
-                                    {cause: linkError},
+                                    { cause: linkError },
                                 );
                             }
                             await rename(file.stagedPath, file.destinationPath);
@@ -525,7 +525,7 @@ export class ScanCleanupEnginePublicationTransaction {
     async discardStagedPaths(stagedPaths: readonly string[]): Promise<void> {
         for (const stagedPath of stagedPaths) {
             this.activeStagedPaths.delete(stagedPath);
-            await rm(stagedPath, {force: true}).catch(() => undefined);
+            await rm(stagedPath, { force: true }).catch(() => undefined);
         }
     }
 
@@ -533,7 +533,7 @@ export class ScanCleanupEnginePublicationTransaction {
         const paths = [...this.activeStagedPaths];
         this.activeStagedPaths.clear();
         for (const stagedPath of paths) {
-            await rm(stagedPath, {force: true}).catch(() => undefined);
+            await rm(stagedPath, { force: true }).catch(() => undefined);
         }
     }
 
@@ -556,10 +556,10 @@ export class ScanCleanupEnginePublicationTransaction {
             } catch (rollbackError) {
                 throw new Error(
                     `marking publication recovery journal committed failed: ${commitError}; rollback was incomplete: ${formatError(rollbackError)}`,
-                    {cause: rollbackError},
+                    { cause: rollbackError },
                 );
             }
-            throw new Error(`marking publication recovery journal committed failed: ${commitError}`, {cause: error});
+            throw new Error(`marking publication recovery journal committed failed: ${commitError}`, { cause: error });
         }
         const failures: string[] = [];
         while (this.backups.length > 0) {
@@ -578,7 +578,7 @@ export class ScanCleanupEnginePublicationTransaction {
         try {
             await removePublicationJournal(this.journalPath);
         } catch (error) {
-            throw new Error(`removing publication recovery journal failed: ${formatError(error)}`, {cause: error});
+            throw new Error(`removing publication recovery journal failed: ${formatError(error)}`, { cause: error });
         }
     }
 
@@ -668,7 +668,7 @@ async function collectPublicationJournalPaths(rootDir: string, depth: number, re
     }
     let entries;
     try {
-        entries = await readdir(rootDir, {withFileTypes: true});
+        entries = await readdir(rootDir, { withFileTypes: true });
     } catch (error) {
         if (isNotFound(error)) {
             return;
@@ -689,7 +689,7 @@ async function collectPublicationJournalPaths(rootDir: string, depth: number, re
 }
 
 const inFlightJournalDirRecoveries = new Map<string, Promise<number>>();
-const inFlightScratchRootSweeps = new Map<string, Promise<{recoveredJournals: number; removedDirs: number}>>();
+const inFlightScratchRootSweeps = new Map<string, Promise<{ recoveredJournals: number; removedDirs: number }>>();
 
 async function resolveCanonicalRecoveryKey(targetPath: string): Promise<string> {
     try {
@@ -707,7 +707,7 @@ async function resolveCanonicalRecoveryKey(targetPath: string): Promise<string> 
  */
 export async function recoverScanCleanupPublicationJournalsInDir(
     rootDir: string,
-    options: {log?: (level: 'debug' | 'warn', message: string) => void} = {},
+    options: { log?: (level: 'debug' | 'warn', message: string) => void } = {},
 ): Promise<number> {
     const key = await resolveCanonicalRecoveryKey(rootDir);
     const existing = inFlightJournalDirRecoveries.get(key);
@@ -725,7 +725,7 @@ export async function recoverScanCleanupPublicationJournalsInDir(
 
 async function recoverScanCleanupPublicationJournalsInDirInternal(
     rootDir: string,
-    options: {log?: (level: 'debug' | 'warn', message: string) => void} = {},
+    options: { log?: (level: 'debug' | 'warn', message: string) => void } = {},
 ): Promise<number> {
     const log = options.log ?? (() => undefined);
     const journalPaths: string[] = [];
@@ -776,7 +776,7 @@ function defaultIsProcessAlive(pid: number): boolean {
 export async function recoverAndSweepAbandonedScanCleanupScratchDirs(
     parentPath: string,
     options: IScanCleanupScratchSweepOptions = {},
-): Promise<{recoveredJournals: number; removedDirs: number}> {
+): Promise<{ recoveredJournals: number; removedDirs: number }> {
     const key = await resolveCanonicalRecoveryKey(parentPath);
     const existing = inFlightScratchRootSweeps.get(key);
     if (existing !== undefined) {
@@ -794,7 +794,7 @@ export async function recoverAndSweepAbandonedScanCleanupScratchDirs(
 async function recoverAndSweepAbandonedScanCleanupScratchDirsInternal(
     parentPath: string,
     options: IScanCleanupScratchSweepOptions = {},
-): Promise<{recoveredJournals: number; removedDirs: number}> {
+): Promise<{ recoveredJournals: number; removedDirs: number }> {
     const log = options.log ?? (() => undefined);
     const isProcessAlive = options.isProcessAlive ?? defaultIsProcessAlive;
     let recoveredJournals = 0;
@@ -802,12 +802,12 @@ async function recoverAndSweepAbandonedScanCleanupScratchDirsInternal(
 
     let entries;
     try {
-        entries = await readdir(parentPath, {withFileTypes: true});
+        entries = await readdir(parentPath, { withFileTypes: true });
     } catch (error) {
         if (!isNotFound(error)) {
             log('warn', `Could not scan scan-cleanup scratch parent "${parentPath}" for publication recovery: ${formatError(error)}`);
         }
-        return {recoveredJournals: 0, removedDirs: 0};
+        return { recoveredJournals: 0, removedDirs: 0 };
     }
 
     for (const entry of entries) {
@@ -820,7 +820,7 @@ async function recoverAndSweepAbandonedScanCleanupScratchDirsInternal(
         }
         const scratchPath = join(parentPath, entry.name);
         try {
-            recoveredJournals += await recoverScanCleanupPublicationJournalsInDir(scratchPath, {log});
+            recoveredJournals += await recoverScanCleanupPublicationJournalsInDir(scratchPath, { log });
         } catch (error) {
             failedRecoveryPaths.add(scratchPath);
             log(
@@ -836,7 +836,7 @@ async function recoverAndSweepAbandonedScanCleanupScratchDirsInternal(
             if (failedRecoveryPaths.has(scratchPath)) {
                 throw new Error(`Publication journal recovery previously failed for ${scratchPath}`);
             }
-            recoveredJournals += await recoverScanCleanupPublicationJournalsInDir(scratchPath, {log});
+            recoveredJournals += await recoverScanCleanupPublicationJournalsInDir(scratchPath, { log });
             if (options.beforeRemove !== undefined) {
                 await options.beforeRemove(scratchPath);
             }

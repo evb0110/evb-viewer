@@ -1,1 +1,1 @@
-export {showOpenDocumentDialogForContext} from '@electron/features/documents/main/documentDialogCommon';
+export { showOpenDocumentDialogForContext } from '@electron/features/documents/main/documentDialogCommon';

@@ -1,12 +1,12 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {spawnSync} from 'node:child_process';
-import {closeSync} from 'node:fs';
-import {mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFString} from 'pdf-lib';
-import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { spawnSync } from 'node:child_process';
+import { closeSync } from 'node:fs';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFString } from 'pdf-lib';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as browserPageOps from '@app/platform/browser/pdfPageEngine';
 import {
     BYTES_HEADER,
@@ -19,13 +19,13 @@ import {
     U32_BYTES,
     WRITTEN_HEADER,
 } from '@contracts/browserPageOpsWasm.generated';
-import {type IBrowserQpdfFileRunResult, type IBrowserQpdfInterleaveRun} from '@contracts/browserQpdfEngine';
-import type {TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreTypes';
-import {executeDesktopQpdfCommand, loadQpdfModuleFactory, type TQpdfEmscriptenFactory} from '@node-runtime/qpdfWasmRunner';
-import {extractQpdfWarnings, QPDF_SUCCESS_EXIT_CODES, type TQpdfCommand} from '@pdf-core/qpdfCommands';
-import {createPdfPageOpsWasmRunner, type IHostIoContext, type IPdfPageOpsWasmRunner} from '@node-runtime/pdfPageOpsWasmRunner';
-import {loadStagedWasmFixture, resolvePinnedWasmGlue} from '../stagedWasmFixture';
-import {BROWSER_WASM_ORIGIN, installBrowserWasmHostShim, SyncBlob} from './browserWasmHostShim';
+import { type IBrowserQpdfFileRunResult, type IBrowserQpdfInterleaveRun } from '@contracts/browserQpdfEngine';
+import type { TDjvuLibreModuleFactory } from '@djvu-core/djvuLibreTypes';
+import { executeDesktopQpdfCommand, loadQpdfModuleFactory, type TQpdfEmscriptenFactory } from '@node-runtime/qpdfWasmRunner';
+import { extractQpdfWarnings, QPDF_SUCCESS_EXIT_CODES, type TQpdfCommand } from '@pdf-core/qpdfCommands';
+import { createPdfPageOpsWasmRunner, type IHostIoContext, type IPdfPageOpsWasmRunner } from '@node-runtime/pdfPageOpsWasmRunner';
+import { loadStagedWasmFixture, resolvePinnedWasmGlue } from '../stagedWasmFixture';
+import { BROWSER_WASM_ORIGIN, installBrowserWasmHostShim, SyncBlob } from './browserWasmHostShim';
 
 const PAGE_OPS_WASM = 'evb-pdf-page-ops.wasm';
 const QPDF_WASM = 'evb-qpdf.wasm';
@@ -38,7 +38,7 @@ const decode = new TextDecoder();
 type TStartupFailure = (typeof STARTUP_FAILURES)[number];
 type TQpdfFault = TStartupFailure | 'single-stream diagnostic';
 type TBrowserQpdfReply =
-    {ok: true; data: IBrowserQpdfFileRunResult} | {ok: false; error: string; errorEnvelope?: {code: string; message: string}};
+    { ok: true; data: IBrowserQpdfFileRunResult } | { ok: false; error: string; errorEnvelope?: { code: string; message: string } };
 
 function withThrowingReceive<T extends Pick<Parameters<TQpdfEmscriptenFactory>[0], 'instantiateWasm'>>(
     options: T,
@@ -86,7 +86,7 @@ function withQpdfFault(factory: TQpdfEmscriptenFactory, getFault: () => TQpdfFau
 
 type TFileRequest = Omit<browserPageOps.IFileRequest, 'sourceCount'>;
 
-function frame({operation, pages = [], afterPage = 0, payload = new Uint8Array()}: TFileRequest, sourceCount: number) {
+function frame({ operation, pages = [], afterPage = 0, payload = new Uint8Array() }: TFileRequest, sourceCount: number) {
     const bytes = new Uint8Array(FILE_REQUEST_HEADER.bytes + pages.length * U32_BYTES + payload.byteLength);
     const view = new DataView(bytes.buffer);
     bytes.set(encode.encode(REQUEST_MAGIC), FILE_REQUEST_HEADER.magic);
@@ -105,7 +105,7 @@ function frame({operation, pages = [], afterPage = 0, payload = new Uint8Array()
 function written(bytes: Uint8Array) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     expect(view.getUint32(WRITTEN_HEADER.kind, true)).toBe(RESPONSE_WRITTEN);
-    return {count: view.getUint32(WRITTEN_HEADER.pageCount, true), length: view.getFloat64(WRITTEN_HEADER.length, true)};
+    return { count: view.getUint32(WRITTEN_HEADER.pageCount, true), length: view.getFloat64(WRITTEN_HEADER.length, true) };
 }
 
 function readCatalog(bytes: Uint8Array): unknown {
@@ -124,7 +124,7 @@ function runDesktopFrames(
     baseLength: number,
 ) {
     const io: IHostIoContext = {
-        sources: paths.map((path) => ({path, fd: null, len: null})),
+        sources: paths.map((path) => ({ path, fd: null, len: null })),
         extraOpenOrder: [],
         sink: {
             path: output,
@@ -141,11 +141,11 @@ function runDesktopFrames(
     try {
         const response = runner.runFileRequest(frame(request, paths.length), io);
         if (verify) {
-            expect(written(runner.runFileRequest(frame({operation: OPERATION_CODES.verifyWritten}, 0), io))).toEqual(written(response));
+            expect(written(runner.runFileRequest(frame({ operation: OPERATION_CODES.verifyWritten }, 0), io))).toEqual(written(response));
         }
         return response;
     } finally {
-        for (const {fd} of [...io.sources, io.sink!]) {
+        for (const { fd } of [...io.sources, io.sink!]) {
             if (fd !== null) {
                 closeSync(fd);
             }
@@ -182,22 +182,22 @@ async function runBrowserFrames(sources: Uint8Array[], request: TFileRequest, ve
                 })),
                 sink,
                 async copy(copies) {
-                    for (const {source, from, length, at} of copies) {
+                    for (const { source, from, length, at } of copies) {
                         sink.write(sources[source]!.subarray(from, from + length), at);
                     }
                 },
             },
             async (open) => {
-                const response = run({...request, sourceCount: sources.length});
+                const response = run({ ...request, sourceCount: sources.length });
                 if (request.operation === OPERATION_CODES.readCatalog) {
-                    return {response, output: undefined};
+                    return { response, output: undefined };
                 }
                 const receipt = written(response);
                 await open.files.copy(open.copies);
                 if (verify) {
-                    expect(written(run({operation: OPERATION_CODES.verifyWritten, sourceCount: 0}))).toEqual(receipt);
+                    expect(written(run({ operation: OPERATION_CODES.verifyWritten, sourceCount: 0 }))).toEqual(receipt);
                 }
-                return {response, output: sink.finish(receipt.length)};
+                return { response, output: sink.finish(receipt.length) };
             },
         );
     } finally {
@@ -205,7 +205,7 @@ async function runBrowserFrames(sources: Uint8Array[], request: TFileRequest, ve
     }
 }
 
-async function makePdf(markers: string[], {catalog = false, splitStreams = false} = {}) {
+async function makePdf(markers: string[], { catalog = false, splitStreams = false } = {}) {
     const doc = await PDFDocument.create();
     const pages = markers.map((marker) => {
         const page = doc.addPage([300 + marker.charCodeAt(0), 500]);
@@ -217,11 +217,11 @@ async function makePdf(markers: string[], {catalog = false, splitStreams = false
         return page;
     });
     if (catalog) {
-        const {context} = doc;
-        const outlines = context.obj({Type: 'Outlines', Count: pages.length});
+        const { context } = doc;
+        const outlines = context.obj({ Type: 'Outlines', Count: pages.length });
         const root = context.register(outlines);
         const bookmarks = pages.map((page, index) =>
-            context.obj({Parent: root, Title: PDFString.of(markers[index]!), Dest: [page.ref, 'Fit']}),
+            context.obj({ Parent: root, Title: PDFString.of(markers[index]!), Dest: [page.ref, 'Fit'] }),
         );
         const refs = bookmarks.map((bookmark) => context.register(bookmark));
         bookmarks.forEach((bookmark, index) => {
@@ -237,10 +237,10 @@ async function makePdf(markers: string[], {catalog = false, splitStreams = false
         doc.catalog.set(PDFName.of('Outlines'), root);
         doc.catalog.set(
             PDFName.of('PageLabels'),
-            context.obj({Nums: markers.flatMap((marker, index) => [index, {P: PDFString.of(marker)}])}),
+            context.obj({ Nums: markers.flatMap((marker, index) => [index, { P: PDFString.of(marker) }]) }),
         );
     }
-    return doc.save({useObjectStreams: false});
+    return doc.save({ useObjectStreams: false });
 }
 
 function pageMarkers(doc: PDFDocument) {
@@ -257,10 +257,10 @@ function pageMarkers(doc: PDFDocument) {
 }
 
 function catalogTargets(doc: PDFDocument) {
-    const {context} = doc;
+    const { context } = doc;
     const outline = doc.catalog.lookup(PDFName.of('Outlines'), PDFDict);
     const pages = doc.getPages();
-    const bookmarks: {title: string; page: number | null}[] = [];
+    const bookmarks: { title: string; page: number | null }[] = [];
     let item = outline.lookupMaybe(PDFName.of('First'), PDFDict);
     const seen = new Set<PDFDict>();
     while (item) {
@@ -268,22 +268,22 @@ function catalogTargets(doc: PDFDocument) {
         seen.add(item);
         const destination = item.lookupMaybe(PDFName.of('Dest'), PDFArray)?.get(0);
         const title = item.lookup(PDFName.of('Title'), PDFString, PDFHexString);
-        bookmarks.push({title: title.decodeText(), page: destination ? pages.findIndex((page) => page.ref === destination) + 1 : null});
+        bookmarks.push({ title: title.decodeText(), page: destination ? pages.findIndex((page) => page.ref === destination) + 1 : null });
         item = item.lookupMaybe(PDFName.of('Next'), PDFDict);
     }
     const numbers = doc.catalog.lookup(PDFName.of('PageLabels'), PDFDict).lookup(PDFName.of('Nums'), PDFArray);
     const labels = [];
     for (let index = 0; index < numbers.size(); index += 2) {
         const label = context.lookup(numbers.get(index + 1), PDFDict).lookup(PDFName.of('P'), PDFString, PDFHexString);
-        labels.push({pageIndex: numbers.lookup(index, PDFNumber).asNumber(), prefix: label.decodeText()});
+        labels.push({ pageIndex: numbers.lookup(index, PDFNumber).asNumber(), prefix: label.decodeText() });
     }
-    return {bookmarks, labels};
+    return { bookmarks, labels };
 }
 
 function expectPopplerPages(path: string, count: number) {
     const info = spawnSync('pdfinfo', ['-box', '-f', '1', '-l', String(count), path], {
         encoding: 'utf8',
-        env: {...process.env, LC_ALL: 'C'},
+        env: { ...process.env, LC_ALL: 'C' },
     });
     if ((info.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
         return undefined;
@@ -307,12 +307,12 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
     beforeAll(async () => {
         const qpdfGlue = await loadQpdfModuleFactory(resolvePinnedWasmGlue('public/wasm/evb-qpdf.mjs'));
         const djvuGlue = pathToFileURL(resolvePinnedWasmGlue('public/wasm/evb-djvulibre.mjs')).href;
-        const {default: realDjvuFactory} = (await import(/* @vite-ignore */ djvuGlue)) as {default: TDjvuLibreModuleFactory};
+        const { default: realDjvuFactory } = (await import(/* @vite-ignore */ djvuGlue)) as { default: TDjvuLibreModuleFactory };
         qpdfFactory = withQpdfFault(qpdfGlue, () => qpdfFault);
         djvuFactory = (options) => realDjvuFactory(withThrowingReceive(options, djvuFault));
         if (host === 'browser-shim') {
-            vi.doMock(QPDF_GLUE_URL, () => ({default: qpdfFactory}));
-            vi.doMock(DJVU_GLUE_URL, () => ({default: djvuFactory}));
+            vi.doMock(QPDF_GLUE_URL, () => ({ default: qpdfFactory }));
+            vi.doMock(DJVU_GLUE_URL, () => ({ default: djvuFactory }));
             browser = installBrowserWasmHostShim(() => root, ([PAGE_OPS_WASM, QPDF_WASM, DJVU_WASM] as const).map(browserWasmPath));
             browserQpdf = await browser.worker<TBrowserQpdfReply>(() => import('@app/platform/browser-api/browserQpdfEngine.worker'));
         }
@@ -332,7 +332,7 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
         try {
             expect(browser?.openHandles.size ?? 0).toBe(0);
         } finally {
-            await rm(root, {recursive: true, force: true});
+            await rm(root, { recursive: true, force: true });
         }
     });
 
@@ -349,12 +349,12 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
         const outputPath = join(root, 'edited.pdf');
         const baseLength = mode === 'append' ? sources[0]!.length : 0;
         if (host === 'browser-shim') {
-            const {response, output} = await runBrowserFrames(sources, request, mode === 'structure', baseLength);
+            const { response, output } = await runBrowserFrames(sources, request, mode === 'structure', baseLength);
             if (output) {
                 expect(output.length).toBe(written(response).length);
                 await writeFile(outputPath, output);
             }
-            return {response, output, outputPath};
+            return { response, output, outputPath };
         }
         const paths = sources.map((_, index) => join(root, `source-${index}.pdf`));
         await Promise.all(paths.map((path, index) => writeFile(path, sources[index]!)));
@@ -363,55 +363,55 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
         if (output) {
             expect(output.length).toBe(written(response).length);
         }
-        return {response, output, outputPath};
+        return { response, output, outputPath };
     }
 
     it.each([
         {
             name: 'delete',
-            request: {operation: OPERATION_CODES.deletePages, pages: [2]},
+            request: { operation: OPERATION_CODES.deletePages, pages: [2] },
             order: ['A', 'C'],
             bookmarks: [
-                {title: 'A', page: 1},
-                {title: 'B', page: null},
-                {title: 'C', page: 2},
+                { title: 'A', page: 1 },
+                { title: 'B', page: null },
+                { title: 'C', page: 2 },
             ],
         },
         {
             name: 'reorder',
-            request: {operation: OPERATION_CODES.reorderPages, pages: [3, 1, 2]},
+            request: { operation: OPERATION_CODES.reorderPages, pages: [3, 1, 2] },
             order: ['C', 'A', 'B'],
             bookmarks: [
-                {title: 'A', page: 2},
-                {title: 'B', page: 3},
-                {title: 'C', page: 1},
+                { title: 'A', page: 2 },
+                { title: 'B', page: 3 },
+                { title: 'C', page: 1 },
             ],
         },
         {
             name: 'insert',
-            request: {operation: OPERATION_CODES.insertPages, afterPage: 1},
+            request: { operation: OPERATION_CODES.insertPages, afterPage: 1 },
             order: ['A', 'X', 'B', 'C'],
             bookmarks: [
-                {title: 'A', page: 1},
-                {title: 'B', page: 3},
-                {title: 'C', page: 4},
+                { title: 'A', page: 1 },
+                { title: 'B', page: 3 },
+                { title: 'C', page: 4 },
             ],
         },
-    ])('$name preserves page streams and remaps bookmarks and page labels', async ({name, request, order, bookmarks}) => {
-        const sources = [await makePdf(['A', 'B', 'C'], {catalog: true})];
+    ])('$name preserves page streams and remaps bookmarks and page labels', async ({ name, request, order, bookmarks }) => {
+        const sources = [await makePdf(['A', 'B', 'C'], { catalog: true })];
         if (name === 'insert') {
-            sources.push(await makePdf(['X'], {catalog: true}));
+            sources.push(await makePdf(['X'], { catalog: true }));
         }
-        const {response, output, outputPath} = await runPageOps(request, sources, 'structure');
+        const { response, output, outputPath } = await runPageOps(request, sources, 'structure');
         expect(written(response).count).toBe(order.length);
         const saved = await PDFDocument.load(output!);
         expect(pageMarkers(saved)).toEqual(order.map((marker) => [marker]));
-        const labels = order.map((prefix, pageIndex) => ({prefix, pageIndex}));
-        expect(catalogTargets(saved)).toEqual({bookmarks, labels});
+        const labels = order.map((prefix, pageIndex) => ({ prefix, pageIndex }));
+        expect(catalogTargets(saved)).toEqual({ bookmarks, labels });
         expectPopplerPages(outputPath, order.length);
-        const catalog = await runPageOps({operation: OPERATION_CODES.readCatalog}, [output!], 'read');
+        const catalog = await runPageOps({ operation: OPERATION_CODES.readCatalog }, [output!], 'read');
         expect(readCatalog(catalog.response)).toEqual({
-            bookmarks: bookmarks.map(({title, page}) => expect.objectContaining({title, pageIndex: page === null ? null : page - 1})),
+            bookmarks: bookmarks.map(({ title, page }) => expect.objectContaining({ title, pageIndex: page === null ? null : page - 1 })),
             pageLabels: labels,
         });
     });
@@ -422,9 +422,9 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
             request: {
                 operation: OPERATION_CODES.cropFile,
                 pages: [2],
-                payload: encode.encode(JSON.stringify({top: 20, bottom: 30, left: 40, right: 50})),
+                payload: encode.encode(JSON.stringify({ top: 20, bottom: 30, left: 40, right: 50 })),
             },
-            crop: {x: 40, y: 30, width: 276, height: 450},
+            crop: { x: 40, y: 30, width: 276, height: 450 },
             rotation: 0,
         },
         {
@@ -432,25 +432,25 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
             request: {
                 operation: OPERATION_CODES.saveMutations,
                 payload: encode.encode(
-                    JSON.stringify({mutations: {pageRotations: [{pageIndex: 1, angle: 90}]}, modifiedAt: 'D:20260101000000Z'}),
+                    JSON.stringify({ mutations: { pageRotations: [{ pageIndex: 1, angle: 90 }] }, modifiedAt: 'D:20260101000000Z' }),
                 ),
             },
-            crop: {x: 0, y: 0, width: 366, height: 500},
+            crop: { x: 0, y: 0, width: 366, height: 500 },
             rotation: 90,
         },
-    ])('$name appends a revision that changes only the selected page geometry', async ({request, crop, rotation}) => {
+    ])('$name appends a revision that changes only the selected page geometry', async ({ request, crop, rotation }) => {
         const source = await makePdf(['A', 'B']);
-        const {response, output, outputPath} = await runPageOps(request, [source], 'append');
+        const { response, output, outputPath } = await runPageOps(request, [source], 'append');
         expect(written(response).count).toBe(2);
         expect(output!.length).toBeGreaterThan(source.length);
         expect(Buffer.from(output!.subarray(0, source.length))).toEqual(Buffer.from(source));
         const pdf = await PDFDocument.load(output!);
         expect(pageMarkers(pdf)).toEqual([['A'], ['B']]);
         expect(pdf.getPages().map((page) => page.getMediaBox())).toEqual([
-            {x: 0, y: 0, width: 365, height: 500},
-            {x: 0, y: 0, width: 366, height: 500},
+            { x: 0, y: 0, width: 365, height: 500 },
+            { x: 0, y: 0, width: 366, height: 500 },
         ]);
-        expect(pdf.getPages().map((page) => page.getCropBox())).toEqual([{x: 0, y: 0, width: 365, height: 500}, crop]);
+        expect(pdf.getPages().map((page) => page.getCropBox())).toEqual([{ x: 0, y: 0, width: 365, height: 500 }, crop]);
         expect(pdf.getPages().map((page) => page.getRotation().angle)).toEqual([0, rotation]);
         const info = expectPopplerPages(outputPath, 2);
         if (info) {
@@ -460,9 +460,9 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
         }
     });
     type TQpdfOperation =
-        | {command: 'check' | 'page-count' | 'rewrite'}
-        | {command: 'compact-interleave'; secondary: Uint8Array; runs: IBrowserQpdfInterleaveRun[]}
-        | {command: 'page-subset'; pages: number[]};
+        | { command: 'check' | 'page-count' | 'rewrite' }
+        | { command: 'compact-interleave'; secondary: Uint8Array; runs: IBrowserQpdfInterleaveRun[] }
+        | { command: 'page-subset'; pages: number[] };
 
     async function runQpdf(name: string, input: Uint8Array, request: TQpdfOperation) {
         const outputFile = `${name}.pdf`;
@@ -482,27 +482,27 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
             } else if (request.command === 'page-subset') {
                 const rejected = await browserQpdf({
                     type: 'run',
-                    payload: {command: 'page-subset', input: blob, range: request.pages.join(','), outputFile},
+                    payload: { command: 'page-subset', input: blob, range: request.pages.join(','), outputFile },
                 });
-                expect(rejected).toMatchObject({ok: false, error: 'Invalid browser qpdf engine request'});
+                expect(rejected).toMatchObject({ ok: false, error: 'Invalid browser qpdf engine request' });
                 payload = {
                     command: 'compact-interleave',
                     primaryInput: blob,
                     secondaryInput: blob,
-                    runs: request.pages.map((page) => ({source: 'primary', firstPage: page, lastPage: page})),
+                    runs: request.pages.map((page) => ({ source: 'primary', firstPage: page, lastPage: page })),
                     outputFile,
                 };
             } else {
-                payload = {command: request.command, input: blob, ...(readsOnly ? {} : {outputFile})};
+                payload = { command: request.command, input: blob, ...(readsOnly ? {} : { outputFile }) };
             }
-            const reply = await browserQpdf({type: 'run', payload});
+            const reply = await browserQpdf({ type: 'run', payload });
             if (!reply.ok) {
-                throw Object.assign(new Error(reply.error), {code: reply.errorEnvelope?.code});
+                throw Object.assign(new Error(reply.error), { code: reply.errorEnvelope?.code });
             }
             if (!readsOnly) {
                 expect(reply.data.outputLength).toBe((await readFile(outputPath)).length);
             }
-            return {...reply.data, outputPath};
+            return { ...reply.data, outputPath };
         }
 
         const inputPath = join(root, '入力 input.pdf');
@@ -514,21 +514,21 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
             command = {
                 command: 'assemble-pages',
                 primaryInputPath: inputPath,
-                pages: request.runs.map(({source, firstPage, lastPage}) => {
+                pages: request.runs.map(({ source, firstPage, lastPage }) => {
                     const range = firstPage === lastPage ? String(firstPage) : `${firstPage}-${lastPage}`;
-                    return source === 'primary' ? {source, range} : {source: 'file', inputPath: secondaryPath, range};
+                    return source === 'primary' ? { source, range } : { source: 'file', inputPath: secondaryPath, range };
                 }),
                 coalesceContents: true,
                 outputPath,
             };
         } else if (request.command === 'page-subset') {
-            command = {command: request.command, inputPath, outputPath, range: request.pages.join(',')};
+            command = { command: request.command, inputPath, outputPath, range: request.pages.join(',') };
         } else {
-            command = {command: request.command, inputPath, outputPath};
+            command = { command: request.command, inputPath, outputPath };
         }
-        const {module} = loadStagedWasmFixture(`public/wasm/${QPDF_WASM}`);
-        const result = await executeDesktopQpdfCommand(module, qpdfFactory, command, {allowedExitCodes: QPDF_SUCCESS_EXIT_CODES});
-        return {...result, outputPath};
+        const { module } = loadStagedWasmFixture(`public/wasm/${QPDF_WASM}`);
+        const result = await executeDesktopQpdfCommand(module, qpdfFactory, command, { allowedExitCodes: QPDF_SUCCESS_EXIT_CODES });
+        return { ...result, outputPath };
     }
 
     async function expectQpdfPages(path: string, markers: string[]) {
@@ -545,20 +545,20 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
     }
 
     it('interleaves primary and secondary page runs and coalesces their streams', async () => {
-        const primary = await makePdf(['A', 'B'], {splitStreams: true});
-        const secondary = await makePdf(['X', 'Y', 'Z'], {splitStreams: true});
+        const primary = await makePdf(['A', 'B'], { splitStreams: true });
+        const secondary = await makePdf(['X', 'Y', 'Z'], { splitStreams: true });
         const input = await PDFDocument.load(primary);
         expect(input.getPage(0).node.Contents()).toBeInstanceOf(PDFArray);
         const result = await runQpdf('interleave', primary, {
             command: 'compact-interleave',
             secondary,
             runs: [
-                {source: 'primary', firstPage: 2, lastPage: 2},
-                {source: 'secondary', firstPage: 2, lastPage: 3},
-                {source: 'primary', firstPage: 1, lastPage: 1},
+                { source: 'primary', firstPage: 2, lastPage: 2 },
+                { source: 'secondary', firstPage: 2, lastPage: 3 },
+                { source: 'primary', firstPage: 1, lastPage: 1 },
             ],
         });
-        expect(result).toMatchObject({exitCode: 0, stderr: ''});
+        expect(result).toMatchObject({ exitCode: 0, stderr: '' });
         const pdf = await expectQpdfPages(result.outputPath, ['B', 'Y', 'Z', 'A']);
         for (const page of pdf.getPages()) {
             expect(page.node.Contents()).toBeInstanceOf(PDFRawStream);
@@ -566,7 +566,7 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
     });
 
     it('publishes a repaired PDF with warning exit 3', async () => {
-        const result = await runQpdf('repair', await damagedXrefPdf(), {command: 'rewrite'});
+        const result = await runQpdf('repair', await damagedXrefPdf(), { command: 'rewrite' });
         expect(result.exitCode).toBe(3);
         expect(extractQpdfWarnings(result.stderr)).toEqual(expect.arrayContaining([expect.stringMatching(/file is damaged/u)]));
         await expectQpdfPages(result.outputPath, ['A', 'B']);
@@ -574,13 +574,13 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
 
     it('refuses to publish a warning-exit rewrite with a single-stream limit diagnostic', async () => {
         qpdfFault = 'single-stream diagnostic';
-        await expect(runQpdf('refused', await damagedXrefPdf(), {command: 'rewrite'})).rejects.toMatchObject({
+        await expect(runQpdf('refused', await damagedXrefPdf(), { command: 'rewrite' })).rejects.toMatchObject({
             code: 'too-large',
             message: expect.stringMatching(/error decoding stream data for object 4 0: basic_string/u),
         });
         const output = readFile(join(root, 'refused.pdf'));
         if (host === 'desktop-fd') {
-            await expect(output).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(output).rejects.toMatchObject({ code: 'ENOENT' });
             expect(await readdir(root)).toEqual(['入力 input.pdf']);
         } else {
             expect((await output).length).toBe(0);
@@ -591,11 +591,11 @@ describe.each(['desktop-fd', 'browser-shim'] as const)('%s PageOps and qpdf WASM
         const input = await makePdf(['A', 'B']);
         qpdfFault = fault;
         injectInstantiationRejection(fault);
-        await expect(runQpdf('failed', input, {command: 'page-count'})).rejects.toMatchObject({
+        await expect(runQpdf('failed', input, { command: 'page-count' })).rejects.toMatchObject({
             code: host === 'desktop-fd' ? 'native-failure' : 'qpdf-engine-unavailable',
             message: expect.stringContaining(fault),
         });
         qpdfFault = undefined;
-        expect(await runQpdf('recovered', input, {command: 'page-count'})).toMatchObject({exitCode: 0, stdout: '2\n'});
+        expect(await runQpdf('recovered', input, { command: 'page-count' })).toMatchObject({ exitCode: 0, stdout: '2\n' });
     });
 });

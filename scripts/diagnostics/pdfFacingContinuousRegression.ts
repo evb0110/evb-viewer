@@ -1,11 +1,11 @@
-import {mkdirSync, writeFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {delay} from 'es-toolkit/promise';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {readSessionLogTail} from '@scripts/electron-run/electronRunSessionArtifacts';
-import {startHostVisiblePdfDiagnosticsElectronSession} from '@scripts/diagnostics/startPdfDiagnosticsElectronSession';
-import {openPdfInApp} from '@tests/e2e/electron/helpers/viewerCore';
-import {openNewPane} from '@tests/e2e/electron/helpers/workspaceTabs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { delay } from 'es-toolkit/promise';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { readSessionLogTail } from '@scripts/electron-run/electronRunSessionArtifacts';
+import { startHostVisiblePdfDiagnosticsElectronSession } from '@scripts/diagnostics/startPdfDiagnosticsElectronSession';
+import { openPdfInApp } from '@tests/e2e/electron/helpers/viewerCore';
+import { openNewPane } from '@tests/e2e/electron/helpers/workspaceTabs';
 import {
     callWorkspaceCommand,
     getWorkspaceToolbarSnapshot,
@@ -141,14 +141,14 @@ async function collectViewportState(): Promise<IViewportState> {
 }
 
 async function command(name: Parameters<typeof callWorkspaceCommand>[1], args: unknown[] = []) {
-    const result = await callWorkspaceCommand(page, name, args, {requireVisible: true});
+    const result = await callWorkspaceCommand(page, name, args, { requireVisible: true });
     if (!result.called) {
         throw new Error(`Workspace command ${String(name)} was not called`);
     }
 }
 
 async function setContinuous(value: boolean) {
-    const state = await getWorkspaceToolbarSnapshot(page, {requireVisible: true});
+    const state = await getWorkspaceToolbarSnapshot(page, { requireVisible: true });
     if (state?.continuousScroll !== value) {
         await command('handleToggleContinuousScroll');
     }
@@ -159,7 +159,7 @@ async function configureFacing(pageNumber: number, zoom: number) {
     await setContinuous(true);
     await command('setCustomZoomFromDisplay', [zoom]);
     await command('handleGoToPage', [pageNumber]);
-    await waitForWorkspaceToolbarSnapshot(page, {currentPage: pageNumber}, {timeoutMs: 20_000});
+    await waitForWorkspaceToolbarSnapshot(page, { currentPage: pageNumber }, { timeoutMs: 20_000 });
     await delay(1_500);
     if (!(await selectActivePdfViewport())) {
         throw new Error('Unable to select active PDF viewport');
@@ -177,7 +177,7 @@ async function captureHorizontal(zoom: number) {
     });
     await delay(250);
     const minimum = await collectViewportState();
-    await page.screenshot({path: resolve(outputDir, `horizontal-${Math.round(zoom * 100)}-min.png`)});
+    await page.screenshot({ path: resolve(outputDir, `horizontal-${Math.round(zoom * 100)}-min.png`) });
     await page.evaluate(() => {
         const viewer = document.querySelector<HTMLElement>('[data-pdf-facing-regression-target="true"]');
         if (viewer) {
@@ -186,7 +186,7 @@ async function captureHorizontal(zoom: number) {
     });
     await delay(250);
     const maximum = await collectViewportState();
-    await page.screenshot({path: resolve(outputDir, `horizontal-${Math.round(zoom * 100)}-max.png`)});
+    await page.screenshot({ path: resolve(outputDir, `horizontal-${Math.round(zoom * 100)}-max.png`) });
     return {
         maximum,
         minimum,
@@ -194,12 +194,12 @@ async function captureHorizontal(zoom: number) {
     };
 }
 
-mkdirSync(outputDir, {recursive: true});
+mkdirSync(outputDir, { recursive: true });
 const consoleLines: string[] = [];
 // This diagnostic measures a real, host-visible viewport. It is an explicit
 // operator opt-in and is not part of any Vitest Electron E2E project.
 const session = await startHostVisiblePdfDiagnosticsElectronSession(`pdf-facing-${phase}`);
-const {page} = session;
+const { page } = session;
 await page.setViewport({
     deviceScaleFactor: 1,
     height: 1079,
@@ -232,10 +232,10 @@ try {
             state: await collectViewportState(),
         });
     }
-    await page.screenshot({path: resolve(outputDir, 'skeleton-facing-page-9-zoom-54.png')});
+    await page.screenshot({ path: resolve(outputDir, 'skeleton-facing-page-9-zoom-54.png') });
 
     await command('handleGoToPage', [3]);
-    await waitForWorkspaceToolbarSnapshot(page, {currentPage: 3}, {timeoutMs: 20_000});
+    await waitForWorkspaceToolbarSnapshot(page, { currentPage: 3 }, { timeoutMs: 20_000 });
     await command('setCustomZoomFromDisplay', [1]);
     await delay(750);
     const zoom100Before = await collectViewportState();
@@ -247,7 +247,7 @@ try {
     const zoom100After = await collectViewportState();
     await command('handleViewModeFacingFirstSingle');
     await command('handleGoToPage', [1]);
-    await waitForWorkspaceToolbarSnapshot(page, {currentPage: 1}, {timeoutMs: 20_000});
+    await waitForWorkspaceToolbarSnapshot(page, { currentPage: 1 }, { timeoutMs: 20_000 });
     await delay(750);
     const facingFirstSingle = await collectViewportState();
     await command('handleViewModeFacing');
@@ -256,7 +256,7 @@ try {
     await command('setCustomZoomFromDisplay', [0.54]);
     await delay(750);
     const wideViewport = await collectViewportState();
-    await page.screenshot({path: resolve(outputDir, 'wide-centered-54.png')});
+    await page.screenshot({ path: resolve(outputDir, 'wide-centered-54.png') });
 
     if (phase === 'post-fix') {
         const finalSkeletonState = skeletonSamples.at(-1)!.state;
@@ -315,7 +315,7 @@ try {
                 horizontal,
                 phase,
                 skeletonSamples,
-                toolbar: await getWorkspaceToolbarSnapshot(page, {requireVisible: true}),
+                toolbar: await getWorkspaceToolbarSnapshot(page, { requireVisible: true }),
                 wideViewport,
                 zoomSequence: {
                     facingFirstSingle,

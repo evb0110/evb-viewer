@@ -6,7 +6,7 @@ import type {
     IScanCleanupPreviewMetadata,
     IScanCleanupPixelRect,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {SCAN_CLEANUP_MANUAL_SPLIT_MAX, SCAN_CLEANUP_MANUAL_SPLIT_MIN} from '@contracts/scan-cleanup/geometry';
+import { SCAN_CLEANUP_MANUAL_SPLIT_MAX, SCAN_CLEANUP_MANUAL_SPLIT_MIN } from '@contracts/scan-cleanup/geometry';
 
 export function scanCleanupAnalysisWidth(
     metadata: Pick<IScanCleanupPreviewPageMetadata, 'rotationDegrees'>,

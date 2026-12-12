@@ -1,15 +1,15 @@
-import type {IScanCleanupErrorEnvelope, TScanCleanupErrorCode} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {isJobBrokerLowMemoryAdmissionError} from '@electron/resources/jobBroker';
-import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import {isRecord} from '@contracts/runtimeGuards';
-import {SCAN_CLEANUP_ERROR_CODES, SCAN_CLEANUP_SCRATCH_SHORTFALL_SCHEMA} from '@contracts/scan-cleanup/ipc';
+import type { IScanCleanupErrorEnvelope, TScanCleanupErrorCode } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { isJobBrokerLowMemoryAdmissionError } from '@electron/resources/jobBroker';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
+import { isRecord } from '@contracts/runtimeGuards';
+import { SCAN_CLEANUP_ERROR_CODES, SCAN_CLEANUP_SCRATCH_SHORTFALL_SCHEMA } from '@contracts/scan-cleanup/ipc';
 import {
     getScanCleanupEngineIdentitySync,
     isScanCleanupEngineError,
     resolveScanCleanupSingleWasmPath,
 } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
-import {ScanCleanupInsufficientScratchError, ScanCleanupNativeToolUnavailableError} from '@evb/scan-cleanup/core/errors';
-import {SCAN_CLEANUP_PAGE_SCOPE_ERROR_CODE, ScanCleanupPageScopeError} from '@evb/scan-cleanup/core/pageScope';
+import { ScanCleanupInsufficientScratchError, ScanCleanupNativeToolUnavailableError } from '@evb/scan-cleanup/core/errors';
+import { SCAN_CLEANUP_PAGE_SCOPE_ERROR_CODE, ScanCleanupPageScopeError } from '@evb/scan-cleanup/core/pageScope';
 import * as v from 'valibot';
 
 export function resolveScanCleanupEnginePath() {
@@ -38,7 +38,7 @@ export function classifyScanCleanupNativeError(error: unknown, aborted: boolean)
         }
         return 'native-failure';
     }
-    const errorCode = error && typeof error === 'object' && 'code' in error ? (error as {code?: unknown}).code : undefined;
+    const errorCode = error && typeof error === 'object' && 'code' in error ? (error as { code?: unknown }).code : undefined;
     if (typeof errorCode === 'string' && SCAN_CLEANUP_ERROR_CODES.includes(errorCode as TScanCleanupErrorCode)) {
         return errorCode as TScanCleanupErrorCode;
     }
@@ -77,11 +77,11 @@ export function scanCleanupScratchShortfall(error: unknown): Pick<IScanCleanupEr
     if (scratchShortfall === undefined) {
         return {};
     }
-    const parsed = v.safeParse(SCAN_CLEANUP_SCRATCH_SHORTFALL_SCHEMA, scratchShortfall, {abortEarly: true});
+    const parsed = v.safeParse(SCAN_CLEANUP_SCRATCH_SHORTFALL_SCHEMA, scratchShortfall, { abortEarly: true });
     if (!parsed.success) {
         return {};
     }
-    return {details: {scratchShortfall: parsed.output}};
+    return { details: { scratchShortfall: parsed.output } };
 }
 
 export const SCAN_CLEANUP_EVENT_REPLAY_TTL_MS = 60_000;

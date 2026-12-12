@@ -1,9 +1,9 @@
-import type {IAnnotationCommentSummary, IShapeAnnotation, TDrawableShapeType} from '@app/types/annotations';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IPdfNativeAnnotationIdentityBinding} from '@contracts/electronApiDocuments';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {createEpochMs} from '@contracts/timestamps';
-import type {AnnotationEntity, AnnotationId, IShapeEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { IAnnotationCommentSummary, IShapeAnnotation, TDrawableShapeType } from '@app/types/annotations';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IPdfNativeAnnotationIdentityBinding } from '@contracts/electronApiDocuments';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { createEpochMs } from '@contracts/timestamps';
+import type { AnnotationEntity, AnnotationId, IShapeEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 
 import {
     asAnnotationId,
@@ -11,10 +11,10 @@ import {
     mintAnnotationId,
     toLegacyShapeAnnotation,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {AnnotationStore, type IAnnotationSaveFrontier} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import {annotationCommentSource, buildSerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-import {normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
-import {getAllShapePoints} from '@app/modules/pdf-viewer/engine/pdf-shape-strokes/getAllShapePoints';
+import { AnnotationStore, type IAnnotationSaveFrontier } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { annotationCommentSource, buildSerializationPlan } from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
+import { normalizePdfAnnotationId } from '@app/utils/pdfAnnotationRefs';
+import { getAllShapePoints } from '@app/modules/pdf-viewer/engine/pdf-shape-strokes/getAllShapePoints';
 
 function normalizedPdfRef(value: string | null | undefined) {
     return normalizePdfAnnotationId(value);
@@ -90,7 +90,7 @@ export function toCanonicalShapeEntity(shape: IShapeAnnotation, id: AnnotationId
         kind: 'shape',
         identity: {
             id,
-            ...(pdfRef ? {pdfRef} : {}),
+            ...(pdfRef ? { pdfRef } : {}),
         },
         pageIndex: requirePageIndex(shape.pageIndex),
         revision: 0,
@@ -100,17 +100,17 @@ export function toCanonicalShapeEntity(shape: IShapeAnnotation, id: AnnotationId
         modifiedAt: shape.modifiedAt === null || shape.modifiedAt === undefined ? null : createEpochMs(Math.trunc(shape.modifiedAt)),
         author: shape.author ?? null,
         tool,
-        ...(shape.pdfSubtype == null ? {} : {pdfSubtype: shape.pdfSubtype}),
-        ...(shape.lineStartStyle === undefined ? {} : {lineStartStyle: shape.lineStartStyle}),
-        ...(shape.lineEndStyle === undefined ? {} : {lineEndStyle: shape.lineEndStyle}),
+        ...(shape.pdfSubtype == null ? {} : { pdfSubtype: shape.pdfSubtype }),
+        ...(shape.lineStartStyle === undefined ? {} : { lineStartStyle: shape.lineStartStyle }),
+        ...(shape.lineEndStyle === undefined ? {} : { lineEndStyle: shape.lineEndStyle }),
         rect: {
             left: geometryLeft,
             top: geometryTop,
             width: hasPointBounds ? geometryRight! - geometryLeft : shape.width,
             height: hasPointBounds ? geometryBottom! - geometryTop : shape.height,
         },
-        ...(geometryPoints === undefined || geometryPoints === null ? {} : {points: structuredClone(geometryPoints)}),
-        ...(shape.strokes === undefined ? {} : {strokes: structuredClone(shape.strokes)}),
+        ...(geometryPoints === undefined || geometryPoints === null ? {} : { points: structuredClone(geometryPoints) }),
+        ...(shape.strokes === undefined ? {} : { strokes: structuredClone(shape.strokes) }),
         strokeColor: shape.color,
         strokeWidth: shape.strokeWidth,
         fill: shape.fillColor ?? null,
@@ -135,7 +135,7 @@ export class AnnotationApplication {
     }
 
     listReadModels(): readonly IAnnotationReadModel[] {
-        return this.store.list({includeDeleted: true}).map((entity) => ({
+        return this.store.list({ includeDeleted: true }).map((entity) => ({
             annotationId: entity.identity.id,
             kind: entity.kind,
             pageIndex: entity.pageIndex,
@@ -158,7 +158,7 @@ export class AnnotationApplication {
      */
     deletedEmbeddedAnnotationIds(): ReadonlySet<string> {
         const ids = new Set<string>();
-        this.store.list({includeDeleted: true}).forEach((entity) => {
+        this.store.list({ includeDeleted: true }).forEach((entity) => {
             if (!entity.deleted) {
                 return;
             }
@@ -218,7 +218,7 @@ export class AnnotationApplication {
                     pageIndex: entity.pageIndex,
                     pageNumber: entity.pageIndex + 1,
                     text,
-                    ...(entity.kind === 'text-markup' ? {previewText: entity.selectedText ?? null} : {}),
+                    ...(entity.kind === 'text-markup' ? { previewText: entity.selectedText ?? null } : {}),
                     subtype,
                     author: entity.author,
                     createdAt: entity.createdAt,
@@ -236,16 +236,16 @@ export class AnnotationApplication {
                               opacity: entity.opacity,
                           }
                         : {}),
-                    ...(entity.kind === 'text-markup' ? {opacity: entity.opacity} : {}),
-                    ...(entity.kind === 'note' ? {open: entity.open} : {}),
-                    ...(isReadOnlyAnnotation(entity) ? {readOnly: true} : {}),
+                    ...(entity.kind === 'text-markup' ? { opacity: entity.opacity } : {}),
+                    ...(entity.kind === 'note' ? { open: entity.open } : {}),
+                    ...(isReadOnlyAnnotation(entity) ? { readOnly: true } : {}),
                     uid: null,
                     annotationId: entity.identity.pdfRef ?? null,
                     annotationName: null,
                     hasNote: entity.kind === 'note' || (entity.kind === 'text-markup' && text.length > 0),
                     markerRect,
-                    ...(entity.replies ? {replies: entity.replies.map((reply) => ({...reply}))} : {}),
-                    ...(entity.kind === 'text-markup' ? {markupGeometry: structuredClone(entity.quadPoints)} : {}),
+                    ...(entity.replies ? { replies: entity.replies.map((reply) => ({ ...reply })) } : {}),
+                    ...(entity.kind === 'text-markup' ? { markupGeometry: structuredClone(entity.quadPoints) } : {}),
                 } satisfies IAnnotationCommentSummary,
             ];
         });
@@ -263,7 +263,7 @@ export class AnnotationApplication {
             return null;
         }
         return (
-            this.store.list({includeDeleted: true}).find((entity) => normalizedPdfRef(entity.identity.pdfRef) === pdfRef)?.identity.id ??
+            this.store.list({ includeDeleted: true }).find((entity) => normalizedPdfRef(entity.identity.pdfRef) === pdfRef)?.identity.id ??
             null
         );
     }
@@ -276,7 +276,7 @@ export class AnnotationApplication {
         const pdfRef = normalizedPdfRef(shape.annotationId);
         return pdfRef
             ? (this.store
-                  .list({includeDeleted: true})
+                  .list({ includeDeleted: true })
                   .find((entity) => entity.kind === 'shape' && normalizedPdfRef(entity.identity.pdfRef) === pdfRef)?.identity.id ?? null)
             : null;
     }
@@ -298,7 +298,7 @@ export class AnnotationApplication {
         );
         return {
             frontier,
-            plan: buildSerializationPlan(frontier, dirty, this.store.list({includeDeleted: true})),
+            plan: buildSerializationPlan(frontier, dirty, this.store.list({ includeDeleted: true })),
             affectedPageIndices: pageLocal
                 ? [...new Set(dirty.map((entity) => entity.pageIndex))].sort((left, right) => left - right)
                 : null,

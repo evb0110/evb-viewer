@@ -1,17 +1,17 @@
 #!/usr/bin/env node
-import {execFileSync, spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
-import {arch, cpus, platform, release, tmpdir, totalmem} from 'node:os';
-import {join, resolve} from 'node:path';
-import {setTimeout as delay} from 'node:timers/promises';
-import {fileURLToPath, pathToFileURL} from 'node:url';
-import {parseArgs} from 'node:util';
-import {isMainThread, parentPort, Worker, workerData} from 'node:worker_threads';
-import {deflateSync} from 'node:zlib';
-import {build} from 'esbuild';
-import {encode} from 'fast-png';
-import {WORKER_BUNDLES_BY_ID} from '../packages/electron-worker-bundles/electronWorkerBundles.js';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { arch, cpus, platform, release, tmpdir, totalmem } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
+import { deflateSync } from 'node:zlib';
+import { build } from 'esbuild';
+import { encode } from 'fast-png';
+import { WORKER_BUNDLES_BY_ID } from '../packages/electron-worker-bundles/electronWorkerBundles.js';
 
 const scriptUrl = new URL(import.meta.url);
 const scriptPath = fileURLToPath(scriptUrl);
@@ -61,7 +61,7 @@ function sha256(bytes) {
 function filePins(directory, names) {
     return names.map((file) => {
         const bytes = readFileSync(join(directory, file));
-        return {file, bytes: bytes.length, sha256: sha256(bytes)};
+        return { file, bytes: bytes.length, sha256: sha256(bytes) };
     });
 }
 
@@ -72,7 +72,7 @@ export function assertCorpus(corpus, expected) {
             throw new Error(`Corpus schema or ${field} count differs from the pin file`);
         }
         for (const actual of corpus[field]) {
-            const pin = expected[field].find(({file}) => file === actual.file);
+            const pin = expected[field].find(({ file }) => file === actual.file);
             if (pin?.sha256 !== actual.sha256 || pin.bytes !== actual.bytes) {
                 throw new Error(`Corpus pin mismatch for ${actual.file}`);
             }
@@ -127,18 +127,18 @@ export function createReceipt(context, group, samples) {
     if (samples.length === 0) {
         throw new Error('Cannot emit an empty receipt');
     }
-    const names = [...new Set(samples.flatMap(({metrics}) => Object.keys(metrics)))].sort();
+    const names = [...new Set(samples.flatMap(({ metrics }) => Object.keys(metrics)))].sort();
     return {
         schemaVersion: 1,
         ...context,
         ...group,
-        cache: {profile: null, network: null, persisted: null},
+        cache: { profile: null, network: null, persisted: null },
         sampleCount: samples.length,
         uncertainty: 'nearest-rank percentiles, 95% percentile bootstrap with 2000 deterministic resamples',
         metrics: Object.fromEntries(
             names.map((name) => {
-                const values = samples.flatMap(({metrics}) => (metrics[name] === undefined ? [] : [metrics[name]]));
-                return [name, {sampleCount: values.length, ...summarizeSamples(values)}];
+                const values = samples.flatMap(({ metrics }) => (metrics[name] === undefined ? [] : [metrics[name]]));
+                return [name, { sampleCount: values.length, ...summarizeSamples(values) }];
             }),
         ),
         samples,
@@ -205,10 +205,10 @@ async function prepareCorpus(/** @type {string} */ workDir) {
         },
         outfile: join(workDir, 'helpers.mjs'),
     });
-    await build({...common, entryPoints: [join(root, pageOpsWorker.entryPoint)], outfile: join(workDir, pageOpsWorker.fileName)});
+    await build({ ...common, entryPoints: [join(root, pageOpsWorker.entryPoint)], outfile: join(workDir, pageOpsWorker.fileName) });
     writeFileSync(join(workDir, 'package.json'), '{"type":"module"}\n');
 
-    const {encodeScanCleanupWasmRenderPreviewRequest, createOcrScanCleanupOptions} = await loadHelpers(workDir);
+    const { encodeScanCleanupWasmRenderPreviewRequest, createOcrScanCleanupOptions } = await loadHelpers(workDir);
     const [width, height] = previewDimensions;
     const pixels = Buffer.alloc(width * height, 235);
     for (let y = 100; y < height - 100; y += 1) {
@@ -221,9 +221,9 @@ async function prepareCorpus(/** @type {string} */ workDir) {
     writeFileSync(
         join(workDir, 'scan-preview.frame'),
         encodeScanCleanupWasmRenderPreviewRequest({
-            input: encode({width, height, data: pixels, channels: 1}),
+            input: encode({ width, height, data: pixels, channels: 1 }),
             page: {
-                options: {...createOcrScanCleanupOptions('clean', 300), ocrMode: false, matchPageSize: false, outputMode: 'auto'},
+                options: { ...createOcrScanCleanupOptions('clean', 300), ocrMode: false, matchPageSize: false, outputMode: 'auto' },
                 sourcePageIndex: 0,
                 canvasScope: 'page',
             },
@@ -280,7 +280,7 @@ function memoryMetrics(beforeRss) {
 }
 
 /** @param {ITrial} trial @returns {Promise<ISample>} */
-async function compileTrial({path, kind, variant}) {
+async function compileTrial({ path, kind, variant }) {
     /** @type {Worker[]} */
     const workers = [];
     const beforeRss = process.memoryUsage.rss();
@@ -289,7 +289,9 @@ async function compileTrial({path, kind, variant}) {
     const start = new Int32Array(new SharedArrayBuffer(4));
     const sharedModule = variant === 'shared' ? compile(path) : null;
     function launch() {
-        const worker = new Worker(scriptUrl, {workerData: {kind: 'compile', path, sharedModule, start: kind === 'dedup' ? null : start}});
+        const worker = new Worker(scriptUrl, {
+            workerData: { kind: 'compile', path, sharedModule, start: kind === 'dedup' ? null : start },
+        });
         workers.push(worker);
         return worker;
     }
@@ -304,47 +306,47 @@ async function compileTrial({path, kind, variant}) {
             }
         } else {
             const replies = workersForBurst();
-            await Promise.all(replies.map(({ready}) => ready));
-            const results = replies.map(({worker}) => nextWorkerMessage(worker));
+            await Promise.all(replies.map(({ ready }) => ready));
+            const results = replies.map(({ worker }) => nextWorkerMessage(worker));
             Atomics.store(start, 0, 1);
             Atomics.notify(start, 0);
             await Promise.all(results);
         }
         const wallMs = performance.now() - begin;
         const cpu = process.cpuUsage(beforeCpu);
-        return {metrics: {wallMs, cpuMs: (cpu.user + cpu.system) / 1000, ...memoryMetrics(beforeRss), linearHeapBytes: 0}};
+        return { metrics: { wallMs, cpuMs: (cpu.user + cpu.system) / 1000, ...memoryMetrics(beforeRss), linearHeapBytes: 0 } };
     } finally {
         await Promise.all(workers.map((worker) => worker.terminate()));
     }
 
     function workersForBurst() {
-        return Array.from({length: burstWorkers}, () => {
+        return Array.from({ length: burstWorkers }, () => {
             const worker = launch();
-            return {worker, ready: nextWorkerMessage(worker)};
+            return { worker, ready: nextWorkerMessage(worker) };
         });
     }
 }
 
 /** @param {ITrial} trial @returns {ISample[]} */
-function hashTrial({path, sha256: expected}) {
+function hashTrial({ path, sha256: expected }) {
     const beforeRss = process.memoryUsage.rss();
     const readAt = performance.now();
     const bytes = readFileSync(path);
     const readMs = performance.now() - readAt;
-    return Array.from({length: 2}, () => {
+    return Array.from({ length: 2 }, () => {
         const began = performance.now();
         const digest = sha256(bytes);
         const hashMs = performance.now() - began;
         if (digest !== expected) {
             throw new Error('Hashed bytes differ from the pinned artifact');
         }
-        return {metrics: {hashMs, readMs, ...memoryMetrics(beforeRss), linearHeapBytes: 0}};
+        return { metrics: { hashMs, readMs, ...memoryMetrics(beforeRss), linearHeapBytes: 0 } };
     });
 }
 
 /** @param {ITrial} trial @returns {Promise<ISample>} */
-async function pageOpsTrial({path, workDir, variant}) {
-    const {createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest, runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} =
+async function pageOpsTrial({ path, workDir, variant }) {
+    const { createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest, runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers } =
         await loadHelpers(workDir);
     const order = variant === 'large' ? [0, 1, 0] : [0, 0, 0];
     /** @param {number} page @param {string} output */
@@ -352,7 +354,7 @@ async function pageOpsTrial({path, workDir, variant}) {
         kind: 'renderScanCleanupRaster',
         inputPath: join(workDir, `page-${page}.pdf`),
         outputPath: output,
-        instructions: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 48_000_000},
+        instructions: { pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 48_000_000 },
     });
     const residentBefore = process.memoryUsage.rss();
     const workerIds = /** @type {number[]} */ ([]);
@@ -388,7 +390,7 @@ async function pageOpsTrial({path, workDir, variant}) {
         process.off('worker', onWorker);
         shutdownPdfPageOpsWorkers();
     }
-    const runner = createPdfPageOpsWasmRunner(compile(path), {workerOwnsRetirement: true});
+    const runner = createPdfPageOpsWasmRunner(compile(path), { workerOwnsRetirement: true });
     try {
         const standalone = order.map((page, index) => {
             const pathOut = join(workDir, `runner-${index}.ppm`);
@@ -414,7 +416,7 @@ async function pageOpsTrial({path, workDir, variant}) {
         });
         const large = standalone[1];
         const middle = client[1];
-        if (!large || !middle || client.some(({workerId}) => workerId === undefined)) {
+        if (!large || !middle || client.some(({ workerId }) => workerId === undefined)) {
             throw new Error('PageOps worker lifecycle was not observed');
         }
         return {
@@ -425,7 +427,7 @@ async function pageOpsTrial({path, workDir, variant}) {
                 postMiddleWallMs: client[2]?.wallMs ?? 0,
                 retireAfterRecycle: Number(middle.retired && large.retainedLinearBytes === 0),
             },
-            details: {client, standalone},
+            details: { client, standalone },
         };
     } finally {
         runner.dispose();
@@ -436,7 +438,7 @@ async function pageOpsTrial({path, workDir, variant}) {
 function instantiateWithUnusedImports(module) {
     /** @type {WebAssembly.Imports} */
     const imports = {};
-    for (const {module: namespace, name, kind} of WebAssembly.Module.imports(module)) {
+    for (const { module: namespace, name, kind } of WebAssembly.Module.imports(module)) {
         if (kind !== 'function') {
             throw new Error(`Unexpected import kind in the memory probe: ${kind}`);
         }
@@ -448,7 +450,7 @@ function instantiateWithUnusedImports(module) {
 }
 
 /** @param {ITrial} trial @returns {Promise<ISample>} */
-async function releaseTrial({path, variant}) {
+async function releaseTrial({ path, variant }) {
     if (typeof Reflect.get(globalThis, 'gc') === 'function') {
         throw new Error('The release probe requires natural GC');
     }
@@ -463,9 +465,9 @@ async function releaseTrial({path, variant}) {
         for (let offset = 0; offset < view.length; offset += 4096) {
             view[offset] = 1;
         }
-        return {weak: new WeakRef(memory), linearBytes: view.byteLength};
+        return { weak: new WeakRef(memory), linearBytes: view.byteLength };
     }
-    const {weak, linearBytes} = growAndTouch();
+    const { weak, linearBytes } = growAndTouch();
     const atDrop = process.memoryUsage();
     const start = performance.now();
     /** @type {WebAssembly.Instance | null} */
@@ -478,10 +480,10 @@ async function releaseTrial({path, variant}) {
     const timeline = [];
     for (const targetMs of [50, 250, 1000, 2500, releaseWindowMs - 50, releaseWindowMs]) {
         await delay(Math.max(0, Math.ceil(targetMs - (performance.now() - start))));
-        const {rss, arrayBuffers} = process.memoryUsage();
-        timeline.push({elapsedMs: performance.now() - start, rssBytes: rss, arrayBufferBytes: arrayBuffers});
+        const { rss, arrayBuffers } = process.memoryUsage();
+        timeline.push({ elapsedMs: performance.now() - start, rssBytes: rss, arrayBufferBytes: arrayBuffers });
     }
-    const end = timeline.findLast(({elapsedMs}) => elapsedMs <= releaseWindowMs);
+    const end = timeline.findLast(({ elapsedMs }) => elapsedMs <= releaseWindowMs);
     if (!end) {
         throw new Error('Missing release observation');
     }
@@ -489,12 +491,12 @@ async function releaseTrial({path, variant}) {
     if (retained && retained.exports.memory !== weak.deref()) {
         throw new Error('Retained-memory control lost its instance');
     }
-    const withinWindow = timeline.filter(({elapsedMs}) => elapsedMs <= releaseWindowMs);
+    const withinWindow = timeline.filter(({ elapsedMs }) => elapsedMs <= releaseWindowMs);
     const rssReleasedBytes = atDrop.rss - end.rssBytes;
     const arrayBufferReleasedBytes = atDrop.arrayBuffers - end.arrayBufferBytes;
     const maxReleasedBytes = Math.max(
         0,
-        ...withinWindow.flatMap(({rssBytes, arrayBufferBytes}) => [atDrop.rss - rssBytes, atDrop.arrayBuffers - arrayBufferBytes]),
+        ...withinWindow.flatMap(({ rssBytes, arrayBufferBytes }) => [atDrop.rss - rssBytes, atDrop.arrayBuffers - arrayBufferBytes]),
     );
     return {
         metrics: {
@@ -505,15 +507,15 @@ async function releaseTrial({path, variant}) {
             arrayBufferReleasedBytes,
             releaseFraction: maxReleasedBytes / linearBytes,
         },
-        details: {atDrop, timeline, memoryAliveAtEnd},
+        details: { atDrop, timeline, memoryAliveAtEnd },
     };
 }
 
 /** @param {ITrial} trial @returns {Promise<ISample>} */
-async function cancelTrial({path, requestPath, variant}) {
+async function cancelTrial({ path, requestPath, variant }) {
     const rssBefore = process.memoryUsage.rss();
     const signal = new BigInt64Array(new SharedArrayBuffer(8));
-    const worker = new Worker(scriptUrl, {workerData: {kind: 'cancel', path, requestPath, variant, signal}});
+    const worker = new Worker(scriptUrl, { workerData: { kind: 'cancel', path, requestPath, variant, signal } });
     try {
         let reply = await nextWorkerMessage(worker);
         if (reply.type === 'signal-now') {
@@ -524,14 +526,14 @@ async function cancelTrial({path, requestPath, variant}) {
         if (reply.type !== 'result') {
             throw new Error('Scan Cleanup worker did not report its outcome');
         }
-        return {metrics: {...memoryMetrics(rssBefore), ...reply.metrics}, details: reply.details};
+        return { metrics: { ...memoryMetrics(rssBefore), ...reply.metrics }, details: reply.details };
     } finally {
         await worker.terminate();
     }
 }
 
 /** @param {{path: string, variant: string, requestPath: string, signal: BigInt64Array}} input */
-function cancelWorker({path, variant, requestPath, signal}) {
+function cancelWorker({ path, variant, requestPath, signal }) {
     const module = compile(path);
     const request = readFileSync(requestPath);
     const sentinel = new Error('PW-12a cancellation sentinel');
@@ -563,7 +565,7 @@ function cancelWorker({path, variant, requestPath, signal}) {
                     }
                     if (!announced && stage === (variant === 'decode' ? 1 : 3)) {
                         announced = true;
-                        parentPort?.postMessage({type: 'signal-now'});
+                        parentPort?.postMessage({ type: 'signal-now' });
                     }
                 },
             },
@@ -590,7 +592,7 @@ function cancelWorker({path, variant, requestPath, signal}) {
         }
         const outputSha256 = sha256(new Uint8Array(wasm.memory.buffer, wasm.evb_scan_cleanup_output_ptr(), outputBytes));
         wasm.evb_scan_cleanup_free(pointer, request.length);
-        return {outputBytes, outputSha256, linearHeapBytes: wasm.memory.buffer.byteLength};
+        return { outputBytes, outputSha256, linearHeapBytes: wasm.memory.buffer.byteLength };
     }
     const before = performance.now();
     let normalOutput;
@@ -622,10 +624,13 @@ function cancelWorker({path, variant, requestPath, signal}) {
                   signalToCheckpointMs: Number(seenAt - signalAt) / 1e6,
                   ...(caughtAt === 0n
                       ? {}
-                      : {signalToHostCatchMs: Number(caughtAt - signalAt) / 1e6, checkpointToHostCatchMs: Number(caughtAt - seenAt) / 1e6}),
+                      : {
+                            signalToHostCatchMs: Number(caughtAt - signalAt) / 1e6,
+                            checkpointToHostCatchMs: Number(caughtAt - seenAt) / 1e6,
+                        }),
               }),
     };
-    return {metrics, details: {sameError, failure, announced, canceledCheckpoint, canceledStages, allStages: progressStages, recovery}};
+    return { metrics, details: { sameError, failure, announced, canceledCheckpoint, canceledStages, allStages: progressStages, recovery } };
 }
 
 /** @param {ITrial} trial */
@@ -638,7 +643,7 @@ function runTrial(trial) {
                   '--trace-wasm-compilation-times',
                   ...(trial.variant === 'cache-disabled' ? ['--no-wasm-native-module-cache'] : []),
               ];
-    const env = {...process.env};
+    const env = { ...process.env };
     delete env.NODE_OPTIONS;
     const child = spawnSync(process.execPath, [...flags, scriptPath, '--trial', JSON.stringify(trial)], {
         env,
@@ -668,14 +673,14 @@ function runTrial(trial) {
         throw new Error('V8 emitted no eager WASM compilation trace');
     }
     return {
-        metrics: {nativeModulesCompiled: counts.length, liftoffCompilations: counts.reduce((sum, count) => sum + count, 0)},
-        details: {liftoffCompilationsPerNativeModule: counts, retainedIsolates: 2, flags},
+        metrics: { nativeModulesCompiled: counts.length, liftoffCompilations: counts.reduce((sum, count) => sum + count, 0) },
+        details: { liftoffCompilationsPerNativeModule: counts, retainedIsolates: 2, flags },
     };
 }
 
 /** @param {ITrial} trial */
 async function childMain(trial) {
-    const {kind} = trial;
+    const { kind } = trial;
     switch (kind) {
         case 'compile':
         case 'dedup':
@@ -699,11 +704,11 @@ function workerMain() {
         throw new Error('Benchmark worker requires a parent port');
     }
     if (workerData.kind === 'cancel') {
-        port.postMessage({type: 'result', ...cancelWorker(workerData)});
+        port.postMessage({ type: 'result', ...cancelWorker(workerData) });
         return;
     }
     let module = workerData.sharedModule;
-    const {path, start} = /** @type {{path: string, start: Int32Array | null}} */ (workerData);
+    const { path, start } = /** @type {{path: string, start: Int32Array | null}} */ (workerData);
     function compileIfNeeded() {
         module ??= compile(path);
         port?.postMessage(WebAssembly.Module.exports(module).length);
@@ -728,16 +733,16 @@ function parseCount(value, fallback) {
 }
 
 async function main() {
-    const {values} = parseArgs({
+    const { values } = parseArgs({
         options: {
-            'artifact-dir': {type: 'string'},
-            pins: {type: 'string'},
-            'write-pins': {type: 'string'},
-            samples: {type: 'string'},
-            'lifecycle-samples': {type: 'string'},
-            'cancel-samples': {type: 'string'},
-            only: {type: 'string', multiple: true},
-            help: {type: 'boolean'},
+            'artifact-dir': { type: 'string' },
+            pins: { type: 'string' },
+            'write-pins': { type: 'string' },
+            samples: { type: 'string' },
+            'lifecycle-samples': { type: 'string' },
+            'cancel-samples': { type: 'string' },
+            only: { type: 'string', multiple: true },
+            help: { type: 'boolean' },
         },
     });
     if (values.help) {
@@ -778,17 +783,17 @@ Set ELECTRON_RUN_AS_NODE=1 and invoke the same script with the packaged Electron
             fonts: [],
         };
         if (values['write-pins']) {
-            writeFileSync(values['write-pins'], JSON.stringify(corpus, null, 2) + '\n', {flag: 'wx'});
+            writeFileSync(values['write-pins'], JSON.stringify(corpus, null, 2) + '\n', { flag: 'wx' });
             return;
         }
         assertCorpus(corpus, JSON.parse(readFileSync(values.pins ?? '', 'utf8')));
-        const gitSha = execFileSync('git', ['rev-parse', 'HEAD'], {cwd: root, encoding: 'utf8'}).trim();
-        const context = {gitSha, runtime: runtime(), corpus};
+        const gitSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+        const context = { gitSha, runtime: runtime(), corpus };
         /**
          * @param {string} scenario @param {string} engine @param {string} mode @param {string} variant @param {ISample[]} samples
          */
         const emit = (scenario, engine, mode, variant, samples) => {
-            console.log(JSON.stringify(createReceipt(context, {scenario, artifact: `evb-${engine}.wasm`, mode, variant}, samples)));
+            console.log(JSON.stringify(createReceipt(context, { scenario, artifact: `evb-${engine}.wasm`, mode, variant }, samples)));
         };
         /** @param {string} kind @param {string} variant @param {string} engine */
         const trial = (kind, variant, engine) => {
@@ -821,36 +826,36 @@ Set ELECTRON_RUN_AS_NODE=1 and invoke the same script with the packaged Electron
                     }
                 }
             }
-            for (const [index, {mode, variant}] of variants.entries()) {
+            for (const [index, { mode, variant }] of variants.entries()) {
                 emit(kind, engine, mode, variant, groups[index] ?? []);
             }
         }
         if (only.has('compile')) {
             for (const engine of engines) {
                 alternating('dedup', engine, 1, [
-                    {variant: 'default-cache', mode: 'worker-restart'},
-                    {variant: 'cache-disabled', mode: 'worker-restart'},
+                    { variant: 'default-cache', mode: 'worker-restart' },
+                    { variant: 'cache-disabled', mode: 'worker-restart' },
                 ]);
                 alternating('compile', engine, sampleCount, [
-                    {variant: 'per-worker', mode: 'cold-process'},
-                    {variant: 'shared', mode: 'compiled-module-reuse'},
+                    { variant: 'per-worker', mode: 'cold-process' },
+                    { variant: 'shared', mode: 'compiled-module-reuse' },
                 ]);
             }
         }
         if (only.has('page-ops')) {
             alternating('page-ops', 'pdf-page-ops', lifecycleCount, [
-                {variant: 'large', mode: 'worker-restart'},
-                {variant: 'small-control', mode: 'cold-process'},
+                { variant: 'large', mode: 'worker-restart' },
+                { variant: 'small-control', mode: 'cold-process' },
             ]);
         }
         if (only.has('release')) {
             alternating('release', 'pdf-page-ops', lifecycleCount, [
-                {variant: 'drop', mode: 'cold-process'},
-                {variant: 'hold-control', mode: 'cold-process'},
+                { variant: 'drop', mode: 'cold-process' },
+                { variant: 'hold-control', mode: 'cold-process' },
             ]);
         }
         if (only.has('hash')) {
-            const pairs = Array.from({length: sampleCount}, () => trial('hash', 'sha256', 'pdf-page-ops'));
+            const pairs = Array.from({ length: sampleCount }, () => trial('hash', 'sha256', 'pdf-page-ops'));
             emit(
                 'hash',
                 'pdf-page-ops',
@@ -868,13 +873,13 @@ Set ELECTRON_RUN_AS_NODE=1 and invoke the same script with the packaged Electron
         }
         if (only.has('cancel')) {
             alternating('cancel', 'scan-cleanup', cancelCount, [
-                {variant: 'control', mode: 'cold-process'},
-                {variant: 'decode', mode: 'compiled-module-reuse'},
-                {variant: 'analyze', mode: 'compiled-module-reuse'},
+                { variant: 'control', mode: 'cold-process' },
+                { variant: 'decode', mode: 'compiled-module-reuse' },
+                { variant: 'analyze', mode: 'compiled-module-reuse' },
             ]);
         }
     } finally {
-        rmSync(workDir, {recursive: true, force: true});
+        rmSync(workDir, { recursive: true, force: true });
     }
 }
 

@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {DOCUMENT_FILES_PLATFORM_FEATURE} from '@contracts/documentsPlatformFeature';
+import { describe, expect, it } from 'vitest';
+import { DOCUMENT_FILES_PLATFORM_FEATURE } from '@contracts/documentsPlatformFeature';
 import {
     PDF_OPTIMIZE_MAX_CHANGED_PAGE_NUMBERS,
     PDF_OPTIMIZE_PREVIEW_MAX_BYTES,
@@ -52,15 +52,15 @@ describe('optimize options across IPC', () => {
     const decodeArgs = codec('prepareOptimizedPdfCandidate').decodeArgs;
 
     it.each([
-        {preset: 'ultra'},
-        {preset: 'custom', settings: {colorMode: 'sepia'}},
-        {preset: 'custom', settings: {maxDpi: Number.NaN}},
-        {preset: 'custom', settings: {imageScale: '0.5'}},
-        {preset: 'custom', settings: {jpegQuality: '80'}},
-        {preset: 'custom', settings: {linearize: 1}},
-        {preset: 'custom', settings: {maxDpi: undefined}},
-        {preset: 'custom', settings: {unexpected: true}},
-        {preset: 'custom', settings: null},
+        { preset: 'ultra' },
+        { preset: 'custom', settings: { colorMode: 'sepia' } },
+        { preset: 'custom', settings: { maxDpi: Number.NaN } },
+        { preset: 'custom', settings: { imageScale: '0.5' } },
+        { preset: 'custom', settings: { jpegQuality: '80' } },
+        { preset: 'custom', settings: { linearize: 1 } },
+        { preset: 'custom', settings: { maxDpi: undefined } },
+        { preset: 'custom', settings: { unexpected: true } },
+        { preset: 'custom', settings: null },
     ])('refuses malformed options %#', (options) => {
         expect(accepts(() => decodeArgs(['/tmp/fixture.pdf', options]))).toBe(false);
     });
@@ -70,23 +70,23 @@ describe('optimize candidate results', () => {
     const decodeResult = codec('prepareOptimizedPdfCandidate').decodeResult;
 
     it.each([
-        {outcome: 'ready', validation, ...sizes},
-        {outcome: 'ready', candidateId: '', validation, ...sizes},
-        {outcome: 'ready', candidateId: 'c'.repeat(129), validation, ...sizes},
-        {outcome: 'ready', candidateId: 'candidate-1', validation: null, ...sizes},
-        {outcome: 'saved', validation, ...sizes},
-        {outcome: 'not-smaller', validation: null, ...sizes, preset: 'ultra'},
-        {outcome: 'not-smaller', validation: null, ...sizes, diagnostics: {...diagnostics, replacedPages: -1}},
+        { outcome: 'ready', validation, ...sizes },
+        { outcome: 'ready', candidateId: '', validation, ...sizes },
+        { outcome: 'ready', candidateId: 'c'.repeat(129), validation, ...sizes },
+        { outcome: 'ready', candidateId: 'candidate-1', validation: null, ...sizes },
+        { outcome: 'saved', validation, ...sizes },
+        { outcome: 'not-smaller', validation: null, ...sizes, preset: 'ultra' },
+        { outcome: 'not-smaller', validation: null, ...sizes, diagnostics: { ...diagnostics, replacedPages: -1 } },
         {
             outcome: 'not-smaller',
             validation: null,
             ...sizes,
             diagnostics: {
                 ...diagnostics,
-                changedPageNumbers: Array.from({length: PDF_OPTIMIZE_MAX_CHANGED_PAGE_NUMBERS + 1}, (_, index) => index + 1),
+                changedPageNumbers: Array.from({ length: PDF_OPTIMIZE_MAX_CHANGED_PAGE_NUMBERS + 1 }, (_, index) => index + 1),
             },
         },
-        {outcome: 'not-smaller', validation: null, ...sizes, diagnostics: {...diagnostics, changedPageNumbers: [0]}},
+        { outcome: 'not-smaller', validation: null, ...sizes, diagnostics: { ...diagnostics, changedPageNumbers: [0] } },
     ])('refuses a malformed candidate result %#', (result) => {
         expect(accepts(() => decodeResult(result))).toBe(false);
     });
@@ -104,10 +104,10 @@ describe('optimize inspection, save, discard, cancel and preview', () => {
         expect(cancel.decodeArgs([args[2]])).toEqual([args[2]]);
         expect(accepts(() => cancel.decodeArgs([args[2], args[0]]))).toBe(false);
 
-        const sample = {pageNumber: 2, dpi: 96, width: 768, height: 512, png: new Uint8Array(8)};
+        const sample = { pageNumber: 2, dpi: 96, width: 768, height: 512, png: new Uint8Array(8) };
         expect(capture.decodeResult(sample)).toEqual(sample);
-        expect(accepts(() => capture.decodeResult({...sample, width: 769}))).toBe(false);
-        expect(accepts(() => capture.decodeResult({...sample, png: new Uint8Array(PDF_OPTIMIZE_PREVIEW_MAX_BYTES + 1)}))).toBe(false);
+        expect(accepts(() => capture.decodeResult({ ...sample, width: 769 }))).toBe(false);
+        expect(accepts(() => capture.decodeResult({ ...sample, png: new Uint8Array(PDF_OPTIMIZE_PREVIEW_MAX_BYTES + 1) }))).toBe(false);
     });
 
     it('bounds a preview pair by dimension and total bytes', () => {
@@ -121,9 +121,9 @@ describe('optimize inspection, save, discard, cancel and preview', () => {
         };
         expect(decode(pair)).toEqual(pair);
         expect(decode(null)).toBeNull();
-        expect(accepts(() => decode({...pair, width: PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION + 1}))).toBe(false);
-        expect(accepts(() => decode({...pair, height: 0}))).toBe(false);
-        expect(accepts(() => decode({...pair, optimizedPng: [1, 2]}))).toBe(false);
+        expect(accepts(() => decode({ ...pair, width: PDF_OPTIMIZE_PREVIEW_MAX_DIMENSION + 1 }))).toBe(false);
+        expect(accepts(() => decode({ ...pair, height: 0 }))).toBe(false);
+        expect(accepts(() => decode({ ...pair, optimizedPng: [1, 2] }))).toBe(false);
         expect(
             accepts(() =>
                 decode({

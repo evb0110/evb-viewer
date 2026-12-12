@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {validateWordLossReport} from '@scripts/scan-cleanup-regress.mjs';
+import { describe, expect, it } from 'vitest';
+import { validateWordLossReport } from '@scripts/scan-cleanup-regress.mjs';
 
 describe('scan cleanup invented-ink baseline coverage', () => {
     const row = (page: number) => ({
@@ -20,7 +20,7 @@ describe('scan cleanup invented-ink baseline coverage', () => {
         },
     };
     const report = () => ({
-        stampVerification: {status: 'valid'},
+        stampVerification: { status: 'valid' },
         pages: [row(1), row(2)],
         summary: {
             auditCoverageComplete: true,
@@ -44,7 +44,7 @@ describe('scan cleanup invented-ink baseline coverage', () => {
             broken.pages[0]!.status = 'skipped';
             broken.summary.auditCoverageComplete = false;
         } else if (defect === 'suppressed') {
-            Object.assign(broken.pages[0]!, {comparisonSuppressed: 'unreliable-alignment'});
+            Object.assign(broken.pages[0]!, { comparisonSuppressed: 'unreliable-alignment' });
             Object.assign(broken.summary, {
                 suppressedCount: 1,
                 suppressedPages: [1],

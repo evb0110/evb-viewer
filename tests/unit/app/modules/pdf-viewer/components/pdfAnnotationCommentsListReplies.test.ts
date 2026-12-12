@@ -2,11 +2,11 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {nextTick, ref} from 'vue';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import {requireEpochMs} from '@contracts/timestamps';
-import {mountAnnotationCommentsList, unmountAnnotationCommentsLists} from '@tests/helpers/pdfAnnotationCommentsListHarness';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { nextTick, ref } from 'vue';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import { requireEpochMs } from '@contracts/timestamps';
+import { mountAnnotationCommentsList, unmountAnnotationCommentsLists } from '@tests/helpers/pdfAnnotationCommentsListHarness';
 const selectedLocale = ref('en');
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
@@ -76,7 +76,7 @@ describe('PdfAnnotationCommentsList foreign note replies', () => {
                 state,
                 stateModel,
             });
-            const {events, host} = mountAnnotationCommentsList({comments: [comment]});
+            const { events, host } = mountAnnotationCommentsList({ comments: [comment] });
             await nextTick();
             const row = host.querySelector<HTMLElement>('.note-item');
 

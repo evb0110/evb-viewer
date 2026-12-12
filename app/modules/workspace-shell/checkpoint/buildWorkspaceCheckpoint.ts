@@ -1,12 +1,12 @@
-import type {Ref} from 'vue';
-import type {TTabId} from '@contracts/windowTabs';
-import type {IEditorPaneState, TEditorLayoutNode} from '@contracts/editorPanes';
-import type {IWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
-import {createEpochMs} from '@contracts/timestamps';
-import type {ITab} from '@app/types/tabs';
-import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
-import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {buildAgentWorkspaceSnapshot} from '@app/modules/workspace-shell/agent/buildAgentWorkspaceSnapshot';
+import type { Ref } from 'vue';
+import type { TTabId } from '@contracts/windowTabs';
+import type { IEditorPaneState, TEditorLayoutNode } from '@contracts/editorPanes';
+import type { IWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
+import { createEpochMs } from '@contracts/timestamps';
+import type { ITab } from '@app/types/tabs';
+import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
+import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { buildAgentWorkspaceSnapshot } from '@app/modules/workspace-shell/agent/buildAgentWorkspaceSnapshot';
 
 interface IBuildWorkspaceCheckpointOptions {
     panes: Ref<IEditorPaneState[]>;
@@ -96,7 +96,7 @@ export function buildWorkspaceCheckpoint(options: IBuildWorkspaceCheckpointOptio
                 fileName: snapshot.fileName,
                 sourceRef: documentRefs.sourceRef ?? snapshot.originalPath ?? null,
                 workingCopyRef: documentRefs.workingCopyRef,
-                ...(linkedToTabId ? {linkedToTabId} : {}),
+                ...(linkedToTabId ? { linkedToTabId } : {}),
                 requiresSaveAsOnFirstSave: documentRefs.requiresSaveAsOnFirstSave,
                 isDirty: snapshot.isDirty,
                 isDjvu: snapshot.isDjvu,

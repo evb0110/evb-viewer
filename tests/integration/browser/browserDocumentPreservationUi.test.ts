@@ -1,14 +1,14 @@
-import {createHash} from 'node:crypto';
-import {readFileSync, writeFileSync, mkdirSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {PDFDocument, PDFDict, PDFHexString, PDFName, PDFArray, PDFString} from 'pdf-lib';
-import {spawnSync} from 'node:child_process';
-import {build} from 'esbuild';
-import type {Page} from 'playwright';
-import {createPdfConformanceFixture} from '@tests/helpers/createPdfConformanceFixture';
-import type {createFileSystemFileHandle as createFixtureFileHandle} from '@tests/unit/app/platform/browserPlatformTestDoubles';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { PDFDocument, PDFDict, PDFHexString, PDFName, PDFArray, PDFString } from 'pdf-lib';
+import { spawnSync } from 'node:child_process';
+import { build } from 'esbuild';
+import type { Page } from 'playwright';
+import { createPdfConformanceFixture } from '@tests/helpers/createPdfConformanceFixture';
+import type { createFileSystemFileHandle as createFixtureFileHandle } from '@tests/unit/app/platform/browserPlatformTestDoubles';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
 import {
     openPdfFromChooser,
     lifecycle,
@@ -28,7 +28,7 @@ describe('browser document lifecycle UI', () => {
         const source = readFileSync(resolve('tests/fixtures/electron/pdf-preservation/signed.pdf'));
         const evidence = resolve('.devkit/fixes16/evidence/signed-browser');
         beforeAll(async () => {
-            mkdirSync(evidence, {recursive: true});
+            mkdirSync(evidence, { recursive: true });
             original = await PDFDocument.load(source);
             const signature = original.context
                 .enumerateIndirectObjects()
@@ -68,14 +68,14 @@ describe('browser document lifecycle UI', () => {
                         '-out',
                         resolve(evidence, `${label}.verified.bin`),
                     ],
-                    {encoding: 'utf8'},
+                    { encoding: 'utf8' },
                 );
                 writeFileSync(resolve(evidence, `${label}.cms.log`), result.stderr);
                 expect(result.status, `${label}: ${result.stderr}`).toBe(0);
             };
             verify(source, 'original');
 
-            const context = await lifecycle.browser.newContext({acceptDownloads: true});
+            const context = await lifecycle.browser.newContext({ acceptDownloads: true });
             page = await context.newPage();
             await openPdfFromChooser(page, {
                 name: 'signed.pdf',
@@ -134,7 +134,7 @@ describe('browser document lifecycle UI', () => {
         },
     ] as const)(
         'signature-field Save after a page edit ($kind, $paddingBytes bytes padding, pending labels $pendingPageLabels)',
-        ({kind, paddingBytes, pendingPageLabels}) => {
+        ({ kind, paddingBytes, pendingPageLabels }) => {
             let fixture:
                 | {
                       page: Page;
@@ -154,7 +154,7 @@ describe('browser document lifecycle UI', () => {
                     },
                 });
                 const page = await context.newPage();
-                const bytes = await createPdfConformanceFixture(kind, {padding: paddingBytes ? new Uint8Array(paddingBytes) : undefined});
+                const bytes = await createPdfConformanceFixture(kind, { padding: paddingBytes ? new Uint8Array(paddingBytes) : undefined });
                 fixture = {
                     page,
                     bytes,
@@ -163,19 +163,19 @@ describe('browser document lifecycle UI', () => {
                     expect(bytes.byteLength).toBeGreaterThan(24 * 1024 * 1024);
                 }
                 if (evidence) {
-                    mkdirSync(evidence, {recursive: true});
+                    mkdirSync(evidence, { recursive: true });
                     writeFileSync(resolve(evidence, 'source.pdf'), bytes);
                     page.on('console', (message) => {
-                        writeFileSync(resolve(evidence, 'console.log'), `${message.type()}: ${message.text()}\n`, {flag: 'a'});
+                        writeFileSync(resolve(evidence, 'console.log'), `${message.type()}: ${message.text()}\n`, { flag: 'a' });
                     });
                     page.on('pageerror', (error) => {
-                        writeFileSync(resolve(evidence, 'console.log'), `pageerror: ${error.message}\n`, {flag: 'a'});
+                        writeFileSync(resolve(evidence, 'console.log'), `pageerror: ${error.message}\n`, { flag: 'a' });
                     });
                 }
                 await page.addInitScript(() => {
                     Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
                 });
-                await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+                await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
                 await waitForOpenFileReady(page);
                 // Seed real OPFS files through a binary response, avoiding a large
                 // JSON number array over CDP. Only picker handles are substituted.
@@ -198,7 +198,7 @@ describe('browser document lifecycle UI', () => {
                     tsconfig: resolve(process.cwd(), 'tsconfig.json'),
                     write: false,
                 });
-                await page.addScriptTag({content: doublesBundle.outputFiles[0]!.text});
+                await page.addScriptTag({ content: doublesBundle.outputFiles[0]!.text });
                 await page.evaluate(() => {
                     const doubles = Reflect.get(window, '__evbBrowserPlatformTestDoubles') as {
                         createFileSystemFileHandle: typeof createFixtureFileHandle;
@@ -208,8 +208,8 @@ describe('browser document lifecycle UI', () => {
                 await page.evaluate(async (fixtureUrl) => {
                     const createFileSystemFileHandle = Reflect.get(window, '__createSignatureFileHandle') as typeof createFixtureFileHandle;
                     const directory = await navigator.storage.getDirectory();
-                    const original = await directory.getFileHandle('original.pdf', {create: true});
-                    const destination = await directory.getFileHandle('signed-copy.pdf', {create: true});
+                    const original = await directory.getFileHandle('original.pdf', { create: true });
+                    const destination = await directory.getFileHandle('signed-copy.pdf', { create: true });
                     const writable = await original.createWritable();
                     await writable.write(await (await fetch(fixtureUrl)).arrayBuffer());
                     await writable.close();
@@ -226,7 +226,7 @@ describe('browser document lifecycle UI', () => {
                                 },
                                 isSameEntry: async (other: FileSystemHandle): Promise<boolean> => other === handle,
                             }),
-                            {createWritable: () => fileHandle.createWritable()},
+                            { createWritable: () => fileHandle.createWritable() },
                         );
                         return handle;
                     };
@@ -262,7 +262,7 @@ describe('browser document lifecycle UI', () => {
                     if (!fixture) {
                         throw new Error(`Missing signature fixture: ${kind}`);
                     }
-                    const {page, bytes} = fixture;
+                    const { page, bytes } = fixture;
                     const readFile = async (name: string) =>
                         Buffer.from(
                             await page.evaluate(async (name) => {
@@ -302,7 +302,7 @@ describe('browser document lifecycle UI', () => {
                             await disclosure.click();
                         }
                         await page.locator('#page-label-prefix-input').fill('Signed-');
-                        await page.getByRole('button', {name: 'Apply numbering', exact: true}).click();
+                        await page.getByRole('button', { name: 'Apply numbering', exact: true }).click();
                         await expect
                             .poll(() => page.locator('[data-thumbnail-page="1"] [data-document-thumbnail-label]').innerText())
                             .toContain('Signed-1');
@@ -330,7 +330,7 @@ describe('browser document lifecycle UI', () => {
                     await page.waitForFunction(() => {
                         const api = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi;
                         return (
-                            api.readActiveWorkspaceStateValues?.<{isPageOperationInProgress: boolean}>(['isPageOperationInProgress'])
+                            api.readActiveWorkspaceStateValues?.<{ isPageOperationInProgress: boolean }>(['isPageOperationInProgress'])
                                 .isPageOperationInProgress === false
                         );
                     });
@@ -378,7 +378,7 @@ describe('browser document lifecycle UI', () => {
                         writeFileSync(resolve(evidence, 'result.json'), JSON.stringify(result, null, 2));
                         writeFileSync(resolve(evidence, 'original-after-save.pdf'), original);
                         writeFileSync(resolve(evidence, 'destination.pdf'), destination);
-                        await page.screenshot({path: resolve(evidence, 'after-save.png')});
+                        await page.screenshot({ path: resolve(evidence, 'after-save.png') });
                     }
                     expect(pickerRequests, `${kind}: Save As picker requests`).toBe(signed ? 1 : 0);
                     expect(rewritten, `${kind}: original file rewritten`).toBe(!signed);
@@ -409,7 +409,7 @@ describe('browser document lifecycle UI', () => {
                         )
                         .toBe(!pendingPageLabels);
                     if (evidence) {
-                        await reopened.screenshot({path: resolve(evidence, 'reopened.png')});
+                        await reopened.screenshot({ path: resolve(evidence, 'reopened.png') });
                     }
                     await reopened.close();
                 },

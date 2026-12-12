@@ -1,12 +1,12 @@
-import type {ElementHandle, Page} from 'puppeteer-core';
-import {resolve} from 'node:path';
-import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
-import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
-import type {IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {delay} from 'es-toolkit/promise';
-import {collectDocumentOpenDiagnostics} from '@tests/e2e/electron/helpers/collectDocumentOpenDiagnostics';
-import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {DEFAULT_TIMEOUT_MS, waitForActiveWorkspaceHost} from '@tests/e2e/electron/helpers/viewerDom';
+import type { ElementHandle, Page } from 'puppeteer-core';
+import { resolve } from 'node:path';
+import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
+import type { IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { delay } from 'es-toolkit/promise';
+import { collectDocumentOpenDiagnostics } from '@tests/e2e/electron/helpers/collectDocumentOpenDiagnostics';
+import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { DEFAULT_TIMEOUT_MS, waitForActiveWorkspaceHost } from '@tests/e2e/electron/helpers/viewerDom';
 import {
     callWorkspaceCommand,
     getLatestAutomationEventId,
@@ -14,9 +14,9 @@ import {
     installWorkspaceExposeProbe,
     waitForAutomationEvent,
 } from '@tests/e2e/electron/helpers/workspaceExpose';
-import {readToolbarPageIndicator, waitForToolbarPageIndicator} from '@tests/e2e/electron/helpers/toolbarPageIndicator';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {runWithElectronE2EDeadline, type IElectronE2EDeadlineOptions} from '@tests/e2e/electron/helpers/electronE2ESessionFailure';
+import { readToolbarPageIndicator, waitForToolbarPageIndicator } from '@tests/e2e/electron/helpers/toolbarPageIndicator';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { runWithElectronE2EDeadline, type IElectronE2EDeadlineOptions } from '@tests/e2e/electron/helpers/electronE2ESessionFailure';
 
 const TOOLBAR_ACTION_ICON_HINTS: Record<string, string[]> = {
     'Toggle Sidebar': ['.i-ph-sidebar-simple', '.iconify.i-ph-sidebar-simple'],
@@ -33,7 +33,7 @@ const TOOLBAR_ACTION_ICON_HINTS: Record<string, string[]> = {
 
 interface IAutomationFileOpenGrantApi {
     __allowRendererFileOpenForAutomation?: (value: string) => Promise<boolean>;
-    electronAPI?: {documents?: {recentFiles?: {add?: (value: string) => Promise<void>}}};
+    electronAPI?: { documents?: { recentFiles?: { add?: (value: string) => Promise<void> } } };
 }
 
 class DirectDocumentOpenRejectedError extends Error {}
@@ -99,8 +99,8 @@ async function waitForRendererBindings(page: Page, timeoutMs = DEFAULT_TIMEOUT_M
             lastState = await evaluateInPage(page, () => {
                 const nuxtRoot = document.querySelector('#__nuxt');
                 return {
-                    electronAPI: typeof (window as IE2EWindow & {electronAPI?: unknown}).electronAPI,
-                    openFileDirect: typeof (window as IE2EWindow & {__openFileDirect?: unknown}).__openFileDirect,
+                    electronAPI: typeof (window as IE2EWindow & { electronAPI?: unknown }).electronAPI,
+                    openFileDirect: typeof (window as IE2EWindow & { __openFileDirect?: unknown }).__openFileDirect,
                     nuxtRootChildren: nuxtRoot?.children.length ?? 0,
                     url: window.location.href,
                 };
@@ -129,13 +129,13 @@ export async function waitForActiveDocumentSource(page: Page, path: string, time
     await installWorkspaceExposeProbe(page);
     await waitForFunctionInPage(
         page,
-        (payload: {path: string}) => {
+        (payload: { path: string }) => {
             const normalize = (value: unknown) => (typeof value === 'string' ? value.replace(/\\/gu, '/').toLowerCase() : '');
             const requestedPath = normalize(payload.path);
             const api = (
                 window as IE2EWindow & {
                     __evbTestApi?: {
-                        collectWorkspaceDebugState?: () => {activeWorkspaceState?: Record<string, unknown>};
+                        collectWorkspaceDebugState?: () => { activeWorkspaceState?: Record<string, unknown> };
                         readActiveWorkspaceStateValues?: (propertyNames: string[]) => Record<string, unknown>;
                     };
                 }
@@ -146,8 +146,8 @@ export async function waitForActiveDocumentSource(page: Page, path: string, time
             const candidates = [activeState.originalPath, activeState.pendingDocumentPath];
             return candidates.some((candidate) => normalize(candidate) === requestedPath);
         },
-        {timeout: timeoutMs},
-        {path: sourcePath},
+        { timeout: timeoutMs },
+        { path: sourcePath },
     );
 }
 
@@ -229,7 +229,7 @@ export async function waitForPdfLoaded(page: Page, timeoutMs = DEFAULT_TIMEOUT_M
                     return Boolean(canvas && canvas.width > 0 && canvas.height > 0);
                 });
             },
-            {timeout: timeoutMs},
+            { timeout: timeoutMs },
         );
 
         await waitForViewerInteractive(page, timeoutMs);
@@ -315,7 +315,7 @@ export async function waitForDjvuLoaded(page: Page, timeoutMs = DEFAULT_TIMEOUT_
                     );
                 });
             },
-            {timeout: timeoutMs},
+            { timeout: timeoutMs },
         );
     });
 }
@@ -354,7 +354,7 @@ async function openPathInApp(
                             activeTabId.length > 0
                         );
                     },
-                    {timeout: remainingMs},
+                    { timeout: remainingMs },
                 );
                 // The app keys native documents by their canonical file lookup,
                 // while a closing workspace can outlive its tab in the renderer.
@@ -373,7 +373,7 @@ async function openPathInApp(
                     ) {
                         return null;
                     }
-                    return api.readActiveWorkspaceStateValues<{originalPath: string | null}>(['originalPath']).originalPath;
+                    return api.readActiveWorkspaceStateValues<{ originalPath: string | null }>(['originalPath']).originalPath;
                 });
                 if (activeSource && normalizePathForLookup(activeSource) === normalizePathForLookup(sourcePath)) {
                     await waitForLoaded(page, remainingMs);
@@ -391,7 +391,7 @@ async function openPathInApp(
                             }
 
                             const openFileDirect = (
-                                window as typeof globalThis & IE2EWindow & {__openFileDirect?: (value: string) => Promise<boolean>}
+                                window as typeof globalThis & IE2EWindow & { __openFileDirect?: (value: string) => Promise<boolean> }
                             ).__openFileDirect;
                             if (typeof openFileDirect !== 'function') {
                                 return false;
@@ -474,7 +474,7 @@ export async function triggerOpenPathInApp(page: Page, path: string, timeoutMs =
                         }
 
                         const openFileDirect = (
-                            window as typeof globalThis & IE2EWindow & {__openFileDirect?: (value: string) => Promise<boolean>}
+                            window as typeof globalThis & IE2EWindow & { __openFileDirect?: (value: string) => Promise<boolean> }
                         ).__openFileDirect;
                         if (typeof openFileDirect !== 'function') {
                             return false;
@@ -521,7 +521,7 @@ export async function setRememberPlaceAsUser(session: IElectronE2ESession, enabl
         (element) => (element as HTMLElement).dataset.tabId!,
     );
     await clickAsUser(session.page, 'button[aria-label="Settings"]');
-    await session.page.waitForSelector('#settings-remember-document-view', {visible: true});
+    await session.page.waitForSelector('#settings-remember-document-view', { visible: true });
     const checked = await session.page.$eval(
         '#settings-remember-document-view',
         (element) => element.getAttribute('aria-checked') === 'true',
@@ -535,7 +535,7 @@ export async function setRememberPlaceAsUser(session: IElectronE2ESession, enabl
             const api = (window as IE2EWindow).electronAPI;
             return (await api?.settings.get())?.rememberDocumentView === expected;
         },
-        {timeout: 15_000},
+        { timeout: 15_000 },
         enabled,
     );
     await clickAsUser(session.page, '.editor-pane.is-active .start-rail nav[aria-label="Start"] button');
@@ -548,7 +548,7 @@ export async function setTabMemoryPolicyForE2E(page: Page, policy: 'conservative
         await evaluateInPage(
             page,
             async (policy: 'conservative' | 'aggressive') => {
-                const setter = (window as IE2EWindow & {__setTabMemoryPolicyForE2E?: (policy: 'conservative' | 'aggressive') => void})
+                const setter = (window as IE2EWindow & { __setTabMemoryPolicyForE2E?: (policy: 'conservative' | 'aggressive') => void })
                     .__setTabMemoryPolicyForE2E;
                 if (typeof setter !== 'function') {
                     throw new Error('Tab memory policy automation hook is not available');
@@ -561,11 +561,12 @@ export async function setTabMemoryPolicyForE2E(page: Page, policy: 'conservative
     await waitForFunctionInPage(
         page,
         (policy: 'conservative' | 'aggressive') => {
-            const settingsApi = (window as IE2EWindow & {electronAPI?: {settings?: {get?: () => Promise<{tabMemoryPolicy?: string}>}}})
-                .electronAPI?.settings;
+            const settingsApi = (
+                window as IE2EWindow & { electronAPI?: { settings?: { get?: () => Promise<{ tabMemoryPolicy?: string }> } } }
+            ).electronAPI?.settings;
             return settingsApi?.get?.().then((settings) => settings.tabMemoryPolicy === policy) ?? false;
         },
-        {timeout: timeoutMs},
+        { timeout: timeoutMs },
         policy,
     );
 }
@@ -615,7 +616,7 @@ export async function waitForViewerInteractive(page: Page, timeoutMs = DEFAULT_T
                 (chassisViewport?.dataset.openSurfacePhase === 'ready' && chassis.dataset.openSurfacePresentation === 'committed')
             );
         },
-        {timeout: timeoutMs},
+        { timeout: timeoutMs },
     );
 }
 
@@ -645,7 +646,7 @@ const TOOLBAR_APP_MENU: IToolbarMenuSelectors = {
  * Self-contained page function: it runs in the page on every poll, so a
  * toolbar that re-renders is searched again rather than through a stale node.
  */
-function findEnabledInlineToolbarButton(args: IToolbarActionQuery & {markDisabled: boolean}) {
+function findEnabledInlineToolbarButton(args: IToolbarActionQuery & { markDisabled: boolean }) {
     const candidates = Array.from(document.querySelectorAll<HTMLButtonElement>('button[aria-label]')).filter((button) => {
         const ariaLabel = button.getAttribute('aria-label')?.trim() ?? '';
         const matches =
@@ -726,10 +727,10 @@ async function findToolbarMenuTrigger(page: Page) {
 }
 
 async function clickToolbarActionInMenu(page: Page, query: IToolbarActionQuery, menu: IToolbarMenuSelectors) {
-    await page.waitForSelector(menu.menu, {timeout: 4_000});
+    await page.waitForSelector(menu.menu, { timeout: 4_000 });
     await clickFoundAsUser(
         page,
-        (args: IToolbarActionQuery & {menu: IToolbarMenuSelectors}) =>
+        (args: IToolbarActionQuery & { menu: IToolbarMenuSelectors }) =>
             Array.from(document.querySelectorAll<HTMLElement>(`${args.menu.menu} ${args.menu.item}`)).find((item) => {
                 const text = (item.querySelector(args.menu.label)?.textContent ?? '').trim();
                 const rect = item.getBoundingClientRect();
@@ -763,7 +764,7 @@ async function clickToolbarActionInMenu(page: Page, query: IToolbarActionQuery, 
             const style = window.getComputedStyle(element);
             return style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity || '1') === 0;
         },
-        {timeout: 4_000},
+        { timeout: 4_000 },
         menu.menu,
     );
 }
@@ -804,7 +805,7 @@ export async function clickVisibleToolbarButton(page: Page, ariaLabel: string) {
         throw new Error(`Visible toolbar button not found: ${ariaLabel}`);
     }
     try {
-        await clickAsUser(page, trigger.element, {timeoutMs: 4_000});
+        await clickAsUser(page, trigger.element, { timeoutMs: 4_000 });
     } finally {
         await trigger.element.dispose();
     }
@@ -894,7 +895,7 @@ export async function ensureSidebarOpen(page: Page, timeoutMs = DEFAULT_TIMEOUT_
                 Boolean(wrapperRect && wrapperRect.right >= rect.right - 1)
             );
         },
-        {timeout: timeoutMs},
+        { timeout: timeoutMs },
     );
 }
 
@@ -922,7 +923,7 @@ export async function openDocumentSidebarTab(page: Page, label: string, timeoutM
                 return tabLabel.includes(normalized) && (tab.getAttribute('aria-selected') === 'true' || tab.dataset.state === 'active');
             });
         },
-        {timeout: timeoutMs},
+        { timeout: timeoutMs },
         label,
     );
 }
@@ -1111,7 +1112,7 @@ export async function setupScrollToPage(page: Page, pageNumber: number) {
         }
 
         viewer.scrollTop = Math.max(0, pageEl.offsetTop - 16);
-        viewer.dispatchEvent(new Event('scroll', {bubbles: true}));
+        viewer.dispatchEvent(new Event('scroll', { bubbles: true }));
         return true;
     }, pageNumber);
 
@@ -1162,13 +1163,13 @@ export async function goToPageViaToolbar(page: Page, pageNumber: number) {
 
         await page.mouse.click(displayPoint.x, displayPoint.y);
         try {
-            await page.waitForSelector('.page-controls-inline-input', {timeout: 2_000});
+            await page.waitForSelector('.page-controls-inline-input', { timeout: 2_000 });
         } catch {
             lastFailure = 'clicking the page control did not open the inline editor';
             continue;
         }
 
-        await clickAsUser(page, '.page-controls-inline-input', {count: 3});
+        await clickAsUser(page, '.page-controls-inline-input', { count: 3 });
         await page.keyboard.type(String(pageNumber));
         await page.keyboard.press('Enter');
         await waitForToolbarCurrentPage(page, pageNumber);
@@ -1193,7 +1194,7 @@ export async function getToolbarCurrentPage(page: Page) {
  * checking the screen without knowing it.
  */
 export async function waitForToolbarCurrentPage(page: Page, expectedPage: number, timeoutMs = DEFAULT_TIMEOUT_MS) {
-    await waitForToolbarPageIndicator(page, expectedPage, {timeoutMs});
+    await waitForToolbarPageIndicator(page, expectedPage, { timeoutMs });
 }
 
 export async function saveViaWindowHandle(page: Page, timeoutMs = DEFAULT_TIMEOUT_MS) {
@@ -1202,7 +1203,7 @@ export async function saveViaWindowHandle(page: Page, timeoutMs = DEFAULT_TIMEOU
     const saved = workspaceSave.called
         ? workspaceSave.value === true
         : await page.evaluate(async () => {
-              const save = (window as IE2EWindow & {__handleSave?: () => Promise<unknown>}).__handleSave;
+              const save = (window as IE2EWindow & { __handleSave?: () => Promise<unknown> }).__handleSave;
               if (typeof save !== 'function') {
                   return false;
               }
@@ -1253,7 +1254,7 @@ async function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal | unde
     let handleAbort: (() => void) | undefined;
     const aborted = new Promise<never>((_, reject) => {
         handleAbort = () => reject(signal.reason ?? new Error('Visible toolbar save was aborted'));
-        signal.addEventListener('abort', handleAbort, {once: true});
+        signal.addEventListener('abort', handleAbort, { once: true });
     });
     try {
         return await Promise.race([promise, aborted]);
@@ -1270,7 +1271,7 @@ export async function saveViaVisibleToolbar(
     expectedPath?: string,
     options: ISaveViaVisibleToolbarOptions = {},
 ) {
-    const {signal} = options;
+    const { signal } = options;
     throwIfAborted(signal);
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -1301,7 +1302,7 @@ export async function saveViaVisibleToolbar(
             const event = await awaitWithAbort(
                 waitForAutomationEvent(page, 'save-committed', {
                     afterEventId: baselineEventId,
-                    ...(expectedPath ? {path: expectedPath} : {}),
+                    ...(expectedPath ? { path: expectedPath } : {}),
                     timeoutMs,
                 }),
                 signal,
@@ -1327,11 +1328,11 @@ export function saveViaVisibleToolbarWithDeadline(
     expectedPath?: string,
     options: ISaveViaVisibleToolbarDeadlineOptions = {},
 ) {
-    const {label = 'Visible toolbar save', ...deadlineOptions} = options;
+    const { label = 'Visible toolbar save', ...deadlineOptions } = options;
     return runWithElectronE2EDeadline(
         label,
         timeoutMs,
-        (signal) => saveViaVisibleToolbar(page, timeoutMs, expectedPath, {signal}),
+        (signal) => saveViaVisibleToolbar(page, timeoutMs, expectedPath, { signal }),
         deadlineOptions,
     );
 }

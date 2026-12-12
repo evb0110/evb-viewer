@@ -1,7 +1,7 @@
-import {mkdirSync, mkdtempSync, realpathSync as realFsRealpathSync, rmSync, symlinkSync, writeFileSync, type BigIntStats} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join, win32} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { mkdirSync, mkdtempSync, realpathSync as realFsRealpathSync, rmSync, symlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, win32 } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 interface IFakeWindowsEntry {
     name: string;
@@ -55,12 +55,12 @@ function makeBigIntStats(fields: {
 }
 
 const fakeWinFs = vi.hoisted(() => {
-    const splitWindowsPath = (inputPath: string): {root: string; segments: string[]} | null => {
+    const splitWindowsPath = (inputPath: string): { root: string; segments: string[] } | null => {
         const resolved = win32.resolve(inputPath);
         if (/^[a-zA-Z]:\\/u.test(resolved)) {
             const root = `${resolved[0]!.toUpperCase()}:\\`;
             const rest = resolved.slice(3);
-            return {root, segments: rest ? rest.split('\\').filter(Boolean) : []};
+            return { root, segments: rest ? rest.split('\\').filter(Boolean) : [] };
         }
         if (resolved.startsWith('\\\\')) {
             const parts = resolved.slice(2).split('\\').filter(Boolean);
@@ -281,7 +281,7 @@ vi.mock('node:fs', async (importOriginal) => {
                     return null;
                 }
                 const entry = snapshot[cursor++]!;
-                return {name: entry.name};
+                return { name: entry.name };
             },
             closeSync: () => undefined,
         };
@@ -321,8 +321,8 @@ vi.mock('node:fs', async (importOriginal) => {
     };
 });
 
-const {normalizePathForLookup, resetWindowsPathLookupCacheForTests} = await import('@electron/file-access/normalizePathForLookup');
-const {withOriginalPathMutationLock} = await import('@electron/file-access/withOriginalPathMutationLock');
+const { normalizePathForLookup, resetWindowsPathLookupCacheForTests } = await import('@electron/file-access/normalizePathForLookup');
+const { withOriginalPathMutationLock } = await import('@electron/file-access/withOriginalPathMutationLock');
 
 function addFakeDirectory(options: {
     path: string;
@@ -333,7 +333,7 @@ function addFakeDirectory(options: {
     ctimeNs?: bigint;
     mtimeNs?: bigint;
     listErrorCode?: string;
-    entries?: Array<Partial<IFakeWindowsEntry> & {name: string}>;
+    entries?: Array<Partial<IFakeWindowsEntry> & { name: string }>;
 }): IFakeWindowsDirectory {
     const dev = options.dev ?? 100n;
     const baseIno = options.ino ?? BigInt(10_000 + fakeWinFs.directories.size * 1_000);
@@ -348,7 +348,7 @@ function addFakeDirectory(options: {
         birthtimeNs,
         ctimeNs,
         mtimeNs,
-        ...(options.listErrorCode ? {listErrorCode: options.listErrorCode} : {}),
+        ...(options.listErrorCode ? { listErrorCode: options.listErrorCode } : {}),
         entries: (options.entries ?? []).map((entry, index) => ({
             name: entry.name,
             dev: entry.dev ?? dev,
@@ -382,7 +382,7 @@ describe('normalizePathForLookup (Windows fast sync probe & LRU cache)', () => {
         addFakeDirectory({
             path: 'C:\\Users\\Alice\\Docs',
             caseSensitive: false,
-            entries: [{name: 'Report.pdf'}],
+            entries: [{ name: 'Report.pdf' }],
         });
 
         expect(normalizePathForLookup('C:\\Users\\Alice\\Docs\\Report.pdf')).toBe('C:\\Users\\Alice\\Docs\\report.pdf');
@@ -396,19 +396,19 @@ describe('normalizePathForLookup (Windows fast sync probe & LRU cache)', () => {
             path: 'C:\\CS',
             caseSensitive: true,
             entries: [
-                {name: 'A', kind: 'dir'},
-                {name: 'a', kind: 'dir'},
+                { name: 'A', kind: 'dir' },
+                { name: 'a', kind: 'dir' },
             ],
         });
         addFakeDirectory({
             path: 'C:\\CS\\A\\Docs',
             caseSensitive: false,
-            entries: [{name: 'Report.pdf', ino: 101n}],
+            entries: [{ name: 'Report.pdf', ino: 101n }],
         });
         addFakeDirectory({
             path: 'C:\\CS\\a\\Docs',
             caseSensitive: false,
-            entries: [{name: 'Report.pdf', ino: 102n}],
+            entries: [{ name: 'Report.pdf', ino: 102n }],
         });
 
         // Distinct files under C:\CS\A vs C:\CS\a must NEVER collapse to the same key.
@@ -424,9 +424,9 @@ describe('normalizePathForLookup (Windows fast sync probe & LRU cache)', () => {
             path: 'C:\\Work\\Unicode',
             caseSensitive: false,
             entries: [
-                {name: 'İ.pdf', ino: 201n},
-                {name: 'i\u0307.pdf', ino: 202n},
-                {name: 'Normal.pdf', ino: 203n},
+                { name: 'İ.pdf', ino: 201n },
+                { name: 'i\u0307.pdf', ino: 202n },
+                { name: 'Normal.pdf', ino: 203n },
             ],
         });
 
@@ -440,12 +440,12 @@ describe('normalizePathForLookup (Windows fast sync probe & LRU cache)', () => {
         addFakeDirectory({
             path: 'C:\\Temp\\Store',
             caseSensitive: false,
-            entries: [{name: 'MyDocs', kind: 'dir'}],
+            entries: [{ name: 'MyDocs', kind: 'dir' }],
         });
         addFakeDirectory({
             path: 'C:\\Temp\\Store\\MyDocs',
             caseSensitive: false,
-            entries: [{name: 'Report.pdf'}],
+            entries: [{ name: 'Report.pdf' }],
         });
 
         const dirKey = normalizePathForLookup('C:\\Temp\\Store\\mydocs');
@@ -460,8 +460,8 @@ describe('normalizePathForLookup (Windows fast sync probe & LRU cache)', () => {
             path: 'C:\\Work\\Twins',
             caseSensitive: true,
             entries: [
-                {name: 'Foo.pdf', ino: 501n},
-                {name: 'fOO.PDF', ino: 502n},
+                { name: 'Foo.pdf', ino: 501n },
+                { name: 'fOO.PDF', ino: 502n },
             ],
         });
 
@@ -476,8 +476,8 @@ describe('normalizePathForLookup (Windows fast sync probe & LRU cache)', () => {
             path: 'C:\\Work\\HardLinkTwins',
             caseSensitive: true,
             entries: [
-                {name: 'Foo.pdf', ino: 700n, nlink: 2n},
-                {name: 'fOO.PDF', ino: 700n, nlink: 2n},
+                { name: 'Foo.pdf', ino: 700n, nlink: 2n },
+                { name: 'fOO.PDF', ino: 700n, nlink: 2n },
             ],
         });
 
@@ -554,7 +554,7 @@ describe('normalizePathForLookup (Windows fast sync probe & LRU cache)', () => {
             path: 'C:\\Work\\Locked',
             caseSensitive: false,
             listErrorCode: 'EACCES',
-            entries: [{name: 'Visible.pdf'}],
+            entries: [{ name: 'Visible.pdf' }],
         });
 
         // Existing file inside a traverse-only directory resolves case-insensitivity via leaf fast-path without opendirSync succeeding.
@@ -575,24 +575,24 @@ describe('normalizePathForLookup (Windows fast sync probe & LRU cache)', () => {
         addFakeDirectory({
             path: 'C:\\',
             caseSensitive: false,
-            entries: [{name: 'Windows', kind: 'dir'}],
+            entries: [{ name: 'Windows', kind: 'dir' }],
         });
         addFakeDirectory({
             path: 'C:\\Program Files\\Docs',
             caseSensitive: false,
-            entries: [{name: 'Existing.pdf'}],
+            entries: [{ name: 'Existing.pdf' }],
         });
         fakeWinFs.pathAliases.set('C:\\PROGRA~1\\Docs', 'C:\\Program Files\\Docs');
 
         addFakeDirectory({
             path: '\\\\fileserver\\shared\\',
             caseSensitive: false,
-            entries: [{name: 'Index.pdf'}],
+            entries: [{ name: 'Index.pdf' }],
         });
         addFakeDirectory({
             path: '\\\\fileserver\\shared\\Team',
             caseSensitive: true,
-            entries: [{name: 'Spec.pdf'}],
+            entries: [{ name: 'Spec.pdf' }],
         });
 
         // Short 8.3 alias + nested missing leaf
@@ -624,7 +624,7 @@ describe('normalizePathForLookup (real filesystem behavior)', () => {
     });
 
     afterEach(() => {
-        rmSync(tempRoot, {recursive: true, force: true});
+        rmSync(tempRoot, { recursive: true, force: true });
     });
 
     it('returns empty string for empty or whitespace-only paths and preserves trailing whitespace in real filenames', () => {

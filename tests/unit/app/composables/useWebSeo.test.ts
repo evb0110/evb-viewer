@@ -1,8 +1,8 @@
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
-import {useWebSeo} from '@app/composables/useWebSeo';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
+import { useWebSeo } from '@app/composables/useWebSeo';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
@@ -16,7 +16,7 @@ const seoMetaInputs: Array<Record<string, unknown>> = [];
 const headInputs: unknown[] = [];
 
 function installSeoStubs(siteUrl: unknown) {
-    vi.stubGlobal('useRuntimeConfig', () => ({public: {siteUrl}}));
+    vi.stubGlobal('useRuntimeConfig', () => ({ public: { siteUrl } }));
     vi.stubGlobal('useSeoMeta', (input: Record<string, unknown>) => {
         seoMetaInputs.push(input);
     });
@@ -33,7 +33,7 @@ function seoMeta(field: string) {
 }
 
 interface IHeadPayload {
-    htmlAttrs: {lang: string};
+    htmlAttrs: { lang: string };
     titleTemplate: (title?: string | null) => string;
     link: Array<{
         rel: string;
@@ -76,7 +76,7 @@ describe('useWebSeo', () => {
 
     it('sets noindex robots and drops structured data when asked', () => {
         installSeoStubs('');
-        useWebSeo({noindex: true});
+        useWebSeo({ noindex: true });
         expect(seoMeta('robots')).toBe('noindex, nofollow');
         expect(headPayload().script).toEqual([]);
     });

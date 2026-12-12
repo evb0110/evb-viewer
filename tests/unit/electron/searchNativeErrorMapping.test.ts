@@ -1,26 +1,26 @@
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import type { TQpdfCommand } from '@pdf-core/qpdfCommands';
 import type * as TJobBrokerModule from '@electron/resources/jobBroker';
-import {readFileSync} from 'node:fs';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {EventEmitter} from 'node:events';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {PDF_PAGE_SIZE_SIDECAR_FORMAT, PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {toSearchIpcError} from '@electron/features/search/main/searchErrors';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PDF_PAGE_SIZE_SIDECAR_FORMAT, PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { toSearchIpcError } from '@electron/features/search/main/searchErrors';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as TWorkerTaskModule from '@electron/utils/workerTask';
-import type {IPdfSearchPagesSpoolRange, TPdfSearchWorkerCommand} from '@electron/features/search/pdfSearchWorkerOps';
-import {createPdfTextBatchWriter} from '@electron/features/search/pdfTextWorkerProtocol';
-import type {IDesktopEngineLane} from '@electron/utils/desktopEngineHostClient';
+import type { IPdfSearchPagesSpoolRange, TPdfSearchWorkerCommand } from '@electron/features/search/pdfSearchWorkerOps';
+import { createPdfTextBatchWriter } from '@electron/features/search/pdfTextWorkerProtocol';
+import type { IDesktopEngineLane } from '@electron/utils/desktopEngineHostClient';
 import {
     DesktopEngineHostDisplacedError,
     DesktopEngineHostExitError,
     DesktopEngineHostProtocolError,
     type IDesktopEngineLaneStartDescriptor,
 } from '@electron/utils/desktopEngineHostProtocol';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireRequestId} from '@contracts/shared';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requireRequestId } from '@contracts/shared';
 
 function readSpoolRangeBytes(spool: IPdfSearchPagesSpoolRange): Uint8Array {
     const file = readFileSync(spool.path);
@@ -96,7 +96,7 @@ const fake = vi.hoisted(() => ({
     visibilityRelease: null as Promise<void> | null,
     extractedPages: [] as number[],
     pdfjsRelease: null as Promise<void> | null,
-    indexCommand: null as Extract<TPdfSearchWorkerCommand, {op: 'index'}> | null,
+    indexCommand: null as Extract<TPdfSearchWorkerCommand, { op: 'index' }> | null,
     indexPages: [] as TDecodedPageRecord[],
     indexCoverage: null as Record<string, unknown> | null,
     indexFailure: null as Error | null,
@@ -109,18 +109,18 @@ const fake = vi.hoisted(() => ({
     searchResponse: null as Record<string, unknown> | null,
     indexRelease: null as Promise<unknown> | null,
     provisionalSearches: 0,
-    provisionalRanges: [] as Array<{offset: number; length: number}>,
+    provisionalRanges: [] as Array<{ offset: number; length: number }>,
 }));
 
 vi.mock('@electron/resources/jobBroker', async (importOriginal) => {
     const actual = await importOriginal<typeof TJobBrokerModule>();
     return {
         ...actual,
-        mainJobBroker: {run: <T>(request: TJobBrokerModule.IJobBrokerRequest, work: () => Promise<T>) => fake.broker!.run(request, work)},
+        mainJobBroker: { run: <T>(request: TJobBrokerModule.IJobBrokerRequest, work: () => Promise<T>) => fake.broker!.run(request, work) },
     };
 });
 beforeEach(async () => {
-    const {JobBroker} = await vi.importActual<typeof TJobBrokerModule>('@electron/resources/jobBroker');
+    const { JobBroker } = await vi.importActual<typeof TJobBrokerModule>('@electron/resources/jobBroker');
     fake.broker = new JobBroker({
         cpuTokens: 1,
         nativeProcesses: 2,
@@ -139,7 +139,7 @@ vi.mock('@electron/features/search/pdfSearchWorkerClient', () => ({
         }
         if (command.op === 'searchPages') {
             fake.provisionalSearches += 1;
-            fake.provisionalRanges.push({offset: command.pagesSpool.offset, length: command.pagesSpool.length});
+            fake.provisionalRanges.push({ offset: command.pagesSpool.offset, length: command.pagesSpool.length });
             const query = command.query.toLowerCase();
             const pages = decodeBinaryPageRecords(readSpoolRangeBytes(command.pagesSpool));
             const found = pages
@@ -189,7 +189,7 @@ vi.mock('@electron/features/search/pdfSearchWorkerClient', () => ({
         if (command.op === 'search') {
             if (fake.staleSearches > 0) {
                 fake.staleSearches -= 1;
-                return {stale: true};
+                return { stale: true };
             }
             if (fake.searchResponse) {
                 return fake.searchResponse;
@@ -201,7 +201,7 @@ vi.mock('@electron/features/search/pdfSearchWorkerClient', () => ({
             };
         }
         if (command.op === 'evict') {
-            return {evicted: true};
+            return { evicted: true };
         }
         if (fake.indexFailure) {
             throw fake.indexFailure;
@@ -229,8 +229,8 @@ vi.mock('@electron/features/search/pdfSearchWorkerClient', () => ({
 vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
     async runDesktopPageOpsWasm(_command: string, request: TDesktopPageOpsRequest) {
         if (request.kind === 'closeOcrTextVisibilitySession') {
-            fake.visibilityCalls.push({sessionId: null, closeSession: String(request.sessionId), pageCount: 0});
-            return {closed: true};
+            fake.visibilityCalls.push({ sessionId: null, closeSession: String(request.sessionId), pageCount: 0 });
+            return { closed: true };
         }
         if (request.kind === 'ocrTextVisibility') {
             fake.visibilityCalls.push({
@@ -291,7 +291,7 @@ vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
                 pageCount: fake.pageTexts.size,
             });
             await writeFile(request.outputPath, `${header}\n`, 'utf8');
-            return {written: true};
+            return { written: true };
         }
         throw new Error(`Unexpected PageOps request in search test: ${request.kind}`);
     },
@@ -339,11 +339,11 @@ vi.mock('@electron/utils/workerTask', async (importOriginal) => ({
         };
         const callIndex = fake.workerCalls.length;
         fake.workerCalls.push({
-            ...(wd.firstPage === undefined ? {} : {firstPage: wd.firstPage}),
-            ...(wd.lastPage === undefined ? {} : {lastPage: wd.lastPage}),
-            ...(wd.pageNumbers === undefined ? {} : {pageNumbers: [...wd.pageNumbers]}),
-            ...(wd.purpose === undefined ? {} : {purpose: wd.purpose}),
-            ...(start?.resourceLimits === undefined ? {} : {resourceLimits: start.resourceLimits}),
+            ...(wd.firstPage === undefined ? {} : { firstPage: wd.firstPage }),
+            ...(wd.lastPage === undefined ? {} : { lastPage: wd.lastPage }),
+            ...(wd.pageNumbers === undefined ? {} : { pageNumbers: [...wd.pageNumbers] }),
+            ...(wd.purpose === undefined ? {} : { purpose: wd.purpose }),
+            ...(start?.resourceLimits === undefined ? {} : { resourceLimits: start.resourceLimits }),
         });
         fake.workerActive++;
         fake.workerStarted?.();
@@ -355,7 +355,7 @@ vi.mock('@electron/utils/workerTask', async (importOriginal) => ({
                         if (options.signal?.aborted) {
                             resolve();
                         } else {
-                            options.signal?.addEventListener('abort', () => resolve(), {once: true});
+                            options.signal?.addEventListener('abort', () => resolve(), { once: true });
                         }
                     });
                 }
@@ -366,7 +366,7 @@ vi.mock('@electron/utils/workerTask', async (importOriginal) => ({
             const pages =
                 wd.pageNumbers && wd.pageNumbers.length > 0
                     ? wd.pageNumbers
-                    : Array.from({length: lastPage - firstPage + 1}, (_, index) => firstPage + index);
+                    : Array.from({ length: lastPage - firstPage + 1 }, (_, index) => firstPage + index);
             const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes);
             try {
                 const batchLimit = fake.workerBatchLimit?.(callIndex) ?? null;
@@ -391,7 +391,7 @@ vi.mock('@electron/utils/workerTask', async (importOriginal) => ({
                                 if (options.signal?.aborted) {
                                     resolve();
                                 } else {
-                                    options.signal?.addEventListener('abort', () => resolve(), {once: true});
+                                    options.signal?.addEventListener('abort', () => resolve(), { once: true });
                                 }
                             }),
                         ]);
@@ -408,7 +408,7 @@ vi.mock('@electron/utils/workerTask', async (importOriginal) => ({
                     resultIdentity: witness.resultIdentity,
                     recordCount: witness.recordCount,
                     batchLimitReached: nextPage !== undefined,
-                    ...(nextPage === undefined ? {} : {nextPage}),
+                    ...(nextPage === undefined ? {} : { nextPage }),
                 };
             } catch (error) {
                 writer.abortAndCleanup();
@@ -422,10 +422,10 @@ vi.mock('@electron/utils/workerTask', async (importOriginal) => ({
     },
 }));
 
-const {setPdfTextLaneFactoryForTests, streamPdfPageTexts} = await import('@electron/features/search/pdfPageTexts');
-const {buildSearchIndex} = await import('@electron/features/search/searchIndex');
-const {runWithMainOperationCancellationSignal} = await import('@electron/operation-lifecycle/mainOperationLifecycle');
-const {readDocumentTextSnapshot} = await import('@electron/features/ocr/main/documentText');
+const { setPdfTextLaneFactoryForTests, streamPdfPageTexts } = await import('@electron/features/search/pdfPageTexts');
+const { buildSearchIndex } = await import('@electron/features/search/searchIndex');
+const { runWithMainOperationCancellationSignal } = await import('@electron/operation-lifecycle/mainOperationLifecycle');
+const { readDocumentTextSnapshot } = await import('@electron/features/ocr/main/documentText');
 
 beforeEach(() => {
     setPdfTextLaneFactoryForTests((start) => {
@@ -497,18 +497,18 @@ describe('native search error mapping', () => {
         ['io', 'SEARCH_WORKER_ERROR', true],
         ['native-failure', 'SEARCH_WORKER_ERROR', true],
     ] as const)('maps %s exclusively by code', (nativeCode, searchCode, retryable) => {
-        const error = Object.assign(new Error('translated detail'), {code: nativeCode});
+        const error = Object.assign(new Error('translated detail'), { code: nativeCode });
         expect(toSearchIpcError(error).errorEnvelope).toMatchObject({
             code: searchCode,
             retryable,
         });
         if (nativeCode === 'native-failure') {
-            const exited = new DesktopEngineHostExitError({family: 'search', generation: 1, pid: 1234, exitCode: 137, lanes: 1});
+            const exited = new DesktopEngineHostExitError({ family: 'search', generation: 1, pid: 1234, exitCode: 137, lanes: 1 });
             const mappedExit = toSearchIpcError(exited);
             expect(mappedExit.errorEnvelope).toMatchObject({
                 code: 'SEARCH_WORKER_ERROR',
                 retryable: true,
-                details: expect.objectContaining({details: 'DESKTOP_ENGINE_HOST_EXITED'}),
+                details: expect.objectContaining({ details: 'DESKTOP_ENGINE_HOST_EXITED' }),
             });
             expect(mappedExit.cause).toBe(exited);
 
@@ -517,7 +517,7 @@ describe('native search error mapping', () => {
             expect(mappedDisplaced.errorEnvelope).toMatchObject({
                 code: 'SEARCH_WORKER_ERROR',
                 retryable: true,
-                details: expect.objectContaining({details: 'DESKTOP_ENGINE_HOST_DISPLACED'}),
+                details: expect.objectContaining({ details: 'DESKTOP_ENGINE_HOST_DISPLACED' }),
             });
             expect(mappedDisplaced.cause).toBe(displaced);
 
@@ -526,7 +526,7 @@ describe('native search error mapping', () => {
             expect(mappedProtocol.errorEnvelope).toMatchObject({
                 code: 'SEARCH_WORKER_PROTOCOL',
                 retryable: false,
-                details: expect.objectContaining({details: 'DESKTOP_ENGINE_HOST_PROTOCOL'}),
+                details: expect.objectContaining({ details: 'DESKTOP_ENGINE_HOST_PROTOCOL' }),
             });
             expect(mappedProtocol.cause).toBe(protocol);
         }
@@ -573,7 +573,7 @@ describe('search index text budget', () => {
         })) {
             capped.push(page);
         }
-        expect(capped).toEqual([{pageNumber: 1, text: '', overBudget: true}]);
+        expect(capped).toEqual([{ pageNumber: 1, text: '', overBudget: true }]);
         expect(fake.extractedPages).toEqual([]);
     });
 
@@ -599,7 +599,7 @@ describe('search index text budget', () => {
                     readPages: (signal, pageCount, onProgress) =>
                         streamPdfPageTexts(
                             join(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'),
-                            {signal, ...(pageCount === undefined ? {} : {lastPage: pageCount})},
+                            { signal, ...(pageCount === undefined ? {} : { lastPage: pageCount }) },
                             onProgress,
                         ),
                 }),
@@ -615,7 +615,7 @@ describe('search index text budget', () => {
                 ),
             ).rejects.toThrow(/JS heap out of memory/u);
         } finally {
-            await rm(directory, {recursive: true, force: true});
+            await rm(directory, { recursive: true, force: true });
         }
     });
 
@@ -632,11 +632,11 @@ describe('search index text budget', () => {
             }
         };
         try {
-            const received: Array<{pageNumber: number; text: string}> = [];
+            const received: Array<{ pageNumber: number; text: string }> = [];
             await expect(
                 (async () => {
-                    for await (const page of streamPdfPageTexts(tempPdf, {firstPage: 1, lastPage: 2})) {
-                        received.push({pageNumber: page.pageNumber, text: page.text});
+                    for await (const page of streamPdfPageTexts(tempPdf, { firstPage: 1, lastPage: 2 })) {
+                        received.push({ pageNumber: page.pageNumber, text: page.text });
                     }
                 })(),
             ).rejects.toThrow('PDF source changed during text extraction');
@@ -649,15 +649,15 @@ describe('search index text budget', () => {
             }
             expect(received.some((entry) => entry.pageNumber >= 2 || entry.text.includes('rev-2'))).toBe(false);
         } finally {
-            await rm(dir, {recursive: true, force: true});
+            await rm(dir, { recursive: true, force: true });
         }
     });
 
     it.each([
-        ['a negative page count', {pageCount: -1}],
-        ['a negative written page count', {pagesWritten: -1}],
-        ['more pages written than scanned', {pagesWritten: 3}],
-        ['more pages scanned than the document has', {pagesScanned: 3}],
+        ['a negative page count', { pageCount: -1 }],
+        ['a negative written page count', { pagesWritten: -1 }],
+        ['more pages written than scanned', { pagesWritten: 3 }],
+        ['more pages scanned than the document has', { pagesScanned: 3 }],
         [
             'a page without text beyond the pages scanned',
             {
@@ -665,7 +665,7 @@ describe('search index text budget', () => {
                 missingTextPageSample: [2],
             },
         ],
-        ['page 0 among the pages without text', {missingTextPageSample: [0]}],
+        ['page 0 among the pages without text', { missingTextPageSample: [0] }],
     ])('refuses a coverage report with %s', async (_label, malformed) => {
         const directory = await mkdtemp(join(tmpdir(), 'evb-search-coverage-'));
         fake.indexCoverage = {
@@ -714,12 +714,12 @@ describe('search service coverage', () => {
             send: vi.fn(),
             isDestroyed: () => false,
         });
-        const {createSearchService} = await import('@electron/features/search/main/searchService');
+        const { createSearchService } = await import('@electron/features/search/main/searchService');
         const service = createSearchService();
         try {
-            service.subscribeProgress({sender: sender as never});
+            service.subscribeProgress({ sender: sender as never });
             const response = await service.run(
-                {sender: sender as never},
+                { sender: sender as never },
                 {
                     matchCase: false,
                     wholeWord: false,
@@ -764,11 +764,11 @@ describe('search service coverage', () => {
                 isDestroyed: () => false,
             });
             const started = Promise.withResolvers<AbortSignal>();
-            const {createSearchService} = await import('@electron/features/search/main/searchService');
+            const { createSearchService } = await import('@electron/features/search/main/searchService');
             const service = createSearchService();
             try {
                 const search = service.run(
-                    {sender: sender as never},
+                    { sender: sender as never },
                     {
                         matchCase: false,
                         wholeWord: false,
@@ -779,7 +779,7 @@ describe('search service coverage', () => {
                         resolveDocument: (signal) =>
                             new Promise((_resolve, reject) => {
                                 started.resolve(signal);
-                                signal.addEventListener('abort', () => reject(new Error('Search canceled')), {once: true});
+                                signal.addEventListener('abort', () => reject(new Error('Search canceled')), { once: true });
                             }),
                     },
                 );
@@ -788,7 +788,7 @@ describe('search service coverage', () => {
                 sender.emit(end, {}, 'app://renderer/', false, true);
 
                 expect(signal.aborted).toBe(true);
-                await expect(search).resolves.toMatchObject({canceled: true});
+                await expect(search).resolves.toMatchObject({ canceled: true });
             } finally {
                 await service.shutdown();
             }
@@ -808,7 +808,7 @@ describe('PDF.js admission and producer cancellation (native-seam test)', () => 
             estimatedResidentBytes: 256 * 1024 * 1024,
             ioWeight: 1,
         },
-        ...(signal ? {signal} : {}),
+        ...(signal ? { signal } : {}),
     });
     const path = () => join(process.cwd(), 'tests/fixtures/electron/generated-text.pdf');
 
@@ -817,7 +817,7 @@ describe('PDF.js admission and producer cancellation (native-seam test)', () => 
         const broker = fake.broker!;
         const blocker = await broker.acquire(request());
         const controller = new AbortController();
-        const pages = streamPdfPageTexts(path(), {signal: controller.signal});
+        const pages = streamPdfPageTexts(path(), { signal: controller.signal });
         const pending = pages.next();
         const observed = pending.catch((error: unknown) => error);
         await vi.waitFor(() => expect(broker.getSnapshot().queued).toBe(1));
@@ -868,7 +868,7 @@ describe('PDF.js admission and producer cancellation (native-seam test)', () => 
     it.each([false, true])(
         'keeps the native termination outcome when a bare return cancels a pending read (marked: %s)',
         async (marked) => {
-            const {markUnprovenNativeTermination} = await import('@electron/utils/nativeTerminationProof');
+            const { markUnprovenNativeTermination } = await import('@electron/utils/nativeTerminationProof');
             const started = Promise.withResolvers<undefined>();
             const error = new Error('pdf text worker cancelled');
             if (marked) {
@@ -912,7 +912,7 @@ function gatedPages(texts: readonly string[]) {
                         if (signal.aborted) {
                             reject(signal.reason);
                         }
-                        signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+                        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
                     }),
                 ]);
                 yield {
@@ -955,8 +955,8 @@ describe('shared index builds', () => {
             request.abort(new Error('IPC invoke canceled'));
             source.open(1);
 
-            await expect(joined).resolves.toMatchObject({pagesWritten: 1});
-            await expect(first).resolves.toMatchObject({pagesWritten: 1});
+            await expect(joined).resolves.toMatchObject({ pagesWritten: 1 });
+            await expect(first).resolves.toMatchObject({ pagesWritten: 1 });
             expect(fake.indexRuns).toBe(1);
         }));
 });
@@ -1026,7 +1026,7 @@ describe('provisional search matches', () => {
             send: vi.fn(),
             isDestroyed: () => false,
         });
-        const {createSearchService} = await import('@electron/features/search/main/searchService');
+        const { createSearchService } = await import('@electron/features/search/main/searchService');
         const service = createSearchService();
         const progress = () =>
             vi
@@ -1058,15 +1058,15 @@ describe('provisional search matches', () => {
         options.onCleanup?.(finalize);
         try {
             await options.beforeSearch?.(document, source);
-            service.subscribeProgress({sender: sender as never});
+            service.subscribeProgress({ sender: sender as never });
             search = service.run(
-                {sender: sender as never},
+                { sender: sender as never },
                 {
                     matchCase: false,
                     wholeWord: false,
                     useRegex: options.useRegex ?? false,
-                    ...(options.limit === undefined ? {} : {limit: options.limit}),
-                    ...(options.resultOffset === undefined ? {} : {resultOffset: options.resultOffset}),
+                    ...(options.limit === undefined ? {} : { limit: options.limit }),
+                    ...(options.resultOffset === undefined ? {} : { resultOffset: options.resultOffset }),
                     requestId: requireRequestId('provisional'),
                     requestIdPrefix: 'search',
                     query: options.query ?? 'needle',
@@ -1080,7 +1080,7 @@ describe('provisional search matches', () => {
                 source,
                 progress,
                 provisional,
-                replayProgress: () => service.subscribeProgress({sender: sender as never}),
+                replayProgress: () => service.subscribeProgress({ sender: sender as never }),
                 // The index is written once the test has seen what it shows before.
                 releaseIndexer: () => indexer.resolve(undefined),
                 response,
@@ -1106,7 +1106,7 @@ describe('provisional search matches', () => {
 
     it('shows the matches of extracted pages before the index exists, then the indexed answer', () =>
         withIndexDirectory(async (indexPath, onCleanup) => {
-            const {source, provisional, releaseIndexer, response} = await searchWhileIndexing(indexPath, {onCleanup});
+            const { source, provisional, releaseIndexer, response } = await searchWhileIndexing(indexPath, { onCleanup });
             source.open(1);
             await vi.waitFor(() =>
                 expect(provisional().at(-1)).toMatchObject({
@@ -1141,7 +1141,7 @@ describe('provisional search matches', () => {
     it('streams a leading-space literal query across a long blank layout run', () =>
         withIndexDirectory(async (indexPath, onCleanup) => {
             const blank = ' '.repeat(32 * 1024);
-            const {source, provisional, releaseIndexer, response} = await searchWhileIndexing(indexPath, {
+            const { source, provisional, releaseIndexer, response } = await searchWhileIndexing(indexPath, {
                 pages: [`${blank}x needle`],
                 query: ' needle',
                 onCleanup,
@@ -1157,7 +1157,7 @@ describe('provisional search matches', () => {
                             matchIndex: 0,
                             startOffset: blank.length + 1,
                             endOffset: blank.length + 8,
-                            excerpt: expect.objectContaining({match: ' needle'}),
+                            excerpt: expect.objectContaining({ match: ' needle' }),
                         }),
                     ],
                     truncated: false,
@@ -1165,12 +1165,12 @@ describe('provisional search matches', () => {
             );
             releaseIndexer();
 
-            await expect(response).resolves.toMatchObject({results: [indexedMatch]});
+            await expect(response).resolves.toMatchObject({ results: [indexedMatch] });
         }));
 
     it('omits unchanged provisional result arrays on subsequent progress-only page ticks while replaying the full window', () =>
         withIndexDirectory(async (indexPath, onCleanup) => {
-            const {source, progress, provisional, replayProgress, releaseIndexer, response} = await searchWhileIndexing(indexPath, {
+            const { source, progress, provisional, replayProgress, releaseIndexer, response } = await searchWhileIndexing(indexPath, {
                 pages: ['a needle here', 'nothing on page two', 'still nothing on page three'],
                 onCleanup,
             });
@@ -1195,11 +1195,11 @@ describe('provisional search matches', () => {
             expect(provisional().at(-1)).toMatchObject({
                 processed: 3,
                 status: 'running',
-                results: [expect.objectContaining({pageNumber: 1, matchIndex: 0})],
+                results: [expect.objectContaining({ pageNumber: 1, matchIndex: 0 })],
                 truncated: false,
             });
 
             releaseIndexer();
-            await expect(response).resolves.toMatchObject({results: [indexedMatch]});
+            await expect(response).resolves.toMatchObject({ results: [indexedMatch] });
         }));
 });

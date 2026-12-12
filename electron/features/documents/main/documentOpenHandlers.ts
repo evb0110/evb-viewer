@@ -1,33 +1,33 @@
-import {encodePdfPasswordBytes} from '@electron/file-access/workingCopyDecryption';
-import {dialog} from 'electron';
+import { encodePdfPasswordBytes } from '@electron/file-access/workingCopyDecryption';
+import { dialog } from 'electron';
 import * as v from 'valibot';
-import {stat} from 'fs/promises';
-import {basename, isAbsolute} from 'path';
-import type {ICreatePdfFromInputPathsProgress} from '@electron/image/pdfConversion';
-import {PDF_COMBINE_SUPPORTED_IMAGE_EXTENSIONS} from '@pdf-core/documentOpenFileTypes';
-import {allowOpenPath, logRejectedOpenPath, requireOpenPath, type TOpenPath} from '@electron/file-access/openPathCapabilities';
-import {getRecentFiles} from '@electron/recentFiles';
-import {te} from '@electron/te';
-import {createLogger} from '@electron/utils/createLogger';
-import type {TOpenBatchProgressOperation, TOpenDocumentDirectBatchProgress, TOpenFileResult} from '@contracts/electronApiDocuments';
-import type {TRequestId} from '@contracts/shared';
-import {createAbortError, isAbortError} from '@contracts/isAbortError';
-import {parseRequestId} from '@contracts/shared';
-import {DOCUMENT_OPEN_PLATFORM_FEATURE} from '@contracts/documentsPlatformFeature';
-import {DOCUMENT_DIRECT_OPEN_REQUEST_SCHEMA} from '@contracts/documentsPlatformFeatureSchemas';
-import {getErrorMessage} from '@electron/utils/error';
-import {normalizeOptionalIpcRequestId} from '@electron/utils/ipcLimits';
-import {createIpcProgressPump} from '@electron/utils/createIpcProgressPump';
-import {getDocumentsDialogDefaultPath} from '@electron/utils/dialogDefaultPaths';
-import {isReservedTempPath} from '@electron/utils/pathValidator';
-import {openInputPaths} from '@electron/features/documents/main/openInputPaths.service';
-import {errorWithDetails, showOpenDocumentDialogForContext} from '@electron/features/documents/main/documentDialogCommon';
-import {PdfDecryptTooLargeError} from '@electron/file-access/workingCopyDecryption';
-import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
-import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';
-import type {IDocumentsDialogContext, IDocumentsWebContentsContext} from '@electron/features/documents/documentsContexts';
-import {MAX_COMBINE_INPUT_PATHS, MAX_OPEN_INPUT_PATHS} from '@electron/features/documents/public/assertOpenInputPathCount';
-import {runtimeConfig} from '@electron/runtimeConfig';
+import { stat } from 'fs/promises';
+import { basename, isAbsolute } from 'path';
+import type { ICreatePdfFromInputPathsProgress } from '@electron/image/pdfConversion';
+import { PDF_COMBINE_SUPPORTED_IMAGE_EXTENSIONS } from '@pdf-core/documentOpenFileTypes';
+import { allowOpenPath, logRejectedOpenPath, requireOpenPath, type TOpenPath } from '@electron/file-access/openPathCapabilities';
+import { getRecentFiles } from '@electron/recentFiles';
+import { te } from '@electron/te';
+import { createLogger } from '@electron/utils/createLogger';
+import type { TOpenBatchProgressOperation, TOpenDocumentDirectBatchProgress, TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { TRequestId } from '@contracts/shared';
+import { createAbortError, isAbortError } from '@contracts/isAbortError';
+import { parseRequestId } from '@contracts/shared';
+import { DOCUMENT_OPEN_PLATFORM_FEATURE } from '@contracts/documentsPlatformFeature';
+import { DOCUMENT_DIRECT_OPEN_REQUEST_SCHEMA } from '@contracts/documentsPlatformFeatureSchemas';
+import { getErrorMessage } from '@electron/utils/error';
+import { normalizeOptionalIpcRequestId } from '@electron/utils/ipcLimits';
+import { createIpcProgressPump } from '@electron/utils/createIpcProgressPump';
+import { getDocumentsDialogDefaultPath } from '@electron/utils/dialogDefaultPaths';
+import { isReservedTempPath } from '@electron/utils/pathValidator';
+import { openInputPaths } from '@electron/features/documents/main/openInputPaths.service';
+import { errorWithDetails, showOpenDocumentDialogForContext } from '@electron/features/documents/main/documentDialogCommon';
+import { PdfDecryptTooLargeError } from '@electron/file-access/workingCopyDecryption';
+import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
+import { encodeSerializableErrorEnvelope } from '@contracts/serializableError';
+import type { IDocumentsDialogContext, IDocumentsWebContentsContext } from '@electron/features/documents/documentsContexts';
+import { MAX_COMBINE_INPUT_PATHS, MAX_OPEN_INPUT_PATHS } from '@electron/features/documents/public/assertOpenInputPathCount';
+import { runtimeConfig } from '@electron/runtimeConfig';
 
 const logger = createLogger('documents-dialogs');
 const E2E_OPEN_IMAGE_PATH_ENV = 'EVB_E2E_OPEN_IMAGE_PATH';
@@ -44,12 +44,12 @@ const activeDirectBatchRequests = new Map<string, AbortController>();
 // large) is told by the renderer, so it is a warning here, not an error report.
 function createDocumentOpenError(error: unknown, failureMessage: string) {
     if (isAbortError(error)) {
-        logger.debug('Document open canceled', {failureMessage, error: getErrorMessage(error)});
+        logger.debug('Document open canceled', { failureMessage, error: getErrorMessage(error) });
         return error instanceof Error ? error : createAbortError(getErrorMessage(error));
     }
     const refused = error instanceof DocumentOpenRefusalError || error instanceof PdfDecryptTooLargeError;
     if (refused) {
-        logger.warn('Document open refused', {failureMessage, error: getErrorMessage(error)});
+        logger.warn('Document open refused', { failureMessage, error: getErrorMessage(error) });
     } else {
         logger.error(
             'Document open failed',
@@ -57,7 +57,7 @@ function createDocumentOpenError(error: unknown, failureMessage: string) {
                 code: 'MAIN_DOCUMENT_OPEN_FAILED',
                 cause: error,
             },
-            {failureMessage, error: getErrorMessage(error)},
+            { failureMessage, error: getErrorMessage(error) },
         );
     }
     if (error instanceof PdfDecryptTooLargeError) {
@@ -76,7 +76,7 @@ function createDocumentOpenError(error: unknown, failureMessage: string) {
             encodeSerializableErrorEnvelope({
                 code: error.code,
                 message: error.code,
-                ...(error.fileName === undefined ? {} : {fileName: error.fileName}),
+                ...(error.fileName === undefined ? {} : { fileName: error.fileName }),
             }),
         );
     }
@@ -107,7 +107,7 @@ function createOpenBatchProgressReporter(sender: Electron.WebContents, requestId
         getKey: (payload) => payload.requestId,
         isTerminal: (payload) => payload.processed >= payload.total,
         onError: (error) => {
-            logger.debug('Failed to send open-batch progress update', {error: String(error)});
+            logger.debug('Failed to send open-batch progress update', { error: String(error) });
         },
     });
     return (progress: ICreatePdfFromInputPathsProgress) => {
@@ -128,7 +128,7 @@ async function allowRecentFileOpenPath(filePath: string, owner: Electron.WebCont
         allowOpenPath(filePath, owner) ??
         Promise.reject(
             createDocumentOpenError(
-                new DocumentOpenRefusalError('not-found', 'not-found', {fileName: basename(filePath)}),
+                new DocumentOpenRefusalError('not-found', 'not-found', { fileName: basename(filePath) }),
                 'Recent file is gone',
             ),
         )
@@ -143,7 +143,7 @@ async function openDocumentsFromDialog(
         failureMessage: string;
     },
 ): Promise<TOpenFileResult | null> {
-    const {failureMessage, ...dialogOptions} = options;
+    const { failureMessage, ...dialogOptions } = options;
     const result = await showOpenDocumentDialogForContext(context, dialogOptions);
     if (result.canceled || result.filePaths.length === 0) {
         return null;
@@ -169,7 +169,7 @@ export async function handleOpenPdfDirect(
     if (parsedRequest && !parsedRequest.success) {
         throw new Error(te('errors.file.invalid'));
     }
-    const {password, recordRecent} = parsedRequest?.output ?? {};
+    const { password, recordRecent } = parsedRequest?.output ?? {};
 
     let normalizedPath: TOpenPath;
     try {
@@ -183,19 +183,19 @@ export async function handleOpenPdfDirect(
         normalizedPath = recentOpenPath;
     }
 
-    logger.info('openDocumentDirect request', {path: normalizedPath});
+    logger.info('openDocumentDirect request', { path: normalizedPath });
     // The validated password becomes bytes once here; every consumer is done with them when the open settles.
     const passwordBytes = password === undefined ? undefined : encodePdfPasswordBytes(password);
     try {
         const result = await openInputPaths(
             [normalizedPath],
             {
-                ...(passwordBytes === undefined ? {} : {passwordBytes}),
-                ...(recordRecent === false ? {recordRecent: false} : {}),
+                ...(passwordBytes === undefined ? {} : { passwordBytes }),
+                ...(recordRecent === false ? { recordRecent: false } : {}),
             },
             context.sender,
         );
-        logger.info('openDocumentDirect result', {path: normalizedPath, kind: result?.kind ?? 'null'});
+        logger.info('openDocumentDirect result', { path: normalizedPath, kind: result?.kind ?? 'null' });
         return result;
     } catch (err) {
         throw createDocumentOpenError(err, 'Failed to create working copy');
@@ -208,7 +208,7 @@ export async function handleOpenPdfDirectBatch(
     context: IDocumentsWebContentsContext,
     filePaths: unknown,
     requestId?: string,
-    batchOptions?: {forceCombine?: boolean; matchImagePageWidths?: boolean},
+    batchOptions?: { forceCombine?: boolean; matchImagePageWidths?: boolean },
 ): Promise<TOpenFileResult | null> {
     if (!Array.isArray(filePaths) || filePaths.length === 0) {
         return null;
@@ -231,7 +231,7 @@ export async function handleOpenPdfDirectBatch(
             activeDirectBatchRequests.set(requestKey, abortController);
         }
         const options = normalizedRequestId
-            ? {onCombineProgress: createOpenBatchProgressReporter(context.sender, normalizedRequestId, 'document-open')}
+            ? { onCombineProgress: createOpenBatchProgressReporter(context.sender, normalizedRequestId, 'document-open') }
             : {};
         try {
             return await openInputPaths(
@@ -239,8 +239,8 @@ export async function handleOpenPdfDirectBatch(
                 {
                     ...options,
                     forceCombine: batchOptions?.forceCombine === true,
-                    ...(batchOptions?.matchImagePageWidths === true ? {matchImagePageWidths: true} : {}),
-                    ...(abortController ? {signal: abortController.signal} : {}),
+                    ...(batchOptions?.matchImagePageWidths === true ? { matchImagePageWidths: true } : {}),
+                    ...(abortController ? { signal: abortController.signal } : {}),
                 },
                 context.sender,
             );

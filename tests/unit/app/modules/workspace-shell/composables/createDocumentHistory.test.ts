@@ -1,29 +1,32 @@
-import {createPdfDocumentAnnotations} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
-import {asAnnotationId, type INoteEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {describe, expect, it, onTestFinished, vi} from 'vitest';
-import {computed, ref, shallowRef, effectScope} from 'vue';
-import {createDocumentOpenFlow} from '@app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow';
-import {createDocumentViews, type IDocumentViewPort} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {prepareDocumentViewsForHistorySwap} from '@app/modules/workspace-shell/document-sessions/prepareDocumentViewsForRevisionSwap';
-import {useWorkspaceCommandLedger} from '@app/modules/workspace-shell/composables/useWorkspaceCommandLedger';
-import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
-import {useWorkspaceViewerShellState} from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
-import {createDefaultWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import {createTabViewSessionState} from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
-import {createDocumentSessionState} from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
-import {setBrowserPlatformApi} from '@app/utils/platform';
-import {createPlatformApiFixture} from '@tests/helpers/createPlatformApiFixture';
-import {cast} from '@tests/helpers/cast';
-import type {IPageIdentityDelta} from '@contracts/electronApiPageOps';
-import {createDocumentHistory, type IPdfLoadedState} from '@app/modules/workspace-shell/composables/document-session/createDocumentHistory';
-import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {requireEpochMs} from '@contracts/timestamps';
-import {requireDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import {createPdfSourceJob} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
+import { createPdfDocumentAnnotations } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
+import { asAnnotationId, type INoteEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { computed, ref, shallowRef, effectScope } from 'vue';
+import { createDocumentOpenFlow } from '@app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow';
+import { createDocumentViews, type IDocumentViewPort } from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { prepareDocumentViewsForHistorySwap } from '@app/modules/workspace-shell/document-sessions/prepareDocumentViewsForRevisionSwap';
+import { useWorkspaceCommandLedger } from '@app/modules/workspace-shell/composables/useWorkspaceCommandLedger';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import { useWorkspaceViewerShellState } from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
+import { createDefaultWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
+import { createTabViewSessionState } from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
+import { createDocumentSessionState } from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
+import { setBrowserPlatformApi } from '@app/utils/platform';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
+import { cast } from '@tests/helpers/cast';
+import type { IPageIdentityDelta } from '@contracts/electronApiPageOps';
+import {
+    createDocumentHistory,
+    type IPdfLoadedState,
+} from '@app/modules/workspace-shell/composables/document-session/createDocumentHistory';
+import { createStaleRevisionError } from '@contracts/documentMutationErrors';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { requireEpochMs } from '@contracts/timestamps';
+import { requireDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
+import { createPdfSourceJob } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
 
 const revisionToken = (name: string) => requireDocumentRevisionToken(name);
 
@@ -33,12 +36,12 @@ function openNextDocument(
     state: ReturnType<typeof createDocumentSessionState>,
     path: TDocumentRef,
 ) {
-    state.commitFile({workingCopyPath: path}, document.claimOpen({kind: 'open', target: null}));
+    state.commitFile({ workingCopyPath: path }, document.claimOpen({ kind: 'open', target: null }));
 }
 
 /** A working copy whose revisions undo restores; `mutate` is a page operation that makes the next one. */
 function createHistoryHarness(isDesktopRuntime = false) {
-    const document = createWorkspaceDocumentController({tabId: 'tab-1'});
+    const document = createWorkspaceDocumentController({ tabId: 'tab-1' });
     const state = createDocumentSessionState({
         isDesktopRuntime: ref(isDesktopRuntime),
         document,
@@ -61,7 +64,7 @@ function createHistoryHarness(isDesktopRuntime = false) {
         return state.documentRevisionInfo.value;
     };
     adoptRevision(revisionToken('revision-1'));
-    const documentFiles = {getDocumentRevision: vi.fn(async () => state.documentRevisionInfo.value!)};
+    const documentFiles = { getDocumentRevision: vi.fn(async () => state.documentRevisionInfo.value!) };
     const documentWorkingCopy = {
         cleanupFile: vi.fn(async () => undefined),
         restoreDocumentRevision: vi.fn(async (_path: TDocumentRef, revision: TDocumentRevisionToken) => adoptRevision(revision)),
@@ -141,7 +144,7 @@ function createContentHistoryHarness(pathHistory: boolean, documentAnnotations?:
         update: vi.fn(),
         remove: vi.fn(),
     }));
-    const document = createWorkspaceDocumentController({tabId: 'tab-1'});
+    const document = createWorkspaceDocumentController({ tabId: 'tab-1' });
     const state = createDocumentSessionState({
         isDesktopRuntime: ref(pathHistory),
         document,
@@ -180,12 +183,12 @@ function createContentHistoryHarness(pathHistory: boolean, documentAnnotations?:
             return true;
         }),
         getDocumentRevision: async (path: TDocumentRef) => revision(path),
-        statFile: async () => ({size}),
+        statFile: async () => ({ size }),
     };
     setBrowserPlatformApi(
         createPlatformApiFixture({
             backend: 'browser',
-            overrides: {documentFiles: files},
+            overrides: { documentFiles: files },
         }),
     );
     const workingCopies = {
@@ -215,7 +218,7 @@ function createContentHistoryHarness(pathHistory: boolean, documentAnnotations?:
               }
             : new Blob([storage.get(path)!.slice()]),
     });
-    const controller = createWorkspaceDocumentController({tabId: 'one'});
+    const controller = createWorkspaceDocumentController({ tabId: 'one' });
     controller.addView('two');
     const toolbar = {
         ...createDefaultWorkspaceToolbarSnapshot(),
@@ -295,7 +298,7 @@ function createContentHistoryHarness(pathHistory: boolean, documentAnnotations?:
         t: (key, ..._args) => String(key),
     });
     const history = createDocumentHistory(state, {
-        ...(documentAnnotations ? {documentAnnotations} : {}),
+        ...(documentAnnotations ? { documentAnnotations } : {}),
         applyLoadedPdfState: (...args) => flow.applyLoadedPdfState(...args),
         mapPageIdentity: views.mapPageIdentity,
         prepareHistoryRevisionSwap: (token, delta) => prepareDocumentViewsForHistorySwap(views, 3, token, delta),
@@ -364,7 +367,7 @@ function createContentHistoryHarness(pathHistory: boolean, documentAnnotations?:
 
 describe('createDocumentHistory', () => {
     it('keeps a recovered dirty baseline when history has no entries', () => {
-        const {history, state} = createHistoryHarness(true);
+        const { history, state } = createHistoryHarness(true);
         state.recoveryDirtyBaseline.value = true;
 
         history.syncDirtyFromHistory();
@@ -373,7 +376,7 @@ describe('createDocumentHistory', () => {
     });
 
     it('undoes and redoes by restoring revisions of the same working copy, with no copy', async () => {
-        const {applyLoadedPdfState, documentWorkingCopy, history, mutate, state, work} = createHistoryHarness(true);
+        const { applyLoadedPdfState, documentWorkingCopy, history, mutate, state, work } = createHistoryHarness(true);
         await history.resetHistory();
         await mutate();
         expect(state.isDirty.value).toBe(true);
@@ -382,8 +385,8 @@ describe('createDocumentHistory', () => {
         expect(documentWorkingCopy.restoreDocumentRevision).toHaveBeenLastCalledWith(work, revisionToken('revision-1'), {
             expectedDocumentRevisionToken: revisionToken('revision-2'),
         });
-        expect(applyLoadedPdfState).toHaveBeenLastCalledWith(work, expect.anything(), expect.objectContaining({preserveHistory: true}));
-        expect(applyLoadedPdfState.mock.lastCall).not.toContainEqual(expect.objectContaining({previousPath: expect.anything()}));
+        expect(applyLoadedPdfState).toHaveBeenLastCalledWith(work, expect.anything(), expect.objectContaining({ preserveHistory: true }));
+        expect(applyLoadedPdfState.mock.lastCall).not.toContainEqual(expect.objectContaining({ previousPath: expect.anything() }));
         expect(state.isDirty.value).toBe(false);
 
         await expect(history.redo()).resolves.toBe(true);
@@ -395,7 +398,7 @@ describe('createDocumentHistory', () => {
     });
 
     it('retains exactly the revisions history names: a new edit after an undo and the history limit let go', async () => {
-        const {history, mutate, retained} = createHistoryHarness(true);
+        const { history, mutate, retained } = createHistoryHarness(true);
         await history.resetHistory();
         await mutate();
         await mutate();
@@ -417,7 +420,7 @@ describe('createDocumentHistory', () => {
     });
 
     it('propagates a refused restore', async () => {
-        const {documentWorkingCopy, history, mutate} = createHistoryHarness();
+        const { documentWorkingCopy, history, mutate } = createHistoryHarness();
         await history.resetHistory();
         await mutate();
         documentWorkingCopy.restoreDocumentRevision.mockRejectedValueOnce(
@@ -428,11 +431,11 @@ describe('createDocumentHistory', () => {
             }),
         );
 
-        await expect(history.undo()).rejects.toMatchObject({code: 'STALE_REVISION'});
+        await expect(history.undo()).rejects.toMatchObject({ code: 'STALE_REVISION' });
     });
 
     it('stages the saved revision before the next mutation without adding file undo', async () => {
-        const {history, retained} = createHistoryHarness(true);
+        const { history, retained } = createHistoryHarness(true);
         const register = vi.fn();
         history.setWorkspaceCommandSink({
             register,
@@ -470,7 +473,7 @@ describe.each([false, true])('B01 canonical command isolation (path=%s)', (path)
         });
         const note: INoteEntity = {
             kind: 'note',
-            identity: {id: asAnnotationId('b01-note')},
+            identity: { id: asAnnotationId('b01-note') },
             pageIndex: requirePageIndex(0),
             revision: 0,
             persistedRevision: -1,
@@ -498,7 +501,7 @@ describe.each([false, true])('B01 canonical command isolation (path=%s)', (path)
             if (label === 'OCR text') {
                 owner.adoptCurrentRevision();
             }
-            return h.history.reloadWorkingCopyIntoHistory({...(pageIdentityDelta ? {pageIdentityDelta} : {})});
+            return h.history.reloadWorkingCopyIntoHistory({ ...(pageIdentityDelta ? { pageIdentityDelta } : {}) });
         };
         return {
             ...h,
@@ -648,24 +651,24 @@ describe.each([false, true])('B01 canonical command isolation (path=%s)', (path)
         };
         h.store.createNote(h.note);
         await h.history.ensureHistoryBaselineForMutation();
-        const beforeInsert = h.store.list({includeDeleted: true});
+        const beforeInsert = h.store.list({ includeDeleted: true });
         await h.mutate('inserted', {
             previousPageCount: 3,
-            pages: [{fromPageNumber: 1}, {insertedId: 'inserted-page'}, {fromPageNumber: 2}, {fromPageNumber: 3}],
+            pages: [{ fromPageNumber: 1 }, { insertedId: 'inserted-page' }, { fromPageNumber: 2 }, { fromPageNumber: 3 }],
         });
         h.reconcile([inserted]);
-        const afterInsert = h.store.list({includeDeleted: true});
+        const afterInsert = h.store.list({ includeDeleted: true });
         expect(afterInsert.filter((entity) => entity.kind === 'note').map((entity) => entity.contents)).toEqual([
             'Accepted B01 note',
             'Inserted page note',
         ]);
         await expect(h.ledger.undoTimeline()).resolves.toBe(true);
-        expect(h.store.list({includeDeleted: true})).toEqual(beforeInsert);
+        expect(h.store.list({ includeDeleted: true })).toEqual(beforeInsert);
         h.reconcile();
         await expect(h.ledger.redoTimeline()).resolves.toBe(true);
-        expect(h.store.list({includeDeleted: true})).toEqual(afterInsert);
+        expect(h.store.list({ includeDeleted: true })).toEqual(afterInsert);
         h.reconcile([inserted]);
-        expect(h.store.list({includeDeleted: true})).toEqual(afterInsert);
+        expect(h.store.list({ includeDeleted: true })).toEqual(afterInsert);
     });
 
     it('A26-3 keeps a saved note undone until its own Redo and requires writer work after older bytes', async () => {

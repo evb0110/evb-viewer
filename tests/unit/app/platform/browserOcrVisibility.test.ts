@@ -1,6 +1,6 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import type { IPdfOcrPageTextVisibility } from '@contracts/pdfOcrTextVisibility';
 
 const mocks = vi.hoisted(() => ({
     runBrowserPageOpsWorkerRequest: vi.fn(),
@@ -15,7 +15,7 @@ vi.mock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
     loadBrowserPdfDocument: mocks.loadBrowserPdfDocument,
 }));
 
-const {BROWSER_OCR_VISIBILITY_BATCH_PAGES, openBrowserEvbStrippedPdfForPages, readBrowserOcrVisibility, resolveBrowserPagePaintedBoxes} =
+const { BROWSER_OCR_VISIBILITY_BATCH_PAGES, openBrowserEvbStrippedPdfForPages, readBrowserOcrVisibility, resolveBrowserPagePaintedBoxes } =
     await import('@app/platform/browser-api/browserOcrVisibility');
 
 function makeVisibility(pageNumber: number, overrides: Partial<IPdfOcrPageTextVisibility> = {}): IPdfOcrPageTextVisibility {
@@ -40,15 +40,15 @@ describe('browserOcrVisibility', () => {
     });
 
     it('reads whole-book browser visibility in bounded windows and retains results from successful windows', async () => {
-        const pageNumbers = Array.from({length: 624}, (_, index) => index + 1);
+        const pageNumbers = Array.from({ length: 624 }, (_, index) => index + 1);
         const batchLengths: number[] = [];
-        mocks.runBrowserPageOpsWorkerRequest.mockImplementation(async (_op: string, payload: {pages: number[]}) => {
+        mocks.runBrowserPageOpsWorkerRequest.mockImplementation(async (_op: string, payload: { pages: number[] }) => {
             batchLengths.push(payload.pages.length);
             // Simulate a failure on window 2 while windows 1 and 3 succeed.
             if (batchLengths.length === 2) {
                 return {
                     status: 'failed',
-                    error: {code: 'too-large', message: 'window 2 failed'},
+                    error: { code: 'too-large', message: 'window 2 failed' },
                 };
             }
             return {
@@ -76,18 +76,18 @@ describe('browserOcrVisibility', () => {
     it('opens a zero-copy EVB-stripped PDF view for repeat hybrid pages and fails closed when stripping is unavailable', async () => {
         const source = new Blob(['%PDF-1.7\n']);
         const visibility = new Map<number, IPdfOcrPageTextVisibility>([
-            [1, makeVisibility(1, {evbOcrLayer: false, paintedText: true})],
-            [2, makeVisibility(2, {evbOcrLayer: true, paintedText: true})],
+            [1, makeVisibility(1, { evbOcrLayer: false, paintedText: true })],
+            [2, makeVisibility(2, { evbOcrLayer: true, paintedText: true })],
         ]);
         const strippedDoc = {
             getPage: vi.fn(async () => ({
-                getViewport: () => ({width: 200, height: 400, transform: [1, 0, 0, -1, 0, 400]}),
+                getViewport: () => ({ width: 200, height: 400, transform: [1, 0, 0, -1, 0, 400] }),
                 getTextContent: async () => ({
-                    items: [{str: '88', transform: [12, 0, 0, 12, 20, 360], width: 14, height: 12}],
+                    items: [{ str: '88', transform: [12, 0, 0, 12, 20, 360], width: 14, height: 12 }],
                 }),
                 cleanup: vi.fn(),
             })),
-            loadingTask: {destroy: vi.fn(async () => undefined)},
+            loadingTask: { destroy: vi.fn(async () => undefined) },
         } as unknown as IPdfDocument;
         mocks.runBrowserPageOpsWorkerRequest.mockResolvedValueOnce({
             format: 'evb-pdf-ocr-text-visibility',
@@ -98,12 +98,12 @@ describe('browserOcrVisibility', () => {
         mocks.loadBrowserPdfDocument.mockResolvedValueOnce(strippedDoc);
 
         const openedSignal = new AbortController().signal;
-        const opened = await openBrowserEvbStrippedPdfForPages(source, [{pageNumber: 1}, {pageNumber: 2}], visibility, openedSignal);
+        const opened = await openBrowserEvbStrippedPdfForPages(source, [{ pageNumber: 1 }, { pageNumber: 2 }], visibility, openedSignal);
         expect(opened).toBe(strippedDoc);
-        expect(mocks.loadBrowserPdfDocument).toHaveBeenCalledWith(expect.any(Blob), {signal: openedSignal});
+        expect(mocks.loadBrowserPdfDocument).toHaveBeenCalledWith(expect.any(Blob), { signal: openedSignal });
         expect(mocks.runBrowserPageOpsWorkerRequest).toHaveBeenCalledWith(
             'ocrTextVisibility',
-            expect.objectContaining({pages: [2], stripEvbOcrIncrement: true}),
+            expect.objectContaining({ pages: [2], stripEvbOcrIncrement: true }),
             expect.anything(),
         );
 

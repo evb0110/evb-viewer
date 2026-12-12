@@ -1,4 +1,4 @@
-import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
+import type { IPdfPageSize } from '@evb/scan-cleanup/core/types';
 
 /*
  * A PDF exported as spreads lays two facing pages side by side on one page and
