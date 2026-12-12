@@ -100,7 +100,6 @@ const firstPartyAbis = {
     'wasm/evb-pdf-page-ops.wasm': createStandardWasmToolAbi('evb_pdf_page_ops', 'run', {
         exports: {
             evb_pdf_page_ops_append_admission: wasmFunction(['i32', 'i32']),
-            evb_pdf_page_ops_clear_output: wasmFunction([], []),
             __getrandom_v03_custom: wasmFunction(['i32', 'i32']),
         },
         imports: functionImports('evb_host', {

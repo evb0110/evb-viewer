@@ -215,13 +215,11 @@ interface IFileWitness {
     ino: number;
 }
 
-type TPdfPageOpsWasmExports = INativeWasmStandardExports & { clearOutput: () => void };
-
-function readExports(exports: WebAssembly.Exports): TPdfPageOpsWasmExports {
+function readExports(exports: WebAssembly.Exports): INativeWasmStandardExports {
     const admitted = admitNativeWasmTool(exports, {
         prefix: 'evb_pdf_page_ops',
         runExport: 'run',
-        extraFunctions: { evb_pdf_page_ops_append_admission: 2, evb_pdf_page_ops_clear_output: 0 },
+        extraFunctions: { evb_pdf_page_ops_append_admission: 2 },
     });
     if (!admitted.ok) {
         throw new PdfPageOpsNativeError(
@@ -229,8 +227,7 @@ function readExports(exports: WebAssembly.Exports): TPdfPageOpsWasmExports {
             `evb-pdf-page-ops.wasm does not match this version of the app: ${admitted.reason}`,
         );
     }
-    const clearOutput = admitted.extra.evb_pdf_page_ops_clear_output;
-    return { ...admitted.tool, clearOutput: () => void clearOutput() };
+    return admitted.tool;
 }
 
 function readErrorEnvelope(tool: INativeWasmStandardExports, resultCode: number): INativeErrorEnvelope {
@@ -1117,7 +1114,7 @@ export function createPdfPageOpsWasmRunner(
     const readCacheBlockBytes = options.readCacheBlockBytes ?? HOST_SOURCE_READ_CACHE_BLOCK_BYTES;
     const readCacheMaxBlocks = options.readCacheMaxBlocks ?? HOST_SOURCE_READ_CACHE_MAX_BLOCKS;
     const copyBuffer = new Uint8Array(COPY_CHUNK_BYTES);
-    let tool: TPdfPageOpsWasmExports | null = null;
+    let tool: INativeWasmStandardExports | null = null;
     let activeIo: IHostIoContext | null = null;
     let activeOpenSources: Set<number> = new Set();
     let activeReadCache: HostSourceReadCache | null = null;
@@ -1721,7 +1718,6 @@ export function createPdfPageOpsWasmRunner(
                     const copy = new Uint8Array(new ArrayBuffer(outputLength));
                     copy.set(slice);
                     output = copy;
-                    active.clearOutput();
                 }
             }
         } finally {
