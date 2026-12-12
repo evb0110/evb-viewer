@@ -45,7 +45,7 @@ export const FILE_UPLOAD_CONCURRENCY = 6;
 export const LARGE_ASSET_READ_BACK_THRESHOLD_BYTES = 1024 * 1024;
 export const MIRROR_BODY_READ_TIMEOUTS = Object.freeze({
     idleTimeoutMs: 20_000,
-    totalTimeoutMs: 45_000,
+    totalTimeoutMs: 180_000,
 });
 const MULTIPART_CONCURRENCY = 4;
 // Internal Store packaging input stays on GitHub Releases (consumed by
@@ -54,7 +54,20 @@ const MULTIPART_CONCURRENCY = 4;
 export const MIRROR_EXCLUDED_ASSETS = Object.freeze(new Set(['release-shared-build.tar']));
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const UPLOAD_ATTEMPTS = 3;
-const TRANSIENT_TRANSFER_ERROR_CODES = new Set(['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ECONNREFUSED', 'EAI_AGAIN', 'EHOSTUNREACH']);
+const TRANSIENT_TRANSFER_ERROR_CODES = new Set([
+    'ECONNRESET',
+    'ETIMEDOUT',
+    'EPIPE',
+    'ECONNREFUSED',
+    'EAI_AGAIN',
+    'EHOSTUNREACH',
+    'UND_ERR_SOCKET',
+    'UND_ERR_CONNECT_TIMEOUT',
+    'UND_ERR_HEADERS_TIMEOUT',
+    'UND_ERR_BODY_TIMEOUT',
+    'UND_ERR_ABORTED',
+    'UND_ERR_CLOSED',
+]);
 
 /** @typedef {Pick<S3Client, 'send'>} TMirrorClient */
 /** @typedef {{name: string, size: number, sha256: string}} IMirrorAsset */
@@ -384,6 +397,34 @@ async function listExistingKeySet(client, bucket, prefix) {
     return new Set(objects.flatMap((object) => (typeof object.Key === 'string' ? [object.Key] : [])));
 }
 
+/**
+ * @template T
+ * @param {readonly T[]} items
+ * @param {number} concurrency
+ * @param {(item: T) => Promise<void>} worker
+ * @returns {Promise<void>}
+ */
+async function runWithConcurrency(items, concurrency, worker) {
+    let nextIndex = 0;
+    const workerCount = Math.max(1, Math.min(concurrency, items.length));
+    const outcomes = await Promise.allSettled(
+        Array.from({length: workerCount}, async () => {
+            while (nextIndex < items.length) {
+                const index = nextIndex;
+                nextIndex += 1;
+                const item = items[index];
+                if (item !== undefined) {
+                    await worker(item);
+                }
+            }
+        }),
+    );
+    const firstFailure = outcomes.find((outcome) => outcome.status === 'rejected');
+    if (firstFailure) {
+        throw firstFailure.reason;
+    }
+}
+
 /** @param {TMirrorClient} client @param {string} bucket @param {string} releaseTagPrefix @param {string} releaseTag @param {{artifactDirectory?: string | undefined, bodyReadTimeouts: IBodyReadTimeouts, retryDelayMs: number}} options @returns {Promise<{assets: IMirrorAsset[], manifest: string}>} */
 async function loadStagedReleaseManifest(
     client,
@@ -442,31 +483,42 @@ async function loadStagedReleaseManifest(
         if (!listed) {
             throw new Error(`Staged mirror asset is missing before activation: ${assetKey}`);
         }
-        if (typeof listed.Size === 'number') {
-            if (listed.Size !== asset.size) {
-                throw new Error(`Staged mirror asset size mismatch for ${assetKey}: expected ${asset.size}, got ${listed.Size}`);
-            }
-        } else {
-            const head = await client.send(
-                new HeadObjectCommand({
-                    Bucket: bucket,
-                    Key: assetKey,
-                }),
-            );
-            if (head.ContentLength !== asset.size) {
-                throw new Error(
-                    `Staged mirror asset size mismatch for ${assetKey}: expected ${asset.size}, got ${String(head.ContentLength)}`,
-                );
-            }
+        if (typeof listed.Size === 'number' && listed.Size !== asset.size) {
+            throw new Error(`Staged mirror asset size mismatch for ${assetKey}: expected ${asset.size}, got ${listed.Size}`);
         }
     }
+    await runWithConcurrency(parsed.assets, FILE_UPLOAD_CONCURRENCY, async (asset) => {
+        const assetKey = `${releaseTagPrefix}${asset.name}`;
+        const head = await client.send(
+            new HeadObjectCommand({
+                Bucket: bucket,
+                Key: assetKey,
+            }),
+        );
+        if (head.ContentLength !== asset.size) {
+            throw new Error(`Staged mirror asset size mismatch for ${assetKey}: expected ${asset.size}, got ${String(head.ContentLength)}`);
+        }
+        const remoteSha256 = head.Metadata?.sha256?.toLowerCase();
+        if (remoteSha256 && remoteSha256 !== asset.sha256.toLowerCase()) {
+            throw new Error(`Staged mirror asset SHA-256 mismatch for ${assetKey}: expected ${asset.sha256}, got ${remoteSha256}`);
+        }
+    });
     if (artifactDirectory) {
         const localFiles = await listLocalReleaseFiles(artifactDirectory);
+        const localSha256ByName = new Map();
+        await runWithConcurrency(localFiles, FILE_UPLOAD_CONCURRENCY, async (file) => {
+            localSha256ByName.set(file.name, await hashFile(file.filePath));
+        });
         if (
             localFiles.length !== parsed.assets.length ||
             localFiles.some((file, index) => {
                 const stagedAsset = parsed.assets[index];
-                return !stagedAsset || stagedAsset.name !== file.name || stagedAsset.size !== file.size;
+                return (
+                    !stagedAsset ||
+                    stagedAsset.name !== file.name ||
+                    stagedAsset.size !== file.size ||
+                    stagedAsset.sha256 !== localSha256ByName.get(file.name)
+                );
             })
         ) {
             throw new Error(`Staged mirror manifest ${manifestKey} does not match local artifacts in ${artifactDirectory}`);
@@ -654,7 +706,7 @@ async function readBoundedObjectBodyBytes(body, timeouts = MIRROR_BODY_READ_TIME
                     chunks.push(bytes);
                 }
             } catch (error) {
-                await iterator.return?.().catch(() => {});
+                void iterator.return?.().catch(() => {});
                 throw error;
             }
             return Buffer.concat(chunks);
@@ -762,7 +814,7 @@ export async function hashObjectBody(body, timeouts = MIRROR_BODY_READ_TIMEOUTS)
                 size += bytes.byteLength;
             }
         } catch (error) {
-            await iterator.return?.().catch(() => {});
+            void iterator.return?.().catch(() => {});
             throw error;
         } finally {
             if (totalTimer !== undefined) {
@@ -954,6 +1006,13 @@ async function putImmutableFile(
 /** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {{filePath: string, name: string, sha256: string, size: number}} parameters @returns {Promise<IUploadReceipt>} */
 async function uploadWhole(client, bucket, key, {filePath, name, sha256, size}) {
     const body = await readFile(filePath);
+    if (body.length !== size) {
+        throw new Error(`Mirror source file size changed during upload for ${key}: expected ${size}, got ${body.length}`);
+    }
+    const actualSha256 = createHash('sha256').update(body).digest('hex');
+    if (actualSha256 !== sha256) {
+        throw new Error(`Mirror source file SHA-256 changed during upload for ${key}: expected ${sha256}, got ${actualSha256}`);
+    }
     const md5Digest = createHash('md5').update(body).digest();
     const expectedEtag = md5Digest.toString('hex');
     const response = await client.send(
@@ -997,6 +1056,7 @@ async function uploadMultipart(client, bucket, key, {filePath, name, partBytes, 
     }
     const file = await open(filePath, 'r');
     try {
+        const beforeStat = await file.stat();
         const {parts, partMd5Digests} = await uploadParts(client, bucket, key, uploadId, {
             file,
             name,
@@ -1005,6 +1065,15 @@ async function uploadMultipart(client, bucket, key, {filePath, name, partBytes, 
             retryDelayMs,
             size,
         });
+        const afterStat = await file.stat();
+        if (
+            beforeStat.size !== size ||
+            afterStat.size !== size ||
+            beforeStat.mtimeMs !== afterStat.mtimeMs ||
+            beforeStat.ino !== afterStat.ino
+        ) {
+            throw new Error(`Mirror source file changed during multipart upload for ${key}`);
+        }
         const expectedEtag = computeCompositeEtag(partMd5Digests);
         const completion = await retryTransient(
             () =>

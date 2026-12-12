@@ -16,7 +16,7 @@ const DEFAULT_UPLOAD_RETRY_DELAY_MS = 2_000;
 const SHA256_DIGEST_PATTERN = /^sha256:([a-f\d]{64})$/iu;
 const TRANSIENT_GH_UPLOAD_ERROR_PATTERN =
     /\b(?:429|500|502|503|504|ECONNRESET|ETIMEDOUT|EPIPE|ECONNREFUSED|EAI_AGAIN|EHOSTUNREACH|EOF)\b|connection reset|timed out|TLS handshake|secondary rate limit|unexpected EOF/iu;
-const ALREADY_EXISTS_UPLOAD_ERROR_PATTERN = /already_exists|asset with the same name already exists|HTTP 422/iu;
+const ALREADY_EXISTS_UPLOAD_ERROR_PATTERN = /already_exists|asset (?:with|under) the same name already exists|HTTP 422/iu;
 
 /** @typedef {(args: string[]) => string} TGitHubCliRunner */
 /** @typedef {(args: string[]) => Promise<string>} TAsyncGitHubCliRunner */
@@ -220,12 +220,15 @@ async function uploadReleaseAssetWithRetry({assetPath, repo, retryDelayMs, runAs
                     return;
                 }
             }
-            if (attempt === UPLOAD_ATTEMPTS || !isTransientGhUploadError(error)) {
+            if (!isTransientGhUploadError(error)) {
                 throw error;
             }
             const digests = await getReleaseAssetDigests(repo, tag, runAsync).catch(() => null);
             if (digests?.has(assetName)) {
                 return;
+            }
+            if (attempt === UPLOAD_ATTEMPTS) {
+                throw error;
             }
             console.warn(
                 `GitHub release upload of ${assetName} failed (${getCliErrorMessage(error)}); ` +

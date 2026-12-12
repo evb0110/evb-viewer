@@ -167,6 +167,9 @@ export function parseS3ErrorXml(xml) {
 
 /** @param {string} xml @returns {Omit<IListObjectsV2Output, '$metadata'>} */
 export function parseListObjectsV2Xml(xml) {
+    if (!/<(?:[\w-]+:)?ListBucketResult(?:\s|>)/u.test(xml)) {
+        throw new Error('Invalid S3 ListObjectsV2 XML response: missing <ListBucketResult>');
+    }
     const contents = extractXmlBlocks(xml, 'Contents').map((block) => {
         const rawSize = extractXmlTag(block, 'Size');
         const size = rawSize !== undefined && /^\d+$/u.test(rawSize) ? Number(rawSize) : undefined;
@@ -177,10 +180,14 @@ export function parseListObjectsV2Xml(xml) {
         };
     });
     const isTruncatedRaw = extractXmlTag(xml, 'IsTruncated');
+    const isTruncated = isTruncatedRaw === 'true';
     const nextContinuationToken = extractXmlTag(xml, 'NextContinuationToken');
+    if (isTruncated && !nextContinuationToken) {
+        throw new Error('Invalid S3 ListObjectsV2 XML response: IsTruncated=true without <NextContinuationToken>');
+    }
     return {
         Contents: contents,
-        IsTruncated: isTruncatedRaw === 'true',
+        IsTruncated: isTruncated,
         ...(nextContinuationToken ? {NextContinuationToken: nextContinuationToken} : {}),
     };
 }
@@ -201,6 +208,9 @@ export function parseCompleteMultipartUploadXml(xml) {
 
 /** @param {string} xml @returns {Omit<IDeleteObjectsOutput, '$metadata'>} */
 export function parseDeleteObjectsXml(xml) {
+    if (!/<(?:[\w-]+:)?DeleteResult(?:\s|>|\/)/u.test(xml)) {
+        throw new Error('Invalid S3 DeleteObjects XML response: missing <DeleteResult>');
+    }
     const errors = extractXmlBlocks(xml, 'Error').map((block) => ({
         Key: extractXmlTag(block, 'Key'),
         Code: extractXmlTag(block, 'Code'),
@@ -494,6 +504,7 @@ export class S3Client {
         this.credentials = credentials;
         this.requestTimeoutMs = requestHandler?.requestTimeout ?? DEFAULT_REQUEST_TIMEOUT_MS;
         this.socketTimeoutMs = requestHandler?.socketTimeout ?? DEFAULT_SOCKET_TIMEOUT_MS;
+        this.connectionTimeoutMs = requestHandler?.connectionTimeout ?? 0;
         this.fetchFn = fetchFn;
         this.now = now;
     }
@@ -530,6 +541,14 @@ export class S3Client {
             controller.abort(createTimeoutError(`${label} timed out after ${this.requestTimeoutMs}ms`));
         }, this.requestTimeoutMs);
         totalTimer.unref?.();
+        /** @type {ReturnType<typeof setTimeout> | undefined} */
+        let connectTimer;
+        if (this.connectionTimeoutMs > 0 && body.length === 0 && this.connectionTimeoutMs < this.requestTimeoutMs) {
+            connectTimer = setTimeout(() => {
+                controller.abort(createTimeoutError(`${label} connection timed out after ${this.connectionTimeoutMs}ms`));
+            }, this.connectionTimeoutMs);
+            connectTimer.unref?.();
+        }
 
         let handedOffTimer = false;
         try {
@@ -544,6 +563,10 @@ export class S3Client {
                 init.body = new Uint8Array(body);
             }
             const response = await this.fetchFn(signed.url, init);
+            if (connectTimer !== undefined) {
+                clearTimeout(connectTimer);
+                connectTimer = undefined;
+            }
             if (!response.ok) {
                 const errorText = method === 'HEAD' ? '' : await response.text().catch(() => '');
                 const parsed = errorText ? parseS3ErrorXml(errorText) : null;
@@ -586,6 +609,9 @@ export class S3Client {
             }
             throw normalizeNetworkError(error);
         } finally {
+            if (connectTimer !== undefined) {
+                clearTimeout(connectTimer);
+            }
             if (!handedOffTimer) {
                 clearTimeout(totalTimer);
             }

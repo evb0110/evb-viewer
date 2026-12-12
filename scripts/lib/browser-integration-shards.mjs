@@ -237,6 +237,12 @@ export function planBrowserIntegrationShards(browserSpecs, options = {}) {
     const specsJson = JSON.stringify(browserSpecs);
     const esbuildShardCount = options.esbuildShardCount ?? defaultEsbuildShardCount;
     const nuxtShardCount = options.nuxtShardCount ?? defaultNuxtShardCount;
+    if (!Number.isInteger(esbuildShardCount) || esbuildShardCount < 1) {
+        throw new Error(`Invalid esbuildShardCount "${String(esbuildShardCount)}". Expected a positive integer.`);
+    }
+    if (!Number.isInteger(nuxtShardCount) || nuxtShardCount < 1) {
+        throw new Error(`Invalid nuxtShardCount "${String(nuxtShardCount)}". Expected a positive integer.`);
+    }
     /** @type {IBrowserIntegrationShardPlan[]} */
     const plan = [];
 

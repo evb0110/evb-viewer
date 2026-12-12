@@ -14,7 +14,7 @@ import {defaultCommandRunner} from './wait-for-exact-sha-ci.mjs';
 
 export const SHARED_BUILD_JOB_NAME = 'Build shared WASM, renderer, and Electron JS';
 export const SHARED_BUILD_ARTIFACT_NAME = 'release-shared-build.tar';
-export const SHARED_BUILD_POLL_INTERVAL_MS = 3_000;
+export const SHARED_BUILD_POLL_INTERVAL_MS = 5_000;
 export const SHARED_BUILD_TIMEOUT_MS = 20 * 60_000;
 
 const REPOSITORY_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;

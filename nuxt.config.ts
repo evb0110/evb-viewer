@@ -129,7 +129,7 @@ const isBrowserExtensionBuild = buildEnv.EVB_BROWSER_EXTENSION_BUILD === '1';
 // desktop shell (`/electron`). Skipping SSR, Nitro `node-server` bundling, and
 // web-only prerendered routes avoids ~33s of unused server work on every cut;
 // exact-SHA `ci.yml` `strict_build` still gates the full SSR/Nitro web build.
-const isDesktopOnlyBuild = process.env.EVB_DESKTOP_ONLY_BUILD === '1';
+const isDesktopOnlyBuild = buildEnv.EVB_DESKTOP_ONLY_BUILD === '1';
 // Dynamic web hosts (Nitro / Vercel) render `/` with request-time SSR using
 // first-party state cookies so menubar tools, theme, UI scale, install hint,
 // and Recent Files paint without jumps. Static-only targets (Yandex Object

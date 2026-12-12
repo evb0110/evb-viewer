@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {mkdir, readFile, symlink, writeFile} from 'node:fs/promises';
+import {lstat, mkdir, readFile, symlink, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {describe, expect, it} from 'vitest';
 import {
@@ -85,9 +85,12 @@ describe('release checksum manifest', () => {
             `${sortedNames.map((name) => `${sha256(`payload-${name}`)}  ${name}`).join('\n')}\n`,
         );
 
-        // Passing a wrong knownHash still rejects a mismatch.
-        await expect(verifyReleaseChecksums(directory, {knownHashes: new Map([['a.deb', '0'.repeat(64)]])})).rejects.toThrow(
-            'Checksum mismatch for release asset: a.deb',
-        );
+        // Passing a wrong knownHash matching current file stat still rejects a mismatch.
+        const aStat = await lstat(join(directory, 'a.deb'));
+        await expect(
+            verifyReleaseChecksums(directory, {
+                knownHashes: new Map([['a.deb', {sha256: '0'.repeat(64), size: aStat.size, mtimeMs: aStat.mtimeMs}]]),
+            }),
+        ).rejects.toThrow('Checksum mismatch for release asset: a.deb');
     });
 });

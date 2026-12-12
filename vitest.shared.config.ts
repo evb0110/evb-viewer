@@ -1,4 +1,4 @@
-import {readFileSync} from 'node:fs';
+import {readFileSync, statSync} from 'node:fs';
 import type {TestProjectConfiguration} from 'vitest/config';
 import {
     ThreadsPoolWorker,
@@ -290,7 +290,13 @@ function fileRequiresIsolation(filepath: string | undefined): boolean {
     if (!filepath) {
         return true;
     }
-    const cached = fileIsolationCache.get(filepath);
+    let cacheKey = filepath;
+    try {
+        cacheKey = `${filepath}:${String(statSync(filepath).mtimeMs)}`;
+    } catch {
+        return true;
+    }
+    const cached = fileIsolationCache.get(cacheKey);
     if (cached !== undefined) {
         return cached;
     }
@@ -300,7 +306,7 @@ function fileRequiresIsolation(filepath: string | undefined): boolean {
     } catch {
         isolated = true;
     }
-    fileIsolationCache.set(filepath, isolated);
+    fileIsolationCache.set(cacheKey, isolated);
     return isolated;
 }
 
@@ -375,9 +381,16 @@ function createUnitTestProject(
     const sourceRunImageCombine = (
         [vitestProjectNames.integrationWasm, vitestProjectNames.nativeIntegration, vitestProjectNames.unitElectron] as readonly string[]
     ).includes(name);
+    const singleWorkerCliRequested = process.argv.some(
+        (arg, index) =>
+            arg === '--maxWorkers=1' || arg === '--no-file-parallelism' || (arg === '--maxWorkers' && process.argv[index + 1] === '1'),
+    );
     const useSelectiveIsolation =
         isolate &&
         pool === undefined &&
+        fileParallelism !== false &&
+        maxWorkers !== 1 &&
+        !singleWorkerCliRequested &&
         (name === vitestProjectNames.unitApp || name === vitestProjectNames.unitElectron || name === vitestProjectNames.unitScripts);
     const effectivePool = useSelectiveIsolation
         ? selectiveIsolationThreadsPool

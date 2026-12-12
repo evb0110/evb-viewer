@@ -613,8 +613,8 @@ describe('waitForSharedBuild', () => {
         expect(fatalHarness.sleeps).toEqual([]);
     });
 
-    it('uses a 3s poll interval and unblocks as soon as an in-progress producer finalizes its artifact', async () => {
-        expect(SHARED_BUILD_POLL_INTERVAL_MS).toBe(3_000);
+    it('uses a 5s poll interval and unblocks as soon as an in-progress producer finalizes its artifact', async () => {
+        expect(SHARED_BUILD_POLL_INTERVAL_MS).toBe(5_000);
 
         const attempt1Artifact: IStubArtifact = {
             created_at: '2026-12-11T09:01:55Z',
@@ -689,6 +689,6 @@ describe('waitForSharedBuild', () => {
             attempt: '2',
             sha256: SHA256_B,
         });
-        expect(harness.sleeps).toEqual([3_000, 3_000]);
+        expect(harness.sleeps).toEqual([5_000, 5_000]);
     });
 });

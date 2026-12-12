@@ -84,6 +84,13 @@ runs:
         node_bin="$(command -v node)"
         if [ "$RUNNER_OS" = Windows ]; then
           node_root="$(dirname "$node_bin")"
+          case "$node_root" in
+            "${RUNNER_TOOL_CACHE:-/nonexistent}"/*|*/hostedtoolcache/*) ;;
+            *)
+              echo "staged=false" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
           cp -r "$node_root" "$stage_dir/node"
           if [ "$INSTALL_DEPENDENCIES" = 'true' ]; then
             pnpm_exe=""
@@ -96,15 +103,40 @@ runs:
                 break
               fi
             done
-            if [ -z "$pnpm_exe" ]; then
-              echo "staged=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
             mkdir -p "$stage_dir/pnpm"
-            cp "$pnpm_exe" "$stage_dir/pnpm/pnpm.exe"
+            if [ -n "$pnpm_exe" ]; then
+              cp "$pnpm_exe" "$stage_dir/pnpm/pnpm.exe"
+            else
+              pnpm_cjs=""
+              for candidate in \
+                "$HOME/setup-pnpm/node_modules/pnpm/bin/pnpm.cjs" \
+                "$HOME/setup-pnpm/node_modules/.bin/pnpm.cjs" \
+                "${PNPM_HOME:-}/../pnpm/bin/pnpm.cjs"; do
+                if [ -f "$candidate" ]; then
+                  pnpm_cjs="$candidate"
+                  break
+                fi
+              done
+              if [ -z "$pnpm_cjs" ]; then
+                echo "staged=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              cp "$pnpm_cjs" "$stage_dir/pnpm/pnpm.cjs"
+              printf '@"%s\\node\\node.exe" "%s\\pnpm\\pnpm.cjs" %%*\r\n' '%~dp0..' '%~dp0..' > "$stage_dir/pnpm/pnpm.cmd"
+              # shellcheck disable=SC2016 -- write literal bash wrapper script
+              printf '#!/usr/bin/env bash\nexec "$(dirname "$0")/../node/node.exe" "$(dirname "$0")/pnpm.cjs" "$@"\n' > "$stage_dir/pnpm/pnpm"
+              chmod +x "$stage_dir/pnpm/pnpm"
+            fi
           fi
         else
           node_root="$(dirname "$(dirname "$node_bin")")"
+          case "$node_root" in
+            "${RUNNER_TOOL_CACHE:-/nonexistent}"/*|*/hostedtoolcache/*) ;;
+            *)
+              echo "staged=false" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
           cp -a "$node_root" "$stage_dir/node"
           if [ "$INSTALL_DEPENDENCIES" = 'true' ]; then
             if [ ! -d "$HOME/setup-pnpm" ]; then
@@ -272,6 +304,11 @@ runs:
         if [ '${{ inputs.prepare-landing-nuxt }}' = 'true' ]; then
           pnpm --dir landing exec nuxt prepare
         fi
+
+    - name: Configure tsx tsconfig when Nuxt prepare is skipped
+      if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && inputs.prepare-nuxt != 'true'
+      shell: bash
+      run: echo "TSX_TSCONFIG_PATH=tsconfig.scripts.json" >> "$GITHUB_ENV"
 
     - name: Stage OCR language data
       if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && inputs.stage-tessdata == 'true' && steps.tessdata-cache.outputs.cache-hit != 'true'

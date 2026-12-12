@@ -16,15 +16,18 @@ const removableFilePatterns = [
 
 const removablePathSegmentPatterns = [/^tests?$/u, /^\.vitest$/u, /^\.playwright$/u];
 
-function shouldRemoveEntry(entryName, isDirectory) {
+function shouldRemoveEntry(entryName, isDirectory, {preserveSourceMaps = false} = {}) {
     if (isDirectory) {
         return removableDirectoryNames.has(entryName) || removablePathSegmentPatterns.some((pattern) => pattern.test(entryName));
+    }
+    if (preserveSourceMaps && entryName.endsWith('.map')) {
+        return false;
     }
 
     return removableFilePatterns.some((pattern) => pattern.test(entryName));
 }
 
-export async function pruneDirectory(dirPath) {
+export async function pruneDirectory(dirPath, options = {}) {
     const entries = await readdir(dirPath, {withFileTypes: true});
     let removedCount = 0;
 
@@ -39,7 +42,7 @@ export async function pruneDirectory(dirPath) {
             continue;
         }
 
-        if (shouldRemoveEntry(entry.name, isDirectory)) {
+        if (shouldRemoveEntry(entry.name, isDirectory, options)) {
             await rm(entryPath, {
                 recursive: true,
                 force: true,
@@ -49,7 +52,7 @@ export async function pruneDirectory(dirPath) {
         }
 
         if (isDirectory) {
-            removedCount += await pruneDirectory(entryPath);
+            removedCount += await pruneDirectory(entryPath, options);
         }
     }
 
@@ -89,7 +92,8 @@ async function pruneBuildRoot(rootDirectory, relativeRoot) {
         throw error;
     }
 
-    return pruneDirectory(root);
+    const preserveSourceMaps = relativeRoot === 'dist-electron' && process.env.EVB_ELECTRON_SOURCEMAP === '1';
+    return pruneDirectory(root, {preserveSourceMaps});
 }
 
 export async function pruneBuildArtifacts({rootDirectory = projectRoot, roots = buildRoots} = {}) {

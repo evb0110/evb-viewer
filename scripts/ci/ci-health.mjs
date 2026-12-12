@@ -1845,7 +1845,12 @@ function projectGithubApiPayload(jq, pages) {
     }
     if (jq === JQ_ATTEMPT_JOBS) {
         return pages
-            .flatMap((page) => (page && typeof page === 'object' && Array.isArray(page.jobs) ? page.jobs : []))
+            .flatMap((page) => {
+                if (!page || typeof page !== 'object' || !Array.isArray(page.jobs)) {
+                    throw new Error('Unexpected GitHub API jobs response: missing jobs array.');
+                }
+                return page.jobs;
+            })
             .map((job) => JSON.stringify(projectLandingJob(job)))
             .join('\n');
     }
@@ -1853,14 +1858,24 @@ function projectGithubApiPayload(jq, pages) {
     if (selectAttemptMatch && selectAttemptMatch[2] === JQ_JOB_FIELDS) {
         const expectedAttempt = Number(selectAttemptMatch[1]);
         return pages
-            .flatMap((page) => (page && typeof page === 'object' && Array.isArray(page.jobs) ? page.jobs : []))
+            .flatMap((page) => {
+                if (!page || typeof page !== 'object' || !Array.isArray(page.jobs)) {
+                    throw new Error('Unexpected GitHub API jobs response: missing jobs array.');
+                }
+                return page.jobs;
+            })
             .filter((job) => job.run_attempt === expectedAttempt)
             .map((job) => JSON.stringify(projectLandingJob(job)))
             .join('\n');
     }
     if (jq === JQ_NON_LANDING_RUNS) {
         return pages
-            .flatMap((page) => (page && typeof page === 'object' && Array.isArray(page.workflow_runs) ? page.workflow_runs : []))
+            .flatMap((page) => {
+                if (!page || typeof page !== 'object' || !Array.isArray(page.workflow_runs)) {
+                    throw new Error('Unexpected GitHub API runs response: missing workflow_runs array.');
+                }
+                return page.workflow_runs;
+            })
             .map((run) =>
                 JSON.stringify({
                     id: run.id,
@@ -1876,7 +1891,12 @@ function projectGithubApiPayload(jq, pages) {
     }
     if (jq === JQ_LANDING_RUNS) {
         return pages
-            .flatMap((page) => (page && typeof page === 'object' && Array.isArray(page.workflow_runs) ? page.workflow_runs : []))
+            .flatMap((page) => {
+                if (!page || typeof page !== 'object' || !Array.isArray(page.workflow_runs)) {
+                    throw new Error('Unexpected GitHub API runs response: missing workflow_runs array.');
+                }
+                return page.workflow_runs;
+            })
             .map((run) =>
                 JSON.stringify({
                     id: run.id,
@@ -1945,21 +1965,36 @@ function parseGhApiArgs(args) {
 export function createNativeGithubApiRunner({
     token,
     repo,
-    apiBaseUrl = 'https://api.github.com',
+    apiBaseUrl,
     fetchImpl = globalThis.fetch,
     retryDelayMs = 1_500,
+    requestTimeoutMs = 30_000,
     fallbackGh = null,
 }) {
-    const normalizedBaseUrl = apiBaseUrl.replace(/\/+$/u, '');
-    const apiOrigin = new URL(normalizedBaseUrl).origin;
-    const [owner, repoName] = repo.split('/');
-    if (!owner || !repoName) {
-        throw new Error(`Invalid repository slug "${repo}" (expected owner/repo).`);
+    const repoParts = repo.split('/').filter(Boolean);
+    let host = 'github.com';
+    let owner = '';
+    let repoName = '';
+    if (repoParts.length === 2) {
+        [owner, repoName] = repoParts;
+    } else if (repoParts.length === 3) {
+        [host, owner, repoName] = repoParts;
     }
+    if (!owner || !repoName) {
+        throw new Error(`Invalid repository slug "${repo}" (expected [host/]owner/repo).`);
+    }
+    const resolvedBaseUrl = apiBaseUrl ?? (host === 'github.com' ? 'https://api.github.com' : `https://${host}/api/v3`);
+    const normalizedBaseUrl = resolvedBaseUrl.replace(/\/+$/u, '');
+    const apiOrigin = new URL(normalizedBaseUrl).origin;
 
     /** @param {string} url @param {Record<string, string>} headers @param {string} request */
     async function fetchPageWithRetries(url, headers, request) {
         for (let attempt = 1; ; attempt += 1) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => {
+                controller.abort(new Error(`GitHub API request timed out after ${requestTimeoutMs}ms`));
+            }, requestTimeoutMs);
+            timer.unref?.();
             try {
                 let currentUrl = url;
                 /** @type {Response | null} */
@@ -1979,6 +2014,7 @@ export function createNativeGithubApiRunner({
                     response = await fetchImpl(currentUrl, {
                         headers: requestHeaders,
                         redirect: 'follow',
+                        signal: controller.signal,
                     });
                     if (response.status >= 300 && response.status < 400) {
                         const location = response.headers.get('location');
@@ -2008,6 +2044,8 @@ export function createNativeGithubApiRunner({
                 if (retryDelayMs > 0) {
                     await delay(retryDelayMs * attempt);
                 }
+            } finally {
+                clearTimeout(timer);
             }
         }
     }

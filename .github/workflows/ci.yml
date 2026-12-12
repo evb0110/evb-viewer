@@ -2,7 +2,7 @@ name: CI
 
 concurrency:
   group: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land' && format('ci-noop-label-{0}', github.run_id) || format('ci-{0}-{1}-{2}', github.workflow, github.event_name, (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
   pull_request:
@@ -364,22 +364,27 @@ jobs:
             local name="$1"
             shift
             (
-              set +e
-              "$@" >"$log_dir/$name.log" 2>&1
-              echo "$?" >"$log_dir/$name.rc"
+              rc=0
+              (
+                set -euo pipefail
+                "$@"
+              ) >"$log_dir/$name.log" 2>&1 || rc=$?
+              echo "$rc" >"$log_dir/$name.rc"
             ) &
           }
 
           run_policy_checks() {
-            pnpm run check:electron-builder:asar-unpack
-            pnpm run check:static:assets
-            pnpm run check:locales
+            pnpm run check:electron-builder:asar-unpack \
+              && pnpm run check:static:assets \
+              && pnpm run check:locales
           }
 
           run_workflow_checks() {
-            "$RUNNER_TEMP/actionlint-1.7.12/actionlint" -config-file .github/actionlint.yaml
-            shopt -s globstar nullglob
-            shellcheck -S warning scripts/**/*.sh
+            "$RUNNER_TEMP/actionlint-1.7.12/actionlint" -config-file .github/actionlint.yaml \
+              && {
+                shopt -s globstar nullglob
+                shellcheck -S warning scripts/**/*.sh
+              }
           }
 
           run_check oxlint pnpm exec oxlint app electron packages scripts server tests landing vitest.config.ts vitest.shared.config.ts oxlint-plugin-invariants.mjs .dependency-cruiser.cjs nuxt.config.ts --deny-warnings --report-unused-disable-directives
@@ -1010,6 +1015,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           electron: 'true'
           skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
           runtime-data-cache: 'false'
 
       - name: Download browser WASM builds
@@ -1087,7 +1093,7 @@ jobs:
           ubuntu-package-group: chromium-pdf
           chromium: 'true'
           skip-install-scripts: 'true'
-          prepare-nuxt: 'false'
+          prepare-nuxt: 'true'
           stage-tessdata: 'false'
           runtime-data-cache: 'false'
 
@@ -1296,7 +1302,7 @@ jobs:
           ubuntu-package-group: chromium
           chromium: 'true'
           skip-install-scripts: 'true'
-          prepare-nuxt: 'false'
+          prepare-nuxt: 'true'
           prepare-landing-nuxt: 'true'
           runtime-data-cache: 'false'
 

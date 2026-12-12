@@ -743,10 +743,23 @@ async function runSupervisedCli() {
             return;
         }
         args.push(...files);
-    } else if (mode === 'esbuild') {
-        args.push(...listEsbuildOnlyBrowserSpecs());
-    } else if (mode === 'nuxt') {
-        args.push(...listNuxtUiBrowserSpecs());
+    } else if (mode === 'esbuild' || mode === 'nuxt') {
+        const hasExplicitFilter = args.some((arg, index) => {
+            if (arg.startsWith('-')) {
+                return false;
+            }
+            const previous = index > 0 ? args[index - 1] : '';
+            if (previous && /^-(?:t|c|r|d)$/u.test(previous)) {
+                return false;
+            }
+            if (previous && /^--(?:testNamePattern|config|reporter|dir|project|maxWorkers|shard|pool|root)$/u.test(previous)) {
+                return false;
+            }
+            return true;
+        });
+        if (!hasExplicitFilter) {
+            args.push(...(mode === 'esbuild' ? listEsbuildOnlyBrowserSpecs() : listNuxtUiBrowserSpecs()));
+        }
     }
 
     const skipAppServer = process.env[BROWSER_SKIP_APP_SERVER_ENV] === '1' || mode === 'esbuild';

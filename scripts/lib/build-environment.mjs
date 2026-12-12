@@ -23,6 +23,7 @@ export function readBuildEnvironment(env = process.env) {
         // nuxt.config.ts
         EVB_APP_VERSION: env.EVB_APP_VERSION,
         EVB_BROWSER_EXTENSION_BUILD: env.EVB_BROWSER_EXTENSION_BUILD,
+        EVB_DESKTOP_ONLY_BUILD: env.EVB_DESKTOP_ONLY_BUILD,
         EVB_NUXT_BUILD_DIR: env.EVB_NUXT_BUILD_DIR,
         EVB_NUXT_COMPATIBILITY_VERSION: env.EVB_NUXT_COMPATIBILITY_VERSION,
         EVB_NUXT_OUTPUT_DIR: env.EVB_NUXT_OUTPUT_DIR,
@@ -225,6 +226,10 @@ function readPinnedRustToolchainChannel(projectRoot) {
  * @returns {boolean}
  */
 function hasInstalledRustSrc(env, projectRoot) {
+    const pinnedChannel = env.RUSTUP_TOOLCHAIN?.trim() || readPinnedRustToolchainChannel(projectRoot);
+    if (pinnedChannel && path.isAbsolute(pinnedChannel)) {
+        return existsSync(path.join(pinnedChannel, 'lib', 'rustlib', 'src', 'rust'));
+    }
     const toolchainsDir = path.join(getRustupHome(env, projectRoot), 'toolchains');
     if (!existsSync(toolchainsDir)) {
         return false;
@@ -235,7 +240,6 @@ function hasInstalledRustSrc(env, projectRoot) {
     } catch {
         return false;
     }
-    const pinnedChannel = env.RUSTUP_TOOLCHAIN?.trim() || readPinnedRustToolchainChannel(projectRoot);
     const matching = pinnedChannel ? entries.filter((entry) => entry === pinnedChannel || entry.startsWith(`${pinnedChannel}-`)) : entries;
     return matching.some((entry) => existsSync(path.join(toolchainsDir, entry, 'lib', 'rustlib', 'src', 'rust')));
 }

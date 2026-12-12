@@ -540,7 +540,7 @@ function updateMacMetadataFiles(artifactsDir, dmgPath, fileInfo) {
         };
     });
 
-    let updateCount = 0;
+    const updatedPaths = new Set();
     for (const record of metadataRecords) {
         if (!record.entries.some((entry) => entry.url === artifactName)) {
             continue;
@@ -550,15 +550,17 @@ function updateMacMetadataFiles(artifactsDir, dmgPath, fileInfo) {
             record.metadataPath,
             updateMacUpdaterMetadataArtifactInfo(record.metadataFileName, record.metadataText, artifactName, fileInfo),
         );
-        updateCount += 1;
+        updatedPaths.add(record.metadataPath);
     }
 
     // With dmg.writeUpdateInfo: false, electron-builder skips writing the
-    // unsigned DMG entry and blockmap; insert the stapled DMG entry into the
-    // matching macOS updater manifest(s) alongside the sibling ZIP entry.
-    if (updateCount === 0 && metadataRecords.length > 0) {
-        const siblingTargets = metadataRecords.filter((record) => record.entries.some((entry) => entry.url === siblingZipName));
-        const insertTargets = siblingTargets.length > 0 ? siblingTargets : metadataRecords.length === 1 ? metadataRecords : [];
+    // unsigned DMG entry and blockmap; insert the stapled DMG entry into any
+    // matching macOS updater manifest that does not yet list it.
+    const remainingRecords = metadataRecords.filter((record) => !updatedPaths.has(record.metadataPath));
+    if (remainingRecords.length > 0) {
+        const siblingTargets = remainingRecords.filter((record) => record.entries.some((entry) => entry.url === siblingZipName));
+        const insertTargets =
+            siblingTargets.length > 0 ? siblingTargets : updatedPaths.size === 0 && metadataRecords.length === 1 ? remainingRecords : [];
         for (const record of insertTargets) {
             writeFileSync(
                 record.metadataPath,
@@ -566,11 +568,11 @@ function updateMacMetadataFiles(artifactsDir, dmgPath, fileInfo) {
                     insertIfMissing: true,
                 }),
             );
-            updateCount += 1;
+            updatedPaths.add(record.metadataPath);
         }
     }
 
-    if (metadataFileNames.length > 0 && updateCount === 0) {
+    if (metadataFileNames.length > 0 && updatedPaths.size === 0) {
         throw new Error(`No macOS updater metadata references ${artifactName}`);
     }
 }

@@ -15,7 +15,7 @@
 import {spawnSync} from 'node:child_process';
 import {copyFileSync, linkSync, mkdirSync, readdirSync, rmSync} from 'node:fs';
 import {createRequire} from 'node:module';
-import {dirname, join, relative, sep} from 'node:path';
+import {dirname, isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {getExpectedWebDeployOutputRoots, isVercelBuildOutputEnv} from './check-web-deploy-assets.mjs';
 
@@ -172,6 +172,17 @@ export function stageSourceMapsForDeferredUpload(directories, stageDir) {
     const sourceDirectory = directories[0];
     if (!sourceDirectory) {
         throw new Error('Staging deferred source maps requires a source directory.');
+    }
+    const resolvedSource = resolve(sourceDirectory);
+    const resolvedStage = resolve(stageDir);
+    const relativeToStage = relative(resolvedStage, resolvedSource);
+    const relativeToSource = relative(resolvedSource, resolvedStage);
+    if (
+        resolvedStage === resolvedSource ||
+        (relativeToStage !== '' && !relativeToStage.startsWith('..') && !isAbsolute(relativeToStage)) ||
+        (relativeToSource !== '' && !relativeToSource.startsWith('..') && !isAbsolute(relativeToSource))
+    ) {
+        throw new Error(`Refusing to stage deferred source maps into overlapping path "${stageDir}" (source "${sourceDirectory}").`);
     }
     rmSync(stageDir, {recursive: true, force: true});
     mkdirSync(stageDir, {recursive: true});

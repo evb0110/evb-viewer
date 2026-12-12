@@ -85,7 +85,27 @@ export async function generateReleaseChecksums(artifactDirectory) {
     };
 }
 
-/** @param {string} artifactDirectory @param {{knownHashes?: ReadonlyMap<string, string> | undefined}} [options] @returns {Promise<{assetNames: string[]}>} */
+/** @param {string} artifactDirectory @param {string[]} assetNames @param {ReadonlyMap<string, string>} hashes @returns {Promise<Map<string, {sha256: string, size: number, mtimeMs: number}>>} */
+async function attachFileMetadata(artifactDirectory, assetNames, hashes) {
+    /** @type {Map<string, {sha256: string, size: number, mtimeMs: number}>} */
+    const metadataByName = new Map();
+    await Promise.all(
+        assetNames.map(async (name) => {
+            const info = await lstat(join(artifactDirectory, name));
+            const sha256 = hashes.get(name);
+            if (sha256) {
+                metadataByName.set(name, {
+                    sha256,
+                    size: info.size,
+                    mtimeMs: info.mtimeMs,
+                });
+            }
+        }),
+    );
+    return metadataByName;
+}
+
+/** @param {string} artifactDirectory @param {{knownHashes?: ReadonlyMap<string, {sha256: string, size: number, mtimeMs: number}> | undefined}} [options] @returns {Promise<{assetNames: string[]}>} */
 export async function verifyReleaseChecksums(artifactDirectory, {knownHashes} = {}) {
     const assetNames = await releaseAssetNames(artifactDirectory);
     const checksumPath = join(artifactDirectory, CHECKSUM_FILENAME);
@@ -104,10 +124,26 @@ export async function verifyReleaseChecksums(artifactDirectory, {knownHashes} = 
                 `unexpected: ${formatNames(unexpected)}`,
         );
     }
-    const assetsToHash = listedAssets.filter((asset) => !knownHashes?.has(asset.name)).map((asset) => asset.name);
+    /** @type {Map<string, string>} */
+    const verifiedKnownHashes = new Map();
+    if (knownHashes && knownHashes.size > 0) {
+        await Promise.all(
+            listedAssets.map(async (asset) => {
+                const known = knownHashes.get(asset.name);
+                if (!known) {
+                    return;
+                }
+                const current = await lstat(join(artifactDirectory, asset.name));
+                if (current.isFile() && current.size === known.size && current.mtimeMs === known.mtimeMs) {
+                    verifiedKnownHashes.set(asset.name, known.sha256);
+                }
+            }),
+        );
+    }
+    const assetsToHash = listedAssets.filter((asset) => !verifiedKnownHashes.has(asset.name)).map((asset) => asset.name);
     const computedHashes = assetsToHash.length > 0 ? await hashAssetsInParallel(artifactDirectory, assetsToHash) : new Map();
     for (const asset of listedAssets) {
-        const actualSha256 = knownHashes?.get(asset.name) ?? computedHashes.get(asset.name);
+        const actualSha256 = verifiedKnownHashes.get(asset.name) ?? computedHashes.get(asset.name);
         if (actualSha256 !== asset.sha256) {
             throw new Error(`Checksum mismatch for release asset: ${asset.name}`);
         }
@@ -117,14 +153,15 @@ export async function verifyReleaseChecksums(artifactDirectory, {knownHashes} = 
 
 /**
  * Generates SHA256SUMS and verifies the written manifest on disk without
- * redundantly re-hashing every artifact file a second time.
+ * redundantly re-hashing unchanged artifact files a second time.
  *
  * @param {string} artifactDirectory
  * @returns {Promise<{assetNames: string[], checksumPath: string, contents: string, hashes: Map<string, string>}>}
  */
 export async function generateAndVerifyReleaseChecksums(artifactDirectory) {
     const generated = await generateReleaseChecksums(artifactDirectory);
-    await verifyReleaseChecksums(artifactDirectory, {knownHashes: generated.hashes});
+    const knownWithMeta = await attachFileMetadata(artifactDirectory, generated.assetNames, generated.hashes);
+    await verifyReleaseChecksums(artifactDirectory, {knownHashes: knownWithMeta});
     return generated;
 }
 

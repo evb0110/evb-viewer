@@ -256,7 +256,12 @@ jobs:
         env:
           SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
           SENTRY_PROJECT: ${{ secrets.SENTRY_DESKTOP_PROJECT }}
-        run: node scripts/upload-sentry-sourcemaps.mjs --inject-only dist-electron
+        run: |
+          if grep -q -- '--inject-only' scripts/upload-sentry-sourcemaps.mjs; then
+            node scripts/upload-sentry-sourcemaps.mjs --inject-only dist-electron
+          else
+            node scripts/upload-sentry-sourcemaps.mjs dist-electron
+          fi
 
       - name: Pack shared build
         id: pack
@@ -283,6 +288,9 @@ jobs:
           SENTRY_PROJECT: ${{ secrets.SENTRY_DESKTOP_PROJECT }}
         run: |
           set -euo pipefail
+          if ! grep -q -- '--upload-only' scripts/upload-sentry-sourcemaps.mjs; then
+            exit 0
+          fi
           pids=()
           if [ -d .tmp/sentry-renderer-maps ]; then
             # shellcheck disable=SC2088 -- Sentry URL prefix literally starts with ~/
@@ -399,9 +407,10 @@ jobs:
         shell: bash
         run: |
           helper_bin=".tmp/pdf-print-dialog/darwin-${EVB_RELEASE_TARGET_ARCH}/bin/pdf-print-dialog"
-          if [ '${{ steps.pdf-print-dialog-cache.outputs.cache-hit }}' = 'true' ] && [ -f "$helper_bin" ]; then
-            chmod 755 "$helper_bin"
-            "$helper_bin" --version >/dev/null
+          if [ '${{ steps.pdf-print-dialog-cache.outputs.cache-hit }}' = 'true' ] \
+            && [ -f "$helper_bin" ] \
+            && chmod 755 "$helper_bin" \
+            && "$helper_bin" --version >/dev/null 2>&1; then
             echo "Reusing cached macOS PDF print dialog helper: $helper_bin"
           else
             bash scripts/build-macos-pdf-print-dialog.sh
@@ -1014,10 +1023,26 @@ jobs:
           ref: ${{ needs.gate.outputs.target_sha }}
           fetch-depth: 1
           persist-credentials: false
+      - name: Detect finalize script capabilities
+        id: finalize_caps
+        shell: bash
+        run: |
+          if [ -f scripts/release/s3-sigv4-client.mjs ] && grep -q -- '--activate-only' scripts/release/publish-release-mirror.mjs 2>/dev/null; then
+            echo "zero_dep=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "zero_dep=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Setup finalize environment
+        if: steps.finalize_caps.outputs.zero_dep == 'true'
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
+      - name: Setup legacy finalize environment
+        if: steps.finalize_caps.outputs.zero_dep != 'true'
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
       - name: Start exact-SHA push CI verdict lookup
         id: ci_verdict_start
         if: ${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}
@@ -1112,7 +1137,11 @@ jobs:
               }
             }
           '
-          node scripts/run-wasm-transfer.mjs restore release artifacts/release-shared-build.tar "$TAG"
+          if [ '${{ steps.finalize_caps.outputs.zero_dep }}' = 'true' ]; then
+            node scripts/run-wasm-transfer.mjs restore release artifacts/release-shared-build.tar "$TAG"
+          else
+            node --import tsx scripts/run-wasm-transfer.mjs restore release artifacts/release-shared-build.tar "$TAG"
+          fi
       - name: Download published release assets
         if: ${{ needs.gate.outputs.public_release == 'true' }}
         env:
@@ -1211,14 +1240,47 @@ jobs:
       - name: Generate and verify checksums
         if: ${{ needs.package.result == 'success' }}
         shell: bash
-        run: node scripts/release/release-checksums.mjs generate artifacts --verify
+        run: |
+          if [ '${{ steps.finalize_caps.outputs.zero_dep }}' = 'true' ]; then
+            node scripts/release/release-checksums.mjs generate artifacts --verify
+          else
+            node scripts/release/release-checksums.mjs generate artifacts
+            node scripts/release/release-checksums.mjs verify artifacts
+          fi
       - name: Verify published checksums
         if: ${{ needs.gate.outputs.public_release == 'true' }}
         shell: bash
         run: node scripts/release/release-checksums.mjs verify artifacts
+      - name: Create or reuse draft release
+        if: ${{ needs.package.result == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          DRILL: ${{ needs.gate.outputs.drill }}
+          TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if release_state="$(gh release view "$TAG" --json isDraft 2>/dev/null)"; then
+            if [ "$(jq -r .isDraft <<< "$release_state")" != true ]; then
+              echo '::error::Refusing to edit an existing public release.'
+              exit 1
+            fi
+          else
+            args=("$TAG" --draft)
+            if [ "$DRILL" = true ]; then
+              # A drill never publishes or tags. GitHub may reject a draft targeting
+              # a branch SHA with workflow changes. Record the tested SHA in the draft.
+              args+=(--prerelease --target main --notes "Isolated release drill for $TARGET_SHA")
+            else
+              args+=(--verify-tag --generate-notes)
+            fi
+            gh release create "${args[@]}"
+          fi
       - name: Start mirror staging
         id: mirror_stage_start
-        if: ${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}
+        if: ${{ steps.finalize_caps.outputs.zero_dep == 'true' && (needs.package.result == 'success' || needs.gate.outputs.public_release == 'true') }}
         env:
           MIRROR_S3_ENDPOINT: ${{ secrets.MIRROR_S3_ENDPOINT }}
           MIRROR_S3_BUCKET: ${{ secrets.MIRROR_S3_BUCKET }}
@@ -1267,33 +1329,16 @@ jobs:
           pid=$!
           printf '%s\n' "$pid" > "$stage_dir/pid"
           echo "Started background S3 mirror staging (pid $pid)."
-      - name: Create or reuse draft release and upload immutable assets
+      - name: Upload immutable assets to draft release
         if: ${{ needs.package.result == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.gate.outputs.tag }}
           DRILL: ${{ needs.gate.outputs.drill }}
-          TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          if release_state="$(gh release view "$TAG" --json isDraft 2>/dev/null)"; then
-            if [ "$(jq -r .isDraft <<< "$release_state")" != true ]; then
-              echo '::error::Refusing to edit an existing public release.'
-              exit 1
-            fi
-          else
-            args=("$TAG" --draft)
-            if [ "$DRILL" = true ]; then
-              # A drill never publishes or tags. GitHub may reject a draft targeting
-              # a branch SHA with workflow changes. Record the tested SHA in the draft.
-              args+=(--prerelease --target main --notes "Isolated release drill for $TARGET_SHA")
-            else
-              args+=(--verify-tag --generate-notes)
-            fi
-            gh release create "${args[@]}"
-          fi
           if [ "$DRILL" = true ]; then
             node scripts/release/ensure-github-release-assets.mjs "$TAG" artifacts/* --drill
           else
@@ -1365,7 +1410,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          args=(artifacts "$TAG" --activate-only --transaction)
+          if [ '${{ steps.finalize_caps.outputs.zero_dep }}' = 'true' ]; then
+            args=(artifacts "$TAG" --activate-only --transaction)
+          else
+            args=(artifacts "$TAG")
+          fi
           if [ "$DRILL" = true ]; then args+=(--drill); fi
           node scripts/release/publish-release-mirror.mjs "${args[@]}"
       - name: Verify public release and updater mirror
@@ -1381,10 +1430,15 @@ jobs:
           MIRROR_S3_ACCESS_KEY_ID: ${{ secrets.MIRROR_S3_ACCESS_KEY_ID }}
           MIRROR_S3_SECRET_KEY: ${{ secrets.MIRROR_S3_SECRET_KEY }}
         run: |
-          if [ "$DRILL" = true ]; then
-            node scripts/release/verifyReleaseMirror.mjs "$TAG" --drill "${{ github.run_id }}"
+          if [ '${{ steps.finalize_caps.outputs.zero_dep }}' = 'true' ]; then
+            runner=(node)
           else
-            node scripts/release/verifyReleaseMirror.mjs "$TAG"
+            runner=(node --import tsx)
+          fi
+          if [ "$DRILL" = true ]; then
+            "${runner[@]}" scripts/release/verifyReleaseMirror.mjs "$TAG" --drill "${{ github.run_id }}"
+          else
+            "${runner[@]}" scripts/release/verifyReleaseMirror.mjs "$TAG"
           fi
       - name: Verify drill stable channel is untouched and clean up
         if: ${{ always() && needs.gate.outputs.drill == 'true' }}

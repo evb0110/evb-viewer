@@ -130,6 +130,7 @@ const E2E_FILE_DURATION_SECONDS = new Map(
 // System-dependency and CPU-contention annotations per spec basename.
 const IMAGEMAGICK_SPECS = new Set(['interopVpsAcceptance']);
 const XDOTOOL_SPECS = new Set(['unsavedWorkQuit']);
+const FFMPEG_SPECS = new Set(['drawShapeLifecycle', 'compactPageLabelsStructuralOperations']);
 const TESSDATA_SPECS = new Set(['ocrJourney', 'ocrSelectionGeometry', 'ocrSkewedColumnsDocx', 'ocrLanguageModels']);
 const HEAVY_SCAN_CLEANUP_SPECS = new Set([
     'scanCleanupBornDigitalSpreads',
@@ -146,6 +147,7 @@ const HEAVY_SCAN_CLEANUP_SPECS = new Set([
  *   seconds: number,
  *   needsImageMagick: boolean,
  *   needsXdotool: boolean,
+ *   needsFfmpeg: boolean,
  *   needsTessdata: boolean,
  *   heavyScanCleanup: boolean,
  *   caseSplitPart?: {suite: string, cases: string[], part: 1 | 2},
@@ -155,7 +157,7 @@ const HEAVY_SCAN_CLEANUP_SPECS = new Set([
  *   label: string,
  *   primaryLane: string,
  *   lanes: string[],
- *   aptGroup: 'pdf' | 'pdf-imagemagick' | 'pdf-xdotool',
+ *   aptGroup: 'pdf' | 'pdf-ffmpeg' | 'pdf-imagemagick' | 'pdf-xdotool',
  *   needsTessdata: boolean,
  *   shardSpec: string,
  * }} IElectronE2EMatrixShard
@@ -227,13 +229,14 @@ export function planElectronE2EShards(selectedLanes) {
     const totalSeconds = rawFiles.reduce((sum, entry) => sum + entry.seconds, 0);
     const hasImageMagick = rawFiles.some((entry) => IMAGEMAGICK_SPECS.has(entry.baseName));
     const hasXdotool = rawFiles.some((entry) => XDOTOOL_SPECS.has(entry.baseName));
+    const hasFfmpeg = rawFiles.some((entry) => FFMPEG_SPECS.has(entry.baseName));
+    const heavyScanCount = rawFiles.filter((entry) => HEAVY_SCAN_CLEANUP_SPECS.has(entry.baseName)).length;
     const hasOcrSplit = rawFiles.some((entry) => entry.lane === 'e2e-annotations' && entry.baseName === 'ocrJourney');
     const hasDrawingSplit = rawFiles.some((entry) => entry.lane === 'e2e-drawing' && entry.baseName === 'annotationLifecycle');
 
-    let shardCount = Math.min(MAX_CROSS_LANE_SHARDS, Math.max(1, Math.ceil(totalSeconds / TARGET_SHARD_SECONDS)));
-    if (hasImageMagick && hasXdotool && shardCount < 2) {
-        shardCount = 2;
-    }
+    const distinctToolGroups = Number(hasImageMagick) + Number(hasXdotool) + Number(hasFfmpeg);
+    const minShardsForConstraints = Math.max(1, distinctToolGroups, heavyScanCount);
+    const shardCount = Math.min(MAX_CROSS_LANE_SHARDS, Math.max(minShardsForConstraints, Math.ceil(totalSeconds / TARGET_SHARD_SECONDS)));
     // Keep case-split mega-files separated so each shard needs at most one --testNamePattern.
     const splitOcr = hasOcrSplit && shardCount >= 2;
     const splitDrawing = hasDrawingSplit && (splitOcr ? shardCount >= 4 : shardCount >= 2);
@@ -252,6 +255,7 @@ export function planElectronE2EShards(selectedLanes) {
             baseName: entry.baseName,
             needsImageMagick: IMAGEMAGICK_SPECS.has(entry.baseName),
             needsXdotool: XDOTOOL_SPECS.has(entry.baseName),
+            needsFfmpeg: FFMPEG_SPECS.has(entry.baseName),
             needsTessdata: TESSDATA_SPECS.has(entry.baseName),
             heavyScanCleanup: HEAVY_SCAN_CLEANUP_SPECS.has(entry.baseName),
         };
@@ -282,6 +286,7 @@ export function planElectronE2EShards(selectedLanes) {
         hasCaseSplit: false,
         hasImageMagick: false,
         hasXdotool: false,
+        hasFfmpeg: false,
         heavyScanCount: 0,
     }));
 
@@ -302,6 +307,9 @@ export function planElectronE2EShards(selectedLanes) {
         if (unit.needsXdotool) {
             bucket.hasXdotool = true;
         }
+        if (unit.needsFfmpeg) {
+            bucket.hasFfmpeg = true;
+        }
         if (unit.heavyScanCleanup) {
             bucket.heavyScanCount += 1;
         }
@@ -310,14 +318,29 @@ export function planElectronE2EShards(selectedLanes) {
     /** @type {Set<IElectronE2EWorkUnit>} */
     const placed = new Set();
     const xdotoolBucketIndex = shardCount >= 3 ? 2 : shardCount - 1;
+    const ffmpegBucketIndex = hasImageMagick
+        ? hasXdotool
+            ? shardCount >= 4
+                ? 3
+                : 1
+            : shardCount >= 2
+              ? 1
+              : 0
+        : hasXdotool && xdotoolBucketIndex === 0 && shardCount >= 2
+          ? 1
+          : 0;
 
-    // 1. Pin imagemagick specs onto bucket 0 and xdotool specs onto a distinct bucket.
+    // 1. Pin imagemagick, xdotool, and ffmpeg specs onto distinct buckets so
+    // each apt group installs only the single extra tool its shard uses.
     for (const unit of units) {
         if (unit.needsImageMagick) {
             assign(0, unit);
             placed.add(unit);
         } else if (unit.needsXdotool) {
             assign(xdotoolBucketIndex, unit);
+            placed.add(unit);
+        } else if (unit.needsFfmpeg) {
+            assign(ffmpegBucketIndex, unit);
             placed.add(unit);
         }
     }
@@ -393,8 +416,14 @@ export function planElectronE2EShards(selectedLanes) {
         const lanes = [...new Set(bucket.units.map((unit) => unit.lane))].sort();
         const files = [...new Set(bucket.units.map((unit) => unit.file))].sort();
         const splitUnit = bucket.units.find((unit) => unit.caseSplitPart);
-        /** @type {'pdf' | 'pdf-imagemagick' | 'pdf-xdotool'} */
-        const aptGroup = bucket.hasImageMagick ? 'pdf-imagemagick' : bucket.hasXdotool ? 'pdf-xdotool' : 'pdf';
+        /** @type {'pdf' | 'pdf-ffmpeg' | 'pdf-imagemagick' | 'pdf-xdotool'} */
+        const aptGroup = bucket.hasImageMagick
+            ? 'pdf-imagemagick'
+            : bucket.hasXdotool
+              ? 'pdf-xdotool'
+              : bucket.hasFfmpeg
+                ? 'pdf-ffmpeg'
+                : 'pdf';
         const needsTessdata = bucket.units.some((unit) => unit.needsTessdata);
         const shardIndex = index + 1;
         return {

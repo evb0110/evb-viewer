@@ -1590,6 +1590,17 @@ describe('release mirror publisher', () => {
                     stored.set(key, {bytes, etag});
                     return {ETag: etag};
                 }
+                if (command instanceof HeadObjectCommand) {
+                    const entry = stored.get(command.input.Key!);
+                    if (!entry) {
+                        throw Object.assign(new Error('missing'), {$metadata: {httpStatusCode: 404}});
+                    }
+                    return {
+                        ContentLength: entry.bytes.byteLength,
+                        ETag: entry.etag,
+                        Metadata: {sha256: createHash('sha256').update(entry.bytes).digest('hex')},
+                    };
+                }
                 if (command instanceof GetObjectCommand) {
                     const entry = stored.get(command.input.Key!);
                     if (!entry) {

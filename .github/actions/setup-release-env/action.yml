@@ -112,25 +112,27 @@ runs:
     - name: Install system fpm (Linux)
       if: runner.os == 'Linux' && inputs.needs-system-fpm == 'true'
       shell: bash
-      # Pin the pure-Ruby gem so packaging tooling cannot drift under a release;
+      # Pin the pure-Ruby gem in a deterministic GEM_HOME so RubyGems never
+      # diverges between ~/.gem and ~/.local/share/gem across Ubuntu 22.04 images;
       # skip apt-get ruby-dev/build-essential completely on cache hits.
       run: |
         set -euo pipefail
-        if [ '${{ steps.fpm-cache.outputs.cache-hit }}' != 'true' ] || ! find "$HOME/.local/share/gem" -path '*/bin/fpm' -type f -executable 2>/dev/null | grep -q .; then
+        export GEM_HOME="$HOME/.local/share/gem"
+        export GEM_PATH="$GEM_HOME"
+        mkdir -p "$GEM_HOME"
+        if [ '${{ steps.fpm-cache.outputs.cache-hit }}' != 'true' ] || [ ! -x "$GEM_HOME/bin/fpm" ]; then
           if ! dpkg -s ruby-dev build-essential >/dev/null 2>&1; then
             scripts/ci/apt-install.sh ruby-dev build-essential
           fi
-          gem install --user-install --no-document fpm -v 1.15.1
+          gem install --no-user-install --install-dir "$GEM_HOME" --bindir "$GEM_HOME/bin" --no-document fpm -v 1.15.1
         fi
-        fpm_bin=""
-        for bin_dir in "$HOME"/.local/share/gem/ruby/*/bin; do
-          if [ -d "$bin_dir" ]; then
-            printf '%s\n' "$bin_dir" >> "$GITHUB_PATH"
-            fpm_bin="${bin_dir}${fpm_bin:+:$fpm_bin}"
-          fi
-        done
-        if [ -z "$fpm_bin" ]; then
-          echo '::error::Expected fpm executable directory under ~/.local/share/gem/ruby/*/bin.'
+        if [ ! -x "$GEM_HOME/bin/fpm" ]; then
+          echo '::error::Expected executable fpm under ~/.local/share/gem/bin/fpm.'
           exit 1
         fi
-        PATH="${fpm_bin}:$PATH" fpm --version
+        {
+          echo "GEM_HOME=$GEM_HOME"
+          echo "GEM_PATH=$GEM_PATH"
+        } >> "$GITHUB_ENV"
+        printf '%s\n' "$GEM_HOME/bin" >> "$GITHUB_PATH"
+        PATH="$GEM_HOME/bin:$PATH" fpm --version

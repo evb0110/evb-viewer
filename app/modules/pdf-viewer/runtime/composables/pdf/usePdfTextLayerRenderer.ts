@@ -1108,18 +1108,41 @@ export const usePdfTextLayerRenderer = (deps: {
             attachStructTreeDom(record, textLayerDiv, structTreeResult.structTreeLayer, structTreeResult.structTreeDom);
         }
 
-        registerTextLayerTextMapping(textLayerDiv, {
-            textDivs: textLayer.textDivs,
-            textContentItemsStr: textLayer.textContentItemsStr,
-        });
-        record.textLayer = textLayer;
         const heldTextLayerPublication = isAutomationSession()
             ? (Reflect.get(window, '__heldTextLayerPublication') as Promise<unknown> | undefined)
             : undefined;
         if (heldTextLayerPublication) {
             document.body.dataset.textLayerPublication = 'held';
-            await heldTextLayerPublication;
+            await new Promise<void>((resolveHold, rejectHold) => {
+                if (signal?.aborted) {
+                    rejectHold(createAbortError());
+                    return;
+                }
+                const onAbort = () => {
+                    rejectHold(createAbortError());
+                };
+                signal?.addEventListener('abort', onAbort, {once: true});
+                void heldTextLayerPublication.then(
+                    () => {
+                        signal?.removeEventListener('abort', onAbort);
+                        resolveHold();
+                    },
+                    (error) => {
+                        signal?.removeEventListener('abort', onAbort);
+                        rejectHold(error);
+                    },
+                );
+            });
+            if (!isTextLayerRecordCurrent(record, textLayerDiv, wasConnected)) {
+                throw createAbortError();
+            }
+            throwIfAborted(signal);
         }
+        registerTextLayerTextMapping(textLayerDiv, {
+            textDivs: textLayer.textDivs,
+            textContentItemsStr: textLayer.textContentItemsStr,
+        });
+        record.textLayer = textLayer;
         setupTextLayer(textLayerDiv);
         if (heldTextLayerPublication) {
             document.body.dataset.textLayerPublication = 'published';

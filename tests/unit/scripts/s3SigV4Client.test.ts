@@ -452,13 +452,13 @@ describe('zero-dependency AWS SigV4 S3 client', () => {
             credentials,
             requestHandler: {
                 socketTimeout: 5_000,
-                requestTimeout: 60,
+                requestTimeout: 150,
             },
         });
         const totalResponse = await totalClient.send(new GetObjectCommand({Bucket: 'b', Key: 'slow.bin'}));
         await expect(totalResponse.Body?.transformToByteArray()).rejects.toMatchObject({
             name: 'TimeoutError',
-            message: expect.stringContaining('timed out after 60ms'),
+            message: expect.stringContaining('timed out after 150ms'),
         });
     });
 

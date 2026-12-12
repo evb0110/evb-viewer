@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {join} from 'node:path';
+import {basename, join} from 'node:path';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {assertImmutableAsset, ensureGithubReleaseAssets, UPLOAD_CONCURRENCY} from '@scripts/release/ensure-github-release-assets.mjs';
@@ -51,7 +51,7 @@ describe('immutable GitHub release assets', () => {
             }
             if (args[0] === 'release' && args[1] === 'upload') {
                 const assetPath = args[3]!;
-                const assetName = assetPath.split('/').at(-1)!;
+                const assetName = basename(assetPath);
                 uploadOrder.push(assetName);
                 const bytes = await readFile(assetPath);
                 uploaded.set(assetName, createHash('sha256').update(bytes).digest('hex'));
@@ -95,7 +95,7 @@ describe('immutable GitHub release assets', () => {
                 }
                 if (args[0] === 'release' && args[1] === 'upload') {
                     const assetPath = args[3]!;
-                    const assetName = assetPath.split('/').at(-1)!;
+                    const assetName = basename(assetPath);
                     const bytes = await readFile(assetPath);
                     const sha = createHash('sha256').update(bytes).digest('hex');
                     if (assetName === 'transient.deb') {

@@ -1221,7 +1221,9 @@ export function classifyChangedFiles(files, options = {}) {
                 recordFallback(file, 'BROWSER_IMPORTED_ELECTRON_FILES', 'all_electron_lanes_and_electron_importing_browser_specs');
             } else if (matchesChangedAreaPattern(file, 'electron/features/ocr/**')) {
                 const isPublicSurface =
-                    matchesChangedAreaPattern(file, 'electron/features/ocr/public*') || file === 'electron/features/ocr/mainBindings.ts';
+                    matchesChangedAreaPattern(file, 'electron/features/ocr/public*') ||
+                    matchesChangedAreaPattern(file, 'electron/features/ocr/public/**') ||
+                    file === 'electron/features/ocr/mainBindings.ts';
                 const ocrLanes = isPublicSurface
                     ? ['e2e-annotations', 'e2e-documents', 'e2e-save', 'e2e-smoke']
                     : ['e2e-annotations', 'e2e-smoke'];

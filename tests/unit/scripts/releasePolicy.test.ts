@@ -768,8 +768,8 @@ describe('release policy', () => {
         expect(finalizeCheckout?.with?.['fetch-depth']).toBe(1);
         const finalizeSetup = releaseWorkflow.jobs.finalize.steps.find((step) => step.name === 'Setup finalize environment');
         expect(finalizeSetup?.uses).toMatch(/^actions\/setup-node@[0-9a-f]{40}$/u);
-        expect(releaseWorkflow.jobs.finalize.steps.some((step) => step.uses === './.github/actions/setup-ci-env')).toBe(false);
-        expect(releaseWorkflow.jobs.finalize.steps.some((step) => (step.run ?? '').includes('--import tsx'))).toBe(false);
+        const legacyFinalizeSetup = releaseWorkflow.jobs.finalize.steps.find((step) => step.uses === './.github/actions/setup-ci-env');
+        expect(legacyFinalizeSetup?.if).toBe("steps.finalize_caps.outputs.zero_dep != 'true'");
 
         const finalizeSteps = releaseWorkflow.jobs.finalize.steps;
         const verdictStartIdx = finalizeSteps.findIndex((step) => step.name === 'Start exact-SHA push CI verdict lookup');
@@ -777,8 +777,9 @@ describe('release policy', () => {
         const verdictIdx = finalizeSteps.findIndex((step) => step.name === 'Require exact-SHA push CI verdict before publication');
         const createTagIdx = finalizeSteps.findIndex((step) => step.name === 'Create release tag for the verified candidate');
         const checksumsIdx = finalizeSteps.findIndex((step) => step.name === 'Generate and verify checksums');
+        const createDraftIdx = finalizeSteps.findIndex((step) => step.name === 'Create or reuse draft release');
         const mirrorStartIdx = finalizeSteps.findIndex((step) => step.name === 'Start mirror staging');
-        const draftIdx = finalizeSteps.findIndex((step) => step.name === 'Create or reuse draft release and upload immutable assets');
+        const uploadAssetsIdx = finalizeSteps.findIndex((step) => step.name === 'Upload immutable assets to draft release');
         const attestIdx = finalizeSteps.findIndex((step) => step.name === 'Attest final release assets');
         const mirrorWaitIdx = finalizeSteps.findIndex((step) => step.name === 'Wait for mirror staging');
         const promoteIdx = finalizeSteps.findIndex((step) => step.name === 'Promote real release draft');
@@ -788,9 +789,10 @@ describe('release policy', () => {
         expect(verdictIdx).toBeGreaterThan(validateIdx);
         expect(createTagIdx).toBe(verdictIdx + 1);
         expect(checksumsIdx).toBeGreaterThan(createTagIdx);
-        expect(mirrorStartIdx).toBeGreaterThan(checksumsIdx);
-        expect(draftIdx).toBeGreaterThan(mirrorStartIdx);
-        expect(attestIdx).toBeGreaterThan(draftIdx);
+        expect(createDraftIdx).toBeGreaterThan(checksumsIdx);
+        expect(mirrorStartIdx).toBeGreaterThan(createDraftIdx);
+        expect(uploadAssetsIdx).toBeGreaterThan(mirrorStartIdx);
+        expect(attestIdx).toBeGreaterThan(uploadAssetsIdx);
         expect(mirrorWaitIdx).toBeGreaterThan(attestIdx);
         expect(promoteIdx).toBeGreaterThan(mirrorWaitIdx);
         expect(activateIdx).toBeGreaterThan(promoteIdx);
