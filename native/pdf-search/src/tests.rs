@@ -1342,3 +1342,18 @@ fn incomplete_pages_retain_verified_hits_and_coverage_across_all_index_paths() {
     verify(&[hit, hit, hit, hit, missing], 3, false, &[1, 2, 3], &[]);
     verify(&[mixed, hit, hit, hit], 3, true, &[1, 2, 3], &[]);
 }
+
+#[test]
+fn greek_letter_ranges_match_the_greek_script_class() {
+    let greek = Regex::new(r"\A\p{Script=Greek}\z").unwrap();
+    let mismatches: Vec<_> = (0..=0x10ffff)
+        .filter_map(char::from_u32)
+        .filter(|&character| {
+            let expected =
+                character.is_alphabetic() && greek.is_match(character.encode_utf8(&mut [0; 4]));
+            is_greek_letter(character) != expected
+        })
+        .map(|character| format!("{:04X}", u32::from(character)))
+        .collect();
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+}

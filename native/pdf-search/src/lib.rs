@@ -689,15 +689,33 @@ impl MarkScripts {
 }
 
 /// A Greek letter; spacing accents such as `῍` are symbols, so their marks
-/// never fold.
+/// never fold. The ranges are `\p{Script=Greek}` (a test checks every scalar
+/// against the regex class); a regex match per mark cost more than the fold.
 fn is_greek_letter(character: char) -> bool {
-    static GREEK: OnceLock<Regex> = OnceLock::new();
-    character.is_alphabetic()
-        && GREEK
-            .get_or_init(|| {
-                Regex::new(r"\A\p{Script=Greek}\z").expect("Greek script class is valid")
-            })
-            .is_match(character.encode_utf8(&mut [0; 4]))
+    matches!(
+        character,
+        '\u{370}'..='\u{373}'
+            | '\u{375}'..='\u{377}'
+            | '\u{37a}'..='\u{37d}'
+            | '\u{37f}'
+            | '\u{384}'
+            | '\u{386}'
+            | '\u{388}'..='\u{38a}'
+            | '\u{38c}'
+            | '\u{38e}'..='\u{3a1}'
+            | '\u{3a3}'..='\u{3e1}'
+            | '\u{3f0}'..='\u{3ff}'
+            | '\u{1d26}'..='\u{1d2a}'
+            | '\u{1d5d}'..='\u{1d61}'
+            | '\u{1d66}'..='\u{1d6a}'
+            | '\u{1dbf}'
+            | '\u{1f00}'..='\u{1ffe}'
+            | '\u{2126}'
+            | '\u{ab65}'
+            | '\u{10140}'..='\u{1018e}'
+            | '\u{101a0}'
+            | '\u{1d200}'..='\u{1d245}'
+    ) && character.is_alphabetic()
 }
 
 /// The script a decomposed combining mark belongs to for folding: Hebrew
