@@ -384,9 +384,8 @@ pub fn resize_pixels(
         .checked_mul(nh)
         .and_then(|value| value.checked_mul(ch))
         .ok_or("Resized pixel payload size overflow")?;
-    const TILE_X: usize = 256;
 
-    #[derive(Clone, Copy, Default)]
+    #[derive(Clone, Copy)]
     struct XSpan {
         sx_start: usize,
         sx_end: usize,
@@ -399,141 +398,148 @@ pub fn resize_pixels(
     let scale_x = sw as f64 / nw as f64;
     let scale_y = sh as f64 / nh as f64;
     let source_row_len = sw * ch;
+    let dst_row_len = nw * ch;
 
-    let mut x_spans = [XSpan::default(); TILE_X];
-    let mut gray_sums = [0.0f64; TILE_X];
-    let mut rgb_sums = [[0.0f64; 3]; TILE_X];
+    let mut x_spans = Vec::with_capacity(nw);
+    for x in 0..nw {
+        let x0 = x as f64 * scale_x;
+        let x1 = (x + 1) as f64 * scale_x;
+        let sx_start = x0.floor() as usize;
+        let sx_end = x1.ceil().min(sw as f64) as usize;
+        let first_ox = if sx_start < sx_end {
+            ((sx_start + 1) as f64).min(x1) - (sx_start as f64).max(x0)
+        } else {
+            0.0
+        };
+        let last_ox = if sx_end > sx_start + 1 {
+            let last = sx_end - 1;
+            ((last + 1) as f64).min(x1) - (last as f64).max(x0)
+        } else {
+            0.0
+        };
+        x_spans.push(XSpan {
+            sx_start,
+            sx_end,
+            first_ox,
+            last_ox,
+            span_x: x1 - x0,
+        });
+    }
 
-    for x_tile in (0..nw).step_by(TILE_X) {
-        let tile_len = (nw - x_tile).min(TILE_X);
-        for (slot, span) in x_spans[..tile_len].iter_mut().enumerate() {
-            let x = x_tile + slot;
-            let x0 = x as f64 * scale_x;
-            let x1 = (x + 1) as f64 * scale_x;
-            let sx_start = x0.floor() as usize;
-            let sx_end = x1.ceil().min(sw as f64) as usize;
-            let first_ox = if sx_start < sx_end {
-                ((sx_start + 1) as f64).min(x1) - (sx_start as f64).max(x0)
-            } else {
-                0.0
-            };
-            let last_ox = if sx_end > sx_start + 1 {
-                let last = sx_end - 1;
-                ((last + 1) as f64).min(x1) - (last as f64).max(x0)
-            } else {
-                0.0
-            };
-            *span = XSpan {
-                sx_start,
-                sx_end,
-                first_ox,
-                last_ox,
-                span_x: x1 - x0,
-            };
-        }
+    // Separable 2-pass streaming row-band resize: every source row is read once
+    // sequentially into `h_row` (caching boundary rows shared between adjacent
+    // output rows), then accumulated vertically into `v_row` in L2-resident memory.
+    let mut h_row = vec![0.0f64; dst_row_len];
+    let mut v_row = vec![0.0f64; dst_row_len];
+    let mut cached_sy: Option<usize> = None;
 
-        for y in 0..nh {
-            let y0 = y as f64 * scale_y;
-            let y1 = (y + 1) as f64 * scale_y;
-            let sy_start = y0.floor() as usize;
-            let sy_end = y1.ceil().min(sh as f64) as usize;
-            let span_y = y1 - y0;
+    for y in 0..nh {
+        let y0 = y as f64 * scale_y;
+        let y1 = (y + 1) as f64 * scale_y;
+        let sy_start = y0.floor() as usize;
+        let sy_end = y1.ceil().min(sh as f64) as usize;
+        let span_y = y1 - y0;
 
-            if ch == 1 {
-                gray_sums[..tile_len].fill(0.0);
-                for sy in sy_start..sy_end {
-                    let overlap_y = ((sy + 1) as f64).min(y1) - (sy as f64).max(y0);
-                    if overlap_y <= 0.0 {
-                        continue;
-                    }
-                    let src_row = &pixels[sy * source_row_len..(sy + 1) * source_row_len];
-                    for (sum, span) in gray_sums[..tile_len].iter_mut().zip(&x_spans[..tile_len]) {
+        v_row.fill(0.0);
+        for sy in sy_start..sy_end {
+            let overlap_y = ((sy + 1) as f64).min(y1) - (sy as f64).max(y0);
+            if overlap_y <= 0.0 {
+                continue;
+            }
+            if cached_sy != Some(sy) {
+                let src_row = &pixels[sy * source_row_len..(sy + 1) * source_row_len];
+                if ch == 1 {
+                    for (dst, span) in h_row.iter_mut().zip(&x_spans) {
                         if span.sx_start >= span.sx_end {
+                            *dst = 0.0;
                             continue;
                         }
-                        if span.first_ox > 0.0 {
-                            *sum += f64::from(src_row[span.sx_start]) * span.first_ox * overlap_y;
-                        }
+                        let mut sum = if span.first_ox > 0.0 {
+                            f64::from(src_row[span.sx_start]) * span.first_ox
+                        } else {
+                            0.0
+                        };
                         let interior_end = span.sx_end.saturating_sub(1);
                         if span.sx_start + 1 < interior_end {
-                            if overlap_y == 1.0 {
-                                for &px in &src_row[span.sx_start + 1..interior_end] {
-                                    *sum += f64::from(px);
-                                }
-                            } else {
-                                for &px in &src_row[span.sx_start + 1..interior_end] {
-                                    *sum += f64::from(px) * overlap_y;
-                                }
+                            let mut interior_sum = 0u64;
+                            for &px in &src_row[span.sx_start + 1..interior_end] {
+                                interior_sum += u64::from(px);
                             }
+                            sum += interior_sum as f64;
                         }
                         if span.sx_end > span.sx_start + 1 && span.last_ox > 0.0 {
-                            *sum += f64::from(src_row[span.sx_end - 1]) * span.last_ox * overlap_y;
+                            sum += f64::from(src_row[span.sx_end - 1]) * span.last_ox;
                         }
+                        *dst = sum;
                     }
-                }
-                let out_slice = &mut output[y * nw + x_tile..y * nw + x_tile + tile_len];
-                for ((target, &sum), span) in out_slice
-                    .iter_mut()
-                    .zip(&gray_sums[..tile_len])
-                    .zip(&x_spans[..tile_len])
-                {
-                    *target = (sum / (span.span_x * span_y)).round().clamp(0.0, 255.0) as u8;
-                }
-            } else {
-                rgb_sums[..tile_len].fill([0.0; 3]);
-                for sy in sy_start..sy_end {
-                    let overlap_y = ((sy + 1) as f64).min(y1) - (sy as f64).max(y0);
-                    if overlap_y <= 0.0 {
-                        continue;
-                    }
-                    let src_row = &pixels[sy * source_row_len..(sy + 1) * source_row_len];
-                    for (sums, span) in rgb_sums[..tile_len].iter_mut().zip(&x_spans[..tile_len]) {
+                } else {
+                    for (dst, span) in h_row.chunks_exact_mut(3).zip(&x_spans) {
                         if span.sx_start >= span.sx_end {
+                            dst.fill(0.0);
                             continue;
                         }
-                        if span.first_ox > 0.0 {
+                        let (mut s0, mut s1, mut s2) = if span.first_ox > 0.0 {
                             let base = span.sx_start * 3;
-                            sums[0] += f64::from(src_row[base]) * span.first_ox * overlap_y;
-                            sums[1] += f64::from(src_row[base + 1]) * span.first_ox * overlap_y;
-                            sums[2] += f64::from(src_row[base + 2]) * span.first_ox * overlap_y;
-                        }
+                            (
+                                f64::from(src_row[base]) * span.first_ox,
+                                f64::from(src_row[base + 1]) * span.first_ox,
+                                f64::from(src_row[base + 2]) * span.first_ox,
+                            )
+                        } else {
+                            (0.0, 0.0, 0.0)
+                        };
                         let interior_end = span.sx_end.saturating_sub(1);
                         if span.sx_start + 1 < interior_end {
                             let interior = &src_row[(span.sx_start + 1) * 3..interior_end * 3];
-                            if overlap_y == 1.0 {
-                                for px in interior.chunks_exact(3) {
-                                    sums[0] += f64::from(px[0]);
-                                    sums[1] += f64::from(px[1]);
-                                    sums[2] += f64::from(px[2]);
-                                }
-                            } else {
-                                for px in interior.chunks_exact(3) {
-                                    sums[0] += f64::from(px[0]) * overlap_y;
-                                    sums[1] += f64::from(px[1]) * overlap_y;
-                                    sums[2] += f64::from(px[2]) * overlap_y;
-                                }
+                            let (mut i0, mut i1, mut i2) = (0u64, 0u64, 0u64);
+                            for px in interior.chunks_exact(3) {
+                                i0 += u64::from(px[0]);
+                                i1 += u64::from(px[1]);
+                                i2 += u64::from(px[2]);
                             }
+                            s0 += i0 as f64;
+                            s1 += i1 as f64;
+                            s2 += i2 as f64;
                         }
                         if span.sx_end > span.sx_start + 1 && span.last_ox > 0.0 {
                             let base = (span.sx_end - 1) * 3;
-                            sums[0] += f64::from(src_row[base]) * span.last_ox * overlap_y;
-                            sums[1] += f64::from(src_row[base + 1]) * span.last_ox * overlap_y;
-                            sums[2] += f64::from(src_row[base + 2]) * span.last_ox * overlap_y;
+                            s0 += f64::from(src_row[base]) * span.last_ox;
+                            s1 += f64::from(src_row[base + 1]) * span.last_ox;
+                            s2 += f64::from(src_row[base + 2]) * span.last_ox;
                         }
+                        dst[0] = s0;
+                        dst[1] = s1;
+                        dst[2] = s2;
                     }
                 }
-                let out_slice =
-                    &mut output[(y * nw + x_tile) * 3..(y * nw + x_tile + tile_len) * 3];
-                for ((target, sums), span) in out_slice
-                    .chunks_exact_mut(3)
-                    .zip(&rgb_sums[..tile_len])
-                    .zip(&x_spans[..tile_len])
-                {
-                    let area = span.span_x * span_y;
-                    target[0] = (sums[0] / area).round().clamp(0.0, 255.0) as u8;
-                    target[1] = (sums[1] / area).round().clamp(0.0, 255.0) as u8;
-                    target[2] = (sums[2] / area).round().clamp(0.0, 255.0) as u8;
+                cached_sy = Some(sy);
+            }
+            if overlap_y == 1.0 {
+                for (v, &h) in v_row.iter_mut().zip(&h_row) {
+                    *v += h;
                 }
+            } else {
+                for (v, &h) in v_row.iter_mut().zip(&h_row) {
+                    *v += h * overlap_y;
+                }
+            }
+        }
+
+        let out_row = &mut output[y * dst_row_len..(y + 1) * dst_row_len];
+        if ch == 1 {
+            for ((target, &sum), span) in out_row.iter_mut().zip(&v_row).zip(&x_spans) {
+                *target = (sum / (span.span_x * span_y)).round().clamp(0.0, 255.0) as u8;
+            }
+        } else {
+            for ((target, sums), span) in out_row
+                .chunks_exact_mut(3)
+                .zip(v_row.chunks_exact(3))
+                .zip(&x_spans)
+            {
+                let area = span.span_x * span_y;
+                target[0] = (sums[0] / area).round().clamp(0.0, 255.0) as u8;
+                target[1] = (sums[1] / area).round().clamp(0.0, 255.0) as u8;
+                target[2] = (sums[2] / area).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -566,6 +572,54 @@ pub fn rgb_to_luma(pixels: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+/// Decodes a JPEG for recompression into its pixels and channel count. A
+/// color JPEG bound for gray stores its luma: a YCbCr frame decodes the Y
+/// channel alone, skipping the chroma transform and upsampling, and any other
+/// color frame decodes as RGB for [`rgb_to_luma`].
+fn decode_for_recompress(
+    bytes: &[u8],
+    metadata: &JpegMetadata,
+    grayscale: bool,
+) -> Result<(Vec<u8>, u8)> {
+    let options = |color_space| {
+        DecoderOptions::default()
+            .set_strict_mode(true)
+            .set_max_width(metadata.width as usize)
+            .set_max_height(metadata.height as usize)
+            .jpeg_set_out_colorspace(color_space)
+    };
+    let not_decodable = |error| format!("JPEG scan data is not decodable: {error}");
+    let channels = match metadata.components {
+        1 => 1u8,
+        3 if grayscale => {
+            let mut decoder =
+                JpegDecoder::new_with_options(Cursor::new(bytes), options(ColorSpace::RGB));
+            decoder.decode_headers().map_err(not_decodable)?;
+            if decoder.input_colorspace() == Some(ColorSpace::YCbCr) {
+                1
+            } else {
+                3
+            }
+        }
+        3 => 3,
+        components => {
+            return Err(format!("Unsupported JPEG component count: {components}").into());
+        }
+    };
+    let color_space = if channels == 1 {
+        ColorSpace::Luma
+    } else {
+        ColorSpace::RGB
+    };
+    let pixels = JpegDecoder::new_with_options(Cursor::new(bytes), options(color_space))
+        .decode()
+        .map_err(not_decodable)?;
+    if pixels.len() != metadata.width as usize * metadata.height as usize * usize::from(channels) {
+        return Err("Decoded JPEG does not match its frame size".into());
+    }
+    Ok((pixels, channels))
+}
+
 /// [`recompress_jpeg`] that, with `grayscale`, stores a color source as one
 /// luma channel instead of keeping its color.
 pub fn recompress_jpeg_with_options(
@@ -581,24 +635,7 @@ pub fn recompress_jpeg_with_options(
         return Err("A recompressed JPEG cannot be larger than its source".into());
     }
     assert_pixel_limit(metadata.width, metadata.height, max_pixels)?;
-    let (channels, color_space) = match metadata.components {
-        1 => (1u8, ColorSpace::Luma),
-        3 => (3u8, ColorSpace::RGB),
-        components => {
-            return Err(format!("Unsupported JPEG component count: {components}").into());
-        }
-    };
-    let options = DecoderOptions::default()
-        .set_strict_mode(true)
-        .set_max_width(metadata.width as usize)
-        .set_max_height(metadata.height as usize)
-        .jpeg_set_out_colorspace(color_space);
-    let pixels = JpegDecoder::new_with_options(Cursor::new(bytes), options)
-        .decode()
-        .map_err(|error| format!("JPEG scan data is not decodable: {error}"))?;
-    if pixels.len() != metadata.width as usize * metadata.height as usize * channels as usize {
-        return Err("Decoded JPEG does not match its frame size".into());
-    }
+    let (pixels, channels) = decode_for_recompress(bytes, &metadata, grayscale)?;
     let resized = if width == metadata.width && height == metadata.height {
         pixels
     } else {
@@ -1175,5 +1212,365 @@ mod tests {
                 "mismatch for {sw}x{sh}->{nw}x{nh} ch={ch}"
             );
         }
+    }
+
+    /// Area resize before the separable rewrite, kept as the parity oracle.
+    fn legacy_resize_pixels(
+        pixels: &[u8],
+        source_width: u32,
+        source_height: u32,
+        channels: u8,
+        next_width: u32,
+        next_height: u32,
+        max_pixels: u64,
+    ) -> Result<Vec<u8>> {
+        if source_width == 0 || source_height == 0 {
+            return Err("Source dimensions must be non-zero".into());
+        }
+        if !matches!(channels, 1 | 3) {
+            return Err(format!("Unsupported channel count for resize: {channels}").into());
+        }
+        let sw = source_width as usize;
+        let sh = source_height as usize;
+        let ch = usize::from(channels);
+        let expected_source_len = sw
+            .checked_mul(sh)
+            .and_then(|value| value.checked_mul(ch))
+            .ok_or("Source pixel payload size overflow")?;
+        if pixels.len() != expected_source_len {
+            return Err(format!(
+                "Source pixel payload length {} does not match {}x{}x{}",
+                pixels.len(),
+                source_width,
+                source_height,
+                channels
+            )
+            .into());
+        }
+        assert_pixel_limit(next_width, next_height, max_pixels)?;
+        if next_width > source_width || next_height > source_height {
+            return Err("Resized image dimensions cannot exceed source dimensions".into());
+        }
+        if source_width == next_width && source_height == next_height {
+            return Ok(pixels.to_vec());
+        }
+        let nw = next_width as usize;
+        let nh = next_height as usize;
+        let output_len = nw
+            .checked_mul(nh)
+            .and_then(|value| value.checked_mul(ch))
+            .ok_or("Resized pixel payload size overflow")?;
+        const TILE_X: usize = 256;
+
+        #[derive(Clone, Copy, Default)]
+        struct XSpan {
+            sx_start: usize,
+            sx_end: usize,
+            first_ox: f64,
+            last_ox: f64,
+            span_x: f64,
+        }
+
+        let mut output = vec![0u8; output_len];
+        let scale_x = sw as f64 / nw as f64;
+        let scale_y = sh as f64 / nh as f64;
+        let source_row_len = sw * ch;
+
+        let mut x_spans = [XSpan::default(); TILE_X];
+        let mut gray_sums = [0.0f64; TILE_X];
+        let mut rgb_sums = [[0.0f64; 3]; TILE_X];
+
+        for x_tile in (0..nw).step_by(TILE_X) {
+            let tile_len = (nw - x_tile).min(TILE_X);
+            for (slot, span) in x_spans[..tile_len].iter_mut().enumerate() {
+                let x = x_tile + slot;
+                let x0 = x as f64 * scale_x;
+                let x1 = (x + 1) as f64 * scale_x;
+                let sx_start = x0.floor() as usize;
+                let sx_end = x1.ceil().min(sw as f64) as usize;
+                let first_ox = if sx_start < sx_end {
+                    ((sx_start + 1) as f64).min(x1) - (sx_start as f64).max(x0)
+                } else {
+                    0.0
+                };
+                let last_ox = if sx_end > sx_start + 1 {
+                    let last = sx_end - 1;
+                    ((last + 1) as f64).min(x1) - (last as f64).max(x0)
+                } else {
+                    0.0
+                };
+                *span = XSpan {
+                    sx_start,
+                    sx_end,
+                    first_ox,
+                    last_ox,
+                    span_x: x1 - x0,
+                };
+            }
+
+            for y in 0..nh {
+                let y0 = y as f64 * scale_y;
+                let y1 = (y + 1) as f64 * scale_y;
+                let sy_start = y0.floor() as usize;
+                let sy_end = y1.ceil().min(sh as f64) as usize;
+                let span_y = y1 - y0;
+
+                if ch == 1 {
+                    gray_sums[..tile_len].fill(0.0);
+                    for sy in sy_start..sy_end {
+                        let overlap_y = ((sy + 1) as f64).min(y1) - (sy as f64).max(y0);
+                        if overlap_y <= 0.0 {
+                            continue;
+                        }
+                        let src_row = &pixels[sy * source_row_len..(sy + 1) * source_row_len];
+                        for (sum, span) in
+                            gray_sums[..tile_len].iter_mut().zip(&x_spans[..tile_len])
+                        {
+                            if span.sx_start >= span.sx_end {
+                                continue;
+                            }
+                            if span.first_ox > 0.0 {
+                                *sum +=
+                                    f64::from(src_row[span.sx_start]) * span.first_ox * overlap_y;
+                            }
+                            let interior_end = span.sx_end.saturating_sub(1);
+                            if span.sx_start + 1 < interior_end {
+                                if overlap_y == 1.0 {
+                                    for &px in &src_row[span.sx_start + 1..interior_end] {
+                                        *sum += f64::from(px);
+                                    }
+                                } else {
+                                    for &px in &src_row[span.sx_start + 1..interior_end] {
+                                        *sum += f64::from(px) * overlap_y;
+                                    }
+                                }
+                            }
+                            if span.sx_end > span.sx_start + 1 && span.last_ox > 0.0 {
+                                *sum +=
+                                    f64::from(src_row[span.sx_end - 1]) * span.last_ox * overlap_y;
+                            }
+                        }
+                    }
+                    let out_slice = &mut output[y * nw + x_tile..y * nw + x_tile + tile_len];
+                    for ((target, &sum), span) in out_slice
+                        .iter_mut()
+                        .zip(&gray_sums[..tile_len])
+                        .zip(&x_spans[..tile_len])
+                    {
+                        *target = (sum / (span.span_x * span_y)).round().clamp(0.0, 255.0) as u8;
+                    }
+                } else {
+                    rgb_sums[..tile_len].fill([0.0; 3]);
+                    for sy in sy_start..sy_end {
+                        let overlap_y = ((sy + 1) as f64).min(y1) - (sy as f64).max(y0);
+                        if overlap_y <= 0.0 {
+                            continue;
+                        }
+                        let src_row = &pixels[sy * source_row_len..(sy + 1) * source_row_len];
+                        for (sums, span) in
+                            rgb_sums[..tile_len].iter_mut().zip(&x_spans[..tile_len])
+                        {
+                            if span.sx_start >= span.sx_end {
+                                continue;
+                            }
+                            if span.first_ox > 0.0 {
+                                let base = span.sx_start * 3;
+                                sums[0] += f64::from(src_row[base]) * span.first_ox * overlap_y;
+                                sums[1] += f64::from(src_row[base + 1]) * span.first_ox * overlap_y;
+                                sums[2] += f64::from(src_row[base + 2]) * span.first_ox * overlap_y;
+                            }
+                            let interior_end = span.sx_end.saturating_sub(1);
+                            if span.sx_start + 1 < interior_end {
+                                let interior = &src_row[(span.sx_start + 1) * 3..interior_end * 3];
+                                if overlap_y == 1.0 {
+                                    for px in interior.chunks_exact(3) {
+                                        sums[0] += f64::from(px[0]);
+                                        sums[1] += f64::from(px[1]);
+                                        sums[2] += f64::from(px[2]);
+                                    }
+                                } else {
+                                    for px in interior.chunks_exact(3) {
+                                        sums[0] += f64::from(px[0]) * overlap_y;
+                                        sums[1] += f64::from(px[1]) * overlap_y;
+                                        sums[2] += f64::from(px[2]) * overlap_y;
+                                    }
+                                }
+                            }
+                            if span.sx_end > span.sx_start + 1 && span.last_ox > 0.0 {
+                                let base = (span.sx_end - 1) * 3;
+                                sums[0] += f64::from(src_row[base]) * span.last_ox * overlap_y;
+                                sums[1] += f64::from(src_row[base + 1]) * span.last_ox * overlap_y;
+                                sums[2] += f64::from(src_row[base + 2]) * span.last_ox * overlap_y;
+                            }
+                        }
+                    }
+                    let out_slice =
+                        &mut output[(y * nw + x_tile) * 3..(y * nw + x_tile + tile_len) * 3];
+                    for ((target, sums), span) in out_slice
+                        .chunks_exact_mut(3)
+                        .zip(&rgb_sums[..tile_len])
+                        .zip(&x_spans[..tile_len])
+                    {
+                        let area = span.span_x * span_y;
+                        target[0] = (sums[0] / area).round().clamp(0.0, 255.0) as u8;
+                        target[1] = (sums[1] / area).round().clamp(0.0, 255.0) as u8;
+                        target[2] = (sums[2] / area).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
+        Ok(output)
+    }
+
+    const COLOR_SCAN: &[u8] = include_bytes!("../tests/fixtures/prym-p00063-color-scan.jpg");
+    const TEXT_SCAN: &[u8] =
+        include_bytes!("../../../tests/fixtures/electron/latin-ligatures/missale-1835-urbanus.jpg");
+
+    fn decode_scan(bytes: &[u8], color_space: ColorSpace) -> (Vec<u8>, u32, u32) {
+        let mut decoder = JpegDecoder::new_with_options(
+            Cursor::new(bytes),
+            DecoderOptions::default().jpeg_set_out_colorspace(color_space),
+        );
+        let pixels = decoder.decode().unwrap();
+        let (width, height) = decoder.dimensions().unwrap();
+        (pixels, width as u32, height as u32)
+    }
+
+    #[test]
+    fn separable_resize_matches_the_previous_area_average_on_real_scans() {
+        let color = decode_scan(COLOR_SCAN, ColorSpace::RGB);
+        let gray = decode_scan(TEXT_SCAN, ColorSpace::Luma);
+        // Summing each source row once before weighting it changes the float
+        // rounding order: a sample may land one level off on a tie.
+        for ((pixels, width, height), channels) in [(&color, 3u8), (&gray, 1u8)] {
+            for (num, den) in [(1, 1), (999, 1000), (2, 3), (1, 2), (3, 7), (1, 3), (1, 8)] {
+                let next_width = (*width * num / den).max(1);
+                let next_height = (*height * num / den).max(1);
+                let actual = resize_pixels(
+                    pixels,
+                    *width,
+                    *height,
+                    channels,
+                    next_width,
+                    next_height,
+                    u64::MAX,
+                )
+                .unwrap();
+                let expected = legacy_resize_pixels(
+                    pixels,
+                    *width,
+                    *height,
+                    channels,
+                    next_width,
+                    next_height,
+                    u64::MAX,
+                )
+                .unwrap();
+                assert_eq!(actual.len(), expected.len());
+                let differing = actual
+                    .iter()
+                    .zip(&expected)
+                    .filter(|(a, b)| a.abs_diff(**b) > 0)
+                    .count();
+                let case = format!("{channels} channels at {num}/{den}");
+                assert!(
+                    actual
+                        .iter()
+                        .zip(&expected)
+                        .all(|(a, b)| a.abs_diff(*b) <= 1),
+                    "{case}"
+                );
+                assert!(differing * 1000 <= actual.len(), "{case}: {differing}");
+            }
+        }
+    }
+
+    #[test]
+    fn gray_recompression_of_a_ycbcr_scan_keeps_the_rgb_luma() {
+        let metadata = parse_jpeg_metadata(COLOR_SCAN).unwrap();
+        let (luma, channels) = decode_for_recompress(COLOR_SCAN, &metadata, true).unwrap();
+        assert_eq!(channels, 1);
+        let (rgb, width, height) = decode_scan(COLOR_SCAN, ColorSpace::RGB);
+        // The JPEG's own Y channel is the BT.601 luma of its RGB decode up to
+        // rounding: a few clamped saturated pixels differ at full size, and a
+        // resized RGB image rounds twice, once per channel and once for luma.
+        for (num, den, identical_per_mille) in [(1, 1, 999), (1, 2, 900), (1, 3, 900)] {
+            let (next_width, next_height) = (width * num / den, height * num / den);
+            let actual =
+                resize_pixels(&luma, width, height, 1, next_width, next_height, u64::MAX).unwrap();
+            let expected = rgb_to_luma(
+                &resize_pixels(&rgb, width, height, 3, next_width, next_height, u64::MAX).unwrap(),
+            );
+            let differences: Vec<u8> = actual
+                .iter()
+                .zip(&expected)
+                .map(|(a, b)| a.abs_diff(*b))
+                .collect();
+            let identical = differences
+                .iter()
+                .filter(|&&difference| difference == 0)
+                .count();
+            let total: usize = differences
+                .iter()
+                .map(|&difference| usize::from(difference))
+                .sum();
+            assert!(
+                differences.iter().all(|&difference| difference <= 3),
+                "{num}/{den}"
+            );
+            assert!(
+                identical * 1000 >= differences.len() * identical_per_mille,
+                "{num}/{den}"
+            );
+            assert!(
+                total * 10 <= differences.len(),
+                "{num}/{den}: mean above 0.1"
+            );
+        }
+
+        // A color JPEG stored as RGB, without JFIF and with its components
+        // named R, G and B as jpegli writes them, keeps the RGB decode and
+        // BT.601 luma.
+        let jfif_end = 4 + usize::from(read_u16_be(COLOR_SCAN, 4).unwrap());
+        assert_eq!(COLOR_SCAN[3], JPEG_APP0_MARKER);
+        let mut raw_rgb = [&COLOR_SCAN[..2], &COLOR_SCAN[jfif_end..]].concat();
+        let mut offset = 2;
+        while offset + 4 <= raw_rgb.len() {
+            let marker = raw_rgb[offset + 1];
+            let length = usize::from(u16::from_be_bytes([
+                raw_rgb[offset + 2],
+                raw_rgb[offset + 3],
+            ]));
+            let (count_at, stride) = match marker {
+                0xc0..=0xc2 => (offset + 9, 3),
+                JPEG_START_OF_SCAN_MARKER => (offset + 4, 2),
+                _ => {
+                    offset += 2 + length;
+                    continue;
+                }
+            };
+            for (component, name) in [b'R', b'G', b'B'].into_iter().enumerate() {
+                raw_rgb[count_at + 1 + component * stride] = name;
+            }
+            if marker == JPEG_START_OF_SCAN_MARKER {
+                break;
+            }
+            offset += 2 + length;
+        }
+        let raw_metadata = parse_jpeg_metadata(&raw_rgb).unwrap();
+        assert_eq!(
+            decode_for_recompress(&raw_rgb, &raw_metadata, true)
+                .unwrap()
+                .1,
+            3
+        );
+        let recompressed =
+            recompress_jpeg_with_options(&raw_rgb, width / 2, height / 2, 75, u64::MAX, true)
+                .unwrap();
+        assert!(recompressed.grayscale);
+        assert_eq!(
+            parse_jpeg_metadata(&recompressed.data).unwrap().components,
+            1
+        );
     }
 }

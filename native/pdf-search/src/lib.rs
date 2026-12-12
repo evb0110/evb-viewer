@@ -689,15 +689,33 @@ impl MarkScripts {
 }
 
 /// A Greek letter; spacing accents such as `῍` are symbols, so their marks
-/// never fold.
+/// never fold. The ranges are `\p{Script=Greek}` (a test checks every scalar
+/// against the regex class); a regex match per mark cost more than the fold.
 fn is_greek_letter(character: char) -> bool {
-    static GREEK: OnceLock<Regex> = OnceLock::new();
-    character.is_alphabetic()
-        && GREEK
-            .get_or_init(|| {
-                Regex::new(r"\A\p{Script=Greek}\z").expect("Greek script class is valid")
-            })
-            .is_match(character.encode_utf8(&mut [0; 4]))
+    matches!(
+        character,
+        '\u{370}'..='\u{373}'
+            | '\u{375}'..='\u{377}'
+            | '\u{37a}'..='\u{37d}'
+            | '\u{37f}'
+            | '\u{384}'
+            | '\u{386}'
+            | '\u{388}'..='\u{38a}'
+            | '\u{38c}'
+            | '\u{38e}'..='\u{3a1}'
+            | '\u{3a3}'..='\u{3e1}'
+            | '\u{3f0}'..='\u{3ff}'
+            | '\u{1d26}'..='\u{1d2a}'
+            | '\u{1d5d}'..='\u{1d61}'
+            | '\u{1d66}'..='\u{1d6a}'
+            | '\u{1dbf}'
+            | '\u{1f00}'..='\u{1ffe}'
+            | '\u{2126}'
+            | '\u{ab65}'
+            | '\u{10140}'..='\u{1018e}'
+            | '\u{101a0}'
+            | '\u{1d200}'..='\u{1d245}'
+    ) && character.is_alphabetic()
 }
 
 /// The script a decomposed combining mark belongs to for folding: Hebrew
@@ -734,22 +752,74 @@ fn search_mark_folds(query: &str) -> MarkScripts {
     MarkScripts(folds)
 }
 
-/// Drops the combining marks of `folds` scripts attached to a base
-/// character, leaving the text composed. Latin and Cyrillic stay as written.
-fn fold_search_marks(value: &str, folds: MarkScripts) -> String {
+/// Appends the search form of `cluster` to `output`: presentation ligatures
+/// and long s folded, the marks of `folds` scripts attached to a base
+/// character dropped (Latin and Cyrillic stay as written), and the result
+/// composed. `folded` is scratch space reused across clusters.
+///
+/// Dropping marks from the canonical decomposition of the composed text
+/// equals dropping them from the decomposition of the text itself, since
+/// canonically equivalent strings share one NFD; the fold therefore streams
+/// NFD, filter and NFC without composing twice.
+fn push_search_cluster(
+    output: &mut String,
+    cluster: &str,
+    folds: MarkScripts,
+    folded: &mut String,
+) {
+    folded.clear();
+    for character in cluster.chars() {
+        match fold_search_ligature(character) {
+            Some(replacement) => folded.push_str(replacement),
+            None => folded.push(character),
+        }
+    }
+    if folds == MarkScripts::NONE {
+        output.extend(folded.nfc());
+        return;
+    }
     let mut base = None;
-    let folded: String = value
-        .nfd()
-        .filter(|&character| {
-            if !is_combining_mark(character) {
-                base = Some(character);
-                return true;
-            }
-            !(base.is_some()
-                && search_mark_script(character, base).is_some_and(|script| folds.contains(script)))
-        })
-        .collect();
-    folded.nfc().collect()
+    output.extend(
+        folded
+            .nfd()
+            .filter(|&character| {
+                if !is_combining_mark(character) {
+                    base = Some(character);
+                    return true;
+                }
+                !(base.is_some()
+                    && search_mark_script(character, base)
+                        .is_some_and(|script| folds.contains(script)))
+            })
+            .nfc(),
+    );
+}
+
+/// Byte length of the search cluster at the start of `text`: a run of
+/// marks, or one scalar with the Hangul jamo it composes with and the marks
+/// after it. Composition never crosses a cluster boundary, so each cluster
+/// normalizes on its own.
+fn search_cluster_len(text: &str) -> usize {
+    fn skip_one(text: &str, range: std::ops::RangeInclusive<char>) -> Option<&str> {
+        let mut characters = text.chars();
+        characters
+            .next()
+            .filter(|character| range.contains(character))
+            .map(|_| characters.as_str())
+    }
+    let mut characters = text.chars();
+    let Some(first) = characters.next() else {
+        return 0;
+    };
+    let mut rest = characters.as_str();
+    if ('\u{1100}'..='\u{1112}').contains(&first) {
+        if let Some(after_vowel) = skip_one(rest, '\u{1161}'..='\u{1175}') {
+            rest = skip_one(after_vowel, '\u{11a8}'..='\u{11c2}').unwrap_or(after_vowel);
+        }
+    } else if ('\u{ac00}'..='\u{d7a3}').contains(&first) {
+        rest = skip_one(rest, '\u{11a8}'..='\u{11c2}').unwrap_or(rest);
+    }
+    text.len() - rest.trim_start_matches(is_combining_mark).len()
 }
 
 /// Whether `character` may be or carry a mark `fold_search_marks` drops.
@@ -779,15 +849,12 @@ struct NormalizedText {
 }
 
 impl NormalizedText {
-    fn new(value: &str, folds: MarkScripts) -> Self {
+    /// `scratch` is reused across the pages of one search.
+    fn new(value: &str, folds: MarkScripts, scratch: &mut String) -> Self {
         let mut normalized = Self {
             text: String::with_capacity(value.len()),
             spans: Vec::new(),
         };
-        static GROUPS: OnceLock<Regex> = OnceLock::new();
-        let groups = GROUPS.get_or_init(|| Regex::new(
-            r"(?:[\u{1100}-\u{1112}][\u{1161}-\u{1175}][\u{11a8}-\u{11c2}]?|[\u{ac00}-\u{d7a3}][\u{11a8}-\u{11c2}]|\P{M})\p{M}*|\p{M}+",
-        ).expect("canonical search grouping is valid"));
         let bytes = value.as_bytes();
         let mut copied = 0;
         while let Some(first) = bytes[copied..].iter().position(|byte| !byte.is_ascii()) {
@@ -803,24 +870,23 @@ impl NormalizedText {
                 continue;
             }
             normalized.text.push_str(&value[copied..start]);
-            for group in groups.find_iter(&value[start..end]) {
-                let original = group.as_str();
+            let mut cluster_start = start;
+            while cluster_start < end {
+                let cluster_end = cluster_start + search_cluster_len(&value[cluster_start..end]);
+                let original = &value[cluster_start..cluster_end];
+                let normalized_start = normalized.text.len();
                 if is_search_normalized(original, folds) {
                     normalized.text.push_str(original);
-                    continue;
+                } else {
+                    push_search_cluster(&mut normalized.text, original, folds, scratch);
+                    if &normalized.text[normalized_start..] != original {
+                        normalized.spans.push((
+                            normalized_start..normalized.text.len(),
+                            cluster_start..cluster_end,
+                        ));
+                    }
                 }
-                let mut text = normalize_search_fragment(original);
-                if folds != MarkScripts::NONE {
-                    text = fold_search_marks(&text, folds);
-                }
-                let normalized_start = normalized.text.len();
-                normalized.text.push_str(&text);
-                if text != original {
-                    normalized.spans.push((
-                        normalized_start..normalized.text.len(),
-                        start + group.start()..start + group.end(),
-                    ));
-                }
+                cluster_start = cluster_end;
             }
             copied = end;
         }
@@ -850,6 +916,49 @@ impl NormalizedText {
                 })
         };
         (original_offset(start, false), original_offset(end, true))
+    }
+
+    /// Shrinks the buffers to their contents and answers their heap size.
+    fn shrink_to_heap_bytes(&mut self) -> usize {
+        self.text.shrink_to_fit();
+        self.spans.shrink_to_fit();
+        self.text.capacity() + std::mem::size_of_val(self.spans.as_slice())
+    }
+}
+
+/// The fold of every literal query that writes no marks, `MarkScripts::ALL`,
+/// for each page of one index: computed when a search first reads the page
+/// and kept while within a byte budget.
+struct PageFolds {
+    /// `None` until computed; `Some(None)` for a page the fold leaves as is.
+    pages: Vec<Option<Option<NormalizedText>>>,
+    remaining_bytes: usize,
+}
+
+impl PageFolds {
+    /// The folded `text` of page `record_index`, kept for later searches when
+    /// it fits the budget and returned through `uncached` otherwise.
+    fn fold<'a>(
+        &'a mut self,
+        record_index: usize,
+        text: &str,
+        scratch: &mut String,
+        uncached: &'a mut Option<NormalizedText>,
+    ) -> Option<&'a NormalizedText> {
+        if self.pages[record_index].is_none() {
+            let mut folded = needs_normalization(text, MarkScripts::ALL)
+                .then(|| NormalizedText::new(text, MarkScripts::ALL, scratch));
+            let bytes = folded
+                .as_mut()
+                .map_or(0, NormalizedText::shrink_to_heap_bytes);
+            if bytes > self.remaining_bytes {
+                *uncached = folded;
+                return uncached.as_ref();
+            }
+            self.remaining_bytes -= bytes;
+            self.pages[record_index] = Some(folded);
+        }
+        self.pages[record_index].as_ref().and_then(Option::as_ref)
     }
 }
 
@@ -1062,6 +1171,7 @@ fn search_with_visitor(
     coverage: Coverage,
     selected: &[usize],
     options: &SearchOptions,
+    mut page_folds: Option<&mut PageFolds>,
     mut visit_pages: impl FnMut(
         &[usize],
         &mut dyn FnMut(usize, u32, &str) -> Result<bool, NativeError>,
@@ -1076,12 +1186,20 @@ fn search_with_visitor(
     let mut results = VecDeque::new();
     let mut truncated = false;
     let mut match_count = 0;
+    let mut scratch = String::new();
     visit_pages(selected, &mut |record_index, _, text| {
-        let normalized = needs_normalization(text, matcher.mark_folds)
-            .then(|| NormalizedText::new(text, matcher.mark_folds));
-        let haystack = normalized
-            .as_ref()
-            .map_or(text, |value| value.text.as_str());
+        let mut uncached = None;
+        let normalized = match page_folds.as_deref_mut() {
+            Some(folds) if matcher.mark_folds == MarkScripts::ALL => {
+                folds.fold(record_index, text, &mut scratch, &mut uncached)
+            }
+            _ => {
+                uncached = needs_normalization(text, matcher.mark_folds)
+                    .then(|| NormalizedText::new(text, matcher.mark_folds, &mut scratch));
+                uncached.as_ref()
+            }
+        };
+        let haystack = normalized.map_or(text, |value| value.text.as_str());
         let mut ascii = None;
         let (mut mapped_byte, mut mapped_utf16) = (0, 0);
         for (page_match_index, (start, end)) in matcher.matches(haystack).enumerate() {
@@ -1097,7 +1215,7 @@ fn search_with_visitor(
                 truncated = true;
                 return Ok(false);
             }
-            let bytes = match &normalized {
+            let bytes = match normalized {
                 Some(value) => value.original_byte_range(start, end),
                 None => (start, end),
             };
@@ -1166,16 +1284,17 @@ pub fn search_index<R: Read + Seek>(
         coverage,
         &selected,
         options,
+        None,
         |indices, visit| index.visit_pages(indices, visit),
     )
 }
 
-/// Zero-copy search over an in-memory `SearchIndex<Cursor<T>>` (`Cursor<&[u8]>`
-/// or `Cursor<Vec<u8>>`), avoiding the 4 MiB chunk buffer used for generic
-/// readers.
-pub fn search_index_borrowed<T: AsRef<[u8]>>(
-    index: &SearchIndex<Cursor<T>>,
+/// Zero-copy search over an in-memory index, avoiding the 4 MiB chunk buffer
+/// used for generic readers, with the page folds of the resident index.
+fn search_index_borrowed(
+    index: &SearchIndex<Cursor<&[u8]>>,
     options: &SearchOptions,
+    page_folds: Option<&mut PageFolds>,
 ) -> Result<SearchResponse, NativeError> {
     let selected: Vec<usize> = (0..index.records.len())
         .filter(|&record_index| {
@@ -1192,6 +1311,7 @@ pub fn search_index_borrowed<T: AsRef<[u8]>>(
         coverage,
         &selected,
         options,
+        page_folds,
         |indices, visit| index.visit_pages_borrowed(indices, visit),
     )
 }
@@ -1224,7 +1344,7 @@ pub fn match_page_window(
     }
     let matcher = Matcher::new(query, match_case, whole_word, use_regex)?;
     let normalized = needs_normalization(text, matcher.mark_folds)
-        .then(|| NormalizedText::new(text, matcher.mark_folds));
+        .then(|| NormalizedText::new(text, matcher.mark_folds, &mut String::new()));
     let haystack = normalized
         .as_ref()
         .map_or(text, |value| value.text.as_str());
@@ -1358,6 +1478,75 @@ impl WireSearchQuery {
             pages,
         })
     }
+}
+
+/// Byte budget of the resident index: its copied bytes, page slots and the
+/// page folds kept for it. A larger index is searched without one.
+const RESIDENT_INDEX_MAX_BYTES: usize = 48 * 1024 * 1024;
+
+/// The index the last search read, with the page folds it computed, so the
+/// next query of the same document skips folding: typing a query searches
+/// once per keystroke, and folding vocalized pages costs more than matching.
+///
+/// The WASM instance owns it. A search reuses it only when the request
+/// carries the same index bytes, which embed the document revision, so a
+/// rebuilt or replaced index is never answered from it; any other index
+/// replaces it. It is freed with the instance, which the desktop runner
+/// drops past its memory high-water mark, after a panic and with its idle
+/// lane, and the browser drops with its search worker.
+struct ResidentIndex {
+    bytes: Vec<u8>,
+    folds: PageFolds,
+}
+
+impl ResidentIndex {
+    fn new(bytes: &[u8], record_count: usize, max_bytes: usize) -> Option<Self> {
+        let slots =
+            record_count.checked_mul(std::mem::size_of::<Option<Option<NormalizedText>>>())?;
+        let remaining_bytes = max_bytes.checked_sub(bytes.len().checked_add(slots)?)?;
+        let mut pages = Vec::new();
+        pages.resize_with(record_count, || None);
+        Some(Self {
+            bytes: bytes.to_vec(),
+            folds: PageFolds {
+                pages,
+                remaining_bytes,
+            },
+        })
+    }
+}
+
+thread_local! {
+    static RESIDENT_INDEX: std::cell::RefCell<Option<ResidentIndex>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Searches the index `bytes` with the page folds of `resident`, which is
+/// replaced unless it holds these bytes. `None` answers a stale index.
+fn search_resident(
+    resident: &mut Option<ResidentIndex>,
+    bytes: &[u8],
+    document_revision: &str,
+    options: &SearchOptions,
+    max_bytes: usize,
+) -> Result<Option<SearchResponse>, NativeError> {
+    let Some(index) = load_index_bytes(bytes, document_revision)? else {
+        return Ok(None);
+    };
+    if resident
+        .as_ref()
+        .is_none_or(|current| current.bytes != bytes)
+    {
+        // Free the old copy before taking the new one.
+        *resident = None;
+        *resident = ResidentIndex::new(bytes, index.records.len(), max_bytes);
+    }
+    search_index_borrowed(
+        &index,
+        options,
+        resident.as_mut().map(|current| &mut current.folds),
+    )
+    .map(Some)
 }
 
 #[derive(Deserialize)]
@@ -1507,9 +1696,18 @@ pub fn handle_wasm_request(request: &[u8]) -> Result<Vec<u8>, NativeError> {
                 ));
             }
             let options = search.into_options()?;
-            match load_index_bytes(payload, &document_revision)? {
+            let response = RESIDENT_INDEX.with_borrow_mut(|resident| {
+                search_resident(
+                    resident,
+                    payload,
+                    &document_revision,
+                    &options,
+                    RESIDENT_INDEX_MAX_BYTES,
+                )
+            })?;
+            match response {
                 None => encode_json(&serde_json::json!({ "stale": true })),
-                Some(index) => encode_json(&search_index_borrowed(&index, &options)?),
+                Some(response) => encode_json(&response),
             }
         }
         WasmRequestHeader::SearchPages {
@@ -1541,6 +1739,7 @@ pub fn handle_wasm_request(request: &[u8]) -> Result<Vec<u8>, NativeError> {
                 parsed.coverage(),
                 &selected,
                 &options,
+                None,
                 |indices, visit| {
                     for &index in indices {
                         let (page_number, text) = parsed.pages[index];
