@@ -3903,6 +3903,80 @@ mod viewer_source {
     }
 
     #[test]
+    fn viewer_only_recovers_classic_xref_pointers_one_byte_late() {
+        let mut pdf = build_xref_compat_pdf(&[], "1 0 R", false, None);
+        let xref = find_subslice(&pdf, b"\nxref\n").unwrap() + 1;
+        let digits = find_subslice(&pdf, b"startxref\n").unwrap() + b"startxref\n".len();
+        pdf.truncate(digits);
+        let shifted = |shift: usize, before: u8| {
+            let mut bytes = pdf.clone();
+            bytes[xref - 1] = before;
+            bytes.extend_from_slice(format!("{}\n%%EOF\n", xref + shift).as_bytes());
+            bytes
+        };
+        let valid = shifted(1, b'\n');
+        assert_viewer_reads_hello(&valid, "terminal xref one byte late");
+        assert_non_viewer_paths_reject(&valid, "terminal xref one byte late");
+        // An incremental revision may repeat the same misplaced pointer in /Prev.
+        let mut updated = valid.clone();
+        let newest = updated.len();
+        updated.extend_from_slice(format!(
+            "xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 6 /Root 1 0 R /Prev {} >>\nstartxref\n{}\n%%EOF\n",
+            xref + 1, newest + 1
+        ).as_bytes());
+        assert_viewer_reads_hello(&updated, "both classic tables one byte late");
+        assert_non_viewer_paths_reject(&updated, "both classic tables one byte late");
+        // A missing byte before the first object shifts every in-use entry too.
+        let shift_entries = |mut bytes: Vec<u8>| {
+            let first = find_subslice(&bytes, b"0000000000 65535 f \n").unwrap() + 20;
+            for row in bytes[first..first + 5 * 20].chunks_exact_mut(20) {
+                let offset = std::str::from_utf8(&row[..10])
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap();
+                row[..10].copy_from_slice(format!("{:010}", offset + 1).as_bytes());
+            }
+            bytes
+        };
+        let displaced = shift_entries(updated);
+        assert_viewer_reads_hello(&displaced, "both tables and objects one byte late");
+        assert_non_viewer_paths_reject(&displaced, "both tables and objects one byte late");
+        // Older tables can have both exact and late object entries even
+        // when the pointer to the table itself is correct.
+        let mut mixed = shift_entries(shifted(0, b'\n'));
+        let second = find_subslice(&mixed, b"0000000000 65535 f \n").unwrap() + 40;
+        mixed[second..second + 10].copy_from_slice(&valid[second..second + 10]);
+        assert_viewer_reads_hello(&mixed, "mixed aligned and displaced objects");
+        assert_non_viewer_paths_reject(&mixed, "mixed aligned and displaced objects");
+        let mut wrong_generation = displaced.clone();
+        let header = find_subslice(&wrong_generation, b"1 0 obj").unwrap();
+        wrong_generation[header + 2] = b'1';
+        let mut wrong_number = displaced;
+        wrong_number[header] = b'2';
+        for bad in [
+            shifted(2, b'\n'),
+            shifted(1, b'%'),
+            build_xref_compat_pdf(
+                &[(
+                    1,
+                    0,
+                    Some(10),
+                    "11 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj",
+                )],
+                "1 0 R",
+                false,
+                None,
+            ),
+            wrong_generation,
+            wrong_number,
+        ] {
+            let len = bad.len() as u64;
+            assert!(read_viewer_data(bad.as_slice(), len, br#"{"kind":"document"}"#).is_err());
+            assert!(read_viewer_slice(bad.as_slice(), len, 1, br#"{"intent":"display"}"#).is_err());
+        }
+    }
+
+    #[test]
     fn op54_op55_viewer_xref_tolerance_accepts_bounded_cases_and_preserves_strict_paths() {
         let pad = " ".repeat(4093);
         let boundary_glued = format!("{pad}6 0 obj35\nendobj");

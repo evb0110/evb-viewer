@@ -3034,8 +3034,23 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
         self.index_at(self.terminal_start()?)
     }
 
+    // A few files point at the 'r' of a classic xref in both startxref and
+    // /Prev. Only after a parse failure, check that one exact line boundary.
+    fn viewer_table_one_byte_before(&self, offset: u64) -> Result<bool> {
+        if self.object_headers != ObjectHeaders::Viewer
+            || offset < 2
+            || offset >= self.len - self.base
+        {
+            return Ok(false);
+        }
+        let marker = Self::read(self.bytes, self.len, self.base + offset - 2, 6)?;
+        Ok(
+            matches!(marker.as_slice(), [b'\n' | b'\r', b'x', b'r', b'e', b'f', end] if is_pdf_whitespace(*end)),
+        )
+    }
+
     /// The cross-reference chain from the section at `start`, merged.
-    fn index_at(&self, start: u64) -> Result<XrefIndex> {
+    fn index_at(&self, mut start: u64) -> Result<XrefIndex> {
         let mut next = start;
         let mut entries = HashMap::new();
         // The newest revision that names a document-level entry decides it.
@@ -3050,7 +3065,21 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
             if !visited.insert(next) || visited.len() > MAX_XREF_SECTIONS {
                 return Err(corrupt("PDF cross-reference chain loops or is too long"));
             }
-            let (section, section_trailer, kind) = self.xref_section(next)?;
+            let (section, section_trailer, kind) = match self.xref_section(next) {
+                Err(error)
+                    if error
+                        .downcast_ref::<NativeError>()
+                        .is_some_and(|e| e.code == NativeErrorCode::CorruptXref)
+                        && self.viewer_table_one_byte_before(next)? =>
+                {
+                    next -= 1;
+                    if xref_type.is_none() {
+                        start = next;
+                    }
+                    continue;
+                }
+                result => result?,
+            };
             offsets.push(next);
             xref_type.get_or_insert(kind);
             // A hybrid file's table lists its compressed objects as free;
@@ -3306,8 +3335,21 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
         offset: u64,
         expected: Option<ObjectId>,
     ) -> Result<(ObjectId, Object, Option<u64>, RealSpellings)> {
-        let (id, object, data, reals) = self.parse_at(offset, |cursor| {
-            let viewer = self.object_headers == ObjectHeaders::Viewer;
+        let viewer = self.object_headers == ObjectHeaders::Viewer;
+        // One lost byte can leave a mix of exact and one-byte-late xref
+        // entries. Include two bytes in the same read to recognize a digit
+        // immediately after EOL. Never accept a suffix of a different object
+        // number. The full number and generation must match below.
+        let check_line =
+            viewer && expected.is_some() && (2..self.len - self.base).contains(&offset);
+        let start = if check_line { offset - 2 } else { offset };
+        let (id, object, data, reals) = self.parse_at(start, |cursor| {
+            if check_line {
+                cursor.pos = match cursor.bytes {
+                    [b'\n' | b'\r', b'0'..=b'9', ..] => 1,
+                    _ => 2,
+                };
+            }
             let number = u32::try_from(cursor.unsigned_header(viewer)?).map_err(|_| Invalid)?;
             let generation = u16::try_from(cursor.unsigned_header(viewer)?).map_err(|_| Invalid)?;
             let header = cursor.token()?;
@@ -3355,7 +3397,7 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
                 id.0, id.1
             )));
         }
-        Ok((id, object, data.map(|data| offset + data), reals))
+        Ok((id, object, data.map(|data| start + data), reals))
     }
 
     /// The data range of a stream starting at `data` (counted from the
