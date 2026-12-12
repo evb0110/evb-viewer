@@ -233,7 +233,16 @@ async function installFolderFailureAcceptance(mode: string) {
             return createWritable.call(this, options);
         }
         failedHandleName = this.name;
-        if (mode === 'open') {
+        // Replace the claimed empty entry before refusing the writer. Removing
+        // it inside abort() can race Chromium releasing the writer's lock.
+        if (mode === 'replaced') {
+            await directory.removeEntry(this.name);
+            const replacement = await directory.getFileHandle(this.name, {create: true});
+            const out = await createWritable.call(replacement);
+            await out.write('external revision');
+            await out.close();
+        }
+        if (mode === 'open' || mode === 'replaced') {
             throw new Error('second page writer refused');
         }
         const writer = await createWritable.call(this, options);
@@ -257,13 +266,7 @@ async function installFolderFailureAcceptance(mode: string) {
                     throw new Error('abort receipt lost');
                 }
                 await abort();
-                if (mode === 'replaced') {
-                    await directory.removeEntry(this.name);
-                    const replacement = await directory.getFileHandle(this.name, {create: true});
-                    const out = await createWritable.call(replacement);
-                    await out.write('external revision');
-                    await out.close();
-                } else if (mode === 'nonempty') {
+                if (mode === 'nonempty') {
                     const out = await createWritable.call(this);
                     await out.write('external revision');
                     await out.close();
