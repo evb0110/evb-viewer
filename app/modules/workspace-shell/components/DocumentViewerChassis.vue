@@ -374,16 +374,16 @@ defineExpose(
     gap: 0;
     background: var(--app-document-viewer-bg);
 
-    /* A scroll container from the start, as every renderer's viewport is, so
-       its stable gutter is reserved before a renderer binds. An open that
-       knows its page's shape sizes the opening skeleton from this width in the
-       claim, before a new tab's renderer exists. */
-    overflow: auto;
-
     /* The viewport authority is the only owner of document position. Chromium's
        scroll anchoring must not move the track while an async feature pack
        replaces provisional geometry with its live page layout. */
     overflow-anchor: none;
+}
+
+/* Reserve the scrollbar gutter for the opening skeleton. Keep this default
+   below the renderer's fit rules regardless of stylesheet load order. */
+:where([data-document-viewer-chassis-viewport]) {
+    overflow: auto;
 }
 
 /* The fling backdrop paints the viewer background and the page shells behind

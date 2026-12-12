@@ -305,6 +305,10 @@ export default defineNuxtConfig({
         '~/assets/css/main.css',
         '~/assets/css/toolbar-menu.scss',
         '~/assets/css/annotation-fonts.scss',
+        // Nuxt can mount an async component even when its stylesheet failed.
+        // Keep page geometry, canvas sizing and layer placement in the shell.
+        '~/assets/css/pdf-layers.scss',
+        '~/assets/css/pdf-viewer.scss',
     ],
 
     // Keep Nuxt's server renderer active so `/` renders personalized browser
