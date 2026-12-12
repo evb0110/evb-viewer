@@ -9,6 +9,7 @@ import {
     provide,
     readonly,
     ref,
+    shallowReadonly,
     shallowRef,
     type ComputedRef,
     type InjectionKey,
