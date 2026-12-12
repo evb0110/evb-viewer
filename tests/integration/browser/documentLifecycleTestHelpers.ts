@@ -43,6 +43,19 @@ export interface IBrowserLifecycleTestApi {
     readActiveWorkspaceStateValues?: <TValues extends Record<string, unknown> = Record<string, unknown>>(
         propertyNames: string[],
     ) => TValues;
+    getAutomationPlatformCapabilities?: () => {
+        documentFiles: {
+            savePdfAs: (...args: unknown[]) => Promise<unknown>;
+            statFile: (path: string) => Promise<{size: number}>;
+        };
+        documentWorkingCopy: Record<string, (...args: unknown[]) => Promise<unknown>>;
+        scanCleanup: {getSupport: () => unknown} | null;
+        windowTabs: {
+            browserRecovery?: {
+                save: (checkpoint: unknown) => Promise<unknown>;
+            };
+        };
+    };
 }
 
 /** The bytes the store holds for `ref`: its manifest's current revision, read from the origin private file system. */

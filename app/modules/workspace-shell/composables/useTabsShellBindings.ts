@@ -17,7 +17,8 @@ import {traceRendererStartup} from '@app/utils/traceRendererStartup';
 import {registerTabsMenuBindings} from '@app/modules/workspace-shell/menu/registerTabsMenuBindings';
 import type {ITabsMenuBindingDeps} from '@app/modules/workspace-shell/menu/registerTabsMenuBindings';
 import {isEditingText} from '@app/modules/workspace-shell/composables/usePageShortcuts';
-import {getDocumentMenuCapability} from '@app/utils/platformDocuments';
+import {getDocumentFilesCapability, getDocumentMenuCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
+import {getScanCleanupCapability} from '@app/utils/getScanCleanupCapability';
 import {getSettingsCapability} from '@app/utils/getSettingsCapability';
 import {getUpdatesCapability} from '@app/utils/platformUpdates';
 import {getDjvuCapability} from '@app/utils/getDjvuCapability';
@@ -197,47 +198,57 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                   };
         };
 
-        return {
-            openFile: openPathInAppropriateTab,
-            openFiles: openPathsInAppropriateTab,
-            getAutomationEvents,
-            onAutomationEvent,
-            waitForAutomationEvent,
-            getActiveTabId: () => activeTabId.value,
-            getActiveWorkspaceHandle,
-            getActiveToolbarSnapshot: () => readWorkspaceSnapshot(activeTabId.value, getActiveWorkspaceHandle()),
-            isStartupOpenClaimPending: () => isStartupOpenClaimPending.value,
-            readActiveWorkspaceStateValues,
-            openNewPane: async (direction) => {
-                await openNewPane(direction);
+        return Object.assign(
+            {
+                openFile: openPathInAppropriateTab,
+                openFiles: openPathsInAppropriateTab,
+                getAutomationEvents,
+                onAutomationEvent,
+                waitForAutomationEvent,
+                getActiveTabId: () => activeTabId.value,
+                getActiveWorkspaceHandle,
+                getActiveToolbarSnapshot: () => readWorkspaceSnapshot(activeTabId.value, getActiveWorkspaceHandle()),
+                isStartupOpenClaimPending: () => isStartupOpenClaimPending.value,
+                readActiveWorkspaceStateValues,
+                openNewPane: async (direction: TPaneDirection) => {
+                    await openNewPane(direction);
+                },
+                callActiveWorkspaceCommand,
+                callActiveWorkspaceSyncCommand,
+                collectWorkspaceDebugState: (): IEvbTestWorkspaceDebugState => {
+                    const activeWorkspaceHandle = getActiveWorkspaceHandle();
+                    return {
+                        activeTabId: activeTabId.value,
+                        activeToolbarSnapshot: readWorkspaceSnapshot(activeTabId.value, activeWorkspaceHandle),
+                        activeWorkspaceState: readWorkspaceAutomationState(activeWorkspaceHandle),
+                        workspaceCount: workspaceRefs.value.size,
+                        workspaces: Array.from(workspaceRefs.value.entries()).map(([tabId, workspace]) => ({
+                            automationStateKeys: Object.keys(readWorkspaceAutomationState(workspace)),
+                            exposedKeys: Object.keys(workspace),
+                            isActive: tabId === activeTabId.value,
+                            tabId,
+                            toolbarSnapshot: readWorkspaceSnapshot(tabId, workspace),
+                        })),
+                    };
+                },
+                waitForActiveDocumentOpenSettled: async () => {
+                    const workspace = getActiveWorkspaceHandle();
+                    if (!workspace) {
+                        return false;
+                    }
+                    await workspace.waitForDocumentOpenSettled();
+                    return true;
+                },
+            } satisfies IEvbTestApi,
+            {
+                getAutomationPlatformCapabilities: () => ({
+                    documentFiles: getDocumentFilesCapability(),
+                    documentWorkingCopy: getDocumentWorkingCopyCapability(),
+                    scanCleanup: getScanCleanupCapability(),
+                    windowTabs: getWindowTabsCapability(),
+                }),
             },
-            callActiveWorkspaceCommand,
-            callActiveWorkspaceSyncCommand,
-            collectWorkspaceDebugState: (): IEvbTestWorkspaceDebugState => {
-                const activeWorkspaceHandle = getActiveWorkspaceHandle();
-                return {
-                    activeTabId: activeTabId.value,
-                    activeToolbarSnapshot: readWorkspaceSnapshot(activeTabId.value, activeWorkspaceHandle),
-                    activeWorkspaceState: readWorkspaceAutomationState(activeWorkspaceHandle),
-                    workspaceCount: workspaceRefs.value.size,
-                    workspaces: Array.from(workspaceRefs.value.entries()).map(([tabId, workspace]) => ({
-                        automationStateKeys: Object.keys(readWorkspaceAutomationState(workspace)),
-                        exposedKeys: Object.keys(workspace),
-                        isActive: tabId === activeTabId.value,
-                        tabId,
-                        toolbarSnapshot: readWorkspaceSnapshot(tabId, workspace),
-                    })),
-                };
-            },
-            waitForActiveDocumentOpenSettled: async () => {
-                const workspace = getActiveWorkspaceHandle();
-                if (!workspace) {
-                    return false;
-                }
-                await workspace.waitForDocumentOpenSettled();
-                return true;
-            },
-        };
+        );
     }
 
     function installAutomationTestApi() {

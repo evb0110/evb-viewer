@@ -95,11 +95,13 @@ describe('browser document lifecycle UI', () => {
                         )
                         .toBe(0);
                     expect(
-                        await page.evaluate(`(async () => {
-                    const {browserDocumentStore} = await import('/_nuxt/platform/browser/browserDocumentRepository.ts');
-                    return browserDocumentStore.isStored(${JSON.stringify(sourceRef)});
-                })()`),
+                        await page.evaluate(async (ref) => {
+                            const api = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi;
+                            const {size} = await api.getAutomationPlatformCapabilities!().documentFiles.statFile(ref);
+                            return size > 0;
+                        }, sourceRef!),
                     ).toBe(true);
+                    expect((await readPersistedDocumentBytes(page, sourceRef!)).length).toBeGreaterThan(0);
                     await page.locator(`.tab[data-tab-id="${tabId}"]`).click();
                     await page.locator('.page_container--rendered canvas').first().waitFor({timeout: 30000});
                 }

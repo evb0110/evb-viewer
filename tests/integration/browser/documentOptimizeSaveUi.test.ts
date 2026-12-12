@@ -7,6 +7,7 @@ import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tool
 import {type BrowserContext} from 'playwright';
 import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it} from 'vitest';
 import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
+import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
 import {openPdfFromChooser, lifecycle, waitForOpenFileReady, addNote, noteTexts} from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
@@ -96,18 +97,19 @@ describe('browser document lifecycle UI', () => {
                 x: 200,
                 y: 220,
             });
-            await page.evaluate(`(async () => {
-                const {getDocumentFilesCapability} = await import('/_nuxt/utils/platformDocuments.ts');
-                const {browserDocumentStore: store} = await import('/_nuxt/platform/browserDocumentStore.ts');
-                const capability = getDocumentFilesCapability();
+            await page.evaluate(() => {
+                const api = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi;
+                const capability = api.getAutomationPlatformCapabilities!().documentFiles;
                 const saveAs = capability.savePdfAs.bind(capability);
                 capability.savePdfAs = async (working, options, revision) => {
-                    Reflect.set(window, '__qp2FrontierSize', (await store.stat(options?.stagedOutput?.path ?? working)).size);
-                    Reflect.set(window, '__qp2HasStage', Boolean(options?.stagedOutput));
-                    Reflect.set(window, '__qp2OptimizeRequested', options?.optimizeLossless);
+                    const saveOptions = options as {stagedOutput?: {path?: string}; optimizeLossless?: boolean} | undefined;
+                    const targetPath = saveOptions?.stagedOutput?.path ?? (working as string);
+                    Reflect.set(window, '__qp2FrontierSize', (await capability.statFile(targetPath)).size);
+                    Reflect.set(window, '__qp2HasStage', Boolean(saveOptions?.stagedOutput));
+                    Reflect.set(window, '__qp2OptimizeRequested', saveOptions?.optimizeLossless);
                     return saveAs(working, options, revision);
                 };
-            })()`);
+            });
             const downloaded = page.waitForEvent('download');
             await page
                 .getByRole('button', {

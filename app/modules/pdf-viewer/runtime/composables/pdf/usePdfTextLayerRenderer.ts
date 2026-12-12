@@ -45,6 +45,7 @@ import {
 import {isEligibleForStructTreeLinkOwnership} from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
 import {PDF_PAGE_SCALE_CSS_VARS} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import {coalesceMirroredRtlTextContent, createMirroredRtlTextContentTransformStream} from '@pdf-core/pdfjsTextItems';
+import {isAutomationSession} from '@app/utils/isAutomationSession';
 const HIGHLIGHT_REFRESH_BUDGET_MS = 8;
 const HIGHLIGHT_REFRESH_MAX_PAGES_PER_SLICE = 4;
 const PDFJS_ANNOTATION_ELEMENT_ID_PREFIX = 'pdfjs_internal_id_';
@@ -1112,7 +1113,17 @@ export const usePdfTextLayerRenderer = (deps: {
             textContentItemsStr: textLayer.textContentItemsStr,
         });
         record.textLayer = textLayer;
+        const heldTextLayerPublication = isAutomationSession()
+            ? (Reflect.get(window, '__heldTextLayerPublication') as Promise<unknown> | undefined)
+            : undefined;
+        if (heldTextLayerPublication) {
+            document.body.dataset.textLayerPublication = 'held';
+            await heldTextLayerPublication;
+        }
         setupTextLayer(textLayerDiv);
+        if (heldTextLayerPublication) {
+            document.body.dataset.textLayerPublication = 'published';
+        }
 
         if (deferStructTree) {
             scheduleDeferredStructTreeHydration(record, textLayerDiv);

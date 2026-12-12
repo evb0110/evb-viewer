@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {describe, expect, it} from 'vitest';
+import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
 import {
     openPdfFromChooser,
     readRecoveries,
@@ -27,22 +28,9 @@ describe('browser document lifecycle UI', () => {
         const problems = collectConsoleProblems(page);
         try {
             // Controlled writer refusal keeps a real unapplied draft on its byte base.
-            await page.route('**/composables/useWorkspaceAnnotationSession.ts*', async (route) => {
-                const response = await route.fetch();
-                const body = await response.text();
-                const marker = 'const comment = resolveNoteComment(annotationId);';
-                if (!body.includes(marker)) {
-                    throw new Error('Note update fault seam was not found');
-                }
-                await route.fulfill({
-                    response,
-                    body: body.replace(
-                        marker,
-                        'if (Reflect.get(window, "__a46NoteFailure")) throw new Error("A46 carrier note update rejection"); ' + marker,
-                    ),
-                });
-            });
-            await page.addInitScript(() => Reflect.set(window, '__a46NoteFailure', true));
+            await page.addInitScript(() =>
+                Reflect.set(window, '__evbAutomationNoteUpdateFailureMessage', 'A46 carrier note update rejection'),
+            );
             await openPdfFromChooser(page, resolve('tests/fixtures/electron/generated-text.pdf'));
             await page.locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
             await clickCenter(page, '.editor-pane.is-active .tab.is-active[data-tab-id]', 'right');
@@ -166,11 +154,11 @@ describe('browser document lifecycle UI', () => {
             await page.locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
             const originalTab = await page.locator('.tab.is-active[data-tab-id]').getAttribute('data-tab-id');
             // Hold the window's next recovery record, leaving all document input and bytes real.
-            await page.evaluate(`(async () => {
-                const {getWindowTabsCapability} = await import('/_nuxt/utils/platformWindowTabs.ts');
-                const recovery = getWindowTabsCapability().browserRecovery;
+            await page.evaluate(() => {
+                const api = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi;
+                const recovery = api.getAutomationPlatformCapabilities!().windowTabs.browserRecovery!;
                 const save = recovery.save.bind(recovery);
-                const gate = new Promise(resolve => Reflect.set(window, '__a46ReleaseLoad', resolve));
+                const gate = new Promise<void>((resolveGate) => Reflect.set(window, '__a46ReleaseLoad', resolveGate));
                 let holding = true;
                 recovery.save = async (checkpoint) => {
                     if (holding) {
@@ -180,7 +168,7 @@ describe('browser document lifecycle UI', () => {
                     }
                     return save(checkpoint);
                 };
-            })()`);
+            });
             await page
                 .getByRole('button', {
                     name: 'Place a sticky note on the page.',

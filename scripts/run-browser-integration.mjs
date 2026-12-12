@@ -1,17 +1,33 @@
 import {execFileSync, spawn, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdirSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, rmSync, writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {LANDING_BROWSER_ENTRY_TEST, selectBrowserShardSpecs} from './lib/browser-integration-shards.mjs';
+import {
+    BROWSER_SHARD_MODES,
+    LANDING_BROWSER_ENTRY_TEST,
+    listBrowserSpecs,
+    listEsbuildOnlyBrowserSpecs,
+    listNuxtUiBrowserSpecs,
+    selectBrowserShardSpecs,
+} from './lib/browser-integration-shards.mjs';
+import {nuxtOutputDirectory, readBuildEnvironment} from './lib/build-environment.mjs';
 
-// One development server owns the compiled client/worker graph for this lane,
-// and the supervised CLI starts one shared Chromium server for ordinary specs.
+// One app server (prebuilt Nitro production server when
+// EVB_BROWSER_INTEGRATION_USE_PREBUILT=1, otherwise Nuxt dev for local runs)
+// owns the compiled client/worker graph for this lane. Single-worker runs share
+// one Chromium server; multi-worker runs (`--maxWorkers > 1`) launch one local
+// Chromium process per worker to avoid shared browser-process contention.
 // Persistent-context specs still launch their own browser processes, and direct
 // Vitest runs (such as Nightly Firefox/WebKit) do not require Chromium.
 const BROWSER_WS_ENDPOINT_ENV = 'EVB_BROWSER_INTEGRATION_WS_ENDPOINT';
 const BROWSER_ORIGIN_ENV = 'EVB_BROWSER_INTEGRATION_ORIGIN';
 const BROWSER_SERVER_OUTPUT_PATH_ENV = 'EVB_BROWSER_INTEGRATION_SERVER_OUTPUT_PATH';
+const BROWSER_USE_PREBUILT_ENV = 'EVB_BROWSER_INTEGRATION_USE_PREBUILT';
+const BROWSER_SKIP_APP_SERVER_ENV = 'EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER';
+const BROWSER_PER_WORKER_CHROMIUM_ENV = 'EVB_BROWSER_INTEGRATION_PER_WORKER_CHROMIUM';
+const BROWSER_MODE_ENV = 'EVB_BROWSER_INTEGRATION_MODE';
+const BROWSER_SHARD_COUNT_ENV = 'EVB_BROWSER_INTEGRATION_SHARD_COUNT';
 
 /** @type {readonly NodeJS.Signals[]} */
 const SHUTDOWN_SIGNALS = process.platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGHUP'] : ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT'];
@@ -342,6 +358,112 @@ export function isNuxtAppReadyResponse(response, body) {
 }
 
 /**
+ * Resolves the prebuilt Nitro production server entry (`nuxt-output/server/index.mjs`).
+ *
+ * @param {NodeJS.ProcessEnv} [env]
+ * @param {string} [cwd]
+ */
+export function resolvePrebuiltNitroEntryPath(env = process.env, cwd = process.cwd()) {
+    const outputDir = nuxtOutputDirectory(readBuildEnvironment(env));
+    return resolve(cwd, outputDir, 'server/index.mjs');
+}
+
+/**
+ * Parses `--maxWorkers` / `--max-workers` from Vitest CLI arguments.
+ *
+ * @param {readonly string[]} cliArgs
+ * @returns {number | null}
+ */
+export function resolveRequestedMaxWorkers(cliArgs) {
+    for (let index = 0; index < cliArgs.length; index += 1) {
+        const arg = cliArgs[index] ?? '';
+        const equalsMatch = arg.match(/^--max-?[Ww]orkers=(.+)$/u);
+        const rawValue = equalsMatch ? equalsMatch[1] : arg === '--maxWorkers' || arg === '--max-workers' ? cliArgs[index + 1] : undefined;
+        if (rawValue === undefined) {
+            continue;
+        }
+        const parsed = Number.parseInt(rawValue, 10);
+        if (Number.isFinite(parsed) && parsed > 0) {
+            return parsed;
+        }
+    }
+    return null;
+}
+
+/**
+ * Decides whether the supervised runner should launch a shared Playwright
+ * Chromium server (`--maxWorkers=1`) or let each Vitest worker launch its own
+ * isolated Chromium process (`--maxWorkers > 1` or explicit env override).
+ *
+ * @param {readonly string[]} cliArgs
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+export function shouldLaunchSharedChromiumServer(cliArgs, env = process.env) {
+    const explicitPerWorker = env[BROWSER_PER_WORKER_CHROMIUM_ENV]?.trim();
+    if (explicitPerWorker === '1') {
+        return false;
+    }
+    if (explicitPerWorker === '0') {
+        return true;
+    }
+    const requestedMaxWorkers = resolveRequestedMaxWorkers(cliArgs);
+    return requestedMaxWorkers === null || requestedMaxWorkers <= 1;
+}
+
+/**
+ * Extracts runner-specific flags (`--mode=...`, `--shard-count=...`) before
+ * forwarding the remaining arguments to Vitest.
+ *
+ * @param {readonly string[]} rawArgs
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+export function parseBrowserRunnerArgs(rawArgs, env = process.env) {
+    /** @type {string[]} */
+    const vitestArgs = [];
+    /** @type {'all' | 'esbuild' | 'nuxt'} */
+    let mode = /** @type {'all' | 'esbuild' | 'nuxt'} */ (env[BROWSER_MODE_ENV]?.trim() || 'all');
+    const rawEnvShardCount = env[BROWSER_SHARD_COUNT_ENV]?.trim();
+    /** @type {number | undefined} */
+    let shardCount = rawEnvShardCount ? Number.parseInt(rawEnvShardCount, 10) : undefined;
+
+    for (let index = 0; index < rawArgs.length; index += 1) {
+        const arg = rawArgs[index] ?? '';
+        if (arg.startsWith('--mode=')) {
+            mode = /** @type {'all' | 'esbuild' | 'nuxt'} */ (arg.slice('--mode='.length));
+            continue;
+        }
+        if (arg === '--mode' && rawArgs[index + 1] !== undefined) {
+            mode = /** @type {'all' | 'esbuild' | 'nuxt'} */ (rawArgs[index + 1]);
+            index += 1;
+            continue;
+        }
+        if (arg.startsWith('--shard-count=')) {
+            shardCount = Number.parseInt(arg.slice('--shard-count='.length), 10);
+            continue;
+        }
+        if (arg === '--shard-count' && rawArgs[index + 1] !== undefined) {
+            shardCount = Number.parseInt(rawArgs[index + 1] ?? '', 10);
+            index += 1;
+            continue;
+        }
+        vitestArgs.push(arg);
+    }
+
+    if (!BROWSER_SHARD_MODES.includes(mode)) {
+        throw new Error(`Expected --mode to be one of ${BROWSER_SHARD_MODES.join(', ')}, got ${mode}`);
+    }
+    if (shardCount !== undefined && (!Number.isInteger(shardCount) || shardCount < 1)) {
+        throw new Error(`Expected --shard-count to be a positive integer, got ${String(shardCount)}`);
+    }
+
+    return {
+        mode,
+        shardCount,
+        vitestArgs,
+    };
+}
+
+/**
  * @param {{
  *   abortSignal?: AbortSignal,
  *   launchChromiumServer: boolean,
@@ -471,32 +593,57 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
             }
         }
 
-        onPhase?.('starting Nuxt dev server');
+        const usePrebuiltNitro = process.env[BROWSER_USE_PREBUILT_ENV]?.trim() === '1';
+        const prebuiltNitroEntry = usePrebuiltNitro ? resolvePrebuiltNitroEntryPath() : null;
+        if (prebuiltNitroEntry && !existsSync(prebuiltNitroEntry)) {
+            throw new Error(
+                `Prebuilt Nitro server entry not found at ${prebuiltNitroEntry}. Run \`pnpm run build\` first or unset ${BROWSER_USE_PREBUILT_ENV}.`,
+            );
+        }
+
+        const serverLabel = usePrebuiltNitro ? 'prebuilt Nitro server' : 'Nuxt dev server';
+        onPhase?.(`starting ${serverLabel}`);
         const port = await findFreePort();
         const origin = `http://127.0.0.1:${String(port)}`;
-        // Give Nuxt its own POSIX process group so descendants remain targetable
-        // even if the Nuxt leader exits before teardown and workers reparent.
-        const devServer = spawn(
-            process.execPath,
-            [resolve(process.cwd(), 'node_modules/nuxt/bin/nuxt.mjs'), 'dev', '--host', '127.0.0.1', '--port', String(port)],
-            {
-                cwd: process.cwd(),
-                detached: process.platform !== 'win32',
-                env: buildNuxtDevServerEnv(
-                    {
-                        ...process.env,
-                        // Match Vitest's globalSetup environment so Nuxt sets `import.meta.test = true`
-                        // (disabling the dev-error-overlay HMR client plugin on Playwright-routed pages).
-                        TEST: process.env.TEST ?? 'true',
-                        VITEST: process.env.VITEST ?? 'true',
-                        SENTRY_BROWSER_DSN: `http://consenttest@127.0.0.1:${String(port)}/1`,
-                    },
-                    port,
-                    sessionName,
-                ),
-                stdio: ['ignore', 'pipe', 'pipe'],
-            },
-        );
+        const sentryDsn = `http://consenttest@127.0.0.1:${String(port)}/1`;
+        // Give the server its own POSIX process group so descendants remain targetable
+        // even if the leader exits before teardown and workers reparent.
+        const devServer = usePrebuiltNitro
+            ? spawn(process.execPath, [/** @type {string} */ (prebuiltNitroEntry)], {
+                  cwd: process.cwd(),
+                  detached: process.platform !== 'win32',
+                  env: {
+                      ...process.env,
+                      HOST: '127.0.0.1',
+                      NITRO_HOST: '127.0.0.1',
+                      PORT: String(port),
+                      NITRO_PORT: String(port),
+                      NODE_ENV: 'production',
+                      NUXT_PUBLIC_SENTRY_DSN: sentryDsn,
+                  },
+                  stdio: ['ignore', 'pipe', 'pipe'],
+              })
+            : spawn(
+                  process.execPath,
+                  [resolve(process.cwd(), 'node_modules/nuxt/bin/nuxt.mjs'), 'dev', '--host', '127.0.0.1', '--port', String(port)],
+                  {
+                      cwd: process.cwd(),
+                      detached: process.platform !== 'win32',
+                      env: buildNuxtDevServerEnv(
+                          {
+                              ...process.env,
+                              // Match Vitest's globalSetup environment so Nuxt sets `import.meta.test = true`
+                              // (disabling the dev-error-overlay HMR client plugin on Playwright-routed pages).
+                              TEST: process.env.TEST ?? 'true',
+                              VITEST: process.env.VITEST ?? 'true',
+                              SENTRY_BROWSER_DSN: sentryDsn,
+                          },
+                          port,
+                          sessionName,
+                      ),
+                      stdio: ['ignore', 'pipe', 'pipe'],
+                  },
+              );
         trackedDevServer = createTrackedProcess(devServer, processTree);
         /** @param {Buffer} chunk */
         const captureOutput = (chunk) => {
@@ -508,17 +655,18 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
 
         await once(devServer, 'spawn');
         const deadline = Date.now() + 90_000;
+        const pollIntervalMs = usePrebuiltNitro ? 100 : 250;
         let lastProbeStatus = '';
         while (true) {
             if (abortSignal?.aborted) {
                 throw new Error('Aborted while waiting for browser integration harness');
             }
             if (devServer.exitCode !== null || devServer.signalCode !== null) {
-                throw new Error(`Nuxt exited before becoming ready:\n${serverOutput.slice(-8_000)}`);
+                throw new Error(`${serverLabel} exited before becoming ready:\n${serverOutput.slice(-8_000)}`);
             }
             if (Date.now() >= deadline) {
                 const probeNote = lastProbeStatus ? ` (last probe: ${lastProbeStatus})` : '';
-                throw new Error(`Timed out waiting for Nuxt${probeNote}:\n${serverOutput.slice(-8_000)}`);
+                throw new Error(`Timed out waiting for ${serverLabel}${probeNote}:\n${serverOutput.slice(-8_000)}`);
             }
             try {
                 const requestSignal = abortSignal
@@ -529,7 +677,7 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
                 if (response.ok && contentType.includes('text/html')) {
                     const body = await response.text();
                     if (isNuxtAppReadyResponse(response, body)) {
-                        onPhase?.('Nuxt dev server ready');
+                        onPhase?.(`${serverLabel} ready`);
                         break;
                     }
                     lastProbeStatus = `HTTP ${String(response.status)} ${contentType || 'unknown'} without Nuxt root markup`;
@@ -539,10 +687,10 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
                 }
             } catch (probeError) {
                 lastProbeStatus = probeError instanceof Error ? probeError.message : String(probeError);
-                // The development server is still compiling or binding.
+                // The server is still compiling or binding.
             }
             await new Promise((resolveWait) => {
-                const timer = setTimeout(resolveWait, 250);
+                const timer = setTimeout(resolveWait, pollIntervalMs);
                 if (!abortSignal) {
                     return;
                 }
@@ -571,23 +719,38 @@ async function startBrowserIntegrationHarness({abortSignal, launchChromiumServer
 }
 
 async function runSupervisedCli() {
-    const args = process.argv.slice(2);
+    const rawArgs = process.argv.slice(2);
     // pnpm run SCRIPT -- OPTIONS retains the separator. Vitest treats everything
     // after it as positional arguments, so remove it before forwarding the options.
-    if (args[0] === '--') {
-        args.shift();
+    if (rawArgs[0] === '--') {
+        rawArgs.shift();
     }
 
+    const {mode, shardCount, vitestArgs: args} = parseBrowserRunnerArgs(rawArgs);
     const specsJson = process.env.EVB_BROWSER_INTEGRATION_SPECS;
     const shardNumber = process.env.EVB_BROWSER_INTEGRATION_SHARD;
     if (specsJson !== undefined || shardNumber !== undefined) {
-        const files = selectBrowserShardSpecs(specsJson ?? '', shardNumber ?? '');
+        const defaultSpecsForMode =
+            mode === 'esbuild' ? listEsbuildOnlyBrowserSpecs() : mode === 'nuxt' ? listNuxtUiBrowserSpecs() : listBrowserSpecs();
+        const effectiveSpecsJson = specsJson ?? JSON.stringify(defaultSpecsForMode);
+        const effectiveShard = shardNumber ?? '1';
+        const files = selectBrowserShardSpecs(effectiveSpecsJson, effectiveShard, {
+            mode,
+            ...(shardCount === undefined ? {} : {shardCount}),
+        });
         if (files.length === 0) {
-            process.stdout.write(`No selected browser integration specs for shard ${shardNumber}.\n`);
+            process.stdout.write(`No selected browser integration specs for shard ${effectiveShard}.\n`);
             return;
         }
         args.push(...files);
+    } else if (mode === 'esbuild') {
+        args.push(...listEsbuildOnlyBrowserSpecs());
+    } else if (mode === 'nuxt') {
+        args.push(...listNuxtUiBrowserSpecs());
     }
+
+    const skipAppServer = process.env[BROWSER_SKIP_APP_SERVER_ENV] === '1' || mode === 'esbuild';
+    const launchChromiumServer = !skipAppServer && shouldLaunchSharedChromiumServer(args);
 
     const {tsImport} = await import('tsx/esm/api');
     const processTree = await tsImport('./electron-run/electronRunProcessTree.ts', import.meta.url);
@@ -680,18 +843,32 @@ async function runSupervisedCli() {
     }
 
     try {
-        harnessPromise = startBrowserIntegrationHarness({
-            abortSignal: abortController.signal,
-            launchChromiumServer: true,
-            onPhase: setPhase,
-        });
-        harness = await harnessPromise;
-        if (receivedSignal) {
-            await teardown(receivedSignal).catch(() => {});
-            finalizePendingSignal();
-            return;
+        if (!skipAppServer) {
+            harnessPromise = startBrowserIntegrationHarness({
+                abortSignal: abortController.signal,
+                launchChromiumServer,
+                onPhase: setPhase,
+            });
+            harness = await harnessPromise;
+            if (receivedSignal) {
+                await teardown(receivedSignal).catch(() => {});
+                finalizePendingSignal();
+                return;
+            }
         }
         setPhase('running Vitest');
+        /** @type {NodeJS.ProcessEnv} */
+        const vitestEnv = {...process.env};
+        delete vitestEnv[BROWSER_WS_ENDPOINT_ENV];
+        if (skipAppServer) {
+            vitestEnv[BROWSER_SKIP_APP_SERVER_ENV] = '1';
+        } else if (harness) {
+            vitestEnv[BROWSER_ORIGIN_ENV] = harness.origin;
+            vitestEnv[BROWSER_SERVER_OUTPUT_PATH_ENV] = harness.outputPath;
+            if (harness.wsEndpoint) {
+                vitestEnv[BROWSER_WS_ENDPOINT_ENV] = harness.wsEndpoint;
+            }
+        }
         vitestChild = spawn(
             process.execPath,
             [
@@ -707,12 +884,7 @@ async function runSupervisedCli() {
             {
                 detached: process.platform !== 'win32',
                 stdio: ['ignore', 'inherit', 'inherit'],
-                env: {
-                    ...process.env,
-                    [BROWSER_ORIGIN_ENV]: harness.origin,
-                    [BROWSER_SERVER_OUTPUT_PATH_ENV]: harness.outputPath,
-                    [BROWSER_WS_ENDPOINT_ENV]: /** @type {string} */ (harness.wsEndpoint),
-                },
+                env: vitestEnv,
             },
         );
         trackedVitest = createTrackedProcess(vitestChild, processTree);
@@ -746,16 +918,16 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 export async function setup(project) {
     const supervisedOrigin = process.env[BROWSER_ORIGIN_ENV]?.trim();
     const supervisedOutputPath = process.env[BROWSER_SERVER_OUTPUT_PATH_ENV]?.trim();
-    const supervisedWsEndpoint = process.env[BROWSER_WS_ENDPOINT_ENV]?.trim();
-    if (supervisedOrigin && supervisedOutputPath && supervisedWsEndpoint) {
+    if (supervisedOrigin && supervisedOutputPath) {
         project.provide('browserIntegrationOrigin', supervisedOrigin);
         project.provide('browserIntegrationServerOutputPath', supervisedOutputPath);
         return () => {};
     }
 
     // Specs that start their own server (the landing job runs
-    // landingBrowserEntry.test.ts this way) skip the viewer's Nuxt dev server.
-    if (process.env.EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER === '1') {
+    // landingBrowserEntry.test.ts and esbuild-only acceptance lanes this way)
+    // skip the viewer's Nuxt/Nitro app server.
+    if (process.env[BROWSER_SKIP_APP_SERVER_ENV] === '1') {
         return () => {};
     }
 

@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {chromium, type Browser, type BrowserContext, type Download, type Page, type Video} from 'playwright';
 
 const BROWSER_INTEGRATION_WS_ENDPOINT_ENV = 'EVB_BROWSER_INTEGRATION_WS_ENDPOINT';
+const BROWSER_INTEGRATION_PER_WORKER_CHROMIUM_ENV = 'EVB_BROWSER_INTEGRATION_PER_WORKER_CHROMIUM';
 
 const wrappedVideoContexts = new WeakSet<BrowserContext>();
 
@@ -109,7 +110,8 @@ function wrapConnectedBrowserForVideoExport(browser: Browser): Browser {
 }
 
 export async function connectOrLaunchChromium(): Promise<Browser> {
-    const wsEndpoint = process.env[BROWSER_INTEGRATION_WS_ENDPOINT_ENV]?.trim();
+    const perWorker = process.env[BROWSER_INTEGRATION_PER_WORKER_CHROMIUM_ENV]?.trim() === '1';
+    const wsEndpoint = perWorker ? '' : process.env[BROWSER_INTEGRATION_WS_ENDPOINT_ENV]?.trim();
     if (wsEndpoint) {
         return wrapConnectedBrowserForVideoExport(await chromium.connect(wsEndpoint));
     }
