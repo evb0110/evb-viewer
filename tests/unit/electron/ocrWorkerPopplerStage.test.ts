@@ -6,7 +6,8 @@ import {deflateSync} from 'node:zlib';
 import {PDFDocument, PDFName, PDFNumber, PDFRawStream, StandardFonts, degrees} from 'pdf-lib';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import {createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest, PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsWasmRunner';
+import {PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsHost';
+import {createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest} from '@node-runtime/pdfPageOpsWasmRunner';
 import {computePnmByteLength, encodePnm, parsePnmHeader} from '@ocr-core/ppmRaster';
 import {
     planOcrPageRaster,

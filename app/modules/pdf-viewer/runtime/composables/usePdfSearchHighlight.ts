@@ -5,7 +5,7 @@ import {
     buildRunMatchOverlaps,
     clearDomHighlights,
     getCachedTextLayerIndex,
-    highlightTextRunInPdfjsStyle,
+    highlightTextRun,
     resetTextLayerMappedText,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 import type {IHighlightMatchRange} from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
@@ -159,13 +159,7 @@ export const usePdfSearchHighlight = () => {
                         });
                     }
                 } else {
-                    const elements = highlightTextRunInPdfjsStyle(
-                        run,
-                        matches,
-                        HIGHLIGHT_CLASS,
-                        HIGHLIGHT_CURRENT_CLASS,
-                        runOverlaps[runIndex],
-                    );
+                    const elements = highlightTextRun(run, matches, HIGHLIGHT_CLASS, HIGHLIGHT_CURRENT_CLASS, runOverlaps[runIndex]);
                     painted.result.elements.push(...elements);
                     let offset = run.startOffset;
                     for (const node of run.span.childNodes) {

@@ -3,7 +3,9 @@
 use super::*;
 use crate::annotations::{line_origin, TextAlignment, TextSizePolicy};
 use crate::free_text_frame::{colour, default_appearance, entry, free_text_frame, FreeTextFrame};
-use crate::text_box_font::{layout_simple, layout_with_fonts, SharedFonts, FONTS};
+use crate::text_box_font::{
+    layout_simple, layout_with_fonts, Geometry, Line, SharedFonts, FONTS, LINE_HEIGHT, PADDING_X,
+};
 
 /// The fonts of one print job: the bundled faces, then each document program
 /// a label draws with, decoded once. Each is embedded once, after the last
@@ -38,41 +40,123 @@ pub(super) struct PrintTextBody<'a> {
     pub(super) color: &'a [f64],
     pub(super) size_policy: TextSizePolicy,
     pub(super) alignment: TextAlignment,
-    pub(super) geometry: &'a crate::text_box_font::Geometry,
+    pub(super) geometry: Geometry,
     pub(super) font_resources: &'a [Dictionary],
-    pub(super) single_line: bool,
+    pub(super) flow: PrintTextFlow,
+}
+
+pub(super) enum PrintTextFlow {
+    Wrap,
+    Single,
+    Combo,
+    List {
+        top: Option<usize>,
+        selected: Vec<usize>,
+    },
+}
+
+impl PrintTextBody<'_> {
+    fn layout(
+        &mut self,
+        programs: &[&[u8]],
+        lay_out: impl Fn(f64, f64) -> Vec<Line>,
+        content: &mut String,
+    ) -> (f64, Vec<Line>) {
+        let geometry = &mut self.geometry;
+        if matches!(self.flow, PrintTextFlow::Single | PrintTextFlow::Wrap) {
+            return crate::annotations::fit_text_box(
+                self.size_policy,
+                geometry,
+                programs,
+                |width, size| {
+                    lay_out(
+                        if matches!(self.flow, PrintTextFlow::Single) {
+                            f64::INFINITY
+                        } else {
+                            width
+                        },
+                        size,
+                    )
+                },
+                self.alignment,
+            );
+        }
+
+        // A choice row never wraps or shrinks a fixed font to the available
+        // width. Measure autosized labels once, including the horizontal inset.
+        let unwrapped = |size| lay_out(f64::INFINITY, size);
+        let size = match self.size_policy {
+            TextSizePolicy::Fixed(size) => size,
+            TextSizePolicy::Auto => {
+                let rows = unwrapped(1.0);
+                let widest = rows.iter().map(|row| row.width).fold(0.0, f64::max);
+                let height = geometry.height / (rows.len().max(1) as f64 * LINE_HEIGHT);
+                let width = geometry.width / (widest + 2.0 * PADDING_X);
+                let min = (geometry.height / LINE_HEIGHT).clamp(0.5, 4.0);
+                ((height.min(width) * 100.0).floor() / 100.0).clamp(min, 72.0)
+            }
+        };
+        let lines = unwrapped(size);
+        let row_height = LINE_HEIGHT * size;
+        let PrintTextFlow::List { top, selected } = &self.flow else {
+            // Centre a single selected label along the widget's local y axis.
+            let offset = ((geometry.height - row_height) / 2.0).max(0.0);
+            geometry.matrix[4] += geometry.matrix[2] * offset;
+            geometry.matrix[5] += geometry.matrix[3] * offset;
+            geometry.height = geometry.height.min(row_height);
+            return (size, lines);
+        };
+        let visible = ((geometry.height / row_height).floor() as usize).min(lines.len());
+        let first = top.unwrap_or_else(|| match (selected.first(), selected.last()) {
+            (Some(&lo), Some(&hi)) => (hi + 1).saturating_sub(visible).min(lo),
+            _ => 0,
+        });
+        // Clip both highlights and glyphs to the same rectangle. Include a
+        // partially visible final row, even when no whole row fits.
+        let lines: Vec<_> = lines.into_iter().skip(first).take(visible + 1).collect();
+        if !selected.is_empty() {
+            content.push_str(&format!(
+                "q {} cm 0 0 {} {} re W n 0.600006 0.756866 0.854904 rg\n",
+                format_operands(&geometry.matrix),
+                number_to_content(geometry.width),
+                number_to_content(geometry.height),
+            ));
+            for &index in selected {
+                if (first..first + lines.len()).contains(&index) {
+                    let bottom = geometry.height - (index - first + 1) as f64 * row_height;
+                    content.push_str(&format!(
+                        "0 {} re f\n",
+                        format_operands(&[bottom, geometry.width, row_height])
+                    ));
+                }
+            }
+            content.push_str("Q\n");
+        }
+        (size, lines)
+    }
 }
 
 /// Lays out and appends a fitted text body (`BT ... ET`) into `content`,
 /// populating `resources` with the chosen document or subsetted font.
 pub(super) fn append_laid_out_text_body(
     document: &mut Document,
-    body: &PrintTextBody<'_>,
+    mut body: PrintTextBody<'_>,
     job: &mut PrintFonts,
     resources: &mut Dictionary,
     content: &mut String,
 ) {
     let color = colour(body.color, true);
-    let wrap_width = |width: f64| {
-        if body.single_line {
-            f64::INFINITY
-        } else {
-            width
-        }
-    };
+    let text = body.text;
     if let Some((font, simple_font)) = body.font_resources.iter().find_map(|fonts| {
         let font = fonts.get(body.font_name).ok()?;
         crate::text_box_font::simple_font_metrics(document, font, body.text)
             .map(|simple_font| (font.clone(), simple_font))
     }) {
         resources.set("Font", Dictionary::from_iter([("PrintText", font)]));
-        let lay_out = |width, size| layout_simple(body.text, wrap_width(width), size, &simple_font);
-        let (size, lines) = crate::annotations::fit_text_box(
-            body.size_policy,
-            body.geometry,
+        let (size, lines) = body.layout(
             &[],
-            lay_out,
-            body.alignment,
+            |width, size| layout_simple(text, width, size, &simple_font),
+            content,
         );
         content.push_str(&format!(
             "q {} cm 0 0 {} {} re W n BT {color} /PrintText {} Tf\n",
@@ -82,7 +166,7 @@ pub(super) fn append_laid_out_text_body(
             number_to_content(size),
         ));
         for (index, line) in lines.iter().enumerate() {
-            let (left, baseline) = line_origin(body.geometry, line, index, size, body.alignment);
+            let (left, baseline) = line_origin(&body.geometry, line, index, size, body.alignment);
             let encoded = simple_font
                 .encoding
                 .encode_str(&line.text)
@@ -124,21 +208,17 @@ pub(super) fn append_laid_out_text_body(
         }
         order.extend(0..FONTS.len());
         let programs: Vec<&[u8]> = order.iter().map(|index| job.program(*index)).collect();
-        let lay_out =
-            |width, size| layout_with_fonts(body.text, wrap_width(width), size, &programs, None);
-        let (size, mut lines) = crate::annotations::fit_text_box(
-            body.size_policy,
-            body.geometry,
+        let (size, mut lines) = body.layout(
             &programs,
-            lay_out,
-            body.alignment,
+            |width, size| layout_with_fonts(text, width, size, &programs, None),
+            content,
         );
         for glyph in lines.iter_mut().flat_map(|line| &mut line.glyphs) {
             glyph.font = order[glyph.font];
         }
         resources.set("Font", job.subsets.resources(document, &lines));
         content.push_str(&crate::annotations::text_box_content(
-            body.geometry,
+            &body.geometry,
             &color,
             &lines,
             size,
@@ -202,15 +282,15 @@ pub(super) fn missing_free_text_appearance(
                 let font_resources = free_text_fonts(document, annotation, page_id)?;
                 append_laid_out_text_body(
                     document,
-                    &PrintTextBody {
+                    PrintTextBody {
                         text: &text,
                         font_name: &font_name,
                         color: &color,
                         size_policy,
                         alignment,
-                        geometry: &geometry,
+                        geometry,
                         font_resources: &font_resources,
-                        single_line: false,
+                        flow: PrintTextFlow::Wrap,
                     },
                     job,
                     &mut resources,

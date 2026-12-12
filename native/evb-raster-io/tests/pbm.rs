@@ -21,7 +21,7 @@ fn stencil(width: usize, height: usize) -> BinaryImage {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
-            if state % 5 == 0 {
+            if state.is_multiple_of(5) {
                 binary.set(x, y, true);
             }
         }

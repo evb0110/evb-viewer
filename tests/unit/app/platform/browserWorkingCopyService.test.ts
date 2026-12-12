@@ -17,7 +17,6 @@ import {createFileSystemFileHandle, MemoryStorage} from '@tests/unit/app/platfor
 import {createBrowserExtensionViewerUrl} from '@contracts/browserExtensionLaunch';
 import {MAX_DOCUMENT_ALLOCATION_BYTES} from '@contracts/electronApiDocuments';
 import {PDF_DECRYPT_PASSWORD_MAX_BYTES} from '@contracts/pdfDecryptSchemas';
-import type {IBrowserBatchOpenProgress} from '@app/platform/browser-api/createCombinedPdfFromPaths';
 import type * as TBrowserDocumentStore from '@app/platform/browserDocumentStore';
 import {BrowserDocumentStore} from '@app/platform/browserDocumentStore';
 import * as workingCopyService from '@app/platform/browser-api/browserWorkingCopyService';
@@ -62,17 +61,6 @@ vi.mock('@app/platform/browser-api/browserQpdfEngineClient', async (importOrigin
     };
 });
 const combinedPdfRun = vi.hoisted(() => vi.fn());
-const emitBatchOpenProgressMock = vi.hoisted(() =>
-    vi.fn((options: {onProgress?: (progress: IBrowserBatchOpenProgress) => void} | undefined) => {
-        options?.onProgress?.({
-            processed: 0,
-            total: 1,
-            percent: 0,
-            elapsedMs: 0,
-            estimatedRemainingMs: null,
-        });
-    }),
-);
 
 const pageOpsWorkerOverride = vi.hoisted(() => ({
     run: null as ((type: string, payload: unknown, options?: unknown) => Promise<unknown>) | null,
@@ -101,7 +89,6 @@ vi.mock('@app/platform/browser-api/createCombinedPdfFromPaths', () => ({
             mimeType: 'application/pdf',
             saveKind: 'pdf',
         }),
-    emitBatchOpenProgress: emitBatchOpenProgressMock,
 }));
 const PDF_SOURCE_OPTIONS = {
     mimeType: 'application/pdf',
@@ -159,7 +146,6 @@ describe('browser working-copy decryption', () => {
             throw new BrowserQpdfEngineUnavailableError('This browser cannot run the qpdf engine worker');
         });
         combinedPdfRun.mockReset();
-        emitBatchOpenProgressMock.mockClear();
     });
 
     afterEach(async () => {

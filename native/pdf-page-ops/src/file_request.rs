@@ -31,6 +31,10 @@ pub enum FileOperation {
     RepairPageTreeFile,
     ExtractMrcLayerFile,
     RenderScanCleanupRasterFile,
+    ReadPageDisplayList,
+    DecodePageImageFile,
+    ReadViewerData,
+    ReadViewerSlice,
     ExtractMrcDecodedFile,
     GetPageGeometry,
     ParseAnnotations,
@@ -73,6 +77,10 @@ impl TryFrom<u32> for FileOperation {
             OP_REMOVE_CROP_FILE => Self::RemoveCropFile,
             OP_REPAIR_PAGE_TREE_FILE => Self::RepairPageTreeFile,
             OP_EXTRACT_MRC_LAYER_FILE => Self::ExtractMrcLayerFile,
+            OP_READ_PAGE_DISPLAY_LIST => Self::ReadPageDisplayList,
+            OP_DECODE_PAGE_IMAGE_FILE => Self::DecodePageImageFile,
+            OP_READ_VIEWER_DATA => Self::ReadViewerData,
+            OP_READ_VIEWER_SLICE => Self::ReadViewerSlice,
             OP_RENDER_SCAN_CLEANUP_RASTER_FILE => Self::RenderScanCleanupRasterFile,
             OP_EXTRACT_MRC_DECODED_FILE => Self::ExtractMrcDecodedFile,
             OP_GET_PAGE_GEOMETRY => Self::GetPageGeometry,
@@ -126,6 +134,7 @@ struct HostSource<H> {
     index: u32,
     host: H,
     sink_len: Rc<Cell<u64>>,
+    copy_to_host_sink: bool,
 }
 
 impl<H: FileRequestIo> ByteSource for HostSource<H> {
@@ -136,7 +145,7 @@ impl<H: FileRequestIo> ByteSource for HostSource<H> {
     fn copy_range(&self, mut offset: u64, mut len: u64, output: &mut impl Write) -> io::Result<()> {
         output.flush()?;
         let at = self.sink_len.get();
-        if self.host.source_copy(self.index, offset, len, at)? {
+        if self.copy_to_host_sink && self.host.source_copy(self.index, offset, len, at)? {
             self.sink_len.set(at + len);
             return Ok(());
         }
@@ -208,6 +217,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             index,
             host: self.host.clone(),
             sink_len: Rc::clone(&self.sink_len),
+            copy_to_host_sink: true,
         }
     }
 
@@ -272,6 +282,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             RenderScanCleanupRasterFile => {
                 return self.render_scan_cleanup_raster_file(after_page, pages, tail, source_count)
             }
+            DecodePageImageFile => {
+                return self.decode_page_image_file(after_page, pages, tail, source_count)
+            }
             ExtractMrcDecodedFile => {
                 return self.extract_mrc_decoded_file(after_page, pages, tail, source_count)
             }
@@ -282,6 +295,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             | OcrTextVisibility
             | ReadPageSizes
             | AppendAdmission
+            | ReadPageDisplayList
+            | ReadViewerData
+            | ReadViewerSlice
             | InspectScanCleanupPdfFile
             | ClassifyPageImages
             | InspectPdfOptimize
@@ -355,7 +371,14 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 OcrTextVisibility | InspectScanCleanupPdfFile => true,
                 ClassifyPageImages => tail.is_empty(),
                 ReadCatalog => pages.is_empty(),
+                ReadViewerSlice => {
+                    after_page == 0 && pages.len() == 1 && pages[0] != 0 && !tail.is_empty()
+                }
+                ReadViewerData => after_page == 0 && pages.is_empty() && !tail.is_empty(),
                 GetPageGeometry => pages.len() == 1 && tail.is_empty(),
+                ReadPageDisplayList => {
+                    after_page == 0 && pages.len() == 1 && pages[0] != 0 && tail.is_empty()
+                }
                 _ => pages.is_empty() && tail.is_empty(),
             };
         if !valid_shape {
@@ -363,6 +386,33 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         let len = self.source_len(0)?;
         match operation {
+            ReadViewerSlice => {
+                // The slice is the reply, never a host file. Stream bodies must pass
+                // through the same bounded writer as their dictionaries and xref.
+                // Reserve the 8-byte BYTES_HEADER in the bounded writer so the slice
+                // is framed in place without a second full-sized WASM allocation.
+                let mut input = self.source(0);
+                input.copy_to_host_sink = false;
+                finish_framed_bytes(
+                    RESPONSE_VIEWER_SLICE,
+                    crate::pdf_source::read_viewer_slice_with_prefix(
+                        input,
+                        len,
+                        pages[0],
+                        tail,
+                        BYTES_HEADER.bytes,
+                    )?,
+                )
+            }
+            ReadViewerData => encode_bytes(
+                RESPONSE_JSON,
+                crate::pdf_source::read_viewer_data(self.source(0), len, tail)?,
+            ),
+            ReadPageDisplayList => {
+                let (pdf, id) = crate::load_viewer_page_source(self.source(0), len, pages[0])?;
+                let data = crate::scan_cleanup_pdf::viewer::viewer_program(&pdf, id)?;
+                encode_bytes(RESPONSE_JSON, data)
+            }
             GetPageGeometry => encode_bytes(
                 RESPONSE_JSON,
                 serde_json::to_vec(&get_page_geometry_from_source(
@@ -934,6 +984,33 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         };
         let mut response = written_response(written_pages, self.sink_len.get());
         response.extend(serde_json::to_vec(&outcome)?);
+        Ok(response)
+    }
+
+    fn decode_page_image_file(
+        &self,
+        after_page: u32,
+        pages: &[u32],
+        tail: &[u8],
+        source_count: u32,
+    ) -> Result<Vec<u8>> {
+        use crate::scan_cleanup_pdf::viewer::images::{decode_page_image, DecodePageImageReport};
+
+        if after_page != 0 || source_count != 1 || !pages.is_empty() || tail.is_empty() {
+            return Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                "decode-page-image takes one source and a JSON request",
+            ));
+        }
+        let len = self.source_len(0)?;
+        self.sink_len.set(0);
+        let report = decode_page_image(self.source(0), len, tail, &mut self.sink())?;
+        let written_pages = match &report {
+            DecodePageImageReport::Decoded { .. } => 1,
+            DecodePageImageReport::Unsupported { .. } => 0,
+        };
+        let mut response = written_response(written_pages, self.sink_len.get());
+        response.extend(serde_json::to_vec(&report)?);
         Ok(response)
     }
 

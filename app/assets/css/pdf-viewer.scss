@@ -32,7 +32,7 @@
 
 /* Canvas pixels and canonical Vue annotations share the committed raster
    publication boundary so drawings appear on the first painted page frame
-   instead of waiting on deferred text hydration. PDF.js text and link layers
+   instead of waiting on deferred text hydration. Text and link layers
    below wait for the readable rendered state instead. */
 .pdfViewer .page_container:not([data-page-raster]) .page_canvas__render-layer,
 .pdfViewer .page_container:not([data-page-raster]) .page_canvas__detail-layer {
@@ -47,9 +47,7 @@
 .pdfViewer .page_container:not(.page_container--rendered) .text-layer,
 .pdfViewer .page_container:not(.page_container--rendered) .textLayer,
 .pdfViewer .page_container:not(.page_container--rendered) .annotation-layer,
-.pdfViewer .page_container:not(.page_container--rendered) .annotationLayer,
-.pdfViewer .page_container:not(.page_container--rendered) .annotation-editor-layer,
-.pdfViewer .page_container:not(.page_container--rendered) .annotationEditorLayer {
+.pdfViewer .page_container:not(.page_container--rendered) .annotationLayer {
     opacity: 0;
     pointer-events: none;
 }
@@ -58,20 +56,16 @@
 .pdfViewer .page_container[data-page-mutation-preview='rotation'] .textLayer,
 .pdfViewer .page_container[data-page-mutation-preview='rotation'] .annotation-layer,
 .pdfViewer .page_container[data-page-mutation-preview='rotation'] .annotationLayer,
-.pdfViewer .page_container[data-page-mutation-preview='rotation'] .pdf-annotation-editor-layer,
-.pdfViewer .page_container[data-page-mutation-preview='rotation'] .annotation-editor-layer,
-.pdfViewer .page_container[data-page-mutation-preview='rotation'] .annotationEditorLayer {
+.pdfViewer .page_container[data-page-mutation-preview='rotation'] .pdf-annotation-editor-layer {
     visibility: hidden;
     pointer-events: none;
 }
 
-/* PDF.js hydration does not gate the app's canonical annotation editor. */
+/* The annotation editor is ready as soon as the raster appears. */
 .pdfViewer .page_container[data-page-layer-readiness='canvas-only'] .text-layer,
 .pdfViewer .page_container[data-page-layer-readiness='canvas-only'] .annotation-layer,
-.pdfViewer .page_container[data-page-layer-readiness='canvas-only'] .annotation-editor-layer,
 .pdfViewer .page_container[data-page-layer-readiness='hydrating'] .text-layer,
-.pdfViewer .page_container[data-page-layer-readiness='hydrating'] .annotation-layer,
-.pdfViewer .page_container[data-page-layer-readiness='hydrating'] .annotation-editor-layer {
+.pdfViewer .page_container[data-page-layer-readiness='hydrating'] .annotation-layer {
     pointer-events: none;
 }
 
@@ -105,7 +99,7 @@
     }
 
     .page_canvas__render-layer > canvas {
-        /* stylelint-disable declaration-no-important -- css-important-allow: PDF.js can set canvas sizing at runtime; the viewer owns this rendered box. */
+        /* stylelint-disable declaration-no-important -- css-important-allow: The page frame controls canvas size even with inline raster dimensions. */
         width: 100% !important;
         height: 100% !important;
         /* stylelint-enable declaration-no-important */
@@ -126,10 +120,10 @@
     text-align: center;
 }
 
-// PDF.js rotates its layers after layout. Use the snapped page box in
+// The page layers rotate after layout. Use the snapped page box in
 // unrotated coordinates so CSS round(down) cannot drop another grid step.
 .pdfViewer :is(.text-layer, .annotation-layer) {
-    /* stylelint-disable declaration-no-important -- css-important-allow: Override PDF.js inline dimensions and scale after partial rerenders. */
+    /* stylelint-disable declaration-no-important -- css-important-allow: Override inline dimensions and scale after partial rerenders. */
     width: var(--pdf-page-width, 100%) !important;
     height: var(--pdf-page-height, 100%) !important;
 
@@ -138,7 +132,7 @@
     --total-scale-factor: inherit !important;
 
     &:is([data-main-rotation='90'], [data-main-rotation='270']) {
-        /* css-important-allow: Quarter turns need the opposite page axis before PDF.js rotates the layer. */
+        /* css-important-allow: Quarter turns need the opposite page axis before layer rotation. */
         width: var(--pdf-page-height, 100%) !important;
         height: var(--pdf-page-width, 100%) !important;
     }
@@ -166,7 +160,7 @@
 
     span,
     br {
-        /* stylelint-disable declaration-no-important -- css-important-allow: PDF.js/TextLayer runtime styles must never make searchable OCR glyphs visible over scanned pages. */
+        /* stylelint-disable declaration-no-important -- css-important-allow: Text layer styles must never make searchable OCR glyphs visible over scanned pages. */
         color: transparent !important;
         text-shadow: none !important;
         /* stylelint-enable declaration-no-important */
@@ -258,21 +252,6 @@
     pointer-events: none;
 }
 
-.pdfViewer .annotation-editor-layer,
-.pdfViewer .annotationEditorLayer {
-    position: absolute;
-    inset: 0;
-    z-index: var(--app-z-pdf-annotation-editor-layer);
-    /* stylelint-disable declaration-no-important -- css-important-allow: The layout authority must override stale PDF.js inline layer dimensions and scale variables after partial rerenders. */
-    width: 100% !important;
-    height: 100% !important;
-
-    --scale-factor: inherit !important;
-    --user-unit: inherit !important;
-    --total-scale-factor: inherit !important;
-    /* stylelint-enable declaration-no-important */
-}
-
 .pdfViewer .pdf-annotation-editor-layer {
     position: absolute;
     inset: 0;
@@ -320,7 +299,7 @@
 .pdfViewer .page_container:has(.pdf-annotation-editor-surface__background) .annotation-layer section:not(.linkAnnotation) *,
 .pdfViewer .page_container:has(.pdf-annotation-editor-surface__background) .annotationLayer section:not(.linkAnnotation),
 .pdfViewer .page_container:has(.pdf-annotation-editor-surface__background) .annotationLayer section:not(.linkAnnotation) * {
-    /* stylelint-disable declaration-no-important -- css-important-allow: Placement tools keep native links clickable while letting clicks over non-link PDF.js annotation sections reach the placement surface. */
+    /* stylelint-disable declaration-no-important -- css-important-allow: Placement tools keep native links clickable while letting clicks over non-link annotation sections reach the placement surface. */
     pointer-events: none !important;
     /* stylelint-enable declaration-no-important */
 }
@@ -646,33 +625,11 @@
     border-color: currentcolor;
 }
 
-.pdfViewer.is-selection-markup-tool .annotation-editor-layer,
-.pdfViewer.is-selection-markup-tool .annotationEditorLayer,
-.pdfViewer.is-text-selection-mode .annotation-editor-layer,
-.pdfViewer.is-text-selection-mode .annotationEditorLayer {
-    /* stylelint-disable declaration-no-important -- css-important-allow: Selection modes must override PDF.js layer hit-testing. */
-    pointer-events: none !important;
-    /* stylelint-enable declaration-no-important */
-}
-
-/* Text selection remains the default viewer mode, but a selected FreeText
-   editor must still receive its resize-handle pointer events. The layer is
-   disabled above to keep text selection on the page; re-enable only the
-   selected editor subtree so its handle is not covered by the text layer. */
-.pdfViewer.is-text-selection-mode .annotation-editor-layer .freeTextEditor.selectedEditor,
-.pdfViewer.is-text-selection-mode .annotationEditorLayer .freeTextEditor.selectedEditor,
-.pdfViewer.is-text-selection-mode .annotation-editor-layer .freeTextEditor.selectedEditor > .resizers > .resizer,
-.pdfViewer.is-text-selection-mode .annotationEditorLayer .freeTextEditor.selectedEditor > .resizers > .resizer {
-    /* stylelint-disable declaration-no-important -- css-important-allow: selected FreeText resize handles must override the text-selection layer lock. */
-    pointer-events: auto !important;
-    /* stylelint-enable declaration-no-important */
-}
-
 .pdfViewer.is-selection-markup-tool .text-layer,
 .pdfViewer.is-selection-markup-tool .textLayer,
 .pdfViewer.is-text-selection-mode .text-layer,
 .pdfViewer.is-text-selection-mode .textLayer {
-    /* stylelint-disable declaration-no-important -- css-important-allow: Selection modes must override PDF.js cursor rules. */
+    /* stylelint-disable declaration-no-important -- css-important-allow: Selection modes must override cursor rules. */
     cursor: text !important;
     /* stylelint-enable declaration-no-important */
 }
@@ -708,7 +665,7 @@
 .pdfViewer.is-text-selection-mode .annotationLayer .underlineAnnotation,
 .pdfViewer.is-text-selection-mode .annotationLayer .strikeoutAnnotation,
 .pdfViewer.is-text-selection-mode .annotationLayer .squigglyAnnotation {
-    /* stylelint-disable declaration-no-important -- css-important-allow: Text selection must pass through PDF.js annotation hit targets. */
+    /* stylelint-disable declaration-no-important -- css-important-allow: Text selection must pass through annotation hit targets. */
     pointer-events: none !important;
     cursor: text !important;
     /* stylelint-enable declaration-no-important */
@@ -742,20 +699,6 @@
         opacity: 0;
         pointer-events: none;
     }
-
-    /* Hidden PDF.js UI — Okular-style workflow: comment editing is handled from side reviews + note window. */
-    /* stylelint-disable selector-id-pattern -- pdf.js internal element ID */
-    .editToolbar,
-    .annotationCommentButton,
-    .popupTriggerArea:not(.fileAttachmentAnnotation *),
-    .popupAnnotation,
-    .commentPopup,
-    #commentManagerDialog {
-        /* stylelint-disable declaration-no-important -- css-important-allow: Hide native PDF.js controls in favor of app-managed annotation UI. */
-        display: none !important;
-        /* stylelint-enable declaration-no-important */
-    }
-    /* stylelint-enable selector-id-pattern */
 }
 
 /*
@@ -846,21 +789,21 @@
 
 .pdfViewer.drag-mode {
     &.is-dragging {
-        /* stylelint-disable declaration-no-important -- css-important-allow: Drag mode locks cursor priority across PDF.js layers and child controls. */
+        /* stylelint-disable declaration-no-important -- css-important-allow: Drag mode locks cursor priority across page layers and child controls. */
         cursor: grabbing !important;
         /* stylelint-enable declaration-no-important */
         user-select: none;
     }
 
     &:not(.is-dragging) {
-        /* stylelint-disable declaration-no-important -- css-important-allow: Drag mode locks cursor priority across PDF.js layers and child controls. */
+        /* stylelint-disable declaration-no-important -- css-important-allow: Drag mode locks cursor priority across page layers and child controls. */
         cursor: grab !important;
         /* stylelint-enable declaration-no-important */
     }
 
     *,
     &.is-dragging * {
-        /* stylelint-disable declaration-no-important -- css-important-allow: Drag mode locks cursor priority across PDF.js layers and child controls. */
+        /* stylelint-disable declaration-no-important -- css-important-allow: Drag mode locks cursor priority across page layers and child controls. */
         cursor: inherit !important;
         /* stylelint-enable declaration-no-important */
     }
@@ -873,10 +816,6 @@
     .annotation-layer,
     .annotation-layer *,
     .annotation-layer a,
-    .annotation-editor-layer,
-    .annotation-editor-layer *,
-    .annotationEditorLayer,
-    .annotationEditorLayer *,
     .pdf-annotation-editor-layer,
     .pdf-annotation-editor-layer *,
     .page_container,
@@ -887,7 +826,7 @@
     .annotationLayer,
     .annotationLayer *,
     .canvasWrapper {
-        /* stylelint-disable declaration-no-important -- css-important-allow: Drag mode disables interaction across PDF.js layers while panning. */
+        /* stylelint-disable declaration-no-important -- css-important-allow: Drag mode disables interaction across page layers while panning. */
         cursor: inherit !important;
         user-select: none !important;
         pointer-events: none !important;
@@ -897,7 +836,7 @@
 }
 
 .pdfViewer.is-placing-comment {
-    /* stylelint-disable declaration-no-important -- css-important-allow: Comment placement locks the cursor over PDF.js layers. */
+    /* stylelint-disable declaration-no-important -- css-important-allow: Comment placement locks the cursor over page layers. */
     cursor: crosshair !important;
     /* stylelint-enable declaration-no-important */
     user-select: none;
@@ -909,10 +848,6 @@
     .textLayer *,
     .annotation-layer,
     .annotation-layer *,
-    .annotation-editor-layer,
-    .annotation-editor-layer *,
-    .annotationEditorLayer,
-    .annotationEditorLayer *,
     .pdf-annotation-editor-layer,
     .pdf-annotation-editor-layer *,
     .page_container,
@@ -924,49 +859,11 @@
     .annotationLayer,
     .annotationLayer *,
     .canvasWrapper {
-        /* stylelint-disable declaration-no-important -- css-important-allow: Comment placement locks the cursor over PDF.js layers. */
+        /* stylelint-disable declaration-no-important -- css-important-allow: Comment placement locks the cursor over page layers. */
         cursor: crosshair !important;
         user-select: none !important;
         /* stylelint-enable declaration-no-important */
     }
-}
-
-.pdfViewer .annotationEditorLayer .highlightEditor.pdf-markup-subtype-visual-ready .internal,
-.pdfViewer .annotation-editor-layer .highlightEditor.pdf-markup-subtype-visual-ready .internal {
-    /* stylelint-disable declaration-no-important -- css-important-allow: Markup subtype visuals suppress PDF.js highlight fill chrome. */
-    opacity: 0 !important;
-    /* stylelint-enable declaration-no-important */
-}
-
-.pdfViewer svg.highlight.pdf-markup-subtype-draw-underline,
-.pdfViewer svg.highlight.pdf-markup-subtype-draw-underline *,
-.pdfViewer svg.highlight.pdf-markup-subtype-draw-strikeout,
-.pdfViewer svg.highlight.pdf-markup-subtype-draw-strikeout *,
-.pdfViewer svg.highlight.pdf-markup-subtype-draw-squiggly,
-.pdfViewer svg.highlight.pdf-markup-subtype-draw-squiggly * {
-    /* stylelint-disable declaration-no-important -- css-important-allow: Markup subtype visuals override PDF.js SVG paint. */
-    fill: transparent !important;
-    fill-opacity: 0 !important;
-    stroke: transparent !important;
-    stroke-opacity: 0 !important;
-    /* stylelint-enable declaration-no-important */
-}
-
-.pdfViewer svg.highlight.pdf-markup-subtype-draw-underline,
-.pdfViewer svg.highlight.pdf-markup-subtype-draw-strikeout,
-.pdfViewer svg.highlight.pdf-markup-subtype-draw-squiggly {
-    /* stylelint-disable declaration-no-important -- css-important-allow: Markup subtype visuals override PDF.js SVG blending. */
-    mix-blend-mode: normal !important;
-    /* stylelint-enable declaration-no-important */
-}
-
-.pdfViewer svg.pdf-markup-subtype-draw-visual {
-    /* stylelint-disable declaration-no-important -- css-important-allow: App draw visuals sit inside the PDF.js draw layer and must suppress PDF.js paint defaults. */
-    fill: transparent !important;
-    fill-opacity: 0 !important;
-    /* stylelint-enable declaration-no-important */
-    mix-blend-mode: normal;
-    pointer-events: none;
 }
 
 /*
@@ -976,7 +873,7 @@
  */
 
 .page {
-    /* stylelint-disable declaration-no-important -- css-important-allow: PDF.js page defaults must yield to the viewer's measured page frame. */
+    /* stylelint-disable declaration-no-important -- css-important-allow: Honor the measured page frame across viewer modes. */
     margin: var(--app-pdf-annotation-editor-margin) !important;
     border: 1px dashed transparent !important;
     /* stylelint-enable declaration-no-important */
@@ -984,101 +881,4 @@
     box-sizing: content-box;
     user-select: none;
     position: relative;
-}
-
-.pdfViewer .freeTextEditor {
-    --resizer-size: var(--evb-resizer-size, clamp(6px, calc(8px / var(--total-scale-factor, 1)), 10px));
-    --resizer-shift: calc(0px - (var(--outline-width, 1px) + var(--resizer-size)) / 2 - var(--outline-around-width, 0px));
-
-    .overlay.enabled {
-        /* stylelint-disable declaration-no-important -- css-important-allow: FreeText editor visibility overrides PDF.js editor timing states. */
-        display: block !important;
-        /* stylelint-enable declaration-no-important */
-    }
-
-    > .resizers {
-        pointer-events: none;
-
-        > .resizer {
-            pointer-events: auto;
-            /* stylelint-disable declaration-no-important -- css-important-allow: FreeText resize handles replace PDF.js handle chrome. */
-            background: transparent !important;
-            border: none !important;
-            /* stylelint-enable declaration-no-important */
-            box-sizing: border-box;
-            touch-action: none;
-
-            &::after {
-                content: '';
-                position: absolute;
-                width: var(--app-pdf-annotation-handle-size);
-                height: var(--app-pdf-annotation-handle-size);
-                top: 50%;
-                left: 50%;
-                transform: translate(-50%, -50%);
-                background: var(--resizer-bg-color, var(--ui-primary));
-                border-radius: var(--app-pdf-annotation-handle-radius);
-                pointer-events: none;
-            }
-
-            &.topLeft,
-            &.bottomRight {
-                /* stylelint-disable declaration-no-important -- css-important-allow: FreeText resize cursors override PDF.js editor cursors. */
-                cursor: nwse-resize !important;
-                /* stylelint-enable declaration-no-important */
-            }
-
-            &.topRight,
-            &.bottomLeft {
-                /* stylelint-disable declaration-no-important -- css-important-allow: FreeText resize cursors override PDF.js editor cursors. */
-                cursor: nesw-resize !important;
-                /* stylelint-enable declaration-no-important */
-            }
-
-            &.topMiddle,
-            &.middleRight,
-            &.bottomMiddle,
-            &.middleLeft {
-                /* stylelint-disable declaration-no-important -- css-important-allow: App resize UI intentionally hides PDF.js side handles. */
-                display: none !important;
-                /* stylelint-enable declaration-no-important */
-            }
-        }
-    }
-}
-
-.pdfViewer .annotationEditorLayer.disabled.nonEditing .freeTextEditor,
-.pdfViewer .annotation-editor-layer.disabled.nonEditing .freeTextEditor {
-    /* stylelint-disable declaration-no-important -- css-important-allow: FreeText editors remain interactive when PDF.js marks the parent layer disabled. */
-    pointer-events: auto !important;
-    /* stylelint-enable declaration-no-important */
-}
-
-.pdfViewer .annotationEditorLayer.disabled.nonEditing .freeTextEditor.pdf-comment-marker-anchor-editor,
-.pdfViewer .annotation-editor-layer.disabled.nonEditing .freeTextEditor.pdf-comment-marker-anchor-editor {
-    /* stylelint-disable declaration-no-important -- css-important-allow: Remnant of the former PDF.js FreeText note-marker bridge (ADR 0003); keeps any anchor editor non-interactive while the Vue annotation layer owns note markers. */
-    pointer-events: none !important;
-    /* stylelint-enable declaration-no-important */
-}
-
-.pdfViewer .annotationEditorLayer.disabled.nonEditing .freeTextEditor > .resizers,
-.pdfViewer .annotation-editor-layer.disabled.nonEditing .freeTextEditor > .resizers,
-.pdfViewer .annotationEditorLayer.disabled.nonEditing .freeTextEditor > .resizers > .resizer,
-.pdfViewer .annotation-editor-layer.disabled.nonEditing .freeTextEditor > .resizers > .resizer,
-.pdfViewer .annotationEditorLayer.disabled.nonEditing .freeTextEditor .overlay,
-.pdfViewer .annotation-editor-layer.disabled.nonEditing .freeTextEditor .overlay {
-    /* stylelint-disable declaration-no-important -- css-important-allow: FreeText child controls must stay interactive inside PDF.js disabled layers. */
-    pointer-events: auto !important;
-    /* stylelint-enable declaration-no-important */
-}
-
-.pdfViewer .annotationEditorLayer.disabled.nonEditing .freeTextEditor.pdf-comment-marker-anchor-editor > .resizers,
-.pdfViewer .annotation-editor-layer.disabled.nonEditing .freeTextEditor.pdf-comment-marker-anchor-editor > .resizers,
-.pdfViewer .annotationEditorLayer.disabled.nonEditing .freeTextEditor.pdf-comment-marker-anchor-editor > .resizers > .resizer,
-.pdfViewer .annotation-editor-layer.disabled.nonEditing .freeTextEditor.pdf-comment-marker-anchor-editor > .resizers > .resizer,
-.pdfViewer .annotationEditorLayer.disabled.nonEditing .freeTextEditor.pdf-comment-marker-anchor-editor .overlay,
-.pdfViewer .annotation-editor-layer.disabled.nonEditing .freeTextEditor.pdf-comment-marker-anchor-editor .overlay {
-    /* stylelint-disable declaration-no-important -- css-important-allow: Remnant of the former PDF.js FreeText note-marker bridge (ADR 0003); keeps hidden anchor editors from catching marker drags. */
-    pointer-events: none !important;
-    /* stylelint-enable declaration-no-important */
 }

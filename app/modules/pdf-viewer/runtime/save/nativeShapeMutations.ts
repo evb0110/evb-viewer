@@ -1,5 +1,5 @@
 import type {IShapeAnnotation} from '@app/types/annotations';
-import {normalizePdfJsAnnotationId} from '@app/utils/pdfAnnotationRefs';
+import {normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
 import type {IPdfNativeShapeAnnotation} from '@contracts/electronApiDocuments';
 import {requirePageIndex} from '@contracts/pageNumbers';
 import {parseEpochMs} from '@contracts/timestamps';
@@ -87,7 +87,7 @@ export function toNativeShapeAnnotation(shape: IShapeAnnotation): IPdfNativeShap
         fillColor: shape.fillColor ?? null,
         opacity: shape.opacity,
         strokeWidth: shape.strokeWidth,
-        annotationId: normalizePdfJsAnnotationId(shape.annotationId) ?? null,
+        annotationId: normalizePdfAnnotationId(shape.annotationId) ?? null,
         stableKey: shape.stableKey ?? null,
         pdfSubtype: shape.pdfSubtype ?? null,
         lineStartStyle: shape.lineStartStyle ?? null,
@@ -105,7 +105,7 @@ export function toNativeShapeAnnotation(shape: IShapeAnnotation): IPdfNativeShap
 }
 
 function omitRetiredPdfRefForShape(shape: IShapeAnnotation, deletedAnnotationIds: Set<string>, deletedStableKeys: Set<string>) {
-    const annotationId = normalizePdfJsAnnotationId(shape.annotationId);
+    const annotationId = normalizePdfAnnotationId(shape.annotationId);
     const targetsRetiredShape = [
         annotationId ? deletedAnnotationIds.has(annotationId) : false,
         shape.stableKey ? deletedStableKeys.has(shape.stableKey) : false,
@@ -140,7 +140,7 @@ export function buildNativeShapesMutationForSave(opts: {
 
     const deletedAnnotationIds = new Set(
         opts.deletedAnnotationIds.flatMap((annotationId) => {
-            const normalized = normalizePdfJsAnnotationId(annotationId);
+            const normalized = normalizePdfAnnotationId(annotationId);
             return normalized ? [normalized] : [];
         }),
     );

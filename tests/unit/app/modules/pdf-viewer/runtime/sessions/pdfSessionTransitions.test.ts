@@ -9,6 +9,7 @@ import {
     settlePdfSourceJob,
     type TPdfSourceJobIntent,
 } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
+import {createMockBrowserPdfLoader, createMockRustPdfDocuments} from './pdfDocumentSessionTestHarness';
 
 /** Publishes a source to the session as the document does: the returned outcome is its job's. */
 function admitSource(session: TPdfDocumentSession, intent: TPdfSourceJobIntent, source: unknown = session.currentJob?.source ?? null) {
@@ -26,62 +27,24 @@ vi.mock('@app/utils/browserLogger', () => ({
     },
 }));
 
-class MockPdfDataRangeTransport {
-    public onDataRange = vi.fn();
-    public abort = vi.fn();
+const rustDocuments = createMockRustPdfDocuments();
+const browserPdfLoader = createMockBrowserPdfLoader();
 
-    constructor(length: number, initialData: Uint8Array) {
-        void length;
-        void initialData;
-    }
-}
+vi.mock('@app/platform/browser-api/public', () => ({
+    loadBrowserPdfDocument: browserPdfLoader.loadBrowserPdfDocument,
+}));
 
-const pdfjsState = {
-    version: '6.3.311',
-    GlobalWorkerOptions: {workerSrc: ''},
-    VerbosityLevel: {ERRORS: 0},
-    getDocument: vi.fn(),
-    PDFDataRangeTransport: MockPdfDataRangeTransport,
-};
-
-vi.mock('pdfjs-dist', () => pdfjsState);
-
-const electronApi = createElectronPlatformApiFixture({documentFiles: {readFileRange: vi.fn()}});
+const electronApi = createElectronPlatformApiFixture({
+    documentFiles: {
+        getDocumentRevision: rustDocuments.getDocumentRevision,
+        getPdfViewerData: rustDocuments.getPdfViewerData,
+        getPdfPageImage: rustDocuments.getPdfPageImage,
+    },
+});
 vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => electronApi}));
 
 const {createPdfDocumentSession} = await import('@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession');
 const {usePdfViewerSaveTransaction} = await import('@app/modules/pdf-viewer/runtime/save/usePdfViewerSaveTransaction');
-
-function createDocumentProxy(id: string, numPages = 1) {
-    return {
-        id,
-        numPages,
-        getPage: vi.fn(async () => ({
-            getViewport: () => ({
-                width: 100,
-                height: 200,
-            }),
-            cleanup: vi.fn(),
-        })),
-        loadingTask: {destroy: vi.fn(async () => undefined)},
-        cleanup: vi.fn(async () => undefined),
-    };
-}
-
-/** Resolves the PDF.js loading task only when the test asks for it. */
-function createDeferredLoadingTask(document: ReturnType<typeof createDocumentProxy>) {
-    let resolveTask!: (value: unknown) => void;
-    const promise = new Promise((resolve) => {
-        resolveTask = resolve;
-    });
-    return {
-        task: {
-            promise,
-            destroy: vi.fn(async () => undefined),
-        },
-        settle: () => resolveTask(document),
-    };
-}
 
 /** A committed open surface that accepts a staged page-mutation revision swap. */
 function createRevisionSwapAuthority(revision: TDocumentRevisionToken) {
@@ -124,21 +87,13 @@ function createRevisionSwapAuthority(revision: TDocumentRevisionToken) {
 describe('PdfDocumentSession transitions', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        vi.stubGlobal('URL', {
-            ...URL,
-            createObjectURL: () => 'blob:pdf',
-            revokeObjectURL: () => undefined,
-        });
+        rustDocuments.reset();
+        browserPdfLoader.reset();
     });
 
     it('opens a remounted rendering subscriber after its predecessor wedged mid-open', async () => {
-        const wedgedDocument = createDocumentProxy('wedged');
-        const wedged = createDeferredLoadingTask(wedgedDocument);
-        const recoveredDocument = createDocumentProxy('recovered');
-        pdfjsState.getDocument.mockReturnValueOnce(wedged.task).mockReturnValue({
-            promise: Promise.resolve(recoveredDocument),
-            destroy: vi.fn(),
-        });
+        const wedged = browserPdfLoader.enqueueDeferredOpen({ignoreAbort: true});
+        const recovered = browserPdfLoader.enqueueOpen();
 
         const source = computed(() => new Blob(['pdf'], {type: 'application/pdf'}) as never);
         const predecessor = createPdfDocumentSession({src: source});
@@ -151,7 +106,7 @@ describe('PdfDocumentSession transitions', () => {
         // The predecessor open never resolves: it parks in `loading`.
         const wedgedLoad = predecessor.loadPublishedSource()?.finished;
         await vi.waitFor(() => {
-            expect(pdfjsState.getDocument).toHaveBeenCalledTimes(1);
+            expect(browserPdfLoader.loadBrowserPdfDocument).toHaveBeenCalledTimes(1);
         });
         expect(predecessorPhases.map((phase) => phase.phase)).toEqual(['loading']);
         const wedgedFence = predecessorPhases[0]!.fence;
@@ -175,7 +130,7 @@ describe('PdfDocumentSession transitions', () => {
         await successor.loadPublishedSource()?.finished;
 
         expect(viewportPhases).toEqual(renderingPhases);
-        expect(successor.document.value).toBe(recoveredDocument);
+        expect(successor.document.value).toBe(recovered.document);
         expect(renderingFence).not.toBeNull();
         expect(successorView.isCurrent(renderingFence!)).toBe(true);
 
@@ -183,17 +138,16 @@ describe('PdfDocumentSession transitions', () => {
         // tear down the remounted rendering session.
         wedged.settle();
         await wedgedLoad;
+        await vi.waitFor(() => expect(wedged.destroySpy).toHaveBeenCalledOnce());
         expect(predecessorPhases).toHaveLength(1);
         expect(predecessorView.isCurrent(wedgedFence)).toBe(false);
-        expect(successor.document.value).toBe(recoveredDocument);
+        expect(successor.document.value).toBe(recovered.document);
         expect(renderingPhases.at(-1)).toBe('settled');
+        await successor.dispose();
     });
 
     it('fences a stale ready transition before a later rendering subscriber can tear down', async () => {
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve(createDocumentProxy('a')),
-            destroy: vi.fn(),
-        });
+        browserPdfLoader.enqueueOpen();
         const source = computed(() => new Blob(['pdf'], {type: 'application/pdf'}) as never);
         const session = createPdfDocumentSession({src: source});
         const view = session.attachView();
@@ -212,6 +166,7 @@ describe('PdfDocumentSession transitions', () => {
 
         expect(renderingPhases).toEqual(['loading', 'invalidated']);
         expect(renderingPhases).not.toContain('ready');
+        await session.dispose();
     });
 
     it('moves the reading page of a linked view that could not stage the page mutation', async () => {
@@ -224,10 +179,7 @@ describe('PdfDocumentSession transitions', () => {
         });
         const staged = session.attachView({chassisAuthority});
         const unstaged = session.attachView();
-        pdfjsState.getDocument.mockImplementation(() => ({
-            promise: Promise.resolve(createDocumentProxy(crypto.randomUUID(), 200)),
-            destroy: vi.fn(),
-        }));
+        browserPdfLoader.setDefaultOpen({pageCount: 200});
         await session.loadPublishedSource()?.finished;
         // Page 1 is deleted; the staging view reads page 9, the other page 5.
         const pageIdentityDelta = {
@@ -257,9 +209,8 @@ describe('PdfDocumentSession transitions', () => {
             pages: [{widthPoints: 300, heightPoints: 400, rotation: 0, userUnit: 1}],
         };
         Object.assign(surface, {viewportSession: ref({requestedPage: 1})});
-        const opening = createDeferredLoadingTask(createDocumentProxy('opened'));
-        const rewrite = createDeferredLoadingTask(createDocumentProxy('rewritten'));
-        pdfjsState.getDocument.mockReturnValueOnce(opening.task).mockReturnValueOnce(rewrite.task);
+        const opening = browserPdfLoader.enqueueDeferredOpen();
+        const rewrite = browserPdfLoader.enqueueDeferredOpen();
         const session = createPdfDocumentSession({
             src: computed(() => new Blob(['pdf'], {type: 'application/pdf'}) as never),
             documentRevisionToken: computed(() => revision),
@@ -270,16 +221,16 @@ describe('PdfDocumentSession transitions', () => {
             currentPage: computed(() => 1),
         });
 
-        // While PDF.js reads, the page has the opening shape.
+        // While the engine reads, the page has the opening shape.
         const opened = admitSource(session, 'open', new Blob(['pdf'], {type: 'application/pdf'}));
-        await vi.waitFor(() => expect(pdfjsState.getDocument).toHaveBeenCalledTimes(1));
+        await vi.waitFor(() => expect(browserPdfLoader.loadBrowserPdfDocument).toHaveBeenCalledTimes(1));
         expect(session.pageMetrics.value[0]?.width).toBe(300);
         opening.settle();
         await expect(opened).resolves.toEqual({status: 'presented'});
-        // PDF.js measured the page at 100 points; the rewrite keeps that, not the opening shape.
+        // The engine measured the page at 100 points; the rewrite keeps that, not the opening shape.
         expect(session.pageMetrics.value[0]?.width).toBe(100);
         const rewritten = admitSource(session, 'reload');
-        await vi.waitFor(() => expect(pdfjsState.getDocument).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(browserPdfLoader.loadBrowserPdfDocument).toHaveBeenCalledTimes(2));
         expect(session.pageMetrics.value[0]?.width).not.toBe(300);
         rewrite.settle();
         await expect(rewritten).resolves.toEqual({status: 'presented'});
@@ -290,49 +241,45 @@ describe('PdfDocumentSession transitions', () => {
     it('starts a replacement from the source watcher while the previous load is unresolved', async () => {
         const sourceA = new Blob(['a'], {type: 'application/pdf'});
         const sourceB = new Blob(['b'], {type: 'application/pdf'});
-        const pendingA = createDeferredLoadingTask(createDocumentProxy('a'));
-        const documentB = createDocumentProxy('b');
-        pdfjsState.getDocument.mockReturnValueOnce(pendingA.task).mockReturnValueOnce({
-            promise: Promise.resolve(documentB),
-            destroy: vi.fn(async () => undefined),
-        });
+        const pendingA = browserPdfLoader.enqueueDeferredOpen();
+        const documentB = browserPdfLoader.enqueueOpen();
         const source = ref<Blob | null>(sourceA);
         const session = createPdfDocumentSession({src: computed(() => source.value as never)});
         session.attachView();
 
         session.loadPublishedSource();
         await vi.waitFor(() => {
-            expect(pdfjsState.getDocument).toHaveBeenCalledTimes(1);
+            expect(browserPdfLoader.loadBrowserPdfDocument).toHaveBeenCalledTimes(1);
         });
 
         source.value = sourceB;
         void admitSource(session, 'reload', sourceB);
 
         await vi.waitFor(() => {
-            expect(pdfjsState.getDocument).toHaveBeenCalledTimes(2);
+            expect(browserPdfLoader.loadBrowserPdfDocument).toHaveBeenCalledTimes(2);
+            expect(session.document.value).toBe(documentB.document);
         });
 
-        expect(session.document.value).toBe(documentB);
+        expect(pendingA.signal?.aborted).toBe(true);
         pendingA.settle();
+        expect(session.document.value).toBe(documentB.document);
         await session.dispose();
     });
 
     it('treats a changed path revision as a new document load', async () => {
-        electronApi.documentFiles.readFileRange.mockResolvedValue(Uint8Array.of(1, 2, 3, 4));
-        pdfjsState.getDocument
-            .mockReturnValueOnce({
-                promise: Promise.resolve(createDocumentProxy('revision-a')),
-                destroy: vi.fn(async () => undefined),
-            })
-            .mockReturnValueOnce({
-                promise: Promise.resolve(createDocumentProxy('revision-b')),
-                destroy: vi.fn(async () => undefined),
-            });
+        const path = requireDocumentRef('/tmp/revisioned.pdf');
+        const revisionA = requireDocumentRevisionToken('revision-a');
+        const revisionB = requireDocumentRevisionToken('revision-b');
+        rustDocuments.setDocument(path, {
+            revision: revisionA,
+            pageCount: 1,
+            page: () => ({width: 100, height: 200}),
+        });
         const source = ref({
             kind: 'path' as const,
-            path: requireDocumentRef('/tmp/revisioned.pdf'),
+            path,
             size: 2048,
-            revision: 'revision-a',
+            revision: revisionA,
         });
         const loadingTransitions: IPdfDocumentTransition[] = [];
         const session = createPdfDocumentSession({src: computed(() => source.value as never)});
@@ -343,24 +290,45 @@ describe('PdfDocumentSession transitions', () => {
         });
 
         await session.loadPublishedSource()?.finished;
+        const firstDocument = session.document.value;
+        expect(firstDocument).not.toBeNull();
+        expect(firstDocument?.numPages).toBe(1);
+
+        rustDocuments.advanceRevision(path, revisionB, {
+            pageCount: 2,
+            page: () => ({width: 150, height: 250}),
+        });
         source.value = {
             ...source.value,
-            revision: 'revision-b',
+            revision: revisionB,
         };
-        void admitSource(session, 'reload', source.value as never);
+        const reloaded = admitSource(session, 'reload', source.value as never);
 
-        await vi.waitFor(() => {
-            expect(pdfjsState.getDocument).toHaveBeenCalledTimes(2);
-        });
-
+        await expect(reloaded).resolves.toEqual({status: 'presented'});
+        expect(rustDocuments.countQueries('document')).toBe(2);
+        expect(rustDocuments.getPdfViewerData).toHaveBeenCalledWith(
+            path,
+            expect.objectContaining({
+                query: {kind: 'document'},
+                expectedDocumentRevisionToken: revisionA,
+            }),
+        );
+        expect(rustDocuments.getPdfViewerData).toHaveBeenCalledWith(
+            path,
+            expect.objectContaining({
+                query: {kind: 'document'},
+                expectedDocumentRevisionToken: revisionB,
+            }),
+        );
         expect(loadingTransitions.at(-1)?.isSameDocumentRewrite).toBe(false);
-        expect(session.document.value).toMatchObject({id: 'revision-b'});
+        expect(session.document.value).not.toBe(firstDocument);
+        expect(session.document.value?.numPages).toBe(2);
+        expect(firstDocument?.destroyed).toBe(true);
         await session.dispose();
     });
 
     it('clears a pending source without waiting for its loader to resolve', async () => {
-        const pendingA = createDeferredLoadingTask(createDocumentProxy('a'));
-        pdfjsState.getDocument.mockReturnValueOnce(pendingA.task);
+        const pendingA = browserPdfLoader.enqueueDeferredOpen();
         const source = ref<Blob | null>(new Blob(['a'], {type: 'application/pdf'}));
         const emitDocument = vi.fn();
         const session = createPdfDocumentSession({src: computed(() => source.value as never)});
@@ -368,17 +336,17 @@ describe('PdfDocumentSession transitions', () => {
 
         session.loadPublishedSource();
         await vi.waitFor(() => {
-            expect(pdfjsState.getDocument).toHaveBeenCalledTimes(1);
+            expect(browserPdfLoader.loadBrowserPdfDocument).toHaveBeenCalledTimes(1);
         });
 
         source.value = null;
         void admitSource(session, 'clear', null);
 
         await vi.waitFor(() => {
-            expect(pendingA.task.destroy).toHaveBeenCalledOnce();
+            expect(pendingA.signal?.aborted).toBe(true);
+            expect(session.loadState.value.status).toBe('idle');
         });
         expect(session.document.value).toBeNull();
-        expect(session.loadState.value.status).toBe('idle');
         expect(emitDocument).toHaveBeenLastCalledWith(null);
 
         pendingA.settle();
@@ -386,11 +354,8 @@ describe('PdfDocumentSession transitions', () => {
     });
 
     it('keeps the newly presented PDF when an older clear finishes', async () => {
-        const a = createDocumentProxy('old');
-        const b = createDocumentProxy('new');
-        pdfjsState.getDocument
-            .mockReturnValueOnce({promise: Promise.resolve(a), destroy: vi.fn()})
-            .mockReturnValueOnce({promise: Promise.resolve(b), destroy: vi.fn()});
+        const docA = browserPdfLoader.enqueueOpen({pageCount: 1});
+        const docB = browserPdfLoader.enqueueOpen({pageCount: 2});
         const source = shallowRef<Blob | null>(new Blob(['a'], {type: 'application/pdf'}));
         const session = createPdfDocumentSession({src: computed(() => source.value as never)});
         const view = session.attachView();
@@ -406,17 +371,18 @@ describe('PdfDocumentSession transitions', () => {
 
         try {
             await session.loadPublishedSource()?.finished;
+            expect(session.document.value).toBe(docA.document);
             source.value = null;
             const clear = admitSource(session, 'clear', null);
             await clearStarted.promise;
             source.value = new Blob(['b'], {type: 'application/pdf'});
             await expect(admitSource(session, 'open', source.value)).resolves.toEqual({status: 'presented'});
-            expect(session.document.value).toMatchObject({id: 'new'});
+            expect(session.document.value).toBe(docB.document);
 
             releaseClear.resolve();
             await clear;
             await new Promise<void>((resolve) => setImmediate(resolve));
-            expect(session.document.value).toMatchObject({id: 'new'});
+            expect(session.document.value).toBe(docB.document);
         } finally {
             releaseClear.resolve();
             await session.dispose();
@@ -426,19 +392,16 @@ describe('PdfDocumentSession transitions', () => {
     it('presents a new document while the outgoing one still reads its page geometry', async () => {
         const geometryRequested = Promise.withResolvers<void>();
         const heldPage = Promise.withResolvers<never>();
-        const a = {
-            ...createDocumentProxy('a'),
-            getPage: vi.fn(() => {
-                geometryRequested.resolve();
-                return heldPage.promise;
-            }),
-            // Destroying the document terminates its PDF.js worker, which rejects the pending page request.
-            loadingTask: {destroy: vi.fn(async () => heldPage.reject(new DOMException('Worker was terminated.', 'AbortError')))},
-        };
-        const b = createDocumentProxy('b');
-        pdfjsState.getDocument
-            .mockReturnValueOnce({promise: Promise.resolve(a), destroy: vi.fn()})
-            .mockReturnValueOnce({promise: Promise.resolve(b), destroy: vi.fn()});
+        const docA = browserPdfLoader.enqueueOpen({
+            onQuery: (query, {defaultResolve}) => {
+                if (query.kind === 'page') {
+                    geometryRequested.resolve();
+                    return heldPage.promise;
+                }
+                return defaultResolve();
+            },
+        });
+        const docB = browserPdfLoader.enqueueOpen();
         const source = shallowRef<Blob | null>(new Blob(['a'], {type: 'application/pdf'}));
         const session = createPdfDocumentSession({src: computed(() => source.value as never)});
         const emitDocument = vi.fn();
@@ -450,29 +413,25 @@ describe('PdfDocumentSession transitions', () => {
             source.value = new Blob(['b'], {type: 'application/pdf'});
             void admitSource(session, 'open', source.value);
 
-            await vi.waitFor(() => expect(emitDocument).toHaveBeenLastCalledWith(b), {timeout: 500});
-            expect(emitDocument).not.toHaveBeenCalledWith(a);
+            await vi.waitFor(
+                () => {
+                    expect(docB.document).not.toBeNull();
+                    expect(emitDocument).toHaveBeenLastCalledWith(docB.document);
+                },
+                {timeout: 500},
+            );
+            expect(emitDocument).not.toHaveBeenCalledWith(docA.document);
+            expect(docA.destroySpy).toHaveBeenCalledOnce();
         } finally {
             await session.dispose();
         }
     });
 
     it('suppresses a superseded load rejection but emits the current load failure', async () => {
-        const staleLoad = Promise.withResolvers<ReturnType<typeof createDocumentProxy>>();
+        const staleLoad = browserPdfLoader.enqueueDeferredOpen();
+        const replacement = browserPdfLoader.enqueueOpen();
         const currentFailure = new Error('current PDF parse failed');
-        pdfjsState.getDocument
-            .mockReturnValueOnce({
-                promise: staleLoad.promise,
-                destroy: vi.fn(async () => undefined),
-            })
-            .mockReturnValueOnce({
-                promise: Promise.resolve(createDocumentProxy('replacement')),
-                destroy: vi.fn(async () => undefined),
-            })
-            .mockImplementationOnce(() => ({
-                promise: Promise.reject(currentFailure),
-                destroy: vi.fn(async () => undefined),
-            }));
+        browserPdfLoader.enqueueRejectedOpen(currentFailure);
         const source = computed(() => new Blob(['pdf'], {type: 'application/pdf'}) as never);
         const emitLoadError = vi.fn();
         const session = createPdfDocumentSession({src: source});
@@ -480,30 +439,28 @@ describe('PdfDocumentSession transitions', () => {
 
         const superseded = session.loadPublishedSource()?.finished;
         await vi.waitFor(() => {
-            expect(pdfjsState.getDocument).toHaveBeenCalledTimes(1);
+            expect(browserPdfLoader.loadBrowserPdfDocument).toHaveBeenCalledTimes(1);
         });
         await admitSource(session, 'open');
         staleLoad.reject(new Error('superseded PDF parse failed'));
         await superseded;
 
-        expect(session.document.value).toMatchObject({id: 'replacement'});
+        expect(session.document.value).toBe(replacement.document);
         expect(emitLoadError).not.toHaveBeenCalled();
 
         await admitSource(session, 'open');
 
         expect(emitLoadError).toHaveBeenCalledExactlyOnceWith(currentFailure);
         expect(session.loadError.value).toBe(currentFailure);
+        await session.dispose();
     });
 });
 
 describe('PdfDocumentSession linked views', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        vi.stubGlobal('URL', {
-            ...URL,
-            createObjectURL: () => 'blob:pdf',
-            revokeObjectURL: () => undefined,
-        });
+        rustDocuments.reset();
+        browserPdfLoader.reset();
     });
 
     function observe(view: ReturnType<ReturnType<typeof createPdfDocumentSession>['attachView']>) {
@@ -515,39 +472,28 @@ describe('PdfDocumentSession linked views', () => {
     }
 
     it('opens the PDF once and presents it in every view', async () => {
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve(createDocumentProxy('shared')),
-            destroy: vi.fn(),
-        });
+        browserPdfLoader.enqueueOpen();
         const session = createPdfDocumentSession({src: computed(() => new Blob(['pdf'], {type: 'application/pdf'}) as never)});
         const left = observe(session.attachView());
         const right = observe(session.attachView());
 
         await session.loadPublishedSource()?.finished;
 
-        expect(pdfjsState.getDocument).toHaveBeenCalledOnce();
+        expect(browserPdfLoader.loadBrowserPdfDocument).toHaveBeenCalledOnce();
         expect(left).toEqual(['loading', 'ready', 'settled']);
         expect(right).toEqual(['loading', 'ready', 'settled']);
         await session.dispose();
     });
 
     it('keeps a Save current when its view stops being active and refuses it once the source is replaced', async () => {
-        const first = createDocumentProxy('first');
-        const second = createDocumentProxy('second');
-        pdfjsState.getDocument
-            .mockReturnValueOnce({
-                promise: Promise.resolve(first),
-                destroy: vi.fn(),
-            })
-            .mockReturnValueOnce({
-                promise: Promise.resolve(second),
-                destroy: vi.fn(),
-            });
+        const first = browserPdfLoader.enqueueOpen();
+        const second = browserPdfLoader.enqueueOpen();
         const src = ref(new Blob(['first'], {type: 'application/pdf'}));
         const active = ref(true);
         const session = createPdfDocumentSession({src: computed(() => src.value as never)});
         const view = observe(session.attachView({isActive: computed(() => active.value)}));
         await session.loadPublishedSource()?.finished;
+        expect(session.pdfDocument.value).toBe(first.document);
         const transaction = usePdfViewerSaveTransaction({pdfDocument: session.pdfDocument});
         const save = await transaction.runSaveTransaction({
             mode: 'persist',
@@ -578,35 +524,30 @@ describe('PdfDocumentSession linked views', () => {
         active.value = true;
         src.value = new Blob(['second'], {type: 'application/pdf'});
         void admitSource(session, 'reload', src.value);
-        await vi.waitFor(() => expect(session.pdfDocument.value).toBe(second));
+        await vi.waitFor(() => expect(session.pdfDocument.value).toBe(second.document));
         await expect(save.assertAnnotationSaveCurrent?.()).rejects.toThrow('PDF document changed after the save frontier was captured');
         await session.dispose();
     });
 
-    it('keeps the PDF.js document until the last view leaves', async () => {
-        const document = createDocumentProxy('shared');
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve(document),
-            destroy: vi.fn(),
-        });
+    it('keeps the PDF document until the last view leaves', async () => {
+        const shared = browserPdfLoader.enqueueOpen();
         const session = createPdfDocumentSession({src: computed(() => new Blob(['pdf'], {type: 'application/pdf'}) as never)});
         const left = session.attachView();
         const right = session.attachView();
         await session.loadPublishedSource()?.finished;
 
         await left.dispose();
-        expect(session.pdfDocument.value).toBe(document);
+        expect(session.pdfDocument.value).toBe(shared.document);
 
         await right.dispose();
         expect(session.pdfDocument.value).toBeNull();
-        await vi.waitFor(() => expect(document.loadingTask.destroy).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(shared.destroySpy).toHaveBeenCalledOnce());
+        expect(shared.document?.destroyed).toBe(true);
     });
+
     it('presents a new document, not the outgoing one, to a view that mounts while the last view is still leaving', async () => {
-        const a = createDocumentProxy('a');
-        const b = createDocumentProxy('b');
-        pdfjsState.getDocument
-            .mockReturnValueOnce({promise: Promise.resolve(a), destroy: vi.fn()})
-            .mockReturnValueOnce({promise: Promise.resolve(b), destroy: vi.fn()});
+        const docA = browserPdfLoader.enqueueOpen();
+        const docB = browserPdfLoader.enqueueOpen();
         const source = shallowRef<Blob | null>(new Blob(['a'], {type: 'application/pdf'}));
         const session = createPdfDocumentSession({src: computed(() => source.value as never)});
         const first = session.attachView();
@@ -623,8 +564,9 @@ describe('PdfDocumentSession linked views', () => {
             firstLeft.resolve();
             await leaving;
 
-            await vi.waitFor(() => expect(shown.at(-1)).toBe(b));
-            expect(shown).not.toContain(a);
+            await vi.waitFor(() => expect(shown.at(-1)).toBe(docB.document));
+            expect(docB.document).not.toBeNull();
+            expect(shown).not.toContain(docA.document);
         } finally {
             firstLeft.resolve();
             await session.dispose();
@@ -635,19 +577,12 @@ describe('PdfDocumentSession linked views', () => {
 describe('PdfDocumentSession residency across views', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        vi.stubGlobal('URL', {
-            ...URL,
-            createObjectURL: () => 'blob:pdf',
-            revokeObjectURL: () => undefined,
-        });
+        rustDocuments.reset();
+        browserPdfLoader.reset();
     });
 
     it('reclaims caches when the last active view leaves only after the other views have cancelled their work', async () => {
-        const document = createDocumentProxy('shared');
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve(document),
-            destroy: vi.fn(),
-        });
+        const shared = browserPdfLoader.enqueueOpen();
         const cancellation = Promise.withResolvers<undefined>();
         const rightActive = ref(true);
         const session = createPdfDocumentSession({src: computed(() => new Blob(['pdf'], {type: 'application/pdf'}) as never)});
@@ -662,21 +597,16 @@ describe('PdfDocumentSession residency across views', () => {
         await vi.waitFor(() => expect(invalidation).toHaveBeenCalledOnce());
         await left.dispose();
         await Promise.resolve();
-        expect(document.cleanup).not.toHaveBeenCalled();
+        expect(shared.cleanupSpy).not.toHaveBeenCalled();
 
         cancellation.resolve(undefined);
-        await vi.waitFor(() => expect(document.cleanup).toHaveBeenCalled());
+        await vi.waitFor(() => expect(shared.cleanupSpy).toHaveBeenCalled());
         await session.dispose();
     });
 
     it('keeps A intact and presents B to no view when a queued adoption is released while ready holds the barrier', async () => {
-        const docA = createDocumentProxy('doc-a');
-        const docB = createDocumentProxy('doc-b');
-        let loadIndex = 0;
-        pdfjsState.getDocument.mockImplementation(() => ({
-            promise: Promise.resolve(loadIndex++ === 0 ? docA : docB),
-            destroy: vi.fn(),
-        }));
+        const docA = browserPdfLoader.enqueueOpen();
+        const docB = browserPdfLoader.enqueueOpen();
         const sourceA = new Blob(['a'], {type: 'application/pdf'});
         const sourceB = new Blob(['b'], {type: 'application/pdf'});
         const source = shallowRef<Blob | null>(sourceA);
@@ -727,17 +657,18 @@ describe('PdfDocumentSession residency across views', () => {
             await nextTick();
             await new Promise<void>((resolve) => setImmediate(resolve));
 
-            expect(pdfjsState.getDocument).toHaveBeenCalledTimes(1);
-            expect(session.document.value).toBe(docA);
-            expect(docA.loadingTask.destroy).not.toHaveBeenCalled();
-            expect(firstShown).not.toContain(docB);
-            expect(firstShown.at(-1)).toBe(docA);
-            expect(splitBeforeShown).not.toContain(docB);
-            expect(splitBeforeShown.at(-1)).toBe(docA);
+            expect(browserPdfLoader.loadBrowserPdfDocument).toHaveBeenCalledTimes(1);
+            expect(docB.document).toBeNull();
+            expect(session.document.value).toBe(docA.document);
+            expect(docA.destroySpy).not.toHaveBeenCalled();
+            expect(firstShown.filter(Boolean)).toEqual([docA.document]);
+            expect(firstShown.at(-1)).toBe(docA.document);
+            expect(splitBeforeShown.filter(Boolean)).toEqual([docA.document]);
+            expect(splitBeforeShown.at(-1)).toBe(docA.document);
             expect(splitBefore.isViewLoading.value).toBe(false);
             expect(splitBeforePhases).toEqual(['loading', 'ready', 'settled']);
-            expect(splitAfterShown).not.toContain(docB);
-            expect(splitAfterShown.at(-1)).toBe(docA);
+            expect(splitAfterShown.filter(Boolean)).toEqual([docA.document]);
+            expect(splitAfterShown.at(-1)).toBe(docA.document);
         } finally {
             holdReadyA.resolve();
             await session.dispose();
@@ -745,11 +676,7 @@ describe('PdfDocumentSession residency across views', () => {
     });
 
     it('does not invalidate an active view when hide and re-show occur while earlier ready holds the barrier', async () => {
-        const docA = createDocumentProxy('doc-a');
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve(docA),
-            destroy: vi.fn(),
-        });
+        const docA = browserPdfLoader.enqueueOpen();
         const active = ref(true);
         const session = createPdfDocumentSession({src: computed(() => new Blob(['a'], {type: 'application/pdf'}) as never)});
         const view = session.attachView({isActive: computed(() => active.value)});
@@ -791,7 +718,7 @@ describe('PdfDocumentSession residency across views', () => {
             expect(visiblePageSurvived).toBe(true);
             expect(readyFence).not.toBeNull();
             expect(view.isCurrent(readyFence!)).toBe(true);
-            expect(docA.cleanup).not.toHaveBeenCalled();
+            expect(docA.cleanupSpy).not.toHaveBeenCalled();
         } finally {
             holdReadyA.resolve();
             await session.dispose();

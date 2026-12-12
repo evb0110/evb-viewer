@@ -112,6 +112,17 @@ function isScannedPageWithSparsePaintedText(extractedText: string, visibility: I
     );
 }
 
+/** The writer can identify a foreign hidden layer without decoding its glyphs. */
+export function isForeignHiddenOnlyVisibility(visibility: IPdfOcrPageTextVisibility | undefined): boolean {
+    return (
+        visibility !== undefined &&
+        !visibility.evbOcrLayer &&
+        visibility.hiddenText &&
+        !visibility.paintedText &&
+        visibility.uncertain === null
+    );
+}
+
 export function classifyOcrPageText(input: {
     extractedText: string;
     visibility?: IPdfOcrPageTextVisibility;
@@ -132,7 +143,7 @@ export function classifyOcrPageText(input: {
     // OCR may replace; a scanned page carrying only sparse visible text (such
     // as a vector page number or footnote beside a body scan) still lacks text
     // for its scan and keeps its painted text untouched.
-    if (visibility?.hiddenText && !visibility.paintedText && visibility.uncertain === null) {
+    if (isForeignHiddenOnlyVisibility(visibility)) {
         return 'foreign-hidden-ocr';
     }
     if (isScannedPageWithSparsePaintedText(input.extractedText, visibility)) {

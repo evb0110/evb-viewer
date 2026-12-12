@@ -2,7 +2,7 @@ import type {IOcrDiagnostic, TOcrTextSupersessionPolicy} from '@contracts/electr
 import type {IPdfOcrPageTextVisibility, TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {formatOcrPageSpan} from '@ocr-core/ocrPageSelection';
-import {classifyOcrPageText, shouldOcrClassifiedPage} from '@ocr-core/pageTextClassifier';
+import {classifyOcrPageText, isForeignHiddenOnlyVisibility, shouldOcrClassifiedPage} from '@ocr-core/pageTextClassifier';
 
 interface IOcrSelectablePage {
     pageNumber: number;
@@ -117,7 +117,8 @@ export function selectOcrPagesByExistingText<TPage extends IOcrSelectablePage>(i
         if (extractedText === undefined) {
             const canReplaceWithoutTextProbe =
                 input.supersessionPolicy === 'replace-all' ||
-                (input.supersessionPolicy === 'replace-evb' && pageVisibility?.evbOcrLayer === true);
+                (input.supersessionPolicy === 'replace-evb' && pageVisibility?.evbOcrLayer === true) ||
+                isForeignHiddenOnlyVisibility(pageVisibility);
             if (canReplaceWithoutTextProbe && unsupported !== null) {
                 skipUnsupportedPage(page.pageNumber, unsupported);
                 continue;

@@ -69,7 +69,7 @@ const PACKAGED_WORKER_ROLE_OPERATIONS = {
     // DjVu, Search, PageOps, QPDF, PDF Combine, and Image Encode) wire onto it.
     'desktop-engine-host': null,
     'pdf-search': 'native search finds the Latin fixture text',
-    'pdf-text': 'search extracts page text, hybrid OCR probes existing text, and a non-embedded CJK page decodes through PDF.js CMaps',
+    'pdf-text': 'search extracts Latin and multi-script page text via evb-pdf-page-ops.wasm, and hybrid OCR probes existing text',
     'pdf-page-ops': 'document open and metadata-preserving page rotation',
     'pdf-image-combine-staged-host': 'PNG image export',
     // Parallel assembly runs only for 5+ page combines under a multi-token
@@ -165,6 +165,11 @@ const PACKAGED_OCR_SMOKE_FIXTURE = path.resolve(
     path.dirname(fileURLToPath(import.meta.url)),
     '../../tests/fixtures/release/packaged-core-ocr-smoke.pdf',
 );
+const PACKAGED_MULTISCRIPT_SMOKE_FIXTURE = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../../tests/fixtures/browser/search/foreign-rtl.pdf',
+);
+const PACKAGED_MULTISCRIPT_SMOKE_QUERY = 'הַקְדְשָה';
 const PACKAGED_DJVU_SMOKE_FIXTURE = path.resolve(
     path.dirname(fileURLToPath(import.meta.url)),
     '../../tests/fixtures/djvu/sources/browser-tiff-5-pages.djvu',
@@ -174,9 +179,17 @@ const OCR_FIXTURE_FONT = path.resolve(
     path.dirname(fileURLToPath(import.meta.url)),
     '../../scripts/fixtures/ocr-language-fonts/NotoSans-Regular.ttf',
 );
-// Lines the packaged main process logs when a PDF.js asset or existing-text probe fails.
-const PDFJS_PROBE_FAILURE_PATTERN =
-    /PDF\.js asset|PDF\.js snapshot|Existing-text probe failed|Painted-text box probe failed|pdfjsAssetRoot/u;
+// Lines the packaged main process or workers log when text extraction,
+// existing-text / painted-text probing, or packaged WASM loading fails.
+const TEXT_PROBE_FAILURE_PATTERN =
+    /Existing-text probe failed|Painted-text box probe failed|WASM integrity check failed|evb-pdf-page-ops\.wasm was not found|Rust viewer (?:document|page geometry|text|structure) query (?:returned unsupported|is unsupported)|PDF\.js asset|PDF\.js snapshot|pdfjsAssetRoot/u;
+
+export function assertNoPackagedTextProbeFailures(sources: readonly string[]) {
+    const failures = sources.flatMap((text) => text.split(/\r?\n/u)).filter((line) => TEXT_PROBE_FAILURE_PATTERN.test(line));
+    if (failures.length > 0) {
+        throw new Error(`Packaged smoke logged text-probe or WASM failures:\n${failures.join('\n')}`);
+    }
+}
 
 async function waitForSaveEnabled(page: Page) {
     const deadline = Date.now() + OPERATION_TIMEOUT_MS;
@@ -354,14 +367,16 @@ async function run() {
         const fixturePath = path.join(fixtureDirectory, 'packaged-core-smoke.pdf');
         const ocrFixturePath = path.join(fixtureDirectory, 'packaged-core-ocr-smoke.pdf');
         const exportedImagePath = path.join(fixtureDirectory, 'packaged-core-export.png');
-        const cjkFixturePath = path.join(fixtureDirectory, 'packaged-core-cjk-cmap.pdf');
+        const multiscriptFixturePath = path.join(fixtureDirectory, 'packaged-core-multiscript-search.pdf');
+        const cjkFixturePath = path.join(fixtureDirectory, 'packaged-core-cjk-search.pdf');
         const hybridOcrFixturePath = path.join(fixtureDirectory, 'packaged-core-hybrid-ocr.pdf');
         const djvuFixturePath = path.join(fixtureDirectory, 'packaged-core-five-pages.djvu');
         const cdpPort = await findFreePort();
         await copyFile(PACKAGED_SMOKE_FIXTURE, fixturePath);
         await copyFile(PACKAGED_OCR_SMOKE_FIXTURE, ocrFixturePath);
-        await copyFile(PACKAGED_DJVU_SMOKE_FIXTURE, djvuFixturePath);
+        await copyFile(PACKAGED_MULTISCRIPT_SMOKE_FIXTURE, multiscriptFixturePath);
         await writeFile(cjkFixturePath, await buildNonEmbeddedCjkSearchFixtureBytes());
+        await copyFile(PACKAGED_DJVU_SMOKE_FIXTURE, djvuFixturePath);
         if (!GlobalFonts.registerFromPath(OCR_FIXTURE_FONT, 'EvbOcrJourneySans')) {
             throw new Error(`Packaged smoke could not register the OCR fixture font ${OCR_FIXTURE_FONT}`);
         }
@@ -516,29 +531,29 @@ async function run() {
             throw new Error(`Packaged smoke search did not return the expected fixture match: ${JSON.stringify(searchResult.results)}`);
         }
 
-        // Page 2 sets its text in a non-embedded CJK font: only the packed
-        // UniGB-UCS2-H CMap inside the app.asar PDF.js snapshot decodes it.
-        phaseTracker.setPhase('open and search CJK CMap PDF');
-        await openPdfInApp(page, cjkFixturePath, STARTUP_TIMEOUT_MS);
-        await waitForPdfLoaded(page, STARTUP_TIMEOUT_MS);
-        await waitForViewerInteractive(page, STARTUP_TIMEOUT_MS);
-        const cjkWorkingCopyPath = await getActiveWorkspaceWorkingCopyPath(page);
-        const cjkSearchResult = await page.evaluate(
-            async ({pdfPath, query}) => {
-                const api = (window as IE2EWindow).electronAPI;
-                if (!api?.search?.run) {
-                    throw new Error('electronAPI.search.run is unavailable');
-                }
-                return api.search.run(pdfPath, query);
-            },
-            {pdfPath: cjkWorkingCopyPath, query: NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY},
-        );
-        if (
-            !cjkSearchResult.results.some(
-                (entry) => entry.pageNumber === 2 && entry.excerpt.match.replace(/\s+/gu, '') === NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY,
-            )
-        ) {
-            throw new Error(`Packaged smoke CJK CMap search found no page-2 match: ${JSON.stringify(cjkSearchResult.results)}`);
+        // Separate fixtures exercise embedded ToUnicode and predefined UniGB mapping without ToUnicode.
+        for (const [label, searchPath, query] of [
+            ['Hebrew', multiscriptFixturePath, PACKAGED_MULTISCRIPT_SMOKE_QUERY],
+            ['UniGB', cjkFixturePath, NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY],
+        ] as const) {
+            phaseTracker.setPhase(`open and search ${label} PDF`);
+            await openPdfInApp(page, searchPath, STARTUP_TIMEOUT_MS);
+            await waitForPdfLoaded(page, STARTUP_TIMEOUT_MS);
+            await waitForViewerInteractive(page, STARTUP_TIMEOUT_MS);
+            const searchWorkingCopyPath = await getActiveWorkspaceWorkingCopyPath(page);
+            const fixtureMatches = await page.evaluate(
+                async ({pdfPath, query}) => {
+                    const api = (window as IE2EWindow).electronAPI;
+                    if (!api?.search?.run) {
+                        throw new Error('electronAPI.search.run is unavailable');
+                    }
+                    return api.search.run(pdfPath, query);
+                },
+                {pdfPath: searchWorkingCopyPath, query},
+            );
+            if (!fixtureMatches.results.some((entry) => entry.pageNumber === 2 && entry.excerpt.match.replace(/\s+/gu, '') === query)) {
+                throw new Error(`Packaged smoke ${label} search found no page-2 match: ${JSON.stringify(fixtureMatches.results)}`);
+            }
         }
 
         phaseTracker.setPhase('export PDF page to PNG');
@@ -602,9 +617,10 @@ async function run() {
         );
 
         // Hybrid pages keep their painted folio and footnote. The OCR job first
-        // probes that existing text through the pdf-text worker, which reads
-        // the app.asar PDF.js snapshot; any asset or probe failure surfaces as
-        // a completion message and would duplicate or drop the painted text.
+        // probes that existing text through the pdf-text worker backed by the
+        // packaged evb-pdf-page-ops.wasm module; any module or probe failure
+        // surfaces as a completion message and would duplicate or drop the
+        // painted text.
         phaseTracker.setPhase('open and OCR hybrid PDF');
         await openPdfInApp(page, hybridOcrFixturePath, STARTUP_TIMEOUT_MS);
         await waitForPdfLoaded(page, STARTUP_TIMEOUT_MS);
@@ -637,16 +653,11 @@ async function run() {
         const appLogContents = await readFile(appLogPath, 'utf8').catch(() => '');
         assertPackagedStartupReadyMarker(appLogContents, appLogPath);
         assertNoRetiredNativeToolRequests([appLogContents, mainProcessStderrChunks.join('')]);
-        const pdfjsProbeFailures = [appLogContents, mainProcessStderrChunks.join('')]
-            .flatMap((text) => text.split(/\r?\n/u))
-            .filter((line) => PDFJS_PROBE_FAILURE_PATTERN.test(line));
-        if (pdfjsProbeFailures.length > 0) {
-            throw new Error(`Packaged smoke logged PDF.js asset or probe failures:\n${pdfjsProbeFailures.join('\n')}`);
-        }
+        assertNoPackagedTextProbeFailures([appLogContents, mainProcessStderrChunks.join('')]);
 
         console.log(
             'Packaged core-PDF smoke passed: OCR, hybrid OCR, open, annotation save, metadata-preserving rotate, source isolation, ' +
-                'search, CJK CMap search, image export, DjVu viewing, and scan-cleanup preview.',
+                'search, multi-script search, image export, DjVu viewing, and scan-cleanup preview.',
         );
         for (const [role, operation] of Object.entries(PACKAGED_WORKER_ROLE_OPERATIONS)) {
             console.log(`  worker ${role}: ${operation ?? 'not exercised by this single-session smoke'}`);

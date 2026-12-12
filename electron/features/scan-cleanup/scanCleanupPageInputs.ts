@@ -1117,7 +1117,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                     }
 
                                     // Op 47 declined: if this preview renders off-crop MediaBox pixels,
-                                    // prepare a generation-bound `remove-crop` derived view for PDF.js,
+                                    // prepare a generation-bound `remove-crop` derived view for the raster host,
                                     // deduplicated within this input generation.
                                     if (plan.offCropMediaBox) {
                                         let activeDerived = activeInput.derivedView;

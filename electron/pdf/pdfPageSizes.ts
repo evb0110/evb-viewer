@@ -44,7 +44,7 @@ function bindPageOpsRunContext(
 
 /**
  * Read the complete native geometry snapshot in one bounded sidecar pass. Every
- * page must carry the direct-page UserUnit required to seed PDF.js dimensions.
+ * page must carry the direct-page UserUnit required to compute the page dimensions.
  */
 export async function readPdfNativePageGeometry(pdfPath: string, options: IReadPdfPageSizesOptions): Promise<IPdfPageSize[]> {
     const pages: IPdfPageSize[] = [];

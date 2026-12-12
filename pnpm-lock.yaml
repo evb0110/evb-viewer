@@ -201,9 +201,6 @@ importers:
       marked:
         specifier: 17.0.6
         version: 17.0.6
-      pdfjs-dist:
-        specifier: file:vendor/pdfjs-dist/pdfjs-dist-6.3.323-f9756ac9.tgz
-        version: file:vendor/pdfjs-dist/pdfjs-dist-6.3.323-f9756ac9.tgz
       valibot:
         specifier: 1.5.0
         version: 1.5.0(typescript@6.0.3)
@@ -325,6 +322,9 @@ importers:
       pdf-lib:
         specifier: ^1.17.1
         version: 1.17.1
+      pdfjs-dist:
+        specifier: file:vendor/pdfjs-dist/pdfjs-dist-6.3.323-f9756ac9.tgz
+        version: file:vendor/pdfjs-dist/pdfjs-dist-6.3.323-f9756ac9.tgz
       pdfjs-dist-codex-preview:
         specifier: npm:pdfjs-dist@5.4.296
         version: pdfjs-dist@5.4.296

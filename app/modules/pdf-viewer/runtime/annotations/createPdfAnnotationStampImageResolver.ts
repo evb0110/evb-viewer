@@ -1,16 +1,21 @@
-import type {IPlacedImageEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type {IAnnotationImageReference, IPlacedImageEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import type {TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import {formatPdfJsAnnotationRef} from '@app/utils/pdfAnnotationRefs';
+import {formatCompactPdfAnnotationRef} from '@app/utils/pdfAnnotationRefs';
 import {BrowserLogger} from '@app/utils/browserLogger';
-import {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
-import {resolvePdfJsStampImageDataUrl} from '@app/modules/pdf-viewer/runtime/annotations/resolvePdfJsStampImageDataUrl';
 import {pageIndexToPageNumber} from '@contracts/pageNumbers';
-import {resolvePdfjsOperatorListObjects} from '@app/services/pdfjs/resolvePdfjsOperatorListObjects';
 
 // Canvas data URLs contain ASCII base64, so their string length is their byte
 // length. Keep one document's resolved stamp images bounded while letting the
 // document proxy itself remain weakly referenced.
 const MAX_PDF_STAMP_IMAGE_CACHE_BYTES = 32 * 1024 * 1024;
+const MAX_STAMP_IMAGE_PIXELS = 16 * 1024 * 1024;
+const MAX_STAMP_IMAGE_DIMENSION = 32_768;
+
+export interface IPdfStampImageData {
+    readonly width: number;
+    readonly height: number;
+    readonly pixels: Uint8Array;
+}
 
 export interface IPdfStampImageCache {
     readonly byteLength: number;
@@ -64,6 +69,77 @@ export function createPdfStampImageCache(maxBytes = MAX_PDF_STAMP_IMAGE_CACHE_BY
     };
 }
 
+function formatStampImageCacheKey(sourceImage: IAnnotationImageReference) {
+    return `${formatCompactPdfAnnotationRef(sourceImage)}:${sourceImage.byteLength}:${sourceImage.sha256.toLowerCase()}`;
+}
+
+export function encodeStampImageDataUrl(image: IPdfStampImageData) {
+    if (typeof document === 'undefined') {
+        return null;
+    }
+    const {width, height, pixels} = image;
+    if (
+        !Number.isSafeInteger(width) ||
+        width <= 0 ||
+        width > MAX_STAMP_IMAGE_DIMENSION ||
+        !Number.isSafeInteger(height) ||
+        height <= 0 ||
+        height > MAX_STAMP_IMAGE_DIMENSION ||
+        width * height > MAX_STAMP_IMAGE_PIXELS ||
+        !(pixels instanceof Uint8Array) ||
+        pixels.byteLength !== width * height * 4
+    ) {
+        return null;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    try {
+        const context = canvas.getContext('2d');
+        if (!context) {
+            return null;
+        }
+        const output = context.createImageData(width, height);
+        output.data.set(pixels);
+        context.putImageData(output, 0, 0);
+        return canvas.toDataURL('image/png');
+    } catch (error) {
+        BrowserLogger.warn('annotations', 'Failed to convert imported stamp image', error);
+        return null;
+    } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+    }
+}
+
+function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | null> {
+    if (signal.aborted) {
+        void promise.catch(() => {});
+        return Promise.resolve(null);
+    }
+    return new Promise<T | null>((resolve, reject) => {
+        const onAbort = () => {
+            cleanup();
+            void promise.catch(() => {});
+            resolve(null);
+        };
+        const cleanup = () => {
+            signal.removeEventListener('abort', onAbort);
+        };
+        signal.addEventListener('abort', onAbort, {once: true});
+        promise.then(
+            (value) => {
+                cleanup();
+                resolve(value);
+            },
+            (error: unknown) => {
+                cleanup();
+                reject(error);
+            },
+        );
+    });
+}
+
 export function createPdfAnnotationStampImageResolver(documentSession: Pick<TPdfDocumentView, 'pdfDocument' | 'leasePage'>) {
     const stampImageCacheByDocument = new WeakMap<object, IPdfStampImageCache>();
     const stampImageRequestsByDocument = new WeakMap<object, Map<string, Promise<string | null>>>();
@@ -77,16 +153,17 @@ export function createPdfAnnotationStampImageResolver(documentSession: Pick<TPdf
         if (!pdfDocument) {
             return null;
         }
-        const imageRef = formatPdfJsAnnotationRef(sourceImage);
+        const cacheKey = formatStampImageCacheKey(sourceImage);
         const cachedImages = stampImageCacheByDocument.get(pdfDocument) ?? createPdfStampImageCache();
         stampImageCacheByDocument.set(pdfDocument, cachedImages);
-        const cachedImage = cachedImages.get(imageRef);
+        const cachedImage = cachedImages.get(cacheKey);
         if (cachedImage !== undefined) {
             return cachedImage;
         }
+        const requestKey = `${entity.pageIndex}:${cacheKey}`;
         const pendingRequests = stampImageRequestsByDocument.get(pdfDocument) ?? new Map<string, Promise<string | null>>();
         stampImageRequestsByDocument.set(pdfDocument, pendingRequests);
-        const pendingRequest = pendingRequests.get(imageRef);
+        const pendingRequest = pendingRequests.get(requestKey);
         if (pendingRequest) {
             return pendingRequest;
         }
@@ -104,20 +181,25 @@ export function createPdfAnnotationStampImageResolver(documentSession: Pick<TPdf
             );
             try {
                 lease = await documentSession.leasePage(pageIndexToPageNumber(entity.pageIndex), 'transient-background');
-                if (documentSession.pdfDocument.value !== pdfDocument) {
-                    return null;
-                }
-                const operatorList = await lease.page.getOperatorList({annotationMode: AnnotationMode.ENABLE});
-                if (documentSession.pdfDocument.value !== pdfDocument) {
-                    return null;
-                }
-                const objects = await resolvePdfjsOperatorListObjects(lease.page, operatorList, controller.signal);
                 if (documentSession.pdfDocument.value !== pdfDocument || controller.signal.aborted) {
                     return null;
                 }
-                const dataUrl = resolvePdfJsStampImageDataUrl({objs: objects}, sourceImage);
-                if (dataUrl) {
-                    cachedImages.set(imageRef, dataUrl);
+                const stampImage = await awaitWithAbort(
+                    lease.page.getStampImage(
+                        {
+                            num: sourceImage.objectNumber,
+                            gen: sourceImage.generationNumber,
+                        },
+                        controller.signal,
+                    ),
+                    controller.signal,
+                );
+                if (!stampImage || documentSession.pdfDocument.value !== pdfDocument || controller.signal.aborted) {
+                    return null;
+                }
+                const dataUrl = encodeStampImageDataUrl(stampImage);
+                if (dataUrl && documentSession.pdfDocument.value === pdfDocument && !controller.signal.aborted) {
+                    cachedImages.set(cacheKey, dataUrl);
                 }
                 return dataUrl;
             } catch (error) {
@@ -131,12 +213,12 @@ export function createPdfAnnotationStampImageResolver(documentSession: Pick<TPdf
                 lease?.release();
             }
         })();
-        pendingRequests.set(imageRef, request);
+        pendingRequests.set(requestKey, request);
         try {
             return await request;
         } finally {
-            if (pendingRequests.get(imageRef) === request) {
-                pendingRequests.delete(imageRef);
+            if (pendingRequests.get(requestKey) === request) {
+                pendingRequests.delete(requestKey);
             }
         }
     };

@@ -15,35 +15,20 @@ export interface IBrowserPdfRasterTileInfo {
     height: number;
 }
 
-export interface IStreamBrowserPdfRasterTilesOptions {
-    annotationMode: number;
-    intent?: 'display' | 'print';
-    /** Optional frozen optional-content configuration passed to every tile render. */
-    optionalContentConfigPromise?: TPdfPageRenderOptions['optionalContentConfigPromise'];
-    maxPixels: number;
-    maxDimensionPx: number;
-    /** Maximum tile edge in pixels; defaults to `BROWSER_PDF_RENDER_TILE_PX` (4096). */
+export type TStreamBrowserPdfRasterTilesOptions = Omit<IBrowserPdfRasterOptions, 'netpbm'> & {
+    /** Maximum tile edge in pixels. */
     tileSizePx?: number;
-    /** Output channels used for safe-integer byte-length bounds; defaults to 3 (RGB). */
     channels?: 1 | 3;
-    /** Hint for the 2D canvas readback path; defaults to true. */
-    willReadFrequently?: boolean;
-    /** The rectangle of the full viewport raster to paint; all of it by default. */
-    region?: {
-        x: number;
-        y: number;
-        width: number;
-        height: number;
-    };
-    tooLarge: (width: number, height: number) => Error;
-    onTile: (tile: IBrowserPdfRasterTileInfo, canvas: HTMLCanvasElement, context: CanvasRenderingContext2D) => Promise<void> | void;
-}
+} & (
+        | {onRgbaTile: (tile: IBrowserPdfRasterTileInfo, rgba: Uint8ClampedArray<ArrayBuffer>) => Promise<void> | void}
+        | {onTile: (tile: IBrowserPdfRasterTileInfo, canvas: HTMLCanvasElement) => Promise<void> | void}
+    );
 
 export interface IBrowserPdfRasterOptions {
     annotationMode: number;
     intent?: 'display' | 'print';
-    /** Optional frozen optional-content configuration passed to every tile render. */
-    optionalContentConfigPromise?: TPdfPageRenderOptions['optionalContentConfigPromise'];
+    layerPolicy?: TPdfPageRenderOptions['layerPolicy'];
+    box?: TPdfPageRenderOptions['box'];
     maxPixels: number;
     maxDimensionPx: number;
     /** The rectangle of the full viewport raster to paint; all of it by default. */
@@ -81,7 +66,7 @@ export interface IBrowserPdfBoxRaster {
 /**
  * A page box in PDF user space at physical `dpi`, under the page's rotation and
  * `/UserUnit`: the physical raster Poppler renders with effective DPI `dpi * userUnit`.
- * PDF.js applies `/UserUnit` inside `getViewport({scale: dpi / 72, rotation})`, and the
+ * The viewport applies `/UserUnit` inside `getViewport({scale: dpi / 72, rotation})`, and the
  * optional detail `region` is translated relative to the chosen box origin.
  */
 export function createBrowserPdfBoxRaster(
@@ -144,15 +129,15 @@ export function createBrowserPdfBoxRaster(
 }
 
 /**
- * Shared row-major tiled paint loop on white using one reusable canvas.
- * Awaits `options.onTile` after each tile so streaming sinks can enforce
+ * Shared row-major tiled paint loop on white. Only PNG preview needs a canvas.
+ * Awaits the sink after each tile so streaming consumers can enforce
  * one-outstanding-tile backpressure without retaining full-page pixel buffers.
  */
 export async function streamBrowserPdfRasterTiles(
     page: IPdfPage,
     viewport: IPdfViewport,
     signal: AbortSignal,
-    options: IStreamBrowserPdfRasterTilesOptions,
+    options: TStreamBrowserPdfRasterTilesOptions,
 ): Promise<{width: number; height: number; tileCount: number}> {
     const region = options.region ?? {
         x: 0,
@@ -178,7 +163,7 @@ export async function streamBrowserPdfRasterTiles(
     ) {
         throw options.tooLarge(width, height);
     }
-    const canvas = document.createElement('canvas');
+    const canvas = 'onTile' in options ? document.createElement('canvas') : null;
     let tileIndex = 0;
     try {
         for (let top = 0; top < height; top += tileSizePx) {
@@ -186,15 +171,22 @@ export async function streamBrowserPdfRasterTiles(
                 signal.throwIfAborted();
                 const tileWidth = Math.min(tileSizePx, width - left);
                 const tileHeight = Math.min(tileSizePx, height - top);
-                canvas.width = tileWidth;
-                canvas.height = tileHeight;
-                const context = canvas.getContext('2d', {willReadFrequently: options.willReadFrequently ?? true});
-                if (!context) {
-                    throw new Error('Canvas 2D context is unavailable');
+                const tile = {tileIndex, left, top, tileWidth, tileHeight, width, height};
+                if (canvas) {
+                    canvas.width = tileWidth;
+                    canvas.height = tileHeight;
                 }
                 const task = page.render({
                     canvas,
-                    canvasContext: context,
+                    ...('onRgbaTile' in options
+                        ? {
+                              rasterTarget: {
+                                  width: tileWidth,
+                                  height: tileHeight,
+                                  write: (rgba) => options.onRgbaTile(tile, rgba),
+                              },
+                          }
+                        : {}),
                     // A raster for an engine does not paint the screen. Hidden
                     // tabs receive no animation frames.
                     useRequestAnimationFrame: false,
@@ -203,9 +195,8 @@ export async function streamBrowserPdfRasterTiles(
                     background: 'rgb(255,255,255)',
                     annotationMode: options.annotationMode,
                     ...(options.intent === undefined ? {} : {intent: options.intent}),
-                    ...(options.optionalContentConfigPromise === undefined
-                        ? {}
-                        : {optionalContentConfigPromise: options.optionalContentConfigPromise}),
+                    layerPolicy: options.layerPolicy,
+                    box: options.box,
                 });
                 task.onContinue = (continueRender: () => void) => {
                     void yieldToBrowser().then(continueRender);
@@ -215,33 +206,25 @@ export async function streamBrowserPdfRasterTiles(
                 try {
                     await task.promise;
                 } catch (error) {
-                    // A render the signal canceled ends with the signal's reason, not PDF.js's.
+                    // Preserve the caller's cancellation reason across the worker boundary.
                     signal.throwIfAborted();
                     throw error;
                 } finally {
                     signal.removeEventListener('abort', cancel);
                 }
                 signal.throwIfAborted();
-                await options.onTile(
-                    {
-                        tileIndex,
-                        left,
-                        top,
-                        tileWidth,
-                        tileHeight,
-                        width,
-                        height,
-                    },
-                    canvas,
-                    context,
-                );
+                if (canvas && 'onTile' in options) {
+                    await options.onTile(tile, canvas);
+                }
                 tileIndex += 1;
             }
         }
         signal.throwIfAborted();
     } finally {
-        canvas.width = 0;
-        canvas.height = 0;
+        if (canvas) {
+            canvas.width = 0;
+            canvas.height = 0;
+        }
     }
     return {
         width,
@@ -252,9 +235,9 @@ export async function streamBrowserPdfRasterTiles(
 
 /**
  * Paints a viewport of the page, or a region of it, on white. Large rasters
- * render in tiles, which keeps each canvas under the browser's canvas limits;
+ * render in bounded tiles;
  * the consuming worker assembles them into one raster. A canceled render
- * cancels the PDF.js task and closes every tile it painted.
+ * cancels the paint task and closes every tile it painted.
  */
 export async function renderBrowserPdfRaster(
     page: IPdfPage,
@@ -277,30 +260,20 @@ export async function renderBrowserPdfRaster(
         await streamBrowserPdfRasterTiles(page, viewport, signal, {
             annotationMode: options.annotationMode,
             ...(options.intent === undefined ? {} : {intent: options.intent}),
-            ...(options.optionalContentConfigPromise === undefined
-                ? {}
-                : {optionalContentConfigPromise: options.optionalContentConfigPromise}),
+            layerPolicy: options.layerPolicy,
+            box: options.box,
             maxPixels: options.maxPixels,
             maxDimensionPx: options.maxDimensionPx,
             channels,
-            willReadFrequently: !transfer,
             region,
             tooLarge: options.tooLarge,
-            onTile: async (tile, canvas, context) => {
+            onRgbaTile: async (tile, rgba) => {
                 if (transfer) {
-                    tiles.push(await createImageBitmap(canvas));
+                    tiles.push(await createImageBitmap(new ImageData(rgba, tile.tileWidth, tile.tileHeight)));
                     return;
                 }
                 rasterState.ppm ??= createPpmRaster(width, height, channels);
-                writePpmTile(
-                    rasterState.ppm,
-                    width,
-                    context.getImageData(0, 0, tile.tileWidth, tile.tileHeight).data,
-                    tile.left,
-                    tile.top,
-                    tile.tileWidth,
-                    tile.tileHeight,
-                );
+                writePpmTile(rasterState.ppm, width, rgba, tile.left, tile.top, tile.tileWidth, tile.tileHeight);
             },
         });
     } catch (error) {

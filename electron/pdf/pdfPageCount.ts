@@ -2,7 +2,7 @@ import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import {open} from 'node:fs/promises';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
+import {resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsHost';
 import {parsePdfPageSizeSidecarHeader} from '@evb/scan-cleanup/core/pdfPageSizes';
 import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';

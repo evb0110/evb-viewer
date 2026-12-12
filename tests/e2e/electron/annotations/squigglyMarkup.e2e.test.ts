@@ -7,7 +7,7 @@ import {createCanvas} from '@napi-rs/canvas';
 import {decode} from 'fast-png';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {createPdfjsNodeDocumentOptions} from '@electron/features/search/pdfjsPageTexts';
+import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
 import {delay} from 'es-toolkit/promise';
 import type {Page} from 'puppeteer-core';
 import {

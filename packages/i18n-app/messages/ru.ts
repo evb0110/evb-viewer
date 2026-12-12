@@ -294,6 +294,7 @@ export default {
     notifications: {
         docxSavedTitle: 'DOCX сохранён',
         docxSavedDescription: '{name}',
+        docxPartialDescription: 'В {name} пропущен текст со страниц, которые не удалось прочитать ({pages}).',
         documentBusyTitle: 'Документ занят',
         closingAfterPageProcessing: 'Закрытие продолжится после завершения обработки страниц.',
         closingWhenFinished: 'Закрытие продолжится после завершения этой операции.',
@@ -1760,6 +1761,7 @@ export default {
         }),
         noResults: 'Ничего не найдено',
         noResultsInCoverage: 'Совпадений на проверенных страницах нет',
+        incompleteText: 'Часть текста не удалось прочитать. Результаты поиска могут быть неполными.',
         incompleteCoverage: 'Проверено только {processed} из {total} страниц: текстовый индекс достиг предельного размера.',
         incompleteCoverageHint: 'Чтобы продолжить, извлеките страницы {nextPage}–{total} в новый PDF и выполните поиск в нём.',
         noResultsHint: 'Попробуйте другой запрос или запустите OCR, если видимый сканированный текст не находится.',
@@ -2219,10 +2221,6 @@ export default {
             notDjvu: 'Это не документ DjVu. Проверьте тип файла или скачайте документ заново из исходного источника.',
             invalidDjvu: 'Этот документ DjVu неполный или повреждён. Скачайте или скопируйте полный документ заново.',
 
-            pdfjsAssetMismatch: 'Перед открытием этого файла нужно синхронизировать зависимости разработки PDF-просмотрщика.',
-            pdfjsAssetRepairAction: 'Скопировать команду исправления',
-            pdfjsAssetRepairCopied: 'Команда исправления скопирована',
-            pdfjsAssetRepairCopyFailed: 'Не удалось скопировать команду исправления',
             openNotFound: 'Не удалось открыть «{name}». Файл мог быть перемещён, удалён или его хранилище было очищено.',
             passwordPromptTitle: 'Требуется пароль',
             passwordPromptDescription: 'Введите пароль для «{name}», чтобы открыть этот PDF.',

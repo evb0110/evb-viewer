@@ -57,10 +57,10 @@ const WORKSPACE_VIEWER_ADAPTERS: readonly IWorkspaceViewerAdapter[] = [
     {
         id: 'pdf',
         driverProfile: {
-            id: 'pdfjs',
+            id: 'pdf',
             isDjvu: false,
-            isPdfjs: true,
-            rendererKind: 'pdfjs',
+            isPdf: true,
+            rendererKind: 'pdf',
             sourceKind: 'pdf',
         },
         component: DocumentViewerChassis,
@@ -72,7 +72,7 @@ const WORKSPACE_VIEWER_ADAPTERS: readonly IWorkspaceViewerAdapter[] = [
         driverProfile: {
             id: 'djvu',
             isDjvu: true,
-            isPdfjs: false,
+            isPdf: false,
             rendererKind: 'page-source',
             sourceKind: 'djvu',
         },

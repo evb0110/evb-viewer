@@ -1,15 +1,13 @@
 import {spawnSync} from 'node:child_process';
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join, resolve, sep} from 'node:path';
+import {join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 import {describe, expect, it} from 'vitest';
 
 interface IAssertPackagedAppContentsModule {
     EXPECTED_UNPACKED_DIST_ELECTRON: string[];
-    REQUIRED_PDFJS_SNAPSHOT_ENTRIES: string[];
-    collectPdfjsSnapshotEntryViolations: (entries: string[], activePdf: string, snapshotFiles: string[]) => string[];
     FORBIDDEN_EXACT_ENTRIES: string[];
     REQUIRED_ASAR_ENTRIES: string[];
     REQUIRED_ASAR_PREFIXES: string[];
@@ -31,22 +29,17 @@ async function loadBuildArtifactHygieneModule(): Promise<IBuildArtifactHygieneMo
 }
 
 describe('assert-packaged-app-contents', () => {
-    it('reads the PDF.js manifest and scans bundle contents using Windows ASAR names', async () => {
+    it('scans the range worker and bundle contents using Windows ASAR names', async () => {
         const root = await mkdtemp(join(tmpdir(), 'evb-packaged-windows-lookup-'));
         const asarPath = join(root, 'app.asar');
-        const activePdf = 'a'.repeat(64);
-        const manifest = `${JSON.stringify([activePdf])}\n`;
-        const manifestName = 'nuxt-output\\public\\pdf\\assets.json';
         const bundleName = 'dist-electron\\main.js';
         const content = [
-            [manifestName, manifest],
+            ['dist-electron\\pdf-raster\\rangePdf.worker.js', 'export const worker = true;'],
             [bundleName, `const token = "sntrys_${'a'.repeat(24)}";`],
         ];
         const script = resolve('scripts/release/assert-packaged-app-contents.mjs');
         const scriptUrl = pathToFileURL(script).href;
         try {
-            await mkdir(join(root, 'public', 'pdf', activePdf), {recursive: true});
-            await writeFile(join(root, 'public', 'pdf', 'assets.json'), manifest);
             await writeFile(asarPath, '');
             const asarFixture = `
                 const content = new Map(${JSON.stringify(content)});
@@ -79,7 +72,6 @@ describe('assert-packaged-app-contents', () => {
 
             expect(result.status, result.stderr).toBe(1);
             expect(result.stderr).toContain('forbidden ASAR content in /dist-electron/main.js: remote auth credential');
-            expect(result.stderr).not.toContain('Packaged PDF.js manifest must name only the active snapshot');
         } finally {
             await rm(root, {recursive: true, force: true});
         }
@@ -104,6 +96,7 @@ describe('assert-packaged-app-contents', () => {
             await writeFile(join(unpackedDesktopWasmDir, 'evb-pdf-image-combine-host.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-pdf-search.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-pdf-page-ops.wasm'), '');
+            await writeFile(join(unpackedWasmDir, 'evb-pdf-tile.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-qpdf.wasm'), '');
             await writeFile(join(unpackedWasmDir, 'evb-tesseract.mjs'), '');
             await writeFile(join(unpackedWasmDir, 'evb-tesseract.wasm'), '');
@@ -136,59 +129,30 @@ describe('assert-packaged-app-contents', () => {
         }
     });
 
-    it('requires every active PDF.js snapshot entry, including .pdfjs-version, and nothing else under pdf/', async () => {
-        const {REQUIRED_PDFJS_SNAPSHOT_ENTRIES, collectPdfjsSnapshotEntryViolations} = await loadPackagedContentsModule();
-        const activePdf = 'b'.repeat(64);
-        const snapshot = `/nuxt-output/public/pdf/${activePdf}`;
-        const sourceFiles = [...REQUIRED_PDFJS_SNAPSHOT_ENTRIES, join('cmaps', '78-H.bcmap')];
-        const complete = [
-            '/nuxt-output/public/pdf/assets.json',
-            snapshot,
-            ...sourceFiles.map((file) => `${snapshot}/${file.split(sep).join('/')}`),
-        ];
-
-        expect(collectPdfjsSnapshotEntryViolations(complete, activePdf, sourceFiles)).toEqual([]);
-        // The version stamp is a dotfile; packaging must still carry it.
-        expect(
-            collectPdfjsSnapshotEntryViolations(
-                complete.filter((entry) => !entry.endsWith('/.pdfjs-version')),
-                activePdf,
-                sourceFiles,
-            ),
-        ).toEqual([`Missing active PDF.js entry: ${snapshot}/.pdfjs-version`]);
-        // Required runtime entries are enforced even when the source snapshot lacks them.
-        expect(
-            collectPdfjsSnapshotEntryViolations(
-                complete.filter((entry) => !entry.endsWith('/iccs')),
-                activePdf,
-                [],
-            ),
-        ).toEqual([`Missing active PDF.js entry: ${snapshot}/iccs`]);
-        expect(
-            collectPdfjsSnapshotEntryViolations(
-                [...complete, '/nuxt-output/public/pdf/standard_fonts/FoxitSans.pfb'],
-                activePdf,
-                sourceFiles,
-            ),
-        ).toEqual(['Redundant PDF.js entry: /nuxt-output/public/pdf/standard_fonts/FoxitSans.pfb']);
-        // QuickJS sandbox files exist in the hosted snapshot but must be omitted on desktop.
-        expect(
-            collectPdfjsSnapshotEntryViolations(complete, activePdf, [
-                ...sourceFiles,
-                join('wasm', 'quickjs-eval.wasm'),
-                join('wasm', 'quickjs-eval.js'),
-            ]),
-        ).toEqual([]);
-        expect(
-            collectPdfjsSnapshotEntryViolations(
-                [...complete, `${snapshot}/wasm/quickjs-eval.wasm`, `${snapshot}/wasm/quickjs-eval.js`],
-                activePdf,
-                sourceFiles,
-            ),
-        ).toEqual([
-            `Excluded desktop PDF.js entry should not ship: ${snapshot}/wasm/quickjs-eval.wasm`,
-            `Excluded desktop PDF.js entry should not ship: ${snapshot}/wasm/quickjs-eval.js`,
-        ]);
+    it('requires both Rust raster workers and rejects legacy worker and asset snapshots', async () => {
+        const {collectEntryViolations, REQUIRED_ASAR_ENTRIES} = await loadPackagedContentsModule();
+        const notices = '/nuxt-output/public/licenses/THIRD-PARTY-NOTICES.txt';
+        expect(collectEntryViolations(REQUIRED_ASAR_ENTRIES.filter((entry) => entry !== notices))).toContain(
+            'missing required entry: ' + notices,
+        );
+        for (const name of ['entry.js', 'rangePdf.worker.js', 'sink.worker.js', 'index.html', 'preload.cjs']) {
+            const target = '/dist-electron/pdf-raster/' + name;
+            expect(collectEntryViolations(REQUIRED_ASAR_ENTRIES.filter((entry) => entry !== target))).toContain(
+                'missing required entry: ' + target,
+            );
+        }
+        for (const file of [
+            'pdf/assets.json',
+            'pdf/snapshot/pdf.worker.min.mjs',
+            'pdf/standard_fonts/FoxitSans.pfb',
+            'pdfjs/images/toolbar.svg',
+        ]) {
+            const target = '/nuxt-output/public/' + file;
+            expect(collectEntryViolations([...REQUIRED_ASAR_ENTRIES, target])).toContain('forbidden entry present: ' + target);
+        }
+        expect(collectEntryViolations(['/dist-electron/pdf.worker.mjs'])).toContain(
+            'complete or alternate PDF.js package content should not ship: /dist-electron/pdf.worker.mjs',
+        );
     });
 
     it('rejects duplicate browser wasm/by-content entries from desktop app.asar', async () => {

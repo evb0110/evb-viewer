@@ -36,9 +36,9 @@ import {buildTrustedPdfGeometrySeed} from '@app/modules/pdf-viewer/runtime/lifec
 import {commitPdfLoadedOpeningPageGeometry} from '@app/modules/pdf-viewer/runtime/lifecycle/commitPdfLoadedOpeningPageGeometry';
 import {pdfSourcesMatch} from '@app/modules/pdf-viewer/runtime/pdfSourcesMatch';
 import {createPdfSourceJob, settlePdfSourceJob, type IPdfSourceJob} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
-import {pdfjsDocumentTeardownCoordinator} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfjsDocumentTeardownCoordinator';
+import {pdfDocumentTeardownCoordinator} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentTeardownCoordinator';
 import {
-    createPdfjsDocumentSourceLoader,
+    createPdfDocumentSourceLoader,
     createPdfDocumentPageCache,
     createStalePdfDocumentError,
     registerPdfDocumentPageLeaseOwner,
@@ -49,10 +49,10 @@ import {
     type IPdfPageRasterScheduler,
 } from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
 
-// Below the measured native crossover, Blob opens keep PDF.js geometry
+// Below the measured native crossover, Blob opens keep page geometry
 // independent of background whole-document metadata reads.
 const PDF_BLOB_NATIVE_GEOMETRY_MIN_PAGES = 1_000;
-// On low-tier hosts, PDF.js fallback geometry scanning switches directly to
+// On low-tier hosts, individual page geometry scanning switches directly to
 // explicit sparse layout above this cutoff and bounds worker concurrency so
 // opening a large fallback PDF never stalls on thousands of eager getPage()
 // requests. `PDF_PAGE_METRICS_DENSE_LIMIT` stays untouched for Blob bulk-reader
@@ -120,7 +120,7 @@ export interface IPdfDocumentTransition extends IDocumentTransition<IPdfDocument
  * A transition subscriber's returned promise is part of document lifecycle
  * settlement. In particular, an `invalidated` subscriber must return its
  * render/task cancellation promise rather than detach it: document cleanup
- * and PDF.js destruction start only after every subscriber has settled.
+ * and document destruction start only after every subscriber has settled.
  */
 type TPdfDocumentTransitionSubscriber = (transition: IPdfDocumentTransition) => void | Promise<void>;
 
@@ -228,7 +228,7 @@ function normalizePdfDocumentLifecycleKey(value: string | null | undefined, fall
 }
 
 /**
- * Sole owner of PDF document truth: the PDF.js proxy, page geometry, the
+ * Owns the loaded document, page geometry, the
  * load-token/render-version pair, the per-document raster scheduler and the
  * load plan. The workspace document creates one for all its views; each
  * viewer attaches a view, which presents the document on its own open
@@ -261,7 +261,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
     const loadError = computed(() => (loadState.value.status === 'failed' ? loadState.value.error : null));
 
     // Every page's geometry is installed before first layout (the native
-    // table for path-backed files, one dense PDF.js read otherwise) and is
+    // table for path-backed files, a dense viewer read otherwise) and is
     // final for the revision. Only a Blob source above the dense limit still
     // measures its pages here, one missing page at a time.
     const pageMetricLoads = new Map<number, Promise<IPdfPageMetric | null>>();
@@ -305,7 +305,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         getRenderVersion,
     });
 
-    const sourceLoader = createPdfjsDocumentSourceLoader({
+    const sourceLoader = createPdfDocumentSourceLoader({
         getRenderVersion,
         onRangeReadFailure: (error, version) => {
             if (version !== getRenderVersion() || pendingRangeReadFailure?.version === version) {
@@ -319,8 +319,11 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                     version,
                     receipt,
                 };
+                // The pending open rejects with the original failure. Cancelling
+                // it here would make the loader treat it as a superseded open.
+                return;
             }
-            invalidateDocumentAfterRangeReadFailure(error, version);
+            invalidateDocumentAfterRangeReadFailure(error);
         },
     });
 
@@ -348,7 +351,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         });
 
     function destroyPdfDocument(document: IPdfDocument, message: string, lifecycleKey = activeLifecycleKey) {
-        pdfjsDocumentTeardownCoordinator.track(lifecycleKey, {
+        pdfDocumentTeardownCoordinator.track(lifecycleKey, {
             message,
             run: async () => {
                 try {
@@ -474,7 +477,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                     if (isStaleMetricLoad()) {
                         return null;
                     }
-                    const metric = readPdfjsPageMetric(lease.page);
+                    const metric = readPdfPageMetric(lease.page);
                     if (!isValidPageMetric(metric)) {
                         return null;
                     }
@@ -487,25 +490,13 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                     lease.release();
                 }
             }
-            /**
-             * Keep metric-loaded page proxies in the bounded render cache.
-             *
-             * PDF.js may return the same `IPdfPage` for a later render.
-             * Calling `cleanup()` after a metrics-only `getViewport()` looked
-             * harmless, but on the scanned Girgas last page it left the
-             * following canvas render waiting forever on PDF.js internals. The
-             * cache already evicts old proxies, so ownership should stay there.
-             */
+            // A later render may reuse this handle. Only the cache owns its cleanup.
             let page: IPdfPage;
             try {
                 page = await pageCache.getPage(pageNumber, signal);
             } catch (error) {
-                // A request that outlived its document rejects, for example a
-                // fast scroll still hydrating when the tab closes. The cache
-                // reports it as stale, but PDF.js can reject first with its
-                // own "Transport destroyed", so staleness decides rather than
-                // the error type. A superseded metric load has nothing to
-                // report, and several callers hydrate fire-and-forget.
+                // A superseded read may reject in the worker or in the cache.
+                // Ignore either outcome once this document has been replaced.
                 if (isStaleMetricLoad()) {
                     return null;
                 }
@@ -515,7 +506,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 return null;
             }
 
-            const metric = readPdfjsPageMetric(page);
+            const metric = readPdfPageMetric(page);
             if (!isValidPageMetric(metric)) {
                 return null;
             }
@@ -601,7 +592,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         bumpPageMetricsVersion();
     }
 
-    function readPdfjsPageMetric(page: IPdfPage): IPdfPageMetric {
+    function readPdfPageMetric(page: IPdfPage): IPdfPageMetric {
         const viewport = page.getViewport({scale: 1});
         return {
             width: viewport.width,
@@ -612,14 +603,13 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
     }
 
     /**
-     * Page 1 is read for its first raster anyway. Compare the native table
-     * with PDF.js there: a disagreement is a geometry defect to report, never
-     * a relayout under the reader.
+     * Compare the bulk geometry with the first page read for painting.
+     * Report disagreement without shifting the layout under the reader.
      */
     async function verifyNativePageGeometry(document: IPdfDocument) {
         const installed = pageMetrics.value[0];
         const page = await pageCache.getPage(requirePageNumber(1, document.numPages)).catch(() => null);
-        const measured = page && document === pdfDocument.value ? readPdfjsPageMetric(page) : null;
+        const measured = page && document === pdfDocument.value ? readPdfPageMetric(page) : null;
         if (
             installed &&
             measured &&
@@ -627,7 +617,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 Math.abs(measured.height - installed.height) > 0.01 ||
                 measured.rotation !== installed.rotation)
         ) {
-            BrowserLogger.warn('pdf-document', 'Native page geometry disagrees with PDF.js; keeping the installed table', {
+            BrowserLogger.warn('pdf-document', 'Bulk page geometry disagrees with the viewer page, keeping the installed table', {
                 installed,
                 measured,
             });
@@ -652,11 +642,11 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         return pageCache.leasePage(pageNumber, signal);
     }
 
-    async function readPdfjsPageGeometry(document: IPdfDocument, version: number) {
+    async function readPdfPageGeometry(document: IPdfDocument, version: number) {
         const lowTier = getPerformanceProfile().tier === 'low';
         const fallbackDenseLimit = lowTier ? PDF_LOW_TIER_FALLBACK_GEOMETRY_DENSE_LIMIT : PDF_PAGE_METRICS_DENSE_LIMIT;
         // Keep the established sparse path for exceptionally large browser
-        // sources and larger low-tier PDF.js fallback opens; native path-backed
+        // sources and larger low-tier fallback opens. Native path-backed
         // documents use the bulk reader above on every tier.
         // The old dimensions of rewritten pages are measured again on demand.
         if (document.numPages > fallbackDenseLimit) {
@@ -675,7 +665,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             return;
         }
         // Sources without matching native provenance read their geometry
-        // through PDF.js and publish once, so navigation never uses a mixture
+        // through the viewer and publish once, so navigation never uses a mixture
         // of exact heights and page-count-sized estimates.
         // Keep the initial opening pages warm in the render cache for immediate
         // first paint, and measure remaining pages via transient background
@@ -707,7 +697,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                         if (!isCurrent()) {
                             return;
                         }
-                        const metric = readPdfjsPageMetric(page);
+                        const metric = readPdfPageMetric(page);
                         if (!isValidPageMetric(metric)) {
                             throw new Error('PDF page has invalid geometry');
                         }
@@ -831,31 +821,16 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         resetLoadMetadata();
     }
 
-    function abortSourceLoader(reason: string) {
-        sourceLoader.abortTransport(`Failed to abort PDF range transport ${reason}`);
-        sourceLoader.destroyLoadingTask(`PDF loading task destroy rejected ${reason}`, `Failed to destroy PDF loading task ${reason}`);
-    }
-
     function cleanupFailedLoadAttempt(version: number) {
         if (version !== getRenderVersion()) {
             return;
         }
-        abortSourceLoader('after load failure');
-        sourceLoader.revokeObjectUrl();
+        sourceLoader.cancelPendingOpen();
         clearAcceptedDocumentState();
     }
 
-    function invalidateDocumentAfterRangeReadFailure(error: unknown, version: number) {
-        if (version !== getRenderVersion()) {
-            return;
-        }
-        const hadDocument = pdfDocument.value !== null;
-        const failedVersion = hadDocument ? incrementRenderVersion() : version;
-        abortSourceLoader('after range read failure');
-        if (!hadDocument) {
-            return;
-        }
-        sourceLoader.revokeObjectUrl();
+    function invalidateDocumentAfterRangeReadFailure(error: unknown) {
+        const failedVersion = incrementRenderVersion();
         clearAcceptedDocumentState();
         loadState.value = {
             status: 'failed',
@@ -920,7 +895,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 return seed;
             } catch (error) {
                 if (version === getRenderVersion()) {
-                    BrowserLogger.warn('pdf-document', 'Bulk PDF geometry unavailable; using PDF.js page metrics', error);
+                    BrowserLogger.warn('pdf-document', 'Bulk PDF geometry unavailable; using individual page metrics', error);
                 }
                 return null;
             }
@@ -935,13 +910,12 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                     ? [options.admitOpeningSource(path, () => pageCount.promise)]
                     : [],
             );
-            await pdfjsDocumentTeardownCoordinator.waitForIdle(lifecycleKey, signal);
+            await pdfDocumentTeardownCoordinator.waitForIdle(lifecycleKey, signal);
             if (!isCurrent()) {
                 return null;
             }
-            sourceLoader.setLifecycleKey(lifecycleKey);
             const nativeGeometryRead = loadOptions?.preservePageMetrics !== true && isPathPdfSource(src) ? readGeometry() : null;
-            const document = await sourceLoader.open(src, version);
+            const document = await sourceLoader.open(src, version, revision);
             if (!document) {
                 return null;
             }
@@ -952,9 +926,6 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                     ? readGeometry()
                     : null));
             const retire = (message: string) => {
-                if (version === getRenderVersion()) {
-                    sourceLoader.clearLoadingTaskHandle();
-                }
                 destroyPdfDocument(document, message, lifecycleKey);
             };
             if (!isCurrent()) {
@@ -967,7 +938,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 (nativeGeometry && isNativeGeometryCurrent() && nativeGeometry.numPages !== document.numPages)
             ) {
                 retire('Failed to destroy PDF document after page-count rejection');
-                throw new RangeError('PDF.js returned an invalid or inconsistent page count');
+                throw new RangeError('The PDF reader returned an invalid or inconsistent page count');
             }
             try {
                 pageCount.resolve(document.numPages);
@@ -1024,7 +995,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                     }
                     await verifyNativePageGeometry(document);
                 } else {
-                    await readPdfjsPageGeometry(document, version);
+                    await readPdfPageGeometry(document, version);
                 }
             }
             if (isCurrent()) {
@@ -1084,16 +1055,9 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         }
         pageCache.cleanupAll();
         sourceLoader.cancelPendingOpen();
-        sourceLoader.abortTransport('Failed to abort PDF range transport');
-
         if (document) {
-            sourceLoader.clearLoadingTaskHandle();
             destroyPdfDocument(document, 'Failed to destroy PDF document');
-        } else {
-            sourceLoader.destroyLoadingTask('PDF loading task destroy rejected', 'Failed to destroy PDF loading task', 'warn');
         }
-
-        sourceLoader.revokeObjectUrl();
 
         numPages.value = 0;
         resetLoadMetadata();
@@ -1189,7 +1153,6 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             }
             if (!began) {
                 // Every view's surface lost its generation: this source is stale.
-                // Keep its PDF.js proxy out rather than open a document nobody shows.
                 settlePdfSourceJob(job, {status: 'superseded'});
                 return;
             }
@@ -1387,7 +1350,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
     }
 
     // Runs after every view that stopped being active has cancelled its work:
-    // PDF.js must not clean up while a render is running.
+    // release prepared pages only after outstanding renders settle.
     function cleanupInactiveDocumentCaches(document: IPdfDocument | null, transitionGeneration: number) {
         if (
             document === null ||

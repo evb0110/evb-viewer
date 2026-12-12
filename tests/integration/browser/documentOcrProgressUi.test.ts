@@ -11,7 +11,17 @@ import {getOcrModelDownloadUrl, OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA
 import {lifecycle, openPdfFromChooser, readDownloadBytes} from './documentLifecycleTestHelpers';
 
 async function openOcrEngineFixture(page: Page) {
-    const [entryBundle, ocrWorkerBundle] = await Promise.all([
+    const worker = (entry: string) =>
+        build({
+            bundle: true,
+            entryPoints: [resolve(process.cwd(), 'app/platform/browser-api', entry)],
+            format: 'esm',
+            platform: 'browser',
+            sourcemap: false,
+            tsconfig: resolve(process.cwd(), 'tsconfig.json'),
+            write: false,
+        });
+    const [entryBundle, ocrWorkerBundle, pageWorkerBundle] = await Promise.all([
         build({
             bundle: true,
             format: 'esm',
@@ -19,11 +29,11 @@ async function openOcrEngineFixture(page: Page) {
             sourcemap: false,
             stdin: {
                 contents: [
-                    "import {getPdfjsLib} from '@app/platform/browser-api/browserPdfjsDocumentInit';",
+                    "import {loadBrowserPdfDocument} from '@app/platform/browser-api/loadBrowserPdfDocument';",
                     "import {renderBrowserOcrRaster} from '@app/platform/browser-api/browserOcrRaster';",
                     "import {runBrowserOcrEngine} from '@app/platform/browser-api/browserOcrEngineClient';",
                     "import {ensureBrowserOcrModel} from '@app/platform/browser-api/browserOcrModels';",
-                    'Reflect.set(window, "__evbOcrEngineTestApi", {getPdfjsLib, renderBrowserOcrRaster, runBrowserOcrEngine, ensureBrowserOcrModel});',
+                    'Reflect.set(window, "__evbOcrEngineTestApi", {loadBrowserPdfDocument, renderBrowserOcrRaster, runBrowserOcrEngine, ensureBrowserOcrModel});',
                 ].join('\n'),
                 loader: 'ts',
                 resolveDir: process.cwd(),
@@ -31,15 +41,8 @@ async function openOcrEngineFixture(page: Page) {
             tsconfig: resolve(process.cwd(), 'tsconfig.json'),
             write: false,
         }),
-        build({
-            bundle: true,
-            entryPoints: [resolve(process.cwd(), 'app/platform/browser-api/browserOcrEngine.worker.ts')],
-            format: 'esm',
-            platform: 'browser',
-            sourcemap: false,
-            tsconfig: resolve(process.cwd(), 'tsconfig.json'),
-            write: false,
-        }),
+        worker('browserOcrEngine.worker.ts'),
+        worker('browserPageOps.worker.ts'),
     ]);
     const url = `${lifecycle.origin}/__ocr-engine`;
     await page.route(url, (route) =>
@@ -59,6 +62,9 @@ async function openOcrEngineFixture(page: Page) {
             contentType: 'text/javascript',
             body: ocrWorkerBundle.outputFiles[0]!.text,
         }),
+    );
+    await page.route(`${lifecycle.origin}/browserPageOps.worker.ts`, (route) =>
+        route.fulfill({contentType: 'text/javascript', body: pageWorkerBundle.outputFiles[0]!.text}),
     );
     await page.goto(url, {waitUntil: 'domcontentloaded'});
     await page.waitForFunction(() => Boolean(Reflect.get(window, '__evbOcrEngineTestApi')));
@@ -216,16 +222,11 @@ describe('browser OCR progress', () => {
             await openOcrEngineFixture(page);
             const outputs = await page.evaluate(
                 async ({renderDpi, balancedPass, poorScanPass}) => {
-                    const {getPdfjsLib, renderBrowserOcrRaster, runBrowserOcrEngine, ensureBrowserOcrModel} = Reflect.get(
+                    const {loadBrowserPdfDocument, renderBrowserOcrRaster, runBrowserOcrEngine, ensureBrowserOcrModel} = Reflect.get(
                         window,
                         '__evbOcrEngineTestApi',
                     ) as {
-                        getPdfjsLib: () => Promise<{
-                            getDocument: (options: {data: Uint8Array}) => {
-                                promise: Promise<{getPage: (pageNumber: number) => Promise<unknown>}>;
-                                destroy: () => Promise<void>;
-                            };
-                        }>;
+                        loadBrowserPdfDocument: typeof import('@app/platform/browser-api/loadBrowserPdfDocument').loadBrowserPdfDocument;
                         renderBrowserOcrRaster: (pageSource: unknown, targetDpi: number, signal: AbortSignal) => Promise<{image: unknown}>;
                         runBrowserOcrEngine: (
                             request: {image: unknown; passes: unknown[]},
@@ -235,11 +236,9 @@ describe('browser OCR progress', () => {
                     };
                     const signal = new AbortController().signal;
                     await ensureBrowserOcrModel('eng', {signal});
-                    const lib = await getPdfjsLib();
-                    const task = lib.getDocument({data: new Uint8Array(await (await fetch('/ocr-pixels.pdf')).arrayBuffer())});
+                    const pdf = await loadBrowserPdfDocument(await (await fetch('/ocr-pixels.pdf')).blob(), {signal});
                     const output: string[] = [];
                     try {
-                        const pdf = await task.promise;
                         const source = await pdf.getPage(1);
                         for (let index = 0; index < 4; index += 1) {
                             const originalCanvas = globalThis.OffscreenCanvas;
@@ -263,7 +262,7 @@ describe('browser OCR progress', () => {
                         }
                         return output;
                     } finally {
-                        await task.destroy();
+                        await pdf.loadingTask.destroy();
                     }
                 },
                 {

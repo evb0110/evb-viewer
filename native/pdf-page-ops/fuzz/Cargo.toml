@@ -13,6 +13,9 @@ evb-pdf-page-ops = { path = ".." }
 
 [workspace]
 
+[patch.crates-io]
+zune-jpeg = { path = "../../jpeg-decoder-compat" }
+
 [[bin]]
 name = "xref-table"
 path = "fuzz_targets/xref_table.rs"

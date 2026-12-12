@@ -3,6 +3,7 @@ import type {IPdfTextPreviewItem} from '@app/modules/pdf-viewer/engine/annotatio
 import {pdfAnnotationRefKey} from '@app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity';
 import type {IPdfDocumentTransition, TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
 import {BrowserLogger} from '@app/utils/browserLogger';
+import {PDF_SELECTABLE_TEXT_OPTIONS} from '@pdf-core/pdfPageText';
 import type {IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes';
 import {pageIndexToPageNumber, requirePageIndex} from '@contracts/pageNumbers';
 
@@ -52,10 +53,7 @@ export async function deriveSelectedTextForParsedHighlights({
                 return false;
             }
             const pageViewport = lease.page.getViewport({scale: 1});
-            const textContent = await lease.page.getTextContent({
-                includeMarkedContent: true,
-                disableNormalization: true,
-            });
+            const textContent = await lease.page.getTextContent(PDF_SELECTABLE_TEXT_OPTIONS);
             if (signal?.aborted || !transition.isCurrent()) {
                 stale = true;
                 return false;

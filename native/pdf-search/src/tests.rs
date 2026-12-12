@@ -24,19 +24,29 @@ impl Seek for SpyReader {
     }
 }
 
-fn push_page_record(buf: &mut Vec<u8>, page_number: u32, text: Option<&str>) {
+fn push_raw_page_record(buf: &mut Vec<u8>, page_number: u32, flags: u32, payload: &[u8]) {
     buf.extend_from_slice(&page_number.to_le_bytes());
+    buf.extend_from_slice(&flags.to_le_bytes());
+    buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    buf.extend_from_slice(payload);
+}
+
+fn push_page_record(buf: &mut Vec<u8>, page_number: u32, text: Option<&str>) {
     match text {
         Some(text) => {
-            buf.extend_from_slice(&PAGE_RECORD_FLAG_TEXT.to_le_bytes());
-            buf.extend_from_slice(&(text.len() as u32).to_le_bytes());
-            buf.extend_from_slice(text.as_bytes());
+            push_raw_page_record(buf, page_number, PAGE_RECORD_FLAG_TEXT, text.as_bytes())
         }
-        None => {
-            buf.extend_from_slice(&PAGE_RECORD_FLAG_OVER_BUDGET.to_le_bytes());
-            buf.extend_from_slice(&0u32.to_le_bytes());
-        }
+        None => push_raw_page_record(buf, page_number, PAGE_RECORD_FLAG_OVER_BUDGET, &[]),
     }
+}
+
+fn push_incomplete_page_record(buf: &mut Vec<u8>, page_number: u32, text: &str) {
+    push_raw_page_record(
+        buf,
+        page_number,
+        PAGE_RECORD_FLAG_INCOMPLETE_TEXT,
+        text.as_bytes(),
+    );
 }
 
 fn encode_pages(pages: &[(u32, &str)]) -> Vec<u8> {
@@ -172,6 +182,7 @@ fn serialized_index_reads_back_for_its_revision_only() {
             pages_scanned: 4,
             pages_written: 2,
             truncated: false,
+            incomplete_text: false,
             missing_text_page_sample: vec![2, 3],
         }
     );
@@ -263,6 +274,7 @@ fn one_byte_cache_is_current_but_unknown_flags_are_stale() {
             pages_scanned: 1,
             pages_written: 1,
             truncated: false,
+            incomplete_text: false,
             missing_text_page_sample: vec![],
         }
     );
@@ -271,7 +283,39 @@ fn one_byte_cache_is_current_but_unknown_flags_are_stale() {
         [(1, 0, 1)]
     );
 
-    bytes[16..20].copy_from_slice(&2u32.to_le_bytes());
+    for (flags, truncated, incomplete_text) in [
+        (0u32, false, false),
+        (FLAG_TRUNCATED, true, false),
+        (FLAG_INCOMPLETE_TEXT, false, true),
+        (FLAG_TRUNCATED | FLAG_INCOMPLETE_TEXT, true, true),
+    ] {
+        let mut candidate = bytes.clone();
+        candidate[16..20].copy_from_slice(&flags.to_le_bytes());
+        let loaded = load_index_bytes(&candidate, REVISION)
+            .unwrap()
+            .expect("known flags stay readable");
+        let coverage = loaded.coverage();
+        assert_eq!(
+            (coverage.truncated, coverage.incomplete_text),
+            (truncated, incomplete_text)
+        );
+        let json = serde_json::to_value(&coverage).unwrap();
+        assert_eq!(json.get("incompleteText").is_some(), incomplete_text);
+        if incomplete_text {
+            assert_eq!(json["incompleteText"], true);
+        }
+    }
+
+    for unknown_flags in [4u32, 7, u32::MAX] {
+        bytes[16..20].copy_from_slice(&unknown_flags.to_le_bytes());
+        assert!(
+            load_index_bytes(&bytes, REVISION).unwrap().is_none(),
+            "unknown header flags {unknown_flags}"
+        );
+    }
+
+    bytes[16..20].copy_from_slice(&FLAG_INCOMPLETE_TEXT.to_le_bytes());
+    bytes[28..32].copy_from_slice(&1u32.to_le_bytes());
     assert!(load_index_bytes(&bytes, REVISION).unwrap().is_none());
 }
 
@@ -307,6 +351,7 @@ fn truncated_cache_remains_current_and_preserves_coverage() {
             pages_scanned: 1,
             pages_written: 1,
             truncated: true,
+            incomplete_text: false,
             missing_text_page_sample: vec![],
         }
     );
@@ -430,6 +475,7 @@ fn a_page_over_the_budget_ends_the_index_as_truncated() {
                 pages_scanned: 1,
                 pages_written: 1,
                 truncated: true,
+                incomplete_text: false,
                 missing_text_page_sample: vec![],
             }
         );
@@ -450,11 +496,34 @@ fn an_input_page_rejects_malformed_over_budget_records() {
     push_page_record(&mut trailing_after_over_budget, 1, None);
     push_page_record(&mut trailing_after_over_budget, 2, Some("a"));
 
-    // Unknown flags
+    // Unknown flags (including combining overBudget and incompleteText)
+    let mut combined_flags = Vec::new();
+    push_raw_page_record(
+        &mut combined_flags,
+        1,
+        PAGE_RECORD_FLAG_OVER_BUDGET | PAGE_RECORD_FLAG_INCOMPLETE_TEXT,
+        &[],
+    );
     let mut unknown_flags = Vec::new();
-    unknown_flags.extend_from_slice(&1u32.to_le_bytes());
-    unknown_flags.extend_from_slice(&2u32.to_le_bytes());
-    unknown_flags.extend_from_slice(&0u32.to_le_bytes());
+    push_raw_page_record(&mut unknown_flags, 1, 4, &[]);
+
+    // Invalid UTF-8 on an incomplete-text record
+    let mut invalid_utf8_incomplete = Vec::new();
+    push_raw_page_record(
+        &mut invalid_utf8_incomplete,
+        1,
+        PAGE_RECORD_FLAG_INCOMPLETE_TEXT,
+        &[0xff],
+    );
+
+    // Out-of-order and post-overBudget incomplete-text records
+    let mut out_of_order_incomplete = Vec::new();
+    push_incomplete_page_record(&mut out_of_order_incomplete, 2, "b");
+    push_incomplete_page_record(&mut out_of_order_incomplete, 1, "a");
+
+    let mut trailing_incomplete_after_over_budget = Vec::new();
+    push_page_record(&mut trailing_incomplete_after_over_budget, 1, None);
+    push_incomplete_page_record(&mut trailing_incomplete_after_over_budget, 2, "a");
 
     // Truncated header
     let truncated_header = vec![1, 0, 0, 0];
@@ -462,7 +531,11 @@ fn an_input_page_rejects_malformed_over_budget_records() {
     for payload in [
         non_empty_over_budget,
         trailing_after_over_budget,
+        combined_flags,
         unknown_flags,
+        invalid_utf8_incomplete,
+        out_of_order_incomplete,
+        trailing_incomplete_after_over_budget,
         truncated_header,
     ] {
         let error = read_binary_pages(&payload, None, REVISION, TextBudget::default())
@@ -1191,4 +1264,81 @@ fn wasm_request_round_trips_index_stat_search_provisional_and_match_page() {
     assert_eq!(match_out["matchCount"], 2);
     assert_eq!(match_out["truncated"], false);
     assert_eq!(match_out["matches"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn incomplete_pages_retain_verified_hits_and_coverage_across_all_index_paths() {
+    use serde_json::{json, Value};
+
+    // Enough room for "needle" three times. A later oversized or absent
+    // record must not claim a partial extraction on a page we never admitted.
+    let budget = TextBudget { page: 8, total: 18 };
+    let verify =
+        |pages: &[(u32, &str)], scanned: u32, incomplete: bool, hits: &[u32], absent: &[u32]| {
+            let mut payload = Vec::new();
+            for (i, &(flag, text)) in pages.iter().enumerate() {
+                push_raw_page_record(&mut payload, i as u32 + 1, flag, text.as_bytes());
+            }
+            let count = pages.len() as u32;
+            let index = read_binary_pages(&payload, Some(count), REVISION, budget).unwrap();
+            let bytes = serialize_index(&index, REVISION).unwrap();
+            let mut loaded = load_index_bytes(&bytes, REVISION).unwrap().unwrap();
+            let expected = Coverage {
+                page_count: count,
+                pages_scanned: scanned,
+                pages_written: hits.len() as u32,
+                truncated: scanned < count,
+                incomplete_text: incomplete,
+                missing_text_page_sample: absent.to_vec(),
+            };
+            assert_eq!(loaded.coverage(), expected);
+            let found = search_index(&mut loaded, &options("needle")).unwrap();
+            assert_eq!(
+                offsets(&found),
+                hits.iter().map(|&page| (page, 0, 6)).collect::<Vec<_>>()
+            );
+
+            let run =
+                |header, data: &[u8]| handle_wasm_request(&encode_request(&header, data)).unwrap();
+            let json_op =
+                |header, data: &[u8]| serde_json::from_slice::<Value>(&run(header, data)).unwrap();
+            let mut request = json!({
+                "op": "index", "documentRevision": REVISION, "pageCount": count,
+                "maxPageTextBytes": budget.page, "maxTotalTextBytes": budget.total,
+            });
+            let built = run(request.clone(), &payload);
+            let end = 4 + u32::from_le_bytes(built[..4].try_into().unwrap()) as usize;
+            assert_eq!(&built[end..], &bytes);
+            let coverage: Value = serde_json::from_slice(&built[4..end]).unwrap();
+            assert_eq!(coverage, json!(expected));
+            assert_eq!(
+                coverage.get("incompleteText"),
+                incomplete.then_some(&Value::Bool(true))
+            );
+            assert_eq!(
+                json_op(json!({"op":"stat", "documentRevision":REVISION}), &bytes),
+                coverage
+            );
+            let cached = json_op(
+                json!({"op":"search","documentRevision":REVISION, "query":"needle"}),
+                &bytes,
+            );
+            assert_eq!(cached["coverage"], coverage);
+            request["op"] = json!("searchPages");
+            request["query"] = json!("needle");
+            assert_eq!(json_op(request, &payload), cached);
+        };
+
+    let hit = (PAGE_RECORD_FLAG_TEXT, "needle");
+    let mixed = (PAGE_RECORD_FLAG_INCOMPLETE_TEXT, "needle");
+    let missing = (PAGE_RECORD_FLAG_INCOMPLETE_TEXT, "");
+    let oversized = (PAGE_RECORD_FLAG_INCOMPLETE_TEXT, "nine char");
+    let over_budget = (PAGE_RECORD_FLAG_OVER_BUDGET, "");
+    verify(&[missing], 1, true, &[], &[1]);
+    verify(&[hit, mixed, missing, hit], 4, true, &[1, 2, 4], &[3]);
+    verify(&[mixed, over_budget], 1, true, &[1], &[]);
+    verify(&[hit, oversized, missing], 1, false, &[1], &[]);
+    verify(&[hit, hit, hit, mixed], 3, false, &[1, 2, 3], &[]);
+    verify(&[hit, hit, hit, hit, missing], 3, false, &[1, 2, 3], &[]);
+    verify(&[mixed, hit, hit, hit], 3, true, &[1, 2, 3], &[]);
 }

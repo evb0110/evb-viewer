@@ -74,8 +74,7 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
     const viewerCurrentPage = computed(() => viewportSessionRef.value?.currentPage.value ?? 1);
     const viewerEffectiveScale = computed(() => viewportSessionRef.value?.scale.effectiveScale.value ?? 1);
 
-    // Every viewer of a document shows the one PDF.js document its host
-    // keeps; this viewer presents it on its own surface.
+    // All views share the host's document and paint to separate surfaces.
     const pdfDocumentSessionSlot = inject(pdfDocumentSessionSlotKey, null);
     if (!pdfDocumentSessionSlot) {
         throw new Error('PdfViewer needs the PDF document session slot of its document (pdfDocumentSessionSlotKey).');

@@ -2,6 +2,19 @@ import {type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentit
 import {getErrorMessage} from '@app/utils/error';
 import {encodeOcrTextVisibilityTail} from '@contracts/pdfOcrTextVisibility';
 import {
+    PDF_PAGE_IMAGE_REPORT_SCHEMA,
+    PDF_PAGE_IMAGE_REQUEST_SCHEMA,
+    PDF_PAGE_IMAGE_RESULT_SCHEMA,
+    PDF_VIEWER_SLICE_MAX_BYTES,
+    type TPdfPageTileRequest,
+} from '@contracts/pdfPageImage';
+import {
+    isMatchingPdfViewerDataResult,
+    PDF_VIEWER_DATA_MAX_JSON_BYTES,
+    PDF_VIEWER_DATA_SCHEMA,
+    PDF_VIEWER_QUERY_SCHEMA,
+} from '@contracts/pdfViewerData';
+import {
     BYTES_HEADER,
     INSTRUCTED_REQUEST_HEADER,
     REPORTED_HEADER,
@@ -27,7 +40,7 @@ import {
 } from '@contracts/browserPageOpsWorker';
 import {decodeBrowserPdfCatalog} from '@contracts/browserPdfCatalog';
 import {isRecord} from '@contracts/runtimeGuards';
-import {resolvePdfjsPageCropStatus, type IPdfjsRectBox, type TPdfjsPageCropStatus} from '@pdf-core/pdfjsPageText';
+import {resolvePdfPageCropStatus, type IPdfRectBox, type TPdfPageCropStatus} from '@pdf-core/pdfPageText';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {
     blobSource,
@@ -35,6 +48,8 @@ import {
     createSyncBlobSource,
     createWasmFailure,
     createWasmLoadFailure,
+    discardPdfPageOpsWasm,
+    PAGE_OPS_SLICE_RETAIN_BYTES,
     loadPdfPageOpsWasm,
     runFileRequest,
     toWasmU32,
@@ -44,7 +59,16 @@ import {
     type IPageStructureFiles,
     type IPdfPageOpsWasmExports,
 } from '@app/platform/browser/pdfPageEngine';
+import {loadPdfTileWasm} from '@app/platform/browser-api/loadPdfTileWasm';
 import {runBrowserDecryptFileWasm} from '@app/platform/browser-api/runBrowserDecryptFileWasm';
+import {isWasmRuntimeError} from '@wasm-runtime/nativeWasmTool';
+import {
+    decodePdfViewerSliceResponse,
+    encodePdfViewerSliceOptions,
+    renderPdfPageTile,
+    openPdfPageTileSession,
+    type IPdfPageTileSession,
+} from '@wasm-runtime/pdfPageTile';
 import * as v from 'valibot';
 export {isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 
@@ -77,6 +101,7 @@ type TBrowserPageOpsWasmRequestType = keyof IBrowserPageOpsWasmRequestMap;
 type TFileReadType =
     | 'getPageGeometry'
     | 'readPageSizes'
+    | 'readPageDisplayList'
     | 'appendAdmission'
     | 'parseAnnotations'
     | 'readCatalog'
@@ -95,6 +120,8 @@ type TByteRequestType = Exclude<
     | 'renderScanCleanupRaster'
     | 'extractMrcLayer'
     | 'extractMrcDecoded'
+    | 'decodePageImage'
+    | 'readViewerData'
 >;
 
 type TBrowserPageOpsWasmRequest = {
@@ -214,19 +241,19 @@ function buildWasmRequest(request: TBrowserPageOpsWasmRequest): Uint8Array<Array
     }
 }
 
-function readJsonResult(output: Uint8Array) {
+function readJsonResult(output: Uint8Array, maxBytes?: number): {ok: true; value: unknown} | {ok: false} {
     if (output.byteLength < BYTES_HEADER.bytes) {
-        return null;
+        return {ok: false};
     }
     const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
     const dataLength = view.getUint32(BYTES_HEADER.dataLength, true);
-    if (dataLength !== output.byteLength - BYTES_HEADER.bytes) {
-        return null;
+    if (dataLength !== output.byteLength - BYTES_HEADER.bytes || (maxBytes !== undefined && dataLength > maxBytes)) {
+        return {ok: false};
     }
     try {
-        return JSON.parse(new TextDecoder().decode(output.slice(BYTES_HEADER.bytes))) as unknown;
+        return {ok: true, value: JSON.parse(new TextDecoder().decode(output.subarray(BYTES_HEADER.bytes))) as unknown};
     } catch {
-        return null;
+        return {ok: false};
     }
 }
 
@@ -328,11 +355,21 @@ function parseWasmOutput<K extends TBrowserPageOpsWasmRequestType>(type: K, outp
         type === 'sha256SourceFile' ||
         type === 'inspectScanCleanupPdf'
     ) {
-        const parsed =
-            kind === RESPONSE_JSON
-                ? v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS[type], readJsonResult(output), {abortEarly: true})
-                : null;
+        const json = kind === RESPONSE_JSON ? readJsonResult(output) : null;
+        const parsed = json?.ok ? v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS[type], json.value, {abortEarly: true}) : null;
         return parsed?.success && !isBrowserPageOpsWasmFailure(parsed.output) ? (parsed.output as IBrowserPageOpsWasmResultMap[K]) : null;
+    }
+
+    if (type === 'readPageDisplayList') {
+        if (kind !== RESPONSE_JSON) {
+            return null;
+        }
+        const json = readJsonResult(output);
+        if (!json.ok) {
+            return null;
+        }
+        const parsed = v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageDisplayList, {commands: json.value}, {abortEarly: true});
+        return parsed.success && !isBrowserPageOpsWasmFailure(parsed.output) ? (parsed.output as IBrowserPageOpsWasmResultMap[K]) : null;
     }
 
     if (isReportedWriterType(type)) {
@@ -343,12 +380,15 @@ function parseWasmOutput<K extends TBrowserPageOpsWasmRequestType>(type: K, outp
         if (kind !== RESPONSE_JSON) {
             return null;
         }
-        const value: unknown = readJsonResult(output);
+        const json = readJsonResult(output);
+        if (!json.ok) {
+            return null;
+        }
         if (type === 'readCatalog') {
-            const parsed = v.safeParse(wasmCatalogResultSchema, value, {abortEarly: true});
+            const parsed = v.safeParse(wasmCatalogResultSchema, json.value, {abortEarly: true});
             return parsed.success ? (parsed.output as IBrowserPageOpsWasmResultMap[K]) : null;
         }
-        const parsed = v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.conformance, value, {abortEarly: true});
+        const parsed = v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.conformance, json.value, {abortEarly: true});
         return parsed.success ? (parsed.output as IBrowserPageOpsWasmResultMap[K]) : null;
     }
 
@@ -412,15 +452,19 @@ async function runBoundedSinkFileRequest(
     }
     const {maxBytes} = request;
     const reader = new FileReaderSync();
-    let written = new Uint8Array(Math.min(LAYER_SINK_INITIAL_BYTES, maxBytes));
+    let written: Uint8Array<ArrayBuffer> = new Uint8Array(0);
     let writtenLength = 0;
     const write = (bytes: Uint8Array, at: number) => {
+        if (!Number.isSafeInteger(at) || at < 0) {
+            throw new Error(`The ${request.label} wrote to an invalid offset`);
+        }
         const end = at + bytes.byteLength;
         if (end > maxBytes) {
             throw new Error(`The ${request.label} exceeds its budget`);
         }
         if (end > written.byteLength) {
-            const grown = new Uint8Array(Math.min(maxBytes, Math.max(end, written.byteLength * 2)));
+            const target = written.byteLength === 0 ? LAYER_SINK_INITIAL_BYTES : written.byteLength * 2;
+            const grown = new Uint8Array(Math.min(maxBytes, Math.max(end, target)));
             grown.set(written.subarray(0, writtenLength));
             written = grown;
         }
@@ -563,10 +607,244 @@ async function runExtractMrcDecodedFile(tool: IPdfPageOpsWasmExports, payload: I
     );
 }
 
+const VIEWER_SLICE_MAX_RESPONSE_BYTES = PDF_VIEWER_SLICE_MAX_BYTES + BYTES_HEADER.bytes;
+
+// A worker owns at most one prepared page. The id belongs to a single
+// immutable render, so only its transfer dimensions and matrix can vary.
+interface ITileRender {
+    id: number;
+    session?: IPdfPageTileSession;
+}
+let activeTileRender: ITileRender | undefined;
+
+export function releaseTileRender(id?: number) {
+    if (id === undefined || id === activeTileRender?.id) {
+        activeTileRender?.session?.close();
+        activeTileRender = undefined;
+    }
+}
+
+/**
+ * Renders one PDF page tile by reading its single-page slice with `readViewerSlice` (op 55)
+ * over positional Blob ranges and no sink, then lazily loading `evb-pdf-tile.wasm` to paint
+ * straight-alpha RGBA8 pixels.
+ */
+async function runRenderPageTileFile(
+    tool: IPdfPageOpsWasmExports,
+    source: Blob,
+    request: TPdfPageTileRequest,
+    render?: ITileRender,
+): Promise<IBrowserPageOpsWasmResultMap['decodePageImage'] | IBrowserPageOpsWasmFailure> {
+    const {FileReaderSync} = globalThis as {FileReaderSync?: new () => {readAsArrayBuffer(blob: Blob): ArrayBuffer}};
+    if (!FileReaderSync) {
+        return createWasmFailure('invalid-request', 'A range-backed page tile render requires FileReaderSync inside a worker');
+    }
+    let tail: Uint8Array;
+    try {
+        tail = encodePdfViewerSliceOptions(request);
+    } catch (error) {
+        return createWasmFailure('invalid-request', error instanceof Error ? getErrorMessage(error) : 'Invalid page tile request');
+    }
+    const files: IPageStructureFiles = {
+        sources: [createSyncBlobSource(source, new FileReaderSync())],
+        sink: NO_SINK,
+        copy: () => Promise.reject(new Error('A read copies nothing')),
+    };
+    const output = await withOpenFiles(files, async () =>
+        runFileRequest(tool, {
+            operation: OPERATION_CODES.readViewerSlice,
+            sourceCount: 1,
+            afterPage: 0,
+            pages: [request.pageNumber],
+            payload: tail,
+        }),
+    );
+    if (tool.memory.buffer.byteLength > PAGE_OPS_SLICE_RETAIN_BYTES) {
+        discardPdfPageOpsWasm(tool);
+    }
+    if (isBrowserPageOpsWasmFailure(output)) {
+        return output;
+    }
+    if (output.byteLength > VIEWER_SLICE_MAX_RESPONSE_BYTES) {
+        return createWasmFailure('too-large', 'Viewer slice response exceeded size limit');
+    }
+    let slice: Uint8Array;
+    try {
+        slice = decodePdfViewerSliceResponse(output);
+    } catch {
+        return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+    }
+    if (slice.byteLength > PDF_VIEWER_SLICE_MAX_BYTES) {
+        return createWasmFailure('too-large', 'Viewer slice exceeded size limit');
+    }
+    let tileModule: WebAssembly.Module;
+    try {
+        tileModule = await loadPdfTileWasm();
+    } catch (error) {
+        return createWasmFailure(
+            error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'io',
+            `The browser PDF tile renderer could not be loaded: ${getErrorMessage(error)}`,
+        );
+    }
+    return paintRegion(request, () => {
+        // A release can arrive while the tile module is loading.
+        if (!render || activeTileRender !== render) {
+            return renderPdfPageTile(tileModule, slice, request);
+        }
+        render.session = openPdfPageTileSession(tileModule, slice);
+        return render.session.render(request);
+    });
+}
+
+function paintRegion(request: TPdfPageTileRequest, paint: () => Uint8Array<ArrayBuffer>) {
+    let pixels: Uint8Array<ArrayBuffer>;
+    try {
+        pixels = paint();
+    } catch (error) {
+        return createWasmFailure(
+            isWasmRuntimeError(error) ? 'too-large' : 'native-failure',
+            `Page tile rendering failed: ${getErrorMessage(error)}`,
+        );
+    }
+    const expectedBytes = request.width * request.height * 4;
+    if (!(pixels instanceof Uint8Array) || pixels.byteLength !== expectedBytes) {
+        return createWasmFailure('invalid-request', 'Page tile renderer returned malformed output');
+    }
+    const parsedResult = v.safeParse(PDF_PAGE_IMAGE_RESULT_SCHEMA, {pixels: toTransferableUint8Array(pixels)}, {abortEarly: true});
+    return parsedResult.success
+        ? parsedResult.output
+        : createWasmFailure('invalid-request', 'Page tile renderer returned malformed output');
+}
+
+/**
+ * Decodes one page `/Image` XObject with `decodePageImageFile` (op 53), streaming straight-alpha RGBA8 pixels
+ * into a sink bounded to the request's exact `width * height * 4` byte budget, or renders a page tile via
+ * `readViewerSlice` (op 55) and `evb-pdf-tile.wasm`.
+ */
+async function runDecodePageImageFile(
+    payload: IBrowserPageOpsWasmRequestMap['decodePageImage'],
+    beforeRun?: () => Promise<void>,
+    observeIdentity?: TObserveWasmIdentity,
+    renderId?: number,
+): Promise<IBrowserPageOpsWasmResultMap['decodePageImage'] | IBrowserPageOpsWasmFailure> {
+    const parsedRequest = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, payload.request, {abortEarly: true});
+    if (!parsedRequest.success) {
+        return createWasmFailure('invalid-request', 'Invalid decodePageImage request');
+    }
+    const request = parsedRequest.output;
+    const session = activeTileRender?.session;
+    if (session && renderId === activeTileRender?.id && !beforeRun && !observeIdentity && !('resource' in request)) {
+        const result = paintRegion(request, () => session.render(request));
+        if (isBrowserPageOpsWasmFailure(result)) {
+            releaseTileRender();
+        }
+        return result;
+    }
+    releaseTileRender();
+    const render = renderId === undefined || 'resource' in request ? undefined : {id: renderId};
+    activeTileRender = render;
+    let tool: IPdfPageOpsWasmExports;
+    try {
+        tool = await loadPdfPageOpsWasm(observeIdentity);
+    } catch (error) {
+        return createWasmLoadFailure(error);
+    }
+    await beforeRun?.();
+    if (!('resource' in request)) {
+        const result = await runRenderPageTileFile(tool, payload.source, request, render);
+        if (isBrowserPageOpsWasmFailure(result) && render === activeTileRender) {
+            releaseTileRender();
+        }
+        return result;
+    }
+    const {pageNumber, resource, width, height} = request;
+    const maxPixels = width * height;
+    const expectedBytes = maxPixels * 4;
+    const result = await runBoundedSinkFileRequest(tool, {
+        operation: OPERATION_CODES.decodePageImageFile,
+        source: payload.source,
+        tail: new TextEncoder().encode(JSON.stringify({pageNumber, resource, maxPixels})),
+        maxBytes: expectedBytes,
+        label: 'decoded page image',
+    });
+    if (isBrowserPageOpsWasmFailure(result)) {
+        return result;
+    }
+    const malformed = () => createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+    const parsedReport = v.safeParse(PDF_PAGE_IMAGE_REPORT_SCHEMA, result.report, {abortEarly: true});
+    if (!parsedReport.success) {
+        return malformed();
+    }
+    const report = parsedReport.output;
+    if (report.status === 'unsupported') {
+        return result.data.byteLength === 0 ? {pixels: null} : malformed();
+    }
+    if (
+        report.width !== width ||
+        report.height !== height ||
+        report.byteLength !== expectedBytes ||
+        result.data.byteLength !== expectedBytes
+    ) {
+        return malformed();
+    }
+    const parsedResult = v.safeParse(PDF_PAGE_IMAGE_RESULT_SCHEMA, {pixels: result.data}, {abortEarly: true});
+    return parsedResult.success ? parsedResult.output : malformed();
+}
+
 const rejectReadSink = () => {
     throw new Error('A read writes nothing');
 };
 const NO_SINK = {write: rejectReadSink, read: rejectReadSink};
+
+/**
+ * Reads one viewer metadata or text query with `readViewerData` (op 54), reading `payload.source` by bounded
+ * `FileReaderSync` ranges and bounding the JSON reply to `PDF_VIEWER_DATA_MAX_JSON_BYTES`.
+ */
+async function runReadViewerData(
+    tool: IPdfPageOpsWasmExports,
+    payload: IBrowserPageOpsWasmRequestMap['readViewerData'],
+): Promise<IBrowserPageOpsWasmResultMap['readViewerData'] | IBrowserPageOpsWasmFailure> {
+    const parsedQuery = v.safeParse(PDF_VIEWER_QUERY_SCHEMA, payload.query, {abortEarly: true});
+    if (!parsedQuery.success) {
+        return createWasmFailure('invalid-request', 'Invalid readViewerData query');
+    }
+    const {FileReaderSync} = globalThis as {FileReaderSync?: new () => {readAsArrayBuffer(blob: Blob): ArrayBuffer}};
+    if (!FileReaderSync) {
+        return createWasmFailure('invalid-request', 'A range-backed viewer data read requires FileReaderSync inside a worker');
+    }
+    const files: IPageStructureFiles = {
+        sources: [createSyncBlobSource(payload.source, new FileReaderSync())],
+        sink: NO_SINK,
+        copy: () => Promise.reject(new Error('A read copies nothing')),
+    };
+    const output = await withOpenFiles(files, async () =>
+        runFileRequest(tool, {
+            operation: OPERATION_CODES.readViewerData,
+            sourceCount: 1,
+            payload: new TextEncoder().encode(JSON.stringify(parsedQuery.output)),
+        }),
+    );
+    if (isBrowserPageOpsWasmFailure(output)) {
+        return output;
+    }
+    const malformed = () => createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+    if (output.byteLength < BYTES_HEADER.bytes) {
+        return malformed();
+    }
+    const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
+    if (view.getUint32(BYTES_HEADER.kind, true) !== RESPONSE_JSON) {
+        return malformed();
+    }
+    const json = readJsonResult(output, PDF_VIEWER_DATA_MAX_JSON_BYTES);
+    if (!json.ok) {
+        return malformed();
+    }
+    const parsed = v.safeParse(PDF_VIEWER_DATA_SCHEMA, json.value, {abortEarly: true});
+    if (!parsed.success || !isMatchingPdfViewerDataResult(parsedQuery.output, parsed.output)) {
+        return malformed();
+    }
+    return parsed.output;
+}
 
 /** A read of one document the engine takes by range from `payload.source`, answered as the byte request was. */
 async function runFileRead<K extends TFileReadType>(tool: IPdfPageOpsWasmExports, type: K, payload: IBrowserPageOpsWasmRequestMap[K]) {
@@ -575,7 +853,7 @@ async function runFileRead<K extends TFileReadType>(tool: IPdfPageOpsWasmExports
         sink: NO_SINK,
         copy: () => Promise.reject(new Error('A read copies nothing')),
     };
-    const tail = encodeOcrTextVisibilityTail(payload);
+    const tail = type === 'ocrTextVisibility' ? encodeOcrTextVisibilityTail(payload) : undefined;
     const output = await withOpenFiles(files, async () =>
         runFileRequest(tool, {
             operation: OPERATION_CODES[type],
@@ -654,7 +932,7 @@ async function runRepairPageTree(
     };
 }
 
-function decodeSidecarBox(record: Record<string, unknown>, prefix: 'media' | 'crop'): IPdfjsRectBox | null | undefined {
+function decodeSidecarBox(record: Record<string, unknown>, prefix: 'media' | 'crop'): IPdfRectBox | null | undefined {
     const x = record[`${prefix}XPoints`];
     const y = record[`${prefix}YPoints`];
     const width = record[`${prefix}WidthPoints`];
@@ -692,7 +970,7 @@ async function runReadPageCropStatuses(
     payload: IBrowserPageOpsWasmRequestMap['readPageCropStatuses'],
 ): Promise<IBrowserPageOpsWasmResultMap['readPageCropStatuses'] | IBrowserPageOpsWasmFailure> {
     const requested = new Set(payload.pages);
-    const statuses = new Map<number, TPdfjsPageCropStatus>();
+    const statuses = new Map<number, TPdfPageCropStatus>();
     const decoder = new TextDecoder();
     let pendingLine = '';
     let sawHeader = false;
@@ -715,8 +993,7 @@ async function runReadPageCropStatuses(
             }
             const mediaBox = decodeSidecarBox(entry, 'media');
             const cropBox = decodeSidecarBox(entry, 'crop');
-            const cropStatus: TPdfjsPageCropStatus =
-                cropBox === undefined ? 'unknown' : resolvePdfjsPageCropStatus(mediaBox ?? null, cropBox);
+            const cropStatus: TPdfPageCropStatus = cropBox === undefined ? 'unknown' : resolvePdfPageCropStatus(mediaBox ?? null, cropBox);
             statuses.set(entry.pageNumber, cropStatus);
         }
     };
@@ -773,7 +1050,16 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
     payload: IBrowserPageOpsWasmRequestMap[K],
     beforeRun?: () => Promise<void>,
     observeIdentity?: TObserveWasmIdentity,
+    tileRenderId?: number,
 ): Promise<IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure> {
+    if (type === 'decodePageImage') {
+        return runDecodePageImageFile(
+            payload as IBrowserPageOpsWasmRequestMap['decodePageImage'],
+            beforeRun,
+            observeIdentity,
+            tileRenderId,
+        ) as Promise<IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure>;
+    }
     let tool: IPdfPageOpsWasmExports;
     try {
         tool = await loadPdfPageOpsWasm(observeIdentity);
@@ -785,6 +1071,7 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
     if (
         type === 'getPageGeometry' ||
         type === 'readPageSizes' ||
+        type === 'readPageDisplayList' ||
         type === 'appendAdmission' ||
         type === 'parseAnnotations' ||
         type === 'readCatalog' ||
@@ -825,6 +1112,11 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
     }
     if (type === 'extractMrcDecoded') {
         return runExtractMrcDecodedFile(tool, payload as IBrowserPageOpsWasmRequestMap['extractMrcDecoded']) as Promise<
+            IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
+        >;
+    }
+    if (type === 'readViewerData') {
+        return runReadViewerData(tool, payload as IBrowserPageOpsWasmRequestMap['readViewerData']) as Promise<
             IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
         >;
     }

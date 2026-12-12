@@ -1,17 +1,9 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import type {Ref} from 'vue';
-import {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
+import {AnnotationMode} from '@app/types/pdfDocument';
 import {isNativeCanvas2dContextLost, usePdfCanvasRenderer} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
 import {resolvePdfPagePixelGrid} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import {cast} from '@tests/helpers/cast';
-
-vi.mock('@app/services/pdfjs/runtimeLib', () => ({
-    AnnotationMode: {
-        DISABLE: 0,
-        ENABLE: 1,
-        ENABLE_FORMS: 2,
-    },
-}));
 
 const DEFAULT_VIEWPORT = {
     width: 200,

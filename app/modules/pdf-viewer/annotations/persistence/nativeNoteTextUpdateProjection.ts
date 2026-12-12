@@ -1,5 +1,5 @@
 import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import {normalizePdfJsAnnotationId, parsePdfAnnotationRef} from '@app/utils/pdfAnnotationRefs';
+import {normalizePdfAnnotationId, parsePdfAnnotationRef} from '@app/utils/pdfAnnotationRefs';
 import {parsePdfAnnotationStableKeyRef} from '@app/modules/pdf-viewer/annotations/pdf-refs/parsePdfAnnotationStableKey';
 import type {IPdfNativeFreeTextNote, IPdfNoteTextUpdate} from '@contracts/electronApiDocuments';
 import {MAX_PDF_OBJECT_GENERATION} from '@contracts/pdfAnnotationRefs';
@@ -47,7 +47,7 @@ function buildNativeNoteTextCommentLookup(comments: IAnnotationCommentSummary[])
 
     comments.forEach((comment) => {
         addCommentKey(comment.stableKey, comment);
-        const normalizedAnnotationId = normalizePdfJsAnnotationId(comment.annotationId);
+        const normalizedAnnotationId = normalizePdfAnnotationId(comment.annotationId);
         addCommentKey(normalizedAnnotationId, comment);
         if (normalizedAnnotationId) {
             addCommentKey(`ann:${comment.pageIndex}:${normalizedAnnotationId}`, comment);

@@ -137,7 +137,7 @@ describe('browser document lifecycle UI', () => {
         }
     });
 
-    it('prints nonadjacent DjVu pages from a large OPFS revision and drains a canceled range', async () => {
+    it('prints nonadjacent DjVu pages from a large OPFS revision and cancels a blocked range', async () => {
         const dir = await mkdtemp(join(tmpdir(), 'djvu-print-'));
         const context = await lifecycle.browser.newContext({viewport: {width: 1_280, height: 900}});
         try {
@@ -193,6 +193,8 @@ describe('browser document lifecycle UI', () => {
                 expect(await directories()).toEqual([...inventory, id].sort());
                 expect(await frame.count()).toBe(1);
                 expect(read.createdUrls).toHaveLength(1);
+                expect(read.pending).toBe(1);
+                expect(read.reads.length).toBeGreaterThan(0);
                 expect(read.fullReads).toBe(0);
             };
             const resume = () => page.evaluate(() => (Reflect.get(window, '__djvuPrintProbe') as IDjvuPrintProbe).resume());
@@ -238,7 +240,8 @@ describe('browser document lifecycle UI', () => {
                     expectSwatch(sheet.rgb, expected[index]!.rgb);
                 }
                 expect(success.workerStarted).toBe(1);
-                expect(success.workerTerminated).toBe(1);
+                // Successful reads return to the worker pool.
+                expect(success.pending).toBe(0);
                 expect(success.fullReads).toBe(0);
                 expect(Math.max(...success.reads)).toBeLessThanOrEqual(1_048_576);
                 await expect.poll(directories).toEqual(inventory);
@@ -269,12 +272,11 @@ describe('browser document lifecycle UI', () => {
                 await dialog.getByRole('button', {name: 'Cancel', exact: true}).click();
                 await expect.poll(() => frame.count()).toBe(0);
                 await expect.poll(async () => (await trace()).workerTerminated).toBe(1);
-                expect((await trace()).settled).toBe(false);
-                expect(await snapshotExists()).toBe(true);
-                await resume();
+                // Terminating the worker disposes the blocked synchronous read.
+                // The revision must be released without having to unblock it.
                 await expect.poll(directories).toEqual(inventory);
                 const canceled = await trace();
-                expect(canceled.settled).toBe(true);
+                expect(canceled.pending).toBe(0);
                 expect(canceled.printCalls).toEqual([]);
                 expect(canceled.workerStarted).toBe(1);
                 expect(canceled.fullReads).toBe(0);

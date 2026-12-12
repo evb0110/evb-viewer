@@ -7,10 +7,11 @@ import type {
     TScanCleanupPreviewWireResult,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type {TRequestId} from '@contracts/shared';
-import type {
-    IBrowserScanCleanupPreviewBase,
-    IBrowserScanCleanupPreviewRendering,
-    IScanCleanupPreviewPageInput,
+import {
+    renderBrowserScanCleanupWorkspacePreview,
+    type IBrowserScanCleanupPreviewBase,
+    type IBrowserScanCleanupPreviewRendering,
+    type IScanCleanupPreviewPageInput,
 } from '@app/platform/browser-api/browserScanCleanupJob';
 import type {IRendererHeavyWorkHold} from '@app/platform/browser-api/rendererHeavyWork';
 
@@ -179,7 +180,6 @@ export function createScanCleanupRendererPreview(options: IScanCleanupRendererPr
         signal: AbortSignal,
         detailBase: IBrowserScanCleanupPreviewBase | null,
     ): Promise<IBrowserScanCleanupPreviewRendering> {
-        const {renderBrowserScanCleanupWorkspacePreview} = await import('@app/platform/browser-api/browserScanCleanupJob');
         signal.throwIfAborted();
         const rendering = await runHeavy(signal, async (hold) => {
             signal.throwIfAborted();

@@ -14,6 +14,8 @@ export interface IPdfConformanceProfile {
     pdfaLevel: TPdfaLevel | null;
     hasAcroForm: boolean;
     hasXfa: boolean;
+    /** Fields other than invisible document signatures, for the XFA notice. */
+    hasAcroFormFields?: boolean | null;
     /** Catalog `/NeedsRendering` when the structural reader reported it: `null` when its value was inconclusive. */
     needsRendering?: boolean | null;
     canIncrementalSave: boolean;

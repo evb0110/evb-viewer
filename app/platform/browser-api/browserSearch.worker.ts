@@ -344,7 +344,7 @@ async function handleMatchPageBatchRequest(
 }
 
 // The worker only builds and searches text via evb-pdf-search.wasm. Page text
-// comes from the renderer's own PDF.js or DjVu.js document, so terminating this
+// comes from the renderer's own PDF or DjVu document, so terminating this
 // worker on cancel never touches a document.
 self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     if (handlePrecompiledWasmModuleMessage(event.data)) {

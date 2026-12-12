@@ -259,7 +259,7 @@ const recoverUnhandledRejectionSubsystem = createUnhandledRejectionRecovery({
 
 // Expected third-party cancellations already settle at their owning boundary.
 // Electron dialogs return canceled results, updater requests catch typed aborts,
-// and PDF.js or worker cancellations are translated from their local signals.
+// and render and worker cancellations are translated from their local signals.
 // No untyped message adapter belongs at this process-wide boundary.
 
 if (process.platform === 'darwin' && config.automation.noFocus) {

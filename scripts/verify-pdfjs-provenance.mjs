@@ -4,7 +4,6 @@ import {mkdtemp, readFile, readdir, rm, stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {basename, dirname, join, relative, resolve, sep} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {minifyPdfjsWorker} from './copy-pdfjs-assets.mjs';
 
 const projectRoot = fileURLToPath(new URL('..', import.meta.url));
 const archiveName = 'pdfjs-dist-6.3.323-f9756ac9.tgz';
@@ -93,7 +92,6 @@ const requiredFiles = [
     'wasm/openjpeg.wasm',
     'iccs/CGATS001Compat-v2-micro.icc',
 ];
-const PDFJS_DOCUMENTATION_FILE_PATTERN = /^(?:README|CHANGELOG)(?:\.[^/\\]+)?$/iu;
 const fail = (message) => {
     throw new Error(`PDF.js provenance verification failed: ${message}`);
 };
@@ -400,7 +398,8 @@ export async function verify(options = {}) {
     }
     const packageJson = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
     assert(
-        packageJson.dependencies?.['pdfjs-dist'] === dependencyKey &&
+        !packageJson.dependencies?.['pdfjs-dist'] &&
+            packageJson.devDependencies?.['pdfjs-dist'] === dependencyKey &&
             packageJson.devDependencies?.['pdfjs-dist-codex-preview'] === 'npm:pdfjs-dist@5.4.296',
         'package dependency mismatch',
     );
@@ -416,59 +415,11 @@ export async function verify(options = {}) {
             lockedPackage.includes(`tarball: ${dependencyKey}`),
         'lockfile package identity mismatch',
     );
-    assert(
-        (await readFile(join(root, receipt.evb.publicVersionStamp), 'utf8')).trim() === expectedPackage.version,
-        'public version stamp mismatch',
-    );
-    const publicWorker = await readFile(join(root, 'public/pdf/pdf.worker.min.mjs'));
-    const installedWorker = await readFile(join(root, 'node_modules/pdfjs-dist/build/pdf.worker.mjs'), 'utf8');
-    for (const marker of rangeWorkerMarkers) {
-        assert(installedWorker.includes(marker), `installed worker is missing ${marker}`);
-    }
-    assert(publicWorker.equals(Buffer.from(await minifyPdfjsWorker(installedWorker))), 'copied public worker identity mismatch');
-    async function compareTree(relativePath) {
-        const installedRoot = join(root, 'node_modules/pdfjs-dist', relativePath);
-        const publicRoot = join(root, 'public/pdf', relativePath);
-        async function collect(directory, base, files) {
-            for (const entry of await readdir(directory, {withFileTypes: true})) {
-                const full = join(directory, entry.name);
-                const name = join(base, entry.name);
-                if (entry.isDirectory()) {
-                    await collect(full, name, files);
-                } else {
-                    assert(entry.isFile(), `copied asset is not a regular file: ${relativePath}/${name}`);
-                    if (PDFJS_DOCUMENTATION_FILE_PATTERN.test(entry.name)) {
-                        continue;
-                    }
-                    files.push(name);
-                }
-            }
-        }
-        const files = [];
-        await collect(installedRoot, '', files);
-        for (const name of files) {
-            const installed = await readFile(join(installedRoot, name));
-            const copied = await readFile(join(publicRoot, name));
-            assert(
-                normalizeCopiedAsset(join(relativePath, name), installed).equals(copied),
-                `copied ${relativePath} asset mismatch: ${name}`,
-            );
-        }
-        const copiedFiles = [];
-        await collect(publicRoot, '', copiedFiles);
-        assert(copiedFiles.sort().join('\n') === files.sort().join('\n'), `copied ${relativePath} file set mismatch`);
-    }
-    for (const tree of ['cmaps', 'standard_fonts', 'wasm', 'iccs']) {
-        await compareTree(tree);
-    }
-    try {
-        const electronWorker = await readFile(join(root, 'dist-electron/pdf.worker.mjs'));
-        const installedWorker = await readFile(join(root, 'node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs'));
-        assert(electronWorker.equals(installedWorker), 'copied Electron worker identity mismatch');
-    } catch (error) {
-        if (error?.code !== 'ENOENT') {
-            throw error;
-        }
+    // Existing OCR corpus baselines and metric tests rely on these exact test fonts.
+    for (const name of ['LICENSE_LIBERATION', ...['Regular', 'Bold', 'Italic', 'BoldItalic'].map((face) => `LiberationSans-${face}.ttf`)]) {
+        const installed = await readFile(join(root, 'node_modules/pdfjs-dist/standard_fonts', name));
+        const fixture = await readFile(join(root, 'tests/fixtures/fonts/liberation-sans', name));
+        assert(normalizeCopiedAsset(join('standard_fonts', name), installed).equals(fixture), `Font fixture mismatch: ${name}`);
     }
     console.log(`PDF.js provenance verified: ${archiveName}, ${archiveEntries.length} entries, ${archiveStat.size} bytes.`);
 }

@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {coalesceMirroredRtlTextLayerItems} from '@pdf-core/pdfjsTextItems';
+import {coalesceMirroredRtlTextLayerItems} from '@pdf-core/pdfTextItems';
 
 function buildSinglePagePdf(contentStream: string, {width = 422, height = 628}: {width?: number; height?: number} = {}) {
     const encoder = new TextEncoder();

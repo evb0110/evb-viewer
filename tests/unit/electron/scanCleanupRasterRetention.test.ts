@@ -340,15 +340,15 @@ describe('scanCleanupRasterRetentionTest', () => {
             channels: 3 as const,
             whiteRgb: [255, 255, 255] as const,
         };
-        const digestForPolicy = (policy: typeof activePolicy) =>
+        let tileWasmSha256 = 'e'.repeat(64);
+        const digestForPolicy = (policy: typeof activePolicy, tileSha = tileWasmSha256) =>
             computeScanCleanupRasterRecipeDigest({
-                recipeVersion: 2,
+                recipeVersion: 3,
                 policyVersion: 2,
                 rasterProtocolVersion: 1,
-                pdfjsVersion: '5.5.207',
-                pdfjsAssetDigest: 'a'.repeat(64),
                 rasterHostBundleDigest: 'b'.repeat(64),
                 pageOpsWasmSha256: 'c'.repeat(64),
+                tileWasmSha256: tileSha,
                 paintPolicy: policy,
             });
         deps.getRasterRecipeDigest = async () => digestForPolicy(activePolicy);
@@ -392,6 +392,12 @@ describe('scanCleanupRasterRetentionTest', () => {
                 'owner-b',
             );
             expect((await retention.retainedPaths(docB, [1], 150)).size).toBe(1);
+
+            tileWasmSha256 = 'f'.repeat(64);
+            const docTileChanged = await retention.openDocument({sourcePdfPath, documentRevision: 'rev-1'}, 'owner-tile');
+            expect(docTileChanged.rasterRecipeDigest).not.toBe(docB.rasterRecipeDigest);
+            expect((await retention.retainedPaths(docTileChanged, [1], 150)).size).toBe(0);
+            await retention.release(docTileChanged, 'owner-tile');
         } finally {
             await retention.dispose();
         }

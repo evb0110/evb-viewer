@@ -802,7 +802,7 @@ fn marker_points_from_pdf_numbers(
     page_view: PdfRect,
     page_rotation: i64,
 ) -> std::result::Result<Vec<EmbeddedShapeIndexPoint>, String> {
-    if values.len() % 2 != 0 {
+    if !values.len().is_multiple_of(2) {
         return Err("Point array contains an incomplete coordinate pair".to_string());
     }
     let point_count = values.len() / 2;

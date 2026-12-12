@@ -1,0 +1,25 @@
+# Hayro and TIFF request stable zune-jpeg 0.5. Cargo cannot resolve that
+# range to a prerelease. Re-export the fixed decoder for every consumer.
+# Remove this patch when the multi-scan fixes ship in a stable release.
+[package]
+name = "zune-jpeg"
+version = "0.5.15+evb"
+publish = false
+edition = "2021"
+license = "MIT"
+
+[features]
+default = ["decoder/default"]
+std = ["decoder/std"]
+neon = ["decoder/neon"]
+x86 = ["decoder/x86"]
+log = ["decoder/log"]
+arith = ["decoder/arith"]
+portable_simd = ["decoder/portable_simd"]
+
+[dependencies.decoder]
+package = "zune-jpeg"
+version = "=0.5.16-rc4"
+git = "https://github.com/etemesi254/zune-image"
+rev = "8fa2e50c31750f50768bd2eb919f4b7fc0c9e745"
+default-features = false

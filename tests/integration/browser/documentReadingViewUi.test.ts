@@ -1,5 +1,6 @@
 import {resolve} from 'node:path';
-import {PDFDocument} from 'pdf-lib';
+import {deflateSync} from 'node:zlib';
+import {PDFDocument, PDFName, type PDFRawStream} from 'pdf-lib';
 import {describe, expect, it} from 'vitest';
 import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
 import {
@@ -9,12 +10,85 @@ import {
     collectConsoleProblems,
     keepFileChooserInterceptionEnabled,
     noteTexts,
+    openPdfFromChooser,
     readDownloadBytes,
     settleActiveOpen,
 } from './documentLifecycleTestHelpers';
 import {readReadingView, openReadingBook} from './documentReadingTestHelpers';
 
 describe('browser document lifecycle UI', () => {
+    it('paints only the scan used by each page of a book with shared image resources', async () => {
+        const pdf = await PDFDocument.create();
+        const images = pdf.context.obj({});
+        const colors: number[][] = [];
+        pdf.catalog.Pages().set(PDFName.of('Resources'), pdf.context.obj({XObject: images}));
+        function addScan(scan: PDFRawStream, color: number[]) {
+            const name = PDFName.of('Scan' + colors.length);
+            colors.push(color);
+            images.set(name, pdf.context.register(scan));
+            const sheet = pdf.addPage([500, 300]);
+            sheet.node.delete(PDFName.of('Resources'));
+            sheet.node.set(
+                PDFName.of('Contents'),
+                pdf.context.register(pdf.context.stream('q 500 0 0 300 0 0 cm ' + name.toString() + ' Do Q')),
+            );
+        }
+        // The first three scans together exceed the per-page budget. The last
+        // RGB scan also exceeds the ordinary 64 MiB per-stream limit on its own.
+        for (const {height, color} of [
+            {height: 3000, color: [180, 90, 60]},
+            {height: 3000, color: [60, 140, 200]},
+            {height: 3000, color: [80, 170, 90]},
+            {height: 5000, color: [130, 70, 190]},
+        ]) {
+            const samples = Buffer.alloc(5000 * height * 3, Buffer.from(color));
+            addScan(
+                pdf.context.stream(deflateSync(samples, {level: 1}), {
+                    Type: 'XObject',
+                    Subtype: 'Image',
+                    Width: 5000,
+                    Height: height,
+                    ColorSpace: 'DeviceRGB',
+                    BitsPerComponent: 8,
+                    Filter: 'FlateDecode',
+                }),
+                color,
+            );
+        }
+        // One white Group 4 row per bit. At 120 MP this requires a tiled scan.
+        // BlackIs1 makes white samples zero in DeviceGray.
+        addScan(
+            pdf.context.stream(new Uint8Array(1500).fill(255), {
+                Type: 'XObject',
+                Subtype: 'Image',
+                Width: 10000,
+                Height: 12000,
+                ColorSpace: 'DeviceGray',
+                BitsPerComponent: 1,
+                Filter: 'CCITTFaxDecode',
+                DecodeParms: {K: -1, Columns: 10000, BlackIs1: true, EndOfBlock: false},
+            }),
+            [0, 0, 0],
+        );
+        const page = await lifecycle.browser.newPage({viewport: {width: 1280, height: 900}});
+        const problems = collectConsoleProblems(page);
+        try {
+            await openPdfFromChooser(page, {name: 'shared-scans.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save())});
+            for (const [index, color] of colors.entries()) {
+                const sheet = '.page_container[data-page="' + (index + 1) + '"]';
+                await page.locator(sheet).first().scrollIntoViewIfNeeded();
+                const canvas = page.locator(sheet + '.page_container--rendered .page_canvas__render-layer canvas').first();
+                const pixel = await canvas.evaluate((node: HTMLCanvasElement) =>
+                    Array.from(node.getContext('2d')!.getImageData(node.width / 2, node.height / 2, 1, 1).data),
+                );
+                expect(pixel).toEqual([...color, 255]);
+            }
+            expect(problems).toEqual([]);
+        } finally {
+            await page.context().close();
+        }
+    });
+
     it('keeps the rendered document and tab identity after a corrupt replacement is rejected', async () => {
         try {
             const page = await lifecycle.browser.newPage({

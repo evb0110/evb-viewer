@@ -4,7 +4,6 @@ import {getIcons} from '@iconify/utils';
 import {DEFAULT_LOCALE} from './packages/i18n-core/localeCodes';
 import {LOCALE_DEFINITIONS} from './packages/i18n-core/localeDefinitions';
 import {BROWSER_WASM_IMMUTABLE_CACHE} from './scripts/stage-browser-wasm.mjs';
-import {isPdfjsPackageId} from './scripts/lib/pdfjs-package-path.mjs';
 import {isVercelBuildOutput, nuxtOutputDirectory, readBuildEnvironment, resolveBuildGitSha} from './scripts/lib/build-environment.mjs';
 
 const requireFromConfig = createRequire(import.meta.url);
@@ -717,11 +716,6 @@ export default defineNuxtConfig({
                     codeSplitting: {
                         groups: [
                             {
-                                name: 'vendor-pdfjs',
-                                test: isPdfjsPackageId,
-                                includeDependenciesRecursively: false,
-                            },
-                            {
                                 name: 'vendor-vueuse',
                                 test: /node_modules[\\/]@vueuse[\\/](?:core|math)[\\/]/,
                             },
@@ -751,7 +745,6 @@ export default defineNuxtConfig({
                 'unhead',
                 'scule',
             ],
-            exclude: ['pdfjs-dist'],
         },
         server: {
             watch: {usePolling: false},
@@ -769,14 +762,8 @@ export default defineNuxtConfig({
 
     nitro: {
         sourceMap: false,
-        // The server-only PDF.js runtime uses a top-level dynamic import. The
-        // desktop build runs on Node 26, so keep Nitro's final server transform
-        // in an ESM target that preserves that syntax for prerendering.
-        esbuild: {
-            options: {
-                target: 'esnext',
-            },
-        },
+        // Nitro's ES2019 default cannot represent the BigInt literals used during prerendering.
+        esbuild: {options: {target: 'esnext'}},
         // Vercel's Nuxt builder only recognizes Build Output API artifacts from
         // `.vercel/output`; local desktop flows still consume `nuxt-output`.
         output: nitroOutput,

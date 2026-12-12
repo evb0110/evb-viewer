@@ -82,39 +82,42 @@ const {computeCargoInputFingerprint, copyCargoArtifactVerified, discardCargoBuil
     (await import(pathToFileURL(path.join(process.cwd(), 'scripts/cargo-artifacts.mjs')).href)) as ICargoArtifactsModule;
 
 describe('Cargo artifact staging', () => {
-    it.each(getNativeExternalBuildInputs('pdf-page-ops'))('invalidates the native build ID and cache when %s changes', async (fontPath) => {
-        const root = await mkdtemp(path.join(tmpdir(), 'evb-font-build-id-'));
-        const fontPaths = getNativeExternalBuildInputs('pdf-page-ops');
-        try {
-            for (const relativePath of [
-                'native/Cargo.toml',
-                'native/Cargo.lock',
-                'native/rust-toolchain.toml',
-                'native/pdf-page-ops/Cargo.toml',
-                'native/pdf-page-ops/src/lib.rs',
-                ...fontPaths,
-            ]) {
-                await mkdir(path.dirname(path.join(root, relativePath)), {recursive: true});
-                await writeFile(path.join(root, relativePath), 'original');
+    it.each(getNativeExternalBuildInputs('pdf-page-ops'))(
+        'invalidates the native build ID and cache when %s changes',
+        async (inputPath) => {
+            const root = await mkdtemp(path.join(tmpdir(), 'evb-native-build-id-'));
+            const inputs = getNativeExternalBuildInputs('pdf-page-ops');
+            try {
+                for (const relativePath of [
+                    'native/Cargo.toml',
+                    'native/Cargo.lock',
+                    'native/rust-toolchain.toml',
+                    'native/pdf-page-ops/Cargo.toml',
+                    'native/pdf-page-ops/src/lib.rs',
+                    ...inputs,
+                ]) {
+                    await mkdir(path.dirname(path.join(root, relativePath)), {recursive: true});
+                    await writeFile(path.join(root, relativePath), 'original');
+                }
+                const beforeId = computeNativeBuildId(root, 'pdf-page-ops');
+                const options = {
+                    cargoArgs: ['build'],
+                    projectRoot: root,
+                    sourcePaths: getNativeExternalBuildInputs('pdf-page-ops').map((input) => path.join(root, input)),
+                    toolchain: {rustc: 'fixture'},
+                };
+                const beforeCache = await computeCargoInputFingerprint(options);
+                await writeFile(path.join(root, inputPath), 'changed bytes');
+                expect(computeNativeBuildId(root, 'pdf-page-ops')).not.toBe(beforeId);
+                expect((await computeCargoInputFingerprint(options)).fingerprint).not.toBe(beforeCache.fingerprint);
+            } finally {
+                await rm(root, {
+                    force: true,
+                    recursive: true,
+                });
             }
-            const beforeId = computeNativeBuildId(root, 'pdf-page-ops');
-            const options = {
-                cargoArgs: ['build'],
-                projectRoot: root,
-                sourcePaths: getNativeExternalBuildInputs('pdf-page-ops').map((input) => path.join(root, input)),
-                toolchain: {rustc: 'fixture'},
-            };
-            const beforeCache = await computeCargoInputFingerprint(options);
-            await writeFile(path.join(root, fontPath), 'changed font bytes');
-            expect(computeNativeBuildId(root, 'pdf-page-ops')).not.toBe(beforeId);
-            expect((await computeCargoInputFingerprint(options)).fingerprint).not.toBe(beforeCache.fingerprint);
-        } finally {
-            await rm(root, {
-                force: true,
-                recursive: true,
-            });
-        }
-    });
+        },
+    );
 
     it('discards a target build compiled under other wrapper flags and keeps one compiled under the same', async () => {
         const targetDirectory = await mkdtemp(path.join(tmpdir(), 'cargo-wrapper-flags-'));
@@ -193,7 +196,7 @@ describe('Cargo artifact staging', () => {
             expect(plan.rustTarget).toBe('aarch64-pc-windows-msvc');
         }
 
-        for (const crateName of ['evb-raster-io', 'pdf-image-combine', 'pdf-page-ops', 'pdf-search', 'scan-cleanup']) {
+        for (const crateName of ['evb-raster-io', 'pdf-image-combine', 'pdf-page-ops', 'pdf-search', 'pdf-tile', 'scan-cleanup']) {
             for (const artifact of getWasmArtifactsByCrateName(crateName)) {
                 const plan = createWasmToolBuildPlan({
                     artifact,

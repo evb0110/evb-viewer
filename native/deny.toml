@@ -28,3 +28,7 @@ wildcards = "deny"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# The decoder pin and its zune-core dependency come from one upstream.
+# Require a revision even for the explicitly listed Git source.
+required-git-spec = "rev"
+allow-git = ["https://github.com/etemesi254/zune-image"]

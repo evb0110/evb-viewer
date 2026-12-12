@@ -1,4 +1,3 @@
-import {clamp} from 'es-toolkit/math';
 import {ensurePdfExtension, getExtension, isDjvuFileName, isPdfFileName} from '@app/platform/browser-api/browserFileName';
 import {BROWSER_COMBINE_IMAGE_EXTENSIONS, buildBrowserByteLimitError} from '@app/platform/browser-api/browserPlatformHelpers';
 import {
@@ -11,11 +10,10 @@ import {
 import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 import {browserDjvuCapability} from '@app/platform/browser-api/browserDjvuCapability';
 import {runBrowserDjvuConversion} from '@app/platform/browser-api/browserDjvuConversionPipeline';
-import {emitBrowserOpenDocumentDirectBatchProgress} from '@app/platform/browser-api/documentsMenuCapability';
-import type {TOpenBatchProgressOperation} from '@contracts/electronApiDocuments';
+import {emitBatchOpenProgress, type IBrowserBatchOpenProgressOptions} from '@app/platform/browser-api/documentsMenuCapability';
 import {browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
 import {isNativeLegacyDocumentRef, parseDocumentRef} from '@contracts/documentRef';
-import {createJobId, parseRequestId} from '@contracts/shared';
+import {createJobId} from '@contracts/shared';
 import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
 import {PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS} from '@contracts/pdfCombineOutputPolicy';
 import {createBrowserPdfCombineOutputError} from '@app/platform/browser-api/browserPdfCombineLimits';
@@ -27,22 +25,6 @@ import {
 import {BrowserLogger} from '@app/utils/browserLogger';
 import type {ICreateStoredDocumentOptions} from '@app/platform/browser/browserDocumentRepository';
 import {writePageStructureDocument} from '@app/platform/browser-api/createBrowserPageOpsCapability';
-
-export interface IBrowserBatchOpenProgress {
-    processed: number;
-    total: number;
-    percent: number;
-    elapsedMs: number;
-    estimatedRemainingMs: number | null;
-}
-
-export interface IBrowserBatchOpenProgressOptions {
-    requestId?: string;
-    operation?: TOpenBatchProgressOperation;
-    onProgress?: (progress: IBrowserBatchOpenProgress) => void;
-    signal?: AbortSignal;
-    matchImagePageWidths?: boolean;
-}
 
 function throwIfCombineAborted(signal: AbortSignal | undefined) {
     if (signal?.aborted) {
@@ -70,43 +52,6 @@ export function assertBrowserCombinedPdfOutputBytes(bytes: Uint8Array) {
     if (bytes.byteLength === 0) {
         throw createBrowserPdfCombineOutputError();
     }
-}
-
-export function emitBatchOpenProgress(
-    options: IBrowserBatchOpenProgressOptions | undefined,
-    processed: number,
-    total: number,
-    startedAt: number,
-    percentCap = 100,
-) {
-    const requestId = options?.requestId ? parseRequestId(options.requestId) : null;
-    const safeTotal = Math.max(total, 0);
-    const safeProcessed = safeTotal > 0 ? clamp(processed, 0, safeTotal) : 0;
-    const elapsedMs = Math.max(0, Date.now() - startedAt);
-    const percent = safeTotal > 0 ? (safeProcessed / safeTotal) * percentCap : percentCap;
-    const estimatedRemainingMs =
-        safeProcessed > 0 && safeProcessed < safeTotal
-            ? Math.max(0, Math.round((elapsedMs / safeProcessed) * (safeTotal - safeProcessed)))
-            : null;
-    const progress = {
-        processed: safeProcessed,
-        total: safeTotal,
-        percent,
-        elapsedMs,
-        estimatedRemainingMs,
-    };
-
-    options?.onProgress?.(progress);
-
-    if (!requestId) {
-        return;
-    }
-
-    emitBrowserOpenDocumentDirectBatchProgress({
-        operation: options?.operation ?? 'document-open',
-        requestId,
-        ...progress,
-    });
 }
 
 function canCombineBrowserPathsOffThread(paths: string[]) {

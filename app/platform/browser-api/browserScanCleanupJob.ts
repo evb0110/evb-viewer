@@ -1,6 +1,5 @@
 import type {IPdfDocument} from '@app/types/pdfDocument';
-import {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
-import {resolvePdfDefaultOptionalContentConfig} from '@app/platform/pdf-raster/layerPolicy';
+import {AnnotationMode} from '@app/types/pdfDocument';
 import {createBrowserPdfBoxRaster, renderBrowserPdfRaster} from '@app/platform/browser-api/browserPdfRaster';
 import {
     estimateBrowserScanCleanupEngineBytes,
@@ -158,7 +157,7 @@ export function unwrapBrowserScanCleanupOutcome<TResult>(outcome: TScanCleanupWa
     return outcome.result;
 }
 
-/** Renders a cleanup raster (page-ops first, PDF.js fallback). */
+/** Renders a cleanup raster (scan fast path, then general page rendering). */
 export async function renderPageRaster(
     source: IBrowserScanCleanupSource,
     pageSize: IPdfPageSize,
@@ -222,13 +221,13 @@ export async function renderPageRaster(
                 },
             },
         ).catch((error: unknown) => {
-            // Without a page-ops worker, PDF.js paints the page.
+            // Use the document tile renderer when the scan-specific reader is unavailable.
             if (error instanceof BrowserPageOpsWorkerUnavailableError) {
                 return null;
             }
             throw error;
         });
-    // A source without its Blob is painted by PDF.js.
+    // A source without its Blob uses the document tile renderer.
     const rendered =
         source.source === undefined
             ? null
@@ -244,7 +243,7 @@ export async function renderPageRaster(
                   }
                   throw error;
               });
-    // The wire schema holds a rendered page's bytes to its P6 header and size; only an exact one replaces PDF.js.
+    // The wire schema holds a rendered page's bytes to its P6 header and size; only use a raster with exact source fidelity.
     if (
         rendered !== null &&
         !isBrowserPageOpsWasmFailure(rendered) &&
@@ -260,13 +259,13 @@ export async function renderPageRaster(
     signal.throwIfAborted();
     const page = await source.pdf.getPage(pageSize.pageNumber);
     try {
-        const resolvedOcg = await resolvePdfDefaultOptionalContentConfig(source.pdf, 'display').catch(() => undefined);
         signal.throwIfAborted();
         const {viewport, ...box} = createBrowserPdfBoxRaster(page, pageSize, dpi, region);
         const painted = await renderBrowserPdfRaster(page, viewport, signal, {
             intent: 'display',
             annotationMode: AnnotationMode.DISABLE,
-            ...(resolvedOcg === undefined ? {} : {optionalContentConfigPromise: Promise.resolve(resolvedOcg)}),
+            layerPolicy: 'pdf-default',
+            box: pageSize.renderBox === 'mediabox' ? 'media' : 'view',
             maxPixels,
             maxDimensionPx: SCAN_CLEANUP_MAX_DIMENSION_PX,
             region: box,

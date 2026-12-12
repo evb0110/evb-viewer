@@ -190,7 +190,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         return captured.page;
     }
     function livePageCount(document: IPdfDocument) {
-        // The opening ticket can run one tick before PDF.js publishes its
+        // The opening ticket can run one tick before the viewer publishes its
         // document length. The session's reactive count is the live source at
         // that boundary; retain a one-page provisional range so page 1 can be
         // placed without turning a late close/open tick into a RangeError.

@@ -283,7 +283,7 @@ function escapeHtml(value: string) {
 
 /**
  * Resolves how a desktop print raster fallback page runs on the isolated
- * hidden-renderer PDF.js raster host (`intent: 'print'`, `annotations: 'enable'`)
+ * isolated PDF raster host (`intent: 'print'`, `annotations: 'enable'`)
  * under D26: direct render (optionally via a job-scoped D20 `remove-crop`
  * derived view for off-crop MediaBox pages), bounded `probePage` geometry probe
  * for unprovable UserUnit/box, or pre-handoff refusal when above the Print
@@ -303,7 +303,7 @@ export function planPrintPdfRasterPage(pageSize: IPdfSourcePageSize, dpi = PRINT
 
 /**
  * Estimates the combined broker resources for a print raster host job while the
- * hidden PDF.js renderer AND the host-I/O Wasm JPEG conversion worker overlap
+ * hidden PDF renderer and the host-I/O Wasm JPEG conversion worker overlap
  * in resident memory (D21 conservative raster host estimate + largest eligible
  * page's 3-channel RGB buffer + Wasm worker overhead).
  */

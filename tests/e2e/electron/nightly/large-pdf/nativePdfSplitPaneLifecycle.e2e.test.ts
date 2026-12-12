@@ -14,10 +14,10 @@ import {getLatestAutomationEventId, getWorkspaceToolbarSnapshot, waitForAutomati
 import {qpdfCheck, qpdfDictionaryContainsText, readQpdfObject} from './largePdfAnnotationSaveShared';
 
 // Behavior contract T4. Split Right from a tab shows the same oversized PDF in
-// a second view: one working copy, one PDF.js document (one parse, one worker),
-// shared edits and one save, and closing one view keeps the document. New Pane
-// plus a separate open of the same path stays an independent document with its
-// own working copy.
+// a second view using one working copy and one shared Rust PDF engine document
+// with shared edits and one save. Closing one
+// view keeps the document, while New Pane plus a separate open of the same path
+// stays an independent document with its own working copy.
 
 const LIFECYCLE_TIMEOUT_MS = 360_000;
 const SPLIT_VIEW_TIMEOUT_MS = 60_000;
@@ -97,17 +97,17 @@ async function waitForPaneTab(page: Page, paneId: string, label: string, expecte
     }
 }
 
-/** PDF.js documents the app opened since the render trace was enabled, and the PDF.js workers alive now. */
-async function readPdfjsDocumentLoads(page: Page) {
+/** PDF engine documents the app opened since the render trace was enabled, and any legacy PDF.js workers alive now. */
+async function readPdfDocumentLoads(page: Page) {
     const opened = await page.evaluate(
         () =>
             ((window as Window & {__getPdfRenderTrace?: () => Array<{event: string}>}).__getPdfRenderTrace?.() ?? []).filter(
-                (entry) => entry.event === 'pdf-document-get-document-submit',
+                (entry) => entry.event === 'pdf-document-engine-open',
             ).length,
     );
     return {
         opened,
-        workers: page.workers().filter((worker) => /pdf\.worker/u.test(worker.url())).length,
+        legacyPdfjsWorkers: page.workers().filter((worker) => /pdf\.worker/u.test(worker.url())).length,
     };
 }
 
@@ -191,13 +191,13 @@ lifecycleDescribe('Electron E2E - Large PDF split-pane lifecycle', () => {
             expect(await getWorkspaceToolbarSnapshot(page)).toMatchObject({totalPages: 2});
 
             // Both views of the oversized document stay resident side by side,
-            // over the one PDF.js document the source view opened.
+            // over the one PDF engine document the source view opened.
             for (const paneId of [leftPane!, rightPane!]) {
                 await waitForPaneTab(page, paneId, 'each view keeps a rendered page', {rendersPage: true});
             }
-            expect(await readPdfjsDocumentLoads(page), 'a linked view opens no second PDF.js document').toEqual({
+            expect(await readPdfDocumentLoads(page), 'a linked view opens no second PDF engine document').toEqual({
                 opened: 1,
-                workers: 1,
+                legacyPdfjsWorkers: 0,
             });
 
             // An edit in the linked view saves into the one oversized working copy.

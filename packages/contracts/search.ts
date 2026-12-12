@@ -116,6 +116,8 @@ export const SEARCH_INDEX_COVERAGE_SCHEMA = v.pipe(
         pagesScanned: count,
         pagesWritten: count,
         truncated: v.boolean(),
+        // Some glyphs could not be decoded, even if the scan reached the last page.
+        incompleteText: v.optional(v.literal(true)),
         missingTextPageSample: v.array(v.pipe(count, v.minValue(1))),
     }),
     v.check(

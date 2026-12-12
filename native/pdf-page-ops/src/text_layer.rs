@@ -8,8 +8,11 @@ use lopdf::{
     dictionary, DecompressError, Error as LopdfError,
 };
 use sha2::{Digest, Sha256};
-pub(crate) use standard_type1_metrics::COURIER_FONTS;
 use standard_type1_metrics::{parse_simple_font_widths, SimpleFontWidths};
+pub(crate) use standard_type1_metrics::{
+    standard_font_advances, COURIER_FONTS, DINGBATS_ENCODING, MAC_ROMAN_ENCODING,
+    STANDARD_ENCODING, SYMBOL_ENCODING, WIN_ANSI_ENCODING,
+};
 use std::{
     collections::{BTreeSet, VecDeque},
     rc::Rc,
@@ -138,7 +141,11 @@ fn collect_page_content_object<'a>(
     Ok(())
 }
 
-fn decode_stream_strict(document: &Document, stream: &Stream, max_bytes: usize) -> Option<Vec<u8>> {
+pub(crate) fn decode_stream_strict(
+    document: &Document,
+    stream: &Stream,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
     match stream.dict.get(b"Filter") {
         Err(_) => (stream.content.len() <= max_bytes).then(|| stream.content.clone()),
         Ok(filter) => {
@@ -625,7 +632,7 @@ fn unique_gs_font_name(
     unreachable!("u32 ExtGState font-name namespace is exhausted")
 }
 
-enum FontMetrics {
+pub(crate) enum FontMetrics {
     Simple(SimpleFontWidths),
     IdentityH {
         default_width: f64,
@@ -634,7 +641,7 @@ enum FontMetrics {
 }
 
 impl FontMetrics {
-    fn glyphs<'a>(&self, bytes: &'a [u8]) -> Result<Vec<(u16, &'a [u8])>> {
+    pub(crate) fn glyphs<'a>(&self, bytes: &'a [u8]) -> Result<Vec<(u16, &'a [u8])>> {
         match self {
             Self::Simple(_) => Ok(bytes
                 .iter()
@@ -653,7 +660,7 @@ impl FontMetrics {
         }
     }
 
-    fn width(&self, code: u16) -> Result<f64> {
+    pub(crate) fn width(&self, code: u16) -> Result<f64> {
         let width = match self {
             Self::Simple(widths) => widths.width(code)?,
             Self::IdentityH {
@@ -667,7 +674,7 @@ impl FontMetrics {
         Ok(width)
     }
 
-    fn word_spacing_applies(&self, code: u16) -> bool {
+    pub(crate) fn word_spacing_applies(&self, code: u16) -> bool {
         matches!(self, Self::Simple(_)) && code == 32
     }
 }
@@ -727,7 +734,7 @@ fn hex_token_value(token: &str) -> Option<Vec<u8>> {
 }
 
 fn unicode_from_cmap_bytes(bytes: &[u8]) -> Option<char> {
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return None;
     }
     let units = bytes
@@ -876,7 +883,7 @@ fn dictionary_number(document: &Document, dictionary: &Dictionary, key: &[u8]) -
         .and_then(|value| resolved_number(document, value))
 }
 
-fn parse_font_metrics(document: &Document, font: &Object) -> Result<FontMetrics> {
+pub(crate) fn parse_font_metrics(document: &Document, font: &Object) -> Result<FontMetrics> {
     let dictionary = resolved_dictionary(document, font)
         .ok_or("overlay-text source font is not a dictionary")?;
     let subtype = dictionary
@@ -909,6 +916,9 @@ fn parse_font_metrics(document: &Document, font: &Object) -> Result<FontMetrics>
             .ok_or("overlay-text Type0 descendant is not a dictionary")?;
         let default_width = dictionary_number(document, descendant, b"DW").unwrap_or(1_000.0);
         let mut widths = HashMap::new();
+        // A CID has one width. Bound expansion even for repeated or overlapping
+        // ranges, whose compact representation need not reflect their cost.
+        let mut remaining = usize::from(u16::MAX) + 1;
         if let Some(entries) = descendant
             .get(b"W")
             .ok()
@@ -926,6 +936,9 @@ fn parse_font_metrics(document: &Document, font: &Object) -> Result<FontMetrics>
                     return Err("overlay-text CID width range is truncated".into());
                 };
                 if let Some(array) = resolved_array(document, next) {
+                    remaining = remaining
+                        .checked_sub(array.len())
+                        .ok_or("too many CID widths")?;
                     for (offset, value) in array.iter().enumerate() {
                         let code = u16::try_from(u32::from(first) + offset as u32)
                             .map_err(|_| "overlay-text CID width code is out of range")?;
@@ -952,6 +965,9 @@ fn parse_font_metrics(document: &Document, font: &Object) -> Result<FontMetrics>
                     if last < first {
                         return Err("overlay-text CID width range is reversed".into());
                     }
+                    remaining = remaining
+                        .checked_sub(usize::from(last - first) + 1)
+                        .ok_or("too many CID widths")?;
                     for code in first..=last {
                         widths.insert(code, width);
                     }

@@ -54,7 +54,7 @@ import {
     useWorkspaceDocumentLifecycleEffects,
 } from '@app/modules/workspace-shell/composables/useWorkspaceDocumentLifecycleEffects';
 
-function createMockPdfDocument(isAcroFormPresent: boolean): IPdfDocument {
+function createMockPdfDocument(): IPdfDocument {
     return cast<IPdfDocument>({
         numPages: 1,
         loadingTask: {destroy: vi.fn(async () => undefined)},
@@ -63,17 +63,11 @@ function createMockPdfDocument(isAcroFormPresent: boolean): IPdfDocument {
         getDestination: vi.fn(async () => null),
         getPageIndex: vi.fn(async () => 0),
         cleanup: vi.fn(async () => undefined),
-        getMetadata: vi.fn(async () => ({
-            info: {
-                IsAcroFormPresent: isAcroFormPresent,
-                IsXFAPresent: true,
-            },
-        })),
     });
 }
 
 function createProfile(
-    overrides: Partial<Pick<IPdfConformanceProfile, 'hasXfa' | 'hasAcroForm' | 'needsRendering'>>,
+    overrides: Partial<Pick<IPdfConformanceProfile, 'hasXfa' | 'hasAcroForm' | 'hasAcroFormFields' | 'needsRendering'>>,
 ): IPdfConformanceProfile {
     return createPdfConformanceProfile({
         isSigned: false,
@@ -81,6 +75,7 @@ function createProfile(
         isTagged: false,
         hasAcroForm: overrides.hasAcroForm ?? false,
         hasXfa: overrides.hasXfa ?? false,
+        ...(overrides.hasAcroFormFields === undefined ? {} : {hasAcroFormFields: overrides.hasAcroFormFields}),
         ...(overrides.needsRendering === undefined ? {} : {needsRendering: overrides.needsRendering}),
     });
 }
@@ -205,12 +200,28 @@ describe('resolveXfaFormNoticeKind', () => {
 });
 
 describe('useWorkspaceDocumentLifecycleEffects XFA notice', () => {
+    it('waits for the open document and describes hybrid XFA when the form has fields', async () => {
+        const harness = mountLifecycleWithXfa({
+            workingCopyPath: requireDocumentRef('/tmp/hybrid.pdf'),
+            profile: createProfile({hasXfa: true, hasAcroForm: true, hasAcroFormFields: true}),
+            pdfDocument: null,
+        });
+        await flushAsync();
+        expect(mocks.presentNoticeToast).not.toHaveBeenCalled();
+        harness.pdfDocument.value = createMockPdfDocument();
+        await flushAsync();
+        expect(mocks.presentNoticeToast).toHaveBeenCalledWith(
+            expect.objectContaining({description: 'errors.file.xfaHybridFormUnsupportedDescription'}),
+        );
+        harness.stop();
+    });
+
     it('shows the pure XFA warning notice once for a pure XFA document and dismisses it on close', async () => {
         const path = requireDocumentRef('/tmp/xfa.pdf');
         const harness = mountLifecycleWithXfa({
             workingCopyPath: path,
-            profile: createProfile({hasXfa: true, hasAcroForm: true}),
-            pdfDocument: createMockPdfDocument(false),
+            profile: createProfile({hasXfa: true, hasAcroForm: true, hasAcroFormFields: false}),
+            pdfDocument: createMockPdfDocument(),
         });
 
         await flushAsync();
@@ -235,7 +246,7 @@ describe('useWorkspaceDocumentLifecycleEffects XFA notice', () => {
 
         // Reopening gets a fresh toast ID so the toaster's removed-id filter never drops it.
         harness.workingCopyPath.value = path;
-        harness.pdfConformanceProfile.value = createProfile({hasXfa: true, hasAcroForm: true});
+        harness.pdfConformanceProfile.value = createProfile({hasXfa: true, hasAcroForm: true, hasAcroFormFields: false});
         await flushAsync();
         expect(mocks.presentNoticeToast).toHaveBeenCalledTimes(2);
         const secondToastId = mocks.presentNoticeToast.mock.calls[1]?.[0]?.id;

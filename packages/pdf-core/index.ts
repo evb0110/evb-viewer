@@ -13,8 +13,8 @@ export {
     DEFAULT_TIFF_DECODE_MAX_PIXELS,
 } from '@pdf-core/iterateDecodedTiffFrames';
 export type {IIterateDecodedTiffFramesOptions} from '@pdf-core/iterateDecodedTiffFrames';
-export {extractPdfjsWordBoxesFromOperatorList, getPdfjsPageViewBox} from '@pdf-core/pdfjsTextGeometry';
-export type {IPdfjsOperatorListLike, IPdfjsPageViewBox, TPdfjsTextOps} from '@pdf-core/pdfjsTextGeometry';
+export {getPdfPageViewBox} from '@pdf-core/pdfTextGeometry';
+export type {IPdfPageViewBox} from '@pdf-core/pdfTextGeometry';
 export {collectSearchMatchWords} from '@pdf-core/collectSearchMatchWords';
 export type {
     INormalizedPdfSearchRequest,

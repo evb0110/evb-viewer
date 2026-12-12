@@ -31,7 +31,7 @@ import {
 } from '@app/platform/browser-api/browserTiffExportWorkerClient';
 import * as browserTiffExportWorkerClient from '@app/platform/browser-api/browserTiffExportWorkerClient';
 import {createBrowserImageExportCapability, exportRenderedPagesAsTiff} from '@app/platform/browser-api/createBrowserImageExportCapability';
-import * as loadBrowserPdfjsDocumentModule from '@app/platform/browser-api/loadBrowserPdfjsDocument';
+import * as loadBrowserPdfDocumentModule from '@app/platform/browser-api/loadBrowserPdfDocument';
 import * as createDjvuWorkerFromPathModule from '@app/platform/browser-api/createDjvuWorkerFromPath';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
 import * as browserFilePickerAdapter from '@app/platform/browser-api/browserFilePickerAdapter';
@@ -1147,11 +1147,11 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
         const djvuController = new AbortController();
         const djvuTerminate = vi.fn();
 
-        const loadPdfSpy = vi.spyOn(loadBrowserPdfjsDocumentModule, 'loadBrowserPdfjsDocument').mockResolvedValue({
+        const loadPdfSpy = vi.spyOn(loadBrowserPdfDocumentModule, 'loadBrowserPdfDocument').mockResolvedValue({
             numPages: 2,
             getPage: vi.fn(async (pageNumber: number) => ({
                 getViewport: ({scale}: {scale: number}) => ({width: 16 * scale, height: 16 * scale}),
-                getOperatorList: async () => ({fnArray: [], argsArray: []}),
+                getSourceDpi: async () => null,
                 render: () => {
                     if (pageNumber === 2) {
                         pdfController.abort(new DOMException('Workspace disposed', 'AbortError'));
@@ -1161,7 +1161,7 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
                 cleanup: () => undefined,
             })),
             loadingTask: {destroy: vi.fn(async () => undefined)},
-        } as unknown as Awaited<ReturnType<typeof loadBrowserPdfjsDocumentModule.loadBrowserPdfjsDocument>>);
+        } as unknown as Awaited<ReturnType<typeof loadBrowserPdfDocumentModule.loadBrowserPdfDocument>>);
 
         const createDjvuSpy = vi.spyOn(createDjvuWorkerFromPathModule, 'createDjvuWorkerFromPath').mockResolvedValue({
             renderPage: vi.fn(async (pageNumber: number) => {
@@ -1265,16 +1265,16 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
             fileName: 'page-1.png',
             handle,
         });
-        const loadPdfSpy = vi.spyOn(loadBrowserPdfjsDocumentModule, 'loadBrowserPdfjsDocument').mockResolvedValue({
+        const loadPdfSpy = vi.spyOn(loadBrowserPdfDocumentModule, 'loadBrowserPdfDocument').mockResolvedValue({
             numPages: 1,
             getPage: vi.fn(async () => ({
                 getViewport: ({scale}: {scale: number}) => ({width: 2 * scale, height: 2 * scale}),
-                getOperatorList: async () => ({fnArray: [], argsArray: []}),
+                getSourceDpi: async () => null,
                 render: () => ({promise: Promise.resolve()}),
                 cleanup: vi.fn(),
             })),
             loadingTask: {destroy: vi.fn(async () => undefined)},
-        } as unknown as Awaited<ReturnType<typeof loadBrowserPdfjsDocumentModule.loadBrowserPdfjsDocument>>);
+        } as unknown as Awaited<ReturnType<typeof loadBrowserPdfDocumentModule.loadBrowserPdfDocument>>);
         const fakeContext = {
             fillStyle: '#ffffff',
             fillRect: vi.fn(),
@@ -1322,7 +1322,7 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
             callOrder.push('pin');
             return docRef;
         });
-        const loadPdfSpy = vi.spyOn(loadBrowserPdfjsDocumentModule, 'loadBrowserPdfjsDocument').mockImplementation(async () => {
+        const loadPdfSpy = vi.spyOn(loadBrowserPdfDocumentModule, 'loadBrowserPdfDocument').mockImplementation(async () => {
             callOrder.push('loadPdf');
             throw new Error('should not load PDF when picker was dismissed');
         });

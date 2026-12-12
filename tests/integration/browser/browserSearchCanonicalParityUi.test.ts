@@ -80,12 +80,12 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
     beforeAll(async () => {
         s2Buffer = readFileSync(resolve(process.cwd(), 'tests/fixtures/pdf-text/s2-crop-boundary.pdf'));
         const pdfjsLegacy = await import('pdfjs-dist/legacy/build/pdf.mjs');
-        const {createPdfjsNodeDocumentOptions} = await import('@electron/features/search/pdfjsPageTexts');
-        const {readPdfjsPageText} = await import('@pdf-core/pdfjsPageText');
+        const {createPdfjsNodeDocumentOptions} = await import('@tests/helpers/pdfjsNodeOracleOptions');
+        const {readPdfPageText} = await import('@pdf-core/pdfPageText');
         const {findPdfSearchMatches} = await import('@pdf-core/pdfSearchAlgorithms');
         const {buildPdfSearchExcerpt} = await import('@pdf-core/pdfSearchCore');
         const {createSearchPageWordIndex, collectSearchMatchWordsFromIndex} = await import('@pdf-core/collectSearchMatchWords');
-        const {getPdfjsPageViewBox} = await import('@pdf-core/pdfjsTextGeometry');
+        const {getPdfPageViewBox} = await import('@pdf-core/pdfTextGeometry');
         const {SEARCH_EXCERPT_CONTEXT_CHARS} = await import('@contracts/search');
 
         desktopReferences = [];
@@ -101,9 +101,9 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
                 ['VISIBLE_275', 2],
             ] as const) {
                 const desktopPage = await desktopDoc.getPage(pageNumber);
-                const desktopData = await readPdfjsPageText(desktopPage as unknown as Parameters<typeof readPdfjsPageText>[0], {
+                const desktopData = await readPdfPageText(desktopPage as unknown as Parameters<typeof readPdfPageText>[0], {
                     purpose: 'visible-search',
-                    ops: pdfjsLegacy.OPS,
+                    includeWordBoxes: true,
                 });
                 expect(desktopData.status).toBe('available');
                 if (desktopData.status !== 'available') {
@@ -117,7 +117,7 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
                 const attachedWords = wordIndex
                     ? collectSearchMatchWordsFromIndex(wordIndex, match.startOffset, match.endOffset)
                     : undefined;
-                const pageBox = getPdfjsPageViewBox(desktopPage);
+                const pageBox = getPdfPageViewBox(desktopPage);
                 desktopReferences.push({
                     query,
                     pageNumber,
@@ -136,7 +136,16 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
 
         // Exercise the real browser capability directly. It stages its own
         // revision below, so a second UI import would test a different document.
-        const [entryBundle, opfsWorkerBundle, searchWorkerBundle] = await Promise.all([
+        const bundleWorker = (entry: string) =>
+            build({
+                bundle: true,
+                entryPoints: [resolve(process.cwd(), 'app/platform', entry)],
+                format: 'esm',
+                platform: 'browser',
+                tsconfig: resolve(process.cwd(), 'tsconfig.json'),
+                write: false,
+            });
+        const [entryBundle, opfsWorkerBundle, searchWorkerBundle, pageOpsWorkerBundle] = await Promise.all([
             build({
                 bundle: true,
                 format: 'esm',
@@ -154,24 +163,9 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
                 tsconfig: resolve(process.cwd(), 'tsconfig.json'),
                 write: false,
             }),
-            build({
-                bundle: true,
-                entryPoints: [resolve(process.cwd(), 'app/platform/browser/opfsStore.worker.ts')],
-                format: 'esm',
-                platform: 'browser',
-                sourcemap: false,
-                tsconfig: resolve(process.cwd(), 'tsconfig.json'),
-                write: false,
-            }),
-            build({
-                bundle: true,
-                entryPoints: [resolve(process.cwd(), 'app/platform/browser-api/browserSearch.worker.ts')],
-                format: 'esm',
-                platform: 'browser',
-                sourcemap: false,
-                tsconfig: resolve(process.cwd(), 'tsconfig.json'),
-                write: false,
-            }),
+            bundleWorker('browser/opfsStore.worker.ts'),
+            bundleWorker('browser-api/browserSearch.worker.ts'),
+            bundleWorker('browser-api/browserPageOps.worker.ts'),
         ]);
         s2Page = await lifecycle.browser.newPage();
         const parityUrl = `${lifecycle.origin}/__s2-search-parity`;
@@ -179,6 +173,7 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
             ['/__s2-search-parity-entry.js', entryBundle.outputFiles[0]!.text],
             ['/opfsStore.worker.ts', opfsWorkerBundle.outputFiles[0]!.text],
             ['/browserSearch.worker.ts', searchWorkerBundle.outputFiles[0]!.text],
+            ['/browserPageOps.worker.ts', pageOpsWorkerBundle.outputFiles[0]!.text],
         ]);
         await s2Page.route(`${lifecycle.origin}/**`, async (route) => {
             const pathname = new URL(route.request().url()).pathname;
@@ -207,7 +202,7 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
         await s2Page?.context().close();
     });
 
-    it('matches desktop S2 capability offsets, excerpts, and word geometry verbatim', async () => {
+    it('matches the pinned S2 reference offsets, excerpts, and word geometry verbatim', async () => {
         expect(desktopReferences.map((ref) => [ref.query, ref.pageNumber, ref.startOffset, ref.endOffset])).toEqual([
             ['INSIDE_100', 1, 0, 10],
             ['X', 1, 11, 12],

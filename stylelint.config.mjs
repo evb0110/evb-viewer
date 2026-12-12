@@ -260,7 +260,6 @@ const RAW_STYLE_VALUE_RULES = {
 export default {
     extends: ['stylelint-config-standard-scss', 'stylelint-config-recommended-vue/scss'],
     plugins: stylelintCustomPlugins,
-    ignoreFiles: ['app/assets/css/vendor/**/*.css'],
     rules: {
         [CUSTOM_PROPERTY_RULE]: true,
         [IMPORTANT_POLICY_RULE]: true,
@@ -318,12 +317,6 @@ export default {
                 'rule-empty-line-before': null,
                 'no-duplicate-selectors': null,
                 'no-descending-specificity': null,
-            },
-        },
-        {
-            files: ['app/assets/css/pdfjs-overrides.scss'],
-            rules: {
-                [IMPORTANT_POLICY_RULE]: null,
             },
         },
         {

@@ -1,7 +1,8 @@
 import {describe, expect, it} from 'vitest';
+import * as v from 'valibot';
 import {parseBrowserSearchWorkerRequest} from '@app/platform/browser-api/browserSearchWorker.types';
 import {parseBrowserPdfCombineWorkerRequest} from '@contracts/browserPdfCombineWorker';
-import {parseBrowserPageOpsWorkerRequest} from '@contracts/browserPageOpsWorker';
+import {BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS, parseBrowserPageOpsWorkerRequest} from '@contracts/browserPageOpsWorker';
 
 describe('browser worker request parsers', () => {
     it('parses and rejects browser search worker requests', () => {
@@ -469,6 +470,171 @@ describe('browser worker request parsers', () => {
                 },
             }),
         ).toBeNull();
+        expect(
+            parseBrowserPageOpsWorkerRequest({
+                id: 181,
+                type: 'readPageDisplayList',
+                payload: {
+                    source: catalogSource,
+                    pageNumber: 2,
+                },
+            }),
+        ).toEqual({
+            id: 181,
+            type: 'readPageDisplayList',
+            payload: {
+                source: catalogSource,
+                pageNumber: 2,
+            },
+        });
+        for (const badPayload of [
+            {data, pageNumber: 2},
+            {source: data, pageNumber: 2},
+            {source: catalogSource, pageNumber: 0},
+            {source: catalogSource, pageNumber: -1},
+            {source: catalogSource, pageNumber: 1.5},
+            {source: catalogSource, pageNumber: Number.NaN},
+            {source: catalogSource},
+            {source: catalogSource, pageNumber: 2, extra: true},
+        ]) {
+            expect(
+                parseBrowserPageOpsWorkerRequest({
+                    id: 182,
+                    type: 'readPageDisplayList',
+                    payload: badPayload,
+                }),
+            ).toBeNull();
+        }
+        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageDisplayList, {commands: []}).success).toBe(true);
+        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageDisplayList, {commands: null}).success).toBe(true);
+        expect(
+            v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageDisplayList, {
+                status: 'failed',
+                error: {code: 'too-large', message: 'display list exceeded budget'},
+            }).success,
+        ).toBe(true);
+        for (const malformedResult of [
+            null,
+            [],
+            {},
+            {commands: undefined},
+            {commands: 'not-a-list'},
+            {commands: {}},
+            {commands: null, extra: true},
+            {commands: null, status: 'failed'},
+        ]) {
+            expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageDisplayList, malformedResult).success).toBe(false);
+        }
+        const validDecodeRequest = {
+            id: 183,
+            type: 'decodePageImage' as const,
+            payload: {
+                source: catalogSource,
+                request: {pageNumber: 2, resource: 'Im0', width: 16, height: 8},
+            },
+        };
+        expect(parseBrowserPageOpsWorkerRequest(validDecodeRequest)).toEqual(validDecodeRequest);
+        // Resource decodes never participate in a page tile render.
+        expect(parseBrowserPageOpsWorkerRequest({...validDecodeRequest, tileRenderId: 1})).toBeNull();
+        const tile = {
+            ...validDecodeRequest,
+            tileRenderId: 7,
+            payload: {
+                source: catalogSource,
+                request: {pageNumber: 2, width: 16, height: 8, matrix: [1, 0, 0, 1, 0, 0], opaque: true, intent: 'print'},
+            },
+        };
+        expect(parseBrowserPageOpsWorkerRequest(tile)).toEqual(tile);
+        for (const tileRenderId of [0, 1.5, -1, Number.NaN, '7']) {
+            expect(parseBrowserPageOpsWorkerRequest({...tile, tileRenderId})).toBeNull();
+        }
+        for (const badPayload of [
+            {data, request: {pageNumber: 2, resource: 'Im0', width: 16, height: 8}},
+            {source: data, request: {pageNumber: 2, resource: 'Im0', width: 16, height: 8}},
+            {source: catalogSource, request: {pageNumber: 0, resource: 'Im0', width: 16, height: 8}},
+            {source: catalogSource, request: {pageNumber: 2, resource: '', width: 16, height: 8}},
+            {source: catalogSource, request: {pageNumber: 2, resource: 'Im0', width: 0, height: 8}},
+            {source: catalogSource, request: {pageNumber: 2, resource: 'Im0', width: 4097, height: 4097}},
+            {source: catalogSource, request: {pageNumber: 2, resource: 'Im0', width: 16, height: 8, extra: true}},
+            {source: catalogSource, request: {pageNumber: 2, resource: 'Im0', width: 16, height: 8}, extra: true},
+        ]) {
+            expect(
+                parseBrowserPageOpsWorkerRequest({
+                    id: 184,
+                    type: 'decodePageImage',
+                    payload: badPayload,
+                }),
+            ).toBeNull();
+        }
+        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.decodePageImage, {pixels: new Uint8Array(16)}).success).toBe(true);
+        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.decodePageImage, {pixels: null}).success).toBe(true);
+        expect(
+            v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.decodePageImage, {
+                status: 'failed',
+                error: {code: 'too-large', message: 'image exceeded budget'},
+            }).success,
+        ).toBe(true);
+        for (const malformedResult of [
+            null,
+            [],
+            {},
+            {pixels: new Uint8Array(0)},
+            {pixels: new Uint8Array(5)},
+            {pixels: 'not-bytes'},
+            {pixels: null, extra: true},
+            {pixels: null, status: 'failed'},
+        ]) {
+            expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.decodePageImage, malformedResult).success).toBe(false);
+        }
+        const validViewerDataRequest = {
+            id: 185,
+            type: 'readViewerData' as const,
+            payload: {
+                source: catalogSource,
+                query: {kind: 'page' as const, pageNumber: 2},
+            },
+        };
+        expect(parseBrowserPageOpsWorkerRequest(validViewerDataRequest)).toEqual(validViewerDataRequest);
+        for (const badPayload of [
+            {data, query: {kind: 'document'}},
+            {source: data, query: {kind: 'document'}},
+            {source: catalogSource, query: {kind: 'page', pageNumber: 0}},
+            {source: catalogSource, query: {kind: 'unknown'}},
+            {source: catalogSource, query: {kind: 'document', extra: true}},
+            {source: catalogSource, query: {kind: 'document'}, extra: true},
+        ]) {
+            expect(
+                parseBrowserPageOpsWorkerRequest({
+                    id: 186,
+                    type: 'readViewerData',
+                    payload: badPayload,
+                }),
+            ).toBeNull();
+        }
+        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readViewerData, {kind: 'unsupported'}).success).toBe(true);
+        expect(
+            v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readViewerData, {
+                kind: 'document',
+                pageCount: 3,
+                hasLabels: false,
+                hasDestinations: true,
+            }).success,
+        ).toBe(true);
+        expect(
+            v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readViewerData, {
+                status: 'failed',
+                error: {code: 'too-large', message: 'viewer data exceeded budget'},
+            }).success,
+        ).toBe(true);
+        for (const malformedResult of [
+            null,
+            [],
+            {},
+            {kind: 'document', pageCount: 0, hasLabels: false, hasDestinations: false},
+            {kind: 'unsupported', extra: true},
+        ]) {
+            expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readViewerData, malformedResult).success).toBe(false);
+        }
         const source = new Blob([data]);
         const merge = {
             id: 11,

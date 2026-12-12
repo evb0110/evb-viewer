@@ -9,6 +9,7 @@ import {
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
+import {resolveOcrRasterRecipeIdentity} from '@electron/features/ocr/pipeline/ocrPageCheckpoints';
 import {ocrPageLayerText} from '@ocr-core/ocrPageLayer';
 
 let harnesses: IOcrWorkerPipelineHarness[] = [];
@@ -76,6 +77,29 @@ describe('real OCR worker durable page checkpoints', () => {
             } finally {
                 Object.assign(OCR_LANGUAGE_MODEL_SHA256, {eng: originalModelHash});
             }
+        });
+
+        it('recomputes saved text after a tile-only WASM digest change', async () => {
+            const baseRaster = resolveOcrRasterRecipeIdentity();
+            first.rasterRecipeIdentity = baseRaster;
+            await first.start('base-tile-recipe');
+            const readSavedText = async () => {
+                const root = join(first.root, 'ocr-checkpoints');
+                const files = await readdir(root, {recursive: true});
+                return Promise.all(
+                    files
+                        .filter((file) => file.endsWith('page-1.layer.json'))
+                        .map(async (file) => ocrPageLayerText(JSON.parse(await readFile(join(root, file), 'utf8')))),
+                );
+            };
+            expect(await readSavedText()).toEqual(['checkpoint page 1']);
+
+            first.rasterRecipeIdentity = {
+                ...baseRaster,
+                tileWasmSha256: 'f'.repeat(64),
+            };
+            await first.start('changed-tile-recipe');
+            expect(await readSavedText()).toContain('newrecipe page 1');
         });
     });
 

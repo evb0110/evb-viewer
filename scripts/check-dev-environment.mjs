@@ -191,7 +191,7 @@ console.log(executablePath);
     addCheck({
         detail: rustcResult.ok ? rustcResult.stdout : rustcResult.stderr || rustcResult.error,
         name: 'Rust compiler',
-        remedy: 'Install rustup, then run rustup toolchain install 1.89.0 --profile minimal.',
+        remedy: 'Install rustup, then run rustup toolchain install 1.92.0 --profile minimal.',
         required: true,
         status: rustcResult.ok ? 'ok' : 'missing',
     });

@@ -27,6 +27,8 @@ import {
     resolveScanCleanupHostPageGeometry,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
 import {planScanCleanupDetailPreview} from '@evb/scan-cleanup/core/policy/scanCleanupPreviewPolicy';
+import type {IOpenRangePdfDocumentOptions} from '@app/platform/browser-api/openRangePdfDocument';
+import {createAsyncRangeBlockReader} from '@app/platform/browser-api/rangePdfBlockCache';
 import * as browserPdfRaster from '@app/platform/browser-api/browserPdfRaster';
 import * as browserScanCleanupWorkerClient from '@app/platform/browser-api/browserScanCleanupWorkerClient';
 import {createDesktopScanCleanupRendererPreview} from '@app/platform/browser-api/createDesktopScanCleanupPageInput';
@@ -38,24 +40,21 @@ import {getScanCleanupCapability} from '@app/utils/getScanCleanupCapability';
 import {setBrowserPlatformApi} from '@app/utils/platform';
 import type {IPlatformApi} from '@contracts/platformApi';
 
-const pdfjsMocks = vi.hoisted(() => ({
-    getDocumentOverride: null as ((params: unknown) => unknown) | null,
-}));
+const openRangePdfDocument = vi.hoisted(() => vi.fn<(options: IOpenRangePdfDocumentOptions) => Promise<IPdfDocument>>());
+vi.mock('@app/platform/browser-api/openRangePdfDocument', () => ({openRangePdfDocument}));
 
-vi.mock('@app/services/pdfjs/runtimeLib', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@app/services/pdfjs/runtimeLib')>();
-    return {
-        ...actual,
-        preparePdfjsBrowserRuntime: vi.fn(async () => undefined),
-        default: {
-            ...actual.default,
-            getDocument: (params: unknown) =>
-                pdfjsMocks.getDocumentOverride !== null
-                    ? pdfjsMocks.getDocumentOverride(params)
-                    : actual.default.getDocument(params as never),
-        },
-    };
-});
+function mockPageRead(loadingTaskDestroy: () => Promise<void>) {
+    openRangePdfDocument.mockImplementation(async ({readRange, signal}) => {
+        await readRange(0, 256, signal);
+        return {
+            getPage: async () => {
+                await readRange(256, 256, signal);
+                throw new Error('Unexpected successful page read');
+            },
+            loadingTask: {destroy: loadingTaskDestroy},
+        } as unknown as IPdfDocument;
+    });
+}
 
 function samplePreviewRequest(overrides: Partial<IScanCleanupPreviewRequest> = {}): IScanCleanupPreviewRequest {
     return {
@@ -155,7 +154,7 @@ function stubPageInput(): IScanCleanupPreviewPageInput {
 }
 
 afterEach(() => {
-    pdfjsMocks.getDocumentOverride = null;
+    openRangePdfDocument.mockReset();
     vi.restoreAllMocks();
     setBrowserPlatformApi(null);
 });
@@ -528,6 +527,7 @@ describe('createScanCleanupRendererPreview', () => {
             reconciled: false,
             clusterAgreement: 0,
         };
+        const warmPng = vi.spyOn(browserScanCleanupWorkerClient, 'warmBrowserRasterIoPngWasm').mockImplementation(() => {});
         vi.spyOn(browserScanCleanupWorkerClient, 'runBrowserScanCleanupWorkerRequest').mockImplementation((async (
             type: string,
             payload: unknown,
@@ -606,6 +606,7 @@ describe('createScanCleanupRendererPreview', () => {
             emitRaw: () => undefined,
         });
 
+        expect(warmPng).toHaveBeenCalledOnce();
         expect(observedOptions).toEqual([
             {kind: 'base', maxPixels: CONTRACT_PREVIEW_MAX_PIXELS, maxDimensionPx: SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX},
             {kind: 'detail', maxPixels: CONTRACT_PREVIEW_MAX_PIXELS, maxDimensionPx: SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX},
@@ -734,23 +735,7 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
 
     it('rejects promptly and releases the heavy-work lease when a derived MediaBox range read fails during getPage()', async () => {
         const loadingTaskDestroy = vi.fn(async () => undefined);
-        let transportAbortSpy: ReturnType<typeof vi.spyOn> | null = null;
-        pdfjsMocks.getDocumentOverride = (params: unknown) => {
-            const {range} = params as {
-                range: {requestDataRange: (begin: number, end: number) => void; abort: () => void};
-            };
-            transportAbortSpy = vi.spyOn(range, 'abort');
-            return {
-                promise: Promise.resolve({
-                    getPage: () =>
-                        new Promise((_resolve) => {
-                            // Trigger a late range read during getPage() and wait indefinitely for onDataRange.
-                            range.requestDataRange(256, 512);
-                        }),
-                }),
-                destroy: loadingTaskDestroy,
-            };
-        };
+        mockPageRead(loadingTaskDestroy);
 
         vi.spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview').mockImplementation(async ({pageInput, signal}) => {
             await pageInput!.renderRaster(pageInput!.pageSize, 150, SCAN_CLEANUP_PREVIEW_MAX_PIXELS, signal);
@@ -823,9 +808,9 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
 
         await expect(desktopPreview.preview(samplePreviewRequest())).rejects.toThrow('Late MediaBox range read I/O failure');
         expect(leaseReleased).toBe(true);
-        expect(transportAbortSpy).toHaveBeenCalled();
         expect(loadingTaskDestroy).toHaveBeenCalled();
 
+        expect(platform.readPreviewSourcePlane).toHaveBeenCalledTimes(3);
         // Renderer-side range cap enforcement rejects promptly without calling IPC past the budget.
         leaseReleased = false;
         const cappedPreview = createDesktopScanCleanupRendererPreview({
@@ -846,54 +831,25 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
             },
         });
         await expect(cappedPreview.preview(samplePreviewRequest({requestId: requireRequestId('req-cap')}))).rejects.toThrow('exceeded cap');
+        expect(platform.readPreviewSourcePlane).toHaveBeenCalledTimes(5);
         expect(leaseReleased).toBe(true);
     });
 
-    it('delivers multi-chunk derived MediaBox ranges using the original request begin offset and final isLast flag', async () => {
+    it('reads a contiguous derived MediaBox span in bounded IPC chunks and renders the media box', async () => {
         const mediaBytes = new Uint8Array(1024);
         for (let i = 0; i < mediaBytes.length; i += 1) {
             const chunkIndex = i >> 8;
             mediaBytes[i] = ((chunkIndex + 1) * 37 + (i & 0xff)) & 0xff;
         }
         const observedIpcOffsets: number[] = [];
-        const observedDeliveries: Array<{begin: number; length: number; isLast: boolean | undefined; firstByte: number}> = [];
-        const rangeDone = Promise.withResolvers<Uint8Array>();
-
-        pdfjsMocks.getDocumentOverride = (params: unknown) => {
-            const {range} = params as {
-                range: {
-                    requestDataRange: (begin: number, end: number) => void;
-                    onDataRange: (begin: number, chunk: Uint8Array, isLast?: boolean) => void;
-                    abort?: () => void;
-                };
-            };
-            // Mirror PDF.js PDFDataTransportStream.#onReceiveData: index range readers strictly by original `begin`.
-            const rangeReaders = new Map<number, Uint8Array[]>();
-            range.onDataRange = (begin: number, chunk: Uint8Array, isLast?: boolean) => {
-                const chunks = rangeReaders.get(begin);
-                if (chunks === undefined) {
-                    throw new Error(`#onReceiveData - no PDFDataTransportStreamRangeReader instance found for begin=${String(begin)}`);
-                }
-                observedDeliveries.push({
-                    begin,
-                    length: chunk.byteLength,
-                    isLast,
-                    firstByte: chunk[0]!,
-                });
-                chunks.push(chunk.slice());
-                if (isLast !== false) {
-                    rangeReaders.delete(begin);
-                    const total = chunks.reduce((sum, part) => sum + part.byteLength, 0);
-                    const merged = new Uint8Array(total);
-                    let offset = 0;
-                    for (const part of chunks) {
-                        merged.set(part, offset);
-                        offset += part.byteLength;
-                    }
-                    rangeDone.resolve(merged);
-                }
-            };
-
+        const delivered = new Uint8Array(768);
+        openRangePdfDocument.mockImplementation(async ({length, maxRangeBytes, readRange, signal}) => {
+            const reader = createAsyncRangeBlockReader({
+                totalLength: length,
+                maxRangeBytes,
+                fetchRange: (offset, size) => readRange(offset, size, signal),
+            });
+            await reader.readInto(new Uint8Array(256), 0);
             const fakePage = {
                 getViewport: ({scale, rotation = 0}: {scale: number; rotation?: number}) => ({
                     width: 612 * scale,
@@ -906,19 +862,13 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
             } as unknown as IPdfPage;
 
             return {
-                promise: (async () => {
-                    // Request a 768-byte span split into 3 x 256-byte IPC chunks.
-                    rangeReaders.set(256, []);
-                    range.requestDataRange(256, 1024);
-                    await rangeDone.promise;
-                    return {
-                        getOptionalContentConfig: async () => undefined,
-                        getPage: async () => fakePage,
-                    };
-                })(),
-                destroy: vi.fn(async () => undefined),
-            };
-        };
+                getPage: async () => {
+                    await reader.readInto(delivered, 256);
+                    return fakePage;
+                },
+                loadingTask: {destroy: vi.fn(async () => undefined)},
+            } as unknown as IPdfDocument;
+        });
 
         vi.spyOn(browserPdfRaster, 'renderBrowserPdfRaster').mockResolvedValue({image: new Uint8Array(16)});
         vi.spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview').mockImplementation(async ({pageInput, signal}) => {
@@ -992,33 +942,20 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
         const result = await desktopPreview.preview(samplePreviewRequest({requestId: requireRequestId('req-multi')}));
         expect(result.canceled).not.toBe(true);
         expect(observedIpcOffsets).toEqual([0, 256, 512, 768]);
-        expect(observedDeliveries).toEqual([
-            {begin: 256, length: 256, isLast: false, firstByte: mediaBytes[256]!},
-            {begin: 256, length: 256, isLast: false, firstByte: mediaBytes[512]!},
-            {begin: 256, length: 256, isLast: true, firstByte: mediaBytes[768]!},
-        ]);
-        const delivered = await rangeDone.promise;
+        expect(browserPdfRaster.renderBrowserPdfRaster).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.anything(),
+            expect.anything(),
+            expect.objectContaining({layerPolicy: 'pdf-default', box: 'media'}),
+        );
         expect(delivered).toEqual(mediaBytes.slice(256, 1024));
     });
 
-    it('settles MediaBox cancellation promptly when PDF.js loadingTask.promise never rejects on destroy()', async () => {
+    it('cancels an outstanding MediaBox page read and releases the document and heavy-work lease', async () => {
         const loadingTaskDestroy = vi.fn(async () => undefined);
         const rangeStarted = Promise.withResolvers<void>();
         let rangeSignalAborted = false;
-        let transportAbortSpy: ReturnType<typeof vi.spyOn> | null = null;
-        pdfjsMocks.getDocumentOverride = (params: unknown) => {
-            const {range} = params as {
-                range: {requestDataRange: (begin: number, end: number) => void; abort: () => void};
-            };
-            transportAbortSpy = vi.spyOn(range, 'abort');
-            // Mirror vendored PDF.js: loadingTask.promise stays unsettled even after destroy() is called.
-            return {
-                promise: new Promise((_resolve) => {
-                    range.requestDataRange(256, 512);
-                }),
-                destroy: loadingTaskDestroy,
-            };
-        };
+        mockPageRead(loadingTaskDestroy);
 
         vi.spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview').mockImplementation(async ({pageInput, signal}) => {
             await pageInput!.renderRaster(pageInput!.pageSize, 150, SCAN_CLEANUP_PREVIEW_MAX_PIXELS, signal);
@@ -1113,11 +1050,10 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
         await expect(previewPromise).resolves.toEqual({canceled: true});
         expect(rangeSignalAborted).toBe(true);
         expect(leaseReleased).toBe(true);
-        expect(transportAbortSpy).toHaveBeenCalled();
         expect(loadingTaskDestroy).toHaveBeenCalled();
     });
 
-    it('probes actual 792x612 landscape page geometry from the borrowed PDF.js page when native facts omit pageSize, and throws recoverable error on un-aborted source-stale', async () => {
+    it('probes actual 792x612 landscape page geometry from the borrowed PDF page when native facts omit pageSize, and throws recoverable error on un-aborted source-stale', async () => {
         const observedPageSizes: Array<{widthPoints: number; heightPoints: number; rotation: number; userUnit?: number | undefined}> = [];
         const observedRegions: Array<{width: number; height: number}> = [];
         vi.spyOn(browserPdfRaster, 'renderBrowserPdfRaster').mockImplementation(async (_page, _viewport, _signal, options) => {

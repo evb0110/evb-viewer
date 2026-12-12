@@ -7,11 +7,11 @@ import esbuild from 'esbuild';
 import {PDFDocument, PDFName, PDFNumber, PDFString} from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {readPdfjsPageText} from '@pdf-core/pdfjsPageText';
+import {readPdfPageText} from '@pdf-core/pdfPageText';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {createPdfjsNodeDocumentOptions} from '@electron/features/search/pdfjsPageTexts';
+import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {readDesktopWasmPins} from '@scripts/desktopWasmManifest.mjs';
+import {desktopWasmDefines} from '@scripts/desktopWasmManifest.mjs';
 import {copyBuiltDesktopEngineWorkers} from '@tests/helpers/stageImageCombineWorkers';
 import {
     buildElectronExecutablePath,
@@ -327,7 +327,7 @@ async function extractPdfjsCatalogText(pdfPath: string, pageNumber: number) {
         const doc = await loadingTask.promise;
         const page = await doc.getPage(pageNumber);
         try {
-            const result = await readPdfjsPageText(page as unknown as Parameters<typeof readPdfjsPageText>[0], {
+            const result = await readPdfPageText(page as unknown as Parameters<typeof readPdfPageText>[0], {
                 purpose: 'catalog',
             });
             return result.status === 'available' ? result.text : '';
@@ -399,7 +399,7 @@ async function ensureOcrHarnessPrepared(): Promise<IPreparedOcrHarness> {
             format: 'esm',
             outfile: bundledHarnessPath,
             tsconfig: join(REPO_ROOT, 'tsconfig.base.json'),
-            define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(REPO_ROOT))},
+            define: desktopWasmDefines(REPO_ROOT),
             external: ['electron'],
             plugins: [
                 {

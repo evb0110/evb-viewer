@@ -1,5 +1,6 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {BrowserDocumentStore} from '@app/platform/browser/browserDocumentRepository';
+import * as pdfPageEngine from '@app/platform/browser/pdfPageEngine';
 import {publishSourceBlob} from '@app/platform/browser/browserPublication';
 import {
     appendPdfMutationsToStoreFile,
@@ -1284,26 +1285,25 @@ describe('OPFS worker append quiescence', () => {
         const finishFirstAppend = Promise.withResolvers<void>();
         const firstAppendSettled = Promise.withResolvers<void>();
         let appendCalls = 0;
-        vi.doMock('@app/platform/browser/pdfPageEngine', async (importOriginal) => ({
-            ...(await importOriginal<typeof import('@app/platform/browser/pdfPageEngine')>()),
-            appendPdfMutations: async (file: {write(bytes: Uint8Array, at: number): void}, base: number) => {
-                appendCalls += 1;
-                const call = appendCalls;
-                try {
-                    file.write(encode('LAYER-1|'), base);
-                    if (call === 1) {
-                        firstHalfWritten.resolve();
-                        await finishFirstAppend.promise;
-                    }
-                    file.write(encode('LAYER-2|'), base + 8);
-                    return {length: base + 16, pageCount: 1, identityBindings: [], sha256: 'a'.repeat(64)};
-                } finally {
-                    if (call === 1) {
-                        firstAppendSettled.resolve();
-                    }
+        // The worker reloads its modules. Share the memory store's engine so both exercise the same paused append.
+        vi.doMock('@app/platform/browser/pdfPageEngine', () => pdfPageEngine);
+        vi.spyOn(pdfPageEngine, 'appendPdfMutations').mockImplementation(async (file, base) => {
+            appendCalls += 1;
+            const call = appendCalls;
+            try {
+                file.write(encode('LAYER-1|'), base);
+                if (call === 1) {
+                    firstHalfWritten.resolve();
+                    await finishFirstAppend.promise;
                 }
-            },
-        }));
+                file.write(encode('LAYER-2|'), base + 8);
+                return {length: base + 16, pageCount: 1, identityBindings: [], sha256: 'a'.repeat(64)};
+            } finally {
+                if (call === 1) {
+                    firstAppendSettled.resolve();
+                }
+            }
+        });
         return {firstHalfWritten, finishFirstAppend, firstAppendSettled};
     }
 

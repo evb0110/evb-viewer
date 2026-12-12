@@ -706,7 +706,7 @@ fn record_image_use(
 /// reals as `f32`, which turns 418.08 into 418.0799865...; the shortest
 /// decimal naming that `f32` is the number its producer wrote, for any number
 /// written with up to seven significant digits.
-fn written_real(value: f64) -> f64 {
+pub(crate) fn written_real(value: f64) -> f64 {
     let single = value as f32;
     if f64::from(single) != value {
         return value;
@@ -2217,6 +2217,9 @@ pub(crate) enum RenderScanCleanupRasterFileReport {
         reason: &'static str,
     },
 }
+
+#[path = "viewer_resources.rs"]
+pub(crate) mod viewer;
 
 /// Operation 48 over a reusable `ScanCleanupSourceSession`: reads only the
 /// requested page's objects and painted image streams by range and streams P6

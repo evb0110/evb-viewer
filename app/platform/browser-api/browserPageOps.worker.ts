@@ -15,8 +15,13 @@ import {
     BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS,
     getBrowserPageOpsWorkerRequestId,
     parseBrowserPageOpsWorkerRequest,
+    TILE_RENDER_RELEASE_SCHEMA,
 } from '@contracts/browserPageOpsWorker';
-import {tryRunBrowserPageOpsWithWasm, isBrowserPageOpsWasmFailure} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
+import {
+    tryRunBrowserPageOpsWithWasm,
+    isBrowserPageOpsWasmFailure,
+    releaseTileRender,
+} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import {
     beginPdfPageOpsRequestTelemetry,
     countPdfPageOpsPhysicalRead,
@@ -245,6 +250,9 @@ function handleScanCleanupPageOpsFileRequest(
 }
 
 async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdentity?: TObserveWasmIdentity) {
+    if (request.type !== 'decodePageImage') {
+        releaseTileRender();
+    }
     switch (request.type) {
         case 'printAppearances':
             return runPrintAppearances(request.payload.source, observeIdentity);
@@ -259,12 +267,16 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdent
         case 'overlayText':
         case 'readPageSizes':
         case 'readPageCropStatuses':
+        case 'readPageDisplayList':
+        case 'readViewerData':
         case 'appendAdmission':
         case 'ocrTextVisibility':
         case 'classifyPageImages':
         case 'inspectPdfOptimize':
         case 'sha256SourceFile':
             return tryRunBrowserPageOpsWithWasm(request.type, request.payload as never, undefined, observeIdentity);
+        case 'decodePageImage':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity, request.tileRenderId);
         case 'inspectScanCleanupPdf':
             if (request.payload.source !== undefined || request.payload.closeSession !== undefined) {
                 return inspectScanCleanupPdfFile(
@@ -304,6 +316,10 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     if (handlePrecompiledWasmModuleMessage(event.data)) {
         return;
     }
+    if (v.is(TILE_RENDER_RELEASE_SCHEMA, event.data)) {
+        releaseTileRender(event.data.id);
+        return;
+    }
     const request = parseBrowserPageOpsWorkerRequest(event.data);
     let engineSha256: string | undefined;
     let requestTelemetry: WasmJobCollector | null = null;
@@ -337,27 +353,29 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
         const identity = createWasmIdentityObserver(request.requireEngineIdentity === true);
         const data = await handleRequest(request, identity.observe);
         engineSha256 = identity.finish(data);
-        if (
-            typeof data === 'object' &&
-            data !== null &&
-            !isBrowserPageOpsWasmFailure(data) &&
-            'data' in data &&
-            data.data instanceof Uint8Array
-        ) {
-            const transferableData = toTransferableUint8Array(data.data);
-            postResponse(
-                {
-                    id: request.id,
-                    type: request.type,
-                    ok: true,
-                    data: {
-                        ...data,
-                        data: transferableData,
+        if (typeof data === 'object' && data !== null && !isBrowserPageOpsWasmFailure(data)) {
+            const bufferKey =
+                'data' in data && data.data instanceof Uint8Array
+                    ? 'data'
+                    : 'pixels' in data && data.pixels instanceof Uint8Array
+                      ? 'pixels'
+                      : null;
+            if (bufferKey !== null) {
+                const transferable = toTransferableUint8Array(Reflect.get(data, bufferKey) as Uint8Array);
+                postResponse(
+                    {
+                        id: request.id,
+                        type: request.type,
+                        ok: true,
+                        data: {
+                            ...data,
+                            [bufferKey]: transferable,
+                        },
                     },
-                },
-                [transferableData.buffer],
-            );
-            return;
+                    [transferable.buffer],
+                );
+                return;
+            }
         }
         postResponse({
             id: request.id,

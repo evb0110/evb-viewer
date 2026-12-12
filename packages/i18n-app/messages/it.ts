@@ -843,6 +843,7 @@ export default {
     notifications: {
         docxSavedTitle: 'DOCX salvato',
         docxSavedDescription: '{name}',
+        docxPartialDescription: 'In {name} è stato omesso il testo illeggibile delle seguenti pagine ({pages}).',
         documentBusyTitle: 'Il documento è occupato',
         closingAfterPageProcessing: 'La chiusura riprenderà al termine dell’elaborazione delle pagine.',
         closingWhenFinished: 'La chiusura riprenderà al termine di questa attività.',
@@ -1729,6 +1730,7 @@ export default {
         }),
         noResults: 'Nessun risultato trovato',
         noResultsInCoverage: 'Nessuna corrispondenza nelle pagine esaminate',
+        incompleteText: 'Non è stato possibile leggere parte del testo. I risultati della ricerca potrebbero essere incompleti.',
         incompleteCoverage:
             'Sono state esaminate solo {processed} pagine su {total} perché l’indice di testo ha raggiunto il limite di dimensione.',
         incompleteCoverageHint: 'Per continuare, estrai le pagine {nextPage}–{total} in un nuovo PDF ed esegui la ricerca al suo interno.',
@@ -2168,10 +2170,6 @@ export default {
                 'Questo file non è un documento DjVu. Controlla il tipo di file o scarica nuovamente il documento dalla fonte originale.',
             invalidDjvu: 'Questo documento DjVu è incompleto o danneggiato. Scarica o copia nuovamente il documento completo.',
 
-            pdfjsAssetMismatch: 'Il visualizzatore PDF deve sincronizzare le dipendenze di sviluppo prima di aprire questo file.',
-            pdfjsAssetRepairAction: 'Copia comando di riparazione',
-            pdfjsAssetRepairCopied: 'Comando di riparazione copiato',
-            pdfjsAssetRepairCopyFailed: 'Impossibile copiare il comando di riparazione',
             openNotFound:
                 'Impossibile aprire «{name}». Il file potrebbe essere stato spostato, eliminato o il suo archivio è stato cancellato.',
             passwordPromptTitle: 'Password richiesta',

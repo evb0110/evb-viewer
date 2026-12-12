@@ -2,6 +2,7 @@ import {contentWitness} from '@document-store/contentWitness';
 import type {IStoreFile, IStorePort} from '@document-store/storePort';
 import {handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules} from '@app/platform/browser/loadWasmWithDeadline';
 import {
+    appendPdfMutations,
     PDF_PAGE_OPS_WASM_PATH,
     readBytesAt,
     type IOcrTextLayerAppendRequest,
@@ -235,8 +236,8 @@ export function createMemoryStorePort(): IStorePort {
             flush: async () => undefined,
             close: async () => void delete file.blob,
         };
-        pdfAppenders.set(storeFile, async (base, request, signal) =>
-            (await import('@app/platform/browser/pdfPageEngine')).appendPdfMutations(
+        pdfAppenders.set(storeFile, (base, request, signal) =>
+            appendPdfMutations(
                 {
                     read: (into, at) => readBytesAt(contents(file), into, at),
                     write: (bytes, at) => write(at, bytes, signal),

@@ -29,6 +29,7 @@ asarUnpack:
   - nuxt-output/public/wasm/evb-djvulibre.*
   - nuxt-output/public/wasm/evb-pdf-search.wasm
   - nuxt-output/public/wasm/evb-pdf-page-ops.wasm
+  - nuxt-output/public/wasm/evb-pdf-tile.wasm
   - nuxt-output/public/wasm/evb-qpdf.*
   - nuxt-output/public/wasm/evb-scan-cleanup.wasm
   - nuxt-output/public/wasm/evb-scan-cleanup-threads.wasm
@@ -36,7 +37,6 @@ asarUnpack:
   # External Pi CLI loads EVB's MCP bridge extension directly from the filesystem.
   - scripts/evb-pi-mcp-extension.mjs
 npmRebuild: false
-beforePack: ./scripts/package-pdfjs.cjs
 afterPack: ./scripts/afterPack.cjs
 afterSign: ./scripts/afterSign.cjs
 
@@ -62,8 +62,7 @@ files:
   # Web-only content-addressed WASM copies. Desktop protocol resolves
   # /wasm/by-content/<cohort>/<file> to the identical canonical files under wasm/.
   - "!nuxt-output/public/wasm/by-content/**"
-  # Desktop OCR uses the unpacked canonical engine. The beforePack hook
-  # selects the active PDF.js snapshot separately from the hosted tree.
+  # Desktop OCR uses the unpacked canonical engine.
   - "!nuxt-output/public/wasm/evb-tesseract-*.mjs"
   - "!nuxt-output/public/wasm/evb-tesseract-*.wasm"
   - '!nuxt-output/public/pdf/**'

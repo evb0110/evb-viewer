@@ -4,18 +4,13 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {createCanvas, GlobalFonts} from '@napi-rs/canvas';
-import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
+import {PDFDocument} from 'pdf-lib';
+import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {DEFAULT_OCR_RECOGNITION_OPTIONS} from '@contracts/electronApiOcr';
 import {encodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
 import {selectOcrPagesForSupersession} from '@electron/features/ocr/pipeline/selectOcrPagesForSupersession';
 import {prepareOcrPageRaster} from '@electron/features/ocr/pipeline/tryPreprocessOcrImage';
 import {writeSearchablePdf} from '@electron/features/ocr/pipeline/writeSearchablePdf';
-import {
-    extractPdfjsAppendedPageTextBoxes as extractPdfjsAppendedPageTextBoxesInWorker,
-    probePdfjsOcrPageBatchInWorker,
-} from '@electron/features/search/pdfjsPageTexts';
-import * as search from '@electron/features/search/public';
-import {getBundledPdfjsSnapshot} from '@electron/pdf/pdfjsAssets';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {createTesseractEngine, type TTesseractModuleFactory} from '@ocr-core/tesseractEngine';
 import {recognizeOcrPages} from '@ocr-core/recognizeOcrPages';
@@ -25,6 +20,8 @@ import {createScannedTextFixturePdf} from '@tests/e2e/electron/helpers/fixtures'
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {readHybridScannedFolioWordCounts, writeHybridScannedFolioFixturePdf} from '@tests/helpers/ocrOutputFixtures';
 import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
+import {addUnsupportedText} from '@tests/helpers/pdfWithUnsupportedText';
+import {installPdfTextTestLane} from '@tests/helpers/pdfTextTestLane';
 import {installScanCleanupTestLane} from '@tests/helpers/scanCleanupTestLane';
 import {loadStagedWasmFixture, resolvePinnedWasmGlue} from '../stagedWasmFixture';
 
@@ -46,47 +43,23 @@ const recognize = createTesseractEngine({
 });
 
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
+let uninstallPdfTextLane: (() => void) | null = null;
 let uninstallScanCleanupLane: (() => Promise<void>) | null = null;
 
 beforeAll(async () => {
     uninstallPageOpsQpdfLane = installPageOpsQpdfTestLane();
+    uninstallPdfTextLane = installPdfTextTestLane();
     uninstallScanCleanupLane = installScanCleanupTestLane();
     expect(GlobalFonts.registerFromPath('scripts/fixtures/ocr-language-fonts/NotoSans-Regular.ttf', 'EvbOcrJourneySans')).toBeTruthy();
     root = await mkdtemp(join(tmpdir(), 'evb-ocr-output-'));
-    // Run the desktop PDF.js probe in-process so this contract needs no built Electron worker.
-    vi.spyOn(search, 'probePdfjsOcrPageBatches').mockImplementation(async ({pdfPath, batches, maxOutputBytes, signal}) => {
-        const results = new Map();
-        for (const batch of batches) {
-            const {entries, warnings} = await probePdfjsOcrPageBatchInWorker({
-                ...batch,
-                pdfPath,
-                pdfjsAssetRoot: getBundledPdfjsSnapshot().assetRoot,
-                maxOutputBytes,
-                ...(signal === undefined ? {} : {signal}),
-            });
-            expect(warnings).toEqual([]);
-            for (const [pageNumber, result] of entries) {
-                results.set(pageNumber, result);
-            }
-        }
-        return results;
-    });
-    vi.spyOn(search, 'extractPdfjsAppendedPageTextBoxes').mockImplementation(async ({pdfPath, increment, pageNumbers, signal}) =>
-        extractPdfjsAppendedPageTextBoxesInWorker({
-            pdfPath,
-            pdfjsAssetRoot: getBundledPdfjsSnapshot().assetRoot,
-            increment,
-            pageNumbers,
-            ...(signal === undefined ? {} : {signal}),
-        }),
-    );
 });
 
 afterAll(async () => {
-    vi.restoreAllMocks();
     await shutdownPdfPageOpsWorkers();
     await uninstallScanCleanupLane?.();
     uninstallScanCleanupLane = null;
+    uninstallPdfTextLane?.();
+    uninstallPdfTextLane = null;
     uninstallPageOpsQpdfLane?.();
     uninstallPageOpsQpdfLane = null;
     await rm(root, {recursive: true, force: true});
@@ -96,7 +69,12 @@ afterAll(async () => {
     }
 });
 
-async function writeRecognizedPdf(input: string, sourceDpi: ReadonlyMap<number, number>, sessionId: string) {
+async function writeRecognizedPdf(
+    input: string,
+    sourceDpi: ReadonlyMap<number, number>,
+    sessionId: string,
+    supersessionPolicy: 'missing-only' | 'replace-all' = 'replace-all',
+) {
     const {path: pdfPageOpsBinary} = loadStagedWasmFixture('public/wasm/evb-pdf-page-ops.wasm');
     const signal = new AbortController().signal;
     const requestedPages = [...sourceDpi.keys()].map((pageNumber) => ({pageNumber, languages: ['eng']}));
@@ -104,12 +82,17 @@ async function writeRecognizedPdf(input: string, sourceDpi: ReadonlyMap<number, 
     const selected = await selectOcrPagesForSupersession({
         sourcePdfPath: input,
         pages: requestedPages,
-        supersessionPolicy: 'replace-all',
+        supersessionPolicy,
         pdfPageOpsBinary,
         log,
         signal,
     });
-    expect(selected.warnings).toEqual([]);
+    if (supersessionPolicy === 'missing-only') {
+        expect(selected.pages.map((page) => page.pageNumber)).toEqual([1]);
+        expect(selected.warnings).toContain('Scheduled page 1: existing-text probe was unavailable under missing-only policy');
+    } else {
+        expect(selected.warnings).toEqual([]);
+    }
     const layers: Array<{pageNumber: number; layerPath: string}> = [];
     const poppler = resolveExternalPdfOracle('pdftoppm');
     const results = await recognizeOcrPages({
@@ -159,6 +142,17 @@ describe('scanned text OCR assembly', () => {
 
     it('assembles the full scanned phrase as searchable text', async () => {
         expect(await assertOcrPdfSemanticOutput(output, SCANNED_TEXT)).toContain('lantern');
+    });
+
+    it('replaces undecodable foreign hidden text under missing-only without changing the scan', async () => {
+        const scan = await PDFDocument.load(await readFile(scanPath));
+        await addUnsupportedText(scan.getPage(0), true);
+        const input = join(root, 'unencoded-hidden-text.pdf');
+        await writeFile(input, await scan.save());
+        const result = await writeRecognizedPdf(input, new Map([[1, 144]]), 'hidden', 'missing-only');
+        expect(await assertOcrPdfSemanticOutput(result, SCANNED_TEXT)).toBe(SCANNED_TEXT);
+        const render = (path: string) => execFileSync(resolveExternalPdfOracle('pdftoppm'), ['-r', '72', '-singlefile', path]);
+        expect(render(result).equals(render(input))).toBe(true);
     });
 
     it('writes every scanned word with its horizontal ink box and uniform line vertical band within two points', async () => {

@@ -99,7 +99,7 @@ function buildTextStatus(coverage: ISearchIndexCoverage) {
         status:
             pageCount === 0
                 ? ('unknown' as const)
-                : textPageCount === pageCount
+                : textPageCount === pageCount && !coverage.incompleteText
                   ? ('complete' as const)
                   : textPageCount === 0
                     ? ('none' as const)
@@ -119,7 +119,12 @@ function buildRequestedPagesTextStatus(pageTexts: readonly IPageText[], requeste
     const missingTextPages = pageTexts.filter((page) => page.text.trim().length === 0).map((page) => page.pageNumber);
     const textPageCount = pageTexts.length - missingTextPages.length;
     return {
-        status: textPageCount === pageTexts.length ? ('complete' as const) : textPageCount === 0 ? ('none' as const) : ('partial' as const),
+        status:
+            textPageCount === pageTexts.length && !pageTexts.some((page) => page.incompleteText)
+                ? ('complete' as const)
+                : textPageCount === 0
+                  ? ('none' as const)
+                  : ('partial' as const),
         textPageCount,
         missingTextPages,
         missingTextPageSample: missingTextPages.slice(0, MAX_MISSING_PAGE_SAMPLE),
@@ -141,24 +146,21 @@ function createTextRecommendations(textStatus: ReturnType<typeof buildTextStatus
             reason:
                 textStatus.status === 'none'
                     ? 'No searchable page text was found, so document search and page reading will be unreliable until OCR is run.'
-                    : 'Some pages lack searchable text; OCRing all pages gives agents consistent page text.',
+                    : 'Some text could not be searched. OCR can recover text from page images.',
             toolName: 'ocr.start',
         },
     ];
 }
 
 function mapReadPageTextsOrThrow(readPages: readonly IPageText[], requestedPages: readonly number[]): IPageText[] {
-    const extracted = new Map<number, string>();
+    const extracted = new Map<number, IPageText>();
     for (const page of readPages) {
         if (page.overBudget === true) {
             throw new RangeError(`Page ${page.pageNumber} text exceeds the extraction size budget; request fewer or smaller pages.`);
         }
-        extracted.set(page.pageNumber, page.text);
+        extracted.set(page.pageNumber, page);
     }
-    return requestedPages.map((pageNumber) => ({
-        pageNumber,
-        text: extracted.get(pageNumber) ?? '',
-    }));
+    return requestedPages.map((pageNumber) => extracted.get(pageNumber) ?? {pageNumber, text: ''});
 }
 
 export async function inspectAgentDocumentText(
@@ -285,9 +287,10 @@ function buildPageTextResponse(page: IPageText, maxCharsPerPage: number) {
     return {
         page: page.pageNumber,
         hasText: normalizedText.length > 0,
+        ...(page.textUnavailable ? {textUnavailable: true} : {}),
         textLength: normalizedText.length,
         truncated,
-        source: 'direct-pdfjs' as const,
+        source: 'direct-pdf' as const,
         text: truncated ? sliceUtf16Safe(normalizedText, maxCharsPerPage) : normalizedText,
     };
 }
@@ -319,7 +322,7 @@ export async function readAgentDocumentPages(
         requestedPath,
         resolvedPdfPath,
         pageCount: pageCount ?? requestedPages.at(-1) ?? 0,
-        source: 'direct-pdfjs' as const,
+        source: 'direct-pdf' as const,
         pages: pageTexts.map((page) => buildPageTextResponse(page, maxCharsPerPage)),
         textStatus: buildRequestedPagesTextStatus(pageTexts, requestedPages),
     };

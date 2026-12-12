@@ -1,7 +1,7 @@
 import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
-import {resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
+import {resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsHost';
 import {expect, it, onTestFinished} from 'vitest';
 
 it('requires an explicit page-ops WASM path to exist and uses the default for an empty or omitted override', async () => {

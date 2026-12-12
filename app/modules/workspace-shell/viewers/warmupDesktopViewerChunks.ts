@@ -85,7 +85,7 @@ export function warmupDesktopViewerChunkForPaths(options: IPrioritizedViewerChun
 }
 
 /**
- * Warms the complete document-viewer stack (chassis, PDF.js, native PDF, and DjVu page source) after
+ * Warms the complete document-viewer stack (workspace, PDF and DjVu page sources) after
  * desktop startup, so opening a document never waits on a local chunk fetch/parse.
  *
  * This is one mechanism of the app-wide code-splitting policy — "reserve statically,

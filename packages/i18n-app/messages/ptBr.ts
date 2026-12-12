@@ -845,6 +845,7 @@ export default {
     notifications: {
         docxSavedTitle: 'DOCX salvo',
         docxSavedDescription: '{name}',
+        docxPartialDescription: 'O texto que não foi possível ler nas seguintes páginas foi omitido em {name} ({pages}).',
         documentBusyTitle: 'Documento ocupado',
         closingAfterPageProcessing: 'O fechamento continuará quando o processamento das páginas terminar.',
         closingWhenFinished: 'O fechamento continuará quando esta tarefa terminar.',
@@ -1726,6 +1727,7 @@ export default {
         }),
         noResults: 'Nenhum resultado encontrado',
         noResultsInCoverage: 'Nenhuma correspondência nas páginas pesquisadas',
+        incompleteText: 'Não foi possível ler parte do texto. Os resultados da pesquisa podem estar incompletos.',
         incompleteCoverage: 'Apenas {processed} de {total} páginas foram pesquisadas porque o índice de texto atingiu o limite de tamanho.',
         incompleteCoverageHint: 'Para continuar, extraia as páginas {nextPage}–{total} para um novo PDF e pesquise nesse arquivo.',
         noResultsHint: 'Tente outro termo ou execute OCR se o texto visível em páginas digitalizadas não for encontrado.',
@@ -2174,10 +2176,6 @@ export default {
             notDjvu: 'Este arquivo não é um documento DjVu. Verifique o tipo de arquivo ou baixe o documento novamente da origem.',
             invalidDjvu: 'Este documento DjVu está incompleto ou danificado. Baixe ou copie o documento completo novamente.',
 
-            pdfjsAssetMismatch: 'O visualizador de PDF precisa sincronizar as dependências de desenvolvimento antes de abrir este arquivo.',
-            pdfjsAssetRepairAction: 'Copiar comando de reparo',
-            pdfjsAssetRepairCopied: 'Comando de reparo copiado',
-            pdfjsAssetRepairCopyFailed: 'Não foi possível copiar o comando de reparo',
             openNotFound: 'Não foi possível abrir "{name}". O arquivo pode ter sido movido, excluído ou seu armazenamento foi limpo.',
             passwordPromptTitle: 'Senha necessária',
             passwordPromptDescription: 'Digite a senha de "{name}" para abrir este PDF.',

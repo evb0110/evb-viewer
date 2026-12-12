@@ -264,7 +264,7 @@ interface IRenderedOptimizePage {
 }
 
 /**
- * Resolves how an Optimize page runs on the isolated hidden-renderer PDF.js
+ * Resolves how an Optimize page runs on the isolated PDF
  * raster host under D26: direct render (optionally via a job-scoped
  * `remove-crop` derived view for off-crop MediaBox pages), bounded `probePage`
  * geometry probe for unprovable UserUnit/box, or skip (leaving original page

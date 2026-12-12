@@ -37,7 +37,8 @@ import {
     runBrowserPageOpsWorkerRequest,
 } from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import {browserScanCleanupRasterCache} from '@app/platform/browser-api/browserScanCleanupRasterCache';
-import type {IBrowserBatchOpenProgressOptions, ICombinedPdfDocument} from '@app/platform/browser-api/createCombinedPdfFromPaths';
+import type {IBrowserBatchOpenProgressOptions} from '@app/platform/browser-api/documentsMenuCapability';
+import type {ICombinedPdfDocument} from '@app/platform/browser-api/createCombinedPdfFromPaths';
 import type {TPageStructureEdit} from '@app/platform/browser/pdfPageEngine';
 import {isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 import {yieldToBrowser} from '@app/utils/yieldToBrowser';

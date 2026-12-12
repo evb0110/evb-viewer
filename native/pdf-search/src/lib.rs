@@ -23,6 +23,8 @@ pub const HEADER_SIZE: usize = 32;
 /// page number and UTF-8 byte length.
 pub const RECORD_SIZE: usize = 8;
 const FLAG_TRUNCATED: u32 = 1;
+const FLAG_INCOMPLETE_TEXT: u32 = 2;
+const KNOWN_FLAGS: u32 = FLAG_TRUNCATED | FLAG_INCOMPLETE_TEXT;
 pub const MAX_INDEX_BYTES: usize = 320 * 1024 * 1024;
 /// Search reads stored page text in chunks of about this size; a larger page
 /// is read whole.
@@ -44,6 +46,7 @@ const WORD_CHARACTER_CLASS: &str = r"\p{L}\p{N}\p{M}_'’";
 const PAGE_RECORD_HEADER_SIZE: usize = 12;
 const PAGE_RECORD_FLAG_TEXT: u32 = 0;
 const PAGE_RECORD_FLAG_OVER_BUDGET: u32 = 1;
+const PAGE_RECORD_FLAG_INCOMPLETE_TEXT: u32 = 2;
 
 pub const REQUEST_MAGIC: &[u8; 4] = b"EPSR";
 pub const REQUEST_VERSION: u32 = 1;
@@ -64,11 +67,61 @@ struct PageRecord {
     byte_len: usize,
 }
 
-#[derive(Debug)]
-pub struct SearchIndex<R = Cursor<Vec<u8>>> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScanMetadata {
     page_count: u32,
     pages_scanned: u32,
     truncated: bool,
+    incomplete_text: bool,
+}
+
+impl ScanMetadata {
+    fn from_header_flags(page_count: u32, pages_scanned: u32, flags: u32) -> Option<Self> {
+        (flags & !KNOWN_FLAGS == 0).then_some(Self {
+            page_count,
+            pages_scanned,
+            truncated: flags & FLAG_TRUNCATED != 0,
+            incomplete_text: flags & FLAG_INCOMPLETE_TEXT != 0,
+        })
+    }
+
+    fn header_flags(self) -> u32 {
+        let mut flags = 0;
+        if self.truncated {
+            flags |= FLAG_TRUNCATED;
+        }
+        if self.incomplete_text {
+            flags |= FLAG_INCOMPLETE_TEXT;
+        }
+        flags
+    }
+
+    fn coverage(self, record_count: usize, written_pages: impl Iterator<Item = u32>) -> Coverage {
+        let mut written = written_pages.peekable();
+        let missing_text_page_sample = (1..=self.pages_scanned)
+            .filter(|page_number| {
+                while written
+                    .next_if(|written_page| written_page < page_number)
+                    .is_some()
+                {}
+                written.next_if_eq(page_number).is_none()
+            })
+            .take(MISSING_TEXT_PAGE_SAMPLE)
+            .collect();
+        Coverage {
+            page_count: self.page_count,
+            pages_scanned: self.pages_scanned,
+            pages_written: u32::try_from(record_count).unwrap_or(u32::MAX),
+            truncated: self.truncated,
+            incomplete_text: self.incomplete_text,
+            missing_text_page_sample,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct SearchIndex<R = Cursor<Vec<u8>>> {
+    meta: ScanMetadata,
     records: Vec<PageRecord>,
     data: R,
 }
@@ -80,43 +133,15 @@ pub struct Coverage {
     pub pages_scanned: u32,
     pub pages_written: u32,
     pub truncated: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete_text: bool,
     /// The first scanned pages that carry no text, for OCR recommendations.
     pub missing_text_page_sample: Vec<u32>,
 }
 
-fn build_coverage(
-    page_count: u32,
-    pages_scanned: u32,
-    truncated: bool,
-    record_count: usize,
-    written_pages: impl Iterator<Item = u32>,
-) -> Coverage {
-    let mut written = written_pages.peekable();
-    let missing_text_page_sample = (1..=pages_scanned)
-        .filter(|page_number| {
-            while written
-                .next_if(|written_page| written_page < page_number)
-                .is_some()
-            {}
-            written.next_if_eq(page_number).is_none()
-        })
-        .take(MISSING_TEXT_PAGE_SAMPLE)
-        .collect();
-    Coverage {
-        page_count,
-        pages_scanned,
-        pages_written: u32::try_from(record_count).unwrap_or(u32::MAX),
-        truncated,
-        missing_text_page_sample,
-    }
-}
-
 impl<R: Read + Seek> SearchIndex<R> {
     pub fn coverage(&self) -> Coverage {
-        build_coverage(
-            self.page_count,
-            self.pages_scanned,
-            self.truncated,
+        self.meta.coverage(
             self.records.len(),
             self.records.iter().map(|record| record.page_number),
         )
@@ -225,11 +250,13 @@ pub fn parse_index<R: Read + Seek>(
     else {
         return Ok(None);
     };
+    let Some(meta) = ScanMetadata::from_header_flags(page_count, pages_scanned, flags) else {
+        return Ok(None);
+    };
     // Each distinct scanned page owns a table entry and at least one text byte.
     if &header[..8] != MAGIC
         || reserved != 0
         || pages_scanned > page_count
-        || flags & !FLAG_TRUNCATED != 0
         || revision_len != expected_revision.len()
         || record_count > pages_scanned as usize
         || record_count > payload_len / (RECORD_SIZE + 1)
@@ -265,9 +292,7 @@ pub fn parse_index<R: Read + Seek>(
         offset += byte_len;
     }
     Ok((offset == file_len).then_some(SearchIndex {
-        page_count,
-        pages_scanned,
-        truncated: flags & FLAG_TRUNCATED != 0,
+        meta,
         records,
         data,
     }))
@@ -340,19 +365,14 @@ impl TextBudget {
 }
 
 struct ParsedBinaryPages<'a> {
-    page_count: u32,
-    pages_scanned: u32,
-    truncated: bool,
+    meta: ScanMetadata,
     pages: Vec<(u32, &'a str)>,
     total_text_bytes: usize,
 }
 
 impl ParsedBinaryPages<'_> {
     fn coverage(&self) -> Coverage {
-        build_coverage(
-            self.page_count,
-            self.pages_scanned,
-            self.truncated,
+        self.meta.coverage(
             self.pages.len(),
             self.pages.iter().map(|&(page_number, _)| page_number),
         )
@@ -378,6 +398,7 @@ fn parse_binary_pages<'a>(
     let mut pages_seen = 0u32;
     let mut pages_scanned = 0u32;
     let mut truncated = false;
+    let mut incomplete_text = false;
     let mut reported_over_budget = false;
     let mut offset = 0usize;
 
@@ -421,11 +442,13 @@ fn parse_binary_pages<'a>(
                 (truncated, reported_over_budget) = (true, true);
                 continue;
             }
-            PAGE_RECORD_FLAG_TEXT => std::str::from_utf8(text_bytes).map_err(|_| {
-                invalid_request(format!(
-                    "Invalid search index input page {page_number}: text is not UTF-8"
-                ))
-            })?,
+            PAGE_RECORD_FLAG_TEXT | PAGE_RECORD_FLAG_INCOMPLETE_TEXT => {
+                std::str::from_utf8(text_bytes).map_err(|_| {
+                    invalid_request(format!(
+                        "Invalid search index input page {page_number}: text is not UTF-8"
+                    ))
+                })?
+            }
             _ => {
                 return Err(invalid_request(format!(
                     "Invalid search index input page {page_number}: unknown record flags {flags}"
@@ -440,6 +463,7 @@ fn parse_binary_pages<'a>(
             continue;
         }
         pages_scanned = page_number;
+        incomplete_text |= flags == PAGE_RECORD_FLAG_INCOMPLETE_TEXT;
         if text_len > 0 {
             pages.push((page_number, text));
             total_text_bytes += text_len;
@@ -447,9 +471,12 @@ fn parse_binary_pages<'a>(
     }
 
     Ok(ParsedBinaryPages {
-        page_count: page_count.unwrap_or(pages_seen),
-        pages_scanned,
-        truncated,
+        meta: ScanMetadata {
+            page_count: page_count.unwrap_or(pages_seen),
+            pages_scanned,
+            truncated,
+            incomplete_text,
+        },
         pages,
         total_text_bytes,
     })
@@ -478,9 +505,7 @@ pub fn read_binary_pages(
         data.extend_from_slice(text.as_bytes());
     }
     Ok(SearchIndex {
-        page_count: parsed.page_count,
-        pages_scanned: parsed.pages_scanned,
-        truncated: parsed.truncated,
+        meta: parsed.meta,
         records,
         data: Cursor::new(data),
     })
@@ -510,9 +535,7 @@ fn validate_serialized_index_layout(
 
 fn write_index_header_and_records(
     output: &mut Vec<u8>,
-    page_count: u32,
-    pages_scanned: u32,
-    truncated: bool,
+    meta: ScanMetadata,
     revision: &str,
     revision_len: u32,
     record_count: u32,
@@ -520,9 +543,9 @@ fn write_index_header_and_records(
 ) -> Result<(), NativeError> {
     output.extend_from_slice(MAGIC);
     for value in [
-        page_count,
-        pages_scanned,
-        if truncated { FLAG_TRUNCATED } else { 0 },
+        meta.page_count,
+        meta.pages_scanned,
+        meta.header_flags(),
         revision_len,
         record_count,
         0,
@@ -547,9 +570,7 @@ pub fn serialize_index(index: &SearchIndex, revision: &str) -> Result<Vec<u8>, N
     let mut output = Vec::with_capacity(total_len);
     write_index_header_and_records(
         &mut output,
-        index.page_count,
-        index.pages_scanned,
-        index.truncated,
+        index.meta,
         revision,
         revision_len,
         record_count,
@@ -1138,7 +1159,7 @@ pub fn search_index<R: Read + Seek>(
                 .is_none_or(|pages| pages.contains(&index.records[record_index].page_number))
         })
         .collect();
-    let page_count = index.page_count;
+    let page_count = index.meta.page_count;
     let coverage = index.coverage();
     search_with_visitor(
         page_count,
@@ -1164,7 +1185,7 @@ pub fn search_index_borrowed<T: AsRef<[u8]>>(
                 .is_none_or(|pages| pages.contains(&index.records[record_index].page_number))
         })
         .collect();
-    let page_count = index.page_count;
+    let page_count = index.meta.page_count;
     let coverage = index.coverage();
     search_with_visitor(
         page_count,
@@ -1449,9 +1470,7 @@ pub fn handle_wasm_request(request: &[u8]) -> Result<Vec<u8>, NativeError> {
             output.extend_from_slice(&coverage_json);
             write_index_header_and_records(
                 &mut output,
-                parsed.page_count,
-                parsed.pages_scanned,
-                parsed.truncated,
+                parsed.meta,
                 &document_revision,
                 revision_len,
                 record_count,
@@ -1518,7 +1537,7 @@ pub fn handle_wasm_request(request: &[u8]) -> Result<Vec<u8>, NativeError> {
                 })
                 .collect();
             let response = search_with_visitor(
-                parsed.page_count,
+                parsed.meta.page_count,
                 parsed.coverage(),
                 &selected,
                 &options,

@@ -265,16 +265,13 @@ describe('PdfPageRasterScheduler', () => {
     });
 
     it('retains the page lease and blocks disposal until cancelled preparation settles', async () => {
-        const operatorList = Promise.withResolvers<{
-            fnArray: number[];
-            argsArray: unknown[][];
-        }>();
+        const sourceDpi = Promise.withResolvers<number | undefined>();
         const release = vi.fn();
         const prepareStarted = vi.fn();
         const disposeSettled = vi.fn();
         const page = cast<IPdfPage>({
             pageNumber: 1,
-            getOperatorList: vi.fn(() => operatorList.promise),
+            getSourceDpi: vi.fn(() => sourceDpi.promise),
         });
         const scheduler = createPdfPageRasterScheduler({
             documentFence,
@@ -303,7 +300,7 @@ describe('PdfPageRasterScheduler', () => {
                         captureSettlement,
                         operation: async () => {
                             prepareStarted();
-                            return leasedPage.getOperatorList();
+                            return leasedPage.getSourceDpi();
                         },
                     }).then(
                         () => null,
@@ -324,10 +321,7 @@ describe('PdfPageRasterScheduler', () => {
         expect(release).not.toHaveBeenCalled();
         expect(disposeSettled).not.toHaveBeenCalled();
 
-        operatorList.resolve({
-            fnArray: [],
-            argsArray: [],
-        });
+        sourceDpi.resolve(144);
         await disposal;
 
         expect(release).toHaveBeenCalledOnce();

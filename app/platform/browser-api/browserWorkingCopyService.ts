@@ -4,7 +4,7 @@ import type {IDocumentDirectOpenRequest, TOpenFileResult} from '@contracts/elect
 import {normalizeNonEmptyStringPaths} from '@contracts/shared';
 import {browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
 import {ensurePdfExtension, isDjvuFileName, isPdfFileName, isSupportedBrowserOpenFileName} from '@app/platform/browser-api/browserFileName';
-import {emitBatchOpenProgress, type IBrowserBatchOpenProgressOptions} from '@app/platform/browser-api/createCombinedPdfFromPaths';
+import {emitBatchOpenProgress, type IBrowserBatchOpenProgressOptions} from '@app/platform/browser-api/documentsMenuCapability';
 import {decryptBrowserWorkingCopy} from '@app/platform/browser-api/browserWorkingCopyDecrypt';
 import {runBrowserQpdfCommand} from '@app/platform/browser-api/browserQpdfEngineClient';
 import {BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';

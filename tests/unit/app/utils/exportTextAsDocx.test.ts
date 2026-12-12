@@ -117,6 +117,32 @@ describe('exportTextAsDocx reveal action', () => {
         });
     });
 
+    it('warns about a partial export after the available text is saved', async () => {
+        mocks.saveDocxAs.mockResolvedValueOnce(requireDocumentRef('/Users/tester/Documents/Report.docx'));
+        mocks.prepareDocumentTextCatalogTextPages.mockImplementationOnce(async (_path, _token, _count, _signal, onUnavailable) => {
+            onUnavailable(2);
+            return ['First', 'Third'];
+        });
+        expect(
+            await exportTextAsDocx({
+                workingCopyPath: WORKING_COPY,
+                documentRevisionToken: REVISION,
+                pdfDocument: {numPages: 3} as never,
+                buildDocxChunks: () => singleChunk(),
+                t,
+                toast: {add: toastAdd} as never,
+                setError,
+                localizeError: String,
+            }),
+        ).toBe(true);
+        expect(mocks.commitDocxFileStream).toHaveBeenCalledOnce();
+        expect(toastAdd.mock.calls[0]![0]).toMatchObject({
+            color: 'warning',
+            title: 'notifications.docxSavedTitle',
+            description: 'notifications.docxPartialDescription:{"name":"Report.docx","pages":"2"}',
+        });
+    });
+
     it('omits the Reveal in Folder action when exporting in browser mode', async () => {
         const outPath = requireDocumentRef('browser://documents/abc/Report.docx');
         mocks.saveDocxAs.mockResolvedValueOnce(outPath);

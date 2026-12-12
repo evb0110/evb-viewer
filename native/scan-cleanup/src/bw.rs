@@ -282,7 +282,7 @@ impl LineStrokeBudget {
                 // `measured` is sorted by `center_y` ascending, so every group stays
                 // sorted by `center_y` and its median updates in O(1).
                 let middle = group.len() / 2;
-                group_medians[index] = if group.len() % 2 == 0 {
+                group_medians[index] = if group.len().is_multiple_of(2) {
                     (group[middle - 1].1.center_y + group[middle].1.center_y) * 0.5
                 } else {
                     group[middle].1.center_y
@@ -424,7 +424,7 @@ fn median_f64(values: &mut [f64]) -> Option<f64> {
     }
     values.sort_unstable_by(f64::total_cmp);
     let middle = values.len() / 2;
-    Some(if values.len() % 2 == 0 {
+    Some(if values.len().is_multiple_of(2) {
         (values[middle - 1] + values[middle]) * 0.5
     } else {
         values[middle]
@@ -709,7 +709,7 @@ impl RidgeField {
             0
         };
         let middle = self.ridge_total / 2;
-        if self.ridge_total % 2 == 0 {
+        if self.ridge_total.is_multiple_of(2) {
             (ridge_width_px(nth(middle - 1)) + ridge_width_px(nth(middle))) * 0.5
         } else {
             ridge_width_px(nth(middle))
@@ -3576,7 +3576,7 @@ fn median_u8(values: &[u8]) -> Option<u8> {
         return None;
     }
     let middle = values.len() / 2;
-    Some(if values.len() % 2 == 0 {
+    Some(if values.len().is_multiple_of(2) {
         ((u16::from(values[middle - 1]) + u16::from(values[middle])) / 2) as u8
     } else {
         values[middle]

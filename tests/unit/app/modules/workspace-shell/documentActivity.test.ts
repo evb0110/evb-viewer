@@ -73,7 +73,7 @@ vi.mock('@app/modules/workspace-shell/viewers/workspaceDocumentDriver', async (i
             ...actual.useWorkspaceDocumentDriver(options),
             activeDocumentDriver: computed(() =>
                 cast<TWorkspaceDocumentDriverModule.IWorkspaceDocumentDriver>({
-                    id: 'pdfjs',
+                    id: 'pdf',
                     source: {kind: 'pdf', path: '/tmp/activity.pdf'},
                     view: {defaultSourceCapabilities: {...EMPTY_SOURCE_CAPABILITIES, pageEdits: true}},
                     capabilities: createDefaultWorkspaceViewerCapabilities(),

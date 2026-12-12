@@ -4,7 +4,7 @@ import {resolve} from 'node:path';
 import esbuild from 'esbuild';
 import {fileURLToPath} from 'node:url';
 import {electronNodeBundleOptions, workerBundleBuildOptions} from './lib/electron-worker-build.mjs';
-import {readDesktopWasmManifest} from './desktopWasmManifest.mjs';
+import {desktopWasmDefines, readDesktopWasmManifest} from './desktopWasmManifest.mjs';
 import {computeNativeBuildIds} from './native-build-id.mjs';
 import {readBuildEnvironment, resolveBuildGitSha} from './lib/build-environment.mjs';
 
@@ -57,7 +57,7 @@ const desktopWasmManifest = readDesktopWasmManifest(REPO_ROOT, {allowMissing: tr
 const buildMetadataDefine = {
     ...buildGitShaDefine,
     __EVB_APP_VERSION__: JSON.stringify(rootAppVersion),
-    __EVB_DESKTOP_WASM_SHA256__: JSON.stringify(desktopWasmManifest),
+    ...desktopWasmDefines(REPO_ROOT, desktopWasmManifest),
     __EVB_NATIVE_BUILD_IDS__: JSON.stringify(computeNativeBuildIds(REPO_ROOT)),
 };
 const mainSentryDefine = {
@@ -176,7 +176,14 @@ const pdfRasterBrowserPlugins = [
         name: 'pdf-raster-narrow-browser-api-barrel',
         setup(build) {
             build.onResolve({filter: /^@app\/platform\/browser-api\/public$/}, () => ({
-                path: resolve(REPO_ROOT, 'app/platform/browser-api/browserPdfRaster.ts'),
+                path: 'raster-api',
+                namespace: 'raster-api',
+            }));
+            build.onLoad({filter: /.*/, namespace: 'raster-api'}, () => ({
+                resolveDir: resolve(REPO_ROOT, 'app/platform/browser-api'),
+                contents:
+                    "export {createBrowserPdfBoxRaster, streamBrowserPdfRasterTiles} from './browserPdfRaster';" +
+                    "export {openRangePdfDocument} from './openRangePdfDocument';",
             }));
         },
     },
@@ -218,14 +225,17 @@ await Promise.all([
         plugins: ephemeralSessionEntryPlugins,
     }),
     esbuild.build({
-        entryPoints: ['app/platform/pdf-raster/entry.ts'],
+        entryPoints: {
+            entry: 'app/platform/pdf-raster/entry.ts',
+            'rangePdf.worker': 'app/platform/browser-api/rangePdf.worker.ts',
+        },
         bundle: true,
         minify: true,
         keepNames: true,
         platform: 'browser',
         format: 'esm',
         target: 'es2022',
-        outfile: `${pdfRasterOutDir}/entry.js`,
+        outdir: pdfRasterOutDir,
         tsconfig: 'tsconfig.base.json',
         legalComments: 'none',
         define: {

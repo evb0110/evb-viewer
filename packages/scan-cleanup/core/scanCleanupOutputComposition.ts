@@ -144,8 +144,8 @@ export function resolveCompactSourcePreservation<TPlane>(
         request.options.marginsMm,
     );
     // Auto is allowed to retain a compact source page when cleanup made no
-    // raster change. JPX/JBIG2 are supported by EVB Viewer's configured PDF.js
-    // runtime and by the reference desktop renderers; transcoding them merely
+    // raster change. JPX/JBIG2 are supported by the Rust PDF
+    // renderer and by the reference desktop renderers; transcoding them merely
     // for a separate no-WASM review surface adds no quality and can multiply
     // the document size. That review surface is classified separately by the
     // generated-PDF verifier.

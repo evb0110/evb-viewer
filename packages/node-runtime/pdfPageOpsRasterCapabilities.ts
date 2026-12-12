@@ -5,7 +5,8 @@ import {
     REQUEST_VERSION_FILES,
     U32_BYTES,
 } from '@contracts/browserPageOpsWasm.generated';
-import {PdfPageOpsNativeError, type IHostIoContext, type IPdfPageOpsWasmRunner} from '@node-runtime/pdfPageOpsWasmRunner';
+import {PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsHost';
+import type {IHostIoContext, IPdfPageOpsWasmRunner} from '@node-runtime/pdfPageOpsWasmRunner';
 
 type TRasterCapabilityRunner = Pick<IPdfPageOpsWasmRunner, 'runFileRequest'>;
 

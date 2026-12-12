@@ -15,14 +15,8 @@ import type {IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEng
 import {getErrorMessage} from '@electron/utils/error';
 import {AppendExtentUnsupportedError} from '@node-runtime/pdfAppendExtents';
 import {assertPdfPageOpsRasterCapabilities} from '@node-runtime/pdfPageOpsRasterCapabilities';
-import {
-    createPdfPageOpsWasmRunner,
-    executeDesktopPageOpsRequest,
-    PdfPageOpsNativeError,
-    type IDesktopPageOpsAppendOutcome,
-    type IDesktopPageOpsHostOptions,
-    type IPdfPageOpsWasmRunner,
-} from '@node-runtime/pdfPageOpsWasmRunner';
+import {PdfPageOpsNativeError, type IDesktopPageOpsAppendOutcome, type IDesktopPageOpsHostOptions} from '@node-runtime/pdfPageOpsHost';
+import {createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest, type IPdfPageOpsWasmRunner} from '@node-runtime/pdfPageOpsWasmRunner';
 import {
     executeDesktopQpdfCommand,
     loadQpdfModuleFactory,

@@ -58,7 +58,7 @@ export interface IScanCleanupEngineRecycleDecisionInput {
     faulted: boolean;
     /** Whether more pages/calls remain in the current chunk that can reuse this warm lane. */
     hasMoreWorkInChunk: boolean;
-    /** Whether a phase boundary (e.g., before PDF.js raster production resumes) is active. */
+    /** Whether a phase boundary (e.g., before PDF raster production resumes) is active. */
     atPhaseBoundary?: boolean;
     /** Whether the job broker signaled memory pressure (e.g., memory reclaimer fired). */
     underMemoryPressure: boolean;

@@ -1,6 +1,8 @@
 import {resolve} from 'node:path';
 import {PDFDocument, StandardFonts} from 'pdf-lib';
+import type {Page} from 'playwright';
 import {describe, expect, it} from 'vitest';
+import {buildPdfWithUnsupportedText} from '@tests/helpers/pdfWithUnsupportedText';
 import {
     lifecycle,
     waitForOpenFileReady,
@@ -9,7 +11,60 @@ import {
     openPdfFromChooser,
 } from './documentLifecycleTestHelpers';
 
+async function searchFor(page: Page, term: string) {
+    const searchInput = page.locator('.document-search-bar input:visible').first();
+    if ((await searchInput.count()) === 0) {
+        if ((await page.locator('[data-testid="document-sidebar"]:visible').count()) === 0) {
+            await page.locator('button[aria-label="Toggle Sidebar"]:visible').first().click();
+        }
+        await page.locator('[data-testid="document-sidebar"] [role="tab"]:visible', {hasText: 'Search'}).first().click();
+    }
+    await searchInput.fill(term);
+    await searchInput.press('Enter');
+}
+
 describe('browser document lifecycle UI', () => {
+    it('finds and highlights matches on either side of a page without a usable font encoding', async () => {
+        const page = await lifecycle.browser.newPage({viewport: {width: 1280, height: 900}});
+        try {
+            const problems = collectConsoleProblems(page);
+            await openPdfFromChooser(page, {
+                name: 'partially-readable.pdf',
+                mimeType: 'application/pdf',
+                buffer: Buffer.from(await buildPdfWithUnsupportedText()),
+            });
+            await page.locator('.page_container--rendered canvas').first().waitFor({state: 'visible', timeout: 30_000});
+            await searchFor(page, 'readable');
+            const hits = page.locator('.document-search-result:visible');
+            await expect.poll(() => hits.count(), {timeout: 30_000}).toBe(3);
+            const notice = page.getByText('Some text could not be read. Search results may be incomplete.');
+            await notice.waitFor({state: 'visible'});
+            for (const [label, number] of [
+                ['Fifth', 5],
+                ['Third', 3],
+                ['First', 1],
+            ] as const) {
+                await hits.filter({hasText: label}).click();
+                await page.locator(`.page_container[data-page="${number}"] .pdf-word-box:visible`).first().waitFor();
+            }
+            await searchFor(page, 'Fifth');
+            await expect.poll(() => hits.count()).toBe(1);
+            await hits.first().click();
+            await page.locator('.page_container[data-page="5"] .pdf-word-box--current:visible').first().waitFor();
+            await page
+                .locator('.page_container[data-page="5"] .textLayer')
+                .getByText('Fifth readable page')
+                .first()
+                .waitFor({state: 'attached'});
+            await searchFor(page, 'Unknown encoding');
+            await expect.poll(() => hits.count()).toBe(0);
+            await notice.waitFor({state: 'visible'});
+            expect(problems).toEqual([]);
+        } finally {
+            await page.context().close();
+        }
+    });
+
     // #937: identical lines down a page are separate search text, so each
     // copy is a result with its own box on the page.
     it('finds every copy of a line repeated down the page', async () => {
@@ -61,15 +116,7 @@ describe('browser document lifecycle UI', () => {
                 timeout: 30_000,
             });
 
-            const searchInput = page.locator('.document-search-bar input:visible').first();
-            if ((await searchInput.count()) === 0) {
-                if ((await page.locator('[data-testid="document-sidebar"]:visible').count()) === 0) {
-                    await page.locator('button[aria-label="Toggle Sidebar"]:visible').first().click();
-                }
-                await page.locator('[data-testid="document-sidebar"] [role="tab"]:visible', {hasText: 'Search'}).first().click();
-            }
-            await searchInput.fill('fox');
-            await searchInput.press('Enter');
+            await searchFor(page, 'fox');
             await page.locator('.document-search-result:visible').first().click({timeout: 30_000});
 
             await expect
@@ -115,17 +162,7 @@ it('recognizes a scanned page with browser OCR so search finds its words', async
             timeout: 30_000,
         });
         const searchInput = page.locator('.document-search-bar input:visible').first();
-        const searchFor = async (term: string) => {
-            if ((await searchInput.count()) === 0) {
-                if ((await page.locator('[data-testid="document-sidebar"]:visible').count()) === 0) {
-                    await page.locator('button[aria-label="Toggle Sidebar"]:visible').first().click();
-                }
-                await page.locator('[data-testid="document-sidebar"] [role="tab"]:visible', {hasText: 'Search'}).first().click();
-            }
-            await searchInput.fill(term);
-            await searchInput.press('Enter');
-        };
-        await searchFor('survive');
+        await searchFor(page, 'survive');
         await expect
             .poll(() => page.locator('.document-search-results:visible').first().textContent(), {timeout: 30_000})
             .toMatch(/No results/u);
@@ -166,7 +203,7 @@ it('recognizes a scanned page with browser OCR so search finds its words', async
 
         // The same query again would step to its next result; start a new search.
         await searchInput.fill('');
-        await searchFor('survive');
+        await searchFor(page, 'survive');
         await expect
             .poll(
                 async () =>

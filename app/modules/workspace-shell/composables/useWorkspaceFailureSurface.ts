@@ -6,20 +6,13 @@ import {findSerializableErrorEnvelope} from '@contracts/serializableError';
 import {getFailureReceipt, type FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {getErrorMessage} from '@app/utils/error';
-import {isPdfjsAssetVersionMismatch} from '@app/modules/workspace-shell/composables/isPdfjsAssetVersionMismatch';
 import {
     classifyDocumentOpenError,
     describeBrowserEngineLimit,
 } from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
 import type {IPdfValidationResult} from '@contracts/pdfConformance';
 import {BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
-import {
-    isFailurePresentation,
-    copyTextToClipboard,
-    getNonEmptyDetails,
-    useFailureToast,
-    type IFailurePresentation,
-} from '@app/composables/useFailureToast';
+import {isFailurePresentation, getNonEmptyDetails, useFailureToast, type IFailurePresentation} from '@app/composables/useFailureToast';
 
 /**
  * One place where workspace operations that failed become visible.
@@ -60,9 +53,7 @@ export function describeDocumentOpenFailure(error: unknown, t: TTranslateFn): IF
             getFailureReceipt(error) ??
             BrowserLogger.error('workspace', 'Document failed to open', error, {code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED'}),
         title: t('errors.file.open'),
-        description: isPdfjsAssetVersionMismatch(technicalDetails)
-            ? t('errors.file.pdfjsAssetMismatch')
-            : classifyDocumentOpenError(error, null, t),
+        description: classifyDocumentOpenError(error, null, t),
         ...(technicalDetails ? {technicalDetails} : {}),
     };
 }
@@ -276,30 +267,6 @@ export const useWorkspaceFailureSurface = () => {
         return presentation;
     }
 
-    /** A failed load's description, with the repair command when PDF.js assets do not match. */
-    function describeOpenFailure(error: unknown) {
-        const presentation = describeDocumentOpenFailure(error, t);
-        if (!isPdfjsAssetVersionMismatch(presentation.technicalDetails ?? '')) {
-            return presentation;
-        }
-        return {
-            ...presentation,
-            actions: [
-                {
-                    label: t('errors.file.pdfjsAssetRepairAction'),
-                    onClick: () => {
-                        void copyTextToClipboard('pnpm install --frozen-lockfile').then((copied) =>
-                            toast.add({
-                                color: copied ? 'success' : 'error',
-                                title: t(copied ? 'errors.file.pdfjsAssetRepairCopied' : 'errors.file.pdfjsAssetRepairCopyFailed'),
-                            }),
-                        );
-                    },
-                },
-            ],
-        };
-    }
-
     /**
      * A save the browser could check only for loadability goes ahead; a
      * warning says so, without marking the save failed.
@@ -325,7 +292,7 @@ export const useWorkspaceFailureSurface = () => {
         reportFailure: presentFailureToast,
         reportAnnotationFailure,
         reportNoteFailure,
-        describeOpenFailure,
+        describeOpenFailure: (error: unknown) => describeDocumentOpenFailure(error, t),
     };
 };
 

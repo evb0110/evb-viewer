@@ -22,6 +22,7 @@ import {
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import * as v from 'valibot';
 import type {IPageGeometry} from '@contracts/shared';
+import type {TPdfViewerQuery} from '@contracts/pdfViewerData';
 import {PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA} from '@contracts/pdfBookmarkEntry';
 import {isBrowserPageOpsWasmFailure, type IPageMutationWorkerResult} from '@contracts/browserPageOpsWorker';
 import type {IBrowserPageOpsWasmFailure} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
@@ -298,7 +299,10 @@ async function stubSuccessfulWasmFetch() {
     vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
     vi.stubGlobal('WebAssembly', NativeWebAssembly);
     const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
-    const fetchMock = vi.fn(async () => new Response(toArrayBuffer(wasmBytes)));
+    const fetchMock = vi.fn(async (url: string) => {
+        const bytes = url.endsWith('/evb-pdf-tile.wasm') ? await readFile(join(process.cwd(), 'public/wasm/evb-pdf-tile.wasm')) : wasmBytes;
+        return new Response(toArrayBuffer(bytes));
+    });
     vi.stubGlobal('fetch', fetchMock);
     return fetchMock;
 }
@@ -468,6 +472,365 @@ describe('browser page-ops WASM fast path', () => {
         vi.clearAllMocks();
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
+    });
+
+    it('renders each admitted single-page slice through the shipped tile WASM, preserving visibility, AP placement and the device matrix', async () => {
+        const document = await PDFDocument.create();
+        const page = document.addPage([200, 100]);
+        const {context} = document;
+        const red = context.register(context.flateStream('1 0 0 rg 0 0 200 100 re f 0.5 0 0 0.5 0 0 cm'));
+        page.node.set(PDFName.of('Contents'), red);
+        const appearance = context.register(
+            context.flateStream('0 1 0 rg -4 0 10 10 re f', {
+                Type: 'XObject',
+                Subtype: 'Form',
+                BBox: [-4, 0, 6, 10],
+                Matrix: [0, 1, -1, 0, 50, 30],
+            }),
+        );
+        const annot = (left: number, flags: number) =>
+            context.register(
+                context.obj({
+                    Type: 'Annot',
+                    Subtype: 'Square',
+                    Rect: [left, 10, left + 40, 50],
+                    F: flags,
+                    AP: {N: appearance},
+                }),
+            );
+        const visible = annot(20, 0);
+        page.node.set(PDFName.of('Annots'), context.obj([visible, annot(80, 36), annot(140, 6)]));
+        const source = rangeBlob(await document.save());
+        const wasm = await loadRangeWasmRunner();
+        async function draw(intent: 'display' | 'print' | 'none', hiddenAnnotationIds?: string[], annotationId?: string) {
+            const result = await wasm.run('decodePageImage', {
+                source,
+                request: {
+                    pageNumber: 1,
+                    width: 180,
+                    height: 90,
+                    matrix: [1, 0, 0, -1, -10, 95],
+                    opaque: !annotationId,
+                    intent,
+                    ...(hiddenAnnotationIds ? {hiddenAnnotationIds} : {}),
+                    ...(annotationId ? {annotationId} : {}),
+                },
+            });
+            if (!result || isBrowserPageOpsWasmFailure(result) || !result.pixels) {
+                throw new Error(JSON.stringify(result));
+            }
+            const pixels = result.pixels;
+            return [30, 90, 150].map((x) => [...pixels.slice(4 * (60 * 180 + x), 4 * (60 * 180 + x + 1))]);
+        }
+        const green = [0, 255, 0, 255];
+        const redPixel = [255, 0, 0, 255];
+        expect(await draw('display')).toEqual([green, redPixel, redPixel]);
+        expect(await draw('print')).toEqual([redPixel, green, redPixel]);
+        expect(await draw('none')).toEqual([redPixel, redPixel, redPixel]);
+        const id = String(visible.objectNumber) + 'R';
+        expect(await draw('display', [id])).toEqual([redPixel, redPixel, redPixel]);
+        expect(await draw('display', [], id)).toEqual([green, [0, 0, 0, 0], [0, 0, 0, 0]]);
+        expect(source.log.wholeReads).toBe(0);
+        expect(wasm.fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('renders gradients, patterns, soft masks, clipped rotated Forms and Type 3 glyphs through the real range and tile modules', async () => {
+        const source = rangeBlob(await readFile(join(process.cwd(), 'tests/fixtures/viewer/compound-paint.pdf')));
+        const wasm = await loadRangeWasmRunner();
+        for (const pageNumber of [1, 2, 3, 4, 5]) {
+            const result = await wasm.run('decodePageImage', {
+                source,
+                request: {
+                    pageNumber,
+                    width: 700,
+                    height: 850,
+                    matrix: [1, 0, 0, -1, 0, 800],
+                    intent: 'display',
+                    opaque: true,
+                },
+            });
+            if (!result || isBrowserPageOpsWasmFailure(result) || !result.pixels) {
+                throw new Error(JSON.stringify(result));
+            }
+            const pixels = result.pixels;
+            expect(pixels.length).toBe(700 * 850 * 4);
+            let ink = 0;
+            for (let i = 0; i < pixels.length; i += 4) {
+                if (pixels[i]! < 240 || pixels[i + 1]! < 240 || pixels[i + 2]! < 240) {
+                    ink++;
+                }
+            }
+            expect(ink, 'page ' + String(pageNumber)).toBeGreaterThan(100);
+        }
+        expect(source.log.wholeReads).toBe(0);
+    });
+
+    it('compiles full page streams by range and never presents a partial display list as a blank or complete page', async () => {
+        const document = await PDFDocument.create();
+        const {context} = document;
+        const addPage = (...streams: string[]) => {
+            const page = document.addPage([200, 100]);
+            if (streams.length > 0) {
+                page.node.set(PDFName.of('Contents'), context.obj(streams.map((stream) => context.register(context.flateStream(stream)))));
+            }
+            return page;
+        };
+        const red = '1 0 0 rg 12 20 100 30 re f';
+        addPage(red);
+        addPage();
+        addPage(red, 'BT /F1 12 Tf (text) Tj ET');
+        addPage(red).node.set(
+            PDFName.of('Annots'),
+            context.obj([context.register(context.obj({Subtype: 'Square', Rect: [0, 0, 50, 50]}))]),
+        );
+        addPage(red, 'unknown');
+        addPage(red, '@ 0 0 30 100 re f');
+        addPage('q 2 0 0 2 10 5 cm', red + ' Q');
+        addPage(red).node.set(PDFName.of('Annots'), context.obj([]));
+        addPage(red).node.set(PDFName.of('Annots'), context.register(context.obj([])));
+        const source = rangeBlob(await document.save());
+        const wasm = await loadRangeWasmRunner();
+        const read = (pageNumber: number) => wasm.run('readPageDisplayList', {source, pageNumber});
+        const painted = (coords: number[]) => ({
+            commands: [
+                {op: 'setFillColor', rgb: [255, 0, 0]},
+                {op: 'paint', path: {ops: [3], coords}, fill: 'nonzero'},
+            ],
+        });
+        await expect(read(1)).resolves.toEqual(painted([12, 20, 100, 30]));
+        await expect(read(2)).resolves.toEqual({commands: []});
+        for (const pageNumber of [3, 4, 5, 6]) {
+            await expect(read(pageNumber)).resolves.toEqual({commands: null});
+        }
+        await expect(read(7)).resolves.toEqual(painted([34, 45, 200, 60]));
+        await expect(read(8)).resolves.toEqual(painted([12, 20, 100, 30]));
+        await expect(read(9)).resolves.toEqual(painted([12, 20, 100, 30]));
+        expect(source.log.wholeReads).toBe(0);
+        expect(source.log.slices.length).toBeGreaterThan(0);
+    });
+
+    it('reads page references, inherited geometry, labels and named destinations by range', async () => {
+        const document = await PDFDocument.create();
+        const {context, catalog} = document;
+        document.addPage();
+        const second = document.addPage([200, 100]);
+        second.setCropBox(10, 20, 130, 40);
+        second.setRotation(degrees(90));
+        second.node.set(PDFName.of('UserUnit'), PDFNumber.of(2));
+        catalog.set(PDFName.of('PageLabels'), context.obj({Nums: [0, {S: 'r', P: PDFString.of('front-')}, 1, {S: 'D', St: 7}]}));
+        const key = PDFHexString.fromText('עמוד');
+        const leaf = context.register(context.obj({Names: [key, {D: [second.ref, 'XYZ', null, 45, 1.25]}]}));
+        catalog.set(PDFName.of('Names'), context.obj({Dests: {Kids: [leaf]}}));
+        const source = rangeBlob(await document.save());
+        const wasm = await loadRangeWasmRunner();
+        const query = (query: TPdfViewerQuery) => wasm.run('readViewerData', {source, query});
+        const ref = {num: second.ref.objectNumber, gen: second.ref.generationNumber};
+        await expect(query({kind: 'document'})).resolves.toEqual({kind: 'document', pageCount: 2, hasLabels: true, hasDestinations: true});
+        await expect(query({kind: 'page', pageNumber: 2})).resolves.toEqual({
+            kind: 'page',
+            pageNumber: 2,
+            ref,
+            view: [10, 20, 140, 60],
+            rotation: 90,
+            userUnit: 2,
+            hasAnnotations: false,
+            hasStructure: false,
+        });
+        await expect(query({kind: 'labels'})).resolves.toEqual({kind: 'labels', labels: ['front-i', '7']});
+        await expect(query({kind: 'pageIndex', ref})).resolves.toEqual({kind: 'pageIndex', pageIndex: 1});
+        await expect(query({kind: 'pageIndex', ref: {...ref, gen: 5}})).resolves.toEqual({kind: 'pageIndex', pageIndex: null});
+        await expect(query({kind: 'destination', name: 'עמוד'})).resolves.toEqual({
+            kind: 'destination',
+            destination: [ref, {name: 'XYZ'}, null, 45, 1.25],
+        });
+        await expect(query({kind: 'destination', name: 'missing'})).resolves.toEqual({kind: 'destination', destination: null});
+        expect(source.log.wholeReads).toBe(0);
+    });
+
+    it('keeps marked text and its position on a page that requires annotation compositing', async () => {
+        const document = await PDFDocument.create();
+        const {context} = document;
+        const page = document.addPage([200, 100]);
+        const font = context.register(context.obj({Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica'}));
+        document.catalog.set(PDFName.of('Lang'), context.register(PDFString.of('en')));
+        page.node.set(
+            PDFName.of('Resources'),
+            context.obj({Font: {F1: font}, Properties: {Text: context.register(context.obj({MCID: 7}))}}),
+        );
+        page.node.set(
+            PDFName.of('Contents'),
+            context.register(context.flateStream('/P /Text BDC BT /F1 10 Tf 12 30 Td (Hello) Tj ET EMC')),
+        );
+        page.node.set(PDFName.of('Annots'), context.obj([context.register(context.obj({Subtype: 'Square', Rect: [10, 20, 30, 40]}))]));
+        const source = rangeBlob(await document.save());
+        const wasm = await loadRangeWasmRunner();
+        const query = (query: TPdfViewerQuery) => wasm.run('readViewerData', {source, query});
+        await expect(query({kind: 'page', pageNumber: 1})).resolves.toMatchObject({hasAnnotations: true});
+        await expect(query({kind: 'text', pageNumber: 1, options: {includeMarkedContent: true}})).resolves.toMatchObject({
+            kind: 'text',
+            content: {
+                lang: 'en',
+                items: [
+                    {type: 'beginMarkedContentProps', id: `p${page.ref.objectNumber}R_mc7`},
+                    {str: 'Hello', transform: [10, 0, 0, 10, 12, 30]},
+                    {type: 'endMarkedContent'},
+                ],
+            },
+        });
+        // A Square without a normal appearance adds no text and must not
+        // make the page unavailable to catalog or OCR probes.
+        await expect(query({kind: 'text', pageNumber: 1, options: {includeAnnotationText: true}})).resolves.toMatchObject({
+            kind: 'text',
+            content: {lang: 'en', items: [{str: 'Hello', transform: [10, 0, 0, 10, 12, 30]}]},
+        });
+        page.node.set(PDFName.of('Annots'), context.obj(42));
+        const malformed = rangeBlob(await document.save());
+        await expect(
+            wasm.run('readViewerData', {
+                source: malformed,
+                query: {kind: 'text', pageNumber: 1, options: {includeAnnotationText: true}},
+            }),
+        ).resolves.toEqual({kind: 'unsupported'});
+        expect(malformed.log.wholeReads).toBe(0);
+        expect(source.log.wholeReads).toBe(0);
+    });
+
+    it('uses the same compact references for native page structure and extracted marked text', async () => {
+        const source = rangeBlob(new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/pdf-text/tagged-prose-table.pdf'))));
+        const wasm = await loadRangeWasmRunner();
+        const tree = await wasm.run('readViewerData', {source, query: {kind: 'structure', pageNumber: 1}});
+        const text = await wasm.run('readViewerData', {
+            source,
+            query: {kind: 'text', pageNumber: 1, options: {includeMarkedContent: true}},
+        });
+        expect(tree).toMatchObject({kind: 'structure', tree: {role: 'Root', children: [{role: 'Table'}]}});
+        expect(text).toMatchObject({kind: 'text'});
+        const owned = Array.from(JSON.stringify(tree).matchAll(/"id":"(p\d+R\d*_mc\d+)"/gu), (match) => match[1]);
+        const marked = Array.from(JSON.stringify(text).matchAll(/"id":"(p\d+R\d*_mc\d+)"/gu), (match) => match[1]);
+        expect(owned).toEqual(Array.from({length: 24}, (_, index) => `p5R_mc${index}`));
+        expect(marked).toEqual(expect.arrayContaining(owned));
+        expect(source.log.wholeReads).toBe(0);
+    });
+
+    it('reads a real annotation link, rejects active actions and keeps appearances out of the metadata response', async () => {
+        const source = rangeBlob(
+            new Uint8Array(
+                await readFile(join(process.cwd(), 'tests/fixtures/electron/interop/synthetic-annotation-interoperability.pdf')),
+            ),
+        );
+        const wasm = await loadRangeWasmRunner();
+        await expect(
+            wasm.run('readViewerData', {source, query: {kind: 'annotations', pageNumber: 1, intent: 'display'}}),
+        ).resolves.toMatchObject({
+            kind: 'annotations',
+            annotations: expect.arrayContaining([
+                expect.objectContaining({
+                    id: '23R',
+                    subtype: 'Link',
+                    url: 'https://example.com/evb-interop-corpus',
+                    rect: [390, 680, 540, 705],
+                    hasAppearance: false,
+                }),
+            ]),
+        });
+        expect(source.log.wholeReads).toBe(0);
+        const doc = await PDFDocument.create();
+        const page = doc.addPage([200, 100]);
+        page.node.set(
+            PDFName.of('Annots'),
+            doc.context.obj([
+                doc.context.register(
+                    doc.context.obj({
+                        Subtype: 'Link',
+                        Rect: [1, 1, 30, 30],
+                        A: {S: 'JavaScript', JS: PDFString.of('app.alert(1)')},
+                    }),
+                ),
+            ]),
+        );
+        const result = await wasm.run('readViewerData', {
+            source: rangeBlob(await doc.save()),
+            query: {kind: 'annotations', pageNumber: 1, intent: 'any'},
+        });
+        expect(result).toMatchObject({kind: 'annotations'});
+        expect(JSON.stringify(result)).not.toMatch(/JavaScript|alert|action|url/u);
+    });
+
+    it('reuses glyph outlines and advances over invisible text and TJ adjustments', async () => {
+        const document = await PDFDocument.create();
+        const {context} = document;
+        const font = context.register(context.obj({Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica'}));
+        const page = document.addPage([200, 100]);
+        page.node.set(PDFName.of('Resources'), context.obj({Font: {F1: font}}));
+        page.node.set(
+            PDFName.of('Contents'),
+            context.register(context.flateStream('BT /F1 10 Tf 1 0 0 1 12 30 Tm [(AA) 120 (A)] TJ 3 Tr (A) Tj 0 Tr (A) Tj ET')),
+        );
+        const source = rangeBlob(await document.save());
+        const wasm = await loadRangeWasmRunner();
+        const result = await wasm.run('readPageDisplayList', {source, pageNumber: 1});
+        if (!result || !('commands' in result) || !result.commands) {
+            throw new Error('Expected a complete glyph display list');
+        }
+        expect(result.commands.filter((entry) => entry.op === 'defineGlyph')).toHaveLength(1);
+        const draws = result.commands.filter((entry) => entry.op === 'drawGlyph');
+        expect(draws.map((entry) => entry.index)).toEqual([0, 0, 0, 0]);
+        expect(draws.map((entry) => entry.matrix.slice(4))).toEqual([12, 18.67, 24.14, 37.48].map((x) => [expect.closeTo(x, 4), 30]));
+        expect(source.log.wholeReads).toBe(0);
+    });
+
+    it('binds an image to the correct Form resource dictionary and refuses unbalanced or recursive Forms', async () => {
+        const document = await PDFDocument.create();
+        const {context} = document;
+        const image = (values: number[]) =>
+            context.register(
+                context.flateStream(new Uint8Array(values), {
+                    Type: 'XObject',
+                    Subtype: 'Image',
+                    Width: 1,
+                    Height: 1,
+                    ColorSpace: 'DeviceRGB',
+                    BitsPerComponent: 8,
+                }),
+            );
+        const outer = image([255, 0, 0]);
+        const inner = image([0, 255, 0]);
+        for (const program of ['/Im0 Do', 'Q', '/Fm Do']) {
+            const page = document.addPage([200, 100]);
+            const form = context.nextRef();
+            context.assign(
+                form,
+                context.flateStream(program, {
+                    Type: 'XObject',
+                    Subtype: 'Form',
+                    BBox: [0, 0, 1, 1],
+                    Matrix: [3, 0, 0, 4, 10, 5],
+                    Resources: {XObject: {Im0: inner, ...(program === '/Fm Do' ? {Fm: form} : {})}},
+                }),
+            );
+            page.node.set(PDFName.of('Resources'), context.obj({XObject: {Im0: outer, Fm: form}}));
+            page.node.set(PDFName.of('Contents'), context.register(context.flateStream('/Im0 Do /Fm Do /Im0 Do')));
+        }
+        const source = rangeBlob(await document.save());
+        const wasm = await loadRangeWasmRunner();
+        const read = (pageNumber: number) => wasm.run('readPageDisplayList', {source, pageNumber});
+        const result = await read(1);
+        if (!result || !('commands' in result) || !result.commands) {
+            throw new Error('Expected a complete Form display list');
+        }
+        expect(result.commands.map((entry) => entry.op)).toEqual(['image', 'save', 'paint', 'image', 'restore', 'image']);
+        expect(result.commands.filter((entry) => entry.op === 'image')).toMatchObject([
+            {resource: 'Im0', matrix: [1, 0, 0, 1, 0, 0]},
+            {resource: 'Fm/Im0', matrix: [3, 0, 0, 4, 10, 5]},
+            {resource: 'Im0', matrix: [1, 0, 0, 1, 0, 0]},
+        ]);
+        const decode = (resource: string) => wasm.run('decodePageImage', {source, request: {resource, pageNumber: 1, width: 1, height: 1}});
+        await expect(decode('Im0')).resolves.toEqual({pixels: new Uint8Array([255, 0, 0, 255])});
+        await expect(decode('Fm/Im0')).resolves.toEqual({pixels: new Uint8Array([0, 255, 0, 255])});
+        await expect(decode('Fm/Fm/Im0')).resolves.toEqual({pixels: null});
+        await expect(read(2)).resolves.toEqual({commands: null});
+        await expect(read(3)).resolves.toEqual({commands: null});
+        expect(source.log.wholeReads).toBe(0);
     });
 
     it.each(['rotate', 'crop', 'removeCrop'] as const)('preserves the signed historical revision for browser %s', async (operation) => {
@@ -1669,6 +2032,7 @@ describe('browser page-ops WASM fast path', () => {
             isTagged: false,
             hasAcroForm: false,
             hasXfa: false,
+            hasAcroFormFields: false,
             needsRendering: false,
             pdfaLevel: null,
             pdfaMetadataReason: 'absent',
@@ -1680,7 +2044,18 @@ describe('browser page-ops WASM fast path', () => {
         expect(await wasm.run('conformance', {source: new Blob([new Uint8Array(await xfaPdf.save())])})).toMatchObject({
             hasAcroForm: true,
             hasXfa: true,
+            hasAcroFormFields: false,
             needsRendering: true,
+        });
+
+        const field = xfaPdf.context.register(xfaPdf.context.obj({FT: 'Tx', T: PDFString.of('Customer')}));
+        xfaPdf.catalog.delete(PDFName.of('NeedsRendering'));
+        xfaPdf.catalog.set(PDFName.of('AcroForm'), xfaPdf.context.obj({Fields: [field], XFA: PDFString.of('<xdp/>')}));
+        expect(await wasm.run('conformance', {source: new Blob([new Uint8Array(await xfaPdf.save())])})).toMatchObject({
+            hasAcroForm: true,
+            hasXfa: true,
+            hasAcroFormFields: true,
+            needsRendering: false,
         });
 
         const mergedResult = await wasm.structure({kind: 'merge'}, [sourcePdf, secondPdf]);

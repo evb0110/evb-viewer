@@ -9,12 +9,8 @@ import {decode as decodePng} from 'fast-png';
 import {PDFDocument, PDFName, PDFNumber, PDFRawStream} from 'pdf-lib';
 import {afterAll, afterEach, beforeAll, describe, expect, it} from 'vitest';
 import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import {
-    createPdfPageOpsWasmRunner,
-    executeDesktopPageOpsRequest,
-    loadPdfPageOpsWasmModule,
-    resolvePdfPageOpsWasmPath,
-} from '@node-runtime/pdfPageOpsWasmRunner';
+import {resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsHost';
+import {createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest, loadPdfPageOpsWasmModule} from '@node-runtime/pdfPageOpsWasmRunner';
 import {detectSourceDpiDetails} from '@evb/scan-cleanup/core/sourceDpiDetection';
 import {reduceScanCleanupRasterRows, toScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/sourceRasterFacts';
 import {extractPdfMrcLayersBatch} from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';

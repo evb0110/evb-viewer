@@ -1,0 +1,945 @@
+//! Sparse single-page physical source DPI query for `IPdfPage.getSourceDpi()`.
+//!
+//! Reuses `scan_cleanup_pdf::inspect_scan_cleanup_pdf_source` (backed by
+//! `ScanCleanupSourceSession`) so Form XObject matrices, visible annotation
+//! appearances, optional content, inline images, attached masks, and
+//! `/UserUnit` follow one canonical PDF walk with zero image stream decoding.
+
+use super::*;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+const MAX_SAFE_JS_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InspectedSourceDpiResponse {
+    pages: Vec<InspectedSourceDpiPage>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InspectedSourceDpiPage {
+    user_unit: f64,
+    raster_uses: Vec<InspectedRasterUse>,
+    raster_inventory_complete: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InspectedRasterUse {
+    kind: String,
+    width_px: i64,
+    height_px: i64,
+    bits_per_component: i64,
+    placement: [f64; 6],
+}
+
+#[derive(Clone, Copy)]
+struct CandidateImage {
+    area: u128,
+    dpi: u64,
+}
+
+impl CandidateImage {
+    fn is_better_than(self, other: Option<Self>) -> bool {
+        match other {
+            None => true,
+            Some(prev) => self.area > prev.area || (self.area == prev.area && self.dpi > prev.dpi),
+        }
+    }
+}
+
+fn unsupported() -> Value {
+    json!({ "kind": "unsupported" })
+}
+
+fn image_source_dpi(
+    width_px: i64,
+    height_px: i64,
+    placement: [f64; 6],
+    user_unit: f64,
+) -> Option<u64> {
+    if width_px <= 0 || height_px <= 0 {
+        return None;
+    }
+    let scale_x = placement[0].hypot(placement[1]);
+    let scale_y = placement[2].hypot(placement[3]);
+    if !scale_x.is_finite() || !scale_y.is_finite() || scale_x <= 0.0 || scale_y <= 0.0 {
+        return None;
+    }
+    let unit = if user_unit.is_finite() && user_unit > 0.0 {
+        user_unit
+    } else {
+        1.0
+    };
+    let raw_dpi = ((width_px as f64) * 72.0 / (scale_x * unit))
+        .max((height_px as f64) * 72.0 / (scale_y * unit));
+    if !raw_dpi.is_finite() || raw_dpi <= 0.0 {
+        return None;
+    }
+    let rounded = raw_dpi.round();
+    let dpi = if unit == 1.0 {
+        rounded
+    } else {
+        rounded.max(1.0)
+    };
+    if !dpi.is_finite() || !(1.0..=MAX_SAFE_JS_INTEGER).contains(&dpi) {
+        return None;
+    }
+    Some(dpi as u64)
+}
+
+/// Computes the physical resolution of a page's scan: its largest image, or
+/// the largest 1-bit mask (`stencil`, `mask`, `smask`, or 1-bit `image`) drawn
+/// over it when the mask covers at least 95% of its pixel area and is finer.
+/// Returns `None` for a page without an image.
+fn resolve_page_source_dpi(uses: &[InspectedRasterUse], user_unit: f64) -> Option<u64> {
+    let mut dominant: Option<CandidateImage> = None;
+    let mut mask: Option<CandidateImage> = None;
+
+    for use_row in uses {
+        let Some(dpi) = image_source_dpi(
+            use_row.width_px,
+            use_row.height_px,
+            use_row.placement,
+            user_unit,
+        ) else {
+            continue;
+        };
+        let area = (use_row.width_px as u128) * (use_row.height_px as u128);
+        let candidate = CandidateImage { area, dpi };
+
+        if use_row.kind == "image" && candidate.is_better_than(dominant) {
+            dominant = Some(candidate);
+        }
+        let is_bilevel_mask = use_row.kind == "stencil"
+            || (use_row.bits_per_component == 1
+                && matches!(use_row.kind.as_str(), "image" | "mask" | "smask"));
+        if is_bilevel_mask && candidate.is_better_than(mask) {
+            mask = Some(candidate);
+        }
+    }
+
+    let dominant = dominant?;
+    if let Some(mask) = mask {
+        if (mask.area as f64) >= (dominant.area as f64) * 0.95 && mask.dpi > dominant.dpi {
+            return Some(mask.dpi);
+        }
+    }
+    Some(dominant.dpi)
+}
+
+/// Computes physical source DPI for 1-based `page_number` without decoding
+/// image streams.
+///
+/// Returns:
+/// - `{"kind": "sourceDpi", "dpi": <positive integer>}` when the page paints
+///   a measurable image (upgraded by any finer covering bilevel mask).
+/// - `{"kind": "sourceDpi", "dpi": null}` when the page paints no image.
+/// - `{"kind": "unsupported"}` when the sparse raster inventory is incomplete
+///   or exceeds bounded inspection limits.
+pub(super) fn read_source_dpi<S: crate::ByteSource>(
+    source: S,
+    len: u64,
+    page_number: u32,
+) -> crate::Result<serde_json::Value> {
+    let bytes =
+        match crate::scan_cleanup_pdf::inspect_scan_cleanup_pdf_source(source, len, &[page_number])
+        {
+            Ok(bytes) => bytes,
+            Err(error)
+                if error
+                    .downcast_ref::<NativeError>()
+                    .is_some_and(|native| native.code == NativeErrorCode::TooLarge) =>
+            {
+                return Ok(unsupported());
+            }
+            Err(error) => return Err(error),
+        };
+    let response: InspectedSourceDpiResponse = serde_json::from_slice(&bytes)?;
+    let [page] = response.pages.as_slice() else {
+        return Ok(unsupported());
+    };
+    if !page.raster_inventory_complete {
+        return Ok(unsupported());
+    }
+    let dpi = resolve_page_source_dpi(&page.raster_uses, page.user_unit);
+    Ok(json!({
+        "kind": "sourceDpi",
+        "dpi": dpi,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lopdf::{dictionary, Stream};
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    struct RecordingSource<'a> {
+        bytes: &'a [u8],
+        reads: RefCell<Vec<(u64, u64)>>,
+    }
+
+    impl<'a> RecordingSource<'a> {
+        fn new(bytes: &'a [u8]) -> Self {
+            Self {
+                bytes,
+                reads: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn overlaps(&self, start: u64, end: u64) -> bool {
+            assert!(start < end);
+            self.reads.borrow().iter().any(|&(r_start, r_len)| {
+                let r_end = r_start.saturating_add(r_len);
+                r_start < end && start < r_end
+            })
+        }
+    }
+
+    impl ByteSource for RecordingSource<'_> {
+        fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+            self.reads.borrow_mut().push((offset, buffer.len() as u64));
+            self.bytes.read_at(offset, buffer)
+        }
+
+        fn copy_range(&self, offset: u64, len: u64, output: &mut impl Write) -> io::Result<()> {
+            self.reads.borrow_mut().push((offset, len));
+            self.bytes.copy_range(offset, len, output)
+        }
+    }
+
+    fn fixture_path(rel: &str) -> PathBuf {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for ancestor in manifest_dir.ancestors() {
+            let candidate = ancestor.join("tests/fixtures").join(rel);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        panic!("fixture not found relative to {manifest_dir:?}: {rel}");
+    }
+
+    fn save_doc(doc: &mut Document) -> Vec<u8> {
+        let mut out = Vec::new();
+        doc.save_to(&mut out).expect("save synthetic pdf");
+        out
+    }
+
+    fn add_image_xobject(
+        doc: &mut Document,
+        width: i64,
+        height: i64,
+        bpc: i64,
+        stencil: bool,
+    ) -> ObjectId {
+        let mut dict = dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => width,
+            "Height" => height,
+            "BitsPerComponent" => bpc,
+        };
+        if stencil {
+            dict.set("ImageMask", true);
+        } else {
+            dict.set("ColorSpace", "DeviceGray");
+        }
+        doc.add_object(Stream::new(dict, vec![0u8; 4]))
+    }
+
+    fn add_form_xobject(
+        doc: &mut Document,
+        content: &str,
+        matrix: Option<[f32; 6]>,
+        bbox: [f32; 4],
+        xobjects: Dictionary,
+    ) -> ObjectId {
+        let mut dict = dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![bbox[0].into(), bbox[1].into(), bbox[2].into(), bbox[3].into()],
+        };
+        if let Some(m) = matrix {
+            dict.set(
+                "Matrix",
+                vec![
+                    m[0].into(),
+                    m[1].into(),
+                    m[2].into(),
+                    m[3].into(),
+                    m[4].into(),
+                    m[5].into(),
+                ],
+            );
+        }
+        if !xobjects.is_empty() {
+            dict.set(
+                "Resources",
+                dictionary! {
+                    "XObject" => xobjects,
+                },
+            );
+        }
+        doc.add_object(Stream::new(dict, content.as_bytes().to_vec()))
+    }
+
+    fn build_single_page_pdf(
+        doc: &mut Document,
+        content: &str,
+        xobjects: Dictionary,
+        annots: Vec<Object>,
+        user_unit: Option<f32>,
+    ) -> Vec<u8> {
+        let pages_id = doc.new_object_id();
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content.as_bytes().to_vec()));
+        let mut page_dict = dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => content_id,
+        };
+        if !xobjects.is_empty() {
+            page_dict.set(
+                "Resources",
+                dictionary! {
+                    "XObject" => xobjects,
+                },
+            );
+        }
+        if !annots.is_empty() {
+            page_dict.set("Annots", annots);
+        }
+        if let Some(unit) = user_unit {
+            page_dict.set("UserUnit", unit);
+        }
+        let page_id = doc.add_object(page_dict);
+        let pages = dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        };
+        doc.objects.insert(pages_id, Object::Dictionary(pages));
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        save_doc(doc)
+    }
+
+    fn dpi_of(bytes: &[u8], page_number: u32) -> Value {
+        read_source_dpi(bytes, bytes.len() as u64, page_number).expect("read_source_dpi")
+    }
+
+    #[test]
+    fn direct_image_and_empty_page() {
+        let mut doc = Document::with_version("1.7");
+        let im0 = add_image_xobject(&mut doc, 200, 400, 8, false);
+        let bytes = build_single_page_pdf(
+            &mut doc,
+            "q 100 0 0 200 0 0 cm /Im0 Do Q",
+            dictionary! { "Im0" => im0 },
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            dpi_of(&bytes, 1),
+            json!({ "kind": "sourceDpi", "dpi": 144 })
+        );
+
+        let mut empty_doc = Document::with_version("1.7");
+        let empty_bytes = build_single_page_pdf(
+            &mut empty_doc,
+            "BT /F1 12 Tf 72 720 Td (hello) Tj ET",
+            Dictionary::new(),
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            dpi_of(&empty_bytes, 1),
+            json!({ "kind": "sourceDpi", "dpi": null })
+        );
+    }
+
+    #[test]
+    fn nested_non_commuting_form_matrices_and_sibling_ctm_restoration() {
+        // Outer [2, 0, 0, 3, 0, 0] * Inner [0, 2/3, -2, 0, 0, 0] = [0, 2, -4, 0, 0, 0]
+        // then cm [100, 0, 0, 25, 0, 0] = [0, 200, -100, 0, 0, 0] => scaleX=200, scaleY=100.
+        // 400x200 image => 400*72/200 = 144, 200*72/100 = 144 (reversing order gives 72/288).
+        let mut doc = Document::with_version("1.7");
+        let im0 = add_image_xobject(&mut doc, 400, 200, 8, false);
+        let inner = add_form_xobject(
+            &mut doc,
+            "q 100 0 0 25 0 0 cm /Im0 Do Q",
+            Some([0.0, 2.0 / 3.0, -2.0, 0.0, 0.0, 0.0]),
+            [0.0, 0.0, 100.0, 100.0],
+            dictionary! { "Im0" => im0 },
+        );
+        let outer = add_form_xobject(
+            &mut doc,
+            "/Inner Do",
+            Some([2.0, 0.0, 0.0, 3.0, 0.0, 0.0]),
+            [0.0, 0.0, 100.0, 100.0],
+            dictionary! { "Inner" => inner },
+        );
+        let bytes = build_single_page_pdf(
+            &mut doc,
+            "/Outer Do",
+            dictionary! { "Outer" => outer },
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            dpi_of(&bytes, 1),
+            json!({ "kind": "sourceDpi", "dpi": 144 })
+        );
+
+        // Following sibling draw after a 4x Form XObject must see restored page CTM:
+        // 300x300 drawn at 100x100 pt => 216 DPI (not 54 DPI from a leaked 4x Form matrix).
+        let mut doc2 = Document::with_version("1.7");
+        let small = add_image_xobject(&mut doc2, 100, 100, 8, false);
+        let sibling = add_image_xobject(&mut doc2, 300, 300, 8, false);
+        let form = add_form_xobject(
+            &mut doc2,
+            "25 0 0 25 0 0 cm /Small Do",
+            Some([4.0, 0.0, 0.0, 4.0, 0.0, 0.0]),
+            [0.0, 0.0, 100.0, 100.0],
+            dictionary! { "Small" => small },
+        );
+        let bytes2 = build_single_page_pdf(
+            &mut doc2,
+            "/Form Do 100 0 0 100 0 0 cm /Sibling Do",
+            dictionary! { "Form" => form, "Sibling" => sibling },
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            dpi_of(&bytes2, 1),
+            json!({ "kind": "sourceDpi", "dpi": 216 })
+        );
+    }
+
+    #[test]
+    fn annotation_appearance_matrices_isolation_visibility_and_malformed() {
+        // Page has a 200x200 CTM with a 600x600 image (216 DPI) AND an annotation whose
+        // appearance leaves an unclosed `q`, nests a Form, and paints a smaller 200x400 stamp.
+        let mut doc = Document::with_version("1.7");
+        let page_img = add_image_xobject(&mut doc, 600, 600, 8, false);
+        let stamp_img = add_image_xobject(&mut doc, 200, 400, 8, false);
+        let nested_form = add_form_xobject(
+            &mut doc,
+            "25 0 0 100 0 0 cm /StampImg Do",
+            Some([2.0, 0.0, 0.0, 2.0 / 3.0, 0.0, 0.0]),
+            [0.0, 0.0, 100.0, 100.0],
+            dictionary! { "StampImg" => stamp_img },
+        );
+        let ap_stream = add_form_xobject(
+            &mut doc,
+            "q /NestedForm Do",
+            Some([2.0, 0.0, 0.0, 3.0, 0.0, 0.0]),
+            [0.0, 0.0, 50.0, 67.0],
+            dictionary! { "NestedForm" => nested_form },
+        );
+        let annot = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Stamp",
+            "Rect" => vec![0.into(), 0.into(), 50.into(), 100.into()],
+            "AP" => dictionary! { "N" => ap_stream },
+        });
+        let bytes = build_single_page_pdf(
+            &mut doc,
+            "200 0 0 200 0 0 cm /PageImg Do",
+            dictionary! { "PageImg" => page_img },
+            vec![annot.into()],
+            None,
+        );
+        assert_eq!(
+            dpi_of(&bytes, 1),
+            json!({ "kind": "sourceDpi", "dpi": 216 })
+        );
+
+        // When the annotation stamp is the ONLY image on the page, its placement + appearance
+        // Matrix + nested Form Matrix determine the DPI:
+        // placement = [0.5, 0, 0, 100/201, 0, 0], appearance = [2, 0, 0, 3, 0, 0],
+        // nested = [2, 0, 0, 2/3, 0, 0], cm = [25, 0, 0, 100, 0, 0]
+        // => scaleX = 50 (200*72/50 = 288), scaleY = 20000/201 (400*72/(20000/201) = 289.44 => 289).
+        let mut stamp_only = Document::with_version("1.7");
+        let stamp_img = add_image_xobject(&mut stamp_only, 200, 400, 8, false);
+        let nested_form = add_form_xobject(
+            &mut stamp_only,
+            "25 0 0 100 0 0 cm /StampImg Do",
+            Some([2.0, 0.0, 0.0, 2.0 / 3.0, 0.0, 0.0]),
+            [0.0, 0.0, 100.0, 100.0],
+            dictionary! { "StampImg" => stamp_img },
+        );
+        let ap_stream = add_form_xobject(
+            &mut stamp_only,
+            "/NestedForm Do",
+            Some([2.0, 0.0, 0.0, 3.0, 0.0, 0.0]),
+            [0.0, 0.0, 50.0, 67.0],
+            dictionary! { "NestedForm" => nested_form },
+        );
+        let annot = stamp_only.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Stamp",
+            "Rect" => vec![0.into(), 0.into(), 50.into(), 100.into()],
+            "AP" => dictionary! { "N" => ap_stream },
+        });
+        let stamp_only_bytes = build_single_page_pdf(
+            &mut stamp_only,
+            "",
+            Dictionary::new(),
+            vec![annot.into()],
+            None,
+        );
+        assert_eq!(
+            dpi_of(&stamp_only_bytes, 1),
+            json!({ "kind": "sourceDpi", "dpi": 289 })
+        );
+
+        // Hidden (/F 2) and NoView (/F 32) annotations do not contribute.
+        let mut hidden_doc = Document::with_version("1.7");
+        let hidden_img = add_image_xobject(&mut hidden_doc, 400, 400, 8, false);
+        let hidden_ap = add_form_xobject(
+            &mut hidden_doc,
+            "100 0 0 100 0 0 cm /Img Do",
+            None,
+            [0.0, 0.0, 100.0, 100.0],
+            dictionary! { "Img" => hidden_img },
+        );
+        let hidden_annot = hidden_doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Stamp",
+            "F" => 2,
+            "Rect" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "AP" => dictionary! { "N" => hidden_ap },
+        });
+        let noview_annot = hidden_doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Stamp",
+            "F" => 32,
+            "Rect" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "AP" => dictionary! { "N" => hidden_ap },
+        });
+        let hidden_bytes = build_single_page_pdf(
+            &mut hidden_doc,
+            "",
+            Dictionary::new(),
+            vec![hidden_annot.into(), noview_annot.into()],
+            None,
+        );
+        assert_eq!(
+            dpi_of(&hidden_bytes, 1),
+            json!({ "kind": "sourceDpi", "dpi": null })
+        );
+
+        // Unreadable annotation appearance (missing /BBox) reports unsupported.
+        let mut bad_doc = Document::with_version("1.7");
+        let bad_img = add_image_xobject(&mut bad_doc, 200, 200, 8, false);
+        let bad_ap = bad_doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "Img" => bad_img },
+                },
+            },
+            b"100 0 0 100 0 0 cm /Img Do".to_vec(),
+        ));
+        let bad_annot = bad_doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Stamp",
+            "Rect" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "AP" => dictionary! { "N" => bad_ap },
+        });
+        let bad_bytes = build_single_page_pdf(
+            &mut bad_doc,
+            "",
+            Dictionary::new(),
+            vec![bad_annot.into()],
+            None,
+        );
+        assert_eq!(dpi_of(&bad_bytes, 1), json!({ "kind": "unsupported" }));
+
+        // Degenerate zero-size annotation /BBox is skipped cleanly without marking page unsupported.
+        let mut deg_doc = Document::with_version("1.7");
+        let page_img = add_image_xobject(&mut deg_doc, 200, 200, 8, false);
+        let deg_img = add_image_xobject(&mut deg_doc, 1000, 1000, 8, false);
+        let deg_ap = add_form_xobject(
+            &mut deg_doc,
+            "100 0 0 100 0 0 cm /DegImg Do",
+            None,
+            [0.0, 0.0, 0.0, 0.0],
+            dictionary! { "DegImg" => deg_img },
+        );
+        let deg_annot = deg_doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Stamp",
+            "Rect" => vec![0.into(), 0.into(), 50.into(), 100.into()],
+            "AP" => dictionary! { "N" => deg_ap },
+        });
+        let deg_bytes = build_single_page_pdf(
+            &mut deg_doc,
+            "100 0 0 100 0 0 cm /PageImg Do",
+            dictionary! { "PageImg" => page_img },
+            vec![deg_annot.into()],
+            None,
+        );
+        assert_eq!(
+            dpi_of(&deg_bytes, 1),
+            json!({ "kind": "sourceDpi", "dpi": 144 })
+        );
+
+        // Appearance state dictionary selects the active /AS state.
+        let mut state_doc = Document::with_version("1.7");
+        let on_img = add_image_xobject(&mut state_doc, 300, 300, 8, false);
+        let off_img = add_image_xobject(&mut state_doc, 600, 600, 8, false);
+        let on_ap = add_form_xobject(
+            &mut state_doc,
+            "100 0 0 100 0 0 cm /OnImg Do",
+            None,
+            [0.0, 0.0, 100.0, 100.0],
+            dictionary! { "OnImg" => on_img },
+        );
+        let off_ap = add_form_xobject(
+            &mut state_doc,
+            "100 0 0 100 0 0 cm /OffImg Do",
+            None,
+            [0.0, 0.0, 100.0, 100.0],
+            dictionary! { "OffImg" => off_img },
+        );
+        let state_annot = state_doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Widget",
+            "AS" => "On",
+            "Rect" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "AP" => dictionary! {
+                "N" => dictionary! { "On" => on_ap, "Off" => off_ap },
+            },
+        });
+        let state_bytes = build_single_page_pdf(
+            &mut state_doc,
+            "",
+            Dictionary::new(),
+            vec![state_annot.into()],
+            None,
+        );
+        assert_eq!(
+            dpi_of(&state_bytes, 1),
+            json!({ "kind": "sourceDpi", "dpi": 216 })
+        );
+    }
+
+    #[test]
+    fn mask_dominance_stencil_attached_masks_and_thresholds() {
+        // 1. Covering finer stencil mask upgrades 100 DPI background to 300 DPI.
+        let mut doc = Document::with_version("1.7");
+        let bg = add_image_xobject(&mut doc, 850, 1100, 8, false);
+        let stencil = add_image_xobject(&mut doc, 2550, 3300, 1, true);
+        let bytes = build_single_page_pdf(
+            &mut doc,
+            "612 0 0 792 0 0 cm /Bg Do /Mask Do",
+            dictionary! { "Bg" => bg, "Mask" => stencil },
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            dpi_of(&bytes, 1),
+            json!({ "kind": "sourceDpi", "dpi": 300 })
+        );
+
+        // 2. Attached 1-bit /Mask stream on a foreground image upgrades 100 DPI to 300 DPI.
+        let mut mask_doc = Document::with_version("1.7");
+        let explicit_mask = add_image_xobject(&mut mask_doc, 2550, 3300, 1, true);
+        let fg = mask_doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 850,
+                "Height" => 1100,
+                "BitsPerComponent" => 8,
+                "ColorSpace" => "DeviceRGB",
+                "Mask" => explicit_mask,
+            },
+            vec![0u8; 4],
+        ));
+        let mask_bytes = build_single_page_pdf(
+            &mut mask_doc,
+            "612 0 0 792 0 0 cm /Fg Do",
+            dictionary! { "Fg" => fg },
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            dpi_of(&mask_bytes, 1),
+            json!({ "kind": "sourceDpi", "dpi": 300 })
+        );
+
+        // 3. 8-bit /SMask (soft alpha, not bilevel) does NOT upgrade DPI.
+        let mut alpha_doc = Document::with_version("1.7");
+        let alpha_smask = add_image_xobject(&mut alpha_doc, 2550, 3300, 8, false);
+        let bg_alpha = alpha_doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 850,
+                "Height" => 1100,
+                "BitsPerComponent" => 8,
+                "ColorSpace" => "DeviceRGB",
+                "SMask" => alpha_smask,
+            },
+            vec![0u8; 4],
+        ));
+        let alpha_bytes = build_single_page_pdf(
+            &mut alpha_doc,
+            "612 0 0 792 0 0 cm /Bg Do",
+            dictionary! { "Bg" => bg_alpha },
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            dpi_of(&alpha_bytes, 1),
+            json!({ "kind": "sourceDpi", "dpi": 100 })
+        );
+
+        // 4. Stencil smaller than 95% of dominant image pixel area does NOT upgrade DPI.
+        let mut small_mask_doc = Document::with_version("1.7");
+        let bg2 = add_image_xobject(&mut small_mask_doc, 1000, 1000, 8, false);
+        let small_stencil = add_image_xobject(&mut small_mask_doc, 900, 1000, 1, true);
+        let small_mask_bytes = build_single_page_pdf(
+            &mut small_mask_doc,
+            "q 720 0 0 720 0 0 cm /Bg Do Q q 216 0 0 240 0 0 cm /St Do Q",
+            dictionary! { "Bg" => bg2, "St" => small_stencil },
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            dpi_of(&small_mask_bytes, 1),
+            json!({ "kind": "sourceDpi", "dpi": 100 })
+        );
+
+        // 5. Stencil-only page without any regular image yields dpi: null.
+        let mut stencil_only_doc = Document::with_version("1.7");
+        let only_stencil = add_image_xobject(&mut stencil_only_doc, 600, 600, 1, true);
+        let stencil_only_bytes = build_single_page_pdf(
+            &mut stencil_only_doc,
+            "200 0 0 200 0 0 cm /St Do",
+            dictionary! { "St" => only_stencil },
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            dpi_of(&stencil_only_bytes, 1),
+            json!({ "kind": "sourceDpi", "dpi": null })
+        );
+
+        // 6. Attached 1-bit /SMask stream upgrades 100 DPI to 300 DPI.
+        let mut smask_doc = Document::with_version("1.7");
+        let bilevel_smask = add_image_xobject(&mut smask_doc, 2550, 3300, 1, false);
+        let fg_smask = smask_doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 850,
+                "Height" => 1100,
+                "BitsPerComponent" => 8,
+                "ColorSpace" => "DeviceRGB",
+                "SMask" => bilevel_smask,
+            },
+            vec![0u8; 4],
+        ));
+        let smask_bytes = build_single_page_pdf(
+            &mut smask_doc,
+            "612 0 0 792 0 0 cm /Fg Do",
+            dictionary! { "Fg" => fg_smask },
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            dpi_of(&smask_bytes, 1),
+            json!({ "kind": "sourceDpi", "dpi": 300 })
+        );
+
+        // 7. Coarser covering stencil mask must not downgrade a finer dominant image.
+        let mut coarser_doc = Document::with_version("1.7");
+        let fine_img = add_image_xobject(&mut coarser_doc, 1000, 1000, 8, false);
+        let coarse_stencil = add_image_xobject(&mut coarser_doc, 1000, 1000, 1, true);
+        let coarser_bytes = build_single_page_pdf(
+            &mut coarser_doc,
+            "q 240 0 0 240 0 0 cm /Img Do Q q 720 0 0 720 0 0 cm /St Do Q",
+            dictionary! { "Img" => fine_img, "St" => coarse_stencil },
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            dpi_of(&coarser_bytes, 1),
+            json!({ "kind": "sourceDpi", "dpi": 300 })
+        );
+
+        // 8. Equal-area images break ties by higher DPI.
+        let mut tie_doc = Document::with_version("1.7");
+        let img_a = add_image_xobject(&mut tie_doc, 200, 200, 8, false);
+        let img_b = add_image_xobject(&mut tie_doc, 200, 200, 8, false);
+        let tie_bytes = build_single_page_pdf(
+            &mut tie_doc,
+            "q 100 0 0 100 0 0 cm /A Do Q q 50 0 0 50 0 0 cm /B Do Q",
+            dictionary! { "A" => img_a, "B" => img_b },
+            Vec::new(),
+            None,
+        );
+        assert_eq!(
+            dpi_of(&tie_bytes, 1),
+            json!({ "kind": "sourceDpi", "dpi": 288 })
+        );
+    }
+
+    #[test]
+    fn user_unit_divides_dpi_to_physical_resolution() {
+        let mut doc1 = Document::with_version("1.7");
+        let im1 = add_image_xobject(&mut doc1, 600, 600, 8, false);
+        let bytes1 = build_single_page_pdf(
+            &mut doc1,
+            "200 0 0 200 0 0 cm /Im0 Do",
+            dictionary! { "Im0" => im1 },
+            Vec::new(),
+            Some(1.0),
+        );
+        assert_eq!(
+            dpi_of(&bytes1, 1),
+            json!({ "kind": "sourceDpi", "dpi": 216 })
+        );
+
+        let mut doc2 = Document::with_version("1.7");
+        let im2 = add_image_xobject(&mut doc2, 600, 600, 8, false);
+        let bytes2 = build_single_page_pdf(
+            &mut doc2,
+            "200 0 0 200 0 0 cm /Im0 Do",
+            dictionary! { "Im0" => im2 },
+            Vec::new(),
+            Some(2.0),
+        );
+        assert_eq!(
+            dpi_of(&bytes2, 1),
+            json!({ "kind": "sourceDpi", "dpi": 108 })
+        );
+
+        // Non-unit UserUnit clamps tiny physical DPI to 1 (matching scalePdfSourceDpiForUserUnit).
+        let mut doc_tiny = Document::with_version("1.7");
+        let im_tiny = add_image_xobject(&mut doc_tiny, 10, 10, 8, false);
+        let bytes_tiny = build_single_page_pdf(
+            &mut doc_tiny,
+            "720 0 0 720 0 0 cm /Im0 Do",
+            dictionary! { "Im0" => im_tiny },
+            Vec::new(),
+            Some(10.0),
+        );
+        assert_eq!(
+            dpi_of(&bytes_tiny, 1),
+            json!({ "kind": "sourceDpi", "dpi": 1 })
+        );
+    }
+
+    #[test]
+    fn inline_image_dpi_is_measured() {
+        let mut doc = Document::with_version("1.7");
+        let content = "q 100 0 0 200 0 0 cm BI /W 200 /H 400 /CS /G /BPC 8 ID 0000 EI Q";
+        let bytes = build_single_page_pdf(&mut doc, content, Dictionary::new(), Vec::new(), None);
+        assert_eq!(
+            dpi_of(&bytes, 1),
+            json!({ "kind": "sourceDpi", "dpi": 144 })
+        );
+    }
+
+    #[test]
+    fn image_stream_payload_is_never_read_or_decoded() {
+        // Embed a 128 KiB deliberately invalid JPEG payload with a recognizable marker;
+        // read_source_dpi must return 144 without reading or decoding the image body.
+        let mut payload = vec![0xA5u8; 128 * 1024];
+        let sentinel = b"EVB_UNREAD_IMAGE_PAYLOAD_SENTINEL";
+        payload[4096..4096 + sentinel.len()].copy_from_slice(sentinel);
+
+        let mut doc = Document::with_version("1.7");
+        let img = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 200,
+                "Height" => 400,
+                "BitsPerComponent" => 8,
+                "ColorSpace" => "DeviceRGB",
+                "Filter" => "DCTDecode",
+            },
+            payload,
+        ));
+        let bytes = build_single_page_pdf(
+            &mut doc,
+            "q 100 0 0 200 0 0 cm /Im0 Do Q",
+            dictionary! { "Im0" => img },
+            Vec::new(),
+            None,
+        );
+        let sentinel_offset = bytes
+            .windows(sentinel.len())
+            .position(|window| window == sentinel)
+            .expect("locate image payload sentinel") as u64;
+        let source = RecordingSource::new(&bytes);
+        let result = read_source_dpi(&source, bytes.len() as u64, 1)
+            .expect("read_source_dpi without decode");
+        assert_eq!(result, json!({ "kind": "sourceDpi", "dpi": 144 }));
+        assert!(
+            !source.overlaps(sentinel_offset, sentinel_offset + sentinel.len() as u64),
+            "read_source_dpi must not read image sample bytes"
+        );
+    }
+
+    #[test]
+    fn real_repository_fixtures_and_error_paths() {
+        // Image-free fixtures -> dpi: null.
+        for fixture in ["electron/generated-text.pdf", "pdf-raster/clean160.pdf"] {
+            let bytes = std::fs::read(fixture_path(fixture)).expect(fixture);
+            assert_eq!(
+                dpi_of(&bytes, 1),
+                json!({ "kind": "sourceDpi", "dpi": null }),
+                "fixture {fixture}"
+            );
+        }
+
+        // Scanned / image fixtures -> exact physical DPI matching Poppler pdfimages -list.
+        for (fixture, expected_dpi) in [
+            ("electron/test-scanned.pdf", 72u64),
+            ("electron/scans/reckendorf-1895-scan-1-page.pdf", 123u64),
+            ("optimize-searchable-ccitt.pdf", 400u64),
+            ("optimize-typeset-photo.pdf", 600u64),
+            ("release/scan-cleanup-four-page-grayscale.pdf", 100u64),
+            ("release/packaged-core-ocr-smoke.pdf", 144u64),
+            ("pdf-raster/complex49.pdf", 21u64),
+        ] {
+            let bytes = std::fs::read(fixture_path(fixture)).expect(fixture);
+            assert_eq!(
+                dpi_of(&bytes, 1),
+                json!({ "kind": "sourceDpi", "dpi": expected_dpi }),
+                "fixture {fixture}"
+            );
+        }
+
+        // Encrypted fixture -> Encrypted domain error.
+        let text_bytes = std::fs::read(fixture_path("electron/generated-text.pdf"))
+            .expect("read generated-text.pdf");
+        let encrypted_bytes =
+            std::fs::read(fixture_path("pdf-raster/encrypted.pdf")).expect("read encrypted.pdf");
+        let err = read_source_dpi(encrypted_bytes.as_slice(), encrypted_bytes.len() as u64, 1)
+            .expect_err("encrypted PDF must fail");
+        assert_eq!(
+            err.downcast_ref::<NativeError>().map(|e| e.code),
+            Some(NativeErrorCode::Encrypted)
+        );
+
+        // Out-of-range page numbers -> error.
+        assert!(read_source_dpi(text_bytes.as_slice(), text_bytes.len() as u64, 0).is_err());
+        assert!(read_source_dpi(text_bytes.as_slice(), text_bytes.len() as u64, 999).is_err());
+    }
+}

@@ -8,6 +8,7 @@ import {requireDocumentRef} from '@contracts/documentRef';
 import {createRequestId} from '@contracts/shared';
 import {tryRunBrowserPageOpsWithWasm, isBrowserPageOpsWasmFailure} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import type {IRecompressImagesInstructions, IReplacePageImagesInstructions} from '@contracts/browserPageOpsWriters';
+import type {TPdfViewerQuery} from '@contracts/pdfViewerData';
 
 const NativeWebAssembly = WebAssembly;
 
@@ -17,7 +18,7 @@ const state = vi.hoisted(() => ({
     nextStored: 0,
     progressEvents: [] as IPdfOptimizeProgress[],
     renderedPageNumbers: [] as number[],
-    pdfjsOpenedCount: 0,
+    documentOpenedCount: 0,
     combineCalls: 0,
     compactReplacementPdf: new Uint8Array(),
     classifyCalls: 0,
@@ -141,33 +142,28 @@ vi.mock('@app/platform/browser-api/documentsMenuCapability', () => ({
     },
 }));
 
-vi.mock('@app/platform/browser-api/browserPdfjsDocumentInit', () => ({
-    createPdfjsDocumentInit: (_lib: unknown, data: Uint8Array) => ({data}),
-    createPdfjsDocumentInitFromBrowserDocument: async () => ({data: state.sourceBytes}),
-    getPdfjsLib: async () => ({
-        getDocument: () => {
-            state.pdfjsOpenedCount += 1;
-            const destroy = async () => undefined;
-            return {
-                promise: (async () => {
-                    const loaded = await PDFDocument.load(state.sourceBytes);
-                    return {
-                        numPages: loaded.getPageCount(),
-                        loadingTask: {destroy},
-                        getPage: async (pageNumber: number) => ({
-                            pageNumber,
-                            getViewport: () => ({
-                                width: 100,
-                                height: 100,
-                            }),
-                            cleanup: () => undefined,
-                        }),
-                    };
-                })(),
-                destroy,
-            };
-        },
-    }),
+vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
+    runBrowserPageOpsWorkerRequest: async (
+        type: 'readViewerData' | 'decodePageImage',
+        payload: {source: Blob; query?: TPdfViewerQuery; request?: unknown},
+    ) => {
+        if (type === 'readViewerData' && payload.query?.kind === 'document') {
+            state.documentOpenedCount += 1;
+        }
+        const syncSource =
+            payload.source instanceof syncBlobs.SyncBlob
+                ? payload.source
+                : new syncBlobs.SyncBlob(new Uint8Array(await payload.source.arrayBuffer()));
+        vi.stubGlobal('FileReaderSync', syncBlobs.SyncReader);
+        try {
+            if (type === 'readViewerData') {
+                return await tryRunBrowserPageOpsWithWasm('readViewerData', {source: syncSource, query: payload.query!});
+            }
+            return await tryRunBrowserPageOpsWithWasm('decodePageImage', {source: syncSource, request: payload.request as never});
+        } finally {
+            vi.stubGlobal('FileReaderSync', undefined);
+        }
+    },
 }));
 
 vi.mock('@app/platform/browser-api/browserPdfRaster', () => ({
@@ -238,7 +234,7 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
         state.nextStored = 0;
         state.progressEvents = [];
         state.renderedPageNumbers = [];
-        state.pdfjsOpenedCount = 0;
+        state.documentOpenedCount = 0;
         state.combineCalls = 0;
         state.classifyCalls = 0;
         vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
@@ -253,7 +249,7 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
         state.compactReplacementPdf = new Uint8Array(await tiny.save());
     });
 
-    it('skips PDF.js open, render, and encode on text-only PDFs while advancing progress to completion', async () => {
+    it('skips document open, render, and encode on text-only PDFs while advancing progress to completion', async () => {
         const pdf = await PDFDocument.create();
         const font = await pdf.embedFont(StandardFonts.Helvetica);
         for (let i = 1; i <= 5; i += 1) {
@@ -285,7 +281,7 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
         expect(result.outcome).toBe('not-smaller');
         expect(result.pageCount).toBe(5);
         expect(result.optimizedPages).toBe(0);
-        expect(state.pdfjsOpenedCount).toBe(0);
+        expect(state.documentOpenedCount).toBe(0);
         expect(state.renderedPageNumbers).toEqual([]);
         expect(state.combineCalls).toBe(0);
         for (let i = 1; i < state.progressEvents.length; i += 1) {
@@ -333,7 +329,7 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
         );
 
         expect(result.pageCount).toBe(5);
-        expect(state.pdfjsOpenedCount).toBe(1);
+        expect(state.documentOpenedCount).toBe(1);
         expect(state.renderedPageNumbers).toEqual([2, 4]);
         expect(state.combineCalls).toBe(2);
         // The engine replaced both scan pages, read by range, in one appended revision.

@@ -13,6 +13,7 @@ mod free_text;
 pub(crate) use free_text::PrintFonts;
 use free_text::{
     append_laid_out_text_body, missing_free_text_appearance, FreeTextAppearance, PrintTextBody,
+    PrintTextFlow,
 };
 
 const FIELD_FLAG_MULTILINE: i64 = 1 << 12;
@@ -46,27 +47,34 @@ pub(super) fn annotation_normal_appearance<'a>(
     document: &'a impl PdfObjectSource,
     annotation: &'a Dictionary,
 ) -> Option<&'a Stream> {
+    let object = normal_appearance_object(document, annotation)?;
+    let stream = document.resolved(object).ok()?.as_stream().ok()?;
+    is_valid_appearance_stream(document, stream).then_some(stream)
+}
+
+/// Preserve the indirect reference when a sparse source only has a stream skeleton.
+pub(super) fn normal_appearance_object<'a>(
+    document: &'a impl PdfObjectSource,
+    annotation: &'a Dictionary,
+) -> Option<&'a Object> {
     let appearances = document
         .resolved(annotation.get(b"AP").ok()?)
         .ok()?
         .as_dict()
         .ok()?;
-    let normal = document.resolved(appearances.get(b"N").ok()?).ok()?;
-    let stream = if let Ok(stream) = normal.as_stream() {
-        stream
-    } else {
-        let state = document
-            .resolved(annotation.get(b"AS").ok()?)
-            .ok()?
-            .as_name()
-            .ok()?;
-        document
-            .resolved(normal.as_dict().ok()?.get(state).ok()?)
-            .ok()?
-            .as_stream()
-            .ok()?
-    };
-    is_valid_appearance_stream(document, stream).then_some(stream)
+    let normal = appearances.get(b"N").ok()?;
+    match document.resolved(normal).ok()? {
+        Object::Stream(_) => Some(normal),
+        Object::Dictionary(states) => {
+            let state = document
+                .resolved(annotation.get(b"AS").ok()?)
+                .ok()?
+                .as_name()
+                .ok()?;
+            states.get(state).ok()
+        }
+        _ => None,
+    }
 }
 
 /// The subtypes EVB draws itself: FreeText and those `synthesized_appearance`
@@ -761,17 +769,89 @@ fn synthesize_widget_frame(
     (content, border_width)
 }
 
+/// Only the viewer slice has already resolved choice labels, indices, and
+/// inherited values. The print composer sees the original field graph.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WidgetMode {
+    Source,
+    Projected,
+}
+
+fn projected_choice_text(
+    annotation: &Dictionary,
+    field: &InheritedWidgetField,
+) -> std::result::Result<(String, PrintTextFlow), PrintAnnotationOmissionReason> {
+    if let Some(labels) = &field.opt {
+        let index = |value: &Object| usize::try_from(value.as_i64().ok()?).ok();
+        let selected = annotation
+            .get(b"I")
+            .and_then(Object::as_array)
+            .map_err(|_| PrintAnnotationOmissionReason::InvalidAppearance)?
+            .iter()
+            .filter_map(index)
+            .collect();
+        let top = annotation.get(b"TI").ok().and_then(index);
+        Ok((labels.join("\n"), PrintTextFlow::List { top, selected }))
+    } else {
+        let label = field
+            .v
+            .as_ref()
+            .and_then(pdf_string_to_text)
+            .ok_or(PrintAnnotationOmissionReason::InvalidAppearance)?;
+        Ok((label, PrintTextFlow::Combo))
+    }
+}
+
+fn text_field_body(
+    field: &InheritedWidgetField,
+) -> std::result::Result<(String, PrintTextFlow), PrintAnnotationOmissionReason> {
+    let raw_text = match &field.v {
+        None => String::new(),
+        Some(value @ Object::String(..)) => {
+            pdf_string_to_text(value).ok_or(PrintAnnotationOmissionReason::InvalidAppearance)?
+        }
+        Some(Object::Stream(stream)) => {
+            let bytes =
+                crate::decompressed_stream_with_limit(stream, MAX_STAMP_APPEARANCE_STREAM_BYTES)
+                    .map_err(|_| PrintAnnotationOmissionReason::InvalidAppearance)?;
+            let temp = Object::string_literal(bytes);
+            pdf_string_to_text(&temp).ok_or(PrintAnnotationOmissionReason::InvalidAppearance)?
+        }
+        _ => return Err(PrintAnnotationOmissionReason::InvalidAppearance),
+    };
+    let multiline = (field.ff & FIELD_FLAG_MULTILINE) != 0;
+    let password = (field.ff & FIELD_FLAG_PASSWORD) != 0;
+    let mut text = if multiline {
+        raw_text
+    } else {
+        raw_text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+    };
+    if password {
+        text = text
+            .chars()
+            .map(|ch| if ch == '\n' || ch == '\r' { ch } else { '*' })
+            .collect();
+    }
+    Ok((
+        text,
+        if multiline {
+            PrintTextFlow::Wrap
+        } else {
+            PrintTextFlow::Single
+        },
+    ))
+}
+
 fn synthesize_widget_appearance(
     document: &mut Document,
     annotation: &Dictionary,
-    widget_id: Option<ObjectId>,
-    page_id: ObjectId,
+    field: &InheritedWidgetField,
+    widgets: WidgetMode,
     fonts: &mut PrintFonts,
 ) -> std::result::Result<ObjectId, PrintAnnotationOmissionReason> {
     let Some(rect) = read_annotation_rect(document, annotation) else {
         return Err(PrintAnnotationOmissionReason::InvalidGeometry);
     };
-    let field = collect_inherited_widget_field(document, annotation, widget_id, page_id);
     let da = field
         .da
         .as_deref()
@@ -786,7 +866,7 @@ fn synthesize_widget_appearance(
                 return Err(PrintAnnotationOmissionReason::UnsupportedWidget);
             }
             let is_radio = (field.ff & FIELD_FLAG_RADIO) != 0;
-            let checked = resolve_button_checked_state(document, annotation, &field)?;
+            let checked = resolve_button_checked_state(document, annotation, field)?;
             let (mut content, border_width) =
                 synthesize_widget_frame(document, annotation, rect, is_radio, true);
             if checked {
@@ -833,40 +913,20 @@ fn synthesize_widget_appearance(
             };
             Ok(document.add_object(Stream::new(form, content.into_bytes())))
         }
-        Some(b"Tx") => {
-            let raw_text = match &field.v {
-                None => String::new(),
-                Some(Object::String(_, _)) => pdf_string_to_text(field.v.as_ref().unwrap())
-                    .ok_or(PrintAnnotationOmissionReason::InvalidAppearance)?,
-                Some(Object::Stream(stream)) => {
-                    let bytes = crate::decompressed_stream_with_limit(
-                        stream,
-                        MAX_STAMP_APPEARANCE_STREAM_BYTES,
-                    )
-                    .map_err(|_| PrintAnnotationOmissionReason::InvalidAppearance)?;
-                    let temp = Object::string_literal(bytes);
-                    pdf_string_to_text(&temp)
-                        .ok_or(PrintAnnotationOmissionReason::InvalidAppearance)?
+        Some(b"Tx" | b"Ch") => {
+            let choice = field.ft.as_deref() == Some(b"Ch");
+            let (text, flow) = if choice {
+                if widgets != WidgetMode::Projected {
+                    return Err(PrintAnnotationOmissionReason::UnsupportedWidget);
                 }
-                _ => return Err(PrintAnnotationOmissionReason::InvalidAppearance),
-            };
-            let multiline = (field.ff & FIELD_FLAG_MULTILINE) != 0;
-            let password = (field.ff & FIELD_FLAG_PASSWORD) != 0;
-            let mut text = if multiline {
-                raw_text
+                projected_choice_text(annotation, field)?
             } else {
-                raw_text.replace("\r\n", " ").replace(['\r', '\n'], " ")
+                text_field_body(field)?
             };
-            if password {
-                text = text
-                    .chars()
-                    .map(|ch| if ch == '\n' || ch == '\r' { ch } else { '*' })
-                    .collect();
-            }
             let (mut content, border_width) =
                 synthesize_widget_frame(document, annotation, rect, false, false);
             let mut resources = Dictionary::new();
-            if !text.is_empty() {
+            if !text.is_empty() || matches!(flow, PrintTextFlow::List { .. }) {
                 let mut temp = annotation.clone();
                 temp.set("Rect", rect_object(rect));
                 let inner = annotation_inner_rect(document, &temp).unwrap_or(rect);
@@ -880,9 +940,20 @@ fn synthesize_widget_appearance(
                     y2: inner.y2 - pad,
                 };
                 if text_rect.width() > 0.0 && text_rect.height() > 0.0 {
-                    let geometry = crate::text_box_font::geometry(text_rect, 0, 0)
+                    let rotation = if choice {
+                        use crate::free_text_frame::entry;
+                        entry(document, annotation, b"MK")
+                            .and_then(|v| v.as_dict().ok())
+                            .and_then(|mk| entry(document, mk, b"R"))
+                            .and_then(|v| v.as_i64().ok())
+                            .filter(|r| r % 90 == 0)
+                            .map_or(0, |r| r.rem_euclid(360))
+                    } else {
+                        0
+                    };
+                    let geometry = crate::text_box_font::geometry(text_rect, 0, rotation)
                         .map_err(|_| PrintAnnotationOmissionReason::InvalidGeometry)?;
-                    let size_policy = if da.is_autosize() {
+                    let size_policy = if da.is_autosize() || (choice && da.font_size().is_none()) {
                         TextSizePolicy::Auto
                     } else {
                         TextSizePolicy::Fixed(da.font_size().unwrap_or(12.0))
@@ -891,15 +962,15 @@ fn synthesize_widget_appearance(
                     let font_name = da.font.unwrap_or_else(|| b"Helv".to_vec());
                     append_laid_out_text_body(
                         document,
-                        &PrintTextBody {
+                        PrintTextBody {
                             text: &text,
                             font_name: &font_name,
                             color: &fg_color,
                             size_policy,
                             alignment,
-                            geometry: &geometry,
+                            geometry,
                             font_resources: &field.dr_dicts,
-                            single_line: !multiline,
+                            flow,
                         },
                         fonts,
                         &mut resources,
@@ -1022,6 +1093,7 @@ pub(crate) fn materialize_print_appearances_for_layout(
     report: &mut PrintLayoutReport,
     omitted_in_pass1: &mut HashSet<(u32, u32)>,
     no_rotate_anchor_rects: &mut HashMap<(u32, u32), PdfRect>,
+    widgets: WidgetMode,
 ) -> Result<Vec<ObjectId>> {
     let (array_id, mut items) = {
         let page = document.get_dictionary(page_id)?;
@@ -1076,8 +1148,8 @@ pub(crate) fn materialize_print_appearances_for_layout(
                         match synthesize_widget_appearance(
                             document,
                             &annotation,
-                            widget_id,
-                            page_id,
+                            &field,
+                            widgets,
                             fonts,
                         ) {
                             Ok(appearance) => {

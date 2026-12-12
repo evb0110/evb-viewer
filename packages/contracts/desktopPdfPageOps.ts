@@ -18,6 +18,9 @@ import type {TNativeErrorCode} from '@contracts/nativeErrors';
 import type {IPdfNativeMutationContinuation, IPdfNativePlacedImageNativeToolPayload} from '@contracts/nativePdfMutations';
 import type {TPdfAppendAdmission} from '@contracts/pdfAppendAdmission';
 import type {PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA} from '@contracts/pdfOcrTextVisibility';
+import type {TPdfPageDisplayList} from '@contracts/pdfPageDisplayList';
+import type {TPdfPageImageRequest, TPdfPageImageResult} from '@contracts/pdfPageImage';
+import type {TPdfViewerData, TPdfViewerQuery} from '@contracts/pdfViewerData';
 import type {
     IPdfConformanceFactsWire,
     IPdfPrintLayoutReportWire,
@@ -125,8 +128,16 @@ interface IPageSelection {
     pages: readonly number[];
 }
 
+/** Maximum JSON payload size accepted from `readPageDisplayList` (1 MiB, excluding the 8-byte response header). */
+export const PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES = 1024 * 1024;
+/** Maximum trailing JSON report size accepted from `decodePageImage` (64 KiB, excluding the 16-byte written header). */
+export const PDF_PAGE_IMAGE_MAX_REPORT_BYTES = 64 * 1024;
+
 export interface IDesktopPageOpsRequestMap {
     pageGeometry: IInput & {pageNumber: number};
+    readPageDisplayList: IInput & {pageNumber: number};
+    decodePageImage: IInput & {request: TPdfPageImageRequest};
+    readViewerData: IInput & {query: TPdfViewerQuery};
     readCatalog: IInput;
     /** A bounded bookmark mutation chunk whose targets the catalog reader resolves. */
     readCatalogWithMutations: IInput & {mutations: TDesktopPageOpsMutations};
@@ -222,6 +233,9 @@ export interface IScanCleanupWrittenReport {
 
 export interface IDesktopPageOpsReplyMap {
     pageGeometry: IPageGeometry;
+    readPageDisplayList: {commands: TPdfPageDisplayList | null};
+    decodePageImage: TPdfPageImageResult;
+    readViewerData: TPdfViewerData;
     /** The catalog record; callers keep only the parts they read. */
     readCatalog: Readonly<Record<string, unknown>>;
     /** The resolved metadata snapshot; callers decode it with their own untitled label. */
@@ -312,6 +326,7 @@ export const PDF_CONFORMANCE_FACTS_SCHEMA = v.object({
     isTagged: v.boolean(),
     hasAcroForm: v.boolean(),
     hasXfa: v.boolean(),
+    hasAcroFormFields: v.nullable(v.boolean()),
     needsRendering: v.nullable(v.boolean()),
     pdfaLevel: v.nullable(v.string()),
     pdfaMetadataReason: v.picklist(['present', 'absent', 'no-claim', 'too-large', 'malformed']),

@@ -1,6 +1,6 @@
 import {isAbortError} from '@contracts/isAbortError';
 import type {ComputedRef, Ref} from 'vue';
-import {normalizePdfJsAnnotationId} from '@app/utils/pdfAnnotationRefs';
+import {normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
 import {readPdfDocumentOriginalAnnotations} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
 import type {usePdfAppAnnotationHistory} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAppAnnotationHistory';
 import {
@@ -165,11 +165,9 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
     const emitForcedAnnotationMutation = () => options.emitAnnotationModified({forceDirty: true});
 
     const annotationApplication = documentAnnotations.application;
-    // A native save keeps the PDF.js document that was loaded before the
-    // write, so its pages still carry every annotation the save deleted. The
-    // store retires a deleted entity's PDF ref when that save commits, which
-    // would let the stale appearance repaint. Keep those refs hidden until
-    // PDF.js loads a replacement document.
+    // A Blob-backed view can still show the original bytes after a save.
+    // Keep deleted refs hidden after the store retires them, until the view
+    // loads the new revision.
     const retiredPdfAnnotationIds = shallowRef(new Set<string>());
     const hiddenPdfAnnotationIds = computed(
         () =>
@@ -178,7 +176,7 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
                 ...[...documentAnnotations.entitiesByPage.value.values()]
                     .flat()
                     .filter((entity) => !isReadOnlyAnnotation(entity))
-                    .flatMap((entity) => normalizePdfJsAnnotationId(entity.identity.pdfRef) ?? []),
+                    .flatMap((entity) => normalizePdfAnnotationId(entity.identity.pdfRef) ?? []),
             ]),
     );
     const resolveStampImage = createPdfAnnotationStampImageResolver(documentSession);
@@ -188,9 +186,9 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
         (snapshotIncludingDeleted) => {
             const nextRetiredPdfAnnotationIds = new Set(retiredPdfAnnotationIds.value);
             snapshotIncludingDeleted.forEach((entity) => {
-                const pdfJsAnnotationId = normalizePdfJsAnnotationId(entity.identity.pdfRef);
-                if (pdfJsAnnotationId && entity.deleted && !isReadOnlyAnnotation(entity)) {
-                    nextRetiredPdfAnnotationIds.add(pdfJsAnnotationId);
+                const pdfAnnotationId = normalizePdfAnnotationId(entity.identity.pdfRef);
+                if (pdfAnnotationId && entity.deleted && !isReadOnlyAnnotation(entity)) {
+                    nextRetiredPdfAnnotationIds.add(pdfAnnotationId);
                 }
             });
             if (!sameStringSet(retiredPdfAnnotationIds.value, nextRetiredPdfAnnotationIds)) {
@@ -203,7 +201,7 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
         },
     );
     const annotationDocumentIdentity = documentAnnotations.documentIdentity;
-    // Canonical records describe the bytes PDF.js currently holds. Save and
+    // Canonical records describe the loaded bytes. Save and
     // file-history undo can rewrite the working copy in place and reload the
     // same path, so path-keyed identity cannot identify the loaded document or
     // preserve commands that invert edits. Reload clears the proxy before

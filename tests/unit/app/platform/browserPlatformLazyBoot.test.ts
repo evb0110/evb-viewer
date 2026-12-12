@@ -1,5 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {requireDocumentRef} from '@contracts/documentRef';
+import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requirePageNumber} from '@contracts/pageNumbers';
 
 describe('browserPlatformApi lazy capability loading', () => {
@@ -260,5 +261,124 @@ describe('browserPlatformApi lazy capability loading', () => {
         expect(realDelete).not.toHaveBeenCalled();
         expect(realInsertFile).not.toHaveBeenCalled();
         expect(realExtract).not.toHaveBeenCalled();
+    });
+
+    it('forwards getPdfPageDisplayList lazily and rejects pre-aborted signals without loading file capability', async () => {
+        const getPdfPageDisplayList = vi.fn().mockResolvedValue({commands: []});
+        const createFileCapability = vi.fn(() => ({getPdfPageDisplayList}));
+        vi.doMock('@app/platform/browser-api/createBrowserDocumentsFileCapability', () => ({
+            createBrowserCombinedPdfFromPaths: vi.fn(),
+            createBrowserDocumentsFileCapability: createFileCapability,
+        }));
+
+        const {browserPlatformApi} = await import('@app/platform/browserPlatformApi');
+        const docRef = requireDocumentRef('browser://documents/a/display.pdf');
+        const token = requireDocumentRevisionToken('drt1:lazy-display');
+
+        const preAborted = new AbortController();
+        preAborted.abort();
+        await expect(
+            browserPlatformApi.documentFiles.getPdfPageDisplayList(docRef, {
+                expectedDocumentRevisionToken: token,
+                pageNumber: 1,
+                signal: preAborted.signal,
+            }),
+        ).rejects.toMatchObject({name: 'AbortError'});
+        expect(createFileCapability).not.toHaveBeenCalled();
+
+        await expect(
+            browserPlatformApi.documentFiles.getPdfPageDisplayList(docRef, {
+                expectedDocumentRevisionToken: token,
+                pageNumber: 2,
+            }),
+        ).resolves.toEqual({commands: []});
+        expect(createFileCapability).toHaveBeenCalledOnce();
+        expect(getPdfPageDisplayList).toHaveBeenCalledWith(docRef, {
+            expectedDocumentRevisionToken: token,
+            pageNumber: 2,
+        });
+    });
+
+    it('forwards getPdfPageImage lazily and rejects pre-aborted signals without loading file capability', async () => {
+        const samplePixels = new Uint8Array([255, 0, 0, 255]);
+        const getPdfPageImage = vi.fn().mockResolvedValue({pixels: samplePixels});
+        const createFileCapability = vi.fn(() => ({getPdfPageImage}));
+        vi.doMock('@app/platform/browser-api/createBrowserDocumentsFileCapability', () => ({
+            createBrowserCombinedPdfFromPaths: vi.fn(),
+            createBrowserDocumentsFileCapability: createFileCapability,
+        }));
+
+        const {browserPlatformApi} = await import('@app/platform/browserPlatformApi');
+        const docRef = requireDocumentRef('browser://documents/a/image.pdf');
+        const token = requireDocumentRevisionToken('drt1:lazy-image');
+        const request = {pageNumber: 1, resource: 'Im0', width: 1, height: 1};
+
+        const preAborted = new AbortController();
+        preAborted.abort();
+        await expect(
+            browserPlatformApi.documentFiles.getPdfPageImage(docRef, {
+                expectedDocumentRevisionToken: token,
+                request,
+                signal: preAborted.signal,
+            }),
+        ).rejects.toMatchObject({name: 'AbortError'});
+        expect(createFileCapability).not.toHaveBeenCalled();
+
+        await expect(
+            browserPlatformApi.documentFiles.getPdfPageImage(docRef, {
+                expectedDocumentRevisionToken: token,
+                request,
+            }),
+        ).resolves.toEqual({pixels: samplePixels});
+        expect(createFileCapability).toHaveBeenCalledOnce();
+        expect(getPdfPageImage).toHaveBeenCalledWith(docRef, {
+            expectedDocumentRevisionToken: token,
+            request,
+        });
+    });
+
+    it('forwards getPdfViewerData lazily and rejects pre-aborted signals without loading file capability', async () => {
+        const getPdfViewerData = vi.fn().mockResolvedValue({kind: 'document', pageCount: 2, hasLabels: false, hasDestinations: false});
+        const createFileCapability = vi.fn(() => ({getPdfViewerData}));
+        vi.doMock('@app/platform/browser-api/createBrowserDocumentsFileCapability', () => ({
+            createBrowserCombinedPdfFromPaths: vi.fn(),
+            createBrowserDocumentsFileCapability: createFileCapability,
+        }));
+
+        const {browserPlatformApi} = await import('@app/platform/browserPlatformApi');
+        const docRef = requireDocumentRef('browser://documents/a/viewer.pdf');
+        const token = requireDocumentRevisionToken('drt1:lazy-viewer');
+        const query = {kind: 'document' as const};
+        const callGetPdfViewerData = (
+            browserPlatformApi.documentFiles as unknown as {
+                getPdfViewerData: (
+                    path: typeof docRef,
+                    options: {expectedDocumentRevisionToken: typeof token; query: typeof query; signal?: AbortSignal},
+                ) => Promise<unknown>;
+            }
+        ).getPdfViewerData;
+
+        const preAborted = new AbortController();
+        preAborted.abort();
+        await expect(
+            callGetPdfViewerData(docRef, {
+                expectedDocumentRevisionToken: token,
+                query,
+                signal: preAborted.signal,
+            }),
+        ).rejects.toMatchObject({name: 'AbortError'});
+        expect(createFileCapability).not.toHaveBeenCalled();
+
+        await expect(
+            callGetPdfViewerData(docRef, {
+                expectedDocumentRevisionToken: token,
+                query,
+            }),
+        ).resolves.toEqual({kind: 'document', pageCount: 2, hasLabels: false, hasDestinations: false});
+        expect(createFileCapability).toHaveBeenCalledOnce();
+        expect(getPdfViewerData).toHaveBeenCalledWith(docRef, {
+            expectedDocumentRevisionToken: token,
+            query,
+        });
     });
 });

@@ -176,6 +176,7 @@ export async function prepareDocumentTextCatalogTextPages(
     documentRevisionToken: string,
     pageCount: number,
     signal?: AbortSignal,
+    onTextUnavailable?: (pageNumber: number) => void,
 ): Promise<AsyncIterable<Pick<IDocumentTextCatalogPage, 'text' | 'layout'>> | null> {
     throwIfAborted(signal);
     const revision = parseDocumentRevisionToken(documentRevisionToken);
@@ -183,8 +184,15 @@ export async function prepareDocumentTextCatalogTextPages(
         return null;
     }
     const capability = getOcrCapability();
-    const loadWindow = (firstPage: number, lastPage: number) =>
-        loadDocumentTextCatalogWindow(capability, workingCopyPath, revision, firstPage, lastPage, pageCount, signal);
+    const loadWindow = async (firstPage: number, lastPage: number) => {
+        const window = await loadDocumentTextCatalogWindow(capability, workingCopyPath, revision, firstPage, lastPage, pageCount, signal);
+        for (const page of window.pages) {
+            if (page.textUnavailable) {
+                onTextUnavailable?.(page.pageNumber);
+            }
+        }
+        return window;
+    };
     let bufferedWindow: IDocumentTextCatalogWindow | null = null;
     let bufferedFirstPage = 1;
     for (; bufferedFirstPage <= pageCount; bufferedFirstPage += DOCUMENT_TEXT_CATALOG_PAGE_WINDOW) {
