@@ -2,7 +2,7 @@ import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
 
 import {createReadStream} from 'fs';
 import {randomUUID} from 'crypto';
-import {rm} from 'fs/promises';
+import {rm, stat} from 'fs/promises';
 import {join} from 'path';
 import {isRecord} from '@contracts/runtimeGuards';
 import {getErrorMessage} from '@contracts/getErrorMessage';
@@ -57,11 +57,9 @@ export interface IPdfPageSizeSidecarHeader {
 }
 
 /**
- * Bounded page geometry access for document-scale callers. Implementations
- * keep only their current chunk and may reopen the source when a scalar read
- * moves backwards. Callers own the returned range array and should keep it to
- * the window they are processing. `pageCount` becomes available after the
- * first chunk has been read.
+ * Page geometry access for document-scale callers. Callers own the returned
+ * range array and should keep it to the window they are processing.
+ * `pageCount` becomes available after the first read.
  */
 export interface IPdfPageSizeStore {
     readonly pageCount: number | null;
@@ -334,192 +332,223 @@ export async function* readPdfPageSizeChunks(pdfPath: string, options: IReadPdfP
 
 export type TPdfPageSizeChunkReader = () => AsyncGenerator<IPdfPageSizeChunk>;
 
-interface IPdfPageSizeReaderCursor {
-    currentChunk: IPdfPageSizeChunk | null;
-    nextChunkIndex: number;
+/** Reads the identity of the file a page-size source parses, or `null` when it cannot be read. */
+export type TPdfPageSizeSourceIdentityReader = () => Promise<string | null>;
+
+/** Identify a source PDF by `dev:ino:size:mtimeNs:ctimeNs`, so a replaced or rewritten file is parsed again. */
+export async function readPdfPageSizeSourceIdentity(pdfPath: string) {
+    try {
+        const stats = await stat(pdfPath, {bigint: true});
+        return [stats.dev, stats.ino, stats.size, stats.mtimeNs, stats.ctimeNs].join(':');
+    } catch {
+        return null;
+    }
+}
+
+interface IPdfPageSizeSnapshot {
+    sourceIdentity: string | null;
+    pageCount: number;
+    dominantImageAnalysis: TPdfPageSizeDominantImageAnalysis;
+    chunks: readonly IPdfPageSizeChunk[];
+    /** `pages[pageNumber - 1]` for every page the source returned. */
+    pages: readonly IPdfPageSize[];
+}
+
+interface IPdfPageSizeSnapshotParse {
+    sourceIdentity: string | null;
+    promise: Promise<IPdfPageSizeSnapshot>;
+}
+
+function mergeDominantImageAnalysis(
+    current: TPdfPageSizeDominantImageAnalysis | undefined,
+    chunkAnalysis: TPdfPageSizeDominantImageAnalysis,
+): TPdfPageSizeDominantImageAnalysis {
+    if (current === undefined || current === 'unknown') {
+        return chunkAnalysis;
+    }
+    if (chunkAnalysis !== 'unknown' && chunkAnalysis !== current) {
+        throw new Error('Page-size source changed its dominant-image analysis status between chunks');
+    }
+    return current;
 }
 
 /**
- * A forward-scanning page geometry view with one bounded chunk in memory.
- * Scalar reads are serialized on this store's cursor, so callers can issue
- * concurrent sparse requests without corrupting one another. Use `fork` when
- * two long-lived consumers should advance independently.
+ * The single owner of one source's parsed page geometry, shared by a store and
+ * its forks. It parses the source once per source identity, keeps the parsed
+ * pages until the last handle closes, and parses again when the source file's
+ * identity changes. Its budget is the parsed records: about 256 bytes per fully
+ * populated page, so 2.4 MiB for a 10,000-page book and 49 MiB at the native
+ * 200,000-page ceiling. Concurrent cold reads join one parse.
+ */
+class PdfPageSizeSnapshotOwner {
+    private snapshot: IPdfPageSizeSnapshot | null = null;
+    private parse: IPdfPageSizeSnapshotParse | null = null;
+    private readonly activeReaders = new Set<AsyncGenerator<IPdfPageSizeChunk>>();
+    private handles = 1;
+
+    public constructor(
+        private readonly createReader: TPdfPageSizeChunkReader,
+        private readonly readSourceIdentity: TPdfPageSizeSourceIdentityReader | undefined,
+    ) {}
+
+    public get current() {
+        return this.snapshot;
+    }
+
+    public retain() {
+        this.handles += 1;
+    }
+
+    public async release() {
+        this.handles -= 1;
+        if (this.handles > 0) {
+            return;
+        }
+        this.snapshot = null;
+        this.parse = null;
+        const readers = [...this.activeReaders];
+        this.activeReaders.clear();
+        await Promise.all(readers.map((reader) => reader.return(undefined)));
+    }
+
+    public async read(): Promise<IPdfPageSizeSnapshot> {
+        const sourceIdentity = this.readSourceIdentity === undefined ? null : await this.readSourceIdentity();
+        for (let joinedFailedParse = false; ;) {
+            if (this.handles <= 0) {
+                throw new Error('Page-size store is closed');
+            }
+            if (this.snapshot !== null && this.snapshot.sourceIdentity === sourceIdentity) {
+                return this.snapshot;
+            }
+            let parse = this.parse;
+            const started = parse === null || parse.sourceIdentity !== sourceIdentity;
+            if (parse === null || started) {
+                parse = {sourceIdentity, promise: this.parseSource(sourceIdentity)};
+                this.parse = parse;
+            }
+            try {
+                const snapshot = await parse.promise;
+                if (this.parse === parse) {
+                    this.parse = null;
+                    this.snapshot = snapshot;
+                }
+                return snapshot;
+            } catch (error) {
+                if (this.parse === parse) {
+                    this.parse = null;
+                }
+                // A caller that joined another caller's parse retries once with
+                // its own, so one caller's cancellation does not fail the others.
+                // Unproven native termination is never retried (K1).
+                if (started || joinedFailedParse || getUnprovenNativeTerminationDetail(error) !== undefined) {
+                    throw error;
+                }
+                joinedFailedParse = true;
+            }
+        }
+    }
+
+    private async parseSource(sourceIdentity: string | null): Promise<IPdfPageSizeSnapshot> {
+        const reader = this.createReader();
+        this.activeReaders.add(reader);
+        try {
+            const chunks: IPdfPageSizeChunk[] = [];
+            const pages: IPdfPageSize[] = [];
+            let pageCount: number | null = null;
+            let dominantImageAnalysis: TPdfPageSizeDominantImageAnalysis | undefined;
+            for (;;) {
+                const result = await reader.next();
+                if (result.done) {
+                    break;
+                }
+                const chunk = result.value;
+                if (chunk.chunkIndex !== chunks.length) {
+                    throw new Error(`Page-size source returned chunk ${String(chunk.chunkIndex)} after ${String(chunks.length)}`);
+                }
+                if (pageCount === null) {
+                    pageCount = chunk.pageCount;
+                } else if (chunk.pageCount !== pageCount) {
+                    throw new Error('Page-size source changed its page count between chunks');
+                }
+                const declaredPageCount = chunk.declaredPageCount ?? chunk.pageCount;
+                const reachablePageCount = chunk.reachablePageCount ?? chunk.pageCount;
+                if (declaredPageCount !== chunk.pageCount || reachablePageCount !== chunk.pageCount) {
+                    throw invalidPageNumbering(
+                        `page-size source declared ${String(declaredPageCount)} pages and reached ${String(reachablePageCount)} pages, but reported ${String(chunk.pageCount)}`,
+                    );
+                }
+                dominantImageAnalysis = mergeDominantImageAnalysis(dominantImageAnalysis, chunk.dominantImageAnalysis ?? 'unknown');
+                if (chunk.pages.length === 0 || chunk.firstPageNumber !== pages.length + 1) {
+                    throw new Error('Page-size source returned an empty or invalid chunk');
+                }
+                for (const page of chunk.pages) {
+                    if (page.pageNumber !== pages.length + 1) {
+                        throw new Error(`Page-size source returned no geometry for page ${String(pages.length + 1)}`);
+                    }
+                    pages.push(page);
+                }
+                chunks.push(chunk);
+            }
+            if (pageCount === null || dominantImageAnalysis === undefined) {
+                throw new Error('Page-size source returned no chunks');
+            }
+            return {sourceIdentity, pageCount, dominantImageAnalysis, chunks, pages};
+        } finally {
+            if (this.activeReaders.delete(reader)) {
+                await reader.return(undefined);
+            }
+        }
+    }
+}
+
+/**
+ * A page geometry view over one parsed snapshot of its source. Forks share the
+ * snapshot, so a document's store and its forks run the native parse once.
  */
 export class PdfPageSizeStore implements IPdfPageSizeStore {
-    private readonly createReader: TPdfPageSizeChunkReader;
-    private readonly activeReaders = new Set<AsyncGenerator<IPdfPageSizeChunk>>();
-    private pageReader: AsyncGenerator<IPdfPageSizeChunk> | null = null;
-    private pageCursor: IPdfPageSizeReaderCursor = {
-        currentChunk: null,
-        nextChunkIndex: 0,
-    };
-    private pageReadTail = Promise.resolve();
+    private readonly owner: PdfPageSizeSnapshotOwner;
     private closed = false;
-    private _pageCount: number | null = null;
-    private _dominantImageAnalysis: TPdfPageSizeDominantImageAnalysis | undefined;
 
-    public constructor(createReader: TPdfPageSizeChunkReader) {
-        this.createReader = createReader;
+    public constructor(source: TPdfPageSizeChunkReader | PdfPageSizeSnapshotOwner, readSourceIdentity?: TPdfPageSizeSourceIdentityReader) {
+        this.owner = typeof source === 'function' ? new PdfPageSizeSnapshotOwner(source, readSourceIdentity) : source;
     }
 
     public get pageCount() {
-        return this._pageCount;
+        return this.owner.current?.pageCount ?? null;
     }
 
     public get dominantImageAnalysis() {
-        return this._dominantImageAnalysis;
+        return this.owner.current?.dominantImageAnalysis;
     }
 
     public fork() {
+        this.assertOpen();
+        this.owner.retain();
+        return new PdfPageSizeStore(this.owner);
+    }
+
+    private assertOpen() {
         if (this.closed) {
             throw new Error('Page-size store is closed');
         }
-        return new PdfPageSizeStore(this.createReader);
     }
 
-    private openReader() {
-        if (this.closed) {
-            throw new Error('Page-size store is closed');
-        }
-        const reader = this.createReader();
-        this.activeReaders.add(reader);
-        return reader;
+    private async readSnapshot() {
+        this.assertOpen();
+        const snapshot = await this.owner.read();
+        this.assertOpen();
+        return snapshot;
     }
 
-    private async closeReader(reader: AsyncGenerator<IPdfPageSizeChunk>) {
-        if (this.activeReaders.delete(reader)) {
-            await reader.return(undefined);
+    public async getPage(pageNumber: number) {
+        if (!Number.isSafeInteger(pageNumber) || pageNumber < 1) {
+            throw new RangeError('Page-size scalar read requires a positive safe page number');
         }
-    }
-
-    private async resetPageReader() {
-        const reader = this.pageReader;
-        this.pageReader = null;
-        this.pageCursor = {
-            currentChunk: null,
-            nextChunkIndex: 0,
-        };
-        if (reader !== null) {
-            await this.closeReader(reader);
-        }
-    }
-
-    private ensurePageReader() {
-        if (this.pageReader === null) {
-            this.pageReader = this.openReader();
-            this.pageCursor = {
-                currentChunk: null,
-                nextChunkIndex: 0,
-            };
-        }
-        return this.pageReader;
-    }
-
-    private validateChunk(chunk: IPdfPageSizeChunk, expectedChunkIndex: number) {
-        if (chunk.chunkIndex !== expectedChunkIndex) {
-            throw new Error(`Page-size source returned chunk ${String(chunk.chunkIndex)} after ${String(expectedChunkIndex)}`);
-        }
-        if (this._pageCount === null) {
-            this._pageCount = chunk.pageCount;
-        } else if (chunk.pageCount !== this._pageCount) {
-            throw new Error('Page-size source changed its page count between chunks');
-        }
-        const declaredPageCount = chunk.declaredPageCount ?? chunk.pageCount;
-        const reachablePageCount = chunk.reachablePageCount ?? chunk.pageCount;
-        if (declaredPageCount !== chunk.pageCount || reachablePageCount !== chunk.pageCount) {
-            throw invalidPageNumbering(
-                `page-size source declared ${String(declaredPageCount)} pages and reached ${String(reachablePageCount)} pages, but reported ${String(chunk.pageCount)}`,
-            );
-        }
-        const chunkAnalysis = chunk.dominantImageAnalysis ?? 'unknown';
-        if (this._dominantImageAnalysis === undefined) {
-            this._dominantImageAnalysis = chunkAnalysis;
-        } else if (
-            this._dominantImageAnalysis !== chunkAnalysis &&
-            this._dominantImageAnalysis !== 'unknown' &&
-            chunkAnalysis !== 'unknown'
-        ) {
-            throw new Error('Page-size source changed its dominant-image analysis status between chunks');
-        } else if (this._dominantImageAnalysis === 'unknown') {
-            this._dominantImageAnalysis = chunkAnalysis;
-        }
-        if (chunk.pages.length === 0 || chunk.firstPageNumber < 1) {
-            throw new Error('Page-size source returned an empty or invalid chunk');
-        }
-    }
-
-    private async readPageFromReader(
-        reader: AsyncGenerator<IPdfPageSizeChunk>,
-        pageNumber: number,
-        cursor: IPdfPageSizeReaderCursor = {
-            currentChunk: null,
-            nextChunkIndex: 0,
-        },
-    ) {
-        while (cursor.currentChunk === null || pageNumber >= cursor.currentChunk.firstPageNumber + cursor.currentChunk.pages.length) {
-            const result = await reader.next();
-            if (result.done) {
-                if (this._pageCount === null) {
-                    throw new Error('Page-size source returned no chunks');
-                }
-                throw new RangeError(`Page-size source has no geometry for page ${String(pageNumber)}`);
-            }
-            const chunk = result.value;
-            this.validateChunk(chunk, cursor.nextChunkIndex);
-            cursor.nextChunkIndex += 1;
-            cursor.currentChunk = chunk;
-        }
-        const page = cursor.currentChunk.pages[pageNumber - cursor.currentChunk.firstPageNumber];
-        if (page === undefined || page.pageNumber !== pageNumber) {
-            throw new Error(`Page-size source returned no geometry for page ${String(pageNumber)}`);
+        const page = (await this.readSnapshot()).pages[pageNumber - 1];
+        if (page === undefined) {
+            throw new RangeError(`Page-size source has no geometry for page ${String(pageNumber)}`);
         }
         return page;
-    }
-
-    private async forEachChunkFromReader(
-        reader: AsyncGenerator<IPdfPageSizeChunk>,
-        onChunk: (chunk: IPdfPageSizeChunk) => Promise<void> | void,
-    ) {
-        let nextChunkIndex = 0;
-        for (;;) {
-            const result = await reader.next();
-            if (result.done) {
-                if (this._pageCount === null) {
-                    throw new Error('Page-size source returned no chunks');
-                }
-                return;
-            }
-            const chunk = result.value;
-            this.validateChunk(chunk, nextChunkIndex);
-            nextChunkIndex += 1;
-            await onChunk(chunk);
-        }
-    }
-
-    public getPage(pageNumber: number) {
-        const read = this.pageReadTail.then(async () => {
-            if (!Number.isSafeInteger(pageNumber) || pageNumber < 1) {
-                throw new RangeError('Page-size scalar read requires a positive safe page number');
-            }
-            if (this.closed) {
-                throw new Error('Page-size store is closed');
-            }
-            if (this.pageCursor.currentChunk !== null && pageNumber < this.pageCursor.currentChunk.firstPageNumber) {
-                await this.resetPageReader();
-            }
-            const activeReader = this.ensurePageReader();
-            try {
-                return await this.readPageFromReader(activeReader, pageNumber, this.pageCursor);
-            } catch (error) {
-                await this.resetPageReader();
-                throw error;
-            }
-        });
-        this.pageReadTail = read.then(
-            () => undefined,
-            () => undefined,
-        );
-        return read;
     }
 
     /** Read [firstPageNumber, lastPageNumberExclusive) into a bounded caller-owned range. */
@@ -536,29 +565,18 @@ export class PdfPageSizeStore implements IPdfPageSizeStore {
         if (firstPageNumber === lastPageNumberExclusive) {
             return [] as IPdfPageSize[];
         }
-        const reader = this.openReader();
-        try {
-            const pages: IPdfPageSize[] = [];
-            const cursor: IPdfPageSizeReaderCursor = {
-                currentChunk: null,
-                nextChunkIndex: 0,
-            };
-            for (let pageNumber = firstPageNumber; pageNumber < lastPageNumberExclusive; pageNumber += 1) {
-                pages.push(await this.readPageFromReader(reader, pageNumber, cursor));
-            }
-            return pages;
-        } finally {
-            await this.closeReader(reader);
+        const {pages} = await this.readSnapshot();
+        if (lastPageNumberExclusive - 1 > pages.length) {
+            throw new RangeError(`Page-size source has no geometry for page ${String(Math.max(firstPageNumber, pages.length + 1))}`);
         }
+        return pages.slice(firstPageNumber - 1, lastPageNumberExclusive - 1);
     }
 
-    /** Visit each bounded chunk in source order. */
+    /** Visit each source chunk in order. */
     public async forEachChunk(onChunk: (chunk: IPdfPageSizeChunk) => Promise<void> | void) {
-        const reader = this.openReader();
-        try {
-            await this.forEachChunkFromReader(reader, onChunk);
-        } finally {
-            await this.closeReader(reader);
+        for (const chunk of (await this.readSnapshot()).chunks) {
+            this.assertOpen();
+            await onChunk(chunk);
         }
     }
 
@@ -567,18 +585,13 @@ export class PdfPageSizeStore implements IPdfPageSizeStore {
             return;
         }
         this.closed = true;
-        const readers = [...this.activeReaders];
-        this.activeReaders.clear();
-        await Promise.all(readers.map((reader) => reader.return(undefined)));
-        await this.pageReadTail;
-        this.pageReader = null;
-        this.pageCursor = {
-            currentChunk: null,
-            nextChunkIndex: 0,
-        };
+        await this.owner.release();
     }
 }
 
 export function createPdfPageSizeStore(pdfPath: string, options: IReadPdfPageSizesOptions) {
-    return new PdfPageSizeStore(() => readPdfPageSizeChunks(pdfPath, options));
+    return new PdfPageSizeStore(
+        () => readPdfPageSizeChunks(pdfPath, options),
+        () => readPdfPageSizeSourceIdentity(pdfPath),
+    );
 }

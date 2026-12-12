@@ -1,8 +1,10 @@
 import {runDesktopPageOpsWasm, type TRunDesktopPageOps} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import type {IJobBrokerRunContext, TTerminationProofSink} from '@electron/resources/jobBroker';
 import {
+    createPdfPageSizeStore as createCorePdfPageSizeStore,
     PdfPageSizeStore,
     readPdfPageSizeChunks as readCorePdfPageSizeChunks,
+    readPdfPageSizeSourceIdentity,
     type IPdfPageSize,
     type IPdfPageSizeChunk,
     type IPdfPageSizeStore,
@@ -65,7 +67,7 @@ export async function readPdfNativePageGeometry(pdfPath: string, options: IReadP
     return pages;
 }
 
-/** Open the bounded native page-geometry reader used by long-document jobs. */
+/** Open the native page-geometry store used by long-document jobs. */
 export function createPdfPageSizeStore(pdfPath: string, options: IReadPdfPageSizesOptions) {
     const {
         runPageOps,
@@ -77,16 +79,15 @@ export function createPdfPageSizeStore(pdfPath: string, options: IReadPdfPageSiz
     } = options;
     const baseRunPageOps = runPageOps ?? runDesktopPageOpsWasm;
     if (resolveCallerContext === undefined) {
-        return new PdfPageSizeStore(() =>
-            readCorePdfPageSizeChunks(pdfPath, {
-                ...coreOptions,
-                ...(initialSignal === undefined ? {} : {signal: initialSignal}),
-                log: options.log ?? (() => undefined),
-                runPageOps: bindPageOpsRunContext(baseRunPageOps, initialBrokerRun, initialProof),
-            }),
-        );
+        return createCorePdfPageSizeStore(pdfPath, {
+            ...coreOptions,
+            ...(initialSignal === undefined ? {} : {signal: initialSignal}),
+            log: options.log ?? (() => undefined),
+            runPageOps: bindPageOpsRunContext(baseRunPageOps, initialBrokerRun, initialProof),
+        });
     }
-    return new PdfPageSizeStore(async function* () {
+    // The caller whose read starts the shared parse lends it that caller's lease and signal.
+    const readCallerScopedChunks = async function* () {
         const dynamic = resolveCallerContext();
         const readerAbort = new AbortController();
         const inner = readCorePdfPageSizeChunks(pdfPath, {
@@ -132,5 +133,6 @@ export function createPdfPageSizeStore(pdfPath: string, options: IReadPdfPageSiz
         } finally {
             await inner.return(undefined);
         }
-    });
+    };
+    return new PdfPageSizeStore(readCallerScopedChunks, () => readPdfPageSizeSourceIdentity(pdfPath));
 }
