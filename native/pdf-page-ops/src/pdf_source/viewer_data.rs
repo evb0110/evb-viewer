@@ -22,6 +22,7 @@ enum Query {
         intent: String,
         #[serde(default)]
         include_link_text: bool,
+        start_index: Option<usize>,
     },
     StampSize {
         page_number: u32,
@@ -56,7 +57,15 @@ pub(crate) fn read_viewer_data<S: ByteSource>(source: S, len: u64, tail: &[u8]) 
             page_number,
             intent,
             include_link_text,
-        } => annotations::read_annotations(source, len, page_number, &intent, include_link_text)?,
+            start_index,
+        } => annotations::read_annotations(
+            source,
+            len,
+            page_number,
+            &intent,
+            include_link_text,
+            start_index,
+        )?,
         Query::StampSize {
             page_number,
             r#ref: reference,

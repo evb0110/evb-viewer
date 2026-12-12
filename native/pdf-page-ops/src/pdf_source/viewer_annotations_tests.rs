@@ -69,6 +69,7 @@ fn read_annotations<S: crate::ByteSource>(
         page_number,
         intent,
         include_link_text,
+        None,
     )
 }
 
@@ -1068,6 +1069,7 @@ fn malformed_and_over_budget_inputs_fail_closed_to_unsupported() {
         1,
         AnnotationIntent::Display,
         false,
+        None,
         MAX_LINK_TEXT_RANGE_BYTES,
     ) {
         Ok(v) => v,
@@ -1712,6 +1714,7 @@ fn link_caption_failures_and_budgets_are_nonfatal_to_annotation_parsing() {
         1,
         AnnotationIntent::Display,
         true,
+        None,
         16, // Too small to read /Contents and /Resources in Phase 2
     )
     .unwrap();
@@ -2011,6 +2014,7 @@ fn range_cache_coalesces_packed_annotations_while_preserving_budget_enforcement(
         1,
         AnnotationIntent::Display,
         false,
+        None,
         MAX_LINK_TEXT_RANGE_BYTES,
     ) {
         Ok(v) => v,
@@ -2040,4 +2044,58 @@ fn malformed_choice_options_do_not_hide_neighboring_links() {
     assert_eq!(data["annotations"][0]["fieldValue"], "value");
     assert!(data["annotations"][0]["options"].is_null());
     assert_eq!(data["annotations"][1]["url"], "https://example.org/");
+}
+
+#[test]
+fn annotation_batches_preserve_complete_records_and_raw_array_indices() {
+    // One indirect body keeps the PDF small while the escaped replies span
+    // multiple messages. Hidden and null entries still count towards the cursor.
+    let text = "ab\n\"".repeat(6400);
+    let mut objects = vec![((9, 0), Object::string_literal(text.as_bytes()))];
+    let mut entries = vec![Object::Null];
+    let mut expected = Vec::new();
+    for number in 10..90_u32 {
+        let hidden = number % 7 == 0;
+        entries.push((number, 0).into());
+        objects.push((
+            (number, 0),
+            Object::Dictionary(dictionary! {
+                "Subtype" => "Text", "F" => if hidden { 2 } else { 0 },
+                "Contents" => (9, 0), "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+            }),
+        ));
+        if !hidden {
+            expected.push(format!("{number}R"));
+        }
+    }
+    let bytes = build_single_page_pdf(entries, objects, None);
+    let read = |index: usize| {
+        let query =
+            json!({"kind": "annotations", "pageNumber": 1, "intent":"display", "startIndex":index});
+        let output = read_viewer_data(
+            bytes.as_slice(),
+            bytes.len() as u64,
+            &serde_json::to_vec(&query).unwrap(),
+        )
+        .unwrap();
+        assert!(output.len() <= MAX_OUTPUT_JSON_BYTES);
+        serde_json::from_slice::<Value>(&output).unwrap()
+    };
+    let mut cursor = 0usize;
+    let mut ids = Vec::new();
+    loop {
+        let batch = read(cursor);
+        for note in batch["annotations"].as_array().unwrap() {
+            assert_eq!(note["contentsObj"]["str"], text);
+            ids.push(note["id"].as_str().unwrap().to_string());
+        }
+        let Some(next) = batch["nextIndex"].as_u64() else {
+            break;
+        };
+        assert!(next as usize > cursor && next < 81);
+        cursor = next as usize;
+    }
+    assert!(cursor > 0);
+    assert_eq!(ids, expected);
+    assert_eq!(read(82), unsupported());
 }

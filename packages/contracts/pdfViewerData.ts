@@ -1,4 +1,8 @@
-import {PDF_VIEWER_ANNOTATIONS_SCHEMA, PDF_VIEWER_ANNOTATION_INTENT_SCHEMA} from './pdfViewerAnnotations';
+import {
+    PDF_VIEWER_ANNOTATIONS_SCHEMA,
+    PDF_VIEWER_ANNOTATION_INDEX_SCHEMA,
+    PDF_VIEWER_ANNOTATION_INTENT_SCHEMA,
+} from './pdfViewerAnnotations';
 import * as v from 'valibot';
 
 // Byte limits apply to the original UTF-8 at the WASM boundary.
@@ -20,6 +24,7 @@ export const PDF_VIEWER_QUERY_SCHEMA = v.variant('kind', [
         pageNumber,
         intent: PDF_VIEWER_ANNOTATION_INTENT_SCHEMA,
         includeLinkText: v.exactOptional(v.boolean()),
+        startIndex: v.exactOptional(PDF_VIEWER_ANNOTATION_INDEX_SCHEMA),
     }),
     v.strictObject({kind: v.literal('structure'), pageNumber}),
     v.strictObject({kind: v.literal('sourceDpi'), pageNumber}),

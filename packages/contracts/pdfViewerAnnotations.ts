@@ -71,6 +71,9 @@ const quadPointsSchema = v.pipe(
     v.check((points) => points.length > 0 && points.length % 8 === 0, 'quadPoints must be a non-empty multiple of 8 numbers'),
 );
 
+// Continuations are positions in a PDF page's original /Annots array.
+export const PDF_VIEWER_ANNOTATION_INDEX_SCHEMA = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(4095));
+
 export const PDF_VIEWER_ANNOTATION_INTENT_SCHEMA = v.picklist(['display', 'print', 'any']);
 
 export const PDF_VIEWER_ANNOTATION_SCHEMA = v.strictObject({
@@ -130,6 +133,7 @@ export const PDF_VIEWER_ANNOTATION_SCHEMA = v.strictObject({
 export const PDF_VIEWER_ANNOTATIONS_SCHEMA = v.strictObject({
     kind: v.literal('annotations'),
     annotations: v.array(PDF_VIEWER_ANNOTATION_SCHEMA),
+    nextIndex: v.exactOptional(PDF_VIEWER_ANNOTATION_INDEX_SCHEMA),
 });
 
 export type TPdfViewerAnnotationIntent = v.InferOutput<typeof PDF_VIEWER_ANNOTATION_INTENT_SCHEMA>;

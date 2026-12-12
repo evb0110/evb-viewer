@@ -184,6 +184,8 @@ enum Step<T> {
 struct ViewerAnnotationsResponse {
     kind: &'static str,
     annotations: Vec<ViewerAnnotation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_index: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -368,6 +370,7 @@ pub(super) fn read_annotations<S: crate::ByteSource>(
     page_number: u32,
     intent: &str,
     include_link_text: bool,
+    start_index: Option<usize>,
 ) -> crate::Result<serde_json::Value> {
     let Some(intent) = AnnotationIntent::parse(intent) else {
         return Ok(unsupported());
@@ -379,6 +382,7 @@ pub(super) fn read_annotations<S: crate::ByteSource>(
         page_number,
         intent,
         include_link_text,
+        start_index,
         MAX_LINK_TEXT_RANGE_BYTES,
     ) {
         Ok(value) => Ok(value),
@@ -393,9 +397,11 @@ fn read_annotations_inner<S: ByteSource + ?Sized>(
     page_number: u32,
     intent: AnnotationIntent,
     include_link_text: bool,
+    start_index: Option<usize>,
     link_text_range_budget: u64,
 ) -> Result<Value> {
     let mut annotations;
+    let mut next_index = None;
     let resolved_page_id;
     let mut link_targets = Vec::new();
     let link_text_parts: Option<TargetedParts> = {
@@ -431,7 +437,9 @@ fn read_annotations_inner<S: ByteSource + ?Sized>(
             _ => return Ok(unsupported()),
         };
 
-        if annots_items.len() > MAX_PAGE_ANNOTATIONS {
+        if annots_items.len() > MAX_PAGE_ANNOTATIONS
+            || start_index.unwrap_or(0) > annots_items.len()
+        {
             return Ok(unsupported());
         }
         if annots_items.is_empty() {
@@ -444,7 +452,14 @@ fn read_annotations_inner<S: ByteSource + ?Sized>(
         let mut seen_ids = HashSet::new();
         annotations = Vec::with_capacity(annots_items.len().min(64));
 
-        for (entry_index, item) in annots_items.into_iter().enumerate() {
+        // Charge exact escaped UTF-8 bytes before retaining the next item. Leave
+        // space for the response envelope and its bounded /Annots array index.
+        let mut budget = BoundedPdfWriter::new(MAX_OUTPUT_JSON_BYTES - 64);
+        for (entry_index, item) in annots_items
+            .into_iter()
+            .enumerate()
+            .skip(start_index.unwrap_or(0))
+        {
             if !work.take(1) {
                 return Ok(unsupported());
             }
@@ -454,7 +469,18 @@ fn read_annotations_inner<S: ByteSource + ?Sized>(
                     if raw_id.0 == 0 {
                         return Ok(unsupported());
                     }
-                    let resolved_id = target.resolve_object_id(raw_id)?;
+                    let resolved_id = match target.resolve_object_id(raw_id) {
+                        Err(_)
+                            if source.exceeded.get()
+                                && start_index.is_some()
+                                && !annotations.is_empty() =>
+                        {
+                            next_index = Some(entry_index);
+                            source.clear_exceeded();
+                            break;
+                        }
+                        result => result?,
+                    };
                     if !seen_ids.insert(resolved_id) {
                         continue;
                     }
@@ -470,7 +496,7 @@ fn read_annotations_inner<S: ByteSource + ?Sized>(
                 _ => return Ok(unsupported()),
             };
 
-            match extract_annotation(
+            let result = extract_annotation(
                 &mut target,
                 id,
                 &dict,
@@ -478,8 +504,28 @@ fn read_annotations_inner<S: ByteSource + ?Sized>(
                 &mut work,
                 &mut uri_base_cache,
                 &mut acroform_da_cache,
-            )? {
-                Step::Ok(Some(annotation)) => annotations.push(annotation),
+            );
+            if source.exceeded.get() && start_index.is_some() && !annotations.is_empty() {
+                next_index = Some(entry_index);
+                source.clear_exceeded();
+                break;
+            }
+            match result? {
+                Step::Ok(Some(annotation)) => {
+                    let encoded = serde_json::to_writer(&mut budget, &annotation);
+                    if budget.limit_exceeded {
+                        // Never split a record, return an incomplete unpaged
+                        // response or issue a cursor that makes no progress.
+                        if start_index.is_none() || annotations.is_empty() {
+                            return Ok(unsupported());
+                        }
+                        next_index = Some(entry_index);
+                        break;
+                    }
+                    encoded?;
+                    budget.bytes.push(b',');
+                    annotations.push(annotation);
+                }
                 Step::Ok(None) => {}
                 Step::Unsupported => return Ok(unsupported()),
             }
@@ -525,26 +571,22 @@ fn read_annotations_inner<S: ByteSource + ?Sized>(
     let mut payload = ViewerAnnotationsResponse {
         kind: "annotations",
         annotations,
+        next_index,
     };
-    let mut writer = BoundedPdfWriter::new(MAX_OUTPUT_JSON_BYTES);
-    let write_res = serde_json::to_writer(&mut writer, &payload);
-    if writer.limit_exceeded {
-        if attached_captions {
+    // Captions are optional. Preserve the exact batch selected above if the
+    // text pass would push it over the wire limit.
+    if attached_captions {
+        let mut writer = BoundedPdfWriter::new(MAX_OUTPUT_JSON_BYTES);
+        let result = serde_json::to_writer(&mut writer, &payload);
+        if writer.limit_exceeded {
             for annotation in &mut payload.annotations {
                 annotation.overlaid_text = None;
                 annotation.overlaid_text_clipped = None;
             }
-            writer = BoundedPdfWriter::new(MAX_OUTPUT_JSON_BYTES);
-            let retry_res = serde_json::to_writer(&mut writer, &payload);
-            if writer.limit_exceeded {
-                return Ok(unsupported());
-            }
-            retry_res?;
-            return Ok(serde_json::to_value(&payload)?);
+        } else {
+            result?;
         }
-        return Ok(unsupported());
     }
-    write_res?;
     Ok(serde_json::to_value(&payload)?)
 }
 

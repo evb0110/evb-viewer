@@ -129,13 +129,42 @@ describe('createPdfDocumentSourceLoader', () => {
         await expect(reader.read()).resolves.toEqual({done: false, value: {...text, last: true}});
         await expect(reader.read()).resolves.toMatchObject({done: true});
         expect(queries).toContainEqual({kind: 'text', pageNumber: 1, options: {includeMarkedContent: true}});
-        expect(queries).toContainEqual({kind: 'annotations', pageNumber: 1, intent: 'display', includeLinkText: true});
+        expect(queries).toContainEqual({kind: 'annotations', pageNumber: 1, intent: 'display', startIndex: 0, includeLinkText: true});
         await document.cleanup();
         await expect(document.getPage(1)).resolves.toBe(page);
         await document.loadingTask.destroy();
         await expect(page.getTextContent()).rejects.toMatchObject({name: 'AbortError'});
         expect(mocks.documentFiles.readFileRange).not.toHaveBeenCalled();
         expect(mocks.loadBlob).not.toHaveBeenCalled();
+    });
+
+    it('reads complete annotations across batches on one revision and rejects stalled or incomplete replies', async () => {
+        const note = {id: '9R', subtype: 'Text', contentsObj: {str: 'Long note. '.repeat(500)}};
+        const link = {id: 'inline_1_5', subtype: 'Link', dest: 'start'};
+        const first = {kind: 'annotations', annotations: [note], nextIndex: 4};
+        const read = mocks.documentFiles.getPdfViewerData;
+        read.mockResolvedValueOnce(documentInfo)
+            .mockResolvedValueOnce(pageInfo)
+            .mockResolvedValueOnce(first)
+            .mockResolvedValueOnce({kind: 'annotations', annotations: [note, link]});
+        const document = (await makeLoader().open(source, 1, revision))!;
+        const page = await document.getPage(1);
+        await expect(page.getAnnotations()).resolves.toEqual([note, link]);
+        expect(read).toHaveBeenCalledWith(
+            source.path,
+            expect.objectContaining({
+                query: {kind: 'annotations', pageNumber: 1, intent: 'display', startIndex: 4, includeLinkText: true},
+                expectedDocumentRevisionToken: revision,
+            }),
+        );
+        for (const tail of [first, {kind: 'unsupported'}]) {
+            read.mockResolvedValueOnce(first).mockResolvedValueOnce(tail);
+            await expect(page.getAnnotations()).rejects.toThrow('read annotations');
+        }
+        const stale = createStaleRevisionError({expectedRevision: revision, actualRevision: requireDocumentRevisionToken('file-2')});
+        read.mockResolvedValueOnce(first).mockRejectedValueOnce(stale);
+        await expect(page.getAnnotations()).rejects.toBe(stale);
+        await document.loadingTask.destroy();
     });
 
     it('cancels pending native opens and page operations, including a reader ignoring abort', async () => {

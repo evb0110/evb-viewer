@@ -1,10 +1,15 @@
 import type {IPdfDocument, IPdfPage, IPdfTextContentChunk} from '@app/types/pdfDocument';
+import type {TPdfViewerAnnotation} from '@contracts/pdfViewerAnnotations';
 import type {TPdfViewerData, TPdfViewerQuery} from '@contracts/pdfViewerData';
 import {PDF_PAGE_IMAGE_MAX_PIXELS} from '@contracts/pdfPageImage';
 import {UnsupportedPdfPageTextError} from '@pdf-core/pdfPageText';
 import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {createPdfPageViewport} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
 import {renderPdfPageTiles, type TPdfTileReader} from './renderPdfPageTiles';
+
+// Bound the metadata retained for one page, including repeated indirect
+// references. Each response is limited to 1 MiB at the WASM boundary.
+const MAX_ANNOTATION_BATCHES = 32;
 
 type TPageData = Extract<TPdfViewerData, {kind: 'page'}>;
 
@@ -80,16 +85,32 @@ export function createPdfEngineDocument({info, controller, read, readTile, onPag
                 if (intent !== 'display' && intent !== 'print' && intent !== 'any') {
                     throw new RangeError('Unknown PDF annotation intent');
                 }
-                const result = await query({
-                    kind: 'annotations',
-                    pageNumber,
-                    intent,
-                    ...(intent === 'display' ? {includeLinkText: true} : {}),
-                });
-                if (result.kind !== 'annotations') {
-                    throw new Error(`Unable to read annotations on PDF page ${pageNumber}`);
+                const annotations = new Map<string, TPdfViewerAnnotation>();
+                let startIndex = 0;
+                for (let batch = 0; batch < MAX_ANNOTATION_BATCHES; batch++) {
+                    const result = await query({
+                        kind: 'annotations',
+                        pageNumber,
+                        intent,
+                        startIndex,
+                        ...(intent === 'display' ? {includeLinkText: true} : {}),
+                    });
+                    if (result.kind !== 'annotations') {
+                        break;
+                    }
+                    // The same indirect annotation can occur on both sides of a batch boundary.
+                    for (const annotation of result.annotations) {
+                        annotations.set(annotation.id, annotation);
+                    }
+                    if (result.nextIndex === undefined) {
+                        return Array.from(annotations.values());
+                    }
+                    if (result.nextIndex <= startIndex) {
+                        break;
+                    }
+                    startIndex = result.nextIndex;
                 }
-                return result.annotations;
+                throw new Error(`Unable to read annotations on PDF page ${pageNumber}`);
             },
             async getStructTree() {
                 signal.throwIfAborted();
