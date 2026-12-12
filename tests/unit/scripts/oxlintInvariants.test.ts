@@ -1,24 +1,24 @@
-import {describe, it} from 'vitest';
-import {RuleTester} from 'oxlint/plugins-dev';
+import { describe, it } from 'vitest';
+import { RuleTester } from 'oxlint/plugins-dev';
 
 const plugin = (await import(new URL('../../../oxlint-plugin-invariants.mjs', import.meta.url).href)).default;
 const rules: Record<string, Parameters<RuleTester['run']>[1]> = plugin.rules;
 RuleTester.describe = describe;
 RuleTester.it = it;
-const tester = new RuleTester({cwd: process.cwd()});
+const tester = new RuleTester({ cwd: process.cwd() });
 
 tester.run('pdfjs-read-only-surface', rules['pdfjs-read-only-surface']!, {
     valid: [
-        {code: 'saveDocument(doc, {expected: 2});', filename: 'packages/document-store/fixture.ts'},
-        {code: 'document.saveDocument();', filename: 'scripts/generate-interop-corpus.mjs'},
+        { code: 'saveDocument(doc, {expected: 2});', filename: 'packages/document-store/fixture.ts' },
+        { code: 'document.saveDocument();', filename: 'scripts/generate-interop-corpus.mjs' },
     ],
     invalid: [
-        {code: 'pdfDocument.saveDocument();', filename: 'app/fixture.ts'},
-        {code: 'state.pdfDoc.value?.saveDocument();', filename: 'electron/fixture.ts'},
-        {code: '(await getDocument({data}).promise).saveDocument();', filename: 'landing/fixture.ts'},
+        { code: 'pdfDocument.saveDocument();', filename: 'app/fixture.ts' },
+        { code: 'state.pdfDoc.value?.saveDocument();', filename: 'electron/fixture.ts' },
+        { code: '(await getDocument({data}).promise).saveDocument();', filename: 'landing/fixture.ts' },
     ].map((fixture) => ({
         ...fixture,
-        errors: [{message: 'PDF.js is read-only. Write PDFs through pdf-page-ops and the document store.'}],
+        errors: [{ message: 'PDF.js is read-only. Write PDFs through pdf-page-ops and the document store.' }],
     })),
 });
 
@@ -67,13 +67,13 @@ tester.run('no-raw-wasm-instantiation', rules['no-raw-wasm-instantiation']!, {
     ],
     invalid: [
         ...[
-            {code: 'WebAssembly.instantiate(bytes);', filename: 'app/fixture.ts'},
-            {code: 'WebAssembly.instantiateStreaming(fetch(url));', filename: 'electron/fixture.ts'},
-            {code: 'WebAssembly.compile(bytes);', filename: 'packages/fixture.ts'},
-            {code: 'WebAssembly.compileStreaming(fetch(url));', filename: 'server/fixture.ts'},
-            {code: 'new WebAssembly.Instance(module);', filename: 'landing/fixture.ts'},
-            {code: 'new WebAssembly.Module(bytes);', filename: 'scripts/fixture.mjs'},
-            {code: 'new WebAssembly.Module(bytes);', filename: 'app/platform/browser-api/browserDjvuEngine.worker.ts'},
+            { code: 'WebAssembly.instantiate(bytes);', filename: 'app/fixture.ts' },
+            { code: 'WebAssembly.instantiateStreaming(fetch(url));', filename: 'electron/fixture.ts' },
+            { code: 'WebAssembly.compile(bytes);', filename: 'packages/fixture.ts' },
+            { code: 'WebAssembly.compileStreaming(fetch(url));', filename: 'server/fixture.ts' },
+            { code: 'new WebAssembly.Instance(module);', filename: 'landing/fixture.ts' },
+            { code: 'new WebAssembly.Module(bytes);', filename: 'scripts/fixture.mjs' },
+            { code: 'new WebAssembly.Module(bytes);', filename: 'app/platform/browser-api/browserDjvuEngine.worker.ts' },
             ...[
                 'const W = WebAssembly; W.instantiate(bytes);',
                 'const {instantiate} = WebAssembly; instantiate(bytes);',
@@ -87,8 +87,8 @@ tester.run('no-raw-wasm-instantiation', rules['no-raw-wasm-instantiation']!, {
                 'function load() { W.instantiate(bytes); } const W = WebAssembly;',
                 'const instantiate = useStream ? WebAssembly.instantiateStreaming : WebAssembly.instantiate; instantiate(source);',
                 'const {WebAssembly: {compile}} = globalThis; compile(bytes);',
-            ].map((code) => ({code, filename: 'app/fixture.ts'})),
-        ].map((fixture) => ({...fixture, errors: [{message: RAW_WASM_MESSAGE}]})),
+            ].map((code) => ({ code, filename: 'app/fixture.ts' })),
+        ].map((fixture) => ({ ...fixture, errors: [{ message: RAW_WASM_MESSAGE }] })),
         ...[
             'import {loadWasmWithDeadline as load} from "../browser/loadWasmWithDeadline";',
             'import {compileWasmWithDeadline} from "@app/platform/browser/loadWasmWithDeadline";',
@@ -100,7 +100,7 @@ tester.run('no-raw-wasm-instantiation', rules['no-raw-wasm-instantiation']!, {
         ].map((code) => ({
             code,
             filename: 'app/platform/browser-api/fixture.ts',
-            errors: [{message: WASM_DEADLINE_LOADER_MESSAGE}],
+            errors: [{ message: WASM_DEADLINE_LOADER_MESSAGE }],
         })),
     ],
 });
@@ -115,8 +115,8 @@ tester.run('save-to-original-boundary', rules['save-to-original-boundary']!, {
             'files.savePdfAs(path); files.applyPdfNativeMutationsToWorkingCopy(path, mutations);',
             'typeof files.repairPdf === "function";',
             'files.savePdfData(path, data, {...options, workingCopyOnly: true});',
-        ].map((code) => ({code, filename: 'app/fixture.ts'})),
-        {code: 'files.saveFileStructured(path);', filename: 'electron/fixture.ts'},
+        ].map((code) => ({ code, filename: 'app/fixture.ts' })),
+        { code: 'files.saveFileStructured(path);', filename: 'electron/fixture.ts' },
     ],
     invalid: [
         'getDocumentFilesCapability().saveFileStructured(path);',
@@ -148,4 +148,181 @@ tester.run('no-core-correctness-timers', rules['no-core-correctness-timers']!, {
             errors: 1,
         },
     ],
+});
+
+const SPACE_AFTER_OPEN = "A space is required after '{'.";
+const SPACE_BEFORE_CLOSE = "A space is required before '}'.";
+const SINGLE_SPACE_AFTER_OPEN = "Expected a single space after '{'.";
+const SINGLE_SPACE_BEFORE_CLOSE = "Expected a single space before '}'.";
+const NO_SPACE_IN_EMPTY = 'There should be no space inside empty curly braces.';
+
+tester.run('object-curly-spacing', rules['object-curly-spacing']!, {
+    valid: [
+        "import { renderPdfAnnotationLayer, type IPdfAnnotationLayer } from './layer';",
+        "import type { Foo, Bar } from './types';",
+        "import def, { a, b } from './mod';",
+        "import {} from './mod';",
+        "import data from './data.json' with { type: 'json' };",
+        "import './side-effect';",
+        "import * as ns from './mod';",
+        'export { a, b };',
+        "export { a, b } from './mod';",
+        "export type { A, B } from './mod';",
+        'export {};',
+        "export * as ns from './data.json' with { type: 'json' };",
+        'const obj = { a: 1, b: 2 };',
+        'const empty = {};',
+        'const nested = { a: { b: 1 } };',
+        'const withComment = { /* c */ a: 1 /* d */ };',
+        'const emptyWithComment = {/* c */};',
+        'const multiline = {\n    a: 1,\n};',
+        'const { a, b } = obj;',
+        'const { a: { b } } = obj;',
+        'const {} = obj;',
+        'function f({ a }: { a: number } = { a: 1 }) {}',
+        'type T = { a: number; b: string };',
+        'type Empty = {};',
+        'type Mapped = { [K in keyof T]: T[K] };',
+        'const s = `${a}`;',
+        'const fn = () => {};',
+    ].map((code) => ({ code, filename: 'app/fixture.ts' })),
+    invalid: [
+        {
+            code: "import {renderPdfAnnotationLayer, type IPdfAnnotationLayer} from './layer';",
+            output: "import { renderPdfAnnotationLayer, type IPdfAnnotationLayer } from './layer';",
+            errors: [{ message: SPACE_AFTER_OPEN }, { message: SPACE_BEFORE_CLOSE }],
+        },
+        {
+            code: "import type {Foo, Bar} from './types';",
+            output: "import type { Foo, Bar } from './types';",
+            errors: [{ message: SPACE_AFTER_OPEN }, { message: SPACE_BEFORE_CLOSE }],
+        },
+        {
+            code: "import def, {a, b} from './mod';",
+            output: "import def, { a, b } from './mod';",
+            errors: [{ message: SPACE_AFTER_OPEN }, { message: SPACE_BEFORE_CLOSE }],
+        },
+        {
+            code: "import { } from './mod';",
+            output: "import {} from './mod';",
+            errors: [{ message: NO_SPACE_IN_EMPTY }],
+        },
+        {
+            code: "import data from './data.json' with {type: 'json'};",
+            output: "import data from './data.json' with { type: 'json' };",
+            errors: [{ message: SPACE_AFTER_OPEN }, { message: SPACE_BEFORE_CLOSE }],
+        },
+        {
+            code: 'export {a, b};',
+            output: 'export { a, b };',
+            errors: [{ message: SPACE_AFTER_OPEN }, { message: SPACE_BEFORE_CLOSE }],
+        },
+        {
+            code: "export {type Foo, bar} from './mod';",
+            output: "export { type Foo, bar } from './mod';",
+            errors: [{ message: SPACE_AFTER_OPEN }, { message: SPACE_BEFORE_CLOSE }],
+        },
+        {
+            code: 'export { };',
+            output: 'export {};',
+            errors: [{ message: NO_SPACE_IN_EMPTY }],
+        },
+        {
+            code: "export * as ns from './data.json' with {type: 'json'};",
+            output: "export * as ns from './data.json' with { type: 'json' };",
+            errors: [{ message: SPACE_AFTER_OPEN }, { message: SPACE_BEFORE_CLOSE }],
+        },
+        {
+            code: 'const obj = {a: 1, b: 2};',
+            output: 'const obj = { a: 1, b: 2 };',
+            errors: [{ message: SPACE_AFTER_OPEN }, { message: SPACE_BEFORE_CLOSE }],
+        },
+        {
+            code: 'const nested = {a: {b: 1}};',
+            output: 'const nested = { a: { b: 1 } };',
+            errors: [
+                { message: SPACE_AFTER_OPEN },
+                { message: SPACE_AFTER_OPEN },
+                { message: SPACE_BEFORE_CLOSE },
+                { message: SPACE_BEFORE_CLOSE },
+            ],
+        },
+        {
+            code: 'const {a: {b}} = obj;',
+            output: 'const { a: { b } } = obj;',
+            errors: [
+                { message: SPACE_AFTER_OPEN },
+                { message: SPACE_AFTER_OPEN },
+                { message: SPACE_BEFORE_CLOSE },
+                { message: SPACE_BEFORE_CLOSE },
+            ],
+        },
+        {
+            code: 'const objWithEmpty = {a: {}, b: () => {}};',
+            output: 'const objWithEmpty = { a: {}, b: () => {} };',
+            errors: [{ message: SPACE_AFTER_OPEN }, { message: SPACE_BEFORE_CLOSE }],
+        },
+        {
+            code: "import def, { } from './mod';",
+            output: "import def, {} from './mod';",
+            errors: [{ message: NO_SPACE_IN_EMPTY }],
+        },
+        {
+            code: "export { } from './mod';",
+            output: "export {} from './mod';",
+            errors: [{ message: NO_SPACE_IN_EMPTY }],
+        },
+        {
+            code: "import data from './data.json' with { };",
+            output: "import data from './data.json' with {};",
+            errors: [{ message: NO_SPACE_IN_EMPTY }],
+        },
+        {
+            code: 'const mixedStart = {a: 1\n};',
+            output: 'const mixedStart = { a: 1\n};',
+            errors: [{ message: SPACE_AFTER_OPEN }],
+        },
+        {
+            code: 'const mixedEnd = {\n    a: 1};',
+            output: 'const mixedEnd = {\n    a: 1 };',
+            errors: [{ message: SPACE_BEFORE_CLOSE }],
+        },
+        {
+            code: 'const {a, b} = obj;',
+            output: 'const { a, b } = obj;',
+            errors: [{ message: SPACE_AFTER_OPEN }, { message: SPACE_BEFORE_CLOSE }],
+        },
+        {
+            code: 'function f({a}: {a: number} = {a: 1}) {}',
+            output: 'function f({ a }: { a: number } = { a: 1 }) {}',
+            errors: [
+                { message: SPACE_AFTER_OPEN },
+                { message: SPACE_BEFORE_CLOSE },
+                { message: SPACE_AFTER_OPEN },
+                { message: SPACE_BEFORE_CLOSE },
+                { message: SPACE_AFTER_OPEN },
+                { message: SPACE_BEFORE_CLOSE },
+            ],
+        },
+        {
+            code: 'type Mapped = {[K in keyof T]: T[K]};',
+            output: 'type Mapped = { [K in keyof T]: T[K] };',
+            errors: [{ message: SPACE_AFTER_OPEN }, { message: SPACE_BEFORE_CLOSE }],
+        },
+        {
+            code: 'const extra = {  a: 1  };',
+            output: 'const extra = { a: 1 };',
+            errors: [{ message: SINGLE_SPACE_AFTER_OPEN }, { message: SINGLE_SPACE_BEFORE_CLOSE }],
+        },
+        {
+            code: 'const empty = { };',
+            output: 'const empty = {};',
+            errors: [{ message: NO_SPACE_IN_EMPTY }],
+        },
+        {
+            code: 'const withComment = {/* c */ a: 1 /* d */};',
+            output: 'const withComment = { /* c */ a: 1 /* d */ };',
+            errors: [{ message: SPACE_AFTER_OPEN }, { message: SPACE_BEFORE_CLOSE }],
+        },
+    ].map((fixture) => ({ ...fixture, filename: 'app/fixture.ts' })),
 });

@@ -3,7 +3,7 @@
   "useTabs": false,
   "singleQuote": true,
   "semi": true,
-  "bracketSpacing": false,
+  "bracketSpacing": true,
   "quoteProps": "as-needed",
   "trailingComma": "all",
   "arrowParens": "always",
@@ -15,7 +15,7 @@
   "overrides": [
     {
       "files": ["**/*.{json,jsonc}", "landing/**/*.{vue,css,scss}"],
-      "options": {"tabWidth": 2}
+      "options": { "tabWidth": 2 }
     }
   ]
 }
