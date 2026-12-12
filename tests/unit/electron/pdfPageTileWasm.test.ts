@@ -241,20 +241,30 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
     it('keeps only the last translucent fill in a triple overlap when the soft mask is explicitly off', async () => {
         const read = await tileReader();
         const pdf = await PDFDocument.create();
-        const page = pdf.addPage([300, 120]);
         const {context} = pdf;
         const fills = '1 0 0 rg 0 0 120 120 re f /Half gs 0 1 0 rg 180 0 -120 120 re f 0 0 1 rg 90 0 160 120 re f*';
-        const group = context.register(
-            context.flateStream(fills, {
-                Type: 'XObject',
-                Subtype: 'Form',
-                BBox: [0, 0, 300, 120],
-                Group: {S: 'Transparency', I: true, K: true},
-                Resources: {ExtGState: {Half: {BM: 'Multiply', ca: 0.5, SMask: 'None'}}},
-            }),
-        );
-        page.node.set(PDFName.of('Resources'), context.obj({XObject: {Group: group}}));
-        page.node.set(PDFName.of('Contents'), context.register(context.flateStream('/Group Do')));
+        for (const {isolated, hidden} of [{isolated: true}, {isolated: false}, {isolated: undefined}, {isolated: false, hidden: true}]) {
+            const page = pdf.addPage([300, 120]);
+            const group = context.register(
+                context.flateStream(fills, {
+                    Type: 'XObject',
+                    Subtype: 'Form',
+                    BBox: [0, 0, 300, 120],
+                    Group: {S: 'Transparency', I: isolated, K: true},
+                    Resources: {ExtGState: {Half: {BM: 'Multiply', ca: 0.5, SMask: 'None'}}},
+                }),
+            );
+            const backdrop = isolated ? '' : '0.8 0.4 0.2 rg 0 0 300 120 re f ';
+            page.node.set(
+                PDFName.of('Resources'),
+                context.obj({
+                    XObject: {Group: group},
+                    ExtGState: hidden ? {Hide: {ca: 0}} : undefined,
+                }),
+            );
+            const draw = hidden ? '/Hide gs /Group Do' : '/Group Do';
+            page.node.set(PDFName.of('Contents'), context.register(context.flateStream(backdrop + draw)));
+        }
         const scratch = await mkdtemp(join(tmpdir(), 'desktop-pdf-knockout-'));
         try {
             const path = join(scratch, 'overlap.pdf');
@@ -268,6 +278,18 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
             expect(blue[0]).toBeCloseTo(127.5, -1);
             expect(sample(100)).toEqual(blue);
             expect(sample(150)).toEqual(blue);
+            // Non-isolated is the PDF default. Half-opacity blue with Multiply
+            // halves red and green and preserves the backdrop's blue channel.
+            for (const page of [2, 3]) {
+                const painted = read(path, page, 'display');
+                const solo = rgbaAt(painted, 300, 220, 60);
+                // The two 8-bit blend terms round the blue channel up by one.
+                expect(solo).toEqual([102, 51, 52, 255]);
+                expect(rgbaAt(painted, 300, 100, 60)).toEqual(solo);
+            }
+            // The page's zero group opacity must still hide the local /Half fill.
+            const hidden = read(path, 4, 'display');
+            expect(rgbaAt(hidden, 300, 100, 60)).toEqual(rgbaAt(hidden, 300, 275, 60));
         } finally {
             await rm(scratch, {recursive: true, force: true});
         }

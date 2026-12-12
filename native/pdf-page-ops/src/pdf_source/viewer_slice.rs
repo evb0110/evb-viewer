@@ -470,7 +470,7 @@ pub(super) fn read_selected_page_slice<S: crate::ByteSource>(
         options.print(),
     )?;
 
-    knockout::clip_isolated_fills(&source, &mut slice_doc, &mut output_streams);
+    knockout::clip_knockout_fills(&source, &mut slice_doc, &mut output_streams);
 
     write_slice(
         &source,

@@ -1,4 +1,4 @@
-//! An isolated knockout group paints each object against a transparent backdrop.
+//! A knockout group paints each object against the group's initial backdrop.
 //! For solid rectangle fills, exclude the later shapes from each earlier fill.
 //! Hayro then composites only the last shape at each point, preserving the
 //! original opacity, blend modes and shared resources.
@@ -10,11 +10,12 @@ const MAX_FORM_BYTES: usize = 64 * 1024;
 const MAX_FILLS: usize = 32;
 const MAX_FORMS: usize = 64;
 
-pub(super) fn clip_isolated_fills<S: ByteSource>(
+pub(super) fn clip_knockout_fills<S: ByteSource>(
     source: &S,
     doc: &mut Document,
     streams: &mut HashMap<ObjectId, (u64, u64)>,
 ) {
+    let sole_xobject = sole_page_xobject(doc);
     let candidates: Vec<_> = doc
         .objects
         .iter()
@@ -29,15 +30,23 @@ pub(super) fn clip_isolated_fills<S: ByteSource>(
                 return None;
             }
             let group = resolved_entry(doc, dict, b"Group")?.as_dict().ok()?;
-            (entry_name(doc, group, b"S") == Some(b"Transparency")
-                && entry_bool(doc, group, b"I") == Some(true)
-                && entry_bool(doc, group, b"K") == Some(true))
-            .then_some(id)
+            if entry_name(doc, group, b"S") != Some(b"Transparency")
+                || entry_bool(doc, group, b"K") != Some(true)
+            {
+                return None;
+            }
+            // Isolation defaults to false. Hayro isolates every transparency
+            // group, so a non-isolated one needs access to the page backdrop.
+            let isolated = group.has(b"I") && entry_bool(doc, group, b"I")?;
+            (isolated
+                || (sole_xobject == Some(id)
+                    && (!group.has(b"CS") || entry_name(doc, group, b"CS") == Some(b"DeviceRGB"))))
+            .then_some((id, isolated))
         })
         .take(MAX_FORMS)
         .collect();
 
-    for id in candidates {
+    for (id, isolated) in candidates {
         let Some(bytes) = decoded_stream(source, doc, streams, id, MAX_FORM_BYTES) else {
             continue;
         };
@@ -45,10 +54,35 @@ pub(super) fn clip_isolated_fills<S: ByteSource>(
             continue;
         };
         if let Some(Object::Stream(stream)) = doc.objects.get_mut(&id) {
+            if !isolated {
+                stream.dict.remove(b"Group");
+            }
             stream.set_plain_content(encoded);
             streams.remove(&id);
         }
     }
+}
+
+// With only this Form and no caller graphics states, masks, patterns or
+// other callers, drawing the disjoint fills directly preserves group opacity
+// and blending. The Form still supplies its own bounding box and transform.
+fn sole_page_xobject(doc: &Document) -> Option<ObjectId> {
+    let page = doc.get_dictionary(SLICE_PAGE_ID).ok()?;
+    if page.has(b"Group") || page.has(b"Annots") {
+        return None;
+    }
+    let resources = resolved_entry(doc, page, b"Resources")?.as_dict().ok()?;
+    if resources
+        .iter()
+        .any(|(key, _)| !matches!(key.as_slice(), b"XObject" | b"ProcSet"))
+    {
+        return None;
+    }
+    let objects = resolved_entry(doc, resources, b"XObject")?.as_dict().ok()?;
+    if objects.len() != 1 {
+        return None;
+    }
+    objects.iter().next()?.1.as_reference().ok()
 }
 
 fn clip_program(doc: &Document, id: ObjectId, bytes: &[u8]) -> Option<Vec<u8>> {
