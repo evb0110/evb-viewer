@@ -1,7 +1,7 @@
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
-import {degrees, PDFDocument, PDFName, PDFString} from 'pdf-lib';
+import {degrees, PDFDocument, PDFName, PDFString, rgb} from 'pdf-lib';
 import {describe, expect, it} from 'vitest';
 import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
 import type {TPdfPageTileRequest} from '@contracts/pdfPageImage';
@@ -24,7 +24,7 @@ function request(tile: TPdfPageTileRequest): TDesktopPageOpsRequest<'decodePageI
 }
 
 describe('desktop single-page PDF rendering using the shipped WASM pair', () => {
-    async function widgetReader() {
+    async function tileReader() {
         const runner = createPdfPageOpsWasmRunner(await loadPdfPageOpsWasmModule());
         const host = {tileWasmModule: await loadPdfTileWasmModule()};
         return (inputPath: string, pageNumber: number, intent: TPdfPageTileRequest['intent'], hiddenAnnotationIds: string[] = []) => {
@@ -51,7 +51,7 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
     }
 
     async function widgetInkReader() {
-        const read = await widgetReader();
+        const read = await tileReader();
         return (...args: Parameters<typeof read>) => {
             const pixels = read(...args);
             let ink = 0;
@@ -66,6 +66,30 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
             return ink;
         };
     }
+
+    it('falls back to the MediaBox for disjoint crops and preserves a partially overlapping crop', async () => {
+        const read = await tileReader();
+        const pdf = await PDFDocument.create();
+        for (const x of [320, 300, 100]) {
+            const page = pdf.addPage([300, 120]);
+            page.setCropBox(x, 0, 250, 120);
+            page.drawRectangle({x: 0, y: 0, width: 300, height: 120, color: rgb(0, 1, 0)});
+        }
+        const scratch = await mkdtemp(join(tmpdir(), 'desktop-pdf-crop-'));
+        try {
+            const path = join(scratch, 'crop.pdf');
+            await writeFile(path, await pdf.save());
+            for (const intent of ['display', 'print'] as const) {
+                for (const page of [1, 2, 3]) {
+                    const pixels = read(path, page, intent);
+                    expect(rgbaAt(pixels, 300, 150, 60)).toEqual([0, 255, 0, 255]);
+                    expect(rgbaAt(pixels, 300, 50, 60)).toEqual(page === 3 ? [255, 255, 255, 255] : [0, 255, 0, 255]);
+                }
+            }
+        } finally {
+            await rm(scratch, {recursive: true, force: true});
+        }
+    });
 
     it('paints the inherited text field on the second page only when the widget is visible', async () => {
         const ink = await widgetInkReader();
@@ -115,7 +139,7 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
     });
 
     it('paints a combo display label from its export value or selected index, retaining a valid stored appearance', async () => {
-        const read = await widgetReader();
+        const read = await tileReader();
         const pdf = await PDFDocument.create();
         const page = pdf.addPage([300, 120]);
         const {context} = pdf;
@@ -161,7 +185,7 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
     });
 
     it('clips a scrolled list to the widget and paints each selected row with its text', async () => {
-        const read = await widgetReader();
+        const read = await tileReader();
         const pdf = await PDFDocument.create();
         const page = pdf.addPage([300, 120]);
         const {context} = pdf;

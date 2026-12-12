@@ -239,7 +239,19 @@ impl SliceOptions {
         page_number: u32,
         page: &mut Dictionary,
     ) -> Result<()> {
-        if self.page_box == PageBox::Media {
+        // Hayro clips to the raw intersection. Match resolve_page_view's
+        // MediaBox fallback when the inherited CropBox has no visible area.
+        let rect = |key: &[u8]| {
+            read_normalized_rect(&target.document, page.get(key).ok()?)
+                .ok()
+                .flatten()
+        };
+        if self.page_box == PageBox::Media
+            || (page.has(b"CropBox")
+                && rect(b"CropBox")
+                    .and_then(|crop| intersect_rect(crop, rect(b"MediaBox")?))
+                    .is_none())
+        {
             page.remove(b"CropBox");
         }
         if self.annotation_id.is_some() {
