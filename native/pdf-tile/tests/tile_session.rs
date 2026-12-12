@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use evb_native_support::NativeErrorCode;
+use evb_native_support::{NativeError, NativeErrorCode};
 use evb_pdf_tile::{
     SinglePageSlice, TileBackground, TileSession, MAX_PDF_BYTES, OP_CLOSE, OP_OPEN, OP_RENDER,
     REQUEST_MAGIC, REQUEST_VERSION,
@@ -1227,6 +1227,43 @@ fn jbig2_checks_bitmap_size_from_the_codec_and_charges_shared_globals() {
     }
 }
 
+fn scan_page(
+    objects: &[&[u8]],
+    streams: &[&str],
+    resources: &str,
+) -> Result<SinglePageSlice, NativeError> {
+    let mut pdf = MiniPdfBuilder::new();
+    for object in objects {
+        pdf.add_obj(object);
+    }
+    let refs: Vec<_> = streams
+        .iter()
+        .map(|body| {
+            let id = pdf.add_obj(stream_obj("", body.as_bytes()));
+            format!("{id} 0 R")
+        })
+        .collect();
+    let contents = if refs.len() == 1 {
+        refs[0].clone()
+    } else {
+        format!("[{}]", refs.join(" "))
+    };
+    let parent = pdf.objects.len() + 2;
+    let page = pdf.add_obj(format!(
+        "<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 100 100] /Contents {contents} /Resources << {resources} >> >>"
+    ));
+    let pages = pdf.add_obj(format!("<< /Type /Pages /Kids [{page} 0 R] /Count 1 >>"));
+    let catalog = pdf.add_obj(format!("<< /Type /Catalog /Pages {pages} 0 R >>"));
+    SinglePageSlice::open(pdf.finish(catalog))
+}
+
+fn scan_image(dictionary: &str, data: &[u8]) -> Vec<u8> {
+    stream_obj(
+        &format!("/Type /XObject /Subtype /Image {dictionary}"),
+        data,
+    )
+}
+
 #[test]
 fn large_flate_rgb_scans_require_exact_shape_and_single_direct_draw() {
     use NativeErrorCode::TooLarge;
@@ -1237,22 +1274,9 @@ fn large_flate_rgb_scans_require_exact_shape_and_single_direct_draw() {
     let base = format!("{IMG} /Filter /FlateDecode");
     let png = format!("{base} /DecodeParms {DP}");
     let tiff = format!("{IMG} /Decode [0 1 0 1 0 1] /Filter [/FlateDecode] /DecodeParms [<< /Predictor 2 /Colors 3 /Columns 5000 >>]");
-    let open_page = |objs: &[&[u8]], body: &str, res: &str| {
-        let mut b = MiniPdfBuilder::new();
-        objs.iter().for_each(|o| _ = b.add_obj(o));
-        let c = b.add_obj(stream_obj("", body.as_bytes()));
-        let pp = c + 2;
-        let p = b.add_obj(format!(
-            "<< /Type /Page /Parent {pp} 0 R /MediaBox [0 0 100 100] /Contents {c} 0 R /Resources << {res} >> >>"
-        ));
-        let ps = b.add_obj(format!("<< /Type /Pages /Kids [{p} 0 R] /Count 1 >>"));
-        let cat = b.add_obj(format!("<< /Type /Catalog /Pages {ps} 0 R >>"));
-        SinglePageSlice::open(b.finish(cat))
-    };
-    let img = |d: &str, b: &[u8]| stream_obj(&format!("/Type /XObject /Subtype /Image {d}"), b);
     let open = |d: &str, b: &[u8], body: &str, res: &str| {
         let x = format!("/XObject << /Scan 1 0 R >> {res}");
-        open_page(&[&img(d, b)], body, &x)
+        scan_page(&[&scan_image(d, b)], &[body], &x)
     };
     let bad = |d: &str, b: &[u8]| assert_eq!(open(d, b, DRAW, "").unwrap_err().code, TooLarge);
     let z = build_deflate_zero_bomb;
@@ -1351,15 +1375,15 @@ fn large_flate_rgb_scans_require_exact_shape_and_single_direct_draw() {
     ] {
         assert_eq!(open(&base, &plain, body, res).unwrap_err().code, TooLarge);
     }
-    // Form nesting (depth 2), SMask stream, two XObjects, and >128 MiB aggregate.
-    let (large, mid_img) = (img(&base, &plain), img(&mid, &under_64m));
+    // A tiny sibling is allowed. A nested scan, a mask or >128 MiB in total is not.
+    let (large, mid_img) = (scan_image(&base, &plain), scan_image(&mid, &under_64m));
     let g1 = "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
     let form_d = "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Scan 1 0 R >> >>";
-    let (tiny, form) = (img(g1, &[255]), stream_obj(form_d, DRAW.as_bytes()));
-    let smask = img(&format!("{base} /SMask 1 0 R"), &plain);
-    open_page(
+    let (tiny, form) = (scan_image(g1, &[255]), stream_obj(form_d, DRAW.as_bytes()));
+    let smask = scan_image(&format!("{base} /SMask 1 0 R"), &plain);
+    scan_page(
         &[&large, &tiny],
-        DRAW,
+        &[DRAW],
         "/XObject << /Scan 1 0 R /Extra 2 0 R >>",
     )
     .unwrap();
@@ -1368,7 +1392,112 @@ fn large_flate_rgb_scans_require_exact_shape_and_single_direct_draw() {
         ([&tiny[..], &smask], DRAW, "/Scan 2 0 R"),
         ([&large[..], &mid_img], DRAW, "/Scan 1 0 R /Extra 2 0 R"),
     ] {
-        let r = open_page(&objs, body, &format!("/XObject << {xobj} >>"));
+        let r = scan_page(&objs, &[body], &format!("/XObject << {xobj} >>"));
         assert_eq!(r.unwrap_err().code, TooLarge, "{xobj}");
     }
+}
+
+#[test]
+fn large_flate_scans_preserve_icc_color_and_charge_overlays_per_draw() {
+    const DRAW: &str = "q 100 0 0 100 0 0 cm /Scan Do Q";
+    const SINGLE: &str = "/XObject << /Scan 1 0 R >>";
+    const PROFILED: &str = "/XObject << /Scan 2 0 R >>";
+    const CMYK: &str = "/Width 6000 /Height 4000 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /FlateDecode /Decode [1 0 1 0 1 0 1 0]";
+    const PREDICTOR: &str = "/DecodeParms << /Predictor 15 /Colors 4 /Columns 6000 >>";
+    let zeros = build_deflate_zero_bomb;
+    let pixels = |objects: &[&[u8]], streams: &[&str], resources: &str| {
+        scan_page(objects, streams, resources)
+            .unwrap()
+            .render_tile(
+                100,
+                100,
+                TileBackground::OpaqueWhite,
+                [1., 0., 0., -1., 0., 100.],
+            )
+            .unwrap()
+    };
+    let reject = |objects: &[&[u8]], body: &str, resources: &str| {
+        assert_eq!(
+            scan_page(objects, &[body], resources).unwrap_err().code,
+            NativeErrorCode::TooLarge,
+            "{body} {resources}"
+        );
+    };
+    // The same inverted samples must produce the same pixels at 4x4 and at the 96M sample limit.
+    let small = scan_image(
+        &CMYK.replace("6000 /Height 4000", "4 /Height 4"),
+        &zeros(64),
+    );
+    let expected = pixels(&[&small], &[DRAW], SINGLE);
+    assert_ne!(pixel_at(&expected, 100, 50, 50), [255, 255, 255, 255]);
+    let large = scan_image(CMYK, &zeros(96_000_000));
+    assert_eq!(pixels(&[&large], &[DRAW], SINGLE), expected);
+
+    let profile = stream_obj("/N 4 /Alternate /DeviceCMYK", &[]);
+    let png = format!("{CMYK} {PREDICTOR}").replace("/DeviceCMYK", "[/ICCBased 1 0 R]");
+    let png_data = zeros(96_004_000);
+    let profiled = scan_image(&png, &png_data);
+    assert_eq!(pixels(&[&profile, &profiled], &[DRAW], PROFILED), expected);
+    for descriptor in [
+        "/N 3 /Alternate /DeviceRGB",
+        "/N 4 /Alternate /DeviceRGB",
+        "/N 4 /Range [0 1 0 1 0 1 1 0]",
+    ] {
+        reject(&[&stream_obj(descriptor, &[]), &profiled], DRAW, PROFILED);
+    }
+    for size in [96_003_999, 96_004_001] {
+        reject(&[&profile, &scan_image(&png, &zeros(size))], DRAW, PROFILED);
+    }
+    let too_tall = scan_image(&CMYK.replace("4000", "4001"), &zeros(6000 * 4001 * 4));
+    reject(&[&too_tall], DRAW, SINGLE);
+    reject(
+        &[&large],
+        DRAW,
+        &format!("{SINGLE} /ColorSpace << /DefaultCMYK /DeviceCMYK >>"),
+    );
+    reject(
+        &[&large],
+        "/Scan Do /Alias Do",
+        "/XObject << /Scan 1 0 R /Alias 1 0 R >>",
+    );
+
+    let rgb = scan_image(
+        "/Width 8000 /Height 4000 /ColorSpace /Profile /BitsPerComponent 8 /Filter /FlateDecode",
+        &zeros(96_000_000),
+    );
+    let rgb_profile = stream_obj("/N 3 /Alternate /DeviceRGB", &[]);
+    let named = format!("{PROFILED} /ColorSpace << /Profile [/ICCBased 1 0 R] >>");
+    assert_eq!(
+        pixel_at(&pixels(&[&rgb_profile, &rgb], &[DRAW], &named), 100, 50, 50),
+        [0, 0, 0, 255]
+    );
+
+    // Each draw costs 1 MP for the stamp and another 1 MP for its soft mask.
+    let mask = scan_image(
+        "/Width 1000 /Height 1000 /ColorSpace /DeviceGray /BitsPerComponent 8",
+        &vec![180; 1_000_000],
+    );
+    let stamp = scan_image(
+        "/Width 1000 /Height 1000 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 2 0 R",
+        &vec![200; 3_000_000],
+    );
+    let resources =
+        "/XObject << /Scan 1 0 R /Stamp 3 0 R >> /ExtGState << /Half << /ca 0.5 /SMask /None >> >>";
+    let overlay = "q 20 0 0 20 0 0 cm /Stamp Do Q q /Half gs 1 0 0 rg 50 50 30 30 re f Q";
+    let mixed = |scan: &[u8]| pixels(&[scan, &mask, &stamp], &[DRAW, overlay, overlay], resources);
+    let actual = mixed(&large);
+    assert_eq!(actual, mixed(&small));
+    assert_ne!(
+        pixel_at(&actual, 100, 10, 90),
+        pixel_at(&expected, 100, 10, 90)
+    );
+    assert_ne!(
+        pixel_at(&actual, 100, 60, 40),
+        pixel_at(&expected, 100, 60, 40)
+    );
+    reject(
+        &[&large, &mask, &stamp],
+        "/Scan Do /Stamp Do /Stamp Do /Stamp Do",
+        resources,
+    );
 }
