@@ -54,8 +54,8 @@ export const useWorkspaceViewerShellState = (
     /** The count the shell shows of the viewer's, given the last one it showed. */
     admitPageCount: (count: number, previous: number) => number = (count) => count,
 ) => {
-    const pdfViewerRef = ref<IPdfViewerExpose | null>(null);
-    const djvuViewerRef = ref<IMountedDocumentViewer | null>(null);
+    const pdfViewerRef = shallowRef<IPdfViewerExpose | null>(null);
+    const djvuViewerRef = shallowRef<IMountedDocumentViewer | null>(null);
     const documentViewerRef = computed<IMountedDocumentViewer | null>(() => pdfViewerRef.value ?? djvuViewerRef.value);
     const zoomDropdownOpen = ref(false);
     const pageDropdownOpen = ref(false);
@@ -64,7 +64,7 @@ export const useWorkspaceViewerShellState = (
     const pdfDocument = shallowRef<IPdfDocument | null>(null);
     const documentPageSource = computed(() => documentViewerRef.value?.getPageSource?.() ?? null);
     const totalPages = computed<number>((previous) => admitPageCount(documentViewerRef.value?.getPageCount?.() ?? 0, previous ?? 0));
-    const boundedMirror = ref<number[]>([]);
+    const boundedMirror = shallowRef<number[]>([]);
     const selectedPageSelection = shallowRef<TPageSelection | null>(null);
     const pendingDisplayedRevision = shallowRef<{
         expectedPageCount: number;
@@ -115,7 +115,7 @@ export const useWorkspaceViewerShellState = (
         }
         return boundedMirror.value;
     });
-    const thumbnailInvalidationRequest = ref<{
+    const thumbnailInvalidationRequest = shallowRef<{
         id: number;
         pages: number[];
         expectedDocumentRevision?: string;

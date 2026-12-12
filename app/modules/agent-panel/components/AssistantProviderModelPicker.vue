@@ -118,8 +118,8 @@ const { instances, selection } = defineProps<{
 const emit = defineEmits<{ select: [selection: IAssistantSelection] }>();
 const { t } = useTypedI18n();
 const open = ref(false);
-const content = ref<InstanceType<typeof AssistantModelPickerContent> | null>(null);
-const effortColumn = ref<InstanceType<typeof AssistantModelEffortColumn> | null>(null);
+const content = useTemplateRef<InstanceType<typeof AssistantModelPickerContent>>('content');
+const effortColumn = useTemplateRef<InstanceType<typeof AssistantModelEffortColumn>>('effortColumn');
 const selectedInstance = computed(() => instances.find((instance) => instance.id === selection?.instanceId));
 const selectedModel = computed(() => selectedInstance.value?.models.find((model) => model.id === selection?.model));
 const supportsFast = computed(
@@ -177,7 +177,7 @@ function pickEffort(effort: string) {
     }
 }
 
-const speedControl = ref<HTMLElement | null>(null);
+const speedControl = useTemplateRef<HTMLElement>('speedControl');
 const currentSpeed = computed(() => selection?.speedMode ?? 'standard');
 
 // One tab stop; the arrow keys move between and select the speeds.

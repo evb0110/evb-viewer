@@ -199,7 +199,7 @@ const isLoadingIndicatorVisible = ref(false);
 const outlineError = ref(false);
 const activeItemId = ref<string | null>(null);
 const displayMode = ref<TBookmarkDisplayMode>('current-expanded');
-const expandedBookmarkIds = ref<Set<string>>(new Set());
+const expandedBookmarkIds = shallowRef<Set<string>>(new Set());
 const nativeBookmarkDepthLimit = PDF_NATIVE_MUTATION_LIMITS.bookmarkDepth;
 const flatBookmarks = computed(() => flattenBookmarks(bookmarks.value));
 const outlinePersistenceRefusal = computed<{

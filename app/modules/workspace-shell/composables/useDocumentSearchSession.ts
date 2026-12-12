@@ -33,13 +33,13 @@ export const useDocumentSearchSession = (options: IUseDocumentSearchSessionOptio
     const { t } = useTypedI18n();
     const query = ref('');
     const submittedQuery = ref('');
-    const searchOptions = ref<IResolvedSearchMatchOptions>({ ...DEFAULT_DOCUMENT_SEARCH_OPTIONS });
+    const searchOptions = shallowRef<IResolvedSearchMatchOptions>({ ...DEFAULT_DOCUMENT_SEARCH_OPTIONS });
     const results = shallowRef<IDocumentSearchMatch[]>([]);
     const currentResultIndex = ref(-1);
     const currentResultNavigationId = ref(0);
     const isSearching = ref(false);
     const error = ref<string | null>(null);
-    const progress = ref<IDocumentSearchProgress>();
+    const progress = shallowRef<IDocumentSearchProgress>();
     const isTruncated = ref(false);
     const minQueryLength = computed(() => toValue(options.backend)?.minQueryLength ?? DOCUMENT_SOURCE_SEARCH_MIN_QUERY_LENGTH);
     let activeController: AbortController | null = null;

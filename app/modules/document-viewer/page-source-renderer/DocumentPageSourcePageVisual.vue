@@ -46,9 +46,9 @@
         @error="emit('surfaceError', surface, $event)"
     />
     <DocumentPageSourceSearchLayer
-        v-if="visual === 'fresh'"
+        v-if="visual === 'fresh' && searchResults.length > 0"
         :page-number="pageNumber"
-        :results="searchResults"
+        :entries="searchResults"
         :current-result-index="currentSearchResultIndex"
     />
 </template>
@@ -56,7 +56,7 @@
 <script setup lang="ts">
 import { useTypedI18n } from '@app/composables/useTypedI18n';
 import { formatFailurePresentationDescription, type IFailurePresentation } from '@app/composables/useFailureToast';
-import type { IDocumentSearchMatch } from '@app/modules/document-viewer/search/documentSearch';
+import type { IDocumentPageSourceSearchMatchEntry } from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceSearchHighlights';
 import DocumentPageSkeleton from '@app/components/document-viewer/DocumentPageSkeleton.vue';
 import DocumentPageSourceSearchLayer from '@app/modules/document-viewer/page-source-renderer/DocumentPageSourceSearchLayer.vue';
 import type { TDocumentPageSourceVisual } from '@app/modules/document-viewer/page-source-renderer/documentPageSourcePresentation';
@@ -86,7 +86,7 @@ const {
     openSurfaceGeneration: number | null;
     pageNumber: number;
     renderGeneration: number | '';
-    searchResults: readonly IDocumentSearchMatch[];
+    searchResults: readonly IDocumentPageSourceSearchMatchEntry[];
     surface: string | null;
     visual: TDocumentPageSourceVisual;
 }>();

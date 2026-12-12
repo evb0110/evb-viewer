@@ -274,7 +274,7 @@ const {
 
 const selectedFlagIcon = computed(() => LOCALE_FLAGS[settings.value.locale]);
 const annotationColorSwatches = ANNOTATION_COLOR_SWATCHES;
-const agentMcpRuntime = ref<Omit<IAgentMcpIntegrationStatus, 'enabled'> | null>(null);
+const agentMcpRuntime = shallowRef<Omit<IAgentMcpIntegrationStatus, 'enabled'> | null>(null);
 const agentMcpStatus = computed(
     () =>
         agentMcpRuntime.value && {

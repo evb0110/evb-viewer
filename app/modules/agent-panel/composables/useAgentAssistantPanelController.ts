@@ -170,7 +170,8 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
 
     const scrollState = computed<IAssistantTimelineScrollState | null>(() => {
         const key = sessionKey.value;
-        return key ? (activeEntry.value.scrollBySessionKey[key] ?? null) : null;
+        const scrollBySessionKey = activeEntry.value.scrollBySessionKey;
+        return key ? (toRaw(scrollBySessionKey)[key] ?? null) : null;
     });
 
     function updateScrollState(next: IAssistantTimelineScrollState) {
@@ -178,7 +179,7 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
         if (!key) {
             return;
         }
-        activeEntry.value.scrollBySessionKey[key] = next;
+        toRaw(activeEntry.value.scrollBySessionKey)[key] = next;
     }
 
     const imageComposer = useAssistantImageComposer({

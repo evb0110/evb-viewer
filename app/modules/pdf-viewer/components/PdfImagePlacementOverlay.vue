@@ -122,7 +122,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useTypedI18n();
-const frameRef = ref<HTMLElement | null>(null);
+const frameRef = useTemplateRef<HTMLElement>('frameRef');
 const GLOBAL_CURSOR_ATTRIBUTE = 'data-pdf-image-placement-cursor';
 // Only the active viewer's placement takes the keyboard: another pane may
 // hold a placement of its own.
@@ -159,12 +159,12 @@ function getResizeHandleAriaLabel(handle: TImagePlacementResizeHandle) {
     });
 }
 
-const transformRef = ref<HTMLElement | null>(null);
-const rotateHandleRef = ref<HTMLElement | null>(null);
-const controlsRef = ref<HTMLElement | null>(null);
+const transformRef = useTemplateRef<HTMLElement>('transformRef');
+const rotateHandleRef = useTemplateRef<HTMLElement>('rotateHandleRef');
+const controlsRef = useTemplateRef<HTMLElement>('controlsRef');
 // The scroll viewport that clips the page; the controls stay inside it.
 const viewerElement = shallowRef<HTMLElement | null>(null);
-const controlsPosition = ref<IImagePlacementControlsPosition | null>(null);
+const controlsPosition = shallowRef<IImagePlacementControlsPosition | null>(null);
 const CONTROLS_OFFSET_PROPERTY = '--app-pdf-image-placement-controls-offset';
 
 const controlsStyle = computed((): Record<string, string> => {
@@ -215,7 +215,7 @@ function updateControlsPosition() {
     const drawnBoxes = [transformRef.value, rotateHandleRef.value].flatMap((element) =>
         element ? [toClientBox(element.getBoundingClientRect())] : [],
     );
-    controlsPosition.value = resolveImagePlacementControlsPosition({
+    const next = resolveImagePlacementControlsPosition({
         frame: frameBox,
         occupied: unionClientBoxes([frameBox, ...drawnBoxes]),
         visible: {
@@ -228,6 +228,14 @@ function updateControlsPosition() {
         controlsHeight: controls.offsetHeight,
         gapPx: readControlsGapPx(frame),
     });
+    const current = controlsPosition.value;
+    if (
+        next === current ||
+        (next !== null && current !== null && next.left === current.left && next.top === current.top && next.side === current.side)
+    ) {
+        return;
+    }
+    controlsPosition.value = next;
 }
 
 watch(

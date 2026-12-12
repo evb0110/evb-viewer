@@ -87,16 +87,27 @@ const linePoints = computed(() => (entity.points?.length ? entity.points : (enti
 // past the page edge. Marking it here is what lets an observer tell that case
 // apart from an overlay that drifted off its page.
 const OUTSIDE_PAGE_EPSILON = 0.001;
+function isCoordinatePastPageEdge(value: number) {
+    return value < -OUTSIDE_PAGE_EPSILON || value > 1 + OUTSIDE_PAGE_EPSILON;
+}
 const isDrawnPastPageEdge = computed(() => {
     const { rect } = entity;
-    const coordinates = [
-        rect.left,
-        rect.top,
-        rect.left + rect.width,
-        rect.top + rect.height,
-        ...strokePointSets.value.flatMap((points) => points.flatMap((point) => [point.x, point.y])),
-    ];
-    return coordinates.some((value) => value < -OUTSIDE_PAGE_EPSILON || value > 1 + OUTSIDE_PAGE_EPSILON);
+    if (
+        isCoordinatePastPageEdge(rect.left) ||
+        isCoordinatePastPageEdge(rect.top) ||
+        isCoordinatePastPageEdge(rect.left + rect.width) ||
+        isCoordinatePastPageEdge(rect.top + rect.height)
+    ) {
+        return true;
+    }
+    for (const points of strokePointSets.value) {
+        for (const point of points) {
+            if (isCoordinatePastPageEdge(point.x) || isCoordinatePastPageEdge(point.y)) {
+                return true;
+            }
+        }
+    }
+    return false;
 });
 function formatPoints(
     points: ReadonlyArray<{
