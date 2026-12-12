@@ -2818,12 +2818,13 @@ describe('PdfViewportSession layout placement receipt', () => {
                 appendRasterTarget(container, page);
                 viewport.markPageMounted(requirePageNumber(page));
             }
-            await expect.poll(() => viewport.demand.value.nearbyPages).toHaveLength(3);
+            // At the top of page 5, the reader reaches page 3 sooner than page 7.
+            await expect.poll(() => viewport.demand.value.nearbyPages).toEqual([4, 6, 3]);
 
-            viewport.markUserViewportInteraction(-600);
-            expect(viewport.demand.value.nearbyPages).toEqual([4, 3, 6]);
             viewport.markUserViewportInteraction(600);
             expect(viewport.demand.value.nearbyPages).toEqual([6, 7, 4]);
+            viewport.markUserViewportInteraction(-600);
+            expect(viewport.demand.value.nearbyPages).toEqual([4, 3, 6]);
             expect(viewport.demand.value.requiredPages).toEqual([5]);
             expect(container.scrollTop).toBe(4 * 920);
         } finally {

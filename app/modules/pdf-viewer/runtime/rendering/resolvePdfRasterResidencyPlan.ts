@@ -10,6 +10,7 @@ export interface IPdfRasterResidencyPlanOptions {
     bufferRadius: number;
     maxBufferPixels: number;
     preferredDirection?: -1 | 0 | 1 | undefined;
+    preferPreviousOnTie?: boolean;
     estimatePagePixels: (pageNumber: TPageNumber) => number;
 }
 
@@ -26,6 +27,7 @@ export function resolvePdfRasterResidencyPlan(options: IPdfRasterResidencyPlanOp
         // the nearest page in the scroll direction may use the whole budget.
         minimumBufferPages: 1,
         maxBufferPixels: options.maxBufferPixels,
+        preferPreviousOnTie: options.preferPreviousOnTie ?? false,
         ...(options.preferredDirection === undefined ? {} : { preferredDirection: options.preferredDirection }),
         estimatePagePixels: (pageNumber) => options.estimatePagePixels(requirePageNumber(pageNumber)),
     });

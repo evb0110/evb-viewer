@@ -16,6 +16,8 @@ import {
     type IPdfPageLayoutMetrics,
     getLayoutPageScale,
     getLayoutPageTop,
+    getLayoutRowHeight,
+    getLayoutRowTop,
     resolveBoundedRasterDimensions,
     resolveLayoutPhysicalScrollOrigin,
     createLayoutPhysicalScrollSession,
@@ -645,6 +647,23 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             areNumberArraysEqual(previous.mountedPages, next.mountedPages)
         );
     }
+    // A toolbar jump aligns the requested row near the top. A flick can
+    // expose the preceding row sooner than the next one at that position.
+    function isPreviousRowCloser(range: IPageRange) {
+        const layout = viewModel.pageLayout.value;
+        const container = options.viewerContainer.value;
+        if (!layout || !container || !options.continuousScroll.value) {
+            return false;
+        }
+        const first = layout.base.pageRowIndices[range.start - 1];
+        const last = layout.base.pageRowIndices[range.end - 1];
+        if (first === undefined || last === undefined) {
+            return false;
+        }
+        const top = getActivePhysicalScrollOrigin() + container.scrollTop;
+        const bottom = top + container.clientHeight;
+        return top - getLayoutRowTop(layout, first) < getLayoutRowTop(layout, last) + getLayoutRowHeight(layout, last) - bottom;
+    }
     function resolveDemand(): Omit<IPdfViewportDemand, 'revision'> {
         const range = getProtectedVisibleRange();
         const operational =
@@ -674,6 +693,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             // pages. The workspace scheduler only grants these when they fit.
             maxBufferPixels: options.settledMaxCanvasPixels,
             preferredDirection: preferredScrollDirection,
+            preferPreviousOnTie: preferredScrollDirection === 0 && isPreviousRowCloser(range),
             estimatePagePixels: estimatePageRasterPixels,
         });
         const mounted = new Set(mountedPages);
