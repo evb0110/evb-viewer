@@ -64,40 +64,7 @@ pub fn decode_gif(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
         .ok_or("GIF output buffer size overflow")?;
     let mut rgb = vec![255u8; out_len];
 
-    let frame_left = usize::from(frame.left);
-    let frame_top = usize::from(frame.top);
-    let frame_w = usize::from(frame.width);
-    let frame_h = usize::from(frame.height);
-    let transparent = frame.transparent;
-    let src = frame.buffer.as_ref();
-
-    for fy in 0..frame_h {
-        let dst_y = frame_top + fy;
-        if dst_y >= canvas_h {
-            break;
-        }
-        for fx in 0..frame_w {
-            let dst_x = frame_left + fx;
-            if dst_x >= canvas_w {
-                break;
-            }
-            let s_off = fy * frame_w + fx;
-            let Some(&index) = src.get(s_off) else {
-                break;
-            };
-            if transparent == Some(index) {
-                continue;
-            }
-            let plte_offset = usize::from(index) * 3;
-            let Some(colors) = palette.get(plte_offset..plte_offset + 3) else {
-                continue;
-            };
-            let d_off = (dst_y * canvas_w + dst_x) * 3;
-            rgb[d_off] = colors[0];
-            rgb[d_off + 1] = colors[1];
-            rgb[d_off + 2] = colors[2];
-        }
-    }
+    composite_frame(&mut rgb, canvas_w, canvas_h, frame, palette);
 
     Ok(DecodedRaster {
         width: screen_width,
@@ -106,6 +73,43 @@ pub fn decode_gif(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
         dpi: None,
         icc_profile: None,
     })
+}
+
+/// Paints the frame's palette colors onto the white canvas where it overlaps;
+/// transparent and out-of-palette indices stay white.
+fn composite_frame(
+    rgb: &mut [u8],
+    canvas_w: usize,
+    canvas_h: usize,
+    frame: &gif::Frame<'_>,
+    palette: &[u8],
+) {
+    let mut colors = [[255u8; 3]; 256];
+    for (slot, color) in colors.iter_mut().zip(palette.chunks_exact(3)) {
+        slot.copy_from_slice(color);
+    }
+    if let Some(transparent) = frame.transparent {
+        colors[usize::from(transparent)] = [255; 3];
+    }
+    let (left, top) = (usize::from(frame.left), usize::from(frame.top));
+    let frame_w = usize::from(frame.width);
+    let copy_w = frame_w.min(canvas_w.saturating_sub(left));
+    let copy_h = usize::from(frame.height).min(canvas_h.saturating_sub(top));
+    let src = frame.buffer.as_ref();
+    for y in 0..copy_h {
+        let src_start = y * frame_w;
+        let row_len = src.len().saturating_sub(src_start).min(copy_w);
+        if row_len == 0 {
+            break;
+        }
+        let dst_start = ((top + y) * canvas_w + left) * 3;
+        for (&index, pixel) in src[src_start..src_start + row_len]
+            .iter()
+            .zip(rgb[dst_start..dst_start + row_len * 3].chunks_exact_mut(3))
+        {
+            pixel.copy_from_slice(&colors[usize::from(index)]);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -184,5 +188,128 @@ mod tests {
             encoder.write_frame(&frame).unwrap();
         }
         assert!(decode_gif(&bytes, 15).is_err());
+    }
+
+    /// The per-pixel compositing before the palette table, as the oracle.
+    fn legacy_composite_frame(
+        rgb: &mut [u8],
+        canvas_w: usize,
+        canvas_h: usize,
+        frame: &gif::Frame<'_>,
+        palette: &[u8],
+    ) {
+        let src = frame.buffer.as_ref();
+        for fy in 0..usize::from(frame.height) {
+            let dst_y = usize::from(frame.top) + fy;
+            if dst_y >= canvas_h {
+                break;
+            }
+            for fx in 0..usize::from(frame.width) {
+                let dst_x = usize::from(frame.left) + fx;
+                if dst_x >= canvas_w {
+                    break;
+                }
+                let Some(&index) = src.get(fy * usize::from(frame.width) + fx) else {
+                    break;
+                };
+                if frame.transparent == Some(index) {
+                    continue;
+                }
+                let offset = usize::from(index) * 3;
+                let Some(colors) = palette.get(offset..offset + 3) else {
+                    continue;
+                };
+                let d_off = (dst_y * canvas_w + dst_x) * 3;
+                rgb[d_off..d_off + 3].copy_from_slice(colors);
+            }
+        }
+    }
+
+    #[test]
+    fn palette_table_composites_like_the_per_pixel_loop() {
+        use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
+        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(
+            std::io::Cursor::new(include_bytes!(
+                "../tests/fixtures/prym-p00063-color-scan.jpg"
+            )),
+            DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB),
+        );
+        let scan = decoder.decode().unwrap();
+        let (width, height) = decoder.dimensions().unwrap();
+        // The scan quantized to a 3-3-2 palette.
+        let indices: Vec<u8> = scan
+            .chunks_exact(3)
+            .map(|pixel| (pixel[0] & 0xe0) | ((pixel[1] >> 3) & 0x1c) | (pixel[2] >> 6))
+            .collect();
+        let full_palette: Vec<u8> = (0..=255u8)
+            .flat_map(|index| [index & 0xe0, (index << 3) & 0xe0, (index << 6) & 0xc0])
+            .collect();
+        let cases = [
+            // canvas, frame origin, frame size, palette entries, transparent, kept indices
+            (
+                (width, height),
+                (0, 0),
+                (width, height),
+                256,
+                None,
+                usize::MAX,
+            ),
+            (
+                (width, height),
+                (0, 0),
+                (width, height),
+                256,
+                Some(0xff),
+                usize::MAX,
+            ),
+            // Offset past the right and bottom edges of the canvas.
+            (
+                (width, height),
+                (37, 51),
+                (width, height),
+                256,
+                Some(0),
+                usize::MAX,
+            ),
+            // A short palette leaves higher indices white.
+            (
+                (width + 9, height + 4),
+                (5, 3),
+                (width, height),
+                40,
+                Some(7),
+                usize::MAX,
+            ),
+            // A frame buffer shorter than the frame ends mid-row.
+            (
+                (width, height),
+                (2, 1),
+                (width, height),
+                256,
+                None,
+                width * 100 + 17,
+            ),
+            // A frame entirely outside the canvas.
+            ((64, 64), (70, 0), (width, height), 256, None, usize::MAX),
+        ];
+        for (index, (canvas, origin, size, entries, transparent, kept)) in
+            cases.into_iter().enumerate()
+        {
+            let frame = gif::Frame {
+                left: origin.0 as u16,
+                top: origin.1 as u16,
+                width: size.0 as u16,
+                height: size.1 as u16,
+                transparent,
+                buffer: std::borrow::Cow::Borrowed(&indices[..kept.min(indices.len())]),
+                ..gif::Frame::default()
+            };
+            let palette = &full_palette[..entries * 3];
+            let mut expected = vec![255u8; canvas.0 * canvas.1 * 3];
+            legacy_composite_frame(&mut expected, canvas.0, canvas.1, &frame, palette);
+            let mut actual = vec![255u8; canvas.0 * canvas.1 * 3];
+            composite_frame(&mut actual, canvas.0, canvas.1, &frame, palette);
+            assert!(actual == expected, "case {index}");
+        }
     }
 }
