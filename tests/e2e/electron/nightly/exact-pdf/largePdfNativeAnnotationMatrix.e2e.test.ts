@@ -1,4 +1,6 @@
 import {afterAll, describe, expect, it} from 'vitest';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
 import {constants, copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
@@ -606,6 +608,16 @@ async function clickCanonicalEntity(page: Page, id: string, pageNumber: number) 
         if (!entity) {
             return null;
         }
+        // Unfilled shapes accept clicks on the stroke, leaving the center transparent.
+        if (entity.dataset.annotationKind === 'shape') {
+            const stroke = entity.querySelector<SVGGeometryElement>('[data-annotation-hit-target] > *');
+            const transform = stroke?.getScreenCTM();
+            if (!stroke || !transform) {
+                return null;
+            }
+            const {x, y} = stroke.getPointAtLength(stroke.getTotalLength() / 3).matrixTransform(transform);
+            return {x, y};
+        }
         const rect = entity.getBoundingClientRect();
         return {
             x: rect.left + rect.width / 2,
@@ -766,13 +778,8 @@ async function assertAnnotationStoreClean(page: Page) {
 async function saveCanonicalRevision(page: Page, documentPath: string, label: string) {
     const event = await saveViaVisibleToolbarWithDeadline(page, NATIVE_SAVE_TIMEOUT_MS, documentPath, {label});
     expect(event.detail.documentRevisionToken).toEqual(expect.any(String));
-    await runDesktopQpdfWasm(
-        {command: 'check', inputPath: documentPath},
-        {
-            timeoutMs: 60_000,
-            commandLabel: 'qpdf(e2e-matrix-check)',
-        },
-    );
+    // Check the entire saved file independently of the app's WASM engine.
+    await promisify(execFile)('qpdf', ['--check', documentPath], {timeout: 60_000});
     return event.detail.documentRevisionToken;
 }
 
