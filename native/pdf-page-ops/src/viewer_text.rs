@@ -5,13 +5,17 @@
 //! `b"null"` on any unsupported, incomplete, malformed, or over-budget page so
 //! callers can fall back cleanly rather than observing partial or guessed text.
 
+mod annotations;
+mod cjk_cmap;
 mod cmap;
 mod fonts;
 mod interpreter;
+mod intersector;
 mod pdf_helpers;
 #[cfg(test)]
 mod tests;
 mod text_run;
+mod vertical;
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -21,7 +25,11 @@ use serde::{Deserialize, Serialize};
 use crate::page_tree_ops::BoundedPdfWriter;
 use crate::{ByteSource, Result, SourcePdf};
 
+use annotations::collect_visible_annotation_appearances;
+pub(crate) use annotations::has_visible_rect;
 use interpreter::{extract_text, ExtractionContext};
+use intersector::LinkTextIntersector;
+pub(crate) use intersector::{LinkTextTarget, MAX_LINK_TARGETS};
 use pdf_helpers::{parse_content_strict, read_and_decode_stream, resolve_object, LoadedResources};
 
 /// Maximum serialized JSON payload emitted by [`read_page_text`] (1 MiB).
@@ -65,13 +73,17 @@ const MAX_REF_DEPTH: usize = 64;
 /// Maximum entries in a simple font `/Differences` array.
 const MAX_DIFFERENCES_LEN: usize = 512;
 /// Maximum entries in a single `/Resources` subdictionary.
-const MAX_RESOURCE_ENTRIES: usize = 4_096;
+pub(crate) const MAX_RESOURCE_ENTRIES: usize = 4_096;
 /// Maximum `/Contents` array nesting depth.
 const MAX_CONTENTS_NESTING: usize = 4;
 /// Maximum stream references inside `/Contents`.
 const MAX_CONTENTS_STREAMS: usize = 1_024;
 /// Maximum visited nodes while walking `/Contents`.
 const MAX_CONTENTS_NODES: usize = 4_096;
+/// Maximum `/Annots` entries inspected per page when `include_annotation_text` is enabled.
+pub(crate) const MAX_PAGE_ANNOTATIONS: usize = 4_096;
+/// Maximum visible annotation `/AP /N` appearance streams evaluated per page.
+pub(crate) const MAX_ANNOTATION_APPEARANCES: usize = 1_024;
 
 /// Clipping box selector matching `TPdfTextBox` in `app/types/pdfDocument.ts`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -111,6 +123,8 @@ struct Limits {
     max_tj_array_len: usize,
     max_output_items: usize,
     max_output_text_bytes: usize,
+    max_annotations: usize,
+    max_annotation_appearances: usize,
 }
 
 impl Limits {
@@ -128,6 +142,8 @@ impl Limits {
         max_tj_array_len: MAX_TJ_ARRAY_LEN,
         max_output_items: MAX_OUTPUT_ITEMS,
         max_output_text_bytes: MAX_OUTPUT_TEXT_BYTES,
+        max_annotations: MAX_PAGE_ANNOTATIONS,
+        max_annotation_appearances: MAX_ANNOTATION_APPEARANCES,
     };
 }
 
@@ -141,7 +157,6 @@ enum Decline {
     IncompleteContentStream,
     MalformedOperator,
     UnsupportedFont,
-    UnsupportedVerticalFont,
     UnsupportedEncoding,
     UnmappedCharacterCode,
     MalformedToUnicodeCMap,
@@ -218,16 +233,62 @@ fn is_false(value: &bool) -> bool {
 /// Extracts bounded `IPdfTextContent` JSON bytes for `page_id` from a
 /// range-backed [`SourcePdf`].
 ///
-/// Returns `Ok(b"null".to_vec())` whenever the page is unsupported (including
-/// `include_annotation_text` on a page that carries annotations), malformed,
-/// incomplete, or exceeds work/output ceilings (1 MiB JSON, 4 MiB total
-/// decompressed content streams).
+/// Returns `Ok(b"null".to_vec())` whenever the page or any active visible
+/// annotation appearance stream is unsupported, malformed, incomplete, or
+/// exceeds work/output ceilings (1 MiB JSON, 4 MiB total decompressed content
+/// streams).
 pub(crate) fn read_page_text<S: ByteSource>(
     pdf: &SourcePdf<S>,
     page_id: ObjectId,
     options: &TextOptions,
 ) -> Result<Vec<u8>> {
     read_page_text_with_limits(pdf, page_id, options, Limits::PRODUCTION)
+}
+
+/// Extracts bounded overlaid text captions for link annotation targets on
+/// `page_id` by reusing the page text interpreter with `TextBox::View`
+/// (`CropBox ∩ MediaBox`) clipping and no annotation appearance evaluation.
+///
+/// Returns `Ok(None)` when the page's text/fonts are unsupported, malformed,
+/// incomplete, or over budget so callers can preserve non-fatal annotation
+/// extraction with no captions.
+pub(crate) fn extract_link_captions<S: ByteSource>(
+    pdf: &SourcePdf<S>,
+    page_id: ObjectId,
+    targets: &[LinkTextTarget],
+) -> Option<Vec<Option<intersector::LinkCaption>>> {
+    if targets.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut intersector = LinkTextIntersector::new(targets).ok()?;
+    if intersector.is_empty() {
+        return Some(intersector.finish());
+    }
+    let options = TextOptions {
+        include_marked_content: false,
+        disable_normalization: false,
+        text_box: TextBox::View,
+        apply_actual_text: false,
+        include_annotation_text: false,
+    };
+    extract_page_content_inner(
+        pdf,
+        page_id,
+        &options,
+        Limits::PRODUCTION,
+        Some(&mut intersector),
+    )
+    .ok()?;
+    Some(intersector.finish())
+}
+
+fn extract_page_content<S: ByteSource>(
+    pdf: &SourcePdf<S>,
+    page_id: ObjectId,
+    options: &TextOptions,
+    limits: Limits,
+) -> std::result::Result<PdfTextContent, Decline> {
+    extract_page_content_inner(pdf, page_id, options, limits, None)
 }
 
 fn read_page_text_with_limits<S: ByteSource>(
@@ -249,20 +310,23 @@ fn read_page_text_with_limits<S: ByteSource>(
     Ok(output.bytes)
 }
 
-fn extract_page_content<S: ByteSource>(
+fn extract_page_content_inner<S: ByteSource>(
     pdf: &SourcePdf<S>,
     page_id: ObjectId,
     options: &TextOptions,
     limits: Limits,
+    intersector: Option<&mut LinkTextIntersector>,
 ) -> std::result::Result<PdfTextContent, Decline> {
     let document = &pdf.document;
     let page_dict = document
         .get_dictionary(page_id)
         .map_err(|_| Decline::MalformedPageStructure)?;
 
-    if options.include_annotation_text && crate::pdf_source::has_annotations(document, page_dict) {
-        return Err(Decline::AnnotationTextUnsupported);
-    }
+    let annotation_appearances = if options.include_annotation_text && intersector.is_none() {
+        collect_visible_annotation_appearances(document, page_id, page_dict, limits)?
+    } else {
+        Vec::new()
+    };
 
     let box_rect = match options.text_box {
         TextBox::View => crate::page_geometry::resolve_page_view(document, page_id)
@@ -273,7 +337,11 @@ fn extract_page_content<S: ByteSource>(
         }
     };
     let view_box = [box_rect.x1, box_rect.y1, box_rect.x2, box_rect.y2];
-    let lang = read_catalog_lang(document);
+    let lang = if intersector.is_none() {
+        read_catalog_lang(document)
+    } else {
+        None
+    };
     let resources = LoadedResources::for_page(document, page_id)?;
 
     let mut remaining_content_bytes = limits.max_total_content_bytes;
@@ -283,7 +351,7 @@ fn extract_page_content<S: ByteSource>(
         &mut remaining_content_bytes,
         limits.max_total_content_bytes,
     )?;
-    if parts.is_empty() {
+    if parts.is_empty() && annotation_appearances.is_empty() {
         return Ok(PdfTextContent {
             items: Vec::new(),
             styles: BTreeMap::new(),
@@ -292,19 +360,35 @@ fn extract_page_content<S: ByteSource>(
         });
     }
 
-    let operations = parse_page_content_parts(&parts)?;
+    let operations = if parts.is_empty() {
+        Vec::new()
+    } else {
+        parse_page_content_parts(&parts)?
+    };
+    let page_id_prefix = if options.include_marked_content && intersector.is_none() {
+        format!(
+            "p{}",
+            crate::annotation_identity::format_pdfjs_annotation_ref(page_id)
+        )
+    } else {
+        String::new()
+    };
     let context = ExtractionContext {
         options,
         view_box,
         lang,
-        page_id_prefix: format!(
-            "p{}",
-            crate::annotation_identity::format_pdfjs_annotation_ref(page_id)
-        ),
+        page_id_prefix,
         limits,
         remaining_content_bytes,
     };
-    extract_text(pdf, &operations, &resources, context)
+    extract_text(
+        pdf,
+        &operations,
+        &resources,
+        &annotation_appearances,
+        context,
+        intersector,
+    )
 }
 
 fn read_catalog_lang(document: &Document) -> Option<String> {

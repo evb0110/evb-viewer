@@ -8,6 +8,7 @@ members = [
     "pdf-image-combine",
     "pdf-page-ops",
     "pdf-search",
+    "pdf-tile",
     "scan-cleanup",
     "scan-primitives",
     "windows-job-launcher",
@@ -20,7 +21,7 @@ warnings = "deny"
 [workspace.package]
 edition = "2021"
 license = "MIT"
-rust-version = "1.89"
+rust-version = "1.92"
 
 [workspace.dependencies]
 libc = "0.2"

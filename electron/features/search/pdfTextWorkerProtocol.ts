@@ -4,7 +4,7 @@ import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import type {IPageText} from '@electron/features/search/pageText';
 import {DesktopEngineHostProtocolError} from '@electron/utils/desktopEngineHostProtocol';
 import {isSameFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
-import type {TPdfjsPageTextResult} from '@pdf-core/pdfjsPageText';
+import type {TPdfPageTextResult} from '@pdf-core/pdfPageText';
 import * as v from 'valibot';
 
 export const PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES = 1024 * 1024;
@@ -645,7 +645,7 @@ export async function readAuthorizedPdfTextOcrProbeBatch(
         firstPage: number;
         lastPage: number;
     },
-): Promise<{entries: Array<[number, TPdfjsPageTextResult]>; warnings: string[]}> {
+): Promise<{entries: Array<[number, TPdfPageTextResult]>; warnings: string[]}> {
     const maxPages = Math.max(0, bounds.lastPage - bounds.firstPage + 1);
     if (result.entryCount > maxPages) {
         throw new DesktopEngineHostProtocolError(
@@ -653,7 +653,7 @@ export async function readAuthorizedPdfTextOcrProbeBatch(
             `PDF OCR probe entry count (${result.entryCount}) exceeds batch page count (${maxPages})`,
         );
     }
-    const entries: Array<[number, TPdfjsPageTextResult]> = [];
+    const entries: Array<[number, TPdfPageTextResult]> = [];
     const warnings: string[] = [];
 
     await readAuthorizedBatchRecords(

@@ -10,7 +10,7 @@ import {
     createTextLayerRangeForSearchMatch,
     createTextLayerRangeForSearchOccurrence,
     getCachedTextLayerIndex,
-    highlightTextRunInPdfjsStyle,
+    highlightTextRun,
     registerTextLayerTextMapping,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 import {requirePageIndex} from '@contracts/pageNumbers';
@@ -18,7 +18,7 @@ import type {IAssembledSearchablePageText} from '@contracts/search';
 import {STORAGE_KEYS} from '@app/constants/storageKeys';
 import {assembleSearchablePageText, findPdfSearchMatches} from '@pdf-core';
 import {matchPdfSearchPageWindow} from '@pdf-core/pdfSearchCore';
-import {restorePdfjsRtlItemTexts} from '@pdf-core/pdfjsTextItems';
+import {restorePdfRtlItemTexts} from '@pdf-core/pdfTextItems';
 import {matchBrowserSearchPageWindowInWorker} from '@app/platform/browser-api/public';
 
 vi.mock('@app/platform/browser-api/public', () => ({
@@ -863,7 +863,7 @@ describe('pdfSearchHighlightDom text-layer mapping', () => {
         if (!initialRun || initialRun.kind !== 'span') {
             throw new Error('Expected the fixture text span to produce a span run');
         }
-        highlightTextRunInPdfjsStyle(
+        highlightTextRun(
             initialRun,
             [
                 {
@@ -1052,11 +1052,11 @@ describe('pdfSearchHighlightDom text-layer mapping', () => {
             transform: [10, 0, 0, 10, x, 0],
             width: 6,
         });
-        expect(restorePdfjsRtlItemTexts([upright('َل', 0, 'rtl'), upright(' ', 6, 'ltr'), upright('َس', 9, 'rtl')]).join('')).toBe('لَ سَ');
-        expect(restorePdfjsRtlItemTexts([upright('á', 0, 'ltr'), upright(' ', 6, 'ltr'), upright('b́', 9, 'ltr')]).join('')).toBe('á b́');
+        expect(restorePdfRtlItemTexts([upright('َل', 0, 'rtl'), upright(' ', 6, 'ltr'), upright('َس', 9, 'rtl')]).join('')).toBe('لَ سَ');
+        expect(restorePdfRtlItemTexts([upright('á', 0, 'ltr'), upright(' ', 6, 'ltr'), upright('b́', 9, 'ltr')]).join('')).toBe('á b́');
         // A line break after a mirrored pointed glyph is a line break, not a mark's advance.
         expect(
-            restorePdfjsRtlItemTexts([
+            restorePdfRtlItemTexts([
                 {
                     text: 'ַה',
                     dir: 'rtl',

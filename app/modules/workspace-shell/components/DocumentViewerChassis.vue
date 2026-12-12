@@ -93,11 +93,11 @@ import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
 
 defineOptions({inheritAttrs: false});
 
-type TDocumentViewerRendererKind = 'pdfjs' | 'page-source';
+type TDocumentViewerRendererKind = 'pdf' | 'page-source';
 
 const {
     sourceKind,
-    rendererKind = 'pdfjs',
+    rendererKind = 'pdf',
     mountPresentation,
     isResizing,
 } = defineProps<{
@@ -110,17 +110,17 @@ const sourceKindRef = computed(() => sourceKind);
 const attrs = useAttrs();
 
 const PdfFeaturePack = defineAsyncComponent(() =>
-    workspaceViewerFeatureChunkLoaders.pdfjs().then((componentModule) => componentModule.PdfViewer),
+    workspaceViewerFeatureChunkLoaders.pdf().then((componentModule) => componentModule.PdfViewer),
 ) as Component;
 const DocumentPageSourceFeaturePack = defineAsyncComponent(() =>
     workspaceViewerFeatureChunkLoaders['page-source']().then((componentModule) => componentModule.default),
 ) as Component;
 const featurePacks: Record<TDocumentViewerRendererKind, Component> = {
-    pdfjs: PdfFeaturePack,
+    pdf: PdfFeaturePack,
     'page-source': DocumentPageSourceFeaturePack,
 };
 const viewportIds: Record<TDocumentViewerRendererKind, string | undefined> = {
-    pdfjs: 'pdf-viewer',
+    pdf: 'pdf-viewer',
     'page-source': undefined,
 };
 const activeFeaturePackRef = shallowRef<Record<PropertyKey, unknown> | null>(null);

@@ -101,14 +101,6 @@ export function destroyPdfAnnotationLayer(div: HTMLElement): void {
     cleanupActiveLayer(div);
 }
 
-function sanitizeClipIdSegment(value: string | undefined): string {
-    if (!value) {
-        return 'anon';
-    }
-    const cleaned = value.replace(/[^A-Za-z0-9_-]/gu, '_');
-    return cleaned.length > 0 ? cleaned : 'anon';
-}
-
 function shouldSkipAnnotation(annotation: IRenderablePdfAnnotation): boolean {
     if (annotation.noHTML === true) {
         return true;
@@ -122,8 +114,7 @@ function shouldSkipAnnotation(annotation: IRenderablePdfAnnotation): boolean {
 }
 
 /**
- * Independent DOM annotation layer renderer for EVB Viewer (zero PDF.js runtime
- * or type imports).
+ * Builds the DOM annotation layer from the viewer annotation contract.
  *
  * Positions annotations in unrotated page-percentage coordinates matching EVB's
  * CSS `[data-main-rotation]` transform pipeline, owns DOM and listener cleanup
@@ -168,7 +159,7 @@ export async function renderPdfAnnotationLayer({
         signal: controller.signal,
         pageBounds: currentBounds,
         dontFlip: currentViewport.dontFlip === true,
-        allocateClipPathId: (annotationId) => `clippath_${scopeId}_${sanitizeClipIdSegment(annotationId)}_${++clipIndex}`,
+        allocateClipPathId: () => `clippath_evb_${scopeId}_${++clipIndex}`,
     };
 
     const fragment = doc.createDocumentFragment();
@@ -181,7 +172,7 @@ export async function renderPdfAnnotationLayer({
 
         const kind = resolveAnnotationKind(annotation);
         // EVB owns comment popups via its sidebar and note windows; never emit
-        // hidden or duplicated PDF.js popup overlays.
+        // duplicate popup overlays.
         if (kind === 'popup') {
             continue;
         }

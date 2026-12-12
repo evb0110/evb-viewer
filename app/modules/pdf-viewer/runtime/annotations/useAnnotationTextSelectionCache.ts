@@ -242,8 +242,7 @@ export const useAnnotationTextSelectionCache = ({viewerContainer, allowCrossPage
 
     /**
      * True when a range starts in one page's text layer and ends in another.
-     * pdf.js refuses such a range outright, so the caller has to recognize it
-     * to explain the rejection.
+     * The caller uses this to explain why a selection must stay on one page.
      */
     function doesRangeSpanTextLayers(activeRange: Range) {
         const container = viewerContainer.value;

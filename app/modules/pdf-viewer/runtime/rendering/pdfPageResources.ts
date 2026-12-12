@@ -1,4 +1,4 @@
-import {normalizePdfJsAnnotationId} from '@app/utils/pdfAnnotationRefs';
+import {normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
 import type {TPageNumber} from '@contracts/pageNumbers';
 import type {TPdfViewRotation} from '@contracts/shared';
 import type {IPdfLayerRenderResult, IRenderVisiblePagesOptions} from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
@@ -290,7 +290,7 @@ export function createPdfPageResources() {
         },
         isOriginalAppearance(pageNumber: TPageNumber, pdfRef: string | null | undefined) {
             const shown = get(pageNumber).shown;
-            const id = normalizePdfJsAnnotationId(pdfRef);
+            const id = normalizePdfAnnotationId(pdfRef);
             const input = shown?.render.annotationInput;
             const output = shown?.render.annotationOutput;
             const annotation = id && input ? annotationsByNormalizedId(input.annotations).get(id) : undefined;
@@ -308,7 +308,7 @@ export function createPdfPageResources() {
             if (!annotation.hasOwnCanvas || !output.requestedSeparateCanvas) {
                 return true;
             }
-            const canvas = output.ownCanvases.find(([ref]) => normalizePdfJsAnnotationId(ref) === id)?.[1];
+            const canvas = output.ownCanvases.find(([ref]) => normalizePdfAnnotationId(ref) === id)?.[1];
             return Boolean(canvas?.isConnected && shown.container.contains(canvas));
         },
         isNativeTextBoxAppearance(pageNumber: TPageNumber, annotationId: string) {
@@ -342,7 +342,7 @@ function markTextLayerReady(previous: HTMLElement | null, next: HTMLElement | nu
     }
 }
 
-// A committed render's annotations by normalized PDF.js id, the first entry
+// A committed render's annotations by normalized annotation id, the first entry
 // for an id winning. Each marker of a dense page asks for its own, and
 // scanning the page's 500 annotations for each one is quadratic in the page.
 const committedAnnotationIndexes = new WeakMap<readonly IPdfAnnotation[], ReadonlyMap<string, IPdfAnnotation>>();
@@ -354,7 +354,7 @@ function annotationsByNormalizedId(annotations: readonly IPdfAnnotation[]) {
     }
     const index = new Map<string, IPdfAnnotation>();
     for (const entry of annotations) {
-        const id = normalizePdfJsAnnotationId(entry.id);
+        const id = normalizePdfAnnotationId(entry.id);
         if (id && !index.has(id)) {
             index.set(id, entry);
         }

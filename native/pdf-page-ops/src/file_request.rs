@@ -34,6 +34,7 @@ pub enum FileOperation {
     ReadPageDisplayList,
     DecodePageImageFile,
     ReadViewerData,
+    ReadViewerSlice,
     ExtractMrcDecodedFile,
     GetPageGeometry,
     ParseAnnotations,
@@ -79,6 +80,7 @@ impl TryFrom<u32> for FileOperation {
             OP_READ_PAGE_DISPLAY_LIST => Self::ReadPageDisplayList,
             OP_DECODE_PAGE_IMAGE_FILE => Self::DecodePageImageFile,
             OP_READ_VIEWER_DATA => Self::ReadViewerData,
+            OP_READ_VIEWER_SLICE => Self::ReadViewerSlice,
             OP_RENDER_SCAN_CLEANUP_RASTER_FILE => Self::RenderScanCleanupRasterFile,
             OP_EXTRACT_MRC_DECODED_FILE => Self::ExtractMrcDecodedFile,
             OP_GET_PAGE_GEOMETRY => Self::GetPageGeometry,
@@ -132,6 +134,7 @@ struct HostSource<H> {
     index: u32,
     host: H,
     sink_len: Rc<Cell<u64>>,
+    copy_to_host_sink: bool,
 }
 
 impl<H: FileRequestIo> ByteSource for HostSource<H> {
@@ -142,7 +145,7 @@ impl<H: FileRequestIo> ByteSource for HostSource<H> {
     fn copy_range(&self, mut offset: u64, mut len: u64, output: &mut impl Write) -> io::Result<()> {
         output.flush()?;
         let at = self.sink_len.get();
-        if self.host.source_copy(self.index, offset, len, at)? {
+        if self.copy_to_host_sink && self.host.source_copy(self.index, offset, len, at)? {
             self.sink_len.set(at + len);
             return Ok(());
         }
@@ -214,6 +217,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             index,
             host: self.host.clone(),
             sink_len: Rc::clone(&self.sink_len),
+            copy_to_host_sink: true,
         }
     }
 
@@ -293,6 +297,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             | AppendAdmission
             | ReadPageDisplayList
             | ReadViewerData
+            | ReadViewerSlice
             | InspectScanCleanupPdfFile
             | ClassifyPageImages
             | InspectPdfOptimize
@@ -366,6 +371,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 OcrTextVisibility | InspectScanCleanupPdfFile => true,
                 ClassifyPageImages => tail.is_empty(),
                 ReadCatalog => pages.is_empty(),
+                ReadViewerSlice => {
+                    after_page == 0 && pages.len() == 1 && pages[0] != 0 && !tail.is_empty()
+                }
                 ReadViewerData => after_page == 0 && pages.is_empty() && !tail.is_empty(),
                 GetPageGeometry => pages.len() == 1 && tail.is_empty(),
                 ReadPageDisplayList => {
@@ -378,6 +386,24 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         let len = self.source_len(0)?;
         match operation {
+            ReadViewerSlice => {
+                // The slice is the reply, never a host file. Stream bodies must pass
+                // through the same bounded writer as their dictionaries and xref.
+                // Reserve the 8-byte BYTES_HEADER in the bounded writer so the slice
+                // is framed in place without a second full-sized WASM allocation.
+                let mut input = self.source(0);
+                input.copy_to_host_sink = false;
+                finish_framed_bytes(
+                    RESPONSE_VIEWER_SLICE,
+                    crate::pdf_source::read_viewer_slice_with_prefix(
+                        input,
+                        len,
+                        pages[0],
+                        tail,
+                        BYTES_HEADER.bytes,
+                    )?,
+                )
+            }
             ReadViewerData => encode_bytes(
                 RESPONSE_JSON,
                 crate::pdf_source::read_viewer_data(self.source(0), len, tail)?,

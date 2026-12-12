@@ -79,12 +79,12 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
     beforeAll(async () => {
         s2Buffer = readFileSync(resolve(process.cwd(), 'tests/fixtures/pdf-text/s2-crop-boundary.pdf'));
         const pdfjsLegacy = await import('pdfjs-dist/legacy/build/pdf.mjs');
-        const {createPdfjsNodeDocumentOptions} = await import('@electron/features/search/pdfjsPageTexts');
-        const {readPdfjsPageText} = await import('@pdf-core/pdfjsPageText');
+        const {createPdfjsNodeDocumentOptions} = await import('@tests/helpers/pdfjsNodeOracleOptions');
+        const {readPdfPageText} = await import('@pdf-core/pdfPageText');
         const {findPdfSearchMatches} = await import('@pdf-core/pdfSearchAlgorithms');
         const {buildPdfSearchExcerpt} = await import('@pdf-core/pdfSearchCore');
         const {createSearchPageWordIndex, collectSearchMatchWordsFromIndex} = await import('@pdf-core/collectSearchMatchWords');
-        const {getPdfjsPageViewBox} = await import('@pdf-core/pdfjsTextGeometry');
+        const {getPdfPageViewBox} = await import('@pdf-core/pdfTextGeometry');
         const {SEARCH_EXCERPT_CONTEXT_CHARS} = await import('@contracts/search');
 
         desktopReferences = [];
@@ -100,9 +100,9 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
                 ['VISIBLE_275', 2],
             ] as const) {
                 const desktopPage = await desktopDoc.getPage(pageNumber);
-                const desktopData = await readPdfjsPageText(desktopPage as unknown as Parameters<typeof readPdfjsPageText>[0], {
+                const desktopData = await readPdfPageText(desktopPage as unknown as Parameters<typeof readPdfPageText>[0], {
                     purpose: 'visible-search',
-                    ops: pdfjsLegacy.OPS,
+                    includeWordBoxes: true,
                 });
                 expect(desktopData.status).toBe('available');
                 if (desktopData.status !== 'available') {
@@ -116,7 +116,7 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
                 const attachedWords = wordIndex
                     ? collectSearchMatchWordsFromIndex(wordIndex, match.startOffset, match.endOffset)
                     : undefined;
-                const pageBox = getPdfjsPageViewBox(desktopPage);
+                const pageBox = getPdfPageViewBox(desktopPage);
                 desktopReferences.push({
                     query,
                     pageNumber,

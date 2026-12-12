@@ -17,6 +17,62 @@ pub(crate) mod images;
 pub(crate) const MAX_FORM_DEPTH: usize = 12;
 pub(crate) const MAX_CONTENT_BYTES: usize = 512 * 1024;
 
+/// Returns `true` when the page carries a `/Group` entry that cannot be painted
+/// faithfully by the flat Canvas2D display list.
+///
+/// Admits absent `/Group`, `/Group null`, and ordinary non-knockout page
+/// transparency groups (`/S /Transparency`, optional `/Type /Group`, optional
+/// `/CS` absent/`null`/`/DeviceRGB`/`[/DeviceRGB]`, optional boolean `/I`,
+/// optional `/K` absent/`null`/`false`, and no unknown keys). Unsupported groups
+/// stay on the Rust tile fallback.
+pub(crate) fn page_group_is_unsupported(doc: &Document, page: &Dictionary) -> bool {
+    let Ok(raw_group) = page.get(b"Group") else {
+        return false;
+    };
+    let Ok(resolved_group) = doc.resolved(raw_group) else {
+        return true;
+    };
+    let group = match resolved_group {
+        Object::Null => return false,
+        Object::Dictionary(dict) => dict,
+        _ => return true,
+    };
+    let mut has_transparency_subtype = false;
+    for (key, raw_val) in group {
+        let Ok(val) = doc.resolved(raw_val) else {
+            return true;
+        };
+        let ok = match key.as_slice() {
+            b"Type" => {
+                matches!(val, Object::Null) || val.as_name().ok() == Some(b"Group".as_slice())
+            }
+            b"S" => {
+                let is_trans = val.as_name().ok() == Some(b"Transparency".as_slice());
+                if is_trans {
+                    has_transparency_subtype = true;
+                }
+                is_trans
+            }
+            b"CS" => match val {
+                Object::Null => true,
+                Object::Name(name) => name.as_slice() == b"DeviceRGB",
+                Object::Array(items) if items.len() == 1 => {
+                    doc.resolved(&items[0]).ok().and_then(|o| o.as_name().ok())
+                        == Some(b"DeviceRGB".as_slice())
+                }
+                _ => false,
+            },
+            b"I" => matches!(val, Object::Null | Object::Boolean(_)),
+            b"K" => matches!(val, Object::Null | Object::Boolean(false)),
+            _ => false,
+        };
+        if !ok {
+            return true;
+        }
+    }
+    !has_transparency_subtype
+}
+
 /// An empty list is a blank page. Null declines the entire page, including
 /// any partial commands compiled before an unsupported operator.
 pub(crate) fn viewer_program<S: ByteSource>(
@@ -155,8 +211,8 @@ impl<'a> Resources<'a> {
         &self,
         doc: &Document,
         name: &[u8],
-    ) -> std::result::Result<(), &'static str> {
-        images::validate_identity_ext_g_state(doc, &self.scope, name)
+    ) -> std::result::Result<crate::viewer_paths::ExtGStateUpdate, &'static str> {
+        images::parse_ext_g_state(doc, &self.scope, name)
     }
 }
 

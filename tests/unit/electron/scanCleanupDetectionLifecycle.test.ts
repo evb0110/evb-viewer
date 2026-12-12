@@ -1830,13 +1830,12 @@ describe('scanCleanupDetectionLifecycleTest', () => {
         await writeFile(toolPath, 'tool');
         try {
             const baseRaster = {
-                recipeVersion: 2 as const,
+                recipeVersion: 3 as const,
                 policyVersion: 2 as const,
                 rasterProtocolVersion: 1 as const,
-                pdfjsVersion: '5.5.207',
-                pdfjsAssetDigest: 'a'.repeat(64),
                 rasterHostBundleDigest: 'b'.repeat(64),
                 pageOpsWasmSha256: 'c'.repeat(64),
+                tileWasmSha256: 'e'.repeat(64),
                 paintPolicy: {
                     intent: 'display' as const,
                     annotations: 'disable' as const,
@@ -1866,7 +1865,16 @@ describe('scanCleanupDetectionLifecycleTest', () => {
                     },
                 },
             });
+            const keyTileChanged = await createScanCleanupDetectionCacheKey(pdfPath, detectionRequest.options, {
+                scanCleanupEngineIdentity,
+                pdfPageOpsBinaryPath: toolPath,
+                rasterIdentity: {
+                    ...baseRaster,
+                    tileWasmSha256: 'f'.repeat(64),
+                },
+            });
             expect(keyA.key).not.toBe(keyB.key);
+            expect(keyA.key).not.toBe(keyTileChanged.key);
             await writeScanCleanupDetectionCache(cacheDir, keyA, [
                 {
                     pageNumber: requirePageNumber(1),

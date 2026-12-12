@@ -42,7 +42,7 @@ import {
     type IResolvedPdfOptimizeSettings,
     type TRasterPageEncoding,
 } from '@pdf-core/pdfOptimization';
-import {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
+import {AnnotationMode} from '@app/types/pdfDocument';
 import {browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
 import {createBrowserStoreStagedArtifact} from '@app/platform/browser/browserStagedArtifact';
 import {
@@ -65,7 +65,7 @@ import {
     sha256PdfSourceFile,
     type TAppendedPdfRevision,
 } from '@app/platform/browser-api/browserPageOpsCore';
-import {loadBrowserPdfjsDocument} from '@app/platform/browser-api/loadBrowserPdfjsDocument';
+import {loadBrowserPdfDocument} from '@app/platform/browser-api/loadBrowserPdfDocument';
 import {buildBrowserByteLimitError} from '@app/platform/browser-api/browserPlatformHelpers';
 import {buildPdfSaveTypes} from '@app/platform/browser-api/browserFileAccepts';
 import {ensurePdfExtension, getOptimizedPdfName} from '@app/platform/browser-api/browserFileName';
@@ -423,7 +423,7 @@ async function replaceScanPages(
         current = appended.blob;
         replacedPages.push(...appended.result.report.pages.filter((page) => page.outcome === 'replaced').map((page) => page.pageNumber));
     };
-    const pdf = await loadBrowserPdfjsDocument(source, {signal: run.signal});
+    const pdf = await loadBrowserPdfDocument(source, {signal: run.signal});
     try {
         pageCount = pdf.numPages;
         run.pages.total = pageCount;
@@ -1089,7 +1089,7 @@ export async function captureBrowserPdfOptimizeDraftSample(
     signal: AbortSignal,
 ): Promise<IPdfOptimizeDraftSample | null> {
     const {blob} = await browserDocumentStore.readableRevision(path, {token: revisionToken});
-    const pdf = await loadBrowserPdfjsDocument(blob, {signal});
+    const pdf = await loadBrowserPdfDocument(blob, {signal});
     let sample: IPdfOptimizeDraftSample;
     try {
         if (pageNumber > pdf.numPages) {
@@ -1138,9 +1138,9 @@ export async function renderBrowserOptimizedPdfPreviewPair(
     const candidateBlob = await browserDocumentStore.readableBlob(candidate.stagedRef);
     const documents: IPdfDocument[] = [];
     try {
-        const original = await loadBrowserPdfjsDocument(sourceBlob, {signal});
+        const original = await loadBrowserPdfDocument(sourceBlob, {signal});
         documents.push(original);
-        const optimized = await loadBrowserPdfjsDocument(candidateBlob, {signal});
+        const optimized = await loadBrowserPdfDocument(candidateBlob, {signal});
         documents.push(optimized);
         if (pageNumber > original.numPages || pageNumber > optimized.numPages) {
             return null;

@@ -11,6 +11,13 @@
 
 use super::*;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reference {
+    num: u32,
+    gen: u16,
+}
+
 const PAGE_GEOMETRY_INHERITED_KEYS: &[&[u8]] = &[b"MediaBox", b"CropBox", b"Rotate", b"UserUnit"];
 
 const FONT_SHALLOW_KEYS: &[&[u8]] = &[
@@ -57,14 +64,77 @@ const FONT_FILE_META_KEYS: &[&[u8]] = &[b"Subtype", b"Length1", b"Length2", b"Le
 const MAX_VIEWER_RESOURCE_FORM_DEPTH: usize = 16;
 const MAX_VIEWER_FONT_DEPTH: usize = 8;
 const MAX_VIEWER_CMAP_DEPTH: usize = 4;
+use crate::viewer_text::MAX_RESOURCE_ENTRIES as MAX_VIEWER_TEXT_RESOURCE_ENTRIES;
 
 #[path = "viewer_annotations.rs"]
 mod annotations;
+#[path = "viewer_appearances.rs"]
+mod appearances;
 #[path = "viewer_data.rs"]
 mod data;
+#[path = "viewer_dpi.rs"]
+mod dpi;
+#[path = "viewer_layers.rs"]
+mod layers;
+#[path = "viewer_slice.rs"]
+mod slice;
+#[path = "viewer_stamp.rs"]
+mod stamp;
+#[cfg(test)]
+pub(crate) use appearances::read_viewer_slice;
+pub(crate) use appearances::read_viewer_slice_with_prefix;
 #[path = "viewer_structure.rs"]
 mod structure;
 pub(crate) use data::read_viewer_data;
+
+const MAX_WIDGET_PARENT_DEPTH: usize = 32;
+
+/// A field is inherited from the widget outwards. Parent links are the only
+/// edges needed by both metadata queries and page appearance synthesis.
+fn collect_widget_chain<S: ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    widget_dict: &Dictionary,
+    remaining: &mut usize,
+) -> Result<Option<Vec<Dictionary>>> {
+    let mut chain = vec![widget_dict.clone()];
+    let mut seen = HashSet::new();
+    let mut next_parent = widget_dict
+        .get(b"Parent")
+        .ok()
+        .and_then(|v| v.as_reference().ok());
+
+    for _ in 0..MAX_WIDGET_PARENT_DEPTH {
+        let Some(parent_id) = next_parent else {
+            return Ok(Some(chain));
+        };
+        if *remaining == 0 {
+            return Ok(None);
+        }
+        *remaining -= 1;
+        let resolved_id = target.resolve_object_id(parent_id)?;
+        if !seen.insert(resolved_id) {
+            return Ok(None);
+        }
+        let Some(Object::Dictionary(parent_dict)) =
+            target.document.objects.get(&resolved_id).cloned()
+        else {
+            return Ok(Some(chain));
+        };
+        if matches!(
+            parent_dict.get(b"Type").and_then(Object::as_name),
+            Ok(b"Page" | b"Pages" | b"Catalog")
+        ) {
+            return Ok(Some(chain));
+        }
+        next_parent = parent_dict
+            .get(b"Parent")
+            .ok()
+            .and_then(|v| v.as_reference().ok());
+        chain.push(parent_dict);
+    }
+
+    Ok(next_parent.is_none().then_some(chain))
+}
 
 pub(crate) fn has_annotations(doc: &Document, page: &Dictionary) -> bool {
     page.get(b"Annots")
@@ -77,14 +147,16 @@ pub(crate) fn has_annotations(doc: &Document, page: &Dictionary) -> bool {
 
 /// The display list must include every visible appearance or decline the page.
 pub(crate) fn viewer_page_needs_appearance(doc: &Document, page: &Dictionary) -> bool {
-    page.has(b"Group") || has_annotations(doc, page)
+    crate::scan_cleanup_pdf::viewer::page_group_is_unsupported(doc, page)
+        || has_annotations(doc, page)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PageRead {
+enum PageRead<'a> {
     Geometry,
-    Text,
+    Text { annotations: bool },
     Paint,
+    Image(&'a [u8]),
 }
 
 fn viewer_index<S: ByteSource + ?Sized>(bytes: &S, len: u64) -> Result<(Reader<'_, S>, XrefIndex)> {
@@ -121,11 +193,44 @@ pub(crate) fn load_viewer_page_source<S: ByteSource>(
     read_page(bytes, len, page_number, PageRead::Paint)
 }
 
+/// Loads only the minimal metadata required by `OP_DECODE_PAGE_IMAGE_FILE`
+/// (op 53): the requested page's tree branch, catalog `/OutputIntents`, and
+/// the single `/Resources` -> Form -> Image chain named by `resource_path`.
+/// Skips `/Contents`, `/Font`, `/ExtGState`, `/Properties`, `/OCProperties`,
+/// page geometry inheritance, and sibling `/XObject` resources.
+pub(crate) fn load_viewer_image_source<S: ByteSource>(
+    bytes: S,
+    len: u64,
+    page_number: u32,
+    resource_path: &[u8],
+) -> Result<(SourcePdf<S>, ObjectId)> {
+    read_page(bytes, len, page_number, PageRead::Image(resource_path))
+}
+
+/// Sparsely loads the requested 1-based `page_number` for text extraction,
+/// optionally loading visible annotation `/AP /N` metadata and resources while
+/// keeping all stream bodies as unread byte-range skeletons.
+fn load_viewer_page_text_source<S: ByteSource>(
+    bytes: S,
+    len: u64,
+    page_number: u32,
+    include_annotation_text: bool,
+) -> Result<(SourcePdf<S>, ObjectId)> {
+    read_page(
+        bytes,
+        len,
+        page_number,
+        PageRead::Text {
+            annotations: include_annotation_text,
+        },
+    )
+}
+
 fn read_page<S: ByteSource>(
     bytes: S,
     len: u64,
     page_number: u32,
-    purpose: PageRead,
+    purpose: PageRead<'_>,
 ) -> Result<(SourcePdf<S>, ObjectId)> {
     #[cfg(test)]
     SOURCE_PDF_OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
@@ -152,35 +257,61 @@ fn read_page<S: ByteSource>(
 
         let resolved_page_id = target.resolve_object_id(verified_page_id)?;
         // Read just the array, never the referenced annotation dictionaries.
-        if let Ok(Object::Reference(id)) = target
-            .document
-            .get_dictionary(resolved_page_id)?
-            .get(b"Annots")
+        if !matches!(purpose, PageRead::Text { annotations: false }) {
+            if let Ok(Object::Reference(id)) = target
+                .document
+                .get_dictionary(resolved_page_id)?
+                .get(b"Annots")
+            {
+                target.resolve_object_id(*id)?;
+            }
+        }
+        let checks_appearance = matches!(purpose, PageRead::Paint | PageRead::Image(_));
+        if checks_appearance
+            && !has_annotations(
+                &target.document,
+                target.document.get_dictionary(resolved_page_id)?,
+            )
         {
-            target.resolve_object_id(*id)?;
+            if let Ok(group_obj) = target
+                .document
+                .get_dictionary(resolved_page_id)?
+                .get(b"Group")
+                .cloned()
+            {
+                if let Some(Object::Dictionary(group)) = target.try_resolve_object(group_obj)? {
+                    target.load_dict_keys_shallow(&group, &[b"Type", b"S", b"CS", b"I", b"K"])?;
+                }
+            }
         }
 
-        let declined = purpose == PageRead::Paint
+        let declined = checks_appearance
             && viewer_page_needs_appearance(
                 &target.document,
                 target.document.get_dictionary(resolved_page_id)?,
             );
         if !declined {
-            for branch_id in ancestors
-                .iter()
-                .copied()
-                .chain(std::iter::once(resolved_page_id))
-            {
-                let resolved_branch_id = target.resolve_object_id(branch_id)?;
-                target.load_direct_keys(resolved_branch_id, PAGE_GEOMETRY_INHERITED_KEYS)?;
+            if !matches!(purpose, PageRead::Image(_)) {
+                for branch_id in ancestors
+                    .iter()
+                    .copied()
+                    .chain(std::iter::once(resolved_page_id))
+                {
+                    let resolved_branch_id = target.resolve_object_id(branch_id)?;
+                    target.load_direct_keys(resolved_branch_id, PAGE_GEOMETRY_INHERITED_KEYS)?;
+                }
             }
             match purpose {
                 PageRead::Geometry => {}
-                PageRead::Text => {
+                PageRead::Text { annotations } => {
                     let catalog = target.document.trailer.get(b"Root")?.as_reference()?;
                     let catalog = target.resolve_object_id(catalog)?;
                     target.load_direct_keys(catalog, &[b"Lang"])?;
-                    target.load_page_contents_and_resources(verified_page_id)?;
+                    target.load_viewer_page_text_objects(
+                        resolved_page_id,
+                        &ancestors,
+                        annotations,
+                    )?;
                 }
                 PageRead::Paint => {
                     target.load_output_intents()?;
@@ -197,6 +328,14 @@ fn read_page<S: ByteSource>(
                     }
                     target.load_page_for_scan_cleanup(verified_page_id)?;
                     target.load_viewer_page_fonts(resolved_page_id, &ancestors)?;
+                }
+                PageRead::Image(resource_path) => {
+                    target.load_output_intents()?;
+                    target.load_viewer_image_resource_path(
+                        resolved_page_id,
+                        &ancestors,
+                        resource_path,
+                    )?;
                 }
             }
         }
@@ -219,9 +358,30 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
                 return Err("PDF page tree contains a reference cycle".into());
             }
             self.ensure_object(current_id)?;
-            match self.document.objects.get(&current_id) {
+            match self.document.objects.get_mut(&current_id) {
                 Some(Object::Reference(next_id)) => current_id = *next_id,
-                Some(Object::Dictionary(dict)) => return Ok((current_id, dict.clone())),
+                Some(Object::Dictionary(dict)) => {
+                    // Some producers omit /Type. Recover only unambiguous nodes
+                    // in this disposable viewer tree, before both the sparse
+                    // walk and PageTreeResolver inspect it. Never override a
+                    // declared type or relax the writer's page-tree checks.
+                    if matches!(dict.get(b"Type"), Err(_) | Ok(Object::Null)) {
+                        match (dict.has(b"Kids"), dict.has(b"Count")) {
+                            (true, true) => dict.set("Type", "Pages"),
+                            (false, false)
+                                if dict.has(b"Parent")
+                                    && (dict.has(b"Contents")
+                                        || dict.has(b"MediaBox")
+                                        || dict.has(b"Resources")
+                                        || dict.has(b"Annots")) =>
+                            {
+                                dict.set("Type", "Page");
+                            }
+                            _ => {}
+                        }
+                    }
+                    return Ok((current_id, dict.clone()));
+                }
                 Some(_) => {
                     return Err(format!(
                         "PDF object {}R{} is not a dictionary",
@@ -256,7 +416,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
             .get(b"Root")?
             .as_reference()
             .map_err(|_| corrupt("PDF trailer /Root must be an indirect reference"))?;
-        let (_, catalog) = self.load_page_tree_node(root_id)?;
+        let catalog = self.resolve_dict_at(root_id)?;
         let root_pages_id = catalog
             .get(b"Pages")?
             .as_reference()
@@ -466,6 +626,171 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         }
     }
 
+    fn load_viewer_image_resource_path(
+        &mut self,
+        resolved_page_id: ObjectId,
+        ancestors: &[ObjectId],
+        resource_path: &[u8],
+    ) -> Result<()> {
+        // Resolve the nearest non-null inherited `/Resources` along the
+        // page-to-root path, matching `resolve_inherited_object`.
+        let mut current_resources: Option<Dictionary> = None;
+        for node_id in std::iter::once(resolved_page_id).chain(ancestors.iter().copied().rev()) {
+            let resolved_node_id = self.resolve_object_id(node_id)?;
+            let raw_res = match self.document.objects.get(&resolved_node_id) {
+                Some(Object::Dictionary(dict)) => dict.get(b"Resources").ok().cloned(),
+                _ => None,
+            };
+            if let Some(raw_res) = raw_res {
+                match self.try_resolve_object(raw_res)? {
+                    Some(Object::Null) => continue,
+                    Some(Object::Dictionary(dict)) => {
+                        current_resources = Some(dict);
+                        break;
+                    }
+                    _ => return Ok(()),
+                }
+            }
+        }
+        let Some(mut resources) = current_resources else {
+            return Ok(());
+        };
+
+        let mut components = resource_path.split(|&c| c == b'/').peekable();
+        for _ in 0..=crate::scan_cleanup_pdf::viewer::MAX_FORM_DEPTH {
+            let scope_cs = match resources.get(b"ColorSpace").cloned() {
+                Ok(raw_cs) => match self.try_resolve_object(raw_cs)? {
+                    Some(Object::Dictionary(cs_dict)) => {
+                        self.load_dict_keys_shallow(
+                            &cs_dict,
+                            &[b"DefaultGray", b"DefaultRGB", b"DefaultCMYK"],
+                        )?;
+                        Some(cs_dict)
+                    }
+                    _ => None,
+                },
+                Err(_) => None,
+            };
+
+            let Some(name) = components.next() else {
+                return Ok(());
+            };
+            if name.is_empty() {
+                return Ok(());
+            }
+            let Ok(xobjects_raw) = resources.get(b"XObject").cloned() else {
+                return Ok(());
+            };
+            let Some(Object::Dictionary(xobjects)) = self.try_resolve_object(xobjects_raw)? else {
+                return Ok(());
+            };
+            let Ok(entry) = xobjects.get(name).cloned() else {
+                return Ok(());
+            };
+            let Some(Object::Stream(stream)) = self.try_resolve_object(entry)? else {
+                return Ok(());
+            };
+            let subtype = match stream.dict.get(b"Subtype").cloned() {
+                Ok(raw) => match self.try_resolve_object(raw)? {
+                    Some(Object::Name(n)) => Some(n),
+                    _ => None,
+                },
+                Err(_) => None,
+            };
+
+            if components.peek().is_some() {
+                if subtype.as_deref() != Some(b"Form") {
+                    return Ok(());
+                }
+                let Ok(child_res) = stream.dict.get(b"Resources").cloned() else {
+                    return Ok(());
+                };
+                match self.try_resolve_object(child_res)? {
+                    Some(Object::Dictionary(dict)) => resources = dict,
+                    _ => return Ok(()),
+                }
+            } else {
+                self.load_viewer_target_image_dict(&stream.dict, scope_cs.as_ref(), true)?;
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    fn load_viewer_color_space_for_image(
+        &mut self,
+        raw: &Object,
+        scope_cs: Option<&Dictionary>,
+        depth: u8,
+        allow_indexed: bool,
+    ) -> Result<()> {
+        if depth > 2 {
+            return Ok(());
+        }
+        self.load_value_shallow_refs(raw)?;
+        let Some(resolved) = self.try_resolve_object(raw.clone())? else {
+            return Ok(());
+        };
+        match resolved {
+            Object::Name(name) if depth < 2 => {
+                if !matches!(
+                    name.as_slice(),
+                    b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK"
+                ) {
+                    if let Some(named_cs) = scope_cs.and_then(|cs| cs.get(&name).ok()).cloned() {
+                        self.load_viewer_color_space_for_image(
+                            &named_cs,
+                            scope_cs,
+                            depth + 1,
+                            allow_indexed,
+                        )?;
+                    }
+                }
+            }
+            Object::Array(values) if allow_indexed && values.len() == 4 => {
+                let is_indexed = self
+                    .try_resolve_object(values[0].clone())?
+                    .is_some_and(|o| matches!(o, Object::Name(n) if n == b"Indexed" || n == b"I"));
+                if is_indexed {
+                    self.load_viewer_color_space_for_image(&values[1], scope_cs, 1, false)?;
+                    if let Some(Object::Stream(lookup_stream)) =
+                        self.try_resolve_object(values[3].clone())?
+                    {
+                        self.load_stream_filters_for_scan_cleanup(&lookup_stream.dict)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn load_viewer_target_image_dict(
+        &mut self,
+        dict: &Dictionary,
+        scope_cs: Option<&Dictionary>,
+        follow_smask: bool,
+    ) -> Result<()> {
+        self.load_image_dict_for_scan_cleanup(dict, false)?;
+        self.load_dict_keys_shallow(dict, &[b"Mask", b"Alternates", b"OPI", b"SMask"])?;
+        if let Some(raw_cs) = dict
+            .get(b"ColorSpace")
+            .ok()
+            .or_else(|| dict.get(b"CS").ok())
+            .cloned()
+        {
+            self.load_viewer_color_space_for_image(&raw_cs, scope_cs, 0, true)?;
+        }
+        if follow_smask {
+            if let Ok(raw_smask) = dict.get(b"SMask").cloned() {
+                if let Some(Object::Stream(mask_stream)) = self.try_resolve_object(raw_smask)? {
+                    self.load_viewer_target_image_dict(&mask_stream.dict, None, false)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn load_viewer_page_fonts(
         &mut self,
         resolved_page_id: ObjectId,
@@ -563,6 +888,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
                         font_entry,
                         visited_fonts,
                         visited_descriptors,
+                        true,
                         0,
                     )?;
                 }
@@ -683,6 +1009,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         font_obj: Object,
         visited_fonts: &mut HashSet<ObjectId>,
         visited_descriptors: &mut HashSet<ObjectId>,
+        load_font_programs: bool,
         depth: usize,
     ) -> Result<()> {
         if depth > MAX_VIEWER_FONT_DEPTH {
@@ -722,9 +1049,11 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
             }
         }
 
-        if let Ok(cid_to_gid_obj) = font_dict.get(b"CIDToGIDMap").cloned() {
-            if let Some(Object::Stream(map_stream)) = self.try_resolve_object(cid_to_gid_obj)? {
-                self.load_stream_filters_for_scan_cleanup(&map_stream.dict)?;
+        if load_font_programs {
+            if let Ok(cid_to_gid_obj) = font_dict.get(b"CIDToGIDMap").cloned() {
+                if let Some(Object::Stream(map_stream)) = self.try_resolve_object(cid_to_gid_obj)? {
+                    self.load_stream_filters_for_scan_cleanup(&map_stream.dict)?;
+                }
             }
         }
 
@@ -739,13 +1068,15 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
                     self.try_resolve_object(descriptor_obj)?
                 {
                     self.load_dict_keys_shallow(&descriptor, FONT_DESCRIPTOR_KEYS)?;
-                    for &font_file_key in FONT_FILE_KEYS {
-                        if let Ok(file_obj) = descriptor.get(font_file_key).cloned() {
-                            if let Some(Object::Stream(stream)) =
-                                self.try_resolve_object(file_obj)?
-                            {
-                                self.load_dict_keys_shallow(&stream.dict, FONT_FILE_META_KEYS)?;
-                                self.load_stream_filters_for_scan_cleanup(&stream.dict)?;
+                    if load_font_programs {
+                        for &font_file_key in FONT_FILE_KEYS {
+                            if let Ok(file_obj) = descriptor.get(font_file_key).cloned() {
+                                if let Some(Object::Stream(stream)) =
+                                    self.try_resolve_object(file_obj)?
+                                {
+                                    self.load_dict_keys_shallow(&stream.dict, FONT_FILE_META_KEYS)?;
+                                    self.load_stream_filters_for_scan_cleanup(&stream.dict)?;
+                                }
                             }
                         }
                     }
@@ -760,6 +1091,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
                         descendant,
                         visited_fonts,
                         visited_descriptors,
+                        load_font_programs,
                         depth + 1,
                     )?;
                 }
@@ -767,6 +1099,400 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         }
 
         Ok(())
+    }
+
+    /// Sparsely loads page `/Contents`, the winning inherited `/Resources`
+    /// text subgraph (skipping embedded font programs, Image `/SMask`/`/Mask`/
+    /// `/ColorSpace`/`/ICCBased`, `/Pattern`, `/Shading`, and shadowed ancestor
+    /// `/Resources`), and optionally visible annotation appearance metadata.
+    fn load_viewer_page_text_objects(
+        &mut self,
+        resolved_page_id: ObjectId,
+        ancestors: &[ObjectId],
+        include_annotation_text: bool,
+    ) -> Result<()> {
+        if let Some(raw_contents) = self
+            .document
+            .objects
+            .get(&resolved_page_id)
+            .and_then(|obj| obj.as_dict().ok())
+            .and_then(|dict| dict.get(b"Contents").ok())
+            .cloned()
+        {
+            let mut visited_nodes = 0usize;
+            let mut stream_count = 0usize;
+            let mut active = HashSet::new();
+            self.load_contents_stream_skeletons(
+                raw_contents,
+                &mut active,
+                &mut visited_nodes,
+                &mut stream_count,
+                0,
+            )?;
+        }
+
+        let mut visited_resources = HashSet::new();
+        let mut visited_forms = HashSet::new();
+        let mut visited_fonts = HashSet::new();
+        let mut visited_descriptors = HashSet::new();
+
+        for node_id in std::iter::once(resolved_page_id).chain(ancestors.iter().copied().rev()) {
+            let resolved_node_id = self.resolve_object_id(node_id)?;
+            let raw_res = match self.document.objects.get(&resolved_node_id) {
+                Some(Object::Dictionary(dict)) => dict.get(b"Resources").ok().cloned(),
+                _ => None,
+            };
+            let Some(raw_res) = raw_res else {
+                continue;
+            };
+            match self.try_resolve_object(raw_res.clone())? {
+                Some(Object::Null) => continue,
+                Some(Object::Dictionary(_)) => {
+                    self.load_resources_for_text(
+                        raw_res,
+                        &mut visited_resources,
+                        &mut visited_forms,
+                        &mut visited_fonts,
+                        &mut visited_descriptors,
+                        0,
+                    )?;
+                    break;
+                }
+                _ => break,
+            }
+        }
+
+        if include_annotation_text {
+            self.load_viewer_annotation_text_metadata(
+                resolved_page_id,
+                ancestors,
+                &mut visited_resources,
+                &mut visited_forms,
+                &mut visited_fonts,
+                &mut visited_descriptors,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Sparsely loads visible annotation normal appearance metadata (`/F`, `/Rect`,
+    /// `/AS`, active `/AP /N` stream header/bbox/matrix/filters, and its
+    /// `/Resources` text subgraph) without reading stream body bytes,
+    /// `Hidden`/`NoView` appearances, unselected `/AP /N` states, `/R`/`/D`
+    /// appearances, or unrelated pages.
+    fn load_viewer_annotation_text_metadata(
+        &mut self,
+        resolved_page_id: ObjectId,
+        ancestors: &[ObjectId],
+        visited_resources: &mut HashSet<ObjectId>,
+        visited_forms: &mut HashSet<ObjectId>,
+        visited_fonts: &mut HashSet<ObjectId>,
+        visited_descriptors: &mut HashSet<ObjectId>,
+    ) -> Result<()> {
+        let mut annots_obj = None;
+        for node_id in std::iter::once(resolved_page_id).chain(ancestors.iter().rev().copied()) {
+            let resolved_node = self.resolve_object_id(node_id)?;
+            if let Some(Object::Dictionary(dict)) = self.document.objects.get(&resolved_node) {
+                if let Ok(raw) = dict.get(b"Annots").cloned() {
+                    annots_obj = Some(raw);
+                    break;
+                }
+            }
+        }
+        let Some(annots_obj) = annots_obj else {
+            return Ok(());
+        };
+        let Some(Object::Array(annots)) = self.try_resolve_object(annots_obj)? else {
+            return Ok(());
+        };
+        if annots.len() > crate::viewer_text::MAX_PAGE_ANNOTATIONS {
+            return Ok(());
+        }
+
+        let mut loaded_appearances = 0usize;
+
+        for annot_ref in annots {
+            let Some(Object::Dictionary(annot_dict)) = self.try_resolve_object(annot_ref)? else {
+                continue;
+            };
+            propagate_native_error(
+                self.load_dict_keys_shallow(&annot_dict, &[b"F", b"Rect", b"AS"]),
+            )?;
+
+            if !crate::viewer_text::has_visible_rect(&self.document, &annot_dict) {
+                continue;
+            }
+
+            let Ok(raw_ap) = annot_dict.get(b"AP").cloned() else {
+                continue;
+            };
+            let Some(Object::Dictionary(ap_dict)) = self.try_resolve_object(raw_ap)? else {
+                continue;
+            };
+            let Ok(raw_n) = ap_dict.get(b"N").cloned() else {
+                continue;
+            };
+            let (appearance_stream_id, appearance_stream) = match self
+                .try_resolve_object(raw_n.clone())?
+            {
+                Some(Object::Stream(stream)) => (self.try_resolve_ref_id(&raw_n)?, stream),
+                Some(Object::Dictionary(state_dict)) => {
+                    let Ok(raw_as) = annot_dict.get(b"AS").cloned() else {
+                        continue;
+                    };
+                    let Some(Object::Name(state_name)) = self.try_resolve_object(raw_as)? else {
+                        continue;
+                    };
+                    let Ok(raw_state) = state_dict.get(&state_name).cloned() else {
+                        continue;
+                    };
+                    let state_id = self.try_resolve_ref_id(&raw_state)?;
+                    let Some(Object::Stream(stream)) = self.try_resolve_object(raw_state)? else {
+                        continue;
+                    };
+                    (state_id, stream)
+                }
+                _ => continue,
+            };
+
+            loaded_appearances += 1;
+            if loaded_appearances > crate::viewer_text::MAX_ANNOTATION_APPEARANCES {
+                break;
+            }
+            if let Some(id) = appearance_stream_id {
+                visited_forms.insert(id);
+            }
+
+            propagate_native_error(self.load_dict_keys_shallow(
+                &appearance_stream.dict,
+                &[b"BBox", b"Matrix", b"Length"],
+            ))?;
+            propagate_native_error(
+                self.load_stream_filters_for_scan_cleanup(&appearance_stream.dict),
+            )?;
+            if let Ok(res_obj) = appearance_stream.dict.get(b"Resources").cloned() {
+                self.load_resources_for_text(
+                    res_obj,
+                    visited_resources,
+                    visited_forms,
+                    visited_fonts,
+                    visited_descriptors,
+                    0,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn load_resources_for_text(
+        &mut self,
+        resources_obj: Object,
+        visited_resources: &mut HashSet<ObjectId>,
+        visited_forms: &mut HashSet<ObjectId>,
+        visited_fonts: &mut HashSet<ObjectId>,
+        visited_descriptors: &mut HashSet<ObjectId>,
+        depth: usize,
+    ) -> Result<()> {
+        if depth > MAX_VIEWER_RESOURCE_FORM_DEPTH {
+            return Ok(());
+        }
+        if let Some(res_id) = self.try_resolve_ref_id(&resources_obj)? {
+            if !visited_resources.insert(res_id) {
+                return Ok(());
+            }
+        }
+        let Some(Object::Dictionary(resources)) = self.try_resolve_object(resources_obj)? else {
+            return Ok(());
+        };
+        if let Ok(fonts_obj) = resources.get(b"Font").cloned() {
+            if let Some(Object::Dictionary(fonts)) = self.try_resolve_object(fonts_obj)? {
+                if fonts.len() <= MAX_VIEWER_TEXT_RESOURCE_ENTRIES {
+                    for (_, font_entry) in fonts {
+                        self.load_font_dict_for_viewer(
+                            font_entry,
+                            visited_fonts,
+                            visited_descriptors,
+                            false,
+                            0,
+                        )?;
+                    }
+                }
+            }
+        }
+        if let Ok(ext_g_state_obj) = resources.get(b"ExtGState").cloned() {
+            if let Some(Object::Dictionary(states)) = self.try_resolve_object(ext_g_state_obj)? {
+                if states.len() <= MAX_VIEWER_TEXT_RESOURCE_ENTRIES {
+                    for (_, entry) in states {
+                        let Some(Object::Dictionary(state_dict)) =
+                            self.try_resolve_object(entry)?
+                        else {
+                            continue;
+                        };
+                        if let Ok(font_obj) = state_dict.get(b"Font").cloned() {
+                            propagate_native_error(
+                                self.load_dict_keys_shallow(&state_dict, &[b"Font"]),
+                            )?;
+                            if let Some(Object::Array(items)) = self.try_resolve_object(font_obj)? {
+                                if let Some(font_entry) = items.into_iter().next() {
+                                    self.load_font_dict_for_viewer(
+                                        font_entry,
+                                        visited_fonts,
+                                        visited_descriptors,
+                                        false,
+                                        0,
+                                    )?;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(props_obj) = resources.get(b"Properties").cloned() {
+            if let Some(Object::Dictionary(props)) = self.try_resolve_object(props_obj)? {
+                if props.len() <= MAX_VIEWER_TEXT_RESOURCE_ENTRIES {
+                    for (_, entry) in props {
+                        if let Some(Object::Dictionary(prop_dict)) =
+                            self.try_resolve_object(entry)?
+                        {
+                            propagate_native_error(
+                                self.load_dict_keys_shallow(&prop_dict, &[b"MCID", b"ActualText"]),
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(xobjects_obj) = resources.get(b"XObject").cloned() {
+            if let Some(Object::Dictionary(xobjects)) = self.try_resolve_object(xobjects_obj)? {
+                if xobjects.len() <= MAX_VIEWER_TEXT_RESOURCE_ENTRIES {
+                    for (_, entry) in xobjects {
+                        let form_id = self.try_resolve_ref_id(&entry)?;
+                        let Some(Object::Stream(stream)) = self.try_resolve_object(entry)? else {
+                            continue;
+                        };
+                        let is_form = match stream.dict.get(b"Subtype").cloned() {
+                            Ok(raw) => matches!(
+                                self.try_resolve_object(raw)?,
+                                Some(Object::Name(name)) if name == b"Form"
+                            ),
+                            Err(_) => false,
+                        };
+                        if !is_form {
+                            continue;
+                        }
+                        if let Some(id) = form_id {
+                            if !visited_forms.insert(id) {
+                                continue;
+                            }
+                        }
+                        propagate_native_error(self.load_dict_keys_shallow(
+                            &stream.dict,
+                            &[b"BBox", b"Matrix", b"Length"],
+                        ))?;
+                        propagate_native_error(
+                            self.load_stream_filters_for_scan_cleanup(&stream.dict),
+                        )?;
+                        if let Ok(child_res) = stream.dict.get(b"Resources").cloned() {
+                            self.load_resources_for_text(
+                                child_res,
+                                visited_resources,
+                                visited_forms,
+                                visited_fonts,
+                                visited_descriptors,
+                                depth + 1,
+                            )?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Sparsely loads only the metadata needed to run bounded link-caption text
+    /// intersection on `resolved_page_id`: inherited page geometry boxes,
+    /// `/Contents` stream skeletons (filters + `/Length`, never stream bytes),
+    /// and the effective `/Resources` text subgraph (fonts, Form XObjects,
+    /// `ExtGState /Font`, `Properties`). Never loads `/AP`, `/EF`, unrelated
+    /// image stream payloads, or other pages.
+    fn load_viewer_page_link_text_metadata(
+        &mut self,
+        resolved_page_id: ObjectId,
+        ancestors: &[ObjectId],
+    ) -> Result<()> {
+        for branch_id in ancestors
+            .iter()
+            .copied()
+            .chain(std::iter::once(resolved_page_id))
+        {
+            let resolved_branch_id = self.resolve_object_id(branch_id)?;
+            self.load_direct_keys(resolved_branch_id, PAGE_GEOMETRY_INHERITED_KEYS)?;
+        }
+
+        self.load_viewer_page_text_objects(resolved_page_id, ancestors, false)
+    }
+
+    fn load_contents_stream_skeletons(
+        &mut self,
+        raw: Object,
+        active: &mut HashSet<ObjectId>,
+        visited_nodes: &mut usize,
+        stream_count: &mut usize,
+        depth: usize,
+    ) -> Result<()> {
+        const MAX_CONTENTS_NESTING: usize = 4;
+        const MAX_CONTENTS_STREAMS: usize = 1_024;
+        const MAX_CONTENTS_NODES: usize = 4_096;
+
+        if depth > MAX_CONTENTS_NESTING {
+            return Ok(());
+        }
+        *visited_nodes = visited_nodes.saturating_add(1);
+        if *visited_nodes > MAX_CONTENTS_NODES {
+            return Ok(());
+        }
+        let ref_id = self.try_resolve_ref_id(&raw)?;
+        if let Some(id) = ref_id {
+            if !active.insert(id) {
+                return Ok(());
+            }
+        }
+        let result = match self.try_resolve_object(raw)? {
+            Some(Object::Stream(stream)) => {
+                *stream_count = stream_count.saturating_add(1);
+                if *stream_count <= MAX_CONTENTS_STREAMS {
+                    propagate_native_error(
+                        self.load_dict_keys_shallow(&stream.dict, &[b"Length"]),
+                    )?;
+                    propagate_native_error(
+                        self.load_stream_filters_for_scan_cleanup(&stream.dict),
+                    )?;
+                }
+                Ok(())
+            }
+            Some(Object::Array(children)) => {
+                for child in children {
+                    if *stream_count >= MAX_CONTENTS_STREAMS || *visited_nodes >= MAX_CONTENTS_NODES
+                    {
+                        break;
+                    }
+                    self.load_contents_stream_skeletons(
+                        child,
+                        active,
+                        visited_nodes,
+                        stream_count,
+                        depth + 1,
+                    )?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        };
+        if let Some(id) = ref_id {
+            active.remove(&id);
+        }
+        result
     }
 }
 
@@ -1504,6 +2230,7 @@ mod viewer_source {
             "Type" => "Group",
             "S" => "Transparency",
             "CS" => "DeviceRGB",
+            "K" => true,
         });
         let p2 = doc.add_object(dictionary! {
             "Type" => "Page",
@@ -1575,11 +2302,11 @@ mod viewer_source {
         assert!(!s1.document.objects.contains_key(&output_intent));
         assert!(!s1.document.objects.contains_key(&oc_props));
 
-        // Page 2 (/Group): key preserved, heavy objects skipped.
+        // Page 2 (unsupported knockout /Group): group dict inspected, heavy objects skipped.
         let (s2, id2) = load_viewer_page_source(&bytes[..], len, 2).unwrap();
         assert_eq!(id2, p2);
         assert!(s2.document.get_dictionary(id2).unwrap().has(b"Group"));
-        assert!(!s2.document.objects.contains_key(&p2_group));
+        assert!(s2.document.objects.contains_key(&p2_group));
         assert!(!s2.document.objects.contains_key(&p2_content));
         assert!(!s2.document.objects.contains_key(&p2_resources));
         assert!(!s2.document.objects.contains_key(&p2_font));
@@ -2092,6 +2819,898 @@ mod viewer_source {
         assert!(
             !recording.overlaps(objstm_a_start, objstm_a_end),
             "ObjStm A [{objstm_a_start}..{objstm_a_end}] for distant pages must never be read"
+        );
+    }
+
+    #[test]
+    fn viewer_text_annotation_metadata_loads_only_visible_active_appearances_sparsely() {
+        let mut doc = Document::with_version("1.7");
+        let root_pages_id = doc.new_object_id();
+
+        let page_font = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+            "Encoding" => "WinAnsiEncoding",
+        });
+        let cmap_bytes = b"begincmap\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n1 beginbfrange <0000> <FFFF> <0000> endbfrange\nendcmap";
+        let mut cmap_stream = Stream::new(dictionary! {}, cmap_bytes.to_vec());
+        let _ = cmap_stream.compress();
+        let cmap_id = doc.add_object(cmap_stream);
+        let cid_font = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "CIDFontType2",
+            "BaseFont" => "AnnotCID",
+            "DW" => 600,
+        });
+        let annot_font = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type0",
+            "BaseFont" => "AnnotCID",
+            "Encoding" => "Identity-H",
+            "DescendantFonts" => vec![cid_font.into()],
+            "ToUnicode" => cmap_id,
+        });
+
+        let mut nested_form = Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 100.into(), 20.into()],
+            },
+            b"BT /FA 10 Tf 0 4 Td <0046006D> Tj ET".to_vec(),
+        );
+        let _ = nested_form.compress();
+        let nested_form_id = doc.add_object(nested_form);
+
+        let mut active_yes_stream = Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 120.into(), 24.into()],
+                "Resources" => dictionary! {
+                    "Font" => dictionary! { "FA" => annot_font },
+                    "XObject" => dictionary! { "Sub" => nested_form_id },
+                },
+            },
+            b"BT /FA 12 Tf 4 6 Td <005900650073> Tj ET /Sub Do".to_vec(),
+        );
+        let _ = active_yes_stream.compress();
+        let active_yes_id = doc.add_object(active_yes_stream);
+
+        let padded_marker = |marker: &[u8], trailing: usize| {
+            let mut buf = vec![b' '; 8192];
+            buf[0..2].copy_from_slice(b"% ");
+            buf.extend_from_slice(marker);
+            buf.extend_from_slice(&vec![b' '; trailing]);
+            buf
+        };
+
+        let unused_off_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 120.into(), 24.into()],
+            },
+            padded_marker(b"UNUSED_OFF_STATE_MARKER_", 4096),
+        ));
+
+        let rollover_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 120.into(), 24.into()],
+            },
+            padded_marker(b"UNUSED_ROLLOVER_MARKER_", 4096),
+        ));
+
+        let visible_widget_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Widget",
+            "F" => 4,
+            "Rect" => vec![72.into(), 600.into(), 192.into(), 624.into()],
+            "AS" => "Yes",
+            "AP" => dictionary! {
+                "N" => dictionary! {
+                    "Yes" => active_yes_id,
+                    "Off" => unused_off_id,
+                },
+                "R" => rollover_id,
+            },
+        });
+
+        let hidden_ap_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 100.into(), 20.into()],
+            },
+            padded_marker(b"HIDDEN_AP_MARKER_", 4096),
+        ));
+        let hidden_annot_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "FreeText",
+            "F" => 2, // Hidden
+            "Rect" => vec![72.into(), 550.into(), 172.into(), 570.into()],
+            "AP" => dictionary! { "N" => hidden_ap_id },
+        });
+        let noview_annot_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "FreeText",
+            "F" => 36, // Print | NoView
+            "Rect" => vec![72.into(), 500.into(), 172.into(), 520.into()],
+            "AP" => dictionary! { "N" => hidden_ap_id },
+        });
+
+        let mut page1_content = Stream::new(
+            dictionary! {},
+            b"BT /F1 12 Tf 72 720 Td (PageOne) Tj ET".to_vec(),
+        );
+        let _ = page1_content.compress();
+        let page1_content_id = doc.add_object(page1_content);
+        let page1_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => root_pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => page_font } },
+            "Contents" => page1_content_id,
+            "Annots" => vec![visible_widget_id.into(), hidden_annot_id.into(), noview_annot_id.into()],
+        });
+
+        // 80 KiB trailing padding keeps all unread markers well before the
+        // 64 KiB `TAIL_BYTES` startxref read window.
+        let distant_content_id = doc.add_object(Stream::new(
+            dictionary! {},
+            padded_marker(b"DISTANT_PAGE_MARKER_", 80 * 1024),
+        ));
+        let page2_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => root_pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => page_font } },
+            "Contents" => distant_content_id,
+        });
+
+        doc.set_object(
+            root_pages_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page1_id.into(), page2_id.into()],
+                "Count" => 2,
+            },
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => root_pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let bytes = save_pdf(&mut doc);
+
+        let unused_off_pos = find_subslice(&bytes, b"UNUSED_OFF_STATE_MARKER_").unwrap() as u64;
+        let rollover_pos = find_subslice(&bytes, b"UNUSED_ROLLOVER_MARKER_").unwrap() as u64;
+        let hidden_ap_pos = find_subslice(&bytes, b"HIDDEN_AP_MARKER_").unwrap() as u64;
+        let distant_pos = find_subslice(&bytes, b"DISTANT_PAGE_MARKER_").unwrap() as u64;
+
+        // Without annotation text, annotation dictionaries are not loaded at all.
+        let rec_no_annot = RecordingSource::new(&bytes);
+        let (pdf_no_annot, resolved_no_annot) =
+            load_viewer_page_text_source(&rec_no_annot, bytes.len() as u64, 1, false).unwrap();
+        assert_eq!(resolved_no_annot, page1_id);
+        assert!(!pdf_no_annot
+            .document
+            .objects
+            .contains_key(&visible_widget_id));
+
+        // With annotation text, only visible active /AP /N metadata is loaded;
+        // stream bodies remain unread skeletons and hidden/unselected/distant data is untouched.
+        let rec = RecordingSource::new(&bytes);
+        let (pdf, resolved_id) =
+            load_viewer_page_text_source(&rec, bytes.len() as u64, 1, true).unwrap();
+        assert_eq!(resolved_id, page1_id);
+        assert!(pdf.document.objects.contains_key(&active_yes_id));
+        assert!(pdf.document.objects.contains_key(&nested_form_id));
+        assert!(pdf.document.objects.contains_key(&cmap_id));
+        assert!(!pdf.document.objects.contains_key(&unused_off_id));
+        assert!(!pdf.document.objects.contains_key(&rollover_id));
+        assert!(!pdf.document.objects.contains_key(&hidden_ap_id));
+        assert!(!pdf.document.objects.contains_key(&distant_content_id));
+        assert!(pdf
+            .document
+            .get_object(page1_content_id)
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .content
+            .is_empty());
+        assert!(pdf
+            .document
+            .get_object(active_yes_id)
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .content
+            .is_empty());
+        assert!(pdf
+            .document
+            .get_object(nested_form_id)
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .content
+            .is_empty());
+        assert!(pdf
+            .document
+            .get_object(cmap_id)
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .content
+            .is_empty());
+
+        let opts = crate::viewer_text::TextOptions {
+            include_marked_content: false,
+            disable_normalization: true,
+            text_box: crate::viewer_text::TextBox::Media,
+            apply_actual_text: true,
+            include_annotation_text: true,
+        };
+        let raw = crate::viewer_text::read_page_text(&pdf, resolved_id, &opts).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        let joined: String = json["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| {
+                let s = e.get("str")?.as_str()?;
+                let eol = e
+                    .get("hasEOL")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                Some(if eol { format!("{s}\n") } else { s.to_string() })
+            })
+            .collect();
+        assert_eq!(joined, "PageOne\nYesFm");
+        assert!(!rec.overlaps(unused_off_pos, unused_off_pos + 24));
+        assert!(!rec.overlaps(rollover_pos, rollover_pos + 23));
+        assert!(!rec.overlaps(hidden_ap_pos, hidden_ap_pos + 17));
+        assert!(!rec.overlaps(distant_pos, distant_pos + 20));
+    }
+
+    #[test]
+    fn viewer_text_real_annotation_fixtures_match_pdfjs_catalog_and_ocr_probe_contract() {
+        let fixtures_root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+        let opts = crate::viewer_text::TextOptions {
+            include_marked_content: false,
+            disable_normalization: true,
+            text_box: crate::viewer_text::TextBox::Media,
+            apply_actual_text: true,
+            include_annotation_text: true,
+        };
+        let expected: &[(&str, u32, &str)] = &[
+            (
+                "electron/generated-text.pdf",
+                1,
+                "Hello Arabic world\nOther\nSome more text\nПервый\nFirst text box\nSecond text box",
+            ),
+            (
+                "electron/interop/stock-pdfjs-save-of-synthetic.pdf",
+                1,
+                "EVB annotation interoperability corpus\nAll annotation dictionaries below use fixed identities and dates.\neditable text box\nhighlight\nsquare shape\nStock-authored annotation editor",
+            ),
+            (
+                "electron/interop/synthetic-annotation-interoperability.pdf",
+                1,
+                "EVB annotation interoperability corpus\nAll annotation dictionaries below use fixed identities and dates.\neditable text box\nhighlight\nsquare shape",
+            ),
+            ("electron/pdf-preservation/forms.pdf", 1, "VISIBLE"),
+            ("electron/pdf-preservation/forms.pdf", 2, "REMOVED-SECRET"),
+            ("electron/pdf-preservation/shared-field.pdf", 1, "SHARED-VALUE"),
+            ("electron/pdf-preservation/shared-field.pdf", 2, "SHARED-VALUE"),
+            ("electron/pdf-preservation/signed.pdf", 1, ""),
+            ("electron/semtext/short-hebrew.pdf", 1, "הַקְּדֻשָּׁה וְהַטָּהֳרָה"),
+            ("electron/semtext/malformed.pdf", 1, "Foreign text"),
+            ("electron/semtext/asymmetric-frame.pdf", 1, "Asymmetric frame"),
+            ("electron/semtext/compact.pdf", 1, "W"),
+            (
+                "electron/freetext-lifecycle-test.pdf",
+                1,
+                "FreeText Lifecycle Test\nThis PDF contains reachable FreeText and Popup annotations.",
+            ),
+            ("pdf-raster/policy.pdf", 1, ""),
+            ("pdf-raster/signed-crop.pdf", 1, ""),
+        ];
+
+        for &(rel, page_no, want_text) in expected {
+            let bytes = std::fs::read(fixtures_root.join(rel)).unwrap();
+            let (pdf, page_id) =
+                load_viewer_page_text_source(bytes.as_slice(), bytes.len() as u64, page_no, true)
+                    .unwrap();
+            let raw = crate::viewer_text::read_page_text(&pdf, page_id, &opts).unwrap();
+            assert_ne!(
+                raw, b"null",
+                "expected non-null extraction for {rel}#p{page_no}"
+            );
+            let json: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+            let got: String = json["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|e| {
+                    let s = e.get("str")?.as_str()?;
+                    let eol = e
+                        .get("hasEOL")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    Some(if eol { format!("{s}\n") } else { s.to_string() })
+                })
+                .collect();
+            assert_eq!(got, want_text, "text mismatch for {rel}#p{page_no}");
+            if rel == "electron/semtext/short-hebrew.pdf" {
+                let item = &json["items"][0];
+                assert_eq!(item["dir"], "rtl");
+                assert_eq!(item["actualText"], true);
+            }
+        }
+    }
+
+    #[test]
+    fn range_cache_coalesces_overlapping_reads_and_enforces_byte_and_span_bounds() {
+        use crate::pdf_source::range_cache::{
+            RangeCacheSource, RANGE_CACHE_MAX_BYTES, RANGE_CACHE_MAX_SINGLE_SPAN_BYTES,
+            RANGE_CACHE_MAX_SPANS,
+        };
+
+        let payload: Vec<u8> = (0..(512 * 1024))
+            .map(|i| ((i * 31 + 7) & 0xff) as u8)
+            .collect();
+        let rec = RecordingSource::new(&payload);
+        let cached = RangeCacheSource::new(&rec);
+
+        // Read [0..4096), then overlapping [2048..6144): only [4096..6144) hits host.
+        let mut a = vec![0u8; 4096];
+        cached.read_at(0, &mut a).unwrap();
+        assert_eq!(a, payload[0..4096]);
+        assert_eq!(rec.read_count(), 1);
+        assert_eq!(rec.total_bytes_read(), 4096);
+
+        let mut b = vec![0u8; 4096];
+        cached.read_at(2048, &mut b).unwrap();
+        assert_eq!(b, payload[2048..6144]);
+        assert_eq!(rec.read_count(), 2);
+        assert_eq!(rec.total_bytes_read(), 6144);
+
+        // Full hit inside merged [0..6144): zero host reads.
+        let mut c = vec![0u8; 1024];
+        cached.read_at(1000, &mut c).unwrap();
+        assert_eq!(c, payload[1000..2024]);
+        assert_eq!(rec.read_count(), 2);
+
+        // Cached prefix returns contiguous cached bytes without host reads.
+        let prefix = cached.cached_prefix(500, 4096).unwrap();
+        assert_eq!(prefix, payload[500..4596]);
+        assert_eq!(rec.read_count(), 2);
+
+        // Out-of-bounds read returns an error and never poisons the cache.
+        let before_bytes = cached.cached_bytes();
+        let mut oob = vec![0xAAu8; 256];
+        assert!(cached.read_at(payload.len() as u64, &mut oob).is_err());
+        assert!(cached.read_at(u64::MAX - 8, &mut oob).is_err());
+        assert_eq!(cached.cached_bytes(), before_bytes);
+
+        // Large (>64 KiB) read bypasses cache insertion so it never evicts metadata.
+        let mut big = vec![0u8; RANGE_CACHE_MAX_SINGLE_SPAN_BYTES + 4096];
+        cached.read_at(128 * 1024, &mut big).unwrap();
+        assert_eq!(big, payload[128 * 1024..128 * 1024 + big.len()]);
+        assert!(cached.cached_bytes() <= RANGE_CACHE_MAX_BYTES);
+
+        // Flood with 100 disjoint 8 KiB reads and verify strict byte + span bounds.
+        let mut chunk = vec![0u8; 8 * 1024];
+        for i in 0..100u64 {
+            let off = (i * 4096) % ((payload.len() - chunk.len()) as u64);
+            cached.read_at(off, &mut chunk).unwrap();
+            assert_eq!(chunk, payload[off as usize..off as usize + chunk.len()]);
+            assert!(cached.cached_bytes() <= RANGE_CACHE_MAX_BYTES);
+            assert!(cached.cached_spans() <= RANGE_CACHE_MAX_SPANS);
+        }
+    }
+
+    #[test]
+    fn load_viewer_image_source_skips_fonts_contents_and_sibling_xobjects() {
+        let mut doc = Document::with_version("1.7");
+        let root_pages = doc.new_object_id();
+
+        // Heavy unrelated font + sibling image + content stream + indirect geometry on Page 1.
+        let unrelated_font_file =
+            doc.add_object(Stream::new(Dictionary::new(), vec![b'F'; 32 * 1024]));
+        let unrelated_font_desc = doc.add_object(dictionary! {
+            "Type" => "FontDescriptor",
+            "FontName" => "UnrelatedFont",
+            "FontFile2" => unrelated_font_file,
+        });
+        let unrelated_font = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "TrueType",
+            "BaseFont" => "UnrelatedFont",
+            "FontDescriptor" => unrelated_font_desc,
+        });
+        let sibling_img = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 4,
+                "Height" => 4,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+            },
+            vec![42u8; 48],
+        ));
+        let ext_gs = doc.add_object(dictionary! { "Type" => "ExtGState", "ca" => 1.0 });
+        let media_box = doc.add_object(Object::Array(vec![
+            0.into(),
+            0.into(),
+            200.into(),
+            200.into(),
+        ]));
+
+        // Target image inside a Form XObject with Indexed stream palette + 8-bit SMask.
+        let palette_stream = doc.add_object(Stream::new(
+            Dictionary::new(),
+            vec![10, 20, 30, 200, 150, 100],
+        ));
+        let smask = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 2,
+                "Height" => 1,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![64, 192],
+        ));
+        let target_img = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 2,
+                "Height" => 1,
+                "ColorSpace" => Object::Array(vec![
+                    Object::Name(b"Indexed".to_vec()),
+                    Object::Name(b"DeviceRGB".to_vec()),
+                    Object::Integer(1),
+                    Object::Reference(palette_stream),
+                ]),
+                "BitsPerComponent" => 8,
+                "SMask" => smask,
+            },
+            vec![0, 1],
+        ));
+        let form = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                "Resources" => dictionary! {
+                    "XObject" => dictionary! { "ImTarget" => target_img, "ImSib2" => sibling_img },
+                    "Font" => dictionary! { "FForm" => unrelated_font },
+                },
+            },
+            b"/ImTarget Do".to_vec(),
+        ));
+        let content = doc.add_object(Stream::new(Dictionary::new(), b"/Fm0 Do".to_vec()));
+        let p1 = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => root_pages,
+            "MediaBox" => media_box,
+            "Contents" => content,
+            "Resources" => dictionary! {
+                "Font" => dictionary! { "F0" => unrelated_font },
+                "ExtGState" => dictionary! { "GS0" => ext_gs },
+                "XObject" => dictionary! { "Fm0" => form, "ImSib" => sibling_img },
+            },
+        });
+        doc.set_object(
+            root_pages,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(p1)],
+                "Count" => 1,
+            },
+        );
+        let cat = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root_pages });
+        doc.trailer.set("Root", cat);
+
+        let bytes = save_pdf(&mut doc);
+        let len = bytes.len() as u64;
+
+        let img_rec = RecordingSource::new(&bytes);
+        let (img_pdf, page_id) =
+            load_viewer_image_source(RangeCacheSource::new(&img_rec), len, 1, b"Fm0/ImTarget")
+                .unwrap();
+        assert_eq!(page_id, p1);
+        assert!(img_pdf.document.objects.contains_key(&target_img));
+        assert!(img_pdf.document.objects.contains_key(&smask));
+        assert!(img_pdf.document.objects.contains_key(&palette_stream));
+        assert!(!img_pdf.document.objects.contains_key(&content));
+        assert!(!img_pdf.document.objects.contains_key(&unrelated_font));
+        assert!(!img_pdf.document.objects.contains_key(&unrelated_font_desc));
+        assert!(!img_pdf.document.objects.contains_key(&unrelated_font_file));
+        assert!(!img_pdf.document.objects.contains_key(&sibling_img));
+        assert!(!img_pdf.document.objects.contains_key(&ext_gs));
+        assert!(!img_pdf.document.objects.contains_key(&media_box));
+
+        // Full op 53 decode matches expected RGBA8 and stays lighter than full page load.
+        let decode_rec = RecordingSource::new(&bytes);
+        let mut rgba = Vec::new();
+        let report = crate::scan_cleanup_pdf::viewer::images::decode_page_image(
+            &decode_rec,
+            len,
+            br#"{"pageNumber":1,"resource":"Fm0/ImTarget"}"#,
+            &mut rgba,
+        )
+        .unwrap();
+        assert!(matches!(
+            report,
+            crate::scan_cleanup_pdf::viewer::images::DecodePageImageReport::Decoded {
+                width: 2,
+                height: 1,
+                has_alpha: true,
+                ..
+            }
+        ));
+        assert_eq!(rgba, vec![10, 20, 30, 64, 200, 150, 100, 192]);
+
+        let page_rec = RecordingSource::new(&bytes);
+        let _ = load_viewer_page_source(&page_rec, len, 1).unwrap();
+        assert!(
+            decode_rec.read_count() < page_rec.read_count(),
+            "cached targeted image decode ({} reads) should use fewer host reads than full page load ({} reads)",
+            decode_rec.read_count(),
+            page_rec.read_count()
+        );
+    }
+
+    #[test]
+    fn load_viewer_image_source_handles_inherited_resources_named_cs_and_group_rules() {
+        let mut doc = Document::with_version("1.7");
+        let root_pages = doc.new_object_id();
+
+        let null_res = doc.add_object(Object::Null);
+        let palette_stream =
+            doc.add_object(Stream::new(Dictionary::new(), vec![1, 2, 3, 250, 240, 230]));
+        let named_base = doc.add_object(Object::Name(b"DeviceRGB".to_vec()));
+        let named_indexed = doc.add_object(Object::Array(vec![
+            Object::Name(b"Indexed".to_vec()),
+            Object::Name(b"BaseRGB".to_vec()),
+            Object::Integer(1),
+            Object::Reference(palette_stream),
+        ]));
+        let img = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 2,
+                "Height" => 1,
+                "ColorSpace" => "IdxNamed",
+                "BitsPerComponent" => 8,
+            },
+            vec![0, 1],
+        ));
+        let inherited_res = doc.add_object(dictionary! {
+            "ColorSpace" => dictionary! {
+                "BaseRGB" => named_base,
+                "IdxNamed" => named_indexed,
+            },
+            "XObject" => dictionary! { "Im0" => img },
+        });
+        let annot = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+        });
+        let supported_group = doc.add_object(dictionary! {
+            "Type" => "Group",
+            "S" => "Transparency",
+            "CS" => "DeviceRGB",
+        });
+        let knockout_group = doc.add_object(dictionary! {
+            "Type" => "Group",
+            "S" => "Transparency",
+            "CS" => "DeviceRGB",
+            "K" => true,
+        });
+
+        // Page 1: indirect `/Resources null` falls through to ancestor `/Pages` `/Resources`
+        // and carries a supported Transparency `/Group`.
+        let p1 = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => root_pages,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Resources" => null_res,
+            "Group" => supported_group,
+        });
+        // Page 2: carries non-empty `/Annots`, must decline like `PageRead::Paint`.
+        let p2 = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => root_pages,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Annots" => vec![Object::Reference(annot)],
+        });
+        // Page 3: carries unsupported knockout `/Group`, must decline like `PageRead::Paint`.
+        let p3 = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => root_pages,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Group" => knockout_group,
+        });
+        doc.set_object(
+            root_pages,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(p1), Object::Reference(p2), Object::Reference(p3)],
+                "Count" => 3,
+                "Resources" => inherited_res,
+            },
+        );
+        let cat = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root_pages });
+        doc.trailer.set("Root", cat);
+
+        let bytes = save_pdf(&mut doc);
+        let len = bytes.len() as u64;
+
+        let mut rgba = Vec::new();
+        let report = crate::scan_cleanup_pdf::viewer::images::decode_page_image(
+            bytes.as_slice(),
+            len,
+            br#"{"pageNumber":1,"resource":"Im0"}"#,
+            &mut rgba,
+        )
+        .unwrap();
+        assert!(matches!(
+            report,
+            crate::scan_cleanup_pdf::viewer::images::DecodePageImageReport::Decoded {
+                width: 2,
+                height: 1,
+                ..
+            }
+        ));
+        assert_eq!(rgba, vec![1, 2, 3, 255, 250, 240, 230, 255]);
+
+        // Pages 2 (/Annots) and 3 (knockout /Group) decline without loading the image.
+        for page_num in [2u32, 3u32] {
+            let (declined_pdf, _) =
+                load_viewer_image_source(bytes.as_slice(), len, page_num, b"Im0").unwrap();
+            assert!(!declined_pdf.document.objects.contains_key(&img));
+            let mut declined_rgba = Vec::new();
+            let declined_report = crate::scan_cleanup_pdf::viewer::images::decode_page_image(
+                bytes.as_slice(),
+                len,
+                format!(r#"{{"pageNumber":{page_num},"resource":"Im0"}}"#).as_bytes(),
+                &mut declined_rgba,
+            )
+            .unwrap();
+            assert!(matches!(
+                declined_report,
+                crate::scan_cleanup_pdf::viewer::images::DecodePageImageReport::Unsupported { .. }
+            ));
+            assert!(declined_rgba.is_empty());
+        }
+    }
+
+    #[test]
+    fn range_cache_coalesces_small_island_gaps_and_reuses_copy_range_prefixes() {
+        use crate::pdf_source::range_cache::{
+            RangeCacheSource, RANGE_CACHE_MAX_BYTES, RANGE_CACHE_MAX_SPANS,
+        };
+
+        let payload: Vec<u8> = (0..(128 * 1024))
+            .map(|i| ((i * 53 + 11) & 0xff) as u8)
+            .collect();
+        let rec = RecordingSource::new(&payload);
+        let cached = RangeCacheSource::new(&rec);
+
+        // Prime a tiny 64-byte interior span (simulating an `endstream` probe).
+        let mut probe = vec![0u8; 64];
+        cached.read_at(2048, &mut probe).unwrap();
+        assert_eq!(probe, payload[2048..2112]);
+        assert_eq!(rec.read_count(), 1);
+
+        // Reading [1024..5120) must coalesce over the 64-byte island in 1 host read
+        // instead of splitting into 2 round-trips, and never read outside [1024..5120).
+        let mut win = vec![0u8; 4096];
+        cached.read_at(1024, &mut win).unwrap();
+        assert_eq!(win, payload[1024..5120]);
+        assert_eq!(rec.read_count(), 2);
+        assert!(!rec.overlaps(0, 1024));
+        assert!(!rec.overlaps(5120, payload.len() as u64));
+
+        // copy_range fully inside cached [1024..5120): 0 host reads.
+        let mut copied = Vec::new();
+        cached.copy_range(1500, 2000, &mut copied).unwrap();
+        assert_eq!(copied, payload[1500..3500]);
+        assert_eq!(rec.read_count(), 2);
+
+        // copy_range starting inside cached [1024..5120) and extending to 12000:
+        // writes cached prefix [2000..5120) and reads only uncovered tail [5120..12000).
+        let bytes_before = rec.total_bytes_read();
+        let mut partial = Vec::new();
+        cached.copy_range(2000, 10_000, &mut partial).unwrap();
+        assert_eq!(partial, payload[2000..12_000]);
+        assert_eq!(rec.read_count(), 3);
+        assert_eq!(rec.total_bytes_read() - bytes_before, 12_000 - 5120);
+
+        // Bounds remain strictly enforced.
+        assert!(cached.cached_bytes() <= RANGE_CACHE_MAX_BYTES);
+        assert!(cached.cached_spans() <= RANGE_CACHE_MAX_SPANS);
+    }
+
+    #[test]
+    fn viewer_text_skips_font_programs_image_aux_and_shadowed_resources_and_op54_op55_are_request_scoped(
+    ) {
+        let mut doc = Document::with_version("1.7");
+        let root_pages = doc.new_object_id();
+
+        let font_file_marker = b"FONT_FILE_SECRET_PAYLOAD_0123456789";
+        let mut ff_bytes = vec![b'F'; 16 * 1024];
+        ff_bytes[8 * 1024..8 * 1024 + font_file_marker.len()].copy_from_slice(font_file_marker);
+        let font_file = doc.add_object(Stream::new(dictionary! { "Length1" => 16384 }, ff_bytes));
+        let font_desc = doc.add_object(dictionary! {
+            "Type" => "FontDescriptor",
+            "FontName" => "TestEmbedded",
+            "Flags" => 32,
+            "Ascent" => 750,
+            "Descent" => -200,
+            "FontBBox" => vec![0.into(), (-200).into(), 1000.into(), 800.into()],
+            "FontFile2" => font_file,
+        });
+        let font = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "TrueType",
+            "BaseFont" => "TestEmbedded",
+            "FirstChar" => 32,
+            "LastChar" => 126,
+            "Widths" => vec![Object::Integer(500); 95],
+            "Encoding" => "WinAnsiEncoding",
+            "FontDescriptor" => font_desc,
+        });
+
+        let smask_marker = b"IMAGE_SMASK_SECRET_PAYLOAD_987654321";
+        let mut smask_bytes = vec![b'S'; 16 * 1024];
+        smask_bytes[8 * 1024..8 * 1024 + smask_marker.len()].copy_from_slice(smask_marker);
+        let smask = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 8,
+                "Height" => 8,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            smask_bytes,
+        ));
+        let icc_marker = b"ICC_PROFILE_SECRET_PAYLOAD_ABCDEFGH";
+        let mut icc_bytes = vec![b'I'; 16 * 1024];
+        icc_bytes[8 * 1024..8 * 1024 + icc_marker.len()].copy_from_slice(icc_marker);
+        let icc = doc.add_object(Stream::new(
+            dictionary! { "N" => 3, "Alternate" => "DeviceRGB" },
+            icc_bytes,
+        ));
+        let img = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 8,
+                "Height" => 8,
+                "ColorSpace" => vec![Object::Name(b"ICCBased".to_vec()), Object::Reference(icc)],
+                "BitsPerComponent" => 8,
+                "SMask" => smask,
+            },
+            vec![0x11u8; 16 * 1024],
+        ));
+
+        let shadowed_marker = b"SHADOWED_ANCESTOR_RES_SECRET_XYZ";
+        let mut shadowed_bytes = vec![b'X'; 16 * 1024];
+        shadowed_bytes[8 * 1024..8 * 1024 + shadowed_marker.len()].copy_from_slice(shadowed_marker);
+        let shadowed_stream = doc.add_object(Stream::new(Dictionary::new(), shadowed_bytes));
+        let shadowed_res = doc.add_object(dictionary! {
+            "XObject" => dictionary! { "Unused" => shadowed_stream },
+        });
+
+        let annot_marker = b"ANNOT_SECRET_WHEN_DISABLED";
+        let annot = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Text",
+            "Rect" => vec![10.into(), 10.into(), 40.into(), 40.into()],
+            "Contents" => Object::string_literal(annot_marker.to_vec()),
+        });
+        let annots_arr = doc.add_object(Object::Array(vec![Object::Reference(annot)]));
+
+        let content = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"q 64 0 0 64 0 0 cm /Im0 Do Q BT /F1 12 Tf 72 720 Td (Hello sparse text) Tj ET"
+                .to_vec(),
+        ));
+        let page_res = doc.add_object(dictionary! {
+            "Font" => dictionary! { "F1" => font },
+            "XObject" => dictionary! { "Im0" => img },
+        });
+        let page1 = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => root_pages,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => content,
+            "Resources" => page_res,
+            "Annots" => annots_arr,
+        });
+        let _tail_spacer = doc.add_object(Stream::new(Dictionary::new(), vec![b' '; 72 * 1024]));
+        doc.set_object(
+            root_pages,
+            dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page1)],
+                "Count" => 1,
+                "Resources" => shadowed_res,
+            },
+        );
+        let cat = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root_pages });
+        doc.trailer.set("Root", cat);
+
+        let bytes = save_pdf(&mut doc);
+        let len = bytes.len() as u64;
+
+        let ff_pos = find_subslice(&bytes, font_file_marker).unwrap() as u64;
+        let smask_pos = find_subslice(&bytes, smask_marker).unwrap() as u64;
+        let icc_pos = find_subslice(&bytes, icc_marker).unwrap() as u64;
+        let shadowed_pos = find_subslice(&bytes, shadowed_marker).unwrap() as u64;
+
+        let (text_pdf, text_page_id) =
+            load_viewer_page_text_source(bytes.as_slice(), len, 1, false).unwrap();
+        assert_eq!(text_page_id, page1);
+        assert!(!text_pdf.document.objects.contains_key(&font_file));
+        assert!(!text_pdf.document.objects.contains_key(&smask));
+        assert!(!text_pdf.document.objects.contains_key(&icc));
+        assert!(!text_pdf.document.objects.contains_key(&shadowed_res));
+        assert!(!text_pdf.document.objects.contains_key(&annots_arr));
+        assert!(!text_pdf.document.objects.contains_key(&annot));
+
+        let rec_text = RecordingSource::new(&bytes);
+        let text_out = read_viewer_data(
+            &rec_text,
+            len,
+            br#"{"kind":"text","pageNumber":1,"options":{}}"#,
+        )
+        .unwrap();
+        let text_json: serde_json::Value = serde_json::from_slice(&text_out).unwrap();
+        assert_eq!(text_json["kind"], "text");
+        assert_eq!(text_json["content"]["items"][0]["str"], "Hello sparse text");
+        assert!(!rec_text.overlaps(ff_pos, ff_pos + font_file_marker.len() as u64));
+        assert!(!rec_text.overlaps(smask_pos, smask_pos + smask_marker.len() as u64));
+        assert!(!rec_text.overlaps(icc_pos, icc_pos + icc_marker.len() as u64));
+        assert!(!rec_text.overlaps(shadowed_pos, shadowed_pos + shadowed_marker.len() as u64));
+
+        // Request-scoped isolation: a second op54 call performs its own fresh host reads.
+        let rec_doc1 = RecordingSource::new(&bytes);
+        let doc1 = read_viewer_data(&rec_doc1, len, br#"{"kind":"document"}"#).unwrap();
+        let rec_doc2 = RecordingSource::new(&bytes);
+        let doc2 = read_viewer_data(&rec_doc2, len, br#"{"kind":"document"}"#).unwrap();
+        assert_eq!(doc1, doc2);
+        assert_eq!(rec_doc1.read_count(), rec_doc2.read_count());
+        assert!(rec_doc2.read_count() > 0);
+        assert!(
+            rec_doc1.read_count() <= 4,
+            "cached document query should need at most 4 reads, got {}",
+            rec_doc1.read_count()
+        );
+
+        let rec_slice = RecordingSource::new(&bytes);
+        let slice_bytes =
+            read_viewer_slice(&rec_slice, len, 1, br#"{"intent":"display"}"#).unwrap();
+        let slice_doc = Document::load_mem(&slice_bytes).unwrap();
+        assert_eq!(slice_doc.get_pages().len(), 1);
+        assert!(
+            !rec_slice.overlaps(shadowed_pos, shadowed_pos + shadowed_marker.len() as u64),
+            "op55 must not read shadowed ancestor resources"
         );
     }
 }

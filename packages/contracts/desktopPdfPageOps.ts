@@ -326,6 +326,7 @@ export const PDF_CONFORMANCE_FACTS_SCHEMA = v.object({
     isTagged: v.boolean(),
     hasAcroForm: v.boolean(),
     hasXfa: v.boolean(),
+    hasAcroFormFields: v.nullable(v.boolean()),
     needsRendering: v.nullable(v.boolean()),
     pdfaLevel: v.nullable(v.string()),
     pdfaMetadataReason: v.picklist(['present', 'absent', 'no-claim', 'too-large', 'malformed']),

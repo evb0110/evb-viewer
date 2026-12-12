@@ -9,7 +9,7 @@ import {
 } from '@tests/helpers/createScanCleanupFacingFixture';
 import {createCanvas} from '@napi-rs/canvas';
 import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {createPdfjsNodeDocumentOptions} from '@electron/features/search/pdfjsPageTexts';
+import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
 import {decodeScanCleanupProvenanceStampHex} from '@evb/scan-cleanup/core/provenanceStamp';
 import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {join, resolve} from 'node:path';

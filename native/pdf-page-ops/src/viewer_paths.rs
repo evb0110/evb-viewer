@@ -65,6 +65,81 @@ pub enum LineJoin {
     Bevel,
 }
 
+/// Separable PDF blend modes with exact Canvas2D `GlobalCompositeOperation` equivalents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlendMode {
+    #[serde(rename = "source-over")]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+}
+
+impl BlendMode {
+    pub(crate) fn from_pdf_name(name: &[u8]) -> Result<Self, &'static str> {
+        match name {
+            b"Normal" | b"Compatible" => Ok(Self::Normal),
+            b"Multiply" => Ok(Self::Multiply),
+            b"Screen" => Ok(Self::Screen),
+            b"Overlay" => Ok(Self::Overlay),
+            b"Darken" => Ok(Self::Darken),
+            b"Lighten" => Ok(Self::Lighten),
+            b"ColorDodge" => Ok(Self::ColorDodge),
+            b"ColorBurn" => Ok(Self::ColorBurn),
+            b"HardLight" => Ok(Self::HardLight),
+            b"SoftLight" => Ok(Self::SoftLight),
+            b"Difference" => Ok(Self::Difference),
+            b"Exclusion" => Ok(Self::Exclusion),
+            _ => Err("unsupported blend mode"),
+        }
+    }
+}
+
+/// Standard PDF rendering intents (ISO 32000-1 Table 70).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RenderingIntent {
+    AbsoluteColorimetric,
+    RelativeColorimetric,
+    Saturation,
+    Perceptual,
+}
+
+impl RenderingIntent {
+    pub(crate) fn from_pdf_name(name: &[u8]) -> Result<Self, &'static str> {
+        match name {
+            b"AbsoluteColorimetric" => Ok(Self::AbsoluteColorimetric),
+            b"RelativeColorimetric" => Ok(Self::RelativeColorimetric),
+            b"Saturation" => Ok(Self::Saturation),
+            b"Perceptual" => Ok(Self::Perceptual),
+            _ => Err("unsupported rendering intent"),
+        }
+    }
+}
+
+/// Validated graphics-state parameter updates extracted from an `/ExtGState` dictionary.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ExtGStateUpdate {
+    pub(crate) line_width: Option<f64>,
+    pub(crate) line_cap: Option<LineCap>,
+    pub(crate) line_join: Option<LineJoin>,
+    pub(crate) miter_limit: Option<f64>,
+    pub(crate) dash: Option<(Vec<f64>, f64)>,
+    pub(crate) rendering_intent: Option<RenderingIntent>,
+    pub(crate) flatness: Option<f64>,
+    pub(crate) stroke_alpha: Option<f64>,
+    pub(crate) fill_alpha: Option<f64>,
+    pub(crate) blend_mode: Option<BlendMode>,
+}
+
 /// Compact path geometry in root PDF user coordinates.
 ///
 /// Each entry in `ops` is one of [`PATH_OP_MOVE_TO`]..=[`PATH_OP_QUAD_TO`] and
@@ -108,6 +183,18 @@ pub enum DrawCommand {
     /// Set stroking sRGB color `[r, g, b]` in `0..=255`.
     SetStrokeColor {
         rgb: [u8; 3],
+    },
+    /// Set non-stroking (fill, glyph, image) alpha constant `ca` in `0.0..=1.0`.
+    SetFillAlpha {
+        alpha: f64,
+    },
+    /// Set stroking alpha constant `CA` in `0.0..=1.0`.
+    SetStrokeAlpha {
+        alpha: f64,
+    },
+    /// Set separable blend mode (`ctx.globalCompositeOperation`).
+    SetBlendMode {
+        mode: BlendMode,
     },
     /// Set stroke width in stroke-local PDF user units (`0.0` = 1-device-pixel hairline).
     SetLineWidth {
@@ -253,12 +340,17 @@ struct GraphicsState {
     stroke_color_space: DeviceColorSpace,
     fill_rgb: [u8; 3],
     stroke_rgb: [u8; 3],
+    fill_alpha: f64,
+    stroke_alpha: f64,
+    blend_mode: BlendMode,
     line_width: f64,
     line_cap: LineCap,
     line_join: LineJoin,
     miter_limit: f64,
     dash_array: Rc<[f64]>,
     dash_phase: f64,
+    flatness: f64,
+    rendering_intent: RenderingIntent,
 }
 
 impl GraphicsState {
@@ -270,12 +362,17 @@ impl GraphicsState {
             stroke_color_space: DeviceColorSpace::Gray,
             fill_rgb: [0, 0, 0],
             stroke_rgb: [0, 0, 0],
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
+            blend_mode: BlendMode::Normal,
             line_width: 1.0,
             line_cap: LineCap::Butt,
             line_join: LineJoin::Miter,
             miter_limit: 10.0,
             dash_array: Rc::clone(empty_dash),
             dash_phase: 0.0,
+            flatness: 1.0,
+            rendering_intent: RenderingIntent::RelativeColorimetric,
         }
     }
 }
@@ -285,6 +382,9 @@ impl GraphicsState {
 struct EmittedState {
     fill_rgb: [u8; 3],
     stroke_rgb: [u8; 3],
+    fill_alpha: f64,
+    stroke_alpha: f64,
+    blend_mode: BlendMode,
     line_width: f64,
     line_cap: LineCap,
     line_join: LineJoin,
@@ -298,6 +398,9 @@ impl EmittedState {
         Self {
             fill_rgb: [0, 0, 0],
             stroke_rgb: [0, 0, 0],
+            fill_alpha: 1.0,
+            stroke_alpha: 1.0,
+            blend_mode: BlendMode::Normal,
             line_width: 1.0,
             line_cap: LineCap::Butt,
             line_join: LineJoin::Miter,
@@ -645,6 +748,64 @@ impl Compiler {
         Ok(())
     }
 
+    fn apply_ext_g_state(&mut self, update: ExtGStateUpdate) {
+        if let Some(width) = update.line_width {
+            self.state.line_width = width;
+        }
+        if let Some(cap) = update.line_cap {
+            self.state.line_cap = cap;
+        }
+        if let Some(join) = update.line_join {
+            self.state.line_join = join;
+        }
+        if let Some(limit) = update.miter_limit {
+            self.state.miter_limit = limit;
+        }
+        if let Some((array, phase)) = update.dash {
+            self.state.dash_array = if array.is_empty() {
+                Rc::clone(&self.empty_dash)
+            } else {
+                Rc::from(array)
+            };
+            self.state.dash_phase = phase;
+        }
+        if let Some(intent) = update.rendering_intent {
+            self.state.rendering_intent = intent;
+        }
+        if let Some(flatness) = update.flatness {
+            self.state.flatness = flatness;
+        }
+        if let Some(alpha) = update.stroke_alpha {
+            self.state.stroke_alpha = alpha;
+        }
+        if let Some(alpha) = update.fill_alpha {
+            self.state.fill_alpha = alpha;
+        }
+        if let Some(mode) = update.blend_mode {
+            self.state.blend_mode = mode;
+        }
+    }
+
+    fn sync_blend_mode(&mut self) -> Result<(), &'static str> {
+        if self.emitted.blend_mode != self.state.blend_mode {
+            self.emit(DrawCommand::SetBlendMode {
+                mode: self.state.blend_mode,
+            })?;
+            self.emitted.blend_mode = self.state.blend_mode;
+        }
+        Ok(())
+    }
+
+    fn sync_image_state(&mut self) -> Result<(), &'static str> {
+        if self.emitted.fill_alpha.to_bits() != self.state.fill_alpha.to_bits() {
+            self.emit(DrawCommand::SetFillAlpha {
+                alpha: self.state.fill_alpha,
+            })?;
+            self.emitted.fill_alpha = self.state.fill_alpha;
+        }
+        self.sync_blend_mode()
+    }
+
     fn sync_fill_state(&mut self) -> Result<(), &'static str> {
         if self.emitted.fill_rgb != self.state.fill_rgb {
             self.emit(DrawCommand::SetFillColor {
@@ -652,7 +813,7 @@ impl Compiler {
             })?;
             self.emitted.fill_rgb = self.state.fill_rgb;
         }
-        Ok(())
+        self.sync_image_state()
     }
 
     fn sync_stroke_state(&mut self) -> Result<(), &'static str> {
@@ -662,6 +823,13 @@ impl Compiler {
             })?;
             self.emitted.stroke_rgb = self.state.stroke_rgb;
         }
+        if self.emitted.stroke_alpha.to_bits() != self.state.stroke_alpha.to_bits() {
+            self.emit(DrawCommand::SetStrokeAlpha {
+                alpha: self.state.stroke_alpha,
+            })?;
+            self.emitted.stroke_alpha = self.state.stroke_alpha;
+        }
+        self.sync_blend_mode()?;
         if self.emitted.line_width.to_bits() != self.state.line_width.to_bits() {
             self.emit(DrawCommand::SetLineWidth {
                 width: self.state.line_width,
@@ -806,6 +974,21 @@ impl Compiler {
                 let (array, phase) = parse_line_dash(operands, &self.empty_dash)?;
                 self.state.dash_array = array;
                 self.state.dash_phase = phase;
+                Ok(())
+            }
+            "i" => {
+                let [flatness] = parse_f64_array::<1>(operands)?;
+                if !(0.0..=100.0).contains(&flatness) {
+                    return Err("flatness tolerance out of range");
+                }
+                self.state.flatness = flatness;
+                Ok(())
+            }
+            "ri" => {
+                let [Object::Name(name)] = operands else {
+                    return Err("invalid rendering intent operand");
+                };
+                self.state.rendering_intent = RenderingIntent::from_pdf_name(name)?;
                 Ok(())
             }
 
@@ -1701,8 +1884,9 @@ mod tests {
             "0 0 0 1 k",
             "0 0 0 1 K",
             "/DeviceRGB cs 1 0 0 /P1 scn",
-            "/RelativeColorimetric ri",
-            "1 i",
+            "/UnknownIntent ri",
+            "-0.1 i",
+            "100.5 i",
             "/OC /MC0 BDC EMC",
             "/Span BMC EMC",
             "/Tag MP",
@@ -2048,5 +2232,32 @@ mod tests {
                 { "op": "restore" }
             ])
         );
+    }
+
+    #[test]
+    fn validates_flatness_and_rendering_intent_across_save_restore() {
+        let cmds = compile_str(
+            "0 i /AbsoluteColorimetric ri \
+             q 100 i /Perceptual ri 0 0 10 10 re f Q \
+             q 1.5 i /Saturation ri 5 5 10 10 re S Q \
+             /RelativeColorimetric ri",
+        )
+        .unwrap();
+        assert_eq!(cmds.len(), 2);
+
+        for invalid in [
+            "-0.01 i",
+            "100.01 i",
+            "/Flat i",
+            "1 2 i",
+            "/BogusIntent ri",
+            "1 ri",
+            "/Perceptual /Saturation ri",
+        ] {
+            assert!(
+                compile_str(invalid).is_err(),
+                "expected rejection for: {invalid}"
+            );
+        }
     }
 }

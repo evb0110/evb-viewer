@@ -223,6 +223,7 @@ describe('typed PageOps host requests', () => {
                 isTagged: false,
                 hasAcroForm: false,
                 hasXfa: false,
+                hasAcroFormFields: false,
                 needsRendering: false,
                 pdfaMetadataReason: 'absent',
             }),

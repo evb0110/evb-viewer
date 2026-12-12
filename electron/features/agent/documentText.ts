@@ -287,7 +287,7 @@ function buildPageTextResponse(page: IPageText, maxCharsPerPage: number) {
         hasText: normalizedText.length > 0,
         textLength: normalizedText.length,
         truncated,
-        source: 'direct-pdfjs' as const,
+        source: 'direct-pdf' as const,
         text: truncated ? sliceUtf16Safe(normalizedText, maxCharsPerPage) : normalizedText,
     };
 }
@@ -319,7 +319,7 @@ export async function readAgentDocumentPages(
         requestedPath,
         resolvedPdfPath,
         pageCount: pageCount ?? requestedPages.at(-1) ?? 0,
-        source: 'direct-pdfjs' as const,
+        source: 'direct-pdf' as const,
         pages: pageTexts.map((page) => buildPageTextResponse(page, maxCharsPerPage)),
         textStatus: buildRequestedPagesTextStatus(pageTexts, requestedPages),
     };

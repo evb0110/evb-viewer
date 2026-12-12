@@ -34,9 +34,7 @@ import {
 } from '@app/utils/platformDocuments';
 import {
     adoptStablePathBackedPersistedState,
-    resolveStableLazyHistoryBaseline,
-    hasNativePathBackedSource,
-    alignLoadedPathSourceLength,
+    hasPathBackedSource,
 } from '@app/modules/workspace-shell/composables/document-session/adoptPathBackedPersistedState';
 import {PDF_COMBINE_MAX_OUTPUT_BYTES} from '@contracts/pdfCombineOutputPolicy';
 import {
@@ -109,69 +107,40 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
             return false;
         }
 
-        // The native path is the source of truth for desktop path documents.
-        // A save may still hand us a renderer byte hint, but that hint must not
-        // become a history/recovery snapshot. Keep the path and revision token
-        // instead, so a 2+ GiB working copy never crosses into renderer memory.
-        const hasNativePathSource = hasNativePathBackedSource(state, path);
+        // A path reader only accepts its opening revision. Keep path-backed
+        // history sparse even when a save also provides a renderer byte hint.
+        const preserveLoadedSource = opts?.preserveLoadedSource === true;
+        const useSnapshot = snapshotHint && snapshotHint.byteLength <= MAX_IN_MEMORY_PDF_BYTES;
         let adoption: IPdfPersistResult['adoption'];
-        if (!hasNativePathSource && !(await deps.refreshDocumentRevisionToken(path, () => state.isActiveWorkingCopy(path)))) {
-            return false;
-        }
-        if (hasNativePathSource && !opts?.preserveLoadedSource) {
-            const job = await adoptStablePathBackedPersistedState({
-                state,
-                path,
-                resolveStableBaseline: () => resolveStableLazyHistoryBaseline(path),
-                markCurrentHistoryEntryClean,
-            });
-            if (!job) {
+        if (hasPathBackedSource(state, path) || (preserveLoadedSource && !useSnapshot)) {
+            const committed = await adoptStablePathBackedPersistedState(state, path, preserveLoadedSource);
+            if (!committed) {
                 return false;
             }
-            adoption = job.finished;
-        } else if (opts?.preserveLoadedSource) {
-            if (!hasNativePathSource && snapshotHint && snapshotHint.byteLength <= MAX_IN_MEMORY_PDF_BYTES) {
+            adoption = committed.adoption;
+        } else {
+            if (!(await deps.refreshDocumentRevisionToken(path, () => state.isActiveWorkingCopy(path)))) {
+                return false;
+            }
+            if (useSnapshot) {
                 const snapshot = snapshotHint.slice();
                 state.pdfData.value = snapshot;
-                state.pdfReloadSrc.value =
-                    state.pdfSrc.value instanceof Blob
-                        ? deps.toPdfBlob(snapshot)
-                        : {
-                              kind: 'path',
-                              path,
-                              size: snapshot.byteLength,
-                          };
-                await markCurrentHistoryEntryClean();
+                const source = deps.toPdfBlob(snapshot);
+                if (preserveLoadedSource) {
+                    state.pdfReloadSrc.value = source;
+                } else {
+                    adoption = state.publishPdfSource(source, 'adopt').finished;
+                }
             } else {
-                const {baseline, revisionInfo} = await resolveStableLazyHistoryBaseline(path);
+                const nextState = await deps.readPdfStateFromPath(path);
                 if (!state.isActiveWorkingCopy(path)) {
                     return false;
                 }
-                state.documentRevisionInfo.value = revisionInfo;
-                state.pdfData.value = null;
-                state.pdfReloadSrc.value = {
-                    kind: 'path',
-                    path,
-                    size: baseline.size,
-                    revision: baseline.revision,
-                };
-                alignLoadedPathSourceLength(state, path, baseline.size, baseline.revision);
-                await markCurrentHistoryEntryClean();
+                state.pdfData.value = nextState.pdfData;
+                adoption = state.publishPdfSource(nextState.pdfSrc, 'adopt').finished;
             }
-        } else if (snapshotHint && snapshotHint.byteLength <= MAX_IN_MEMORY_PDF_BYTES) {
-            const snapshot = snapshotHint.slice();
-            state.pdfData.value = snapshot;
-            adoption = state.publishPdfSource(deps.toPdfBlob(snapshot), 'adopt').finished;
-            await markCurrentHistoryEntryClean();
-        } else {
-            const nextState = await deps.readPdfStateFromPath(path);
-            if (!state.isActiveWorkingCopy(path)) {
-                return false;
-            }
-            state.pdfData.value = nextState.pdfData;
-            adoption = state.publishPdfSource(nextState.pdfSrc, 'adopt').finished;
-            await markCurrentHistoryEntryClean();
         }
+        await markCurrentHistoryEntryClean();
 
         if (opts?.preserveConformanceProfile !== true) {
             deps.deferPdfConformanceProfile(path);

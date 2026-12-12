@@ -93,7 +93,7 @@ function openingFrame(
 ) {
     return {
         generation,
-        ownerId: 'pdfjs',
+        ownerId: 'pdf',
         pageNumber: 1,
         intentKey: 'fit-width:1',
         style: {
@@ -195,13 +195,13 @@ describe('document open surface session', () => {
 
     it('invalidates an out-of-range committed page when refreshed metadata shrinks', () => {
         const session = createDocumentOpenSurfaceSession();
-        const generation = beginSurface(session, 'edited.pdf', 'pdfjs:1');
+        const generation = beginSurface(session, 'edited.pdf', 'pdf:1');
         session.metadataReady(12);
         commitDefaultGeometry(session, generation);
-        const openingFence = createRenderFence(session, generation, 'pdfjs:1');
+        const openingFence = createRenderFence(session, generation, 'pdf:1');
         commitReadySurface(session, openingFence);
         session.requestNavigation(7);
-        const pageSevenFence = createRenderFence(session, generation, 'pdfjs:1', {
+        const pageSevenFence = createRenderFence(session, generation, 'pdf:1', {
             renderVersion: 1,
             requestId: 2,
             pageNumber: 7,
@@ -256,7 +256,7 @@ describe('document open surface session', () => {
             committedViewport: null,
         });
 
-        const pageThreeFence = createRenderFence(session, generation, 'pdfjs:1', {
+        const pageThreeFence = createRenderFence(session, generation, 'pdf:1', {
             renderVersion: 1,
             requestId: 3,
             pageNumber: 3,
@@ -745,17 +745,17 @@ describe('document open surface session', () => {
 
     it('does not bind a late opening-page completion to a newer early-navigation intent', () => {
         const session = createDocumentOpenSurfaceSession();
-        const generation = beginSurface(session, 'scan.pdf', 'pdfjs:1');
+        const generation = beginSurface(session, 'scan.pdf', 'pdf:1');
         session.metadataReady(20);
         commitDefaultGeometry(session, generation);
-        const openingFence = createRenderFence(session, generation, 'pdfjs:1');
+        const openingFence = createRenderFence(session, generation, 'pdf:1');
         const openingViewport = createViewportCommit(openingFence);
 
         expect(session.requestNavigation(7)).toBe(7);
         expect(
             session.createRenderFence({
                 generation,
-                documentRevision: 'pdfjs:1',
+                documentRevision: 'pdf:1',
                 renderVersion: 2,
                 requestId: 2,
                 pageNumber: 1,
@@ -775,7 +775,7 @@ describe('document open surface session', () => {
             committedViewportFence: null,
         });
 
-        const navigationFence = createRenderFence(session, generation, 'pdfjs:1', {
+        const navigationFence = createRenderFence(session, generation, 'pdf:1', {
             renderVersion: 1,
             requestId: 3,
             pageNumber: 7,
@@ -871,7 +871,7 @@ describe('document open surface session', () => {
             session.commitOpeningPageFrame(
                 generation,
                 openingFrame(generation, {
-                    ownerId: 'pdfjs',
+                    ownerId: 'pdf',
                     pageNumber: 1,
                     intentKey: 'fit-width:1',
                     style: {

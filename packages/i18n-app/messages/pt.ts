@@ -2180,11 +2180,6 @@ export default {
             notDjvu: 'Este ficheiro não é um documento DjVu. Verifique o tipo de ficheiro ou transfira novamente o documento da origem.',
             invalidDjvu: 'Este documento DjVu está incompleto ou danificado. Transfira ou copie novamente o documento completo.',
 
-            pdfjsAssetMismatch:
-                'O visualizador de PDF precisa de sincronizar as dependências de desenvolvimento antes de abrir este ficheiro.',
-            pdfjsAssetRepairAction: 'Copiar comando de reparação',
-            pdfjsAssetRepairCopied: 'Comando de reparação copiado',
-            pdfjsAssetRepairCopyFailed: 'Não foi possível copiar o comando de reparação',
             openNotFound: 'Não foi possível abrir "{name}". O ficheiro pode ter sido movido, eliminado ou o seu armazenamento foi limpo.',
             passwordPromptTitle: 'Palavra-passe necessária',
             passwordPromptDescription: 'Introduza a palavra-passe de "{name}" para abrir este PDF.',

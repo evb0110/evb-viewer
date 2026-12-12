@@ -35,19 +35,19 @@ const simdOracleFixtureBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x0
 const commit = 'a'.repeat(40);
 const tree = 'b'.repeat(40);
 const tag = 'v1.2.3';
-const activePdf = 'c'.repeat(64);
 const producer = {repository: TRANSFER_REPOSITORY, workflow: 'ci.yml', runId: '123', attempt: '2'};
 const expected: IExpectedTransfer = {kind: 'browser', commits: [commit], tree, tag: null, runId: '123', attempt: '2'};
 const sharedWasmPaths = [...BROWSER_WASM_PUBLIC_PATHS, buildIdsPath];
 const browserPaths = [...sharedWasmPaths, simdOraclePath, evbMlSimdOraclePath];
 const modelPaths = BUNDLED_OCR_LANGUAGE_CODES.map((code) => `resources/tesseract/tessdata/${code}.traineddata`);
-const releaseContents = {
+const releaseContents: Record<string, string | Uint8Array> = {
     'dist-electron/main.js': 'main',
     'dist-electron/preload.cjs': 'preload',
     'dist-electron/package.json': '{}',
+    'dist-electron/pdf-raster/rangePdf.worker.js': 'range-pdf-worker',
     'nuxt-output/public/electron/index.html': '<html></html>',
-    'nuxt-output/public/pdf/assets.json': JSON.stringify([activePdf]),
-    [`nuxt-output/public/pdf/${activePdf}/pdf.worker.min.mjs`]: 'worker',
+    'nuxt-output/public/wasm/evb-pdf-page-ops.wasm': readFileSync('public/wasm/evb-pdf-page-ops.wasm'),
+    'nuxt-output/public/wasm/evb-pdf-tile.wasm': readFileSync('public/wasm/evb-pdf-tile.wasm'),
 };
 const scratch = mkdtempSync(path.join(tmpdir(), 'evb-wasm-transfer-test-'));
 const source = path.join(scratch, 'source');
@@ -158,6 +158,9 @@ describe('WASM transfer verification', () => {
         expect(sha256(readFileSync(path.join(root, simdOraclePath)))).toBe(sha256(simdOracleFixtureBytes));
         expect(existsSync(path.join(root, evbMlSimdOraclePath))).toBe(true);
         expect(sha256(readFileSync(path.join(root, evbMlSimdOraclePath)))).toBe(sha256(simdOracleFixtureBytes));
+        for (const rustPdfWasm of ['public/wasm/evb-pdf-tile.wasm', 'public/wasm/evb-pdf-page-ops.wasm']) {
+            expect(sha256(readFileSync(path.join(root, rustPdfWasm)))).toBe(sha256(readFileSync(rustPdfWasm)));
+        }
         const host = WASM_ARTIFACTS.find((artifact) => artifact.desktopRelativePath)!;
         expect(sha256(readFileSync(path.join(root, host.desktopRelativePath!)))).toBe(sha256(readFileSync(host.publicRelativePath)));
         write(root, host.publicRelativePath, 'stale');
@@ -173,11 +176,11 @@ describe('WASM transfer verification', () => {
         expect(existsSync(path.join(root, 'public'))).toBe(false);
     });
 
-    it('stages precisely the pinned bundled models and rejects another tag or commit', async () => {
-        const transfer = manifest('release', [...sharedWasmPaths, ...Object.keys(releaseContents), ...modelPaths]);
+    it('stages pinned models and required Rust PDF release assets, and rejects PDF.js payloads or digest mismatches', async () => {
+        const releasePaths = [...sharedWasmPaths, ...Object.keys(releaseContents), ...modelPaths];
+        const transfer = manifest('release', releasePaths);
         const file = archive('release', transfer);
         const root = destination('release-out');
-        write(root, 'public/pdf/assets.json', JSON.stringify([activePdf]));
         const release: IExpectedTransfer = {kind: 'release', commits: [commit], tree, tag};
         const options = {archive: file, destination: root, verify: (subject: string) => attest(subject)};
         await expect(restoreWasmTransfer({...options, expected: {...release, tag: 'v1.2.4'}})).rejects.toThrow(/release tag/u);
@@ -188,16 +191,78 @@ describe('WASM transfer verification', () => {
             expect(bytes.length).toBe(OCR_LANGUAGE_MODEL_BYTES[code]);
             expect(sha256(bytes)).toBe(OCR_LANGUAGE_MODEL_SHA256[code]);
         }
+        expect(readFileSync(path.join(root, 'dist-electron/pdf-raster/rangePdf.worker.js'), 'utf8')).toBe('range-pdf-worker');
+        expect(sha256(readFileSync(path.join(root, 'nuxt-output/public/wasm/evb-pdf-tile.wasm')))).toBe(
+            sha256(readFileSync('public/wasm/evb-pdf-tile.wasm')),
+        );
+        expect(sha256(readFileSync(path.join(root, 'nuxt-output/public/wasm/evb-pdf-page-ops.wasm')))).toBe(
+            sha256(readFileSync('public/wasm/evb-pdf-page-ops.wasm')),
+        );
         expect(existsSync(path.join(root, simdOraclePath))).toBe(false);
         expect(existsSync(path.join(root, evbMlSimdOraclePath))).toBe(false);
         expect(existsSync(path.join(root, 'resources/tesseract/tessdata/deu.traineddata'))).toBe(false);
+
+        for (const missingPath of [
+            'dist-electron/pdf-raster/rangePdf.worker.js',
+            'nuxt-output/public/wasm/evb-pdf-tile.wasm',
+            'nuxt-output/public/wasm/evb-pdf-page-ops.wasm',
+        ]) {
+            const incompleteArchive = archive(
+                `release-missing-${path.basename(missingPath)}`,
+                manifest(
+                    'release',
+                    releasePaths.filter((entry) => entry !== missingPath),
+                ),
+            );
+            await expect(
+                restoreWasmTransfer({
+                    archive: incompleteArchive,
+                    destination: destination(`release-missing-${path.basename(missingPath)}-out`),
+                    expected: release,
+                    verify: (subject: string) => attest(subject),
+                }),
+            ).rejects.toThrow(`Transfer is missing required members: ${missingPath}`);
+        }
+
+        const staleTilePath = 'nuxt-output/public/wasm/evb-pdf-tile.wasm';
+        const originalTileBytes = readFileSync(path.join(source, staleTilePath));
+        write(source, staleTilePath, 'stale-tile');
+        const mismatchedTileArchive = archive('release-mismatched-tile', manifest('release', releasePaths));
+        write(source, staleTilePath, originalTileBytes);
+        await expect(
+            restoreWasmTransfer({
+                archive: mismatchedTileArchive,
+                destination: destination('release-mismatched-tile-out'),
+                expected: release,
+                verify: (subject: string) => attest(subject),
+            }),
+        ).rejects.toThrow(`Release renderer WASM differs from transferred public WASM: ${staleTilePath}`);
+
+        for (const forbiddenPdfjsPath of [
+            'nuxt-output/public/pdf/assets.json',
+            'nuxt-output/public/pdf/pdf.worker.min.mjs',
+            'nuxt-output/public/pdfjs/web/viewer.mjs',
+        ]) {
+            write(source, forbiddenPdfjsPath, 'legacy pdfjs');
+            const pdfjsArchive = archive(
+                `release-pdfjs-${path.basename(forbiddenPdfjsPath)}`,
+                manifest('release', [...releasePaths, forbiddenPdfjsPath]),
+            );
+            await expect(
+                restoreWasmTransfer({
+                    archive: pdfjsArchive,
+                    destination: destination(`release-pdfjs-${path.basename(forbiddenPdfjsPath)}-out`),
+                    expected: release,
+                    verify: (subject: string) => attest(subject),
+                }),
+            ).rejects.toThrow(`Invalid or duplicate transfer member: ${forbiddenPdfjsPath}`);
+        }
 
         const pollutedRelease = archive(
             'release-polluted',
             manifest('release', [...browserPaths, ...Object.keys(releaseContents), ...modelPaths]),
         );
         const pollutedRoot = destination('release-polluted-out');
-        write(pollutedRoot, 'public/pdf/assets.json', JSON.stringify([activePdf]));
         await expect(
             restoreWasmTransfer({
                 archive: pollutedRelease,
@@ -402,7 +467,6 @@ describe('WASM transfer verification', () => {
         };
         const restore = (name: string, attempt: string) => {
             const root = destination(name);
-            write(root, 'public/pdf/assets.json', JSON.stringify([activePdf]));
             return restoreWasmTransfer({
                 archive: file,
                 destination: root,

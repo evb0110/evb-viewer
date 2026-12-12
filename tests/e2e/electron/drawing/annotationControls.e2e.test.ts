@@ -6,7 +6,7 @@ import type {Page} from 'puppeteer-core';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFRef, PDFString, rgb} from 'pdf-lib';
 import type {PDFObject} from 'pdf-lib';
-import {createPdfjsNodeDocumentOptions} from '@electron/features/search/pdfjsPageTexts';
+import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
 import {describe, expect, it, onTestFinished} from 'vitest';
 import {createBlankFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
 import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
@@ -151,101 +151,54 @@ describe('Electron E2E - annotation controls', () => {
                 const screenshot = Buffer.from(await page.screenshot());
                 writeFileSync(join(evidence, `${label}-viewport.png`), screenshot);
                 const full = await loadImage(screenshot);
-                const browserReference = await page.evaluate(
-                    async ({data, pageWidth, pageHeight, dpr, expectedVersion, expectedBuild}) => {
-                        // The existing vendored public API opens independent bytes, not the live document or raster.
-                        const browserPdfjs = Object.getOwnPropertyDescriptor(globalThis, 'pdfjsLib')?.value as typeof pdfjs | undefined;
-                        if (
-                            !browserPdfjs ||
-                            browserPdfjs.version !== expectedVersion ||
-                            browserPdfjs.build !== expectedBuild ||
-                            typeof browserPdfjs.getDocument !== 'function'
-                        ) {
-                            throw new Error('Independent Browser PDF.js reference runtime is unavailable or mismatched');
-                        }
-                        if (browserPdfjs.GlobalWorkerOptions.workerPort !== null) {
-                            throw new Error('Independent reference cannot own a shared explicit worker port');
-                        }
-                        const workerSrc = browserPdfjs.GlobalWorkerOptions.workerSrc;
-                        const options = {
-                            verbosity: browserPdfjs.VerbosityLevel.ERRORS,
-                            standardFontDataUrl: '/pdf/standard_fonts/',
-                            cMapUrl: '/pdf/cmaps/',
-                            cMapPacked: true,
-                            wasmUrl: '/pdf/wasm/',
-                            iccUrl: '/pdf/iccs/',
-                            useSystemFonts: false,
-                            canvasMaxAreaInBytes: 128 * 1024 * 1024,
-                        };
-                        const task = browserPdfjs.getDocument({
-                            data: new Uint8Array(data),
-                            ...options,
-                        });
-                        try {
-                            const referencePage = await (await task.promise).getPage(1);
-                            const scale = pageWidth / referencePage.getViewport({scale: 1}).width;
-                            const viewport = referencePage.getViewport({scale: scale * dpr});
-                            const reference = document.createElement('canvas');
-                            // Match the opaque page surface and its independently snapped axes.
-                            // The editor's CSS text color does not determine canvas antialiasing.
-                            reference.width = Math.round(pageWidth * dpr);
-                            reference.height = Math.round(pageHeight * dpr);
-                            const context = reference.getContext('2d', {alpha: false});
-                            if (!context) {
-                                throw new Error('Independent Browser reference has no 2D canvas context');
-                            }
-                            if (typeof context.getContextAttributes !== 'function') {
-                                throw new Error('Independent Browser reference context attributes are unavailable');
-                            }
-                            const contextAttributes = context.getContextAttributes();
-                            if (contextAttributes.alpha) {
-                                throw new Error('Independent Browser reference alpha does not match public text paint');
-                            }
-                            await referencePage.render({
-                                canvas: reference,
-                                transform: [reference.width / viewport.width, 0, 0, reference.height / viewport.height, 0, 0],
-                                canvasContext: context,
-                                viewport,
-                                annotationMode: browserPdfjs.AnnotationMode.ENABLE_FORMS,
-                            }).promise;
-                            return {
-                                png: reference.toDataURL('image/png'),
-                                scale,
-                                backend: {
-                                    version: browserPdfjs.version,
-                                    build: browserPdfjs.build,
-                                    workerSrc,
-                                    options,
-                                    requestedAlpha: false,
-                                    contextAttributes,
-                                    canvasWidth: reference.width,
-                                    canvasHeight: reference.height,
-                                    viewportWidth: viewport.width,
-                                    viewportHeight: viewport.height,
-                                    viewportTransform: viewport.transform,
-                                    canvasIsDOM: reference instanceof HTMLCanvasElement,
-                                    ownerDocumentIsCurrent: reference.ownerDocument === document,
-                                },
-                            };
-                        } finally {
-                            await task.destroy();
-                        }
-                    },
-                    {
-                        data: Array.from(bytes),
-                        pageWidth: layout.page.width,
-                        pageHeight: layout.page.height,
-                        dpr: layout.dpr,
-                        expectedVersion: pdfjs.version,
-                        expectedBuild: pdfjs.build,
-                    },
-                );
+                const referenceOptions = createPdfjsNodeDocumentOptions();
+                const referenceTask = pdfjs.getDocument({
+                    data: new Uint8Array(bytes),
+                    ...referenceOptions,
+                });
+                let referencePng: Buffer;
+                let scale: number;
+                let referenceBackend: Record<string, unknown>;
+                try {
+                    const referencePage = await (await referenceTask.promise).getPage(1);
+                    scale = layout.page.width / referencePage.getViewport({scale: 1}).width;
+                    const viewport = referencePage.getViewport({scale: scale * layout.dpr});
+                    const referenceCanvas = createCanvas(
+                        Math.round(layout.page.width * layout.dpr),
+                        Math.round(layout.page.height * layout.dpr),
+                    );
+                    // Match the opaque white page surface and its independently snapped axes.
+                    const context = referenceCanvas.getContext('2d');
+                    context.fillStyle = '#ffffff';
+                    context.fillRect(0, 0, referenceCanvas.width, referenceCanvas.height);
+                    await Reflect.apply(referencePage.render, referencePage, [
+                        {
+                            canvas: referenceCanvas,
+                            transform: [referenceCanvas.width / viewport.width, 0, 0, referenceCanvas.height / viewport.height, 0, 0],
+                            canvasContext: context,
+                            viewport,
+                            annotationMode: pdfjs.AnnotationMode.ENABLE_FORMS,
+                        },
+                    ]).promise;
+                    referencePng = referenceCanvas.toBuffer('image/png');
+                    referenceBackend = {
+                        runtime: 'node-pdfjs-oracle',
+                        version: pdfjs.version,
+                        build: pdfjs.build,
+                        options: referenceOptions,
+                        canvasWidth: referenceCanvas.width,
+                        canvasHeight: referenceCanvas.height,
+                        viewportWidth: viewport.width,
+                        viewportHeight: viewport.height,
+                        viewportTransform: viewport.transform,
+                    };
+                } finally {
+                    await referenceTask.destroy();
+                }
                 {
-                    const scale = browserReference.scale;
-                    const referencePng = Buffer.from(browserReference.png.slice('data:image/png;base64,'.length), 'base64');
                     const reference = await loadImage(referencePng);
                     writeFileSync(join(evidence, `${label}-reference.png`), referencePng);
-                    writeFileSync(join(evidence, `${label}-reference-backend.json`), JSON.stringify(browserReference.backend, null, 2));
+                    writeFileSync(join(evidence, `${label}-reference-backend.json`), JSON.stringify(referenceBackend, null, 2));
                     // Exclude the original 2pt border and all selection chrome. Compare glyphs,
                     // including horizontal extent and silhouette, in the full-viewport pixels.
                     const inset = 4 * scale;

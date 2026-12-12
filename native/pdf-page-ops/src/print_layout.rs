@@ -17,10 +17,13 @@ const RESOURCE_CATEGORY_KEYS: &[&[u8]] = &[
 
 #[path = "print_annotations.rs"]
 mod print_annotations;
+#[path = "viewer_flatten.rs"]
+mod viewer_flatten;
 #[cfg(test)]
 use evb_native_support::output::AtomicOutput;
 pub(crate) use print_annotations::write_print_appearances_to_source;
 use print_annotations::*;
+pub(crate) use viewer_flatten::flatten_viewer_appearances;
 
 /// Print layout places each selected page, with its printable annotations
 /// flattened at sheet level above the page Form, on an A4 sheet: one page per
@@ -174,6 +177,10 @@ pub(super) struct PrintOcContext {
 
 impl PrintOcContext {
     fn from_source_catalog(document: &Document) -> Result<Self> {
+        Self::for_intent(document, OptionalContentMode::Print)
+    }
+
+    fn for_intent(document: &Document, mode: OptionalContentMode) -> Result<Self> {
         let source_catalog_id = document
             .trailer
             .get(b"Root")
@@ -186,7 +193,7 @@ impl PrintOcContext {
                     document,
                     catalog_id,
                 }],
-                OptionalContentMode::Print,
+                mode,
                 |_, id| Ok(id),
             )?,
             None => None,
@@ -1267,7 +1274,13 @@ fn add_sheet(
             .concat(PdfMatrix::from_values(placed_page.form_matrix()));
         flatten_printable_annotations_on_sheet(
             document,
-            placed_page,
+            &AppearancePage {
+                page_id: placed_page.page_id,
+                page_number: placed_page.page_number,
+                visible_box: placed_page.visible_box,
+                rotation: placed_page.rotation,
+                source_streams: None,
+            },
             page_to_sheet,
             oc_context,
             &mut xobjects,

@@ -344,6 +344,8 @@ function makeBrowserRevision(documentRef: string, token: string, contentRevision
 
 const yieldToBrowserMock = vi.hoisted(() => vi.fn(async () => {}));
 const browserDocumentStoreMock = vi.hoisted(() => ({
+    readableRevision: async () => ({blob: new Blob(['pdf']), token: 'drt1:browser:content-token-1', instance: 1, byteRevision: 1}),
+    assertDocumentRevisionCurrent: async () => undefined,
     stat: vi.fn(),
     getContentSignature: vi.fn(),
     getContentSnapshot: vi.fn(),
@@ -359,20 +361,7 @@ const browserSearchWorkerClientMock = vi.hoisted(() => ({
     BrowserSearchWorkerUnavailableError: class BrowserSearchWorkerUnavailableError extends Error {},
     BrowserSearchWorkerTimeoutError: class BrowserSearchWorkerTimeoutError extends Error {},
 }));
-const pdfjsModule = vi.hoisted(() => ({
-    version: '6.3.311',
-    GlobalWorkerOptions: {workerSrc: undefined as string | undefined},
-    PDFDataRangeTransport: function MockPdfDataRangeTransport() {},
-    OPS: {
-        beginText: 1,
-        setFont: 2,
-        setTextMatrix: 3,
-        showText: 4,
-        endText: 5,
-    },
-    VerbosityLevel: {ERRORS: 3},
-    getDocument: vi.fn(),
-}));
+const loadBrowserPdfDocumentMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@app/utils/yieldToBrowser', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
@@ -400,8 +389,9 @@ vi.mock('@app/platform/browserDocumentStore', () => ({
     BROWSER_DOCUMENT_CHUNK_SIZE: 4 * 1024 * 1024,
     browserDocumentStore: browserDocumentStoreMock,
 }));
-vi.mock('pdfjs-dist', () => pdfjsModule);
-vi.mock('pdfjs-dist', () => pdfjsModule);
+vi.mock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
+    loadBrowserPdfDocument: loadBrowserPdfDocumentMock,
+}));
 
 describe('createBrowserSearchCapability', () => {
     beforeEach(() => {
@@ -436,21 +426,19 @@ describe('createBrowserSearchCapability', () => {
             defaultTestWasmWorker.evictCache(documentKey),
         );
         defaultTestWasmWorker.evictCache();
-        pdfjsModule.getDocument.mockReset();
+        loadBrowserPdfDocumentMock.mockReset();
     });
 
     it.each([25])('matches complete cached text for a %i-page PDF without requiring geometry', async (pageCount) => {
         browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
-        pdfjsModule.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: pageCount,
-                getPage: async (pageNumber: number) => ({
-                    view: searchPageView,
-                    getTextContent: async () => makeTextContent(pageNumber === 12 ? '' : `page ${pageNumber} foo`),
-                }),
-                loadingTask: {destroy: async () => {}},
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: pageCount,
+            getPage: async (pageNumber: number) => ({
+                view: searchPageView,
+                getTextContent: async () => makeTextContent(pageNumber === 12 ? '' : `page ${pageNumber} foo`),
             }),
+            loadingTask: {destroy: async () => {}},
         });
         const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
         const {capability} = createBrowserSearchCapability();
@@ -461,7 +449,7 @@ describe('createBrowserSearchCapability', () => {
         // Complete text is sufficient to answer a no-hit query even when
         // page geometry cannot be read. Both live and persisted reuse must
         // return the public result without reopening the PDF source.
-        pdfjsModule.getDocument.mockImplementation(() => {
+        loadBrowserPdfDocumentMock.mockImplementation(async () => {
             throw new Error('PDF source unavailable');
         });
         await expect(capability.run('/tmp/cached.pdf', 'absent-repeat')).resolves.toEqual({
@@ -487,16 +475,14 @@ describe('createBrowserSearchCapability', () => {
         ['rejects its read transaction', 'transaction'],
     ])('searches a readable PDF when the optional search cache %s', async (_label, failure) => {
         const pdfPath = 'browser://documents/test/cache-failure.pdf';
-        pdfjsModule.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 1,
-                getPage: async () => ({
-                    view: searchPageView,
-                    getTextContent: async () => makeTextContent('readable needle'),
-                    cleanup: async () => {},
-                }),
-                loadingTask: {destroy: async () => {}},
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: 1,
+            getPage: async () => ({
+                view: searchPageView,
+                getTextContent: async () => makeTextContent('readable needle'),
+                cleanup: async () => {},
             }),
+            loadingTask: {destroy: async () => {}},
         });
         browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
@@ -530,12 +516,10 @@ describe('createBrowserSearchCapability', () => {
             getTextContent: vi.fn(async () => makeTextContent('pdf fallback needle')),
             cleanup: vi.fn(async () => {}),
         }));
-        pdfjsModule.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 1,
-                getPage,
-                loadingTask: {destroy: vi.fn(async () => {})},
-            }),
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: 1,
+            getPage,
+            loadingTask: {destroy: vi.fn(async () => {})},
         });
         browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
@@ -545,7 +529,7 @@ describe('createBrowserSearchCapability', () => {
         const result = await capability.run(pdfPath, 'fallback');
 
         expect(result.results).toEqual([expect.objectContaining({pageNumber: 1})]);
-        expect(pdfjsModule.getDocument).toHaveBeenCalledOnce();
+        expect(loadBrowserPdfDocumentMock).toHaveBeenCalledOnce();
         expect(getPage).toHaveBeenCalledOnce();
     });
 
@@ -556,12 +540,10 @@ describe('createBrowserSearchCapability', () => {
             getTextContent: vi.fn(async () => makeTextContent(pageText)),
             cleanup: vi.fn(async () => {}),
         }));
-        pdfjsModule.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 1,
-                getPage,
-                loadingTask: {destroy: vi.fn(async () => {})},
-            }),
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: 1,
+            getPage,
+            loadingTask: {destroy: vi.fn(async () => {})},
         });
         browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
@@ -628,12 +610,10 @@ describe('createBrowserSearchCapability', () => {
             getTextContent: vi.fn(async () => makeTextContent(fixture.text)),
             cleanup: vi.fn(async () => {}),
         }));
-        pdfjsModule.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 1,
-                getPage,
-                loadingTask: {destroy: vi.fn(async () => {})},
-            }),
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: 1,
+            getPage,
+            loadingTask: {destroy: vi.fn(async () => {})},
         });
         browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
         browserDocumentStoreMock.readRange.mockImplementation(
@@ -663,33 +643,36 @@ describe('createBrowserSearchCapability', () => {
         );
     });
 
-    it('attaches pdfjs operator-list geometry to browser search results', async () => {
-        const glyphs = Array.from('«История»').map((unicode) => ({
-            unicode,
-            width: unicode === '«' || unicode === '»' ? 200 : 600,
+    it('attaches positioned text-item geometry to browser search results', async () => {
+        let cursorX = 10;
+        const items = Array.from('«История»', (char) => {
+            const width = char === '«' || char === '»' ? 2 : 6;
+            const item = {
+                str: char,
+                dir: 'ltr',
+                transform: [10, 0, 0, 10, cursorX, 50],
+                width,
+                height: 10,
+                fontName: 'f1',
+                hasEOL: false,
+            };
+            cursorX += width;
+            return item;
+        });
+        const getTextContent = vi.fn(async (): Promise<IPdfTextContent> => ({
+            items,
+            styles: {f1: {fontFamily: 'sans-serif', vertical: false}},
+            lang: null,
         }));
-        const getTextContent = vi.fn(async () => makeTextContent('«История»'));
         const getPage = vi.fn(async () => ({
             view: [0, 0, 200, 200],
-            getOperatorList: vi.fn(async () => ({
-                fnArray: [
-                    pdfjsModule.OPS.beginText,
-                    pdfjsModule.OPS.setFont,
-                    pdfjsModule.OPS.setTextMatrix,
-                    pdfjsModule.OPS.showText,
-                    pdfjsModule.OPS.endText,
-                ],
-                argsArray: [[], ['f1', 10], [new Float32Array([1, 0, 0, 1, 10, 50])], [glyphs], []],
-            })),
             getTextContent,
             cleanup: vi.fn(async () => {}),
         }));
-        pdfjsModule.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 1,
-                getPage,
-                loadingTask: {destroy: vi.fn(async () => {})},
-            }),
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: 1,
+            getPage,
+            loadingTask: {destroy: vi.fn(async () => {})},
         });
         browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
@@ -717,36 +700,27 @@ describe('createBrowserSearchCapability', () => {
     it('keeps Unicode excerpts and word rectangles when complete cached text needs evicted geometry', async () => {
         browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
-        pdfjsModule.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 30,
-                getPage: async () => ({
-                    view: [0, 0, 200, 200],
-                    getTextContent: async () => makeTextContent('«История»'),
-                    getOperatorList: async () => ({
-                        fnArray: [
-                            pdfjsModule.OPS.beginText,
-                            pdfjsModule.OPS.setFont,
-                            pdfjsModule.OPS.setTextMatrix,
-                            pdfjsModule.OPS.showText,
-                            pdfjsModule.OPS.endText,
-                        ],
-                        argsArray: [
-                            [],
-                            ['f1', 10],
-                            [new Float32Array([1, 0, 0, 1, 10, 50])],
-                            [
-                                Array.from('«История»', (unicode) => ({
-                                    unicode,
-                                    width: 600,
-                                })),
-                            ],
-                            [],
-                        ],
-                    }),
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: 30,
+            getPage: async () => ({
+                view: [0, 0, 200, 200],
+                getTextContent: async (): Promise<IPdfTextContent> => ({
+                    items: [
+                        {
+                            str: '«История»',
+                            dir: 'ltr',
+                            transform: [10, 0, 0, 10, 10, 50],
+                            width: 54,
+                            height: 10,
+                            fontName: 'f1',
+                            hasEOL: false,
+                        },
+                    ],
+                    styles: {f1: {fontFamily: 'sans-serif', vertical: false}},
+                    lang: null,
                 }),
-                loadingTask: {destroy: async () => {}},
             }),
+            loadingTask: {destroy: async () => {}},
         });
         const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
         const {capability} = createBrowserSearchCapability();
@@ -759,9 +733,9 @@ describe('createBrowserSearchCapability', () => {
             words: [
                 expect.objectContaining({
                     text: 'История',
-                    x: 16,
+                    x: expect.closeTo(16, 10),
                     y: 140,
-                    width: 42,
+                    width: expect.closeTo(42, 10),
                     height: 10,
                 }),
             ],
@@ -797,9 +771,7 @@ describe('createBrowserSearchCapability', () => {
         browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
         browserDocumentStoreMock.getContentSignature.mockResolvedValue('content-token-1');
-        pdfjsModule.getDocument
-            .mockReturnValueOnce({promise: Promise.resolve(firstDocument)})
-            .mockReturnValueOnce({promise: Promise.resolve(secondDocument)});
+        loadBrowserPdfDocumentMock.mockResolvedValueOnce(firstDocument).mockResolvedValueOnce(secondDocument);
 
         const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
         const {capability} = createBrowserSearchCapability();
@@ -817,7 +789,7 @@ describe('createBrowserSearchCapability', () => {
             truncated: false,
         });
 
-        expect(pdfjsModule.getDocument).toHaveBeenCalledTimes(2);
+        expect(loadBrowserPdfDocumentMock).toHaveBeenCalledTimes(2);
         expect(firstDocumentGetPage).toHaveBeenCalledTimes(1);
         expect(secondDocumentGetPage).toHaveBeenCalledTimes(1);
     });
@@ -832,12 +804,10 @@ describe('createBrowserSearchCapability', () => {
         browserDocumentStoreMock.readRange.mockImplementation(
             async (_path: string, _offset: number, length: number) => new Uint8Array(length),
         );
-        pdfjsModule.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 1,
-                getPage,
-                loadingTask: {destroy: vi.fn(async () => {})},
-            }),
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: 1,
+            getPage,
+            loadingTask: {destroy: vi.fn(async () => {})},
         });
 
         const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
@@ -848,8 +818,7 @@ describe('createBrowserSearchCapability', () => {
             truncated: false,
         });
         expect(browserDocumentStoreMock.read).not.toHaveBeenCalled();
-        expect(browserDocumentStoreMock.readRange).toHaveBeenCalled();
-        expect(pdfjsModule.getDocument).toHaveBeenCalledTimes(1);
+        expect(loadBrowserPdfDocumentMock).toHaveBeenCalledTimes(1);
     });
 
     it('discards cache records an older extractor wrote and reads the page again', async () => {
@@ -859,12 +828,10 @@ describe('createBrowserSearchCapability', () => {
             getTextContent: vi.fn(async () => makeTextContent('fresh')),
             cleanup: vi.fn(async () => {}),
         }));
-        pdfjsModule.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 1,
-                getPage,
-                loadingTask: {destroy: vi.fn(async () => {})},
-            }),
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: 1,
+            getPage,
+            loadingTask: {destroy: vi.fn(async () => {})},
         });
         browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
@@ -903,12 +870,10 @@ describe('createBrowserSearchCapability', () => {
 
         browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
-        pdfjsModule.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: pageTexts.length,
-                getPage,
-                loadingTask: {destroy: vi.fn(async () => {})},
-            }),
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: pageTexts.length,
+            getPage,
+            loadingTask: {destroy: vi.fn(async () => {})},
         });
 
         const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
@@ -943,7 +908,7 @@ describe('createBrowserSearchCapability', () => {
             expect.objectContaining({query: 'sign'}),
             expect.any(Object),
         );
-        expect(pdfjsModule.getDocument).toHaveBeenCalledOnce();
+        expect(loadBrowserPdfDocumentMock).toHaveBeenCalledOnce();
         expect(getPage).toHaveBeenCalledTimes(2);
     });
 
@@ -962,12 +927,10 @@ describe('createBrowserSearchCapability', () => {
 
         browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
-        pdfjsModule.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: pageTexts.length,
-                getPage,
-                loadingTask: {destroy: vi.fn(async () => {})},
-            }),
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: pageTexts.length,
+            getPage,
+            loadingTask: {destroy: vi.fn(async () => {})},
         });
 
         const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
@@ -981,7 +944,7 @@ describe('createBrowserSearchCapability', () => {
             truncated: true,
         });
         expect(secondRun.truncated).toBe(true);
-        expect(pdfjsModule.getDocument).toHaveBeenCalledTimes(2);
+        expect(loadBrowserPdfDocumentMock).toHaveBeenCalledTimes(2);
         expect(getPage).toHaveBeenCalledTimes(6);
 
         const indexedDbFactory = requireFakeIndexedDbFactory();
@@ -994,16 +957,14 @@ describe('createBrowserSearchCapability', () => {
         const pageTexts = [lines, 'valve later'];
         browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
-        pdfjsModule.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 2,
-                getPage: async (page: number) => ({
-                    view: searchPageView,
-                    getTextContent: async () => makeTextContent(pageTexts[page - 1]),
-                    cleanup: async () => {},
-                }),
-                loadingTask: {destroy: async () => {}},
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: 2,
+            getPage: async (page: number) => ({
+                view: searchPageView,
+                getTextContent: async () => makeTextContent(pageTexts[page - 1]),
+                cleanup: async () => {},
             }),
+            loadingTask: {destroy: async () => {}},
         });
         const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
         const {capability} = createBrowserSearchCapability();
@@ -1044,12 +1005,10 @@ describe('createBrowserSearchCapability', () => {
 
         browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
-        pdfjsModule.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: pageTexts.length,
-                getPage,
-                loadingTask: {destroy: vi.fn(async () => {})},
-            }),
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: pageTexts.length,
+            getPage,
+            loadingTask: {destroy: vi.fn(async () => {})},
         });
 
         const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
@@ -1084,12 +1043,10 @@ describe('createBrowserSearchCapability', () => {
             }),
             cleanup: vi.fn(async () => {}),
         }));
-        pdfjsModule.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 3,
-                getPage,
-                loadingTask: {destroy: vi.fn(async () => {})},
-            }),
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: 3,
+            getPage,
+            loadingTask: {destroy: vi.fn(async () => {})},
         });
 
         const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
@@ -1124,12 +1081,10 @@ describe('createBrowserSearchCapability', () => {
         }));
         browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
-        pdfjsModule.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 1,
-                getPage,
-                loadingTask: {destroy: vi.fn(async () => {})},
-            }),
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: 1,
+            getPage,
+            loadingTask: {destroy: vi.fn(async () => {})},
         });
 
         const indexedDbFactory = requireFakeIndexedDbFactory();
@@ -1172,12 +1127,10 @@ describe('createBrowserSearchCapability', () => {
         }));
         browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
-        pdfjsModule.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: pageCount,
-                getPage,
-                loadingTask: {destroy: vi.fn(async () => {})},
-            }),
+        loadBrowserPdfDocumentMock.mockResolvedValue({
+            numPages: pageCount,
+            getPage,
+            loadingTask: {destroy: vi.fn(async () => {})},
         });
 
         const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
@@ -1257,12 +1210,10 @@ describe('createBrowserSearchCapability', () => {
             });
             browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
             browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
-            pdfjsModule.getDocument.mockReturnValue({
-                promise: Promise.resolve({
-                    numPages: 3,
-                    getPage,
-                    loadingTask: {destroy: vi.fn(async () => {})},
-                }),
+            loadBrowserPdfDocumentMock.mockResolvedValue({
+                numPages: 3,
+                getPage,
+                loadingTask: {destroy: vi.fn(async () => {})},
             });
 
             const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
@@ -1277,7 +1228,7 @@ describe('createBrowserSearchCapability', () => {
     it('S3: rejects createBrowserSearchCapability().run() cleanly instead of hanging when a post-open range read fails during extraction', async () => {
         const pdfPath = 'browser://documents/test/post-open-range-failure.pdf';
         const docSize = 3 * 1024 * 1024;
-        let capturedRange: {requestDataRange?: (begin: number, end: number) => void} | undefined;
+        let fireRangeFailure: ((error: Error) => void) | undefined;
         const destroy = vi.fn(async () => {});
         const extractionStarted = Promise.withResolvers<void>();
 
@@ -1286,53 +1237,38 @@ describe('createBrowserSearchCapability', () => {
             new Uint8Array(length).fill(1),
         );
 
-        const OriginalRangeTransport = pdfjsModule.PDFDataRangeTransport;
-        pdfjsModule.PDFDataRangeTransport = class MockRangeTransport {
-            public constructor() {}
-            public onDataRange() {}
-            public abort() {}
-            public requestDataRange(_begin: number, _end: number) {}
-        } as unknown as typeof pdfjsModule.PDFDataRangeTransport;
-
-        pdfjsModule.getDocument.mockImplementation((init: {range?: {requestDataRange?: (begin: number, end: number) => void}}) => {
-            capturedRange = init.range;
+        loadBrowserPdfDocumentMock.mockImplementation(async (_stored: unknown, opts?: {onRangeReadFailure?: (error: Error) => void}) => {
+            fireRangeFailure = opts?.onRangeReadFailure;
             return {
-                destroy,
-                promise: Promise.resolve({
-                    numPages: 1,
-                    cleanup: vi.fn(async () => {}),
-                    loadingTask: {destroy},
-                    getPage: async () => ({
-                        view: searchPageView,
-                        cleanup: vi.fn(),
-                        streamTextContent: () =>
-                            new ReadableStream({
-                                pull() {
-                                    extractionStarted.resolve();
-                                    return new Promise<never>(() => {});
-                                },
-                            }),
-                        getTextContent: () => new Promise<never>(() => {}),
-                    }),
+                numPages: 1,
+                cleanup: vi.fn(async () => {}),
+                loadingTask: {destroy},
+                getPage: async () => ({
+                    view: searchPageView,
+                    cleanup: vi.fn(),
+                    streamTextContent: () =>
+                        new ReadableStream({
+                            pull() {
+                                extractionStarted.resolve();
+                                return new Promise<never>(() => {});
+                            },
+                        }),
+                    getTextContent: () => new Promise<never>(() => {}),
                 }),
             };
         });
 
-        try {
-            const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-            const {capability} = createBrowserSearchCapability();
-            const pendingSearch = capability.run(pdfPath, 'needle');
+        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const {capability} = createBrowserSearchCapability();
+        const pendingSearch = capability.run(pdfPath, 'needle');
 
-            await extractionStarted.promise;
-            expect(capturedRange).toBeDefined();
-            // Simulate revision drift before a post-open content-range read.
-            browserDocumentStoreMock.getContentSignature.mockResolvedValue('content-token-drifted');
-            capturedRange!.requestDataRange?.(1024 * 1024, 1024 * 1024 + 16);
+        await extractionStarted.promise;
+        expect(fireRangeFailure).toBeTypeOf('function');
+        // Simulate revision drift notified by a post-open content-range read.
+        browserDocumentStoreMock.getContentSignature.mockResolvedValue('content-token-drifted');
+        fireRangeFailure!(new Error('Browser PDF source changed during range read'));
 
-            await expect(pendingSearch).rejects.toThrow(/Browser PDF source changed/u);
-            expect(destroy).toHaveBeenCalled();
-        } finally {
-            pdfjsModule.PDFDataRangeTransport = OriginalRangeTransport;
-        }
+        await expect(pendingSearch).rejects.toThrow(/Browser PDF source changed/u);
+        expect(destroy).toHaveBeenCalled();
     });
 });

@@ -5,12 +5,7 @@ import {spawn} from 'node:child_process';
 import {createServer} from 'node:net';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {
-    REQUIRED_WEB_DEPLOY_ASSETS,
-    REQUIRED_WEB_FILE_ASSETS,
-    REQUIRED_WEB_OUTPUT_CONTRACTS,
-    REQUIRED_WEB_WASM_ASSETS,
-} from './web-deploy-asset-manifest.mjs';
+import {REQUIRED_WEB_DEPLOY_ASSETS, REQUIRED_WEB_OUTPUT_CONTRACTS, REQUIRED_WEB_WASM_ASSETS} from './web-deploy-asset-manifest.mjs';
 import {scanPublicArtifactDirectory} from './check-build-artifacts-hygiene.mjs';
 import {assertBrowserWasmImportContract} from './check-wasm-import-contracts.mjs';
 import {countWasmBulkMemory} from './lib/lower-wasm-bulk-memory.mjs';
@@ -42,11 +37,13 @@ const NODE_SERVER_OUTPUT_LIMIT = 64 * 1024;
 export {REQUIRED_WEB_DEPLOY_ASSETS, REQUIRED_WEB_OUTPUT_CONTRACTS, REQUIRED_WEB_WASM_ASSETS};
 
 const WEB_OUTPUT_FORBIDDEN_PATTERNS = [
+    /(?:^|\/)(?:pdf|pdfjs)(?:\/|$)/u,
     /(?:^|\/)vendor\/(?:pdfjs-dist|pdf\.js|pdfjs-source)(?:\/|$)/u,
     /(?:^|\/)pdfjs-dist(?:-codex-preview)?(?:\/|$)/u,
     /\.(?:tgz|tar\.gz|patch|orig|rej|bak)$/iu,
-    /(?:^|\/)(?:[^/]+\.(?:d\.ts|d\.mts)|pdf\.sandbox\.mjs|pdf\.min\.mjs|pdf\.mjs\.map|pdf_viewer\.mjs\.map|pdf\.worker\.mjs\.map)$/iu,
-    /(?:^|\/)image_decoders(?:\/|$)/u,
+    /(?:^|\/)(?:[^/]+\.(?:d\.ts|d\.mts)|pdf\.sandbox\.mjs|pdf\.min\.mjs|pdf\.mjs|pdf\.mjs\.map|pdf_viewer\.mjs|pdf_viewer\.mjs\.map|pdf\.worker(?:\.min)?\.mjs(?:\.map)?)$/iu,
+    /(?:^|\/)(?:image_decoders|cmaps|standard_fonts)(?:\/|$)/u,
+    /(?:^|\/)(?:openjpeg|jbig2|qcms_bg)\.wasm$/iu,
 ];
 
 export async function collectWebDeployOutputViolations(rootPath) {
@@ -240,7 +237,7 @@ async function validateAssetRoot(rootPath, rootLabel, {requireOutputContracts = 
     }
 
     const assets = [];
-    for (const asset of hosted ? REQUIRED_WEB_FILE_ASSETS : REQUIRED_WEB_DEPLOY_ASSETS) {
+    for (const asset of hosted ? [] : REQUIRED_WEB_DEPLOY_ASSETS) {
         assets.push(
             'requiredExports' in asset
                 ? await assertWasmAsset(rootPath, rootLabel, asset)

@@ -93,7 +93,7 @@ function isOcrPageFailureHostError(error: unknown, signal?: AbortSignal): error 
 
 export interface IOcrPageRasterPlan {
     rasterBytes: number;
-    /** Present when the page's geometry renders directly on the isolated PDF.js raster host. */
+    /** Present when the page's geometry renders directly on the isolated PDF raster host. */
     hostPlan?: IOcrPdfRasterHostPagePlan;
     /** Present when geometry is missing/unprovable and must be resolved via bounded `job.probePage`. */
     hostProbeReason?: TOcrPdfRasterProbeReason;
@@ -107,7 +107,7 @@ export interface IOcrPageRasterPlan {
 }
 
 /**
- * Resolves how an OCR page runs on the isolated hidden-renderer PDF.js raster
+ * Resolves how an OCR page runs on the isolated PDF raster
  * host under D26: direct render (optionally via a job-scoped D20 `remove-crop`
  * derived view for off-crop MediaBox pages), bounded `probePage` geometry probe
  * for missing/unprovable geometry, or typed page refusal above OCR's 45 MP /
@@ -325,8 +325,8 @@ async function withSerializedPdfRasterHost<T>(signal: AbortSignal, fn: () => Pro
  * Renders one or more OCR pages through range-backed Rust `pdf-page-ops` Op 48
  * (`compatibility: 'exact'`, `includeAnnotations: true`) when eligible, falling
  * back only unsupported or unprobed pages to the isolated hidden-renderer
- * PDF.js raster host (`intent: 'display'`, `annotations: 'enable'`,
- * `channels: 3`) under D26. Avoids launching hidden PDF.js on all-Rust batches,
+ * PDF raster host (`intent: 'display'`, `annotations: 'enable'`,
+ * `channels: 3`) under D26. Avoids launching the host when Op 48 covers the batch,
  * preserves broker budgeting and staged file lifecycles, and proves K1 OS
  * renderer/worker exit before returning staged PPM paths.
  */

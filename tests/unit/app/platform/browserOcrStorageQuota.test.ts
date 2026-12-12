@@ -113,22 +113,24 @@ function mockOcrJobPorts(options: {
         preprocessBrowserOcrRaster: vi.fn(),
         runBrowserOcrEngine: vi.fn(options.runEngine ?? (async () => tesseractPage(['ok']))),
     }));
-    vi.doMock('@app/platform/browser-api/browserOcrRaster', () => ({
-        BROWSER_OCR_ANNOTATION_MODE: 1,
-        getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
-        readPageSourceDpi: () => 150,
-        renderBrowserOcrRaster: vi.fn(async () => ({image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0])})),
-    }));
+    vi.doMock('@app/platform/browser-api/browserOcrRaster', async (importOriginal) => {
+        const actual = await importOriginal<typeof import('@app/platform/browser-api/browserOcrRaster')>();
+        return {
+            ...actual,
+            getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
+            renderBrowserOcrRaster: vi.fn(async () => ({image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0])})),
+        };
+    });
     vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
         runBrowserPageOpsWorkerRequest: vi.fn(async () => ({format: 'evb-pdf-ocr-text-visibility', schemaVersion: 5, pages: []})),
     }));
-    vi.doMock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
-        loadBrowserPdfjsDocument: vi.fn(async () => ({
+    vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
+        loadBrowserPdfDocument: vi.fn(async () => ({
             numPages: 1,
             getPage: vi.fn(async () => ({
                 getTextContent: async () => ({items: []}),
                 getViewport: () => ({width: 612, height: 792, userUnit: 1}),
-                getOperatorList: async () => ({fnArray: [], argsArray: []}),
+                getSourceDpi: vi.fn(async () => 150),
                 cleanup: () => undefined,
             })),
             loadingTask: {destroy: vi.fn(async () => undefined)},
@@ -177,7 +179,7 @@ afterEach(() => {
         '@app/platform/browser-api/browserOcrEngineClient',
         '@app/platform/browser-api/browserOcrRaster',
         '@app/platform/browser-api/browserPageOpsWorkerClient',
-        '@app/platform/browser-api/loadBrowserPdfjsDocument',
+        '@app/platform/browser-api/loadBrowserPdfDocument',
         '@app/composables/useTypedI18n',
     ]) {
         vi.doUnmock(path);

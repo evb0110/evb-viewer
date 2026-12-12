@@ -533,7 +533,7 @@ export async function savePdfAsFromWorkingCopy(
         const withinQpdfLimit = size <= BROWSER_QPDF_MAX_INPUT_BYTES;
         // Validate by range in the qpdf worker below the cutoff without materializing full-file
         // buffers; a larger native edit was checked by the engine that appended it, and a larger
-        // working copy is checked by PDF.js.
+        // working copy is checked by the viewer reader.
         let validation = withinQpdfLimit
             ? await validateBrowserPdfFile(input, {fileName: saveTarget.saveName, ...(signal ? {signal} : {})})
             : !appendedContent

@@ -1,40 +1,30 @@
-import type {IPdfPage} from '@app/types/pdfDocument';
 import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
 import type {IOcrWord} from '@contracts/shared';
-import {
-    readPdfjsPageText,
-    type IPdfjsPageTextEvbLayer,
-    type IPdfjsPageTextSource,
-    type TPdfjsPageCropStatus,
-} from '@pdf-core/pdfjsPageText';
-import type {TPdfjsTextOps} from '@pdf-core/pdfjsTextGeometry';
+import {readPdfPageText, type IPdfPageTextEvbLayer, type IPdfPageTextSource, type TPdfPageCropStatus} from '@pdf-core/pdfPageText';
 
-interface IBrowserSearchTextPageLike {
-    getTextContent: IPdfPage['getTextContent'];
-    streamTextContent?: IPdfPage['streamTextContent'];
-    getStructTree?: IPdfPage['getStructTree'];
-    cleanup?: IPdfPage['cleanup'];
-    getOperatorList?: IPdfPage['getOperatorList'];
-    view?: unknown;
+interface IBrowserSearchTextPageLike extends IPdfPageTextSource {
+    cleanup?(): void;
 }
 
-interface IExtractBrowserSearchPageTextOptions {
+export interface IExtractBrowserSearchPageTextOptions {
     shouldContinue?: () => Promise<boolean> | boolean;
     signal?: AbortSignal;
-    /** Aborts active PDF.js extraction with the failure signal's original Error (e.g. post-open range failure). */
+    /** Aborts active extraction with the failure signal's original Error (e.g. post-open range failure). */
     failureSignal?: AbortSignal;
+    /** Requests positioned text-item word boxes when the caller needs highlight geometry. */
+    includeWordBoxes?: boolean;
     visibility?: IPdfOcrPageTextVisibility;
-    evbLayer?: IPdfjsPageTextEvbLayer;
-    cropStatus?: TPdfjsPageCropStatus;
+    evbLayer?: IPdfPageTextEvbLayer;
+    cropStatus?: TPdfPageCropStatus;
     maxOutputBytes?: number;
 }
 
 /*
- * BGX-2: PDF.js does not expose cancellable handles for browser search
- * getOperatorList()/getTextContent() extraction, so cancellation can overshoot
- * by at most the currently awaited page extraction step.
+ * BGX-2: Page text extraction does not expose a cancellable handle inside a
+ * single awaited getTextContent() step, so cancellation can overshoot by at
+ * most the currently awaited page extraction step.
  */
 export interface IBrowserSearchPageData {
     text: string;
@@ -65,7 +55,7 @@ async function cleanupBrowserSearchPage(page: IBrowserSearchTextPageLike) {
 
 async function runVisibleSearchRead(
     page: IBrowserSearchTextPageLike,
-    ops: TPdfjsTextOps | undefined,
+    includeWordBoxes: boolean,
     includeViewBox: boolean,
     options: IExtractBrowserSearchPageTextOptions,
 ): Promise<IBrowserSearchPageData> {
@@ -112,18 +102,8 @@ async function runVisibleSearchRead(
     }
     options.failureSignal?.addEventListener('abort', onFailureAbort, {once: true});
     try {
-        const adaptedPage: IPdfjsPageTextSource = {
+        const adaptedPage: IPdfPageTextSource = {
             ...(includeViewBox && page.view !== undefined ? {view: page.view} : {}),
-            // Request an operator list only when the caller explicitly asks for word boxes.
-            ...(ops !== undefined && typeof page.getOperatorList === 'function'
-                ? {
-                      getOperatorList: async () => {
-                          const operatorList = await awaitWithAbort(page.getOperatorList!(), controller.signal);
-                          await checkContinue();
-                          return operatorList;
-                      },
-                  }
-                : {}),
             ...(typeof page.streamTextContent === 'function'
                 ? {
                       streamTextContent: (textOptions) => page.streamTextContent!(textOptions),
@@ -146,9 +126,9 @@ async function runVisibleSearchRead(
         };
 
         const result = await awaitWithAbort(
-            readPdfjsPageText(adaptedPage, {
+            readPdfPageText(adaptedPage, {
                 purpose: 'visible-search',
-                ...(ops === undefined ? {} : {ops}),
+                ...(includeWordBoxes ? {includeWordBoxes: true} : {}),
                 ...(options.visibility === undefined ? {} : {visibility: options.visibility}),
                 ...(options.evbLayer === undefined ? {} : {evbLayer: options.evbLayer}),
                 ...(options.cropStatus === undefined ? {} : {cropStatus: options.cropStatus}),
@@ -186,13 +166,12 @@ async function runVisibleSearchRead(
 }
 
 export async function extractBrowserSearchPageText(page: IBrowserSearchTextPageLike, options: IExtractBrowserSearchPageTextOptions = {}) {
-    return (await runVisibleSearchRead(page, undefined, true, options)).text;
+    return (await runVisibleSearchRead(page, false, true, options)).text;
 }
 
 export async function extractBrowserSearchPageData(
     page: IBrowserSearchTextPageLike,
-    pdfjsOps?: TPdfjsTextOps,
     options: IExtractBrowserSearchPageTextOptions = {},
 ): Promise<IBrowserSearchPageData> {
-    return runVisibleSearchRead(page, pdfjsOps, true, options);
+    return runVisibleSearchRead(page, options.includeWordBoxes === true, true, options);
 }

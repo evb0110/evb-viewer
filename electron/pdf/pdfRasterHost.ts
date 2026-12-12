@@ -1,7 +1,7 @@
 import {randomBytes, randomUUID} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {chmod, mkdir, mkdtemp, open, readFile, rm, stat, statfs, type FileHandle} from 'node:fs/promises';
-import {dirname, extname, isAbsolute, join, normalize, relative, resolve, sep, win32} from 'node:path';
+import {dirname, extname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {
     app,
@@ -44,7 +44,8 @@ import {
 } from '@contracts/pdfRasterJob';
 import {computePnmByteLength, parsePnmHeader, type IPnmHeaderInfo} from '@ocr-core/ppmRaster';
 import {normalizePdfPageRotation, resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
-import {getBundledPdfjsSnapshot} from '@electron/pdf/pdfjsAssets';
+import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
+import {resolvePdfTileWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
 import {PdfDerivedViewError, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
 import {
     getActiveJobBrokerLease,
@@ -87,7 +88,7 @@ export type {IPdfRasterLimitPreset, TPdfRasterLayerPolicy, TPdfRasterLimitPreset
 
 const MIB = 1024 * 1024;
 const RENDERER_BASELINE_RESIDENT_BYTES = 96 * MIB;
-const PDFJS_WORKING_SET_RESIDENT_BYTES = 32 * MIB;
+const PDF_RASTER_WORKING_SET_RESIDENT_BYTES = 32 * MIB;
 const COMPLEXITY_LARGE_PAGE_SURCHARGE_BYTES = 112 * MIB;
 const COMPLEXITY_TRANSPARENCY_SURCHARGE_BYTES = 256 * MIB;
 const COMPLEXITY_MAX_IMAGE_SURCHARGE_BYTES = 128 * MIB;
@@ -105,15 +106,8 @@ const EXIT_POLL_INTERVAL_MS = 25;
 const WORKING_SET_POLL_INTERVAL_MS = 50;
 
 const MIME_TYPES = new Map<string, string>([
-    ['.bcmap', 'application/octet-stream'],
     ['.html', 'text/html; charset=utf-8'],
-    ['.icc', 'application/octet-stream'],
     ['.js', 'text/javascript; charset=utf-8'],
-    ['.json', 'application/json; charset=utf-8'],
-    ['.mjs', 'text/javascript; charset=utf-8'],
-    ['.pfb', 'application/octet-stream'],
-    ['.ttf', 'font/ttf'],
-    ['.txt', 'text/plain; charset=utf-8'],
     ['.wasm', 'application/wasm'],
 ]);
 
@@ -121,6 +115,7 @@ const STATIC_ENTRY_FILES = new Map<string, string>([
     ['/', 'index.html'],
     ['/index.html', 'index.html'],
     ['/entry.js', 'entry.js'],
+    ['/rangePdf.worker.js', 'rangePdf.worker.js'],
     ['/sink.worker.js', 'sink.worker.js'],
 ]);
 
@@ -220,9 +215,8 @@ export interface IOpenPdfRasterJobOptions {
     sigkillWaitMs?: number;
     lateExitPollMs?: number;
     signal?: AbortSignal;
-    /** Explicit asset directories for tests or custom packaging. */
+    /** Explicit raster bundle directory for tests or custom packaging. */
     assetsDir?: string;
-    pdfjsAssetsDir?: string;
     /** Optional hook invoked right before renderer open (testing/diagnostics). */
     onRendererReady?: (info: {jobId: string; rendererPid: number; rendererStartTime: string; webContents: WebContents}) => void;
     /** Optional hook invoked right after main writes a streamed tile to the staged file (testing/diagnostics). */
@@ -361,7 +355,8 @@ export function resolvePdfRasterTileCapPx(requestedMaxTilePx?: number, memoryAll
         Math.max(PDF_RASTER_MIN_TILE_CAP_PX, Math.trunc(requestedMaxTilePx ?? PDF_RASTER_PILOT_TILE_CAP_PX)),
     );
     if (memoryAllowanceBytes !== undefined && Number.isFinite(memoryAllowanceBytes) && memoryAllowanceBytes > 0) {
-        const fixedOverhead = RENDERER_BASELINE_RESIDENT_BYTES + PDFJS_WORKING_SET_RESIDENT_BYTES + 2 * PDF_RASTER_MAX_RANGE_READ_BYTES;
+        const fixedOverhead =
+            RENDERER_BASELINE_RESIDENT_BYTES + PDF_RASTER_WORKING_SET_RESIDENT_BYTES + 2 * PDF_RASTER_MAX_RANGE_READ_BYTES;
         const tileBudget = memoryAllowanceBytes - fixedOverhead;
         if (tileBudget < 12 * MIB) {
             // 3 surfaces (canvas + readback + transfer/copy) * 4 bytes/pixel = 12 bytes/pixel
@@ -420,9 +415,8 @@ export function resolvePdfRasterLimitPreset(preset: TPdfRasterLimitPresetName): 
 }
 
 /**
- * Computes the broker resource vector charged for the isolated hidden-renderer
- * PDF raster host: renderer baseline, PDF.js worker/cache/codec set, tile
- * surfaces (canvas + readback + transfer/copy), row buffer, and bounded range IPC.
+ * Charge the isolated renderer, Rust worker and prepared page, tile
+ * buffers in WASM and in transit, row scratch and bounded range IPC.
  */
 export function estimatePdfRasterResources(limits: IPdfRasterOpenLimits): IJobResourceVector {
     const tileRgbaBytes = limits.maxTilePx * limits.maxTilePx * 4;
@@ -432,7 +426,11 @@ export function estimatePdfRasterResources(limits: IPdfRasterOpenLimits): IJobRe
     return {
         cpuTokens: 1,
         estimatedResidentBytes:
-            RENDERER_BASELINE_RESIDENT_BYTES + PDFJS_WORKING_SET_RESIDENT_BYTES + tileSurfacesBytes + rowScratchBytes + rangeMessageBytes,
+            RENDERER_BASELINE_RESIDENT_BYTES +
+            PDF_RASTER_WORKING_SET_RESIDENT_BYTES +
+            tileSurfacesBytes +
+            rowScratchBytes +
+            rangeMessageBytes,
         nativeProcesses: 1,
         ioWeight: 2,
     };
@@ -1408,7 +1406,7 @@ function resolveDefaultRasterAssetsDir() {
         join(process.cwd(), 'dist-electron', 'pdf-raster'),
     ];
     for (const candidate of candidates) {
-        if (existsSync(join(candidate, 'entry.js')) && existsSync(join(candidate, 'sink.worker.js'))) {
+        if (Array.from(STATIC_ENTRY_FILES.values()).every((file) => existsSync(join(candidate, file)))) {
             return candidate;
         }
     }
@@ -1419,80 +1417,28 @@ function resolveDefaultRasterAssetsDir() {
     );
 }
 
-function resolveDefaultPdfjsAssetsDir() {
-    try {
-        return getBundledPdfjsSnapshot().baseDir;
-    } catch (error) {
-        throw new PdfRasterHostError('handshake', 'INVALID_STATE', `PDF.js runtime assets are unavailable: ${getErrorMessage(error)}`);
-    }
+interface IRasterWasmPaths {
+    pageOps: string;
+    tile: string;
 }
 
-interface IStaticPathOps {
-    isAbsolute(path: string): boolean;
-    normalize(path: string): string;
-    relative(from: string, to: string): string;
-    resolve(...paths: string[]): string;
-    sep: string;
-}
+declare const __EVB_RASTER_WASM_PATHS__: IRasterWasmPaths | undefined;
 
-const defaultStaticPathOps: IStaticPathOps = {
-    isAbsolute,
-    normalize,
-    relative,
-    resolve,
-    sep,
-};
-
-export function resolveSafeStaticFile(
-    rootDir: string,
-    relativePathname: string,
-    pathOps: IStaticPathOps = defaultStaticPathOps,
+// Only build-pinned URLs can resolve. No request path becomes a filesystem path.
+export function resolveRasterAsset(
+    pathname: string,
+    rasterAssetsDir: string,
+    wasmPaths = typeof __EVB_RASTER_WASM_PATHS__ === 'undefined' ? undefined : __EVB_RASTER_WASM_PATHS__,
 ): string | null {
-    let decoded: string;
-    try {
-        decoded = decodeURIComponent(relativePathname);
-    } catch {
+    const entry = STATIC_ENTRY_FILES.get(pathname);
+    if (entry !== undefined) {
+        return join(rasterAssetsDir, entry);
+    }
+    if (!wasmPaths || (pathname !== wasmPaths.pageOps && pathname !== wasmPaths.tile)) {
         return null;
     }
-    if (decoded.includes('\0') || decoded.includes('\\') || decoded.startsWith('//')) {
-        return null;
-    }
-    const stripped = decoded.replace(/^\/+/u, '');
-    if (!stripped || /^[a-zA-Z]:/u.test(stripped) || pathOps.isAbsolute(stripped) || win32.isAbsolute(stripped)) {
-        return null;
-    }
-    const normalized = pathOps.normalize(stripped);
-    if (
-        !normalized ||
-        normalized === '.' ||
-        normalized === '..' ||
-        normalized.startsWith(`..${pathOps.sep}`) ||
-        normalized.startsWith('../') ||
-        normalized.startsWith('..\\') ||
-        pathOps.isAbsolute(normalized) ||
-        win32.isAbsolute(normalized)
-    ) {
-        return null;
-    }
-    const resolvedRoot = pathOps.resolve(rootDir);
-    const candidate = pathOps.resolve(resolvedRoot, normalized);
-    const rel = pathOps.relative(resolvedRoot, candidate);
-    if (
-        rel === '' ||
-        rel === '.' ||
-        rel === '..' ||
-        rel.startsWith(`..${pathOps.sep}`) ||
-        rel.startsWith('../') ||
-        rel.startsWith('..\\') ||
-        rel.startsWith('/') ||
-        rel.startsWith('\\') ||
-        pathOps.isAbsolute(rel) ||
-        win32.isAbsolute(rel) ||
-        /^[a-zA-Z]:/u.test(rel)
-    ) {
-        return null;
-    }
-    return candidate;
+    const pageOpsWasmPath = resolveNativePageOpsPath();
+    return !pageOpsWasmPath || pathname === wasmPaths.pageOps ? pageOpsWasmPath : resolvePdfTileWasmPath({pageOpsWasmPath});
 }
 
 export async function assertPdfRasterScratchSpaceAvailable(
@@ -1545,7 +1491,7 @@ function sampleRendererWorkingSetKb(rendererPid: number): number | null {
     }
 }
 
-function configureIsolatedRasterSession(jobSession: Session, rasterAssetsDir: string, pdfjsAssetsDir: string) {
+function configureIsolatedRasterSession(jobSession: Session, rasterAssetsDir: string) {
     jobSession.setPermissionCheckHandler(() => false);
     jobSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
         callback(false);
@@ -1579,13 +1525,7 @@ function configureIsolatedRasterSession(jobSession: Session, rasterAssetsDir: st
             });
         }
 
-        let targetPath: string | null = null;
-        const entryFile = STATIC_ENTRY_FILES.get(parsedUrl.pathname);
-        if (entryFile !== undefined) {
-            targetPath = join(rasterAssetsDir, entryFile);
-        } else if (parsedUrl.pathname.startsWith('/pdf/')) {
-            targetPath = resolveSafeStaticFile(pdfjsAssetsDir, parsedUrl.pathname.slice('/pdf/'.length));
-        }
+        const targetPath = resolveRasterAsset(parsedUrl.pathname, rasterAssetsDir);
         if (!targetPath) {
             return new Response('Not Found', {
                 status: 404,
@@ -1655,7 +1595,6 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
     const maxScratchBytes = options.maxScratchBytes ?? PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES;
     const minFreeDiskHeadroomBytes = options.minFreeDiskHeadroomBytes ?? DEFAULT_MIN_FREE_DISK_HEADROOM_BYTES;
     const rasterAssetsDir = options.assetsDir ?? resolveDefaultRasterAssetsDir();
-    const pdfjsAssetsDir = options.pdfjsAssetsDir ?? resolveDefaultPdfjsAssetsDir();
     const preloadPath = join(rasterAssetsDir, 'preload.cjs');
     if (!existsSync(preloadPath)) {
         throw new PdfRasterHostError('handshake', 'INVALID_STATE', `PDF raster preload not found at ${preloadPath}`);
@@ -1757,7 +1696,7 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
     let rendererStartTime = '';
     let rendererWebContentsId = -1;
     let rendererCrashed = false;
-    let rendererEngineIdentity = 'pdfjs';
+    let rendererEngineIdentity = 'evb-pdf-tile';
     let numPages = 0;
     let seqCounter = 0;
     let pagesRendered = 0;
@@ -2148,7 +2087,7 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
 
         // 4. Create dedicated disk-backed Electron session (never in-memory, never defaultSession).
         jobSession = session.fromPath(sessionDir, {cache: false});
-        configureIsolatedRasterSession(jobSession, rasterAssetsDir, pdfjsAssetsDir);
+        configureIsolatedRasterSession(jobSession, rasterAssetsDir);
         options.signal?.throwIfAborted();
 
         // Fail closed on any unexpected download attempt from the sandboxed raster session.

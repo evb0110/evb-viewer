@@ -74,7 +74,7 @@ export function resolvePdfOpeningPageFrameStyle(
     const shown = projectPdfPageMetricForView(geometry, viewRotation);
     // Continuous Fit Width uses one scale for the whole document, set by its
     // widest page as the view shows it (ADR 0006), so the skeleton matches
-    // PDF.js's first layout: a quarter-turned view's widest is its tallest.
+    // the initial page layout. A quarter turn swaps width and height.
     const fitWidthBase =
         policy.continuousScroll && !policy.equalizePageWidths
             ? Math.max(

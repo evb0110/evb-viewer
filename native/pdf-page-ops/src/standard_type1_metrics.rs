@@ -539,7 +539,7 @@ const DINGBATS_WIDTHS: [u16; 202] = [
     791, 873, 761, 762, 759, 892, 892, 788, 784, 537, 438, 138, 277, 415, 509, 410, 234, 234, 390,
     577, 390, 276, 276, 317, 317, 334, 334, 392, 392, 668, 278,
 ];
-const STANDARD_ENCODING: &str = "\
+pub(crate) const STANDARD_ENCODING: &str = "\
     .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef \
     .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef \
     .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef space \
@@ -561,7 +561,7 @@ const STANDARD_ENCODING: &str = "\
     Lslash Oslash OE ordmasculine .notdef .notdef .notdef .notdef .notdef ae .notdef .notdef \
     .notdef dotlessi .notdef .notdef lslash oslash oe germandbls .notdef .notdef .notdef \
     .notdef";
-const WIN_ANSI_ENCODING: &str = "\
+pub(crate) const WIN_ANSI_ENCODING: &str = "\
     .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef \
     .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef \
     .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef space \
@@ -583,7 +583,7 @@ const WIN_ANSI_ENCODING: &str = "\
     acircumflex atilde adieresis aring ae ccedilla egrave eacute ecircumflex edieresis igrave \
     iacute icircumflex idieresis eth ntilde ograve oacute ocircumflex otilde odieresis divide \
     oslash ugrave uacute ucircumflex udieresis yacute thorn ydieresis";
-const MAC_ROMAN_ENCODING: &str = "\
+pub(crate) const MAC_ROMAN_ENCODING: &str = "\
     .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef \
     .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef \
     .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef space \
@@ -606,7 +606,7 @@ const MAC_ROMAN_ENCODING: &str = "\
     Iacute Icircumflex Idieresis Igrave Oacute Ocircumflex apple Ograve Uacute Ucircumflex \
     Ugrave dotlessi circumflex tilde macron breve dotaccent ring cedilla hungarumlaut ogonek \
     caron";
-const SYMBOL_ENCODING: &str = "\
+pub(crate) const SYMBOL_ENCODING: &str = "\
     .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef \
     .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef \
     .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef space \
@@ -633,7 +633,7 @@ const SYMBOL_ENCODING: &str = "\
     angleright integral integraltp integralex integralbt parenrighttp parenrightex \
     parenrightbt bracketrighttp bracketrightex bracketrightbt bracerighttp bracerightmid \
     bracerightbt .notdef";
-const DINGBATS_ENCODING: &str = "\
+pub(crate) const DINGBATS_ENCODING: &str = "\
     .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef \
     .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef \
     .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef .notdef space a1 \

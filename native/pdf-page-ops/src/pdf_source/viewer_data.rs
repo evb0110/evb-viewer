@@ -20,6 +20,15 @@ enum Query {
     Annotations {
         page_number: u32,
         intent: String,
+        #[serde(default)]
+        include_link_text: bool,
+    },
+    StampSize {
+        page_number: u32,
+        r#ref: Reference,
+    },
+    SourceDpi {
+        page_number: u32,
     },
     Structure {
         page_number: u32,
@@ -37,28 +46,33 @@ enum Query {
     },
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Reference {
-    num: u32,
-    gen: u16,
-}
-
 const UNSUPPORTED: &[u8] = br#"{"kind":"unsupported"}"#;
 
 pub(crate) fn read_viewer_data<S: ByteSource>(source: S, len: u64, tail: &[u8]) -> Result<Vec<u8>> {
     let query: Query = crate::parse_json_sidecar_bytes(tail, "viewer query")?;
+    let source = RangeCacheSource::new(source);
     let response = match query {
         Query::Annotations {
             page_number,
             intent,
-        } => annotations::read_annotations(source, len, page_number, &intent)?,
+            include_link_text,
+        } => annotations::read_annotations(source, len, page_number, &intent, include_link_text)?,
+        Query::StampSize {
+            page_number,
+            r#ref: reference,
+        } => stamp::read_stamp_size(source, len, page_number, (reference.num, reference.gen))?,
+        Query::SourceDpi { page_number } => dpi::read_source_dpi(source, len, page_number)?,
         Query::Structure { page_number } => structure::read_structure(source, len, page_number)?,
         Query::Text {
             page_number,
             options,
         } => {
-            let (pdf, id) = read_page(source, len, page_number, PageRead::Text)?;
+            let (pdf, id) = load_viewer_page_text_source(
+                source,
+                len,
+                page_number,
+                options.include_annotation_text,
+            )?;
             let content = read_page_text(&pdf, id, &options)?;
             const HEAD: &[u8] = br#"{"kind":"text","content":"#;
             return Ok(

@@ -2168,10 +2168,6 @@ export default {
                 'Questo file non è un documento DjVu. Controlla il tipo di file o scarica nuovamente il documento dalla fonte originale.',
             invalidDjvu: 'Questo documento DjVu è incompleto o danneggiato. Scarica o copia nuovamente il documento completo.',
 
-            pdfjsAssetMismatch: 'Il visualizzatore PDF deve sincronizzare le dipendenze di sviluppo prima di aprire questo file.',
-            pdfjsAssetRepairAction: 'Copia comando di riparazione',
-            pdfjsAssetRepairCopied: 'Comando di riparazione copiato',
-            pdfjsAssetRepairCopyFailed: 'Impossibile copiare il comando di riparazione',
             openNotFound:
                 'Impossibile aprire «{name}». Il file potrebbe essere stato spostato, eliminato o il suo archivio è stato cancellato.',
             passwordPromptTitle: 'Password richiesta',

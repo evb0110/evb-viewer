@@ -2,6 +2,8 @@ use super::*;
 use serde::Serialize;
 
 const PDF_REFERENCE_LIMIT: usize = 128;
+const MAX_ACROFORM_FIELD_DEPTH: usize = 10;
+const MAX_ACROFORM_FIELD_NODES: usize = 4096;
 pub(crate) const PDF_CONFORMANCE_MARKER_SCAN_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 /// Explicit encoded and decoded byte cap for catalog `/Metadata` XMP parsing.
 pub(crate) const MAX_CONFORMANCE_METADATA_BYTES: usize = 2 * 1024 * 1024;
@@ -44,6 +46,10 @@ pub(crate) struct PdfConformanceFacts {
     pub(crate) is_encrypted: bool,
     pub(crate) is_tagged: bool,
     pub(crate) has_acro_form: bool,
+    /// Whether `/AcroForm` has non-document-signature interactive fields
+    /// (matching PDF.js `formInfo.hasAcroForm`); `None` when the field graph
+    /// is malformed or exceeds traversal bounds.
+    pub(crate) has_acro_form_fields: Option<bool>,
     pub(crate) has_xfa: bool,
     /// Catalog `/NeedsRendering`: an XFA notice hint, never a save restriction.
     pub(crate) needs_rendering: Option<bool>,
@@ -653,6 +659,97 @@ fn catalog_needs_rendering(document: &Document, catalog: &Dictionary) -> Option<
     };
     match resolve_reference_with_id(document, value) {
         Ok(Some((_, Object::Boolean(needs_rendering)))) => Some(*needs_rendering),
+        _ => None,
+    }
+}
+
+/// Missing and null entries are equivalent in a PDF dictionary. A broken
+/// reference is different: it leaves the interactive form hint unknown.
+fn form_entry<'a>(document: &'a Document, dict: &'a Dictionary, key: &[u8]) -> Option<&'a Object> {
+    resolved_object(document, dict.get(key).unwrap_or(&Object::Null)).ok()
+}
+
+fn interactive_leaf<'a>(document: &'a Document, leaf: &'a Dictionary) -> Option<bool> {
+    let mut field = leaf;
+    for _ in 0..PDF_REFERENCE_LIMIT {
+        match form_entry(document, field, b"FT")? {
+            Object::Null => match form_entry(document, field, b"Parent")? {
+                Object::Null => return Some(true),
+                Object::Dictionary(parent) => field = parent,
+                _ => return None,
+            },
+            Object::Name(name) if name == b"Sig" => {
+                let rect = match form_entry(document, leaf, b"Rect")? {
+                    Object::Null => return Some(true),
+                    Object::Array(rect) if rect.len() == 4 => rect,
+                    _ => return None,
+                };
+                let mut visible = false;
+                for coordinate in rect {
+                    visible |= match resolved_object(document, coordinate).ok()? {
+                        Object::Integer(n) => *n != 0,
+                        Object::Real(n) if n.is_finite() => *n != 0.0,
+                        _ => return None,
+                    };
+                }
+                return Some(visible);
+            }
+            Object::Name(_) => return Some(true),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Bound both paths through cyclic /Kids and total visits through shared subtrees.
+/// A known interactive field is decisive even when another branch is malformed.
+fn interactive_fields(
+    document: &Document,
+    fields: &[Object],
+    depth: usize,
+    remaining: &mut usize,
+) -> Option<bool> {
+    if depth > MAX_ACROFORM_FIELD_DEPTH {
+        return None;
+    }
+    let mut result = Some(false);
+    for raw in fields {
+        *remaining = remaining.checked_sub(1)?;
+        let interactive = resolved_object(document, raw)
+            .ok()
+            .and_then(|field| field.as_dict().ok())
+            .and_then(|field| match form_entry(document, field, b"Kids")? {
+                Object::Null => interactive_leaf(document, field),
+                Object::Array(kids) => interactive_fields(document, kids, depth + 1, remaining),
+                _ => None,
+            });
+        match interactive {
+            Some(true) => return Some(true),
+            Some(false) => {}
+            None => result = None,
+        }
+    }
+    result
+}
+
+/// A form with only invisible document signatures has no interactive fields.
+/// This hint controls the XFA notice independently of save restrictions.
+fn acro_form_has_fields(document: &Document, acro_form: Option<&Dictionary>) -> Option<bool> {
+    let Some(form) = acro_form else {
+        return Some(false);
+    };
+    let fields = match form_entry(document, form, b"Fields")? {
+        Object::Null => return Some(false),
+        Object::Array(fields) if fields.is_empty() => return Some(false),
+        Object::Array(fields) => fields,
+        _ => return None,
+    };
+    match form_entry(document, form, b"SigFlags")? {
+        Object::Integer(flags) if flags & 1 != 0 => {
+            let mut remaining = MAX_ACROFORM_FIELD_NODES;
+            interactive_fields(document, fields, 0, &mut remaining)
+        }
+        Object::Integer(_) | Object::Null => Some(true),
         _ => None,
     }
 }
@@ -1423,6 +1520,7 @@ fn pdf_conformance_facts_with_reader<'d>(
             .is_ok_and(|value| !matches!(value, Object::Null)),
         is_tagged: struct_tree_root.is_some(),
         has_acro_form: acro_form.is_some(),
+        has_acro_form_fields: acro_form_has_fields(document, acro_form),
         has_xfa: match acro_form.and_then(|dictionary| dictionary.get(b"XFA").ok()) {
             None => false,
             Some(value) => resolve_reference_with_id(document, value)?
@@ -2185,6 +2283,296 @@ mod tests {
             .unwrap()
             .set("NeedsRendering", Object::Reference(cycle_a));
         assert_eq!(needs_rendering(&cycle_doc), None);
+    }
+
+    #[test]
+    fn acro_form_fields_distinguishes_interactive_fields_from_document_signatures() {
+        let mut doc = Document::with_version("1.7");
+        let invisible = dictionary! { "FT" => "Sig", "Rect" => vec![0.into(), 0.into(), 0.0.into(), 0.0.into()] };
+        let signature = doc.add_object(invisible.clone());
+        let text = doc.add_object(dictionary! { "FT" => "Tx" });
+        let check = |doc: &Document, fields: Object, flags: Object| {
+            acro_form_has_fields(
+                doc,
+                Some(&dictionary! { "Fields" => fields, "SigFlags" => flags }),
+            )
+        };
+        assert_eq!(acro_form_has_fields(&doc, None), Some(false));
+        assert_eq!(
+            acro_form_has_fields(
+                &doc,
+                Some(&dictionary! { "XFA" => Object::string_literal("<xdp/>") })
+            ),
+            Some(false)
+        );
+        for empty in [Object::Null, Object::Array(vec![])] {
+            let id = doc.add_object(empty.clone());
+            for fields in [empty, id.into()] {
+                assert_eq!(check(&doc, fields, Object::Null), Some(false));
+            }
+        }
+        let text_fields = doc.add_object(Object::Array(vec![text.into()]));
+        assert_eq!(check(&doc, text_fields.into(), Object::Null), Some(true));
+        let signatures = Object::Array(vec![signature.into()]);
+        let indirect_flags = doc.add_object(Object::Integer(3));
+        for flags in [Object::Null, 2.into()] {
+            assert_eq!(check(&doc, signatures.clone(), flags), Some(true));
+        }
+        for flags in [1.into(), indirect_flags.into()] {
+            assert_eq!(check(&doc, signatures.clone(), flags), Some(false));
+        }
+
+        let signed =
+            |doc: &Document, fields: Vec<Object>| check(doc, Object::Array(fields), 1.into());
+        assert_eq!(
+            signed(&doc, vec![signature.into(), text.into()]),
+            Some(true)
+        );
+        for rect in [
+            None,
+            Some(Object::Null),
+            Some(Object::Array(vec![
+                0.into(),
+                0.into(),
+                100.into(),
+                50.into(),
+            ])),
+            Some(Object::Array(vec![
+                0.into(),
+                0.into(),
+                0.5.into(),
+                0.into(),
+            ])),
+        ] {
+            let mut field = dictionary! { "FT" => "Sig" };
+            if let Some(rect) = rect {
+                field.set("Rect", rect);
+            }
+            let visible = doc.add_object(field);
+            assert_eq!(signed(&doc, vec![visible.into()]), Some(true));
+            assert_eq!(
+                signed(&doc, vec![signature.into(), visible.into()]),
+                Some(true)
+            );
+        }
+        let root = doc.new_object_id();
+        let parent = doc.new_object_id();
+        let leaf = doc.add_object(dictionary! { "Parent" => parent, "Rect" => vec![0.into(); 4] });
+        let kids = doc.add_object(Object::Array(vec![parent.into()]));
+        doc.set_object(
+            parent,
+            dictionary! { "Parent" => root, "Kids" => vec![leaf.into()] },
+        );
+        doc.set_object(root, dictionary! { "FT" => "Sig", "Kids" => kids });
+        assert_eq!(signed(&doc, vec![root.into()]), Some(false));
+        doc.get_dictionary_mut(leaf).unwrap().set("FT", "Tx");
+        assert_eq!(signed(&doc, vec![root.into()]), Some(true));
+
+        let empty = dictionary! { "Kids" => Vec::<Object>::new() };
+        assert_eq!(signed(&doc, vec![empty.into()]), Some(false));
+        let mut null_kids = invisible;
+        null_kids.set("Kids", Object::Null);
+        assert_eq!(signed(&doc, vec![null_kids.into()]), Some(false));
+        let orphan = doc.add_object(dictionary! { "Rect" => vec![0.into(); 4] });
+        let root = dictionary! { "FT" => "Sig", "Kids" => vec![orphan.into()] };
+        assert_eq!(signed(&doc, vec![root.into()]), Some(true));
+    }
+
+    #[test]
+    fn malformed_form_fields_leave_other_conformance_facts_intact() {
+        let mut doc = Document::with_version("1.7");
+        let dangling = Object::Reference((999_999, 0));
+        let sig = doc.add_object(dictionary! { "FT" => "Sig", "Rect" => vec![0.into(); 4] });
+        let tx = doc.add_object(dictionary! { "FT" => "Tx" });
+        let form = doc.add_object(dictionary! { "XFA" => Object::string_literal("<xdp/>") });
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "AcroForm" => form });
+        doc.trailer.set("Root", catalog);
+        for fields in [Object::Integer(42), dangling.clone()] {
+            doc.get_dictionary_mut(form).unwrap().set("Fields", fields);
+            let facts = pdf_conformance_facts_from_document(&doc).unwrap();
+            assert!(facts.has_acro_form && facts.has_xfa);
+            assert_eq!(facts.has_acro_form_fields, None);
+        }
+        let bad_flags = dictionary! { "Fields" => vec![sig.into()], "SigFlags" => "bad" };
+        assert_eq!(acro_form_has_fields(&doc, Some(&bad_flags)), None);
+        let signed = |doc: &Document, fields: Vec<Object>| {
+            acro_form_has_fields(
+                doc,
+                Some(&dictionary! { "Fields" => fields, "SigFlags" => 1 }),
+            )
+        };
+        assert_eq!(signed(&doc, vec![sig.into(), dangling.clone()]), None);
+        assert_eq!(signed(&doc, vec![dangling, tx.into()]), Some(true));
+        for invalid in [
+            dictionary! { "FT" => 42, "Rect" => vec![0.into(); 4] },
+            dictionary! { "FT" => "Sig", "Rect" => vec![0.into(); 3] },
+            dictionary! { "FT" => "Sig", "Rect" => vec![0.into(), 0.into(), 0.into(), Object::Null] },
+            dictionary! { "Kids" => 42 },
+            dictionary! { "Parent" => 42 },
+        ] {
+            assert_eq!(signed(&doc, vec![invalid.into()]), None);
+        }
+        let a = doc.new_object_id();
+        let b = doc.new_object_id();
+        doc.set_object(a, dictionary! { "Kids" => vec![b.into()] });
+        doc.set_object(b, dictionary! { "Kids" => vec![a.into()] });
+        assert_eq!(signed(&doc, vec![a.into()]), None);
+        doc.set_object(
+            a,
+            dictionary! { "Parent" => b, "Rect" => vec![0.into(); 4] },
+        );
+        doc.set_object(b, dictionary! { "Parent" => a });
+        assert_eq!(signed(&doc, vec![a.into()]), None);
+        // A deep tree and a shallow branching DAG separately exercise both bounds.
+        for (depth, fanout) in [(12, 1), (7, 4)] {
+            let mut level = sig;
+            for _ in 0..depth {
+                level = doc
+                    .add_object(dictionary! { "Kids" => vec![Object::Reference(level); fanout] });
+            }
+            assert_eq!(signed(&doc, vec![level.into()]), None);
+        }
+    }
+
+    #[test]
+    fn acro_form_fields_source_path_avoids_reading_xfa_payload() {
+        use std::cell::RefCell;
+
+        struct RangeTrackingSource<'a> {
+            bytes: &'a [u8],
+            ranges: RefCell<Vec<(u64, u64)>>,
+        }
+
+        impl ByteSource for RangeTrackingSource<'_> {
+            fn read_at(&self, offset: u64, buffer: &mut [u8]) -> std::io::Result<()> {
+                self.ranges
+                    .borrow_mut()
+                    .push((offset, offset + buffer.len() as u64));
+                self.bytes.read_at(offset, buffer)
+            }
+
+            fn copy_range(
+                &self,
+                offset: u64,
+                len: u64,
+                output: &mut impl Write,
+            ) -> std::io::Result<()> {
+                self.ranges.borrow_mut().push((offset, offset + len));
+                self.bytes.copy_range(offset, len, output)
+            }
+        }
+
+        let xfa_marker = b"XFA-SENTINEL-PAYLOAD-DO-NOT-READ";
+        let mut xfa_payload = Vec::with_capacity(256 * 1024);
+        while xfa_payload.len() < 256 * 1024 {
+            xfa_payload.extend_from_slice(xfa_marker);
+        }
+
+        let build_xfa_pdf = |fields: Vec<Object>, sig_flags: Option<i64>| -> Vec<u8> {
+            let mut document = Document::with_version("1.7");
+            let pages_id = document.new_object_id();
+            let page_id = document.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+            });
+            document.set_object(
+                pages_id,
+                dictionary! {
+                    "Type" => "Pages",
+                    "Kids" => vec![Object::Reference(page_id)],
+                    "Count" => 1,
+                },
+            );
+            let xfa_stream_id =
+                document.add_object(Stream::new(dictionary! {}, xfa_payload.clone()));
+            let mut acro_form = dictionary! {
+                "XFA" => Object::Reference(xfa_stream_id),
+                "Fields" => fields,
+            };
+            if let Some(flags) = sig_flags {
+                acro_form.set("SigFlags", flags);
+            }
+            let catalog_id = document.add_object(dictionary! {
+                "Type" => "Catalog",
+                "Pages" => pages_id,
+                "AcroForm" => acro_form,
+            });
+            document.trailer.set("Root", catalog_id);
+            let mut out = Vec::new();
+            document.save_to(&mut out).unwrap();
+            out
+        };
+
+        // Pure XFA (empty /Fields)
+        let pure_xfa_bytes = build_xfa_pdf(Vec::new(), None);
+        let payload_start = pure_xfa_bytes
+            .windows(xfa_marker.len())
+            .position(|w| w == xfa_marker)
+            .expect("XFA payload must exist in serialized PDF") as u64;
+        // Stay well outside the 64 KiB header/trailer read windows.
+        let payload_mid_start = payload_start + 96 * 1024;
+        let payload_mid_end = payload_start + xfa_payload.len() as u64 - 96 * 1024;
+
+        let tracked = RangeTrackingSource {
+            bytes: &pure_xfa_bytes,
+            ranges: RefCell::new(Vec::new()),
+        };
+        let source = SourcePdf::open_conformance(&tracked, pure_xfa_bytes.len() as u64).unwrap();
+        let reads_after_open = tracked.ranges.borrow().len();
+        let facts = pdf_conformance_facts(&source).unwrap();
+        assert_eq!(
+            tracked.ranges.borrow().len(),
+            reads_after_open,
+            "pdf_conformance_facts must not issue additional reads for /XFA or /Fields"
+        );
+        assert!(facts.has_xfa);
+        assert!(facts.has_acro_form);
+        assert_eq!(facts.has_acro_form_fields, Some(false));
+        for &(start, end) in tracked.ranges.borrow().iter() {
+            assert!(
+                end <= payload_mid_start || start >= payload_mid_end,
+                "conformance source read overlapped XFA stream body: [{start}..{end}) vs [{payload_mid_start}..{payload_mid_end})"
+            );
+        }
+
+        // Strict verify path agrees
+        let strict_facts = pdf_conformance_facts_from_source(
+            &pure_xfa_bytes.as_slice(),
+            pure_xfa_bytes.len() as u64,
+            true,
+        )
+        .unwrap();
+        assert_eq!(strict_facts.has_acro_form_fields, Some(false));
+
+        // Hybrid XFA + interactive text field
+        let hybrid_bytes =
+            build_xfa_pdf(vec![Object::Dictionary(dictionary! { "FT" => "Tx" })], None);
+        let hybrid_facts = pdf_conformance_facts_from_source(
+            &hybrid_bytes.as_slice(),
+            hybrid_bytes.len() as u64,
+            false,
+        )
+        .unwrap();
+        assert!(hybrid_facts.has_xfa);
+        assert_eq!(hybrid_facts.has_acro_form_fields, Some(true));
+
+        // Pure XFA + invisible document signature under /SigFlags 1
+        let signed_xfa_bytes = build_xfa_pdf(
+            vec![Object::Dictionary(dictionary! {
+                "FT" => "Sig",
+                "Rect" => vec![0.into(), 0.into(), 0.into(), 0.into()],
+            })],
+            Some(1),
+        );
+        let signed_xfa_facts = pdf_conformance_facts_from_source(
+            &signed_xfa_bytes.as_slice(),
+            signed_xfa_bytes.len() as u64,
+            false,
+        )
+        .unwrap();
+        assert!(signed_xfa_facts.has_xfa);
+        assert_eq!(signed_xfa_facts.has_acro_form_fields, Some(false));
     }
 
     #[test]

@@ -21,7 +21,7 @@ import {
 } from '@tests/e2e/electron/helpers/fixtures';
 import {getActiveWorkspaceWorkingCopyPath, readDocumentBytes} from '@tests/e2e/electron/helpers/electronApiHelpers';
 import {createStickyNoteWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
+import {extractPdfDocumentText} from '@electron/features/search/pdfTextExtraction';
 import {
     openDocumentSidebarTab,
     openPdfInApp,
@@ -44,7 +44,7 @@ async function readCurrentDocumentText(page: Page) {
     const path = createFixturePath(`ocr-current-${Date.now()}.pdf`);
     await writeFile(path, await readDocumentBytes(page));
     try {
-        return await extractTextWithPdfjs(path);
+        return await extractPdfDocumentText(path);
     } finally {
         await rm(path, {force: true});
     }
@@ -579,7 +579,7 @@ describe('Electron E2E - OCR journey', () => {
         const records = await readPdfTextAnnotationRecords(sourcePath);
         await writeFile(join(evidence, 'saved-annotations.json'), JSON.stringify(records, null, 2));
         expect(records).toEqual(expect.arrayContaining([expect.objectContaining({contents: marker})]));
-        const pages = await extractTextWithPdfjs(sourcePath);
+        const pages = await extractPdfDocumentText(sourcePath);
         expect(pages).toHaveLength(6);
         for (const page of pages) {
             expect(page.text.toLocaleLowerCase()).toContain(SEARCHED_WORD);
@@ -612,7 +612,7 @@ describe('Electron E2E - OCR journey', () => {
         expect(catalog.pageLabels?.[0]).toBe(`${ACCEPTED_LABEL_PREFIX}1`);
         const {outlines} = await readPdfMetadataWithQpdf(sourcePath);
         expect(outlines.map((item) => item.title)).toEqual([ACCEPTED_BOOKMARK]);
-        expect((await extractTextWithPdfjs(sourcePath))[0]?.text).toContain(SEARCHED_WORD);
+        expect((await extractPdfDocumentText(sourcePath))[0]?.text).toContain(SEARCHED_WORD);
         await clickVisibleButton(page, 'body', 'Close Tab');
         await page.waitForSelector(`${ACTIVE_HOST} .page_container`, {hidden: true});
         await openPdfInApp(page, sourcePath, 90_000);
@@ -643,7 +643,7 @@ describe('Electron E2E - OCR journey', () => {
         expect(await page.evaluate(() => document.getSelection()?.toString())).toBe(SEARCHED_WORD);
 
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
-        expect((await extractTextWithPdfjs(sourcePath))[0]?.text).toContain(SEARCHED_WORD);
+        expect((await extractPdfDocumentText(sourcePath))[0]?.text).toContain(SEARCHED_WORD);
     });
 
     it('retains untouched remote, launch and named outline intent through OCR and Save', async () => {
@@ -892,7 +892,7 @@ describe('Electron E2E - OCR journey', () => {
         await startOcrAndWaitForComplete(page);
         await saveViaVisibleToolbar(page, 90_000);
 
-        const savedPages = await extractTextWithPdfjs(sourcePath);
+        const savedPages = await extractPdfDocumentText(sourcePath);
         expect(
             {
                 restoredVisibleHeading: countWord(savedPages[0]?.text ?? '', 'lantern'),

@@ -22,12 +22,12 @@ export const workspaceViewerChunkLoaders = {
     ...workspaceViewerFeatureChunkLoaders,
 } satisfies Record<TWorkspaceViewerChunkTarget, TWorkspaceViewerChunkLoader>;
 
-export const PDF_WORKSPACE_VIEWER_CHUNK_TARGETS = ['chassis', 'pdfjs'] as const satisfies readonly TWorkspaceViewerChunkTarget[];
+export const PDF_WORKSPACE_VIEWER_CHUNK_TARGETS = ['chassis', 'pdf'] as const satisfies readonly TWorkspaceViewerChunkTarget[];
 
 export const DJVU_WORKSPACE_VIEWER_CHUNK_TARGETS = ['chassis', 'page-source'] as const satisfies readonly TWorkspaceViewerChunkTarget[];
 
 export const ALL_WORKSPACE_VIEWER_CHUNK_TARGETS = [
     'chassis',
-    'pdfjs',
+    'pdf',
     'page-source',
 ] as const satisfies readonly TWorkspaceViewerChunkTarget[];

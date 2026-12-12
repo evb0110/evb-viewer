@@ -295,7 +295,7 @@ fn base64_encode(bytes: &[u8]) -> String {
 
 fn base64_decode(encoded: &str) -> Option<Vec<u8>> {
     let bytes = encoded.as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return None;
     }
     let value_of = |byte: u8| BASE64_ALPHABET.iter().position(|&symbol| symbol == byte);

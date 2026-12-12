@@ -2170,10 +2170,6 @@ export default {
                 'Dit bestand is geen DjVu-document. Controleer het bestandstype of download het document opnieuw van de oorspronkelijke bron.',
             invalidDjvu: 'Dit DjVu-document is onvolledig of beschadigd. Download of kopieer het volledige document opnieuw.',
 
-            pdfjsAssetMismatch: 'De PDF-viewer moet de ontwikkelafhankelijkheden synchroniseren voordat dit bestand kan worden geopend.',
-            pdfjsAssetRepairAction: 'Reparatieopdracht kopiëren',
-            pdfjsAssetRepairCopied: 'Reparatieopdracht gekopieerd',
-            pdfjsAssetRepairCopyFailed: 'De reparatieopdracht kon niet worden gekopieerd',
             openNotFound: '"{name}" kon niet worden geopend. Het bestand is mogelijk verplaatst, verwijderd, of de opslag is gewist.',
             passwordPromptTitle: 'Wachtwoord vereist',
             passwordPromptDescription: 'Voer het wachtwoord voor "{name}" in om deze PDF te openen.',

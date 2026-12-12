@@ -1,7 +1,9 @@
-import type {IPdfDocument, IPdfPage, IPdfRenderTask, IPdfTextContentChunk, TPdfPageRenderOptions} from '@app/types/pdfDocument';
+import type {IPdfDocument, IPdfPage, IPdfTextContentChunk} from '@app/types/pdfDocument';
 import type {TPdfViewerData, TPdfViewerQuery} from '@contracts/pdfViewerData';
+import {PDF_PAGE_IMAGE_MAX_PIXELS} from '@contracts/pdfPageImage';
 import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {createPdfPageViewport} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
+import {renderPdfPageTiles, type TPdfTileReader} from './renderPdfPageTiles';
 
 type TPageData = Extract<TPdfViewerData, {kind: 'page'}>;
 
@@ -9,60 +11,26 @@ interface IPdfEngineDocumentOptions {
     info: Extract<TPdfViewerData, {kind: 'document'}>;
     controller: AbortController;
     read: (query: TPdfViewerQuery) => Promise<TPdfViewerData>;
-    openCompatibilityDocument: () => Promise<IPdfDocument>;
+    readTile: TPdfTileReader;
+    onPageCleanup?: (pageNumber: number) => void;
 }
 
-// Page operations share the document and page handles, never a render task.
-// In particular, cancelling a queued paint must not cancel another view's open.
-function renderWhenReady(page: Promise<IPdfPage>, options: TPdfPageRenderOptions, lifetime: AbortSignal): IPdfRenderTask {
-    const cancelled = new AbortController();
-    const signal = AbortSignal.any([cancelled.signal, lifetime]);
-    let render: IPdfRenderTask | undefined;
-    let onContinue: IPdfRenderTask['onContinue'];
-    const promise = awaitWithAbort(page, signal).then((resolved) => {
-        signal.throwIfAborted();
-        render = resolved.render(options);
-        if (onContinue) {
-            render.onContinue = onContinue;
-        }
-        return render.promise;
-    });
-    return {
-        promise,
-        cancel(extraDelay) {
-            if (!cancelled.signal.aborted) {
-                cancelled.abort();
-                render?.cancel(extraDelay);
-            }
-        },
-        get separateAnnots() {
-            return render?.separateAnnots ?? false;
-        },
-        get onContinue() {
-            return onContinue;
-        },
-        set onContinue(value) {
-            onContinue = value;
-            if (render) {
-                render.onContinue = value;
-            }
-        },
-    };
+export async function openPdfEngineDocument(options: Omit<IPdfEngineDocumentOptions, 'info'>) {
+    const {signal} = options.controller;
+    signal.throwIfAborted();
+    const info = await awaitWithAbort(options.read({kind: 'document'}), signal);
+    signal.throwIfAborted();
+    if (info.kind !== 'document') {
+        throw new Error('Cannot read the PDF page tree');
+    }
+    return createPdfEngineDocument({...options, info});
 }
 
-/** A revision-bound document. Only an unimplemented operation opens the compatibility reader. */
-export function createPdfEngineDocument({info, controller, read, openCompatibilityDocument}: IPdfEngineDocumentOptions): IPdfDocument {
+/** One immutable source revision. The page cache does not keep unused page handles alive. */
+export function createPdfEngineDocument({info, controller, read, readTile, onPageCleanup}: IPdfEngineDocumentOptions): IPdfDocument {
     const {signal} = controller;
     const pages = new Map<number, WeakRef<IPdfPage>>();
     const opening = new Map<number, Promise<IPdfPage>>();
-    let compatibility: Promise<IPdfDocument> | undefined;
-    let disposal: Promise<void> | undefined;
-
-    async function otherDocument() {
-        signal.throwIfAborted();
-        compatibility ??= openCompatibilityDocument();
-        return awaitWithAbort(compatibility, signal);
-    }
 
     async function query(request: TPdfViewerQuery) {
         signal.throwIfAborted();
@@ -73,31 +41,20 @@ export function createPdfEngineDocument({info, controller, read, openCompatibili
 
     function makePage(data: TPageData): IPdfPage {
         const {pageNumber, view, rotation, userUnit} = data;
-        let alternate: IPdfPage | undefined;
-        async function otherPage() {
-            signal.throwIfAborted();
-            alternate ??= await (await otherDocument()).getPage(pageNumber);
-            signal.throwIfAborted();
-            return alternate;
-        }
-
-        const page = {
+        const page: IPdfPage = {
             pageNumber,
             view,
             rotate: rotation,
             userUnit,
-            get objs() {
-                return alternate?.objs ?? [];
-            },
-            get commonObjs() {
-                return alternate && 'commonObjs' in alternate ? alternate.commonObjs : undefined;
-            },
             getViewport(options) {
                 return createPdfPageViewport({viewBox: view, userUnit, scale: options.scale, rotation: options.rotation ?? rotation});
             },
             async getTextContent(options = {}) {
                 const result = await query({kind: 'text', pageNumber, options});
-                return result.kind === 'text' ? result.content : (await otherPage()).getTextContent(options);
+                if (result.kind !== 'text') {
+                    throw new Error(`Unable to extract complete text from PDF page ${pageNumber}`);
+                }
+                return result.content;
             },
             streamTextContent(options) {
                 return new ReadableStream<IPdfTextContentChunk>({
@@ -116,13 +73,19 @@ export function createPdfEngineDocument({info, controller, read, openCompatibili
                     return [];
                 }
                 const intent = options?.intent ?? 'display';
-                if (intent === 'display' || intent === 'print' || intent === 'any') {
-                    const result = await query({kind: 'annotations', pageNumber, intent});
-                    if (result.kind === 'annotations') {
-                        return result.annotations;
-                    }
+                if (intent !== 'display' && intent !== 'print' && intent !== 'any') {
+                    throw new RangeError('Unknown PDF annotation intent');
                 }
-                return (await otherPage()).getAnnotations(options);
+                const result = await query({
+                    kind: 'annotations',
+                    pageNumber,
+                    intent,
+                    ...(intent === 'display' ? {includeLinkText: true} : {}),
+                });
+                if (result.kind !== 'annotations') {
+                    throw new Error(`Unable to read annotations on PDF page ${pageNumber}`);
+                }
+                return result.annotations;
             },
             async getStructTree() {
                 signal.throwIfAborted();
@@ -130,35 +93,59 @@ export function createPdfEngineDocument({info, controller, read, openCompatibili
                     return null;
                 }
                 const result = await query({kind: 'structure', pageNumber});
-                return result.kind === 'structure' ? result.tree : ((await otherPage()).getStructTree?.() ?? null);
+                return result.kind === 'structure' ? result.tree : null;
             },
-            async getOperatorList(options) {
-                return (await otherPage()).getOperatorList(options);
+            async getSourceDpi() {
+                const result = await query({kind: 'sourceDpi', pageNumber});
+                return result.kind === 'sourceDpi' ? (result.dpi ?? undefined) : undefined;
+            },
+            async getStampImage(ref, cancellation) {
+                const active = AbortSignal.any([signal, cancellation]);
+                active.throwIfAborted();
+                const stamp = {num: ref.num, gen: ref.gen};
+                const size = await awaitWithAbort(query({kind: 'stampSize', pageNumber, ref: stamp}), active);
+                if (size.kind !== 'stampSize' || size.width * size.height > PDF_PAGE_IMAGE_MAX_PIXELS) {
+                    return null;
+                }
+                const {width, height} = size;
+                const {pixels} = await awaitWithAbort(
+                    readTile(
+                        {
+                            pageNumber,
+                            width,
+                            height,
+                            matrix: [1, 0, 0, -1, 0, height],
+                            opaque: false,
+                            intent: 'none',
+                            stamp,
+                        },
+                        active,
+                    ),
+                    active,
+                );
+                return pixels?.length === width * height * 4 ? {width, height, pixels} : null;
             },
             render(options) {
-                return renderWhenReady(otherPage(), options, signal);
+                return renderPdfPageTiles(pageNumber, options, readTile, signal);
             },
             cleanup() {
-                alternate?.cleanup();
+                if (pages.get(pageNumber)?.deref() === page) {
+                    pages.delete(pageNumber);
+                    onPageCleanup?.(pageNumber);
+                }
             },
-        } satisfies IPdfPage & {readonly commonObjs: unknown};
+        };
         return page;
     }
 
     async function loadPage(pageNumber: number) {
         const data = await query({kind: 'page', pageNumber});
-        const page = data.kind === 'page' ? makePage(data) : await (await otherDocument()).getPage(pageNumber);
-        signal.throwIfAborted();
+        if (data.kind !== 'page') {
+            throw new Error(`Unable to resolve PDF page ${pageNumber}`);
+        }
+        const page = makePage(data);
         pages.set(pageNumber, new WeakRef(page));
         return page;
-    }
-
-    async function dispose() {
-        controller.abort();
-        pages.clear();
-        opening.clear();
-        const document = await compatibility?.catch(() => undefined);
-        await document?.loadingTask.destroy();
     }
 
     return {
@@ -166,7 +153,14 @@ export function createPdfEngineDocument({info, controller, read, openCompatibili
         get destroyed() {
             return signal.aborted;
         },
-        loadingTask: {destroy: () => (disposal ??= dispose())},
+        loadingTask: {
+            destroy() {
+                controller.abort();
+                opening.clear();
+                pages.clear();
+                return Promise.resolve();
+            },
+        },
         async getPage(pageNumber) {
             signal.throwIfAborted();
             if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > info.pageCount) {
@@ -186,7 +180,7 @@ export function createPdfEngineDocument({info, controller, read, openCompatibili
                 return null;
             }
             const result = await query({kind: 'labels'});
-            return result.kind === 'labels' ? result.labels : (await otherDocument()).getPageLabels();
+            return result.kind === 'labels' ? result.labels : null;
         },
         async getDestination(name) {
             signal.throwIfAborted();
@@ -194,25 +188,22 @@ export function createPdfEngineDocument({info, controller, read, openCompatibili
                 return null;
             }
             const result = await query({kind: 'destination', name});
-            return result.kind === 'destination' ? result.destination : (await otherDocument()).getDestination(name);
+            return result.kind === 'destination' ? result.destination : null;
         },
         async getPageIndex(ref) {
             const result = await query({kind: 'pageIndex', ref: {num: ref.num, gen: ref.gen}});
-            if (result.kind !== 'pageIndex') {
-                return (await otherDocument()).getPageIndex(ref);
-            }
-            if (result.pageIndex === null) {
+            if (result.kind !== 'pageIndex' || result.pageIndex === null) {
                 throw new RangeError('Reference does not identify a page in this PDF');
             }
             return result.pageIndex;
         },
         async cleanup() {
-            for (const [index, ref] of pages) {
+            // Existing leases keep their page identity while an inactive tab sheds stale keys.
+            for (const [pageNumber, ref] of pages) {
                 if (!ref.deref()) {
-                    pages.delete(index);
+                    pages.delete(pageNumber);
                 }
             }
-            await (await compatibility)?.cleanup();
         },
     };
 }

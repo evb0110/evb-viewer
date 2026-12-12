@@ -2,7 +2,7 @@
 
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import type {IPdfPage, IPdfViewport} from '@app/types/pdfDocument';
-import type {IPdfjsLinkService} from '@app/types/pdfjsLinkService';
+import type {IPdfLinkService} from '@app/types/pdfLinkService';
 import {createPdfPageViewport} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
 import {
     destroyPdfAnnotationLayer,
@@ -33,18 +33,18 @@ function createMockPage(view: readonly number[] = [0, 0, 600, 800], rotate = 0):
         pageNumber: 1,
         rotate,
         view,
-        objs: [],
         getViewport: (options) => createViewport({viewBox: view, scale: options.scale, rotation: options.rotation ?? rotate}),
         getTextContent: vi.fn(async () => ({items: [], styles: {}, lang: null})),
         streamTextContent: vi.fn(() => new ReadableStream()),
         getAnnotations: vi.fn(async () => []),
-        getOperatorList: vi.fn(async () => ({fnArray: [], argsArray: []})),
+        getSourceDpi: vi.fn(async () => undefined),
+        getStampImage: vi.fn(async () => null),
         render: vi.fn(() => ({promise: Promise.resolve(), cancel: vi.fn()})),
         cleanup: vi.fn(),
     };
 }
 
-function createLinkService(overrides: Partial<IPdfjsLinkService> = {}): IPdfjsLinkService {
+function createLinkService(overrides: Partial<IPdfLinkService> = {}): IPdfLinkService {
     return {
         pagesCount: 5,
         page: 1,

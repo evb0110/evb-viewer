@@ -6,10 +6,13 @@ import {requirePageNumber, requirePageIndex} from '@contracts/pageNumbers';
 import type {IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import {requireEpochMs} from '@contracts/timestamps';
+import {createStaleRevisionError, isStaleRevisionError} from '@contracts/documentMutationErrors';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {computed, nextTick, ref, shallowRef, watch} from 'vue';
 import type {IPdfRenderTask} from '@app/types/pdfDocument';
 import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
+import {createMockBrowserPdfLoader, createMockRustPdfDocuments} from './pdfDocumentSessionTestHarness';
 
 const loggerError = vi.fn();
 const loggerWarn = vi.fn();
@@ -20,8 +23,6 @@ const rangeReadFailureReceipt = {
     occurredAt: 1,
     severity: 'error',
 };
-const createObjectURLMock = vi.fn(() => 'blob:pdf-load');
-const revokeObjectURLMock = vi.fn();
 
 vi.mock('@app/utils/browserLogger', () => ({
     BrowserLogger: {
@@ -34,40 +35,20 @@ vi.mock('@app/utils/browserLogger', () => ({
     },
 }));
 
-interface IPdfjsDataRangeTransport {
-    onDataRange: ReturnType<typeof vi.fn>;
-    abort: ReturnType<typeof vi.fn>;
-    requestDataRange: ((begin: number, end: number) => void) | null;
-}
+const rustDocuments = createMockRustPdfDocuments();
+const browserPdfLoader = createMockBrowserPdfLoader();
 
-class MockPdfDataRangeTransport implements IPdfjsDataRangeTransport {
-    public onDataRange = vi.fn();
-    public abort = vi.fn();
-    public requestDataRange: ((begin: number, end: number) => void) | null = null;
+vi.mock('@app/platform/browser-api/public', () => ({
+    loadBrowserPdfDocument: browserPdfLoader.loadBrowserPdfDocument,
+}));
 
-    constructor(length: number, initialData: Uint8Array) {
-        void length;
-        void initialData;
-    }
-}
-
-const pdfjsState: {
-    version: string;
-    GlobalWorkerOptions: {workerSrc: string};
-    VerbosityLevel: {ERRORS: number};
-    getDocument: ReturnType<typeof vi.fn>;
-    PDFDataRangeTransport?: typeof MockPdfDataRangeTransport;
-} = {
-    version: '6.3.311',
-    GlobalWorkerOptions: {workerSrc: ''},
-    VerbosityLevel: {ERRORS: 0},
-    getDocument: vi.fn(),
-    PDFDataRangeTransport: MockPdfDataRangeTransport,
-};
-
-vi.mock('pdfjs-dist', () => pdfjsState);
-
-const electronApi = createElectronPlatformApiFixture({documentFiles: {readFileRange: vi.fn()}});
+const electronApi = createElectronPlatformApiFixture({
+    documentFiles: {
+        getDocumentRevision: rustDocuments.getDocumentRevision,
+        getPdfViewerData: rustDocuments.getPdfViewerData,
+        getPdfPageImage: rustDocuments.getPdfPageImage,
+    },
+});
 
 vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => electronApi}));
 
@@ -112,50 +93,14 @@ function originalAnnotations(revision: IPdfAnnotationParseResult['documentRevisi
     };
 }
 
-function originalSourceDocumentTask(destroy: () => Promise<void> = async () => {}) {
-    return {
-        promise: Promise.resolve({
-            numPages: 1,
-            getPage: vi.fn(async () => ({
-                cleanup: vi.fn(),
-                getViewport: () => ({
-                    width: 100,
-                    height: 200,
-                }),
-            })),
-            loadingTask: {destroy},
-        }),
-        destroy: vi.fn(),
-    };
-}
-
-describe('PdfDocumentSession range loading', () => {
+describe('PdfDocumentSession document loading', () => {
     const sparsePageCount = PDF_PAGE_METRICS_DENSE_LIMIT + 1;
 
     beforeEach(() => {
         vi.clearAllMocks();
         loggerError.mockReturnValue(rangeReadFailureReceipt);
-        electronApi.documentFiles.readFileRange.mockReset();
-        vi.stubGlobal('URL', {
-            ...URL,
-            createObjectURL: createObjectURLMock,
-            revokeObjectURL: revokeObjectURLMock,
-        });
-        pdfjsState.PDFDataRangeTransport = MockPdfDataRangeTransport;
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 1,
-                getPage: vi.fn(async () => ({
-                    cleanup: vi.fn(),
-                    getViewport: vi.fn(() => ({
-                        width: 100,
-                        height: 200,
-                    })),
-                })),
-                loadingTask: {destroy: vi.fn()},
-            }),
-            destroy: vi.fn(),
-        });
+        rustDocuments.reset();
+        browserPdfLoader.reset();
     });
 
     it('waits for reading admission before exposing the accepted document and geometry', async () => {
@@ -181,6 +126,8 @@ describe('PdfDocumentSession range loading', () => {
                 {
                     width: 100,
                     height: 200,
+                    rotation: 0,
+                    userUnit: 1,
                 },
             ]);
         } finally {
@@ -196,7 +143,13 @@ describe('PdfDocumentSession range loading', () => {
         const reached = Promise.withResolvers<undefined>();
         const release = Promise.withResolvers<undefined>();
         const retired = Promise.withResolvers<undefined>();
-        pdfjsState.getDocument.mockReturnValueOnce(originalSourceDocumentTask(async () => retired.resolve(undefined)));
+        browserPdfLoader.enqueueOpen({
+            onDestroy: async (originalDestroy) => {
+                await originalDestroy();
+                retired.resolve(undefined);
+            },
+        });
+        browserPdfLoader.enqueueOpen();
         const documentState = createPdfDocumentSession({
             workingCopyPath: path,
             admitOpeningSource: async (source, readCount) => {
@@ -222,6 +175,8 @@ describe('PdfDocumentSession range loading', () => {
                 {
                     width: 100,
                     height: 200,
+                    rotation: 0,
+                    userUnit: 1,
                 },
             ]);
         } finally {
@@ -267,6 +222,7 @@ describe('PdfDocumentSession range loading', () => {
     it('stages the full opening table but replaces it with the admitted revision and later rewrites', async () => {
         const path = requireDocumentRef('/tmp/seeded-native-geometry.pdf');
         const revision = requireDocumentRevisionToken('rev-admitted');
+        const rewrittenRevision = requireDocumentRevisionToken('rev-rewritten');
         const documentState = createPdfDocumentSession();
         expect(
             documentState.seedTrustedPageGeometry({
@@ -304,6 +260,11 @@ describe('PdfDocumentSession range loading', () => {
         ]);
         expect(documentState.basePageWidth.value).toBe(725);
         let currentWidth = 620;
+        rustDocuments.setDocument(path, {
+            revision,
+            pageCount: 2,
+            page: () => ({width: currentWidth, height: 800}),
+        });
         Reflect.set(
             electronApi.documentFiles,
             'getPdfNativePageSizes',
@@ -323,23 +284,6 @@ describe('PdfDocumentSession range loading', () => {
                 })),
             }),
         );
-        pdfjsState.getDocument.mockImplementation(() => ({
-            promise: Promise.resolve({
-                numPages: 2,
-                getPage: async () => ({
-                    cleanup: vi.fn(),
-                    getViewport: () => ({
-                        width: currentWidth,
-                        height: 800,
-                        rotation: 0,
-                        userUnit: 1,
-                    }),
-                }),
-                loadingTask: {destroy: vi.fn()},
-            }),
-            destroy: vi.fn(),
-        }));
-        electronApi.documentFiles.readFileRange.mockResolvedValue(new Uint8Array([1, 2, 3, 4]));
         try {
             const source = {
                 kind: 'path' as const,
@@ -352,10 +296,13 @@ describe('PdfDocumentSession range loading', () => {
             expect(documentState.basePageWidth.value).toBe(620);
 
             currentWidth = 700;
+            rustDocuments.advanceRevision(path, rewrittenRevision, {
+                page: () => ({width: currentWidth, height: 800}),
+            });
             await expect(
                 documentState.loadPdf({
                     ...source,
-                    revision: requireDocumentRevisionToken('rev-rewritten'),
+                    revision: rewrittenRevision,
                 }),
             ).resolves.not.toBeNull();
             expect(documentState.pageMetrics.value.map((metric) => metric.width)).toEqual([700, 700]);
@@ -374,12 +321,13 @@ describe('PdfDocumentSession range loading', () => {
         const revision = requireDocumentRevisionToken('drt1:original-source');
         const destroyStarted = Promise.withResolvers<undefined>();
         const destruction = Promise.withResolvers<undefined>();
-        pdfjsState.getDocument.mockReturnValue(
-            originalSourceDocumentTask(() => {
+        browserPdfLoader.enqueueOpen({
+            onDestroy: async (originalDestroy) => {
                 destroyStarted.resolve(undefined);
-                return destruction.promise;
-            }),
-        );
+                await destruction.promise;
+                await originalDestroy();
+            },
+        });
         const documentState = createPdfDocumentSession();
         const left = documentState.attachView();
         const right = documentState.attachView();
@@ -409,7 +357,7 @@ describe('PdfDocumentSession range loading', () => {
         }
     });
 
-    it('uses authoritative PDF.js geometry after declining a provisional baseline', async () => {
+    it('uses authoritative engine geometry after declining a provisional baseline', async () => {
         const documentState = createPdfDocumentSession();
         expect(
             documentState.seedTrustedPageGeometry({
@@ -425,40 +373,37 @@ describe('PdfDocumentSession range loading', () => {
             {
                 width: 100,
                 height: 200,
+                rotation: 0,
+                userUnit: 1,
             },
         ]);
         expect(documentState.basePageWidth.value).toBe(100);
         expect(documentState.basePageHeight.value).toBe(200);
         expect(documentState.hasExactPageGeometry(requirePageNumber(1))).toBe(true);
+        await documentState.dispose();
     });
 
-    it('publishes exact opening geometry before PDF.js loads and keeps it final', async () => {
+    it('publishes exact opening geometry before the document loads and keeps it final', async () => {
         const pageCount = 6;
         const revision = requireDocumentRevisionToken('rev-native-geometry');
         const path = requireDocumentRef('/tmp/native-geometry.pdf');
-        const getPage = vi.fn((pageNumber: number) =>
-            pageNumber === 1
-                ? Promise.resolve({
-                      cleanup: vi.fn(),
-                      getViewport: vi.fn(() => ({
-                          width: 600,
-                          height: 792,
-                      })),
-                  })
-                : // The single PDF.js worker is still rasterizing another page.
-                  new Promise(() => {}),
-        );
-        const document = {
-            numPages: pageCount,
-            getPage,
-            loadingTask: {destroy: vi.fn()},
-        };
-        const ready = Promise.withResolvers<typeof document>();
-        pdfjsState.getDocument.mockReturnValue({
-            promise: ready.promise,
-            destroy: vi.fn(),
+        const ready = Promise.withResolvers<undefined>();
+        rustDocuments.setDocument(path, {
+            revision,
+            pageCount,
+            page: () => ({width: 600, height: 792}),
+            onQuery: async (query, {defaultResolve}) => {
+                if (query.kind === 'document') {
+                    await ready.promise;
+                    return defaultResolve();
+                }
+                if (query.kind === 'page' && query.pageNumber > 1) {
+                    // The document worker is still busy rasterizing another page.
+                    return new Promise(() => {});
+                }
+                return defaultResolve();
+            },
         });
-        electronApi.documentFiles.readFileRange.mockResolvedValue(new Uint8Array([1, 2, 3, 4]));
         const getPdfNativePageSizes = vi.fn(async () => ({
             kind: 'exact' as const,
             documentRef: path,
@@ -475,8 +420,8 @@ describe('PdfDocumentSession range loading', () => {
             })),
         }));
         Reflect.set(electronApi.documentFiles, 'getPdfNativePageSizes', getPdfNativePageSizes);
+        const documentState = createPdfDocumentSession();
         try {
-            const documentState = createPdfDocumentSession();
             const loading = documentState.loadPdf({
                 kind: 'path',
                 path,
@@ -490,15 +435,21 @@ describe('PdfDocumentSession range loading', () => {
                 expect(documentState.pdfDocument.value).toBeNull();
                 expect(documentState.acceptedSource.value).toBeNull();
             } finally {
-                ready.resolve(document);
+                ready.resolve(undefined);
             }
             const result = await loading;
             expect(result).not.toBeNull();
             expect(documentState.pageMetrics.value.map((metric) => metric.width)).toEqual(Array(pageCount).fill(612));
-            expect(loggerWarn).toHaveBeenCalledWith('pdf-document', expect.stringContaining('disagrees with PDF.js'), expect.anything());
-            // A range request needs no PDF.js page while another page renders.
+            expect(loggerWarn).toHaveBeenCalledWith(
+                'pdf-document',
+                expect.stringContaining('Bulk page geometry disagrees with the viewer page'),
+                expect.anything(),
+            );
+            // A range request needs no worker page query while another page renders.
             await expect(documentState.ensurePageMetricsInRange(4, 5)).resolves.toBe(false);
+            expect(rustDocuments.countQueries('page')).toBe(1);
         } finally {
+            await documentState.dispose();
             Reflect.deleteProperty(electronApi.documentFiles, 'getPdfNativePageSizes');
         }
     });
@@ -527,17 +478,17 @@ describe('PdfDocumentSession range loading', () => {
         const nativeResult = Promise.withResolvers<typeof geometry>();
         const cancellation = Promise.withResolvers<undefined>();
         const cancelling = Promise.withResolvers<undefined>();
-        const document = {
-            numPages: 1,
-            getPage: vi.fn(),
-            loadingTask: {destroy: vi.fn()},
-        };
-        const ready = Promise.withResolvers<typeof document>();
-        pdfjsState.getDocument.mockReturnValue({
-            promise: ready.promise,
-            destroy: vi.fn(),
+        const ready = Promise.withResolvers<undefined>();
+        rustDocuments.setDocument(path, {
+            revision,
+            pageCount: 1,
+            onQuery: async (query, {defaultResolve}) => {
+                if (query.kind === 'document') {
+                    await ready.promise;
+                }
+                return defaultResolve();
+            },
         });
-        electronApi.documentFiles.readFileRange.mockResolvedValue(Uint8Array.of(1, 2, 3, 4));
         Reflect.set(electronApi.documentFiles, 'getPdfNativePageSizes', async () => {
             nativeStarted.resolve(undefined);
             return nativeResult.promise;
@@ -563,7 +514,7 @@ describe('PdfDocumentSession range loading', () => {
             invalidating = documentState.invalidate('source-replaced');
             await cancelling.promise;
             nativeResult.resolve(geometry);
-            ready.resolve(document);
+            ready.resolve(undefined);
             await expect(loading).resolves.toBeNull();
             expect(documentState.pageMetrics.value).toEqual([]);
             expect(documentState.numPages.value).toBe(0);
@@ -572,29 +523,29 @@ describe('PdfDocumentSession range loading', () => {
         } finally {
             cancellation.resolve(undefined);
             nativeResult.resolve(geometry);
-            ready.resolve(document);
+            ready.resolve(undefined);
             await invalidating;
             await documentState.dispose();
             Reflect.deleteProperty(electronApi.documentFiles, 'getPdfNativePageSizes');
         }
     });
 
-    it('rejects a native page-count mismatch before publishing or admitting the PDF.js document', async () => {
+    it('rejects a native page-count mismatch before publishing or admitting the document', async () => {
         const path = requireDocumentRef('/tmp/mismatched-native-count.pdf');
         const revision = requireDocumentRevisionToken('rev-mismatched-native-count');
         const pageCount = 2;
         const countSeen = Promise.withResolvers<number | null>();
-        const document = {
-            numPages: 1,
-            getPage: vi.fn(),
-            loadingTask: {destroy: vi.fn()},
-        };
-        const ready = Promise.withResolvers<typeof document>();
-        pdfjsState.getDocument.mockReturnValue({
-            promise: ready.promise,
-            destroy: vi.fn(),
+        const ready = Promise.withResolvers<undefined>();
+        rustDocuments.setDocument(path, {
+            revision,
+            pageCount: 1,
+            onQuery: async (query, {defaultResolve}) => {
+                if (query.kind === 'document') {
+                    await ready.promise;
+                }
+                return defaultResolve();
+            },
         });
-        electronApi.documentFiles.readFileRange.mockResolvedValue(Uint8Array.of(1, 2, 3, 4));
         Reflect.set(electronApi.documentFiles, 'getPdfNativePageSizes', async () => ({
             kind: 'exact' as const,
             documentRef: path,
@@ -640,7 +591,7 @@ describe('PdfDocumentSession range loading', () => {
                 revision,
             });
             await vi.waitFor(() => expect(documentState.pageMetrics.value).toHaveLength(pageCount));
-            ready.resolve(document);
+            ready.resolve(undefined);
             await expect(loading).resolves.toBeNull();
             await expect(countSeen.promise).resolves.toBeNull();
             expect(publications).toEqual([]);
@@ -650,7 +601,7 @@ describe('PdfDocumentSession range loading', () => {
             expect(documentState.pageMetrics.value).toEqual([]);
             expect(documentState.numPages.value).toBe(0);
         } finally {
-            ready.resolve(document);
+            ready.resolve(undefined);
             stopWatching();
             await documentState.dispose();
             Reflect.deleteProperty(electronApi.documentFiles, 'getPdfNativePageSizes');
@@ -664,23 +615,16 @@ describe('PdfDocumentSession range loading', () => {
         const documentRevisionToken = ref(revision);
         const pageCount = 1_001;
         const source = new Blob(['pdf'], {type: 'application/pdf'});
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: pageCount,
-                getPage: vi.fn(async () => ({
-                    cleanup: vi.fn(),
-                    getViewport: vi.fn(() => ({
-                        width: 100,
-                        height: 200,
-                    })),
-                })),
-                loadingTask: {destroy: vi.fn()},
-            }),
-            destroy: vi.fn(),
+        browserPdfLoader.enqueueOpen({pageCount});
+        rustDocuments.setDocument(path, {
+            revision,
+            pageCount,
+            page: () => ({width: 100, height: 200}),
         });
         Reflect.set(electronApi.documentFiles, 'getPdfNativePageSizes', async () => {
             if (witness === 'stale-revision') {
                 documentRevisionToken.value = requireDocumentRevisionToken('rev-newer');
+                rustDocuments.advanceRevision(path, documentRevisionToken.value, {pageCount: 1});
             }
             return {
                 kind: 'exact',
@@ -705,6 +649,8 @@ describe('PdfDocumentSession range loading', () => {
         try {
             await expect(documentState.loadPdf(source)).resolves.not.toBeNull();
             expect(documentState.acceptedSource.value).toBe(source);
+            const page = await documentState.pdfDocument.value!.getPage(pageCount);
+            await expect(page.getTextContent()).resolves.toMatchObject({items: []});
             expect(documentState.pageMetrics.value.map((metric) => metric.width)).toEqual(
                 Array.from({length: pageCount}, (_, index) => (witness === 'matching' && index === 1 ? 400 : 100)),
             );
@@ -716,40 +662,25 @@ describe('PdfDocumentSession range loading', () => {
 
     it('keeps million-page metric hydration sparse and cancels a far scroll', async () => {
         const pageCount = 1_000_000;
-        const farPage = {
-            cleanup: vi.fn(),
-            getViewport: vi.fn(() => ({
-                width: 320,
-                height: 520,
-            })),
-        };
-        const farPageReady = Promise.withResolvers<typeof farPage>();
-        const getPage = vi.fn(async (pageNumber: number) => {
-            if (pageNumber === 1) {
-                return {
-                    cleanup: vi.fn(),
-                    getViewport: vi.fn(() => ({
-                        width: 300,
-                        height: 500,
-                    })),
-                };
-            }
-            return farPageReady.promise;
+        const path = requireDocumentRef('/tmp/million-pages.pdf');
+        const farPageReady = Promise.withResolvers<undefined>();
+        const farSignals: Array<AbortSignal | undefined> = [];
+        rustDocuments.setDocument(path, {
+            pageCount,
+            page: (pageNumber) => (pageNumber === 1 ? {width: 300, height: 500} : {width: 320, height: 520}),
+            onQuery: async (query, {signal, defaultResolve}) => {
+                if (query.kind === 'page' && query.pageNumber > 1) {
+                    farSignals.push(signal);
+                    await farPageReady.promise;
+                }
+                return defaultResolve();
+            },
         });
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: pageCount,
-                getPage,
-                loadingTask: {destroy: vi.fn()},
-            }),
-            destroy: vi.fn(),
-        });
-        electronApi.documentFiles.readFileRange.mockResolvedValue(new Uint8Array([1, 2, 3, 4]));
 
         const documentState = createPdfDocumentSession();
         const result = await documentState.loadPdf({
             kind: 'path',
-            path: requireDocumentRef('/tmp/million-pages.pdf'),
+            path,
             size: 2048,
         });
 
@@ -760,52 +691,45 @@ describe('PdfDocumentSession range loading', () => {
 
         const farScroll = documentState.ensurePageMetricsInRange(pageCount - 1, pageCount);
         await vi.waitFor(() => {
-            expect(getPage).toHaveBeenCalledTimes(3);
+            expect(rustDocuments.countQueries('page')).toBe(3);
         });
 
         documentState.cleanup();
-        farPageReady.resolve(farPage);
+        await vi.waitFor(() => {
+            expect(farSignals).toHaveLength(2);
+            expect(farSignals.every((signal) => signal?.aborted === true)).toBe(true);
+        });
+        farPageReady.resolve(undefined);
 
         await expect(farScroll).resolves.toBe(false);
-        expect(farPage.cleanup).toHaveBeenCalled();
         expect(documentState.pageMetrics.value).toEqual([]);
         expect(documentState.numPages.value).toBe(0);
     });
 
-    it('settles metric hydration when PDF.js destroys its transport during cleanup', async () => {
+    it('settles metric hydration when the document aborts during cleanup', async () => {
+        const path = requireDocumentRef('/tmp/transport-destroyed.pdf');
         const pendingPage = Promise.withResolvers<never>();
-        const getPage = vi.fn(async (pageNumber: number) => {
-            if (pageNumber === 1) {
-                return {
-                    cleanup: vi.fn(),
-                    getViewport: vi.fn(() => ({
-                        width: 300,
-                        height: 500,
-                    })),
-                };
-            }
-            return pendingPage.promise;
+        rustDocuments.setDocument(path, {
+            pageCount: sparsePageCount,
+            page: () => ({width: 300, height: 500}),
+            onQuery: (query, {defaultResolve}) => {
+                if (query.kind === 'page' && query.pageNumber > 1) {
+                    return pendingPage.promise;
+                }
+                return defaultResolve();
+            },
         });
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: sparsePageCount,
-                getPage,
-                loadingTask: {destroy: vi.fn()},
-            }),
-            destroy: vi.fn(),
-        });
-        electronApi.documentFiles.readFileRange.mockResolvedValue(new Uint8Array([1, 2, 3, 4]));
 
         const documentState = createPdfDocumentSession();
         await documentState.loadPdf({
             kind: 'path',
-            path: requireDocumentRef('/tmp/transport-destroyed.pdf'),
+            path,
             size: 2048,
         });
 
         const hydration = documentState.ensurePageMetricsInRange(2, 3);
         await vi.waitFor(() => {
-            expect(getPage).toHaveBeenCalledTimes(3);
+            expect(rustDocuments.countQueries('page')).toBe(3);
         });
 
         documentState.cleanup();
@@ -815,38 +739,21 @@ describe('PdfDocumentSession range loading', () => {
     });
 
     it('uses the largest measured page as the fit baseline when page sizes differ', async () => {
-        const getPage = vi.fn(async (pageNumber: number) => {
-            const metrics = [
-                {
-                    width: 180,
-                    height: 240,
-                },
-                {
-                    width: 612,
-                    height: 792,
-                },
-                {
-                    width: 320,
-                    height: 640,
-                },
-            ];
-            const metric = metrics[pageNumber - 1]!;
-            return {getViewport: vi.fn(() => metric)};
+        const path = requireDocumentRef('/tmp/mixed-sizes.pdf');
+        const metrics = [
+            {width: 180, height: 240},
+            {width: 612, height: 792},
+            {width: 320, height: 640},
+        ];
+        rustDocuments.setDocument(path, {
+            pageCount: 3,
+            page: (pageNumber) => metrics[pageNumber - 1]!,
         });
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 3,
-                getPage,
-                loadingTask: {destroy: vi.fn()},
-            }),
-            destroy: vi.fn(),
-        });
-        electronApi.documentFiles.readFileRange.mockResolvedValue(new Uint8Array([1, 2, 3, 4]));
 
         const documentState = createPdfDocumentSession();
         const result = await documentState.loadPdf({
             kind: 'path',
-            path: requireDocumentRef('/tmp/mixed-sizes.pdf'),
+            path,
             size: 1024,
         });
 
@@ -857,384 +764,458 @@ describe('PdfDocumentSession range loading', () => {
             {
                 width: 180,
                 height: 240,
+                rotation: 0,
+                userUnit: 1,
             },
             {
                 width: 612,
                 height: 792,
+                rotation: 0,
+                userUnit: 1,
             },
             {
                 width: 320,
                 height: 640,
+                rotation: 0,
+                userUnit: 1,
             },
         ]);
-        expect(getPage).toHaveBeenCalledTimes(3);
+        expect(rustDocuments.countQueries('page')).toBe(3);
         await expect(documentState.ensurePageMetricsInRange(2, 3)).resolves.toBe(false);
-        expect(getPage).toHaveBeenCalledTimes(3);
+        expect(rustDocuments.countQueries('page')).toBe(3);
+        await documentState.dispose();
     });
 
-    it('returns null and clears loading when initial range read fails', async () => {
-        electronApi.documentFiles.readFileRange.mockRejectedValue(new Error('read failed'));
+    it.each(['getDocumentRevision', 'getPdfViewerData', 'blob-open'] as const)(
+        'returns null and clears loading when initial read fails (%s)',
+        async (stage) => {
+            const readError = new Error('read failed');
+            const path = requireDocumentRef(`/tmp/initial-fail-${stage}.pdf`);
+            if (stage === 'getDocumentRevision') {
+                rustDocuments.getDocumentRevision.mockRejectedValueOnce(readError);
+            } else if (stage === 'getPdfViewerData') {
+                rustDocuments.setDocument(path, {
+                    onQuery: () => Promise.reject(readError),
+                });
+            } else {
+                browserPdfLoader.enqueueRejectedOpen(readError);
+            }
+
+            const documentState = createPdfDocumentSession();
+            const result = await documentState.loadPdf(
+                stage === 'blob-open'
+                    ? new Blob(['pdf'], {type: 'application/pdf'})
+                    : {
+                          kind: 'path',
+                          path,
+                          size: 7,
+                      },
+            );
+
+            expect(result).toBeNull();
+            expect(documentState.acceptedSource.value).toBeNull();
+            expect(documentState.isLoading.value).toBe(false);
+            expect(documentState.loadState.value.status).toBe('failed');
+            expect(documentState.loadError.value).toBe(readError);
+            expect(loggerError).toHaveBeenCalledWith('pdf-document', 'Failed to load PDF', readError, {
+                code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED',
+            });
+            await documentState.dispose();
+        },
+    );
+
+    it.each(['path', 'blob'] as const)(
+        'fails the load instead of hanging when a stale revision rejects during document open (%s)',
+        async (sourceKind) => {
+            const path = requireDocumentRef(`/tmp/late-failure-${sourceKind}.pdf`);
+            const initialRevision = requireDocumentRevisionToken(`rev-open-1-${sourceKind}`);
+            const newerRevision = requireDocumentRevisionToken(`rev-open-2-${sourceKind}`);
+            if (sourceKind === 'path') {
+                rustDocuments.setDocument(path, {
+                    revision: initialRevision,
+                    pageCount: 1,
+                });
+                rustDocuments.getDocumentRevision.mockImplementationOnce(async (targetPath) => {
+                    const info = {
+                        version: 1 as const,
+                        token: initialRevision,
+                        documentRef: targetPath,
+                        authority: 'electron-working-copy' as const,
+                        contentRevision: 1,
+                        mintedAt: requireEpochMs(1_700_000_000_001),
+                    };
+                    // Working copy advances before the document query runs, so getPdfViewerData rejects with STALE_REVISION.
+                    rustDocuments.advanceRevision(path, newerRevision);
+                    return info;
+                });
+            } else {
+                browserPdfLoader.enqueueRejectedOpen(
+                    createStaleRevisionError({
+                        documentRef: path,
+                        expectedRevision: initialRevision,
+                        actualRevision: newerRevision,
+                    }),
+                    {triggerRangeReadFailure: true},
+                );
+            }
+
+            const documentState = createPdfDocumentSession();
+            const result = await documentState.loadPdf(
+                sourceKind === 'blob'
+                    ? new Blob(['pdf'], {type: 'application/pdf'})
+                    : {
+                          kind: 'path',
+                          path,
+                          size: 1024 * 1024 + 512,
+                      },
+            );
+
+            expect(result).toBeNull();
+            expect(documentState.isLoading.value).toBe(false);
+            expect(documentState.pdfDocument.value).toBeNull();
+            expect(documentState.loadState.value.status).toBe('failed');
+            expect(isStaleRevisionError(documentState.loadError.value)).toBe(true);
+            expect(loggerError).toHaveBeenNthCalledWith(1, 'pdf-document', 'Failed to read PDF range chunk', expect.any(Error), {
+                code: 'RENDERER_PDF_RANGE_READ_FAILED',
+            });
+            expect(loggerError).toHaveBeenNthCalledWith(
+                2,
+                'pdf-document',
+                'Failed to load PDF',
+                expect.any(Error),
+                rangeReadFailureReceipt,
+            );
+            await documentState.dispose();
+        },
+    );
+
+    it('fails the load when a stale revision rejects during initial page geometry read', async () => {
+        const path = requireDocumentRef('/tmp/late-page-failure.pdf');
+        const initialRevision = requireDocumentRevisionToken('rev-page-open-1');
+        const newerRevision = requireDocumentRevisionToken('rev-page-open-2');
+        rustDocuments.setDocument(path, {
+            revision: initialRevision,
+            pageCount: 2,
+            onQuery: (query, {defaultResolve}) => {
+                if (query.kind === 'document') {
+                    const info = defaultResolve();
+                    rustDocuments.advanceRevision(path, newerRevision);
+                    return info;
+                }
+                return defaultResolve();
+            },
+        });
 
         const documentState = createPdfDocumentSession();
         const result = await documentState.loadPdf({
             kind: 'path',
-            path: requireDocumentRef('/tmp/b.pdf'),
-            size: 7,
-        });
-
-        expect(result).toBeNull();
-        expect(documentState.acceptedSource.value).toBeNull();
-        expect(documentState.isLoading.value).toBe(false);
-        expect(documentState.loadError.value).toBeInstanceOf(Error);
-        expect((documentState.loadError.value as Error).message).toBe('read failed');
-        expect(loggerError).toHaveBeenCalledWith('pdf-document', 'Failed to load PDF', expect.any(Error), {
-            code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED',
-        });
-    });
-
-    it('fails the load instead of hanging when a later range read rejects', async () => {
-        const deferred = Promise.withResolvers<{
-            numPages: number;
-            getPage: ReturnType<typeof vi.fn>;
-            loadingTask: {destroy: ReturnType<typeof vi.fn>};
-        }>();
-        const destroy = vi.fn(() => {
-            deferred.reject(new Error('range load aborted'));
-            return Promise.resolve();
-        });
-
-        pdfjsState.getDocument.mockReturnValue({
-            promise: deferred.promise,
-            destroy,
-        });
-
-        electronApi.documentFiles.readFileRange
-            .mockResolvedValueOnce(new Uint8Array([1, 2, 3, 4]))
-            .mockRejectedValueOnce(new Error('late range read failed'));
-
-        const documentState = createPdfDocumentSession();
-        const loadPromise = documentState.loadPdf({
-            kind: 'path',
-            path: requireDocumentRef('/tmp/late-failure.pdf'),
+            path,
             size: 1024 * 1024 + 512,
         });
 
-        await vi.waitFor(() => {
-            expect(pdfjsState.getDocument).toHaveBeenCalledTimes(1);
-        });
-
-        const getDocumentArg = pdfjsState.getDocument.mock.calls[0]?.[0] as {range?: MockPdfDataRangeTransport} | undefined;
-        expect(getDocumentArg?.range).toBeInstanceOf(MockPdfDataRangeTransport);
-
-        getDocumentArg?.range?.requestDataRange?.(1024 * 1024, 1024 * 1024 + 512);
-
-        await expect(loadPromise).resolves.toBeNull();
+        expect(result).toBeNull();
         expect(documentState.isLoading.value).toBe(false);
         expect(documentState.pdfDocument.value).toBeNull();
-        expect(destroy).toHaveBeenCalledTimes(1);
-        expect(getDocumentArg?.range?.abort).toHaveBeenCalledTimes(1);
-        expect(loggerError).toHaveBeenNthCalledWith(1, 'pdf-document', 'Failed to read PDF range chunk', expect.any(Error), {
+        expect(documentState.acceptedSource.value).toBeNull();
+        expect(documentState.loadState.value.status).toBe('failed');
+        expect(isStaleRevisionError(documentState.loadError.value)).toBe(true);
+        expect(loggerError).toHaveBeenCalledWith('pdf-document', 'Failed to read PDF range chunk', expect.any(Error), {
             code: 'RENDERER_PDF_RANGE_READ_FAILED',
         });
-        expect(loggerError).toHaveBeenNthCalledWith(2, 'pdf-document', 'Failed to load PDF', expect.any(Error), rangeReadFailureReceipt);
+        await documentState.dispose();
     });
 
     it.each([{staleReadOutcome: 'resolves'}, {staleReadOutcome: 'rejects'}] as const)(
-        'lets load B finish before stale load A $staleReadOutcome its pending range read',
+        'lets load B finish before stale load A $staleReadOutcome its pending document query',
         async ({staleReadOutcome}) => {
-            const chunkLength = 1024 * 1024;
-            const requestedStart = chunkLength;
-            const requestedEnd = requestedStart + chunkLength;
-            const fileSize = 4 * chunkLength;
-            const staleRead = Promise.withResolvers<Uint8Array>();
+            const pathA = requireDocumentRef('/tmp/range-session-a.pdf');
+            const pathB = requireDocumentRef('/tmp/range-session-b.pdf');
+            const revisionA = requireDocumentRevisionToken('rev-session-a');
+            const revisionB = requireDocumentRevisionToken('rev-session-b');
+            const staleQueryStarted = Promise.withResolvers<undefined>();
+            const staleRead = Promise.withResolvers<undefined>();
             const stalePlatformReadSettled = Promise.withResolvers<undefined>();
-            const createDocument = (id: string) => ({
-                id,
-                numPages: 1,
-                getPage: vi.fn(async () => ({
-                    cleanup: vi.fn(),
-                    getViewport: vi.fn(() => ({
-                        width: 100,
-                        height: 200,
-                    })),
-                })),
-                loadingTask: {destroy: vi.fn(() => Promise.resolve())},
-            });
-            const documentA = createDocument('a');
-            const documentB = createDocument('b');
-            const loadBResult = Promise.withResolvers<typeof documentB>();
+            let staleSignal: AbortSignal | undefined;
 
-            pdfjsState.getDocument
-                .mockReturnValueOnce({
-                    promise: Promise.resolve(documentA),
-                    destroy: vi.fn(() => Promise.resolve()),
-                })
-                .mockReturnValueOnce({
-                    promise: loadBResult.promise,
-                    destroy: vi.fn(() => Promise.resolve()),
-                });
-            electronApi.documentFiles.readFileRange.mockImplementation(async (path: string, offset: number, length: number) => {
-                if (path === '/tmp/range-session-a.pdf' && offset === requestedStart) {
-                    return staleRead.promise.then(
-                        (data) => {
+            rustDocuments.setDocument(pathA, {
+                revision: revisionA,
+                pageCount: 1,
+                onQuery: async (query, {signal, defaultResolve}) => {
+                    if (query.kind === 'text') {
+                        staleSignal = signal;
+                        staleQueryStarted.resolve(undefined);
+                        try {
+                            await staleRead.promise;
                             stalePlatformReadSettled.resolve(undefined);
-                            return data;
-                        },
-                        (error: unknown) => {
+                            return defaultResolve();
+                        } catch (error) {
                             stalePlatformReadSettled.resolve(undefined);
                             throw error;
-                        },
-                    );
-                }
-                return new Uint8Array(length);
+                        }
+                    }
+                    return defaultResolve();
+                },
+            });
+            const loadBReady = Promise.withResolvers<undefined>();
+            rustDocuments.setDocument(pathB, {
+                revision: revisionB,
+                pageCount: 2,
+                onQuery: async (query, {defaultResolve}) => {
+                    if (query.kind === 'document') {
+                        await loadBReady.promise;
+                    }
+                    return defaultResolve();
+                },
             });
 
             const documentState = createPdfDocumentSession();
             const sourceA = {
-                kind: 'path',
-                path: requireDocumentRef('/tmp/range-session-a.pdf'),
-                size: fileSize,
-            } as const;
+                kind: 'path' as const,
+                path: pathA,
+                size: 4 * 1024 * 1024,
+                revision: revisionA,
+            };
             const sourceB = {
-                kind: 'path',
-                path: requireDocumentRef('/tmp/range-session-b.pdf'),
-                size: fileSize,
-            } as const;
+                kind: 'path' as const,
+                path: pathB,
+                size: 4 * 1024 * 1024,
+                revision: revisionB,
+            };
 
-            await expect(documentState.loadPdf(sourceA)).resolves.toEqual(expect.objectContaining({document: documentA}));
-            const rangeA = (pdfjsState.getDocument.mock.calls[0]?.[0] as {range?: MockPdfDataRangeTransport} | undefined)?.range;
-            expect(rangeA).toBeInstanceOf(MockPdfDataRangeTransport);
-            rangeA?.onDataRange.mockClear();
-            rangeA?.requestDataRange?.(requestedStart, requestedEnd);
-            await vi.waitFor(() => {
-                expect(electronApi.documentFiles.readFileRange).toHaveBeenCalledWith(sourceA.path, requestedStart, chunkLength);
-            });
+            const loadedA = await documentState.loadPdf(sourceA);
+            expect(loadedA).not.toBeNull();
+            const documentA = loadedA!.document;
+            const pageA = await documentState.getPage(requirePageNumber(1, 1));
+            const pendingTextRead = pageA.getTextContent().catch(() => null);
+            await staleQueryStarted.promise;
 
             const loadB = documentState.loadPdf(sourceB);
             await vi.waitFor(() => {
-                expect(pdfjsState.getDocument).toHaveBeenCalledTimes(2);
+                expect(staleSignal?.aborted).toBe(true);
+                expect(documentA.destroyed).toBe(true);
             });
-            const rangeB = (pdfjsState.getDocument.mock.calls[1]?.[0] as {range?: MockPdfDataRangeTransport} | undefined)?.range;
-            expect(rangeB).toBeInstanceOf(MockPdfDataRangeTransport);
-            rangeB?.onDataRange.mockClear();
-            rangeB?.requestDataRange?.(requestedStart, requestedEnd);
 
-            await vi.waitFor(() => {
-                expect(rangeB?.onDataRange).toHaveBeenCalledOnce();
-            });
-            loadBResult.resolve(documentB);
-            await expect(loadB).resolves.toEqual(expect.objectContaining({document: documentB}));
+            loadBReady.resolve(undefined);
+            const loadedB = await loadB;
+            expect(loadedB).not.toBeNull();
+            const documentB = loadedB!.document;
             expect(documentState.pdfDocument.value).toBe(documentB);
             expect(documentState.acceptedSource.value).toBe(sourceB);
 
             if (staleReadOutcome === 'resolves') {
-                staleRead.resolve(new Uint8Array(chunkLength));
+                staleRead.resolve(undefined);
             } else {
-                staleRead.reject(new Error('stale range A failed'));
+                staleRead.reject(
+                    createStaleRevisionError({
+                        documentRef: pathA,
+                        expectedRevision: revisionA,
+                        actualRevision: requireDocumentRevisionToken('rev-session-a-newer'),
+                    }),
+                );
             }
             await stalePlatformReadSettled.promise;
+            await pendingTextRead;
             await new Promise<void>((resolve) => {
                 setTimeout(resolve, 0);
             });
 
-            expect(rangeA?.onDataRange).not.toHaveBeenCalled();
-            expect(rangeB?.onDataRange).toHaveBeenCalledOnce();
-            expect(rangeB?.abort).not.toHaveBeenCalled();
-            expect(documentB.loadingTask.destroy).not.toHaveBeenCalled();
+            expect(documentB.destroyed).toBe(false);
             expect(documentState.pdfDocument.value).toBe(documentB);
             expect(documentState.acceptedSource.value).toBe(sourceB);
             expect(documentState.loadError.value).toBeNull();
-            expect(loggerError).not.toHaveBeenCalledWith('pdf-document', 'Failed to read PDF range chunk', expect.anything());
+            expect(loggerError).not.toHaveBeenCalledWith(
+                'pdf-document',
+                'Failed to read PDF range chunk',
+                expect.anything(),
+                expect.anything(),
+            );
+            await documentState.dispose();
         },
     );
 
-    it('fulfills a PDF.js range request with multiple platform reads when a read is short', async () => {
-        const deferred = Promise.withResolvers<{
-            numPages: number;
-            getPage: ReturnType<typeof vi.fn>;
-            loadingTask: {destroy: ReturnType<typeof vi.fn>};
-        }>();
-        const destroy = vi.fn(() => Promise.resolve());
-
-        pdfjsState.getDocument.mockReturnValue({
-            promise: deferred.promise,
-            destroy,
-        });
-
-        const requestedStart = 5 * 1024 * 1024;
-        const requestedEnd = requestedStart + 12;
-        electronApi.documentFiles.readFileRange.mockImplementation(async (_path: string, offset: number, length: number) => {
-            if (offset === requestedStart) {
-                expect(length).toBe(12);
-                return new Uint8Array(8);
-            }
-            if (offset === requestedStart + 8) {
-                expect(length).toBe(4);
-                return new Uint8Array(4);
-            }
-            return new Uint8Array(Math.min(length, 4));
+    it('pins the fetched revision across viewer-data and page-image reads when a path source omits its revision', async () => {
+        const path = requireDocumentRef('/tmp/revision-pinned-reads.pdf');
+        const revision = requireDocumentRevisionToken('rev-pinned-auto');
+        rustDocuments.setDocument(path, {
+            revision,
+            pageCount: 1,
+            page: () => ({
+                width: 100,
+                height: 200,
+                stampSize: {width: 4, height: 3},
+            }),
         });
 
         const documentState = createPdfDocumentSession();
-        const loadPromise = documentState.loadPdf({
+        const loaded = await documentState.loadPdf({
             kind: 'path',
-            path: requireDocumentRef('/tmp/short-range-read.pdf'),
+            path,
             size: 20 * 1024 * 1024,
         });
 
-        await vi.waitFor(() => {
-            expect(pdfjsState.getDocument).toHaveBeenCalledTimes(1);
+        expect(loaded).not.toBeNull();
+        expect(rustDocuments.getDocumentRevision).toHaveBeenCalledExactlyOnceWith(path);
+        const page = await documentState.getPage(requirePageNumber(1, 1));
+        await page.getTextContent();
+        const stamp = await page.getStampImage({num: 7, gen: 0}, new AbortController().signal);
+
+        expect(stamp).toEqual({
+            width: 4,
+            height: 3,
+            pixels: expect.any(Uint8Array),
         });
-
-        const getDocumentArg = pdfjsState.getDocument.mock.calls[0]?.[0] as {range?: MockPdfDataRangeTransport} | undefined;
-        const range = getDocumentArg?.range;
-        expect(range).toBeInstanceOf(MockPdfDataRangeTransport);
-        range?.onDataRange.mockClear();
-
-        range?.requestDataRange?.(requestedStart, requestedEnd);
-        await vi.waitFor(() => {
-            expect(range?.onDataRange).toHaveBeenCalledTimes(1);
-        });
-
-        expect(electronApi.documentFiles.readFileRange).toHaveBeenCalledWith('/tmp/short-range-read.pdf', requestedStart, 12);
-        expect(electronApi.documentFiles.readFileRange).toHaveBeenCalledWith('/tmp/short-range-read.pdf', requestedStart + 8, 4);
-        expect(range?.onDataRange.mock.calls[0]?.[0]).toBe(requestedStart);
-        expect(range?.onDataRange.mock.calls[0]?.[1]).toHaveLength(12);
-
-        deferred.resolve({
-            numPages: 1,
-            getPage: vi.fn(async () => ({
-                cleanup: vi.fn(),
-                getViewport: vi.fn(() => ({
-                    width: 100,
-                    height: 200,
-                })),
-            })),
-            loadingTask: {destroy: destroy},
-        });
-
-        await expect(loadPromise).resolves.not.toBeNull();
+        expect(stamp?.pixels).toHaveLength(4 * 3 * 4);
+        expect(rustDocuments.getPdfViewerData).toHaveBeenCalledWith(
+            path,
+            expect.objectContaining({
+                query: {kind: 'document'},
+                expectedDocumentRevisionToken: revision,
+            }),
+        );
+        expect(rustDocuments.getPdfViewerData).toHaveBeenCalledWith(
+            path,
+            expect.objectContaining({
+                query: {kind: 'text', pageNumber: 1, options: {}},
+                expectedDocumentRevisionToken: revision,
+            }),
+        );
+        expect(rustDocuments.getPdfPageImage).toHaveBeenCalledWith(
+            path,
+            expect.objectContaining({
+                expectedDocumentRevisionToken: revision,
+                request: expect.objectContaining({
+                    pageNumber: 1,
+                    width: 4,
+                    height: 3,
+                    stamp: {num: 7, gen: 0},
+                }),
+            }),
+        );
+        await documentState.dispose();
     });
 
-    it('invalidates an accepted document when a later range read rejects', async () => {
-        const documentDestroy = vi.fn();
-        const taskDestroy = vi.fn(() => Promise.resolve());
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 1,
-                getPage: vi.fn(async () => ({
-                    cleanup: vi.fn(),
-                    getViewport: vi.fn(() => ({
+    it.each(['viewer-data', 'page-image', 'blob-reader'] as const)(
+        'invalidates an accepted document when a later read hits a stale revision (%s)',
+        async (channel) => {
+            const path = requireDocumentRef(`/tmp/post-load-stale-${channel}.pdf`);
+            const initialRevision = requireDocumentRevisionToken(`rev-initial-${channel}`);
+            const nextRevision = requireDocumentRevisionToken(`rev-next-${channel}`);
+            const documentState = createPdfDocumentSession();
+
+            let blobHandle: ReturnType<typeof browserPdfLoader.enqueueOpen> | null = null;
+            if (channel === 'blob-reader') {
+                blobHandle = browserPdfLoader.enqueueOpen();
+                await expect(documentState.loadPdf(new Blob(['pdf'], {type: 'application/pdf'}))).resolves.not.toBeNull();
+            } else {
+                rustDocuments.setDocument(path, {
+                    revision: initialRevision,
+                    pageCount: 1,
+                    page: () => ({
                         width: 100,
                         height: 200,
-                    })),
-                })),
-                loadingTask: {destroy: documentDestroy},
-            }),
-            destroy: taskDestroy,
-        });
-        electronApi.documentFiles.readFileRange.mockResolvedValue(new Uint8Array([1, 2, 3, 4]));
+                        stampSize: {width: 2, height: 2},
+                    }),
+                    onQuery: (query, {defaultResolve}) => {
+                        if (channel === 'page-image' && query.kind === 'stampSize') {
+                            const size = defaultResolve();
+                            // Advance revision right before getPdfPageImage runs.
+                            rustDocuments.advanceRevision(path, nextRevision);
+                            return size;
+                        }
+                        return defaultResolve();
+                    },
+                });
+                await expect(
+                    documentState.loadPdf({
+                        kind: 'path',
+                        path,
+                        size: 1024 * 1024 * 2 + 512,
+                        revision: initialRevision,
+                    }),
+                ).resolves.not.toBeNull();
+            }
 
-        const documentState = createPdfDocumentSession();
-        await expect(
-            documentState.loadPdf({
-                kind: 'path',
-                path: requireDocumentRef('/tmp/post-load-range-failure.pdf'),
-                size: 1024 * 1024 * 2 + 512,
-            }),
-        ).resolves.not.toBeNull();
+            const acceptedDocument = documentState.pdfDocument.value!;
+            expect(acceptedDocument).not.toBeNull();
+            const page = await documentState.getPage(requirePageNumber(1, 1));
 
-        const range = (pdfjsState.getDocument.mock.calls[0]?.[0] as {range?: MockPdfDataRangeTransport} | undefined)?.range;
-        expect(documentState.pdfDocument.value).not.toBeNull();
+            const postLoadStaleError = createStaleRevisionError({
+                documentRef: path,
+                expectedRevision: initialRevision,
+                actualRevision: nextRevision,
+            });
+            if (channel === 'viewer-data') {
+                rustDocuments.advanceRevision(path, nextRevision);
+                await expect(page.getTextContent()).rejects.toSatisfy(isStaleRevisionError);
+            } else if (channel === 'page-image') {
+                await expect(page.getStampImage({num: 9, gen: 0}, new AbortController().signal)).rejects.toSatisfy(isStaleRevisionError);
+            } else {
+                blobHandle!.triggerRangeReadFailure(postLoadStaleError);
+            }
 
-        const postLoadReadError = new Error('post-load read failed');
-        electronApi.documentFiles.readFileRange.mockRejectedValue(postLoadReadError);
-        range?.requestDataRange?.(1024 * 1024, 1024 * 1024 + 512);
+            await vi.waitFor(() => {
+                expect(documentState.pdfDocument.value).toBeNull();
+                expect(documentState.loadState.value.status).toBe('failed');
+            });
 
-        await vi.waitFor(() => {
-            expect(documentState.pdfDocument.value).toBeNull();
-            expect(documentState.loadState.value.status).toBe('failed');
-        });
-
-        expect(documentState.loadError.value).toBe(postLoadReadError);
-        expect(documentState.acceptedSource.value).toBeNull();
-        expect(documentState.isLoading.value).toBe(false);
-        expect(documentState.numPages.value).toBe(0);
-        expect(taskDestroy).toHaveBeenCalledOnce();
-        expect(documentDestroy).toHaveBeenCalledTimes(1);
-        expect(range?.abort).toHaveBeenCalledTimes(1);
-    });
+            if (channel === 'blob-reader') {
+                expect(documentState.loadError.value).toBe(postLoadStaleError);
+                await vi.waitFor(() => expect(blobHandle!.destroySpy).toHaveBeenCalledOnce());
+            } else {
+                expect(isStaleRevisionError(documentState.loadError.value)).toBe(true);
+            }
+            expect(documentState.acceptedSource.value).toBeNull();
+            expect(documentState.isLoading.value).toBe(false);
+            expect(documentState.numPages.value).toBe(0);
+            expect(acceptedDocument.destroyed).toBe(true);
+            await documentState.dispose();
+        },
+    );
 
     it('keeps the accepted source bound to load B when stale load A resolves afterward', async () => {
-        const staleDocument = {
-            numPages: 1,
-            getPage: vi.fn(async () => ({
-                getViewport: vi.fn(() => ({
-                    width: 100,
-                    height: 200,
-                })),
-            })),
-            loadingTask: {destroy: vi.fn(() => Promise.resolve())},
-        };
-        const currentDocument = {
-            numPages: 1,
-            getPage: vi.fn(async () => ({
-                getViewport: vi.fn(() => ({
-                    width: 300,
-                    height: 400,
-                })),
-            })),
-            loadingTask: {destroy: vi.fn(() => Promise.resolve())},
-        };
-        const staleLoad = Promise.withResolvers<typeof staleDocument>();
-        pdfjsState.getDocument
-            .mockReturnValueOnce({
-                promise: staleLoad.promise,
-                ...staleDocument.loadingTask,
-            })
-            .mockReturnValueOnce({
-                promise: Promise.resolve(currentDocument),
-                ...currentDocument.loadingTask,
-            });
+        const staleLoad = browserPdfLoader.enqueueDeferredOpen({
+            ignoreAbort: true,
+            page: () => ({width: 100, height: 200}),
+        });
+        const currentLoad = browserPdfLoader.enqueueOpen({
+            page: () => ({width: 300, height: 400}),
+        });
 
         const documentState = createPdfDocumentSession();
         const sourceA = new Blob([Uint8Array.of(1)]);
         const sourceB = new Blob([Uint8Array.of(2)]);
         const loadA = documentState.loadPdf(sourceA);
         await vi.waitFor(() => {
-            expect(pdfjsState.getDocument).toHaveBeenCalledTimes(1);
+            expect(browserPdfLoader.loadBrowserPdfDocument).toHaveBeenCalledTimes(1);
         });
 
-        const loadB = documentState.loadPdf(sourceB);
-        await expect(loadB).resolves.toEqual(expect.objectContaining({document: currentDocument}));
-        expect(documentState.pdfDocument.value).toBe(currentDocument);
+        const loadedB = await documentState.loadPdf(sourceB);
+        expect(currentLoad.document).not.toBeNull();
+        expect(loadedB).toEqual(expect.objectContaining({document: currentLoad.document}));
+        expect(documentState.pdfDocument.value).toBe(currentLoad.document);
         expect(documentState.acceptedSource.value).toBe(sourceB);
 
-        staleLoad.resolve(staleDocument);
+        staleLoad.settle();
         await expect(loadA).resolves.toBeNull();
 
-        expect(documentState.pdfDocument.value).toBe(currentDocument);
+        expect(documentState.pdfDocument.value).toBe(currentLoad.document);
         expect(documentState.acceptedSource.value).toBe(sourceB);
-        expect(staleDocument.loadingTask.destroy).toHaveBeenCalledOnce();
+        expect(staleLoad.destroySpy).toHaveBeenCalledOnce();
+        await documentState.dispose();
     });
 
     it('reclaims nothing of an inactive document while a save runs', async () => {
         const pageCleanup = vi.fn();
         const documentCleanup = vi.fn();
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 1,
-                getPage: vi.fn(async () => ({
-                    cleanup: pageCleanup,
-                    getViewport: vi.fn(() => ({
-                        width: 100,
-                        height: 200,
-                    })),
-                })),
-                cleanup: documentCleanup,
-                loadingTask: {destroy: vi.fn()},
-            }),
-            destroy: vi.fn(),
+        browserPdfLoader.enqueueOpen({
+            onPageCleanup: (_pageNumber, originalCleanup) => {
+                pageCleanup();
+                originalCleanup();
+            },
+            onDocumentCleanup: async (originalCleanup) => {
+                documentCleanup();
+                await originalCleanup();
+            },
         });
         const active = ref(true);
         const isAnySaving = ref(false);
@@ -1270,93 +1251,69 @@ describe('PdfDocumentSession range loading', () => {
 
         expect(pageCleanup).toHaveBeenCalled();
         expect(documentCleanup).toHaveBeenCalledOnce();
+        await documentState.dispose();
     });
 
-    it('finishes accepted document teardown before submitting the next PDF.js load', async () => {
-        const firstDestroy = Promise.withResolvers<undefined>();
-        const firstTaskDestroy = vi.fn(() => Promise.resolve());
-        const firstDocumentDestroy = vi.fn(() => firstDestroy.promise);
-        const secondDocumentDestroy = vi.fn(() => Promise.resolve());
-        const createDocument = (destroy: ReturnType<typeof vi.fn>) => ({
-            numPages: 1,
-            getPage: vi.fn(async () => ({
-                cleanup: vi.fn(),
-                getViewport: vi.fn(() => ({
-                    width: 100,
-                    height: 200,
-                })),
-            })),
-            loadingTask: {destroy: destroy},
-        });
-
-        pdfjsState.getDocument
-            .mockReturnValueOnce({
-                promise: Promise.resolve(createDocument(firstDocumentDestroy)),
-                destroy: firstTaskDestroy,
-            })
-            .mockReturnValueOnce({
-                promise: Promise.resolve(createDocument(secondDocumentDestroy)),
-                destroy: vi.fn(() => Promise.resolve()),
-            });
-        electronApi.documentFiles.readFileRange.mockResolvedValue(Uint8Array.of(1, 2, 3, 4));
+    it('finishes accepted document teardown before submitting the next document load', async () => {
+        const firstPath = requireDocumentRef('/tmp/first.pdf');
+        const secondPath = requireDocumentRef('/tmp/second.pdf');
+        rustDocuments.setDocument(firstPath, {pageCount: 1});
+        rustDocuments.setDocument(secondPath, {pageCount: 1});
 
         const documentState = createPdfDocumentSession();
-        await expect(
-            documentState.loadPdf({
-                kind: 'path',
-                path: requireDocumentRef('/tmp/first.pdf'),
-                size: 2048,
-            }),
-        ).resolves.not.toBeNull();
+        const firstLoaded = await documentState.loadPdf({
+            kind: 'path',
+            path: firstPath,
+            size: 2048,
+        });
+        expect(firstLoaded).not.toBeNull();
+
+        const firstDestroy = Promise.withResolvers<undefined>();
+        const originalDestroy = firstLoaded!.document.loadingTask.destroy.bind(firstLoaded!.document.loadingTask);
+        const firstDocumentDestroy = vi.spyOn(firstLoaded!.document.loadingTask, 'destroy').mockImplementation(async () => {
+            await firstDestroy.promise;
+            await originalDestroy();
+        });
 
         documentState.cleanup();
         await vi.waitFor(() => {
             expect(firstDocumentDestroy).toHaveBeenCalledOnce();
         });
 
-        electronApi.documentFiles.readFileRange.mockClear();
+        rustDocuments.getDocumentRevision.mockClear();
+        rustDocuments.getPdfViewerData.mockClear();
         const secondLoad = documentState.loadPdf({
             kind: 'path',
-            path: requireDocumentRef('/tmp/second.pdf'),
+            path: secondPath,
             size: 2048,
         });
         await Promise.resolve();
         await Promise.resolve();
 
-        expect(firstTaskDestroy).not.toHaveBeenCalled();
-        expect(pdfjsState.getDocument).toHaveBeenCalledTimes(1);
-        expect(electronApi.documentFiles.readFileRange).not.toHaveBeenCalled();
+        expect(rustDocuments.getDocumentRevision).not.toHaveBeenCalled();
+        expect(rustDocuments.getPdfViewerData).not.toHaveBeenCalled();
 
         firstDestroy.resolve(undefined);
 
         await expect(secondLoad).resolves.not.toBeNull();
-        expect(pdfjsState.getDocument).toHaveBeenCalledTimes(2);
-        expect(electronApi.documentFiles.readFileRange).toHaveBeenCalled();
+        expect(rustDocuments.getDocumentRevision).toHaveBeenCalledWith(secondPath);
+        expect(rustDocuments.getPdfViewerData).toHaveBeenCalledWith(secondPath, expect.objectContaining({query: {kind: 'document'}}));
+        await documentState.dispose();
     });
 
-    it('settles invalidation cancellation and its page lease before destroying the PDF.js document', async () => {
+    it('settles invalidation cancellation and its page lease before destroying the document', async () => {
         const events: string[] = [];
         const render = Promise.withResolvers<undefined>();
-        const page = {
-            cleanup: vi.fn(() => events.push('page-cleanup')),
-            getViewport: vi.fn(() => ({
-                width: 100,
-                height: 200,
-            })),
-            pageNumber: requirePageNumber(1),
-        };
-        const documentDestroy = vi.fn(async () => {
-            events.push('document-destroy');
+        const opened = browserPdfLoader.enqueueOpen({
+            onPageCleanup: (_pageNumber, originalCleanup) => {
+                events.push('page-cleanup');
+                originalCleanup();
+            },
+            onDestroy: async (originalDestroy) => {
+                events.push('document-destroy');
+                await originalDestroy();
+            },
         });
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 1,
-                getPage: vi.fn(async () => page),
-                loadingTask: {destroy: documentDestroy},
-            }),
-            destroy: vi.fn(() => Promise.resolve()),
-        });
-        electronApi.documentFiles.readFileRange.mockResolvedValue(Uint8Array.of(1, 2, 3, 4));
         const source = shallowRef<Blob | null>(new Blob([Uint8Array.of(1)]));
         const documentState = createPdfDocumentSession({src: computed(() => source.value)});
         const view = documentState.attachView();
@@ -1412,44 +1369,37 @@ describe('PdfDocumentSession range loading', () => {
         documentState.admit(createPdfSourceJob('clear', {src: source}));
         await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
 
-        expect(documentDestroy).not.toHaveBeenCalled();
-        expect(page.cleanup).not.toHaveBeenCalled();
+        expect(opened.destroySpy).not.toHaveBeenCalled();
+        expect(opened.pageCleanupSpies.get(1)).not.toHaveBeenCalled();
 
         render.resolve(undefined);
-        await vi.waitFor(() => expect(documentDestroy).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(opened.destroySpy).toHaveBeenCalledOnce());
 
         expect(events).toEqual(['render-cancel', 'invalidation-settled', 'page-cleanup', 'document-destroy']);
+        await documentState.dispose();
     });
 
-    it('does not destroy PDF.js while cancelled page preparation is still running', async () => {
+    it('does not destroy the document while cancelled page preparation is still running', async () => {
         const events: string[] = [];
-        const operatorList = Promise.withResolvers<{
-            fnArray: number[];
-            argsArray: unknown[][];
-        }>();
+        const textReady = Promise.withResolvers<undefined>();
         const prepareStarted = vi.fn();
         const startCalled = vi.fn();
-        const page = {
-            cleanup: vi.fn(() => events.push('page-cleanup')),
-            getOperatorList: vi.fn(() => operatorList.promise),
-            getViewport: vi.fn(() => ({
-                width: 100,
-                height: 200,
-            })),
-            pageNumber: 1,
-        };
-        const documentDestroy = vi.fn(async () => {
-            events.push('document-destroy');
+        const opened = browserPdfLoader.enqueueOpen({
+            onQuery: async (query, {defaultResolve}) => {
+                if (query.kind === 'text') {
+                    await textReady.promise;
+                }
+                return defaultResolve();
+            },
+            onPageCleanup: (_pageNumber, originalCleanup) => {
+                events.push('page-cleanup');
+                originalCleanup();
+            },
+            onDestroy: async (originalDestroy) => {
+                events.push('document-destroy');
+                await originalDestroy();
+            },
         });
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 1,
-                getPage: vi.fn(async () => page),
-                loadingTask: {destroy: documentDestroy},
-            }),
-            destroy: vi.fn(() => Promise.resolve()),
-        });
-        electronApi.documentFiles.readFileRange.mockResolvedValue(Uint8Array.of(1, 2, 3, 4));
         const source = new Blob([Uint8Array.of(1)]);
         const documentState = createPdfDocumentSession({src: computed(() => source)});
         await documentState.loadPdf(source);
@@ -1485,7 +1435,7 @@ describe('PdfDocumentSession range loading', () => {
                         operation: async () => {
                             prepareStarted();
                             events.push('preparation-start');
-                            const result = await leasedPage.getOperatorList();
+                            const result = await leasedPage.getTextContent();
                             events.push('preparation-settled');
                             return result;
                         },
@@ -1507,116 +1457,90 @@ describe('PdfDocumentSession range loading', () => {
         documentState.cleanup();
         expect(scheduler.snapshot().accepting).toBe(false);
 
-        expect(documentDestroy).not.toHaveBeenCalled();
-        expect(page.cleanup).not.toHaveBeenCalled();
+        expect(opened.destroySpy).not.toHaveBeenCalled();
+        expect(opened.pageCleanupSpies.get(1)).not.toHaveBeenCalled();
         expect(startCalled).not.toHaveBeenCalled();
 
-        operatorList.resolve({
-            fnArray: [],
-            argsArray: [],
-        });
-        await vi.waitFor(() => expect(documentDestroy).toHaveBeenCalledOnce());
+        textReady.resolve(undefined);
+        await vi.waitFor(() => expect(opened.destroySpy).toHaveBeenCalledOnce());
 
         expect(startCalled).not.toHaveBeenCalled();
         expect(events).toEqual(['preparation-start', 'preparation-settled', 'page-cleanup', 'document-destroy']);
+        await documentState.dispose();
     });
 
     it('defers cache cleanup for active page leases until release', async () => {
-        const loadedPages = new Map<
-            number,
-            Array<{
-                cleanup: ReturnType<typeof vi.fn>;
-                getViewport: ReturnType<typeof vi.fn>;
-                pageNumber: number;
-            }>
-        >();
-        const getPage = vi.fn(async (pageNumber: number) => {
-            const page = {
-                cleanup: vi.fn(),
-                getViewport: vi.fn(() => ({
-                    width: 200,
-                    height: 400,
-                })),
-                pageNumber,
-            };
-            loadedPages.set(pageNumber, [...(loadedPages.get(pageNumber) ?? []), page]);
-            return page;
+        const path = requireDocumentRef('/tmp/deferred-lease-cleanup.pdf');
+        rustDocuments.setDocument(path, {
+            pageCount: 2,
+            page: () => ({width: 200, height: 400}),
         });
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: 2,
-                getPage,
-                loadingTask: {destroy: vi.fn()},
-            }),
-            destroy: vi.fn(),
-        });
-        electronApi.documentFiles.readFileRange.mockResolvedValue(new Uint8Array([1, 2, 3, 4]));
 
         const active = ref(true);
         const documentState = createPdfDocumentSession();
         documentState.attachView({isActive: computed(() => active.value)});
         await documentState.loadPdf({
             kind: 'path',
-            path: requireDocumentRef('/tmp/deferred-lease-cleanup.pdf'),
+            path,
             size: 2048,
         });
-        getPage.mockClear();
-        const pageLease = await documentState.leasePage(requirePageNumber(1));
+        const page1 = await documentState.getPage(requirePageNumber(1, 2));
+        const page2 = await documentState.getPage(requirePageNumber(2, 2));
+        const page1Cleanup = vi.spyOn(page1, 'cleanup');
+        const page2Cleanup = vi.spyOn(page2, 'cleanup');
+        rustDocuments.getPdfViewerData.mockClear();
+
+        const pageLease = await documentState.leasePage(requirePageNumber(1, 2));
         // No view shows the document any more, so its page cache is reclaimed.
         active.value = false;
-        await vi.waitFor(() => expect(loadedPages.get(2)?.[0]?.cleanup).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(page2Cleanup).toHaveBeenCalledOnce());
 
-        expect(loadedPages.get(1)?.[0]?.cleanup).not.toHaveBeenCalled();
+        expect(page1Cleanup).not.toHaveBeenCalled();
 
         pageLease.release();
 
-        expect(loadedPages.get(1)?.[0]?.cleanup).toHaveBeenCalledTimes(1);
+        expect(page1Cleanup).toHaveBeenCalledTimes(1);
 
-        await documentState.getPage(requirePageNumber(1));
+        const reloadedPage1 = await documentState.getPage(requirePageNumber(1, 2));
 
-        expect(getPage).toHaveBeenCalledOnce();
-        expect(loadedPages.get(1)?.[1]?.cleanup).not.toHaveBeenCalled();
+        expect(rustDocuments.countQueries('page')).toBe(1);
+        expect(reloadedPage1).not.toBe(page1);
+        await documentState.dispose();
     });
 
-    it('switches low-tier PDF.js fallback opens above the low-tier cutoff directly to explicit sparse layout and hydrates on demand', async () => {
+    it('switches low-tier fallback opens above the low-tier cutoff directly to explicit sparse layout and hydrates on demand', async () => {
         const pageCount = PDF_LOW_TIER_FALLBACK_GEOMETRY_DENSE_LIMIT + 372;
+        const path = requireDocumentRef('/tmp/low-tier-fallback-500.pdf');
         const lowProfile = performanceProfileModule.resolvePerformanceProfile({
             tier: 'low',
             hardwareConcurrency: 2,
             totalMemoryBytes: 4 * 1024 ** 3,
         });
         const profileSpy = vi.spyOn(performanceProfileModule, 'getPerformanceProfile').mockReturnValue(lowProfile);
-        const getPage = vi.fn(async (pageNumber: number) => ({
-            cleanup: vi.fn(),
-            getViewport: vi.fn(() =>
+        rustDocuments.setDocument(path, {
+            pageCount,
+            page: (pageNumber) =>
                 pageNumber === 250
                     ? {width: 842, height: 595, rotation: 90, userUnit: 2}
                     : {width: 612, height: 792, rotation: 0, userUnit: 1},
-            ),
-        }));
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: pageCount,
-                getPage,
-                loadingTask: {destroy: vi.fn()},
-            }),
-            destroy: vi.fn(),
         });
-        electronApi.documentFiles.readFileRange.mockResolvedValue(new Uint8Array([1, 2, 3, 4]));
 
         const documentState = createPdfDocumentSession();
         try {
             const result = await documentState.loadPdf({
                 kind: 'path',
-                path: requireDocumentRef('/tmp/low-tier-fallback-500.pdf'),
+                path,
                 size: 4096,
             });
 
             expect(result).not.toBeNull();
             expect(PDF_PAGE_METRICS_DENSE_LIMIT).toBe(20_000);
             expect(documentState.numPages.value).toBe(pageCount);
-            expect(getPage).toHaveBeenCalledTimes(1);
-            expect(getPage).toHaveBeenCalledWith(1);
+            expect(rustDocuments.countQueries('page')).toBe(1);
+            expect(rustDocuments.getPdfViewerData).toHaveBeenCalledWith(
+                path,
+                expect.objectContaining({query: {kind: 'page', pageNumber: 1}}),
+            );
             expect(isExplicitSparsePageMetrics(documentState.pageMetrics.value)).toBe(true);
 
             const normalized = normalizePageMetrics({
@@ -1637,7 +1561,7 @@ describe('PdfDocumentSession range loading', () => {
             expect(layout?.base.isSparse).toBe(true);
 
             await expect(documentState.ensurePageMetricsInRange(249, 250)).resolves.toBe(true);
-            expect(getPage).toHaveBeenCalledTimes(3);
+            expect(rustDocuments.countQueries('page')).toBe(3);
             expect(documentState.pageMetrics.value[249]).toEqual({
                 width: 842,
                 height: 595,
@@ -1651,7 +1575,7 @@ describe('PdfDocumentSession range loading', () => {
         }
     });
 
-    it('bounds low-tier PDF.js fallback scan concurrency to at most 4 while keeping high-tier eager fallback untouched', async () => {
+    it('bounds low-tier fallback scan concurrency to at most 4 while keeping high-tier eager fallback untouched', async () => {
         const lowProfile = performanceProfileModule.resolvePerformanceProfile({
             tier: 'low',
             hardwareConcurrency: 2,
@@ -1668,37 +1592,34 @@ describe('PdfDocumentSession range loading', () => {
             profile: ReturnType<typeof performanceProfileModule.resolvePerformanceProfile>,
         ) {
             const profileSpy = vi.spyOn(performanceProfileModule, 'getPerformanceProfile').mockReturnValue(profile);
+            const path = requireDocumentRef(`/tmp/fallback-${profile.tier}-${pageCount}.pdf`);
             let inFlight = 0;
             let peakInFlight = 0;
-            const getPage = vi.fn(async () => {
-                inFlight += 1;
-                peakInFlight = Math.max(peakInFlight, inFlight);
-                await Promise.resolve();
-                inFlight -= 1;
-                return {
-                    cleanup: vi.fn(),
-                    getViewport: vi.fn(() => ({width: 612, height: 792, rotation: 0, userUnit: 1})),
-                };
+            let pageQueries = 0;
+            rustDocuments.setDocument(path, {
+                pageCount,
+                page: () => ({width: 612, height: 792, rotation: 0, userUnit: 1}),
+                onQuery: async (query, {defaultResolve}) => {
+                    if (query.kind === 'page') {
+                        pageQueries += 1;
+                        inFlight += 1;
+                        peakInFlight = Math.max(peakInFlight, inFlight);
+                        await Promise.resolve();
+                        inFlight -= 1;
+                    }
+                    return defaultResolve();
+                },
             });
-            pdfjsState.getDocument.mockReturnValue({
-                promise: Promise.resolve({
-                    numPages: pageCount,
-                    getPage,
-                    loadingTask: {destroy: vi.fn()},
-                }),
-                destroy: vi.fn(),
-            });
-            electronApi.documentFiles.readFileRange.mockResolvedValue(new Uint8Array([1, 2, 3, 4]));
             const session = createPdfDocumentSession();
             try {
                 await session.loadPdf({
                     kind: 'path',
-                    path: requireDocumentRef(`/tmp/fallback-${profile.tier}-${pageCount}.pdf`),
+                    path,
                     size: 2048,
                 });
                 return {
                     peakInFlight,
-                    getPageCalls: getPage.mock.calls.length,
+                    getPageCalls: pageQueries,
                     isSparse: isExplicitSparsePageMetrics(session.pageMetrics.value),
                 };
             } finally {
@@ -1745,17 +1666,9 @@ describe('PdfDocumentSession range loading', () => {
             })),
         }));
         electronApi.documentFiles.getPdfNativePageSizes = getPdfNativePageSizes;
-        const getPage = vi.fn(async () => ({
-            cleanup: vi.fn(),
-            getViewport: vi.fn(() => ({width: 612, height: 792, rotation: 0, userUnit: 1})),
-        }));
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: pageCount,
-                getPage,
-                loadingTask: {destroy: vi.fn()},
-            }),
-            destroy: vi.fn(),
+        const reader = browserPdfLoader.enqueueOpen({
+            pageCount,
+            page: () => ({width: 612, height: 792, rotation: 0, userUnit: 1}),
         });
 
         const session = createPdfDocumentSession({
@@ -1769,7 +1682,7 @@ describe('PdfDocumentSession range loading', () => {
             expect(session.pageMetrics.value).toHaveLength(pageCount);
             expect(isExplicitSparsePageMetrics(session.pageMetrics.value)).toBe(false);
             // Page 1 verification only; no fallback scan.
-            expect(getPage).toHaveBeenCalledTimes(1);
+            expect(reader.getPageSpy).toHaveBeenCalledExactlyOnceWith(1);
         } finally {
             session.cleanup();
             profileSpy.mockRestore();
@@ -1786,26 +1699,14 @@ describe('PdfDocumentSession range loading', () => {
             totalMemoryBytes: 4 * 1024 ** 3,
         });
         const profileSpy = vi.spyOn(performanceProfileModule, 'getPerformanceProfile').mockReturnValue(lowProfile);
-        const pageProxies = new Map<number, {cleanup: ReturnType<typeof vi.fn>; getViewport: ReturnType<typeof vi.fn>}>();
-        const getPage = vi.fn(async (pageNumber: number) => {
-            let proxy = pageProxies.get(pageNumber);
-            if (!proxy) {
-                const width = pageNumber === 250 ? 1000 : 612;
-                proxy = {
-                    cleanup: vi.fn(),
-                    getViewport: vi.fn(() => ({width, height: 792, rotation: 0, userUnit: 1})),
-                };
-                pageProxies.set(pageNumber, proxy);
-            }
-            return proxy;
-        });
-        pdfjsState.getDocument.mockReturnValue({
-            promise: Promise.resolve({
-                numPages: pageCount,
-                getPage,
-                loadingTask: {destroy: vi.fn()},
+        browserPdfLoader.enqueueOpen({
+            pageCount,
+            page: (pageNumber) => ({
+                width: pageNumber === 250 ? 1000 : 612,
+                height: 792,
+                rotation: 0,
+                userUnit: 1,
             }),
-            destroy: vi.fn(),
         });
 
         const session = createPdfDocumentSession();

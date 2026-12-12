@@ -54,7 +54,7 @@ function abortReason(signal: AbortSignal) {
 }
 
 /**
- * Races an operation that cannot be aborted itself (a PDF.js RPC, a store
+ * Races an operation that cannot be aborted itself (a PDF worker request, a store
  * worker request) against `signal`, so the caller stops waiting at once. The
  * operation keeps running; whoever owns what it touches waits for it.
  */

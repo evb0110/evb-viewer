@@ -1,9 +1,9 @@
 import type {IPdfAnnotation, IPdfPage, IPdfViewport} from '@app/types/pdfDocument';
-import type {IPdfjsLinkService} from '@app/types/pdfjsLinkService';
+import type {IPdfLinkService} from '@app/types/pdfLinkService';
 
 /**
  * PDF ISO 32000-1 annotation type identifiers aligned with EVB's structural
- * annotation payload contract (no dependency on PDF.js).
+ * annotation payload contract.
  */
 export const PDF_ANNOTATION_TYPE = {
     TEXT: 1,
@@ -131,9 +131,8 @@ export interface IPdfAnnotationOcgStateAction {
 }
 
 /**
- * Structural superset of `IPdfAnnotation` covering both current `getAnnotations()`
- * payloads and minimal native Rust annotation compiler outputs without importing
- * any PDF.js types.
+ * The DOM layer accepts complete annotation queries and the smaller records
+ * supplied by the annotation compiler.
  */
 export interface IRenderablePdfAnnotation extends IPdfAnnotation {
     readonly rect?: readonly number[] | ArrayLike<number> | undefined;
@@ -151,6 +150,8 @@ export interface IRenderablePdfAnnotation extends IPdfAnnotation {
     readonly contentsObj?: IPdfAnnotationTextObject | null | undefined;
     readonly titleObj?: IPdfAnnotationTextObject | null | undefined;
     readonly overlaidText?: string | undefined;
+    readonly overlaidTextClipped?: boolean | undefined;
+    readonly blockedUrlLabel?: string | undefined;
     readonly name?: string | undefined;
     // Link / action fields
     readonly url?: string | null | undefined;
@@ -195,7 +196,7 @@ export interface IRenderPdfAnnotationLayerOptions {
     page: IPdfPage;
     viewport: IPdfViewport;
     annotationCanvasMap?: TAnnotationCanvasMap | null | undefined;
-    linkService: IPdfjsLinkService;
+    linkService: IPdfLinkService;
     annotations: readonly IRenderablePdfAnnotation[];
     renderForms?: boolean | undefined;
     imageResourcesPath?: string | undefined;
@@ -213,14 +214,14 @@ export interface IPdfAnnotationLayer {
 
 export interface IAnnotationRenderContext {
     readonly doc: Document;
-    readonly linkService: IPdfjsLinkService;
+    readonly linkService: IPdfLinkService;
     readonly annotationCanvasMap: TAnnotationCanvasMap | null;
     readonly renderForms: boolean;
     readonly imageResourcesPath: string | null;
     readonly signal: AbortSignal;
     readonly pageBounds: IPageBounds;
     readonly dontFlip: boolean;
-    readonly allocateClipPathId: (annotationId: string | undefined) => string;
+    readonly allocateClipPathId: () => string;
 }
 
 export interface IPageBounds {
@@ -231,8 +232,6 @@ export interface IPageBounds {
 }
 
 export type TQuarterRotation = 0 | 90 | 180 | 270;
-
-export const PDFJS_ANNOTATION_ELEMENT_ID_PREFIX = 'pdfjs_internal_id_';
 
 const TYPE_CODE_TO_KIND: ReadonlyMap<number, TAnnotationElementKind> = new Map([
     [PDF_ANNOTATION_TYPE.TEXT, 'text'],
@@ -290,6 +289,14 @@ export function resolveAnnotationKind(annotation: IRenderablePdfAnnotation): TAn
         }
     }
     return 'unknown';
+}
+
+/** Keep partial words available in raw annotation data, out of tooltips and accessible names. */
+export function resolveLinkCaption(annotation: IRenderablePdfAnnotation): string | null {
+    if (annotation.overlaidTextClipped || typeof annotation.overlaidText !== 'string') {
+        return null;
+    }
+    return annotation.overlaidText.trim() || null;
 }
 
 export function resolveAnnotationContents(annotation: IRenderablePdfAnnotation): string | null {

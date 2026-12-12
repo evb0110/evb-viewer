@@ -171,17 +171,15 @@ describe('browser OCR progress', () => {
             await page.route('**/ocr-pixels.pdf', (route) => route.fulfill({path: fixturePath}));
             await openOcrEngineFixture(page);
             const outputs = await page.evaluate<string[]>(`(async () => {
-                const {getPdfjsLib} = await import('/_nuxt/platform/browser-api/browserPdfjsDocumentInit.ts');
+                const {loadBrowserPdfDocument} = await import('/_nuxt/platform/browser-api/loadBrowserPdfDocument.ts');
                 const {renderBrowserOcrRaster} = await import('/_nuxt/platform/browser-api/browserOcrRaster.ts');
                 const {runBrowserOcrEngine} = await import('/_nuxt/platform/browser-api/browserOcrEngineClient.ts');
                 const {ensureBrowserOcrModel} = await import('/_nuxt/platform/browser-api/browserOcrModels.ts');
                 const signal = new AbortController().signal;
                 await ensureBrowserOcrModel('eng', {signal});
-                const lib = await getPdfjsLib();
-                const task = lib.getDocument({data: new Uint8Array(await (await fetch('/ocr-pixels.pdf')).arrayBuffer())});
+                const pdf = await loadBrowserPdfDocument(await (await fetch('/ocr-pixels.pdf')).blob(), {signal});
                 const output = [];
                 try {
-                    const pdf = await task.promise;
                     const source = await pdf.getPage(1);
                     for (let index = 0; index < 4; index += 1) {
                         const originalCanvas = globalThis.OffscreenCanvas;
@@ -199,7 +197,7 @@ describe('browser OCR progress', () => {
                         output.push(new TextDecoder().decode(result.passes[0].outputs[0]));
                     }
                     return output;
-                } finally { await task.destroy(); }
+                } finally { await pdf.loadingTask.destroy(); }
             })()`);
             expect(outputs[0]).toMatch(/lantern/iu);
             // Includes every character, word box and confidence value. This also

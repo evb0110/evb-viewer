@@ -546,11 +546,12 @@ describe('createDocumentOpenFlow', () => {
         };
 
         const openPromise = openFlow.openFile(largeCandidate);
-        // publishPdfSource must run BEFORE validatePdfPath settles so PDF.js overlaps native geometry.
+        // Publish the pinned source while validation and geometry loading are in flight.
         await vi.waitFor(() => {
             expect(state.pdfSrc.value).toEqual({
                 kind: 'path',
                 path: '/tmp/large-working.pdf',
+                revision: 'revision:/tmp/large-working.pdf',
                 size: largeSize,
             });
         });

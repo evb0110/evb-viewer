@@ -2,6 +2,7 @@ import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {PDFDocument, PDFName, PDFString, StandardFonts} from 'pdf-lib';
 import {describe, expect, it} from 'vitest';
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {
     lifecycle,
     waitForOpenFileReady,
@@ -14,54 +15,53 @@ import {
 } from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
-    it('keeps compatible PDF.js assets and unsaved work when a deployment changes in an open tab', async () => {
-        const evidenceDir = resolve(process.cwd(), '.devkit/browser-pdfjs-deployment');
+    it('keeps the pinned Rust PDF engines and unsaved work when a deployment changes in an open tab', async () => {
+        const evidenceDir = resolve(process.cwd(), '.devkit/browser-pdf-deployment');
         mkdirSync(evidenceDir, {recursive: true});
-        const version = readFileSync(resolve('public/pdf/.pdfjs-version'), 'utf8').trim();
-        const nextVersion = `${version}-next-deployment`;
-        const worker = readFileSync(resolve('public/pdf/pdf.worker.min.mjs'), 'utf8');
-        expect(worker).toContain(version);
-        const nextWorker = worker.replaceAll(version, nextVersion);
+        const reader = browserWasmPath('evb-pdf-page-ops.wasm');
+        const tile = browserWasmPath('evb-pdf-tile.wasm');
+        for (const path of [reader, tile]) {
+            expect(path).toMatch(/^\/wasm\/by-content\/[a-f0-9]{64}\//u);
+        }
         const requests: Array<{
             path: string;
             afterDeployment: boolean;
         }> = [];
         let deployed = false;
-        const page = await lifecycle.browser.newPage({
+        const context = await lifecycle.browser.newContext({
             viewport: {
                 width: 1_200,
                 height: 900,
             },
         });
+        const page = await context.newPage();
         const problems = collectConsoleProblems(page);
         const active = page.locator('.workspace-host[data-workspace-active="true"]');
         try {
-            // The existing server retains content-addressed files, as a clean
-            // source deploy does. Only the current, mutable deployment changes.
-            // Routing also disables HTTP cache, so a cached worker cannot pass.
+            // Old immutable cohorts remain available across deploys. Simulate a new
+            // deployment replacing both mutable paths with incompatible bytes.
             await page.context().route(
-                (url) => url.pathname.startsWith('/pdf/'),
+                ({pathname}) => /^\/pdf(?:js)?\//u.test(pathname) || /\/evb-pdf-(?:page-ops|tile)\.wasm$/u.test(pathname),
                 async (route) => {
                     const path = new URL(route.request().url()).pathname;
-                    requests.push({
-                        path,
-                        afterDeployment: deployed,
-                    });
-                    if (deployed && path === '/pdf/pdf.worker.min.mjs') {
-                        await route.fulfill({
-                            contentType: 'text/javascript',
-                            body: nextWorker,
-                        });
-                    } else if (deployed && path === '/pdf/.pdfjs-version') {
-                        await route.fulfill({body: `${nextVersion}\n`});
+                    requests.push({path, afterDeployment: deployed});
+                    if (/^\/pdf(?:js)?\//u.test(path)) {
+                        await route.abort();
+                    } else if (deployed && path !== reader && path !== tile) {
+                        await route.fulfill({contentType: 'application/wasm', body: 'new deployment'});
                     } else {
                         await route.continue();
                     }
                 },
             );
-            const makePdf = async (label: string) => {
+            const makePdf = async (label: string, knockout = false) => {
                 const pdf = await PDFDocument.create();
-                pdf.addPage([400, 600]).drawText(label, {
+                const source = pdf.addPage([400, 600]);
+                if (knockout) {
+                    // A knockout group needs the separate, lazily loaded tile engine.
+                    source.node.set(PDFName.of('Group'), pdf.context.obj({S: 'Transparency', K: true}));
+                }
+                source.drawText(label, {
                     x: 40,
                     y: 540,
                 });
@@ -82,10 +82,26 @@ describe('browser document lifecycle UI', () => {
             await expect.poll(() => firstTab.getAttribute('class')).toContain('is-dirty');
             const documentToken = await page.evaluate(() => {
                 const token = crypto.randomUUID();
-                Reflect.set(window, '__pdfjsDeploymentDocument', token);
+                Reflect.set(window, '__pdfDeploymentDocument', token);
                 return token;
             });
+            // A second renderer loads the same release before the switch, but has no
+            // tile worker yet. The edited tab can already have a warm module.
+            const coldPage = await context.newPage();
+            await coldPage.addInitScript(() => {
+                Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
+                window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
+            });
+            await coldPage.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await waitForOpenFileReady(coldPage);
+            keepFileChooserInterceptionEnabled(coldPage);
             deployed = true;
+            const coldChooser = coldPage.waitForEvent('filechooser');
+            await coldPage.getByRole('button', {name: 'Open File', exact: true}).first().click();
+            await (await coldChooser).setFiles(await makePdf('Cold tile', true));
+            await coldPage.locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
+            await expect.poll(() => coldPage.locator('.textLayer').first().textContent()).toContain('Cold tile');
+            await coldPage.close();
             await page
                 .getByRole('button', {
                     name: 'New Tab',
@@ -100,14 +116,14 @@ describe('browser document lifecycle UI', () => {
                 })
                 .first()
                 .click();
-            await (await chooser).setFiles(await makePdf('After deployment'));
+            await (await chooser).setFiles(await makePdf('After deployment', true));
             await expect.poll(() => active.locator('.textLayer').first().textContent()).toContain('After deployment');
             await active.locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
             await settleActiveOpen(page);
-            const workers = requests.filter((request) => request.path.endsWith('/pdf.worker.min.mjs'));
-            expect(workers.some((request) => request.afterDeployment)).toBe(true);
-            expect(new Set(workers.map((request) => request.path)).size).toBe(1);
-            expect(await page.evaluate(() => Reflect.get(window, '__pdfjsDeploymentDocument'))).toBe(documentToken);
+            expect(requests).toContainEqual({path: reader, afterDeployment: false});
+            expect(requests).toContainEqual({path: tile, afterDeployment: true});
+            expect(new Set(requests.map(({path}) => path))).toEqual(new Set([reader, tile]));
+            expect(await page.evaluate(() => Reflect.get(window, '__pdfDeploymentDocument'))).toBe(documentToken);
             await firstTab.click();
             await expect.poll(() => active.locator('.textLayer').first().textContent()).toContain('Before deployment');
             await active.locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
@@ -125,7 +141,7 @@ describe('browser document lifecycle UI', () => {
             await page.context().close();
         }
 
-        // The modern PDF.js builds and their ES2025 polyfill render when post-Chrome-128 APIs are absent in main and worker realms.
+        // The renderer and page-ops worker must run in Chrome 128 without newer JavaScript built-ins.
         {
             const chrome128MissingApisScript = `(() => {
             const targets = [
@@ -155,7 +171,7 @@ describe('browser document lifecycle UI', () => {
             const interceptedWorkers: string[] = [];
             try {
                 await page.context().route(
-                    (url) => /\/pdf\/(?:[a-f0-9]{64}\/)?pdf\.worker\.min\.mjs$/u.test(url.pathname),
+                    (url) => /\/browserPageOps\.worker(?:-[\w-]+)?\.(?:ts|js|mjs)$/u.test(url.pathname),
                     async (route) => {
                         const pathname = new URL(route.request().url()).pathname;
                         interceptedWorkers.push(pathname);
@@ -168,7 +184,7 @@ describe('browser document lifecycle UI', () => {
                             status: response.status(),
                             headers,
                             contentType: 'text/javascript; charset=utf-8',
-                            body: `if (typeof DedicatedWorkerGlobalScope === 'undefined' || !(self instanceof DedicatedWorkerGlobalScope)) { throw new Error('Expected PDF.js worker to run in a DedicatedWorkerGlobalScope'); }\n${chrome128MissingApisScript}\n${workerSource}`,
+                            body: `if (typeof DedicatedWorkerGlobalScope === 'undefined' || !(self instanceof DedicatedWorkerGlobalScope)) { throw new Error('Expected PDF page worker to run in a DedicatedWorkerGlobalScope'); }\n${chrome128MissingApisScript}\n${workerSource}`,
                         });
                     },
                 );
@@ -193,7 +209,7 @@ describe('browser document lifecycle UI', () => {
                     }
                     return false;
                 });
-                expect(interceptedWorkers.some((pathname) => /\/pdf\/[a-f0-9]{64}\/pdf\.worker\.min\.mjs$/u.test(pathname))).toBe(true);
+                expect(interceptedWorkers.length).toBeGreaterThan(0);
                 expect(await page.locator('.app-toast-failure').count()).toBe(0);
                 expect(consoleProblems).toEqual([]);
             } finally {

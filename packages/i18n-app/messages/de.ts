@@ -2191,11 +2191,6 @@ export default {
             invalidDjvu:
                 'Dieses DjVu-Dokument ist unvollständig oder beschädigt. Laden Sie das vollständige Dokument erneut herunter oder kopieren Sie es erneut.',
 
-            pdfjsAssetMismatch:
-                'Der PDF-Viewer muss seine Entwicklungsabhängigkeiten synchronisieren, bevor diese Datei geöffnet werden kann.',
-            pdfjsAssetRepairAction: 'Reparaturbefehl kopieren',
-            pdfjsAssetRepairCopied: 'Reparaturbefehl kopiert',
-            pdfjsAssetRepairCopyFailed: 'Der Reparaturbefehl konnte nicht kopiert werden',
             openNotFound:
                 '„{name}“ konnte nicht geöffnet werden. Die Datei wurde möglicherweise verschoben, gelöscht oder ihr Speicher wurde geleert.',
             passwordPromptTitle: 'Passwort erforderlich',

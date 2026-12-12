@@ -17,6 +17,7 @@ export const RESPONSE_REPORTED_PDF = 8;
 export const RESPONSE_REPORTED_INCREMENT = 9;
 export const RESPONSE_REPORTED_RASTER = 10;
 export const RESPONSE_WRITTEN = 11;
+export const RESPONSE_VIEWER_SLICE = 12;
 export const MAX_U32 = 4294967295;
 export const MAX_CATALOG_ENTRIES = 100000;
 
@@ -72,6 +73,7 @@ export const OPERATION_CODES = {
     readPageDisplayList: 52,
     decodePageImageFile: 53,
     readViewerData: 54,
+    readViewerSlice: 55,
 } as const;
 
 export const REQUEST_HEADER = {

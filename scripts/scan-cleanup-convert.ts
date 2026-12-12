@@ -56,9 +56,9 @@ import {
 import {isScanCleanupCliFallbackSentinel} from '@evb/scan-cleanup/core/compactManifest';
 import {resolveExternalPdfOracle} from '@scripts/externalPdfOracle.mjs';
 import {
-    CLI_PDFJS_RASTER_IDENTITY,
-    createCliPdfjsRenderers,
+    CLI_RUST_RASTER_IDENTITY,
     createCliRenderers,
+    createCliRustRenderers,
     buildCliRawMaskEvidenceManifest,
     compactScanCleanupDetectionVerdicts,
     requireCliPublishedRaster,
@@ -734,9 +734,9 @@ export async function main() {
     };
     const renderers = useExternalPdftoppmOracle
         ? createCliRenderers(runCommand)
-        : createCliPdfjsRenderers(process.cwd(), {
+        : createCliRustRenderers(process.cwd(), {
               pdfPageOpsBinary: nativePageOpsBinary,
-              tempDir: temporaryRoot,
+              layerPolicy: 'pdf-default',
           });
     const getPageCount: TScanCleanupGetPageCount = async (pdfPath, options) => {
         const result = await runCommand(qpdfBinary, ['--show-npages', pdfPath], {
@@ -815,7 +815,7 @@ export async function main() {
                 : await createScanCleanupDetectionCacheKey(argumentsValue.sourcePdfPath, argumentsValue.options, {
                       ...(useExternalPdftoppmOracle
                           ? {pdftoppmBinaryPath: pdftoppmBinary}
-                          : {rasterIdentity: CLI_PDFJS_RASTER_IDENTITY, pdfPageOpsBinaryPath: nativePageOpsBinary}),
+                          : {rasterIdentity: CLI_RUST_RASTER_IDENTITY, pdfPageOpsBinaryPath: nativePageOpsBinary}),
                       scanCleanupEngineIdentity: scanCleanupEngine.engineIdentity,
                   });
         const documentPageCount = await getPageCount(argumentsValue.sourcePdfPath);

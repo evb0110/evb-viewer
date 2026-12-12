@@ -1,0 +1,1011 @@
+use std::path::PathBuf;
+
+use evb_native_support::NativeErrorCode;
+use evb_pdf_tile::{
+    SinglePageSlice, TileBackground, TileSession, MAX_PDF_BYTES, OP_CLOSE, OP_OPEN, OP_RENDER,
+    REQUEST_MAGIC, REQUEST_VERSION,
+};
+
+fn repo_root() -> PathBuf {
+    let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    loop {
+        if dir.join("tests/fixtures/pdf-raster/crop.pdf").is_file() {
+            return dir;
+        }
+        if !dir.pop() {
+            panic!(
+                "unable to locate repository root from {}",
+                env!("CARGO_MANIFEST_DIR")
+            );
+        }
+    }
+}
+
+fn read_fixture(rel_path: &str) -> Vec<u8> {
+    let path = repo_root().join(rel_path);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()))
+}
+
+fn encode_open(pdf: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(12 + pdf.len());
+    out.extend_from_slice(REQUEST_MAGIC);
+    out.extend_from_slice(&REQUEST_VERSION.to_le_bytes());
+    out.extend_from_slice(&OP_OPEN.to_le_bytes());
+    out.extend_from_slice(pdf);
+    out
+}
+
+fn encode_render(width: u32, height: u32, bg: u32, matrix: [f64; 6]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(72);
+    out.extend_from_slice(REQUEST_MAGIC);
+    out.extend_from_slice(&REQUEST_VERSION.to_le_bytes());
+    out.extend_from_slice(&OP_RENDER.to_le_bytes());
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&bg.to_le_bytes());
+    for v in matrix {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    assert_eq!(out.len(), 72);
+    out
+}
+
+fn encode_close() -> Vec<u8> {
+    let mut out = Vec::with_capacity(12);
+    out.extend_from_slice(REQUEST_MAGIC);
+    out.extend_from_slice(&REQUEST_VERSION.to_le_bytes());
+    out.extend_from_slice(&OP_CLOSE.to_le_bytes());
+    out
+}
+
+fn pixel_at(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    let idx = ((y * width + x) * 4) as usize;
+    [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
+}
+
+fn count_visible(rgba: &[u8]) -> usize {
+    rgba.chunks_exact(4).filter(|p| p[3] != 0).count()
+}
+
+/// Minimal deterministic PDF builder for synthetic single-page test slices.
+struct MiniPdfBuilder {
+    objects: Vec<Vec<u8>>,
+}
+
+impl MiniPdfBuilder {
+    fn new() -> Self {
+        Self {
+            objects: Vec::new(),
+        }
+    }
+
+    fn add_obj(&mut self, body: impl AsRef<[u8]>) -> usize {
+        self.objects.push(body.as_ref().to_vec());
+        self.objects.len()
+    }
+
+    fn finish(self, catalog_id: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
+        let mut offsets = Vec::with_capacity(self.objects.len() + 1);
+        offsets.push(0usize);
+        for (idx, body) in self.objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", idx + 1).as_bytes());
+            out.extend_from_slice(body);
+            if !body.ends_with(b"\n") {
+                out.push(b'\n');
+            }
+            out.extend_from_slice(b"endobj\n");
+        }
+        let xref_offset = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n", offsets.len()).as_bytes());
+        out.extend_from_slice(b"0000000000 65535 f \n");
+        for off in &offsets[1..] {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root {catalog_id} 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+                offsets.len()
+            )
+            .as_bytes(),
+        );
+        out
+    }
+}
+
+fn stream_obj(dict_extra: &str, data: &[u8]) -> Vec<u8> {
+    let mut obj = format!("<< {dict_extra} /Length {} >>\nstream\n", data.len()).into_bytes();
+    obj.extend_from_slice(data);
+    obj.extend_from_slice(b"\nendstream");
+    obj
+}
+
+/// 200x100 PDF with 4 solid quadrants in PDF user space (Y-up):
+/// Bottom-left [0..100, 0..50] Red, Bottom-right [100..200, 0..50] Green,
+/// Top-left [0..100, 50..100] Blue, Top-right [100..200, 50..100] Yellow.
+fn build_four_quadrant_pdf(
+    media_box: &str,
+    crop_box: Option<&str>,
+    rotate: Option<i32>,
+) -> Vec<u8> {
+    let content = b"1 0 0 rg 0 0 100 50 re f \
+                    0 1 0 rg 100 0 100 50 re f \
+                    0 0 1 rg 0 50 100 50 re f \
+                    1 1 0 rg 100 50 100 50 re f";
+    let mut b = MiniPdfBuilder::new();
+    let content_id = b.add_obj(stream_obj("", content));
+    let mut page_dict = format!(
+        "<< /Type /Page /Parent 3 0 R /MediaBox {media_box} /Resources << >> /Contents {content_id} 0 R"
+    );
+    if let Some(cb) = crop_box {
+        page_dict.push_str(&format!(" /CropBox {cb}"));
+    }
+    if let Some(rot) = rotate {
+        page_dict.push_str(&format!(" /Rotate {rot}"));
+    }
+    page_dict.push_str(" >>");
+    let page_id = b.add_obj(page_dict);
+    let pages_id = b.add_obj(format!("<< /Type /Pages /Kids [{page_id} 0 R] /Count 1 >>"));
+    assert_eq!(pages_id, 3);
+    let catalog_id = b.add_obj(format!("<< /Type /Catalog /Pages {pages_id} 0 R >>"));
+    b.finish(catalog_id)
+}
+
+fn build_semi_transparent_pdf() -> Vec<u8> {
+    let content = b"/GS1 gs 1 0 0 rg 20 20 60 60 re f";
+    let mut b = MiniPdfBuilder::new();
+    let content_id = b.add_obj(stream_obj("", content));
+    let page_id = b.add_obj(format!(
+        "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] \
+         /Resources << /ExtGState << /GS1 << /Type /ExtGState /ca 0.5 /CA 0.5 >> >> >> \
+         /Contents {content_id} 0 R >>"
+    ));
+    let pages_id = b.add_obj(format!("<< /Type /Pages /Kids [{page_id} 0 R] /Count 1 >>"));
+    let catalog_id = b.add_obj(format!("<< /Type /Catalog /Pages {pages_id} 0 R >>"));
+    b.finish(catalog_id)
+}
+
+fn build_page_with_annotation_pdf() -> Vec<u8> {
+    let page_content = b"0 0 1 rg 0 0 40 100 re f";
+    let ap_content = b"1 0 0 rg 0 0 35 60 re f";
+    let mut b = MiniPdfBuilder::new();
+    let content_id = b.add_obj(stream_obj("", page_content));
+    let ap_id = b.add_obj(stream_obj(
+        "/Type /XObject /Subtype /Form /BBox [0 0 35 60]",
+        ap_content,
+    ));
+    let annot_id = b.add_obj(format!(
+        "<< /Type /Annot /Subtype /Square /Rect [60 20 95 80] /F 4 /AP << /N {ap_id} 0 R >> >>"
+    ));
+    let page_id = b.add_obj(format!(
+        "<< /Type /Page /Parent 5 0 R /MediaBox [0 0 100 100] \
+         /Resources << >> /Contents {content_id} 0 R /Annots [{annot_id} 0 R] >>"
+    ));
+    let pages_id = b.add_obj(format!("<< /Type /Pages /Kids [{page_id} 0 R] /Count 1 >>"));
+    let catalog_id = b.add_obj(format!("<< /Type /Catalog /Pages {pages_id} 0 R >>"));
+    b.finish(catalog_id)
+}
+
+/// Build a valid raw DEFLATE stream that expands to `target_zeros` zero bytes using fixed Huffman
+/// code (zero literal + length-258 distance-1 repeats), tiny in memory!
+fn build_deflate_zero_bomb(target_zeros: usize) -> Vec<u8> {
+    struct BitWriter {
+        bytes: Vec<u8>,
+        acc: u32,
+        bits: u32,
+    }
+    impl BitWriter {
+        fn new() -> Self {
+            Self {
+                bytes: Vec::new(),
+                acc: 0,
+                bits: 0,
+            }
+        }
+        fn write_lsb(&mut self, val: u32, count: u32) {
+            self.acc |= val << self.bits;
+            self.bits += count;
+            while self.bits >= 8 {
+                self.bytes.push((self.acc & 0xff) as u8);
+                self.acc >>= 8;
+                self.bits -= 8;
+            }
+        }
+        fn write_msb(&mut self, val: u32, count: u32) {
+            for shift in (0..count).rev() {
+                self.write_lsb((val >> shift) & 1, 1);
+            }
+        }
+        fn finish(mut self) -> Vec<u8> {
+            if self.bits > 0 {
+                self.bytes.push((self.acc & 0xff) as u8);
+            }
+            self.bytes
+        }
+    }
+
+    let mut w = BitWriter::new();
+    // Final block (1), fixed Huffman (01 in LSB order = 1).
+    w.write_lsb(1, 1);
+    w.write_lsb(1, 2);
+    // Literal 0 -> fixed Huffman 8-bit code 0b0011_0000 (0x30) MSB-first.
+    w.write_msb(0x30, 8);
+    let repeats = target_zeros.saturating_sub(1) / 258;
+    for _ in 0..repeats {
+        // Symbol 285 (length 258) -> fixed Huffman 8-bit code 0b1100_0101 (0xC5) MSB-first.
+        w.write_msb(0xC5, 8);
+        // Distance code 0 (distance 1) -> 5-bit code 0b00000.
+        w.write_msb(0, 5);
+    }
+    // End of block symbol 256 -> 7-bit code 0b0000000.
+    w.write_msb(0, 7);
+    w.finish()
+}
+
+/// Build an LZW stream (EarlyChange=1) that repeats 'A' (`0x41`) to > `target_bytes` using
+/// growing run-length dictionary codes in only a few kilobytes.
+fn build_lzw_bomb(target_bytes: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    let mut push = |code: u32, width: u32| {
+        acc = (acc << width) | code;
+        bits += width;
+        while bits >= 8 {
+            bits -= 8;
+            bytes.push(((acc >> bits) & 0xff) as u8);
+        }
+    };
+
+    let mut total = 0usize;
+    while total < target_bytes {
+        push(256, 9); // CLEAR
+        let mut next_code: u32 = 258;
+        push(b'A' as u32, 9);
+        total += 1;
+        let mut cur_len = 1usize;
+        // Emit KwKwK sequence: each code = next_code doubles/grows output by cur_len+1.
+        while next_code < 4095 && total < target_bytes {
+            let width = if next_code + 1 < 512 {
+                9
+            } else if next_code + 1 < 1024 {
+                10
+            } else if next_code + 1 < 2048 {
+                11
+            } else {
+                12
+            };
+            push(next_code, width);
+            cur_len += 1;
+            total += cur_len;
+            next_code += 1;
+        }
+    }
+    push(257, 12); // EOD
+    if bits > 0 {
+        bytes.push(((acc << (8 - bits)) & 0xff) as u8);
+    }
+    bytes
+}
+
+#[test]
+fn transforms_crop_rotation_shear_and_translated_tiling() {
+    let mut session = TileSession::new();
+    let pdf = build_four_quadrant_pdf("[0 0 200 100]", None, None);
+    assert!(session
+        .handle_request(&encode_open(&pdf))
+        .unwrap()
+        .is_empty());
+
+    // 1. Standard 1x Y-flipped render
+    let full = session
+        .handle_request(&encode_render(
+            200,
+            100,
+            0,
+            [1.0, 0.0, 0.0, -1.0, 0.0, 100.0],
+        ))
+        .unwrap();
+    assert_eq!(full.len(), 200 * 100 * 4);
+    assert_eq!(pixel_at(&full, 200, 50, 25), [0, 0, 255, 255]); // Blue
+    assert_eq!(pixel_at(&full, 200, 150, 25), [255, 255, 0, 255]); // Yellow
+    assert_eq!(pixel_at(&full, 200, 50, 75), [255, 0, 0, 255]); // Red
+    assert_eq!(pixel_at(&full, 200, 150, 75), [0, 255, 0, 255]); // Green
+
+    // 2. Translated tiling: stitch 4 tiles of 100x50 and verify bit-for-bit equality
+    for (ty, tile_y) in [(0u32, 0.0), (50u32, 50.0)] {
+        for (tx, tile_x) in [(0u32, 0.0), (100u32, 100.0)] {
+            let tile = session
+                .handle_request(&encode_render(
+                    100,
+                    50,
+                    0,
+                    [1.0, 0.0, 0.0, -1.0, -tile_x, 100.0 - tile_y],
+                ))
+                .unwrap();
+            for row in 0..50u32 {
+                let full_row = (((ty + row) * 200 + tx) * 4) as usize;
+                let tile_row = (row * 100 * 4) as usize;
+                assert_eq!(
+                    &tile[tile_row..tile_row + 100 * 4],
+                    &full[full_row..full_row + 100 * 4],
+                    "tile ({tx}, {ty}) row {row} diverged"
+                );
+            }
+        }
+    }
+
+    // 3. 90-degree rotation
+    let rot90 = session
+        .handle_request(&encode_render(100, 200, 0, [0.0, 1.0, 1.0, 0.0, 0.0, 0.0]))
+        .unwrap();
+    assert_eq!(pixel_at(&rot90, 100, 25, 50), [255, 0, 0, 255]);
+    assert_eq!(pixel_at(&rot90, 100, 75, 50), [0, 0, 255, 255]);
+    assert_eq!(pixel_at(&rot90, 100, 25, 150), [0, 255, 0, 255]);
+    assert_eq!(pixel_at(&rot90, 100, 75, 150), [255, 255, 0, 255]);
+
+    // 4. 45-degree arbitrary rotation
+    let angle = std::f64::consts::FRAC_PI_4;
+    let (cos, sin) = (angle.cos(), angle.sin());
+    let m45 = [
+        cos,
+        sin,
+        sin,
+        -cos,
+        150.0 - 100.0 * cos - 50.0 * sin,
+        150.0 - 100.0 * sin + 50.0 * cos,
+    ];
+    let rot45 = session
+        .handle_request(&encode_render(300, 300, 0, m45))
+        .unwrap();
+    assert_eq!(pixel_at(&rot45, 300, 5, 5), [0, 0, 0, 0]);
+    let bx = (m45[0] * 50.0 + m45[2] * 75.0 + m45[4]).round() as u32;
+    let by = (m45[1] * 50.0 + m45[3] * 75.0 + m45[5]).round() as u32;
+    assert_eq!(pixel_at(&rot45, 300, bx, by), [0, 0, 255, 255]);
+
+    // 5. Shear transform
+    let shear = session
+        .handle_request(&encode_render(
+            260,
+            100,
+            0,
+            [1.0, 0.0, -0.5, -1.0, 50.0, 100.0],
+        ))
+        .unwrap();
+    assert_eq!(pixel_at(&shear, 260, 10, 90), [0, 0, 0, 0]);
+    assert_eq!(pixel_at(&shear, 260, 80, 90), [255, 0, 0, 255]);
+    assert_eq!(pixel_at(&shear, 260, 180, 90), [0, 255, 0, 255]);
+
+    // 6. Inverted + rotated CropBox clipping
+    let pdf_inv_rot =
+        build_four_quadrant_pdf("[-20 -10 220 120]", Some("[160 80 40 20]"), Some(90));
+    session.handle_request(&encode_open(&pdf_inv_rot)).unwrap();
+    // CropBox normalized is [40..160, 20..80]; Rotate 90 with 10px margin -> 80x140 tile
+    let clipped = session
+        .handle_request(&encode_render(
+            80,
+            140,
+            0,
+            [0.0, 1.0, 1.0, 0.0, -10.0, -30.0],
+        ))
+        .unwrap();
+    assert_eq!(pixel_at(&clipped, 80, 2, 70), [0, 0, 0, 0]);
+    assert_eq!(pixel_at(&clipped, 80, 77, 70), [0, 0, 0, 0]);
+    assert_eq!(pixel_at(&clipped, 80, 40, 2), [0, 0, 0, 0]);
+    assert_eq!(pixel_at(&clipped, 80, 40, 137), [0, 0, 0, 0]);
+    assert_eq!(pixel_at(&clipped, 80, 25, 30), [255, 0, 0, 255]);
+    assert_eq!(pixel_at(&clipped, 80, 55, 30), [0, 0, 255, 255]);
+    assert_eq!(pixel_at(&clipped, 80, 25, 110), [0, 255, 0, 255]);
+    assert_eq!(pixel_at(&clipped, 80, 55, 110), [255, 255, 0, 255]);
+
+    // 7. Disjoint CropBox and MediaBox -> blank, no panic
+    let pdf_disjoint = build_four_quadrant_pdf("[0 0 100 100]", Some("[150 150 200 200]"), None);
+    session.handle_request(&encode_open(&pdf_disjoint)).unwrap();
+    let blank = session
+        .handle_request(&encode_render(
+            100,
+            100,
+            0,
+            [1.0, 0.0, 0.0, -1.0, 0.0, 100.0],
+        ))
+        .unwrap();
+    assert_eq!(count_visible(&blank), 0);
+}
+
+#[test]
+fn straight_alpha_transparent_vs_opaque_white_and_page_content_only() {
+    let mut session = TileSession::new();
+    let semi = build_semi_transparent_pdf();
+    session.handle_request(&encode_open(&semi)).unwrap();
+
+    // Transparent straight RGBA8
+    let trans = session
+        .handle_request(&encode_render(
+            100,
+            100,
+            0,
+            [1.0, 0.0, 0.0, -1.0, 0.0, 100.0],
+        ))
+        .unwrap();
+    assert_eq!(pixel_at(&trans, 100, 5, 5), [0, 0, 0, 0]);
+    let center = pixel_at(&trans, 100, 50, 50);
+    assert!(
+        center[0] >= 250 && center[1] <= 5 && center[2] <= 5 && (125..=130).contains(&center[3]),
+        "expected straight RGBA8 red at ~50% alpha, got {center:?}"
+    );
+
+    // Opaque white
+    let white = session
+        .handle_request(&encode_render(
+            100,
+            100,
+            1,
+            [1.0, 0.0, 0.0, -1.0, 0.0, 100.0],
+        ))
+        .unwrap();
+    assert_eq!(pixel_at(&white, 100, 5, 5), [255, 255, 255, 255]);
+    let center_w = pixel_at(&white, 100, 50, 50);
+    assert_eq!(center_w[0], 255);
+    assert!((124..=132).contains(&center_w[1]), "got {center_w:?}");
+    assert!((124..=132).contains(&center_w[2]), "got {center_w:?}");
+    assert_eq!(center_w[3], 255);
+    assert!(white.chunks_exact(4).all(|p| p[3] == 255));
+
+    // Page content ONLY: annotation /AP /N must NEVER be painted
+    let annot_pdf = build_page_with_annotation_pdf();
+    session.handle_request(&encode_open(&annot_pdf)).unwrap();
+    let page_only = session
+        .handle_request(&encode_render(
+            100,
+            100,
+            0,
+            [1.0, 0.0, 0.0, -1.0, 0.0, 100.0],
+        ))
+        .unwrap();
+    assert_eq!(pixel_at(&page_only, 100, 20, 50), [0, 0, 255, 255]); // page rect
+    assert_eq!(pixel_at(&page_only, 100, 75, 50), [0, 0, 0, 0]); // annotation suppressed
+
+    // Repo fixture policy.pdf: blue page rect paints, red annotation streams suppressed
+    let policy_pdf = read_fixture("tests/fixtures/pdf-raster/policy.pdf");
+    session.handle_request(&encode_open(&policy_pdf)).unwrap();
+    let policy_rgba = session
+        .handle_request(&encode_render(100, 40, 0, [1.0, 0.0, 0.0, -1.0, 0.0, 40.0]))
+        .unwrap();
+    let red_px = policy_rgba
+        .chunks_exact(4)
+        .filter(|p| p[0] > 200 && p[1] < 50 && p[2] < 50 && p[3] > 200)
+        .count();
+    let blue_px = policy_rgba
+        .chunks_exact(4)
+        .filter(|p| p[2] > 200 && p[0] < 50 && p[3] > 200)
+        .count();
+    assert_eq!(red_px, 0, "annotation appearances must not paint");
+    assert!(
+        blue_px > 100,
+        "page content must paint (got {blue_px} blue px)"
+    );
+}
+
+#[test]
+fn realesque_sliced_inputs_and_repo_fixtures() {
+    let mut session = TileSession::new();
+
+    // Multi-page repo fixture rejected cleanly
+    let two_page = read_fixture("tests/fixtures/electron/document-ops-cleanup-two.pdf");
+    let err = session.handle_request(&encode_open(&two_page)).unwrap_err();
+    assert_eq!(err.code, NativeErrorCode::InvalidRequest);
+    assert!(!session.is_open());
+
+    // Realesque compressed + incremental-update single-page slice
+    let base = build_four_quadrant_pdf("[0 0 200 100]", None, None);
+    let mut sliced = base.clone();
+    let tail = std::str::from_utf8(&base[base.len() - 64..]).unwrap();
+    let prev_xref: usize = tail
+        .split("startxref")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let obj_off = sliced.len();
+    let updated_stream = b"0 0 1 rg 0 0 200 100 re f";
+    let obj_bytes = format!(
+        "1 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+        updated_stream.len(),
+        std::str::from_utf8(updated_stream).unwrap()
+    );
+    sliced.extend_from_slice(obj_bytes.as_bytes());
+    let new_xref = sliced.len();
+    sliced.extend_from_slice(
+        format!(
+            "xref\n1 1\n{obj_off:010} 00000 n \n\
+             trailer\n<< /Size 5 /Root 4 0 R /Prev {prev_xref} >>\n\
+             startxref\n{new_xref}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    session.handle_request(&encode_open(&sliced)).unwrap();
+    let inc_rgba = session
+        .handle_request(&encode_render(
+            200,
+            100,
+            0,
+            [1.0, 0.0, 0.0, -1.0, 0.0, 100.0],
+        ))
+        .unwrap();
+    assert_eq!(pixel_at(&inc_rgba, 200, 150, 75), [0, 0, 255, 255]);
+
+    // Committed single-page repository fixtures
+    let fixtures: &[(&str, [f64; 6], u32, u32, bool)] = &[
+        (
+            "tests/fixtures/pdf-raster/crop.pdf",
+            [1.0, 0.0, 0.0, -1.0, -16.0, 70.0],
+            64,
+            60,
+            true,
+        ),
+        (
+            "tests/fixtures/pdf-raster/signed-crop.pdf",
+            [1.0, 0.0, 0.0, -1.0, -16.0, 70.0],
+            64,
+            60,
+            true,
+        ),
+        (
+            "tests/fixtures/pdf-raster/thin.pdf",
+            [1.0, 0.0, 0.0, -1.0, 0.0, 8.0],
+            512,
+            8,
+            false,
+        ),
+        (
+            "tests/fixtures/pdf-raster/large.pdf",
+            [1.0, 0.0, 0.0, -1.0, 0.0, 7000.0],
+            512,
+            512,
+            false,
+        ),
+        (
+            "tests/fixtures/pdf-raster/clean160.pdf",
+            [1.0, 0.0, 0.0, -1.0, 0.0, 10000.0],
+            512,
+            512,
+            false,
+        ),
+        (
+            "tests/fixtures/pdf-raster/ON-ON-ON.pdf",
+            [6.4, 0.0, 0.0, -6.4, 0.0, 64.0],
+            64,
+            64,
+            false,
+        ),
+        (
+            "tests/fixtures/pdf-raster/encrypted.pdf",
+            [1.0, 0.0, 0.0, -1.0, 0.0, 128.0],
+            128,
+            128,
+            true,
+        ),
+        (
+            "tests/fixtures/pdf-raster/complex49.pdf",
+            [1.0, 0.0, 0.0, -1.0, 0.0, 7000.0],
+            512,
+            512,
+            true,
+        ),
+        (
+            "tests/fixtures/optimize-typeset-photo.pdf",
+            [1.0, 0.0, 0.0, -1.0, 0.0, 792.0],
+            512,
+            512,
+            true,
+        ),
+        (
+            "tests/fixtures/electron/generated-text.pdf",
+            [1.0, 0.0, 0.0, -1.0, 0.0, 792.0],
+            512,
+            512,
+            true,
+        ),
+        (
+            "tests/fixtures/browser/search/mixed-vertical.pdf",
+            [1.0, 0.0, 0.0, -1.0, 0.0, 792.0],
+            512,
+            512,
+            true,
+        ),
+        (
+            "tests/fixtures/browser/rtl-ocr/sources/arabic.pdf",
+            [1.0, 0.0, 0.0, -1.0, 0.0, 792.0],
+            512,
+            512,
+            true,
+        ),
+        (
+            "tests/fixtures/electron/scans/reckendorf-1895-scan-1-page.pdf",
+            [1.0, 0.0, 0.0, -1.0, 0.0, 792.0],
+            512,
+            512,
+            true,
+        ),
+        (
+            "tests/fixtures/electron/pdf-preservation/layers-and-tags.pdf",
+            [1.0, 0.0, 0.0, -1.0, 0.0, 256.0],
+            256,
+            256,
+            false,
+        ),
+        (
+            "tests/fixtures/electron/interop/synthetic-annotation-interoperability.pdf",
+            [0.5, 0.0, 0.0, -0.5, 0.0, 396.0],
+            306,
+            396,
+            true,
+        ),
+    ];
+
+    for &(rel_path, matrix, w, h, expect_visible) in fixtures {
+        let bytes = read_fixture(rel_path);
+        assert!(session
+            .handle_request(&encode_open(&bytes))
+            .unwrap_or_else(|e| panic!("{rel_path} failed to open: {e}"))
+            .is_empty());
+        let rgba = session
+            .handle_request(&encode_render(w, h, 0, matrix))
+            .unwrap_or_else(|e| panic!("{rel_path} failed to render: {e}"));
+        assert_eq!(rgba.len(), (w * h * 4) as usize);
+        if expect_visible {
+            assert!(
+                count_visible(&rgba) > 0,
+                "{rel_path} unexpectedly rendered 0 visible pixels"
+            );
+        }
+    }
+
+    assert!(session.handle_request(&encode_close()).unwrap().is_empty());
+    assert!(!session.is_open());
+}
+
+#[test]
+fn bounds_malformed_abi_and_clear_old_first() {
+    let mut session = TileSession::new();
+    let pdf = build_four_quadrant_pdf("[0 0 200 100]", None, None);
+
+    // Binary ABI framing errors
+    assert_eq!(
+        session.handle_request(&[]).unwrap_err().code,
+        NativeErrorCode::InvalidRequest
+    );
+    assert_eq!(
+        session.handle_request(&[0u8; 11]).unwrap_err().code,
+        NativeErrorCode::InvalidRequest
+    );
+    assert_eq!(
+        session
+            .handle_request(b"EVPX\x01\x00\x00\x00\x03\x00\x00\x00")
+            .unwrap_err()
+            .code,
+        NativeErrorCode::InvalidRequest
+    );
+    assert_eq!(
+        session
+            .handle_request(b"EVPT\x02\x00\x00\x00\x03\x00\x00\x00")
+            .unwrap_err()
+            .code,
+        NativeErrorCode::InvalidRequest
+    );
+    assert_eq!(
+        session
+            .handle_request(b"EVPT\x01\x00\x00\x00\x09\x00\x00\x00")
+            .unwrap_err()
+            .code,
+        NativeErrorCode::InvalidRequest
+    );
+
+    // Op3 trailing byte rejected
+    let mut bad_close = encode_close();
+    bad_close.push(0);
+    assert_eq!(
+        session.handle_request(&bad_close).unwrap_err().code,
+        NativeErrorCode::InvalidRequest
+    );
+    // Op3 idempotent when already closed
+    assert!(session.handle_request(&encode_close()).unwrap().is_empty());
+
+    // Op2 when closed
+    assert_eq!(
+        session
+            .handle_request(&encode_render(10, 10, 0, [1.0, 0.0, 0.0, -1.0, 0.0, 10.0]))
+            .unwrap_err()
+            .code,
+        NativeErrorCode::InvalidRequest
+    );
+
+    // Op1 empty rejected
+    assert_eq!(
+        session.handle_request(&encode_open(&[])).unwrap_err().code,
+        NativeErrorCode::InvalidRequest
+    );
+
+    // Op1 > 64 MiB rejected as TooLarge
+    let oversized_err = SinglePageSlice::open(vec![0u8; MAX_PDF_BYTES + 1]).unwrap_err();
+    assert_eq!(oversized_err.code, NativeErrorCode::TooLarge);
+
+    // Open valid slice, then verify clear-old-first when subsequent Op1 fails!
+    session.handle_request(&encode_open(&pdf)).unwrap();
+    assert!(session.is_open());
+    let bad_open = session
+        .handle_request(&encode_open(b"not a pdf"))
+        .unwrap_err();
+    assert_eq!(bad_open.code, NativeErrorCode::CorruptXref);
+    assert!(
+        !session.is_open(),
+        "failed Op1 must have cleared previous slice first"
+    );
+    assert_eq!(
+        session
+            .handle_request(&encode_render(10, 10, 0, [1.0, 0.0, 0.0, -1.0, 0.0, 10.0]))
+            .unwrap_err()
+            .code,
+        NativeErrorCode::InvalidRequest
+    );
+
+    // Re-open valid slice to test Op2 bounds & malformed requests
+    session.handle_request(&encode_open(&pdf)).unwrap();
+    let valid_m = [1.0, 0.0, 0.0, -1.0, 0.0, 100.0];
+
+    // Wrong Op2 length (71 and 73)
+    let mut short_render = encode_render(10, 10, 0, valid_m);
+    short_render.pop();
+    assert_eq!(
+        session.handle_request(&short_render).unwrap_err().code,
+        NativeErrorCode::InvalidRequest
+    );
+    let mut long_render = encode_render(10, 10, 0, valid_m);
+    long_render.push(0);
+    assert_eq!(
+        session.handle_request(&long_render).unwrap_err().code,
+        NativeErrorCode::InvalidRequest
+    );
+
+    // Invalid background flag
+    assert_eq!(
+        session
+            .handle_request(&encode_render(10, 10, 2, valid_m))
+            .unwrap_err()
+            .code,
+        NativeErrorCode::InvalidRequest
+    );
+
+    // Invalid dimensions
+    for (w, h) in [(0, 64), (64, 0), (65_536, 1), (1, 65_536)] {
+        assert_eq!(
+            session
+                .handle_request(&encode_render(w, h, 0, valid_m))
+                .unwrap_err()
+                .code,
+            NativeErrorCode::InvalidRequest
+        );
+    }
+
+    // Hard 4,000,000 px ceiling
+    for (w, h) in [(2001, 2000), (2048, 2048)] {
+        assert_eq!(
+            session
+                .handle_request(&encode_render(w, h, 0, valid_m))
+                .unwrap_err()
+                .code,
+            NativeErrorCode::TooLarge
+        );
+    }
+
+    // Exact 4,000,000 px tile succeeds, then shrinking to small tile reuses session cleanly
+    let exact_4mp = session
+        .handle_request(&encode_render(
+            2000,
+            2000,
+            0,
+            [10.0, 0.0, 0.0, -20.0, 0.0, 2000.0],
+        ))
+        .unwrap();
+    assert_eq!(exact_4mp.len(), 4_000_000 * 4);
+    assert_eq!(pixel_at(&exact_4mp, 2000, 500, 500), [0, 0, 255, 255]);
+    let shrunk = session
+        .handle_request(&encode_render(
+            32,
+            32,
+            1,
+            [0.16, 0.0, 0.0, -0.32, 0.0, 32.0],
+        ))
+        .unwrap();
+    assert_eq!(shrunk.len(), 32 * 32 * 4);
+    assert!(shrunk.chunks_exact(4).all(|p| p[3] == 255));
+
+    // Non-finite and singular matrices
+    for bad_m in [
+        [f64::NAN, 0.0, 0.0, 1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, f64::INFINITY, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [1.0, 0.0, 2.0, 0.0, 0.0, 0.0],
+        [1.0, 2.0, 2.0, 4.0, 5.0, 6.0],
+    ] {
+        assert_eq!(
+            session
+                .handle_request(&encode_render(16, 16, 0, bad_m))
+                .unwrap_err()
+                .code,
+            NativeErrorCode::InvalidRequest
+        );
+    }
+}
+
+#[test]
+fn decompression_and_resource_work_caps_reject_bombs_before_decode() {
+    let mut session = TileSession::new();
+
+    // 1. Oversized 20000x20000 (400MP) Image XObject rejected pre-decode
+    {
+        let content = b"q 100 0 0 100 0 0 cm /Im1 Do Q";
+        let mut b = MiniPdfBuilder::new();
+        let c_id = b.add_obj(stream_obj("", content));
+        let img_id = b.add_obj(stream_obj(
+            "/Type /XObject /Subtype /Image /Width 20000 /Height 20000 /ColorSpace /DeviceGray /BitsPerComponent 8",
+            &[0u8; 4],
+        ));
+        let p_id = b.add_obj(format!(
+            "<< /Type /Page /Parent 4 0 R /MediaBox [0 0 100 100] \
+             /Resources << /XObject << /Im1 {img_id} 0 R >> >> /Contents {c_id} 0 R >>"
+        ));
+        let ps_id = b.add_obj(format!("<< /Type /Pages /Kids [{p_id} 0 R] /Count 1 >>"));
+        let cat_id = b.add_obj(format!("<< /Type /Catalog /Pages {ps_id} 0 R >>"));
+        let pdf = b.finish(cat_id);
+        let err = session.handle_request(&encode_open(&pdf)).unwrap_err();
+        assert_eq!(err.code, NativeErrorCode::TooLarge);
+    }
+
+    // 2. FlateDecode content stream bomb (17 MiB zeros compressed into ~17 KiB!)
+    {
+        let bomb = build_deflate_zero_bomb(17 * 1024 * 1024);
+        assert!(bomb.len() < 128 * 1024);
+        let mut b = MiniPdfBuilder::new();
+        let c_id = b.add_obj(stream_obj("/Filter /FlateDecode", &bomb));
+        let p_id = b.add_obj(format!(
+            "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents {c_id} 0 R >>"
+        ));
+        let ps_id = b.add_obj(format!("<< /Type /Pages /Kids [{p_id} 0 R] /Count 1 >>"));
+        let cat_id = b.add_obj(format!("<< /Type /Catalog /Pages {ps_id} 0 R >>"));
+        let pdf = b.finish(cat_id);
+        let err = session.handle_request(&encode_open(&pdf)).unwrap_err();
+        assert_eq!(err.code, NativeErrorCode::TooLarge);
+    }
+
+    // 3. 1x1 Image XObject hiding a 65 MiB FlateDecode bomb
+    {
+        let bomb = build_deflate_zero_bomb(65 * 1024 * 1024);
+        let mut b = MiniPdfBuilder::new();
+        let c_id = b.add_obj(stream_obj("", b"q 10 0 0 10 0 0 cm /Im1 Do Q"));
+        let img_id = b.add_obj(stream_obj(
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+            &bomb,
+        ));
+        let p_id = b.add_obj(format!(
+            "<< /Type /Page /Parent 4 0 R /MediaBox [0 0 100 100] \
+             /Resources << /XObject << /Im1 {img_id} 0 R >> >> /Contents {c_id} 0 R >>"
+        ));
+        let ps_id = b.add_obj(format!("<< /Type /Pages /Kids [{p_id} 0 R] /Count 1 >>"));
+        let cat_id = b.add_obj(format!("<< /Type /Catalog /Pages {ps_id} 0 R >>"));
+        let pdf = b.finish(cat_id);
+        let err = session.handle_request(&encode_open(&pdf)).unwrap_err();
+        assert_eq!(err.code, NativeErrorCode::TooLarge);
+    }
+
+    // 4. RunLengthDecode content bomb (>16 MiB)
+    {
+        // Each [129, 0x20] pair emits 128 space bytes; 140_000 pairs = 17.92 MiB in 280 KiB
+        let mut rle = Vec::with_capacity(140_000 * 2 + 1);
+        for _ in 0..140_000 {
+            rle.push(129);
+            rle.push(b' ');
+        }
+        rle.push(128);
+        let mut b = MiniPdfBuilder::new();
+        let c_id = b.add_obj(stream_obj("/Filter /RunLengthDecode", &rle));
+        let p_id = b.add_obj(format!(
+            "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents {c_id} 0 R >>"
+        ));
+        let ps_id = b.add_obj(format!("<< /Type /Pages /Kids [{p_id} 0 R] /Count 1 >>"));
+        let cat_id = b.add_obj(format!("<< /Type /Catalog /Pages {ps_id} 0 R >>"));
+        let pdf = b.finish(cat_id);
+        let err = session.handle_request(&encode_open(&pdf)).unwrap_err();
+        assert_eq!(err.code, NativeErrorCode::TooLarge);
+    }
+
+    // 5. LzwDecode content bomb (>16 MiB)
+    {
+        let lzw = build_lzw_bomb(17 * 1024 * 1024);
+        assert!(lzw.len() < 128 * 1024);
+        let mut b = MiniPdfBuilder::new();
+        let c_id = b.add_obj(stream_obj("/Filter /LZWDecode", &lzw));
+        let p_id = b.add_obj(format!(
+            "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents {c_id} 0 R >>"
+        ));
+        let ps_id = b.add_obj(format!("<< /Type /Pages /Kids [{p_id} 0 R] /Count 1 >>"));
+        let cat_id = b.add_obj(format!("<< /Type /Catalog /Pages {ps_id} 0 R >>"));
+        let pdf = b.finish(cat_id);
+        let err = session.handle_request(&encode_open(&pdf)).unwrap_err();
+        assert_eq!(err.code, NativeErrorCode::TooLarge);
+    }
+
+    // 6. Chained expanding filters [/FlateDecode /FlateDecode] rejected
+    {
+        let mut b = MiniPdfBuilder::new();
+        let c_id = b.add_obj(stream_obj("/Filter [/FlateDecode /FlateDecode]", b"abc"));
+        let p_id = b.add_obj(format!(
+            "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents {c_id} 0 R >>"
+        ));
+        let ps_id = b.add_obj(format!("<< /Type /Pages /Kids [{p_id} 0 R] /Count 1 >>"));
+        let cat_id = b.add_obj(format!("<< /Type /Catalog /Pages {ps_id} 0 R >>"));
+        let pdf = b.finish(cat_id);
+        let err = session.handle_request(&encode_open(&pdf)).unwrap_err();
+        assert_eq!(err.code, NativeErrorCode::TooLarge);
+    }
+
+    // 7. External stream /F rejected
+    {
+        let mut b = MiniPdfBuilder::new();
+        let c_id = b.add_obj(stream_obj("/F (file:///etc/passwd)", b""));
+        let p_id = b.add_obj(format!(
+            "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents {c_id} 0 R >>"
+        ));
+        let ps_id = b.add_obj(format!("<< /Type /Pages /Kids [{p_id} 0 R] /Count 1 >>"));
+        let cat_id = b.add_obj(format!("<< /Type /Catalog /Pages {ps_id} 0 R >>"));
+        let pdf = b.finish(cat_id);
+        let err = session.handle_request(&encode_open(&pdf)).unwrap_err();
+        assert_eq!(err.code, NativeErrorCode::InvalidRequest);
+    }
+
+    // 8. Excessive Form XObject nesting depth (>16) rejected
+    {
+        let mut b = MiniPdfBuilder::new();
+        let mut prev_id = b.add_obj(stream_obj(
+            "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << >>",
+            b"",
+        ));
+        for _ in 0..18 {
+            let dict = format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /F {prev_id} 0 R >> >>"
+            );
+            prev_id = b.add_obj(stream_obj(&dict, b"/F Do"));
+        }
+        let c_id = b.add_obj(stream_obj("", b"/F Do"));
+        let pages_id_expected = prev_id + 3;
+        let p_id = b.add_obj(format!(
+            "<< /Type /Page /Parent {pages_id_expected} 0 R /MediaBox [0 0 100 100] \
+             /Resources << /XObject << /F {prev_id} 0 R >> >> /Contents {c_id} 0 R >>"
+        ));
+        let ps_id = b.add_obj(format!("<< /Type /Pages /Kids [{p_id} 0 R] /Count 1 >>"));
+        assert_eq!(ps_id, pages_id_expected);
+        let cat_id = b.add_obj(format!("<< /Type /Catalog /Pages {ps_id} 0 R >>"));
+        let pdf = b.finish(cat_id);
+        let err = session.handle_request(&encode_open(&pdf)).unwrap_err();
+        assert_eq!(err.code, NativeErrorCode::TooLarge);
+    }
+
+    // 9. Direct SinglePageSlice API works cleanly too
+    let pdf = build_four_quadrant_pdf("[0 0 200 100]", None, None);
+    let mut slice = SinglePageSlice::open(pdf).unwrap();
+    let rgba = slice
+        .render_tile(
+            20,
+            10,
+            TileBackground::OpaqueWhite,
+            [0.1, 0.0, 0.0, -0.1, 0.0, 10.0],
+        )
+        .unwrap();
+    assert_eq!(rgba.len(), 20 * 10 * 4);
+    assert!(rgba.chunks_exact(4).all(|p| p[3] == 255));
+}

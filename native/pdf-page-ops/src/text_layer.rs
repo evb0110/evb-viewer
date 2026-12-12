@@ -8,8 +8,11 @@ use lopdf::{
     dictionary, DecompressError, Error as LopdfError,
 };
 use sha2::{Digest, Sha256};
-pub(crate) use standard_type1_metrics::COURIER_FONTS;
 use standard_type1_metrics::{parse_simple_font_widths, SimpleFontWidths};
+pub(crate) use standard_type1_metrics::{
+    COURIER_FONTS, DINGBATS_ENCODING, MAC_ROMAN_ENCODING, STANDARD_ENCODING, SYMBOL_ENCODING,
+    WIN_ANSI_ENCODING,
+};
 use std::{
     collections::{BTreeSet, VecDeque},
     rc::Rc,
@@ -731,7 +734,7 @@ fn hex_token_value(token: &str) -> Option<Vec<u8>> {
 }
 
 fn unicode_from_cmap_bytes(bytes: &[u8]) -> Option<char> {
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return None;
     }
     let units = bytes

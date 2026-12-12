@@ -162,6 +162,13 @@ describe('usePdfAnnotationLayerRenderer', () => {
                     overlaidText: 'Open Example Docs',
                 },
                 {
+                    id: 'external-clipped-link',
+                    annotationType: 2,
+                    url: 'https://example.com/evb-interop-corpus',
+                    overlaidText: 'es.',
+                    overlaidTextClipped: true,
+                },
+                {
                     id: 'external-fallback-link',
                     annotationType: 2,
                     url: 'https://example.com/fallback',
@@ -190,6 +197,11 @@ describe('usePdfAnnotationLayerRenderer', () => {
                     contentsObj: {str: 'Ignored for unsupported action'},
                 },
                 {
+                    id: 'blocked-ftp',
+                    annotationType: 2,
+                    blockedUrlLabel: 'ftp://example.com/blocked',
+                },
+                {
                     id: 'oc-gated-link',
                     annotationType: 2,
                     dest: ['page-6'],
@@ -216,6 +228,8 @@ describe('usePdfAnnotationLayerRenderer', () => {
             expect(byId('caption-fallback-link').getAttribute('aria-label')).toBe('Go to page 2');
             expect(byId('blank-internal-link').getAttribute('aria-label')).toBe('Link to another place in this document');
             expect(byId('external-overlaid-link').getAttribute('aria-label')).toBe('Open Example Docs');
+            expect(byId('external-clipped-link').getAttribute('aria-label')).toBe('Link to https://example.com/evb-interop-corpus');
+            expect(byId('external-clipped-link').hasAttribute('title')).toBe(false);
             expect(byId('external-fallback-link').getAttribute('aria-label')).toBe('Link to https://example.com/fallback');
             expect(byId('existing-aria-label-link').getAttribute('aria-label')).toBe('Existing accessible name');
             expect(byId('existing-labelledby-link').getAttribute('aria-label')).toBeNull();
@@ -285,6 +299,13 @@ describe('usePdfAnnotationLayerRenderer', () => {
             externalLink.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
             expect(platformApi.shell.openExternal).toHaveBeenCalledTimes(3);
 
+            // An inert legacy link is discoverable, but never exposes a target to the browser or shell.
+            const blocked = byId('blocked-ftp');
+            expect(blocked.getAttribute('aria-label')).toBe('Link to ftp://example.com/blocked');
+            expect(blocked.hasAttribute('href')).toBe(false);
+            expect(blocked.dataset.href).toBeUndefined();
+            blocked.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+            blocked.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
             // Disallowed protocols never invoke shell openExternal.
             byId('disallowed-protocol-link').dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
             expect(platformApi.shell.openExternal).toHaveBeenCalledTimes(3);

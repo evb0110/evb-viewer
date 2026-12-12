@@ -207,7 +207,7 @@ export function createDocumentViewerRuntime(
         viewportFlingBackdrop,
         bindSource(nextSource) {
             if (nextSource === null && openSurface.snapshot.value.revisionSwapPending) {
-                // The PDF.js proxy is being replaced for an in-place page
+                // The PDF document is being replaced for an in-place page
                 // mutation. Keep the mounted page/thumbnail structure tied to
                 // the committed surface until the replacement source arrives.
                 return;

@@ -11,6 +11,7 @@ type TPdfStructuralConformanceFacts = Pick<
     'isSigned' | 'isEncrypted' | 'isTagged' | 'hasAcroForm' | 'hasXfa'
 > & {
     pdfaLevel?: TPdfaLevel | null;
+    hasAcroFormFields?: boolean | null;
     needsRendering?: boolean | null;
 };
 type TPdfConformanceMarkerEvidence = Pick<TPdfConformanceProfileBase, 'isEncrypted' | 'pdfaLevel'>;
@@ -62,6 +63,7 @@ export function createPdfConformanceProfile(structuralFacts: TPdfStructuralConfo
         pdfaLevel: structuralFacts.pdfaLevel ?? null,
         hasAcroForm: structuralFacts.hasAcroForm,
         hasXfa: structuralFacts.hasXfa,
+        ...(structuralFacts.hasAcroFormFields === undefined ? {} : {hasAcroFormFields: structuralFacts.hasAcroFormFields}),
         ...(structuralFacts.needsRendering === undefined ? {} : {needsRendering: structuralFacts.needsRendering}),
         canIncrementalSave: !(structuralFacts.isEncrypted || structuralFacts.hasXfa),
     };

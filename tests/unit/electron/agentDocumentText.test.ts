@@ -192,7 +192,7 @@ describe('agent documentText', () => {
                 hasText: true,
                 textLength: 4,
                 truncated: true,
-                source: 'direct-pdfjs',
+                source: 'direct-pdf',
                 text: 'a',
             },
         ]);

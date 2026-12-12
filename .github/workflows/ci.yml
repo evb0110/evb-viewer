@@ -272,17 +272,12 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           pnpm run generate:build-artifacts
-          pnpm run copy:pdfjs
           git diff --exit-code -- \
-            app/assets/css/vendor/pdfjs-viewer-sanitized.css \
             app/platform/generated \
             packages/contracts/firstUnsupportedAnnotationCharacter.ts \
-            public/pdfjs/images \
             scripts/release/generated-release-targets.cjs
           test -z "$(git ls-files --others --exclude-standard -- \
-            app/assets/css/vendor/pdfjs-viewer-sanitized.css \
             app/platform/generated \
-            public/pdfjs/images \
             scripts/release/generated-release-targets.cjs)"
 
       - name: Lint the whole tree

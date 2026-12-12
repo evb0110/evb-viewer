@@ -60,7 +60,12 @@ const buildMetadataDefine = {
     __EVB_DESKTOP_WASM_SHA256__: JSON.stringify(desktopWasmManifest),
     __EVB_NATIVE_BUILD_IDS__: JSON.stringify(computeNativeBuildIds(REPO_ROOT)),
 };
+const wasmAssets = JSON.parse(await readFile(resolve(REPO_ROOT, 'app/platform/browser/browserWasmAssets.generated.json'), 'utf8'));
 const mainSentryDefine = {
+    __EVB_RASTER_WASM_PATHS__: JSON.stringify({
+        pageOps: wasmAssets['evb-pdf-page-ops.wasm'].path,
+        tile: wasmAssets['evb-pdf-tile.wasm'].path,
+    }),
     ...buildMetadataDefine,
     __EVB_SENTRY_DSN__: JSON.stringify(buildEnv.SENTRY_DESKTOP_DSN?.trim() ?? ''),
     __EVB_QUALIFIED_PAGE_OPS_RASTER_SHA256__: JSON.stringify(qualifyStagedPageOpsRaster()),
@@ -176,7 +181,14 @@ const pdfRasterBrowserPlugins = [
         name: 'pdf-raster-narrow-browser-api-barrel',
         setup(build) {
             build.onResolve({filter: /^@app\/platform\/browser-api\/public$/}, () => ({
-                path: resolve(REPO_ROOT, 'app/platform/browser-api/browserPdfRaster.ts'),
+                path: 'raster-api',
+                namespace: 'raster-api',
+            }));
+            build.onLoad({filter: /.*/, namespace: 'raster-api'}, () => ({
+                resolveDir: resolve(REPO_ROOT, 'app/platform/browser-api'),
+                contents:
+                    "export {createBrowserPdfBoxRaster, streamBrowserPdfRasterTiles} from './browserPdfRaster';" +
+                    "export {openRangePdfDocument} from './openRangePdfDocument';",
             }));
         },
     },
@@ -185,14 +197,17 @@ const pdfRasterBrowserPlugins = [
 
 await Promise.all([
     esbuild.build({
-        entryPoints: ['app/platform/pdf-raster/entry.ts'],
+        entryPoints: {
+            entry: 'app/platform/pdf-raster/entry.ts',
+            'rangePdf.worker': 'app/platform/browser-api/rangePdf.worker.ts',
+        },
         bundle: true,
         minify: true,
         keepNames: true,
         platform: 'browser',
         format: 'esm',
         target: 'es2022',
-        outfile: `${pdfRasterOutDir}/entry.js`,
+        outdir: pdfRasterOutDir,
         tsconfig: 'tsconfig.base.json',
         legalComments: 'none',
         define: {

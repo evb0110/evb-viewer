@@ -31,7 +31,7 @@ import {createCanvas} from '@napi-rs/canvas';
 import {FIXTURE_SANS_FONT_FAMILY, FIXTURE_SERIF_FONT_FAMILY} from '@tests/e2e/electron/helpers/fixtureFonts';
 import {getE2ERunId} from '@scripts/electron-run/electronRunRunId';
 import {getCurrentSessionName} from '@scripts/electron-run/electronRunSessionPaths';
-import {createPdfjsNodeDocumentOptions} from '@electron/features/search/pdfjsPageTexts';
+import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
 import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
 import {MAX_EAGER_PDF_CONFORMANCE_BYTES} from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
 import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';

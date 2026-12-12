@@ -211,7 +211,7 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
                 ...entities.value.flatMap((entity) => (entity.deleted && entity.identity.pdfRef ? [entity.identity.pdfRef] : [])),
             ]),
     );
-    // The store and PDF.js document a read last settled for. A store no read
+    // The store and loaded document a read last settled for. A store no read
     // has settled for is loading, not empty; a later read reconciles what it lists.
     const read = shallowRef<{store: AnnotationStore; document: TPdfDocumentView['pdfDocument']['value']; failed?: boolean} | null>(null);
     const commentsStatus = computed<TAnnotationCommentsStatus>(() =>
@@ -238,7 +238,7 @@ export const createPdfDocumentAnnotations = (options: ICreatePdfDocumentAnnotati
     }
     onScopeDispose(cancelWriterParse, true);
     // A save before the store read the whole document leaves it partial;
-    // `afterSave` reads the revision it wrote, which the PDF.js document predates.
+    // `afterSave` reads the revision it wrote, which an open Blob may predate.
     function feedStoreFromWriterParse(documentSession: TPdfDocumentView, originalPath: Readonly<Ref<string | null>>, afterSave = false) {
         const selectedParsePath = () => {
             const source = options.source.value;

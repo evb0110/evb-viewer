@@ -1,62 +1,31 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {isStaleRevisionError} from '@contracts/documentMutationErrors';
+import {createStaleRevisionError} from '@contracts/documentMutationErrors';
 import type {TPdfViewerQuery} from '@contracts/pdfViewerData';
 import {
     createPdfDocumentPageCache,
-    createPdfjsDocumentSourceLoader,
+    createPdfDocumentSourceLoader,
 } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
 import {renderPdfDocumentThumbnail} from '@app/modules/pdf-viewer/runtime/renderPdfDocumentThumbnail';
 import {createPdfPageRasterScheduler} from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
 import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
 import {cast} from '@tests/helpers/cast';
-import {pdfjsDocumentTeardownCoordinator} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfjsDocumentTeardownCoordinator';
 
-const mocks = vi.hoisted(() => {
-    class MockPdfDataRangeTransport {
-        public readonly abort = vi.fn();
-        public readonly onDataRange = vi.fn();
-        public requestDataRange: ((begin: number, end: number) => void) | null = null;
-
-        constructor(
-            public readonly length: number,
-            public readonly initialData: Uint8Array,
-        ) {}
-    }
-
-    return {
-        MockPdfDataRangeTransport,
-        createObjectURL: vi.fn(() => 'blob:overlap'),
-        createPdfjsDocumentOptions: vi.fn(() => ({})),
-        documentFiles: {readFileRange: vi.fn(), getPdfViewerData: vi.fn(), getDocumentRevision: vi.fn()},
-        getDocument: vi.fn(),
-        logPdfRenderTrace: vi.fn(),
-        onRangeReadFailure: vi.fn(),
-        preparePdfjsBrowserRuntime: vi.fn(async () => {}),
-        revokeObjectURL: vi.fn(),
-        browserLogger: {
-            debug: vi.fn(),
-            warn: vi.fn(),
-        },
-    };
-});
-
-vi.mock('@app/services/pdfjs/runtimeLib', () => ({
-    default: {
-        getDocument: mocks.getDocument,
-        PDFDataRangeTransport: mocks.MockPdfDataRangeTransport,
+const mocks = vi.hoisted(() => ({
+    documentFiles: {
+        readFileRange: vi.fn(),
+        getPdfViewerData: vi.fn(),
+        getPdfPageImage: vi.fn(),
+        getDocumentRevision: vi.fn(),
     },
-    AnnotationMode: {
-        DISABLE: 0,
-        ENABLE: 1,
-        ENABLE_FORMS: 2,
-        ENABLE_STORAGE: 3,
-    },
-    configurePdfjsWorkerSrc: vi.fn(),
-    createPdfjsDocumentOptions: mocks.createPdfjsDocumentOptions,
-    preparePdfjsBrowserRuntime: mocks.preparePdfjsBrowserRuntime,
+    loadBlob: vi.fn(),
+    logPdfRenderTrace: vi.fn(),
+    onRangeReadFailure: vi.fn(),
+    browserLogger: {debug: vi.fn(), warn: vi.fn()},
 }));
+
+vi.mock('@app/platform/browser-api/public', () => ({loadBrowserPdfDocument: mocks.loadBlob}));
 vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: mocks.browserLogger}));
 vi.mock('@app/utils/pdfRenderTrace', () => ({logPdfRenderTrace: mocks.logPdfRenderTrace}));
 vi.mock('@app/utils/platform', async () => {
@@ -64,21 +33,6 @@ vi.mock('@app/utils/platform', async () => {
     const platformApi = createElectronPlatformApiFixture({documentFiles: mocks.documentFiles});
     return {getPlatformAPI: () => platformApi};
 });
-
-interface IMockTask {
-    destroy: ReturnType<typeof vi.fn>;
-    promise: Promise<Record<string, unknown>>;
-}
-
-interface IMockPendingTask {
-    resolve: (document: Record<string, unknown>) => void;
-    task: IMockTask;
-}
-
-interface IPdfjsDocumentOptions {
-    range?: InstanceType<typeof mocks.MockPdfDataRangeTransport>;
-    url?: string;
-}
 
 const CHUNK_BYTES = 1024 * 1024;
 
@@ -90,36 +44,13 @@ function createPathSource(path: string, size = CHUNK_BYTES * 2) {
     };
 }
 
-describe('createPdfjsDocumentSourceLoader', () => {
+describe('createPdfDocumentSourceLoader', () => {
     beforeEach(() => {
-        vi.clearAllMocks();
-        mocks.documentFiles.readFileRange.mockReset();
-        mocks.documentFiles.getPdfViewerData.mockReset();
-        mocks.documentFiles.getDocumentRevision.mockReset();
-        mocks.getDocument.mockReset();
-        mocks.createObjectURL.mockReset();
-        mocks.createObjectURL.mockReturnValue('blob:overlap');
-        mocks.revokeObjectURL.mockReset();
-        mocks.preparePdfjsBrowserRuntime.mockReset();
-        mocks.preparePdfjsBrowserRuntime.mockResolvedValue(undefined);
-        mocks.createPdfjsDocumentOptions.mockReset();
-        mocks.createPdfjsDocumentOptions.mockReturnValue({});
-        mocks.documentFiles.readFileRange.mockImplementation(
-            async (_path: string, _offset: number, length: number) => new Uint8Array(length),
-        );
-        vi.stubGlobal('URL', {
-            createObjectURL: mocks.createObjectURL,
-            revokeObjectURL: mocks.revokeObjectURL,
-        });
-    });
-
-    afterEach(() => {
-        vi.unstubAllGlobals();
+        vi.resetAllMocks();
     });
 
     const revision = requireDocumentRevisionToken('file-1');
     const source = createPathSource('/tmp/native.pdf');
-    const binding = {path: source.path, revision};
     const documentInfo = {kind: 'document', pageCount: 2, hasLabels: true, hasDestinations: true};
     const pageInfo = {
         kind: 'page',
@@ -131,7 +62,7 @@ describe('createPdfjsDocumentSourceLoader', () => {
         hasAnnotations: true,
         hasStructure: true,
     };
-    const makeLoader = () => createPdfjsDocumentSourceLoader({getRenderVersion: () => 1, onRangeReadFailure: mocks.onRangeReadFailure});
+    const makeLoader = () => createPdfDocumentSourceLoader({getRenderVersion: () => 1, onRangeReadFailure: mocks.onRangeReadFailure});
 
     it('reads geometry, navigation, text, accessible content, and links without a second document open', async () => {
         const text = {lang: 'he', styles: {}, items: [{type: 'beginMarkedContentProps', id: 'p7R2_mc1'}]};
@@ -153,6 +84,8 @@ describe('createPdfjsDocumentSourceLoader', () => {
                 queries.push(query);
                 return Promise.resolve(
                     {
+                        sourceDpi: {kind: 'sourceDpi', dpi: 144},
+                        stampSize: {kind: 'stampSize', width: 2, height: 1},
                         document: documentInfo,
                         page: pageInfo,
                         labels: {kind: 'labels', labels: ['i', '1']},
@@ -165,7 +98,7 @@ describe('createPdfjsDocumentSourceLoader', () => {
                 );
             },
         );
-        const document = (await makeLoader().open(source, 1, binding))!;
+        const document = (await makeLoader().open(source, 1, revision))!;
         expect(document.numPages).toBe(2);
         await expect(document.getPage(0)).rejects.toThrow(RangeError);
         await expect(document.getPage(3)).rejects.toThrow(RangeError);
@@ -180,209 +113,131 @@ describe('createPdfjsDocumentSourceLoader', () => {
         await expect(document.getPageIndex(pageInfo.ref)).resolves.toBe(0);
         await expect(page.getAnnotations()).resolves.toEqual(annotations);
         await expect(page.getStructTree?.()).resolves.toEqual(tree);
+        await expect(page.getSourceDpi()).resolves.toBe(144);
+        const stamp = {num: 12, gen: 0};
+        const pixels = new Uint8Array([1, 2, 3, 255, 4, 5, 6, 7]);
+        mocks.documentFiles.getPdfPageImage.mockResolvedValueOnce({pixels});
+        await expect(page.getStampImage(stamp, new AbortController().signal)).resolves.toEqual({width: 2, height: 1, pixels});
+        expect(mocks.documentFiles.getPdfPageImage).toHaveBeenCalledWith(
+            source.path,
+            expect.objectContaining({
+                expectedDocumentRevisionToken: revision,
+                request: {pageNumber: 1, width: 2, height: 1, matrix: [1, 0, 0, -1, 0, 1], opaque: false, intent: 'none', stamp},
+            }),
+        );
         const reader = page.streamTextContent({includeMarkedContent: true}).getReader();
         await expect(reader.read()).resolves.toEqual({done: false, value: {...text, last: true}});
         await expect(reader.read()).resolves.toMatchObject({done: true});
         expect(queries).toContainEqual({kind: 'text', pageNumber: 1, options: {includeMarkedContent: true}});
-        expect(queries).toContainEqual({kind: 'annotations', pageNumber: 1, intent: 'display'});
+        expect(queries).toContainEqual({kind: 'annotations', pageNumber: 1, intent: 'display', includeLinkText: true});
         await document.cleanup();
         await expect(document.getPage(1)).resolves.toBe(page);
         await document.loadingTask.destroy();
         await expect(page.getTextContent()).rejects.toMatchObject({name: 'AbortError'});
         expect(mocks.documentFiles.readFileRange).not.toHaveBeenCalled();
-        expect(mocks.getDocument).not.toHaveBeenCalled();
+        expect(mocks.loadBlob).not.toHaveBeenCalled();
     });
 
     it('cancels pending native opens and page operations, including a reader ignoring abort', async () => {
         const loader = makeLoader();
         mocks.documentFiles.getPdfViewerData.mockImplementation(() => new Promise(() => {}));
-        const opening = loader.open(source, 1, binding);
+        const opening = loader.open(source, 1, revision);
         loader.cancelPendingOpen();
         await expect(opening).resolves.toBeNull();
         mocks.documentFiles.getPdfViewerData.mockResolvedValueOnce(documentInfo);
-        const document = (await loader.open(source, 1, binding))!;
+        const document = (await loader.open(source, 1, revision))!;
         const pending = document.getPage(1);
         const rejection = expect(pending).rejects.toMatchObject({name: 'AbortError'});
         await document.loadingTask.destroy();
         await rejection;
-        expect(mocks.getDocument).not.toHaveBeenCalled();
+        expect(mocks.loadBlob).not.toHaveBeenCalled();
     });
 
-    it('refuses to mix a newer path revision into an open document on unsupported content', async () => {
+    it('keeps unsupported content distinct from blank text without reading a new revision', async () => {
         mocks.documentFiles.getPdfViewerData
             .mockResolvedValueOnce(documentInfo)
             .mockResolvedValueOnce(pageInfo)
             .mockResolvedValue({kind: 'unsupported'});
-        mocks.documentFiles.getDocumentRevision.mockResolvedValue({token: requireDocumentRevisionToken('file-2')});
-        const document = (await makeLoader().open(source, 1, binding))!;
+        const document = (await makeLoader().open(source, 1, revision))!;
         const page = await document.getPage(1);
-        expect(isStaleRevisionError(await page.getTextContent().catch((error: unknown) => error))).toBe(true);
+        await expect(page.getTextContent()).rejects.toThrow('extract complete text');
+        await expect(page.getAnnotations()).rejects.toThrow('read annotations');
+        expect(mocks.documentFiles.getDocumentRevision).not.toHaveBeenCalled();
         expect(mocks.documentFiles.readFileRange).not.toHaveBeenCalled();
-        expect(mocks.getDocument).not.toHaveBeenCalled();
+        expect(mocks.loadBlob).not.toHaveBeenCalled();
         await document.loadingTask.destroy();
     });
 
-    it('retires every prior source handle before installing the latest open', async () => {
-        const pendingTasks: IMockPendingTask[] = [];
-        mocks.getDocument.mockImplementation((_options: IPdfjsDocumentOptions) => {
-            let resolve!: (document: Record<string, unknown>) => void;
-            const promise = new Promise<Record<string, unknown>>((resolveDocument) => {
-                resolve = resolveDocument;
-            });
-            const task: IMockTask = {
-                destroy: vi.fn(async () => {}),
-                promise,
-            };
-            pendingTasks.push({
-                resolve,
-                task,
-            });
-            return task;
-        });
-
-        let renderVersion = 1;
-        const loader = createPdfjsDocumentSourceLoader({
-            getRenderVersion: () => renderVersion,
-            onRangeReadFailure: mocks.onRangeReadFailure,
-        });
-
-        const firstOpen = loader.open(createPathSource('/tmp/first.pdf'), renderVersion);
-        await vi.waitFor(() => expect(mocks.getDocument).toHaveBeenCalledTimes(1));
-        const firstOptions = mocks.getDocument.mock.calls[0]?.[0] as IPdfjsDocumentOptions;
-        const firstTransport = firstOptions.range;
-        const firstTask = pendingTasks[0]?.task;
-        expect(firstTransport).toBeInstanceOf(mocks.MockPdfDataRangeTransport);
-        expect(firstTask).toBeDefined();
-
-        await expect(loader.open(createPathSource('/tmp/stale.pdf'), 0)).resolves.toBeNull();
-        await expect(loader.open(new Blob([new Uint8Array(16 * 1024 * 1024 + 1)]), renderVersion)).rejects.toThrow(
-            'PDF.js blob loading is capped',
-        );
-        expect(firstTransport?.abort).not.toHaveBeenCalled();
-        expect(firstTask?.destroy).not.toHaveBeenCalled();
-
-        renderVersion = 2;
-        const secondOpen = loader.open(new Blob(['second']), renderVersion);
-        await vi.waitFor(() => expect(mocks.getDocument).toHaveBeenCalledTimes(2));
-        await pdfjsDocumentTeardownCoordinator.waitForIdle('');
-
-        expect(firstTransport?.abort).toHaveBeenCalledOnce();
-        expect(firstTask?.destroy).toHaveBeenCalledOnce();
-        expect(mocks.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
-
-        // A worker may still request the PDF while its asynchronous teardown
-        // is in progress. The URL has to outlive that final read.
-        const secondTask = pendingTasks[1]!.task;
-        const teardown = Promise.withResolvers<void>();
-        secondTask.destroy.mockReturnValueOnce(teardown.promise);
-        renderVersion = 3;
-        const thirdOpen = loader.open(createPathSource('/tmp/latest.pdf'), renderVersion);
-        try {
-            await vi.waitFor(() => expect(mocks.getDocument).toHaveBeenCalledTimes(3));
-            expect(secondTask.destroy).toHaveBeenCalledOnce();
-            expect(mocks.revokeObjectURL).not.toHaveBeenCalled();
-        } finally {
-            teardown.resolve();
-            await pdfjsDocumentTeardownCoordinator.waitForIdle('');
-        }
-
-        expect(mocks.revokeObjectURL).toHaveBeenCalledOnce();
-        expect(mocks.revokeObjectURL).toHaveBeenCalledWith('blob:overlap');
-
-        const latestOptions = mocks.getDocument.mock.calls[2]?.[0] as IPdfjsDocumentOptions;
-        const latestTransport = latestOptions.range;
-        const latestTask = pendingTasks[2]?.task;
-        expect(latestTransport).toBeInstanceOf(mocks.MockPdfDataRangeTransport);
-        expect(latestTransport).not.toBe(firstTransport);
-        expect(latestTask).toBeDefined();
-
-        loader.abortTransport('test cleanup');
-        expect(latestTransport?.abort).toHaveBeenCalledOnce();
-        loader.destroyLoadingTask('test cleanup rejected', 'test cleanup failed');
-        await pdfjsDocumentTeardownCoordinator.waitForIdle('');
-        expect(latestTask?.destroy).toHaveBeenCalledOnce();
-
-        for (const pendingTask of pendingTasks) {
-            pendingTask.resolve({});
-        }
-        await expect(Promise.all([firstOpen, secondOpen, thirdOpen])).resolves.toHaveLength(3);
+    it('pins an unbound path once and invalidates every handle when the source changes', async () => {
+        const stale = createStaleRevisionError({expectedRevision: revision, actualRevision: requireDocumentRevisionToken('file-2')});
+        mocks.documentFiles.getDocumentRevision.mockResolvedValue({token: revision});
+        mocks.documentFiles.getPdfViewerData
+            .mockResolvedValueOnce(documentInfo)
+            .mockResolvedValueOnce(pageInfo)
+            .mockRejectedValueOnce(stale);
+        const document = (await makeLoader().open(source, 1))!;
+        const page = await document.getPage(1);
+        await expect(page.getTextContent()).rejects.toBe(stale);
+        expect(mocks.onRangeReadFailure).toHaveBeenCalledWith(stale, 1);
+        expect(document.destroyed).toBe(true);
+        await expect(document.getPage(1)).rejects.toBe(stale);
+        expect(mocks.documentFiles.getDocumentRevision).toHaveBeenCalledOnce();
+        expect(mocks.documentFiles.getPdfViewerData.mock.calls.map(([, request]) => request.expectedDocumentRevisionToken)).toEqual([
+            revision,
+            revision,
+            revision,
+        ]);
     });
 
-    it.each([
-        {
-            kind: 'blob',
-            source: new Blob(['pending']),
-        },
-        {
-            kind: 'path',
-            source: createPathSource('/tmp/pending.pdf'),
-        },
-    ])('releases a submitted $kind open when cancelled and retains its teardown handle', async ({source}) => {
-        const pending = Promise.withResolvers<Record<string, unknown>>();
-        const task = {
-            promise: pending.promise,
-            destroy: vi.fn(async () => {}),
-        };
-        mocks.getDocument.mockReturnValue(task);
-        const loader = createPdfjsDocumentSourceLoader({
-            getRenderVersion: () => 1,
-            onRangeReadFailure: mocks.onRangeReadFailure,
+    it('retires superseded path and Blob requests without publishing stale data or destroying the latest document', async () => {
+        const pending = Promise.withResolvers<typeof documentInfo>();
+        const loader = makeLoader();
+        const blob = new Blob(['second']);
+        const blobRequested = Promise.withResolvers<AbortSignal>();
+        const late = Promise.withResolvers<IPdfDocument>();
+        const destroy = vi.fn(async () => {});
+        mocks.loadBlob.mockImplementationOnce((_blob, {signal}: {signal: AbortSignal}) => {
+            blobRequested.resolve(signal);
+            return late.promise;
         });
-        let completed: {document: unknown} | null = null;
-        const opening = loader.open(source, 1).then((document) => {
-            completed = {document};
-            return document;
-        });
-        try {
-            await vi.waitFor(() => expect(mocks.getDocument).toHaveBeenCalledOnce());
-            loader.cancelPendingOpen();
-            await vi.waitFor(() => expect(completed).toEqual({document: null}));
-            loader.destroyLoadingTask('test teardown rejected', 'test teardown failed');
-            await pdfjsDocumentTeardownCoordinator.waitForIdle('');
-            expect(task.destroy).toHaveBeenCalledOnce();
-        } finally {
-            loader.abortTransport('test cleanup');
-            loader.destroyLoadingTask('test cleanup rejected', 'test cleanup failed');
-            pending.resolve({numPages: 1});
-            await opening;
-            await pdfjsDocumentTeardownCoordinator.waitForIdle('');
-        }
+        mocks.documentFiles.getPdfViewerData.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(documentInfo);
+        const first = loader.open(source, 1, revision);
+        const firstSignal = mocks.documentFiles.getPdfViewerData.mock.calls[0]![1].signal;
+        await expect(loader.open(source, 0, revision)).resolves.toBeNull();
+        expect(firstSignal.aborted).toBe(false);
+        const second = loader.open(blob, 1);
+        const secondSignal = await blobRequested.promise;
+        expect(firstSignal.aborted).toBe(true);
+        await expect(first).resolves.toBeNull();
+        const latest = await loader.open(source, 1, revision);
+        expect(secondSignal.aborted).toBe(true);
+        late.resolve(cast<IPdfDocument>({loadingTask: {destroy}}));
+        pending.resolve(documentInfo);
+        await expect(second).resolves.toBeNull();
+        expect(destroy).toHaveBeenCalledOnce();
+        loader.cancelPendingOpen();
+        expect(latest?.destroyed).toBe(false);
+        await latest?.loadingTask.destroy();
+        expect(latest?.destroyed).toBe(true);
     });
 
-    it('preserves native tail range offsets above the signed 32-bit boundary', async () => {
-        const size = 3_000_000_000;
-        const path = '/tmp/large-document.pdf';
-        const tailStart = size - CHUNK_BYTES;
-        const requestedStart = tailStart - CHUNK_BYTES;
-        const requestedEnd = requestedStart + 4096;
-        mocks.getDocument.mockReturnValue({
-            destroy: vi.fn(async () => {}),
-            promise: Promise.resolve({numPages: 1}),
+    it('does not materialize or read large immutable Blobs in the viewer and cancels pending work', async () => {
+        const source = new Blob([new Uint8Array(16 * 1024 * 1024 + 1)]);
+        const wholeRead = vi.spyOn(source, 'arrayBuffer');
+        const started = Promise.withResolvers<AbortSignal>();
+        mocks.loadBlob.mockImplementationOnce((input, {signal}: {signal: AbortSignal}) => {
+            expect(input).toBe(source);
+            started.resolve(signal);
+            return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), {once: true}));
         });
-
-        const loader = createPdfjsDocumentSourceLoader({
-            getRenderVersion: () => 1,
-            onRangeReadFailure: mocks.onRangeReadFailure,
-        });
-
-        await expect(loader.open(createPathSource(path, size), 1)).resolves.toEqual({numPages: 1});
-
-        expect(tailStart).toBeGreaterThan(2 ** 31);
-        expect(mocks.documentFiles.readFileRange).toHaveBeenNthCalledWith(1, path, 0, CHUNK_BYTES);
-        expect(mocks.documentFiles.readFileRange).toHaveBeenNthCalledWith(2, path, tailStart, CHUNK_BYTES);
-
-        const options = mocks.getDocument.mock.calls[0]?.[0] as IPdfjsDocumentOptions;
-        const transport = options.range;
-        expect(transport).toBeInstanceOf(mocks.MockPdfDataRangeTransport);
-        expect(transport?.requestDataRange).not.toBeNull();
-
-        transport?.requestDataRange?.(requestedStart, requestedEnd);
-        await vi.waitFor(() => expect(transport?.onDataRange).toHaveBeenCalledWith(requestedStart, expect.any(Uint8Array)));
-
-        const [observedStart, observedData] = transport!.onDataRange.mock.calls[0] as [number, Uint8Array];
-        expect(observedStart).toBe(requestedStart);
-        expect(observedData.byteLength).toBe(requestedEnd - requestedStart);
-        expect(mocks.documentFiles.readFileRange).toHaveBeenNthCalledWith(3, path, requestedStart, requestedEnd - requestedStart);
+        const loader = makeLoader();
+        const result = loader.open(source, 1);
+        const active = await started.promise;
+        loader.cancelPendingOpen();
+        await expect(result).resolves.toBeNull();
+        expect(active.aborted).toBe(true);
+        expect(wholeRead).not.toHaveBeenCalled();
+        expect(mocks.documentFiles.readFileRange).not.toHaveBeenCalled();
     });
 });
 

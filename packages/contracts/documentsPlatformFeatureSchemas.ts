@@ -570,6 +570,7 @@ const conformanceResultSchema = v.object({
     pdfaLevel: v.nullable(v.string()),
     hasAcroForm: v.boolean(),
     hasXfa: v.boolean(),
+    hasAcroFormFields: v.exactOptional(v.nullable(v.boolean())),
     needsRendering: v.exactOptional(v.nullable(v.boolean())),
     canIncrementalSave: v.boolean(),
     saveRestrictions: v.array(v.string()),

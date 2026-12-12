@@ -24,7 +24,7 @@ Prerequisites:
 
 Common commands:
 
-- `pnpm install` — install dependencies and prepare Nuxt and PDF.js assets
+- `pnpm install` — install dependencies, prepare Nuxt, and check the Electron installation
 - `pnpm run dev` / `pnpm run dev:web` — run the Electron or browser app locally
 - `pnpm run build:desktop` — build the web bundle, Electron main/preload, and native tools
 - `pnpm run lint`, `pnpm run typecheck`, `pnpm run test:unit` (or `pnpm exec vitest run --project unit-*`) — verify changes

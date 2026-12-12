@@ -4,6 +4,69 @@ EVB Viewer bundles the following third-party tools as platform
 resources. Each component remains under its own license; the full license
 texts are included in the `licenses/` directory alongside this file.
 
+## PDF tile rasterizer (Hayro 0.10.0)
+
+- Upstream: https://github.com/LaurenzV/hayro (`hayro` 0.10.0, `hayro-interpret` 0.10.0,
+  `hayro-syntax` 0.10.0, `hayro-font` 0.6.0, `hayro-cmap` 0.1.2,
+  `hayro-jpeg2000` 0.6.0, `hayro-jbig2` 0.5.0, `hayro-ccitt` 0.6.0,
+  `hayro-postscript` 0.2.0)
+- License: Apache License 2.0 or MIT (`licenses/Apache-2.0.txt`,
+  `licenses/Hayro-and-Rust-PDF-Crates.txt`)
+- Bundled as: `evb-pdf-tile.wasm` in the application archive, built from
+  `native/pdf-tile` with Hayro features `embed-fonts` and `embed-cmaps`.
+- Embedded third-party assets compiled into `evb-pdf-tile.wasm`:
+  - **PDFium / Foxit Standard 14 Type 1 fonts** (`hayro-font` 0.6.0 `embed-fonts`:
+    `FoxitSans*.pfb`, `FoxitFixed*.pfb`, `FoxitSerif*.pfb`, `FoxitSymbol.pfb`,
+    `FoxitDingbats.pfb`): Copyright 2014 PDFium Authors. Original code copyright
+    2014 Foxit Software Inc. Licensed under BSD-3-Clause
+    (`licenses/Foxit-PDFium-BSD-3-Clause.txt`).
+  - **Adobe CMap resources** (`hayro-cmap` 0.1.2 `embed-cmaps`:
+    `assets/cmaps.brotli`, generated from Adobe `cmap-resources` via
+    https://github.com/LaurenzV/cmap-resources/tree/hayro): Copyright 1990-2023
+    Adobe. Licensed under BSD-3-Clause (`licenses/Adobe-CMap-BSD-3-Clause.txt`).
+  - **ICC color profiles** (`hayro-interpret` 0.10.0 and `hayro-jpeg2000` 0.6.0 /
+    0.3.5: `CGATS001Compat-v2-micro.icc` and `ProPhoto-v2-micro.icc` from
+    https://github.com/saucecontrol/Compact-ICC-Profiles, and `LAB.icc` generated
+    with LCMS2): CC0 1.0 Universal (`licenses/CC0-1.0.txt`).
+- Key statically linked transitive Rust crates in `evb-pdf-tile.wasm`:
+  - `brotli` 8.0.4 (with `brotli-decompressor` 5.0.3, `alloc-no-stdlib` 2.0.4,
+    `alloc-stdlib` 0.2.4): BSD-3-Clause AND MIT (`licenses/Brotli-BSD-3-Clause-MIT.txt`).
+  - `yoke` 0.8.4, `yoke-derive` 0.8.4, `zerofrom` 0.1.8, `zerofrom-derive` 0.1.8
+    (ICU4X): Unicode License v3 (`licenses/Unicode-3.0.txt`).
+  - `vello_cpu` 0.4.0, `vello_common` 0.4.0, `glifo` 0.5.0, `kurbo` 0.13.1,
+    `polycool` 0.4.0, `peniko` 0.6.1, `color` 0.3.3, `fearless_simd` 1.3.0,
+    `fearless_simd_macros` 0.1.0, `linebender_resource_handle` 0.1.1 (Apache-2.0 OR MIT);
+    `moxcms` 0.8.2, `pic-scale` 0.7.16, `pxfm` 0.2.1 (BSD-3-Clause OR Apache-2.0);
+    `ab_glyph_rasterizer` 0.1.10 (Apache-2.0); `phf` 0.13.1 crates (MIT);
+    `foldhash` 0.2.0 (Zlib); `font-types` 0.12.7, `read-fonts` 0.46.0 & 0.47.0,
+    `skrifa` 0.49.0 & 0.50.0, `euclid` 0.22.14, `guillotiere` 0.7.0,
+    `siphasher` 1.0.5, `arrayvec` 0.7.9, `num-traits` 0.2.19, `fastrand` 2.5.0,
+    `stable_deref_trait` 1.2.1 (MIT OR Apache-2.0). Copyright and permission
+    notices: `licenses/Hayro-and-Rust-PDF-Crates.txt` and `licenses/Apache-2.0.txt`.
+
+## Standard fallback fonts and Rust PDF crates (page tool engine)
+
+- Both Rust renderers use the same 14 PDFium / Foxit fonts supplied by
+  `hayro-font` 0.6.0. Copyright 2014 PDFium Authors, original code copyright
+  2014 Foxit Software Inc. See `licenses/Foxit-PDFium-BSD-3-Clause.txt`.
+- Both engines embed the Adobe CMap resources described above via
+  `hayro-cmap` 0.1.2. The page tool engine uses them for CJK text extraction.
+- `evb-pdf-page-ops.wasm` also statically links `subsetter` 0.2.6 (MIT OR
+  Apache-2.0; upstream `NOTICE` acknowledges MIT-licensed code adapted from
+  `ttf-parser` and `fonttools`, reproduced in `licenses/Hayro-and-Rust-PDF-Crates.txt`),
+  `hayro-jpeg2000` 0.3.5 (Apache-2.0 OR MIT, with CC0-1.0 ICC profiles),
+  `unicode-linebreak` 0.1.5 (Apache-2.0), and `yoke` / `zerofrom` (Unicode-3.0).
+
+## PDF page layer CSS (adapted from Mozilla PDF.js)
+
+- Upstream: https://github.com/mozilla/pdf.js
+- License: Apache License 2.0 (`licenses/Apache-2.0.txt`)
+- Notice: Portions of `app/assets/css/pdf-layers.scss` (compiled into the
+  application stylesheet) are adapted from Mozilla PDF.js, Copyright 2014
+  Mozilla Foundation. EVB Viewer modified these layer styles for its
+  independent Rust/DOM viewer and does not ship the PDF.js worker or runtime
+  asset trees.
+
 ## Tesseract OCR
 
 - Upstream: https://github.com/tesseract-ocr/tesseract and https://github.com/DanBloomberg/leptonica
@@ -76,13 +139,15 @@ texts are included in the `licenses/` directory alongside this file.
 
 ## Source availability
 
-DjVuLibre is distributed under the GNU GPL. EVB Viewer builds the DjVuLibre
-WebAssembly engine with the patch and build script in the EVB Viewer repository
-(`scripts/build-djvulibre-wasm.sh` and
+DjVuLibre is distributed under the GNU GPL (GPL-2.0-or-later). EVB Viewer
+builds the DjVuLibre WebAssembly engine with the patch and build script in the
+EVB Viewer repository (`scripts/build-djvulibre-wasm.sh` and
 `scripts/patches/djvulibre-3.5.30-emscripten-nothreads.patch`). Its complete
 corresponding source code is available from the upstream project page listed
-above. Requests about the exact source of the bundled build can be filed at
-https://github.com/evb0110/evb-viewer.
+above.
+
+Requests about the exact source of any bundled GPL-covered build can be filed
+at https://github.com/evb0110/evb-viewer.
 
 ## T3 Code provider handling and chat UI
 

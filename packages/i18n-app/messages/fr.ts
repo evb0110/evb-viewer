@@ -2188,10 +2188,6 @@ export default {
             notDjvu: 'Ce fichier n’est pas un document DjVu. Vérifiez son type ou téléchargez à nouveau le document depuis sa source.',
             invalidDjvu: 'Ce document DjVu est incomplet ou endommagé. Téléchargez ou copiez à nouveau le document complet.',
 
-            pdfjsAssetMismatch: 'Le lecteur PDF doit synchroniser ses dépendances de développement avant d’ouvrir ce fichier.',
-            pdfjsAssetRepairAction: 'Copier la commande de réparation',
-            pdfjsAssetRepairCopied: 'Commande de réparation copiée',
-            pdfjsAssetRepairCopyFailed: 'Impossible de copier la commande de réparation',
             openNotFound: '« {name} » n’a pas pu être ouvert. Le fichier a peut-être été déplacé, supprimé ou son stockage a été effacé.',
             passwordPromptTitle: 'Mot de passe requis',
             passwordPromptDescription: 'Saisissez le mot de passe de « {name} » pour ouvrir ce PDF.',

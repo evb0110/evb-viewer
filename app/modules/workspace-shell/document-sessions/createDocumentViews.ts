@@ -109,7 +109,7 @@ export const createDocumentViews = (controller: IWorkspaceDocumentController) =>
     // What the document reads from its views follows them at once, and names none once its
     // host is gone: a cold tab unmounts the host before its view gives the port back, and
     // its controller keeps the host's context. A computed nobody reads again would keep the
-    // view it last named, with its viewer, DOM and PDF.js document, alive meanwhile.
+    // view it last named, with its viewer, DOM and PDF document, alive meanwhile.
     function fromViews<T>(read: () => T, released: T): Readonly<Ref<T>> {
         const value = shallowRef(released);
         watchSyncEffect(() => {
@@ -173,7 +173,7 @@ export const createDocumentViews = (controller: IWorkspaceDocumentController) =>
                 .find((viewer) => viewer) ?? null,
         null,
     );
-    // The PDF.js document the views present, and its page count. The session
+    // The PDF document the views present, and its page count. The session
     // drops its document when a reload starts; the views present the previous
     // one until the next is ready, and that is the document's state meanwhile.
     const presentedPdfDocument = fromViews(

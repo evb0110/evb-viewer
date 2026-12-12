@@ -1,7 +1,7 @@
 import {parsePageIndex} from '@contracts/pageNumbers';
 import type {TPageIndex} from '@contracts/pageNumbers';
 
-import {formatPdfJsAnnotationRef, parsePdfAnnotationRef, type IPdfAnnotationRef} from '@app/utils/pdfAnnotationRefs';
+import {formatCompactPdfAnnotationRef, parsePdfAnnotationRef, type IPdfAnnotationRef} from '@app/utils/pdfAnnotationRefs';
 import type {TAnnotationStableKey} from '@app/types/annotations';
 
 type TPdfAnnotationStableKey = Extract<TAnnotationStableKey, `ann:${string}`>;
@@ -66,7 +66,7 @@ export function parsePdfAnnotationStableKeyRef(stableKey: string | null | undefi
         pageIndex,
         annotationId: refText,
         ref,
-        normalizedAnnotationId: formatPdfJsAnnotationRef(ref),
+        normalizedAnnotationId: formatCompactPdfAnnotationRef(ref),
     };
 }
 

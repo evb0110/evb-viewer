@@ -63,9 +63,8 @@ export const usePageLabelState = (deps: {
     let lastResolvedDocument: IPdfDocument | null = null;
     let lastResolvedPath: TDocumentRef | null = null;
 
-    // The labels belong to the bytes: the working-copy revision the PDF.js
-    // document was loaded from when there is one, otherwise the document
-    // itself.
+    // Use the loaded revision as the label key when known, otherwise
+    // key by the document itself.
     function loadedRevisionOf(doc: IPdfDocument) {
         const current = documentRevisionToken?.value ?? null;
         return readPdfDocumentLoadedRevision(doc) ?? (current === null ? null : String(current));
@@ -75,8 +74,7 @@ export const usePageLabelState = (deps: {
         const revision = doc ? loadedRevisionOf(doc) : null;
         return doc && path !== null && revision !== null ? `${path}\n${revision}` : doc;
     }
-    // A save that rewrites the working copy in place keeps the PDF.js
-    // document; it then holds older bytes than the labels in hand.
+    // A Blob-backed view can still hold the bytes from before a save.
     function holdsOlderBytes(doc: IPdfDocument) {
         const current = documentRevisionToken?.value ?? null;
         return current !== null && loadedRevisionOf(doc) !== String(current);
@@ -154,7 +152,7 @@ export const usePageLabelState = (deps: {
                     return;
                 }
             } else {
-                BrowserLogger.debug('page-labels', 'Skipped dense PDF.js page-label read', {pageCount: doc.numPages});
+                BrowserLogger.debug('page-labels', 'Skipped dense page-label read', {pageCount: doc.numPages});
                 return;
             }
 
@@ -311,7 +309,7 @@ export const usePageLabelState = (deps: {
     );
 
     watch(totalPages, (nextTotalPages) => {
-        // Without a PDF.js document the count only matters when there is no
+        // Without a loaded document the count only matters when there is no
         // working copy either; a loading view's count says nothing yet.
         if (pdfDocument.value || isWorkingCopyRevisionKnown()) {
             return;

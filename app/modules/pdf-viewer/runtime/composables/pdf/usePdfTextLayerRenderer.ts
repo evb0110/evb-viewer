@@ -1,3 +1,4 @@
+import {PDF_ANNOTATION_ELEMENT_ID_PREFIX} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import {readPdfPageDocumentTeardownSignal} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
 import type {IPdfDocumentPageLease, IPdfPage, IPdfTextContent, IPdfViewport} from '@app/types/pdfDocument';
 import {isAbortError} from '@contracts/isAbortError';
@@ -40,10 +41,9 @@ import {createPdfStructTreeLayer, type IPdfStructTreeLayer} from '@app/modules/p
 import {createPdfTextLayer, type IPdfTextLayer} from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
 import {isEligibleForStructTreeLinkOwnership} from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
 import {PDF_PAGE_SCALE_CSS_VARS} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
-import {coalesceMirroredRtlTextContent, createMirroredRtlTextContentTransformStream} from '@pdf-core/pdfjsTextItems';
+import {coalesceMirroredRtlTextContent, createMirroredRtlTextContentTransformStream} from '@pdf-core/pdfTextItems';
 const HIGHLIGHT_REFRESH_BUDGET_MS = 8;
 const HIGHLIGHT_REFRESH_MAX_PAGES_PER_SLICE = 4;
-const PDFJS_ANNOTATION_ELEMENT_ID_PREFIX = 'pdfjs_internal_id_';
 /** What a text-layer element holds; `textLayer` is set once its spans are complete. */
 interface IRenderedTextLayer {
     textLayer: IPdfTextLayer | null;
@@ -369,14 +369,14 @@ export const usePdfTextLayerRenderer = (deps: {
         return Boolean(textContent?.items.some((item) => 'str' in item && String(item.str ?? '').trim().length > 0));
     }
 
-    async function getPdfjsTextContent(pdfPage: IPdfPage) {
+    async function getPdfTextContent(pdfPage: IPdfPage) {
         return pdfPage.getTextContent({
             includeMarkedContent: true,
             disableNormalization: true,
         });
     }
 
-    async function getPdfjsTextContentSource(pdfPage: IPdfPage): Promise<TTextLayerTextContentSource> {
+    async function getPdfTextContentSource(pdfPage: IPdfPage): Promise<TTextLayerTextContentSource> {
         if (typeof pdfPage.streamTextContent === 'function') {
             return pdfPage.streamTextContent({
                 includeMarkedContent: true,
@@ -384,7 +384,7 @@ export const usePdfTextLayerRenderer = (deps: {
             });
         }
 
-        return getPdfjsTextContent(pdfPage);
+        return getPdfTextContent(pdfPage);
     }
 
     function exposeMarkedContentNames(structure: HTMLElement, textLayerDiv: HTMLElement) {
@@ -801,7 +801,7 @@ export const usePdfTextLayerRenderer = (deps: {
         const requireConnected = isElementConnected(textLayerDiv);
         for (const anchor of anchors) {
             const annotationId =
-                anchor.id || (anchor.dataset.elementId ? `${PDFJS_ANNOTATION_ELEMENT_ID_PREFIX}${anchor.dataset.elementId}` : '');
+                anchor.id || (anchor.dataset.elementId ? `${PDF_ANNOTATION_ELEMENT_ID_PREFIX}${anchor.dataset.elementId}` : '');
             if (!annotationId) {
                 continue;
             }
@@ -993,11 +993,11 @@ export const usePdfTextLayerRenderer = (deps: {
         const {pdfPage, viewport, workingCopyPath, documentRevisionToken} = record;
         const pageNumber = requirePageNumber(pdfPage.pageNumber);
         if (!workingCopyPath || !documentRevisionToken) {
-            return getPdfjsTextContentSource(pdfPage);
+            return getPdfTextContentSource(pdfPage);
         }
         const cachedPageOcrAvailability = peekPageOcrData(workingCopyPath, documentRevisionToken, pageNumber);
         if (cachedPageOcrAvailability === false) {
-            return getPdfjsTextContentSource(pdfPage);
+            return getPdfTextContentSource(pdfPage);
         }
         let hasOcrFallbackForPage = cachedPageOcrAvailability === true;
         if (cachedPageOcrAvailability === null) {
@@ -1012,13 +1012,13 @@ export const usePdfTextLayerRenderer = (deps: {
             }
         }
         if (!hasOcrFallbackForPage) {
-            return getPdfjsTextContentSource(pdfPage);
+            return getPdfTextContentSource(pdfPage);
         }
         // Native PDF text wins; OCR text stands in only for a page without any.
-        const pdfjsTextContent = await getPdfjsTextContent(pdfPage);
+        const pageTextContent = await getPdfTextContent(pdfPage);
         throwIfAborted(signal);
-        if (hasUsablePdfTextContent(pdfjsTextContent)) {
-            return pdfjsTextContent;
+        if (hasUsablePdfTextContent(pageTextContent)) {
+            return pageTextContent;
         }
         try {
             const ocrTextContent = await getOcrTextContent(workingCopyPath, documentRevisionToken, pageNumber, viewport);
@@ -1032,7 +1032,7 @@ export const usePdfTextLayerRenderer = (deps: {
             }
             BrowserLogger.warn('pdf-text-layer', 'OCR text content failed', ocrError);
         }
-        return getPdfjsTextContentSource(pdfPage);
+        return getPdfTextContentSource(pdfPage);
     }
 
     async function buildTextLayer(
@@ -1047,7 +1047,7 @@ export const usePdfTextLayerRenderer = (deps: {
         // Connected layer promotions already show their page canvas. Defer
         // non-essential text extraction and DOM span creation while the
         // viewport is actively scrolling/zooming so scrolled-past pages abort
-        // before touching PDF.js or the DOM. Search target and prioritized pages
+        // before reading page text or updating the DOM. Search target and prioritized pages
         // stay eager.
         if (wasConnected && renderOptions?.eagerTextLayer !== true && !isCurrentSearchMatchPage(pdfPage.pageNumber)) {
             const viewportContainer = resolveViewportContainer(textLayerDiv);

@@ -1,12 +1,12 @@
-import {loadBrowserPdfjsDocument} from '@app/platform/browser-api/loadBrowserPdfjsDocument';
-import {getPdfPageWithAbort} from '@app/platform/browser-api/pdfjsAbort';
+import {loadBrowserPdfDocument} from '@app/platform/browser-api/loadBrowserPdfDocument';
+import {getPdfPageWithAbort} from '@app/platform/browser-api/pdfPageAbort';
 import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
 import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {getErrorMessage} from '@app/utils/error';
 import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 import type {IPdfOcrPageTextVisibility, TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
-import {probePdfjsPageTextAndBoxes} from '@ocr-core/paintedTextBoxes';
+import {probePdfPageTextAndBoxes} from '@ocr-core/paintedTextBoxes';
 
 /** Bounded window size for browser visibility requests so large selections stay bounded and partial results are retained. */
 export const BROWSER_OCR_VISIBILITY_BATCH_PAGES = 256;
@@ -76,7 +76,7 @@ export async function readBrowserOcrVisibility(
 }
 
 /**
- * Opens a zero-copy PDF.js view over `source` with marked EVB OCR streams
+ * Opens a zero-copy PDF view over `source` with marked EVB OCR streams
  * omitted on `pageNumbers` via an incremental append so repeat runs can probe
  * painted text boxes directly without prior EVB text interfering.
  */
@@ -112,7 +112,7 @@ export async function openBrowserEvbStrippedPdf(
             return null;
         }
         const strippedBlob = new Blob([source, incrementBytes as BlobPart], {type: 'application/pdf'});
-        return await loadBrowserPdfjsDocument(strippedBlob, {signal});
+        return await loadBrowserPdfDocument(strippedBlob, {signal});
     } catch {
         throwIfAborted(signal);
         return null;
@@ -124,7 +124,7 @@ export function isRepeatHybridVisibility(pageVisibility: IPdfOcrPageTextVisibili
 }
 
 /**
- * Opens an EVB-stripped PDF.js view when any page in `pages` is a repeat hybrid
+ * Opens an EVB-stripped PDF view when any page in `pages` is a repeat hybrid
  * page (`evbOcrLayer && paintedText`), returning `null` otherwise or on failure.
  */
 export async function openBrowserEvbStrippedPdfForPages(
@@ -158,7 +158,7 @@ export async function resolveBrowserPagePaintedBoxes(
     let strippedPage: IPdfPage | null = null;
     try {
         strippedPage = await getPdfPageWithAbort(strippedPdf, pageNumber, signal);
-        return (await awaitWithAbort(probePdfjsPageTextAndBoxes(strippedPage, ''), signal)).boxes;
+        return (await awaitWithAbort(probePdfPageTextAndBoxes(strippedPage, ''), signal)).boxes;
     } catch {
         throwIfAborted(signal);
         return undefined;

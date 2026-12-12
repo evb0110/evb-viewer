@@ -289,6 +289,8 @@ impl<'a, S: ByteSource> Page<'a, S> {
             }
             if mask {
                 self.drawing.sync_fill_state()?;
+            } else {
+                self.drawing.sync_image_state()?;
             }
         }
         self.drawing.emit(image)
@@ -384,7 +386,10 @@ impl<'a, S: ByteSource> Page<'a, S> {
                 }
             }
             ("EMC", []) if self.marked > 0 => self.marked -= 1,
-            ("gs", [Object::Name(name)]) => resources.graphics_state(doc, name)?,
+            ("gs", [Object::Name(name)]) => {
+                let update = resources.graphics_state(doc, name)?;
+                self.drawing.apply_ext_g_state(update);
+            }
             ("Do", [Object::Name(name)])
                 if self.cursor.is_none()
                     && self.drawing.path.data.ops.is_empty()
@@ -413,6 +418,8 @@ impl<'a, S: ByteSource> Page<'a, S> {
                             | "J"
                             | "d"
                             | "M"
+                            | "i"
+                            | "ri"
                     )
                 {
                     return Err("unsupported text object operator");

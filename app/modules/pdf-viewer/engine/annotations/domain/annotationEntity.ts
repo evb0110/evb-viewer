@@ -254,7 +254,7 @@ export function mintAnnotationId(randomUuid = globalThis.crypto?.randomUUID?.bin
  * Removes editor-only placeholder characters and puts authored text in Unicode
  * NFC. The fingerprint applies the same normalization to every text field.
  */
-/** A label the person can select and copy but never change: pdf.js, not the editor, draws it. */
+/** A read-only PDF label that can be selected and copied. */
 export function isReadOnlyAnnotation(entity: AnnotationEntity) {
     return entity.kind === 'text-box' && entity.readOnly === true;
 }

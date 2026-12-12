@@ -484,6 +484,7 @@ const conformanceFactsSchema = v.object({
     isTagged: v.boolean(),
     hasAcroForm: v.boolean(),
     hasXfa: v.boolean(),
+    hasAcroFormFields: v.nullable(v.boolean()),
     needsRendering: v.nullable(v.boolean()),
     pdfaLevel: v.nullable(v.string()),
     pdfaMetadataReason: pdfaMetadataReasonSchema,

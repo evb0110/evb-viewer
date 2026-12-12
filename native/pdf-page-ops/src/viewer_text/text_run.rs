@@ -132,8 +132,16 @@ fn is_invisible_format(c: char) -> bool {
 }
 
 /// Applies PDF.js-compatible bidi direction detection and visual-to-logical reordering.
+/// For vertical chunks, preserves text order verbatim and emits `"ttb"`.
 /// For `is_actual_text == true`, preserves the logical string verbatim and computes `dir` only.
-pub(super) fn run_bidi_transform(text: &str, is_actual_text: bool) -> (String, &'static str) {
+pub(super) fn run_bidi_transform(
+    text: &str,
+    is_actual_text: bool,
+    vertical: bool,
+) -> (String, &'static str) {
+    if vertical {
+        return (text.to_string(), "ttb");
+    }
     if text.is_empty() {
         return (String::new(), "ltr");
     }

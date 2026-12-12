@@ -14,7 +14,7 @@ import {requireDocumentRef} from '@contracts/documentRef';
 import {createStaleRevisionError} from '@contracts/documentMutationErrors';
 import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
 import {getUnprovenNativeTerminationDetail, hasNativeErrorCode, type TNativeErrorCode} from '@contracts/nativeErrors';
-import {PDF_PAGE_IMAGE_REQUEST_SCHEMA, type TPdfPageImageResult} from '@contracts/pdfPageImage';
+import {PDF_PAGE_IMAGE_REQUEST_SCHEMA, PDF_VIEWER_SLICE_MAX_BYTES, type TPdfPageImageResult} from '@contracts/pdfPageImage';
 import {PDF_VIEWER_DATA_MAX_JSON_BYTES, PDF_VIEWER_QUERY_SCHEMA, type TPdfViewerData} from '@contracts/pdfViewerData';
 import {PDF_PAGE_LABEL_STYLE_VALUES, type IPdfPageLabelRange} from '@contracts/pdfPageLabels';
 import {requirePageNumber} from '@contracts/pageNumbers';
@@ -311,7 +311,7 @@ export async function handlePdfPageImage(
                 {kind: 'decodePageImage', inputPath: physicalPath, request: parsedRequest.output},
                 {
                     timeoutMs: PAGE_IMAGE_TIMEOUT_MS,
-                    maxResponseBytes: PDF_PAGE_IMAGE_MAX_REPORT_BYTES,
+                    maxResponseBytes: 'resource' in parsedRequest.output ? PDF_PAGE_IMAGE_MAX_REPORT_BYTES : PDF_VIEWER_SLICE_MAX_BYTES,
                     commandLabel: 'evb-pdf-page-ops(decode-page-image)',
                     signal,
                     cancelGroup,

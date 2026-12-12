@@ -2,7 +2,7 @@ import type {EventEmitter as TEventEmitter} from 'node:events';
 import {existsSync} from 'node:fs';
 import {copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join, win32} from 'node:path';
+import {join} from 'node:path';
 import {afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi} from 'vitest';
 import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
@@ -19,7 +19,7 @@ import {
     PdfRasterHostError,
     proveExclusiveRendererExit,
     rasterizePdfPagesWithHost,
-    resolveSafeStaticFile,
+    resolveRasterAsset,
     verifyStagedNetpbmFile,
 } from '@electron/pdf/pdfRasterHost';
 import {JobBroker} from '@electron/resources/jobBroker';
@@ -193,7 +193,7 @@ vi.mock('electron', async () => {
                     type: 'ready',
                     job: handshake.job,
                     nonce: handshake.nonce,
-                    engineIdentity: 'pdfjs-mock',
+                    engineIdentity: 'evb-pdf-tile-mock',
                 });
             };
             wc.downloadURL = (url: string) => {
@@ -304,16 +304,13 @@ async function makeTempDir() {
 async function makeMockHostFixtures() {
     const root = await makeTempDir();
     const assetsDir = join(root, 'assets');
-    const pdfjsAssetsDir = join(root, 'pdfjs');
     const scratchRoot = join(root, 'scratch');
     const pdfPath = join(root, 'sample.pdf');
     await writeFile(pdfPath, new Uint8Array(2048).fill(0x25));
     await mkdir(assetsDir, {recursive: true});
-    await mkdir(pdfjsAssetsDir, {recursive: true});
     await mkdir(scratchRoot, {recursive: true});
     await writeFile(join(assetsDir, 'preload.cjs'), '// mock preload\n', 'utf8');
-    await writeFile(join(pdfjsAssetsDir, 'assets.json'), '{}', 'utf8');
-    return {root, assetsDir, pdfjsAssetsDir, scratchRoot, pdfPath};
+    return {root, assetsDir, scratchRoot, pdfPath};
 }
 
 function createTestBroker() {
@@ -513,16 +510,18 @@ describe('pdfRasterHost bounded range reader, verification, accounting, and K1 e
 
 describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification regressions', () => {
     it('S3: rejects Windows cross-drive, UNC, backslash, traversal, and absolute-relative paths in static file containment', () => {
-        // Valid POSIX and Windows nested asset paths are allowed.
-        expect(resolveSafeStaticFile('/app/public/pdf', 'assets.json')).toBe('/app/public/pdf/assets.json');
-        expect(resolveSafeStaticFile('/app/public/pdf', 'cmaps/78-EUC-H.bcmap')).toBe('/app/public/pdf/cmaps/78-EUC-H.bcmap');
-        expect(resolveSafeStaticFile('C:\\app\\public\\pdf', 'cmaps/78-EUC-H.bcmap', win32)).toBe(
-            'C:\\app\\public\\pdf\\cmaps\\78-EUC-H.bcmap',
-        );
+        const assetsDir = join('local', 'pdf-raster');
+        const paths = {pageOps: '/wasm/by-content/page-ops/evb-pdf-page-ops.wasm', tile: '/wasm/by-content/tile/evb-pdf-tile.wasm'};
+        for (const file of ['entry.js', 'sink.worker.js', 'rangePdf.worker.js', 'index.html']) {
+            expect(resolveRasterAsset('/' + file, assetsDir, paths)).toBe(join(assetsDir, file));
+        }
+        expect(resolveRasterAsset(paths.pageOps, assetsDir, paths)).toMatch(/evb-pdf-page-ops\.wasm$/u);
+        expect(resolveRasterAsset(paths.tile, assetsDir, paths)).toMatch(/evb-pdf-tile\.wasm$/u);
 
+        expect(resolveRasterAsset('/', assetsDir, paths)).toBe(join(assetsDir, 'index.html'));
+        expect(resolveRasterAsset('', assetsDir, paths)).toBeNull();
         // Traversal, null bytes, backslashes, UNC, and cross-drive escapes are all refused.
         for (const bad of [
-            '',
             '.',
             '..',
             '../secret.txt',
@@ -536,17 +535,12 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
             '\\\\server\\share\\secret.txt',
             'cmaps\\..\\..\\secret.txt',
         ]) {
-            expect(resolveSafeStaticFile('/app/public/pdf', bad)).toBeNull();
-            expect(resolveSafeStaticFile('C:\\app\\public\\pdf', bad, win32)).toBeNull();
+            expect(resolveRasterAsset(bad, assetsDir, paths)).toBeNull();
+            expect(resolveRasterAsset('/' + bad, assetsDir, paths)).toBeNull();
         }
-
-        // Directly exercise the post-resolve `isAbsolute(rel)` containment guard.
-        expect(
-            resolveSafeStaticFile('C:\\app\\public\\pdf', 'innocent.js', {
-                ...win32,
-                resolve: (_base, target) => (target ? 'D:\\escaped\\innocent.js' : 'C:\\app\\public\\pdf'),
-            }),
-        ).toBeNull();
+        for (const unknown of ['/pdf/assets.json', '/wasm/evb-pdf-tile.wasm', paths.tile.replace('/tile/', '/other/'), '/preload.cjs']) {
+            expect(resolveRasterAsset(unknown, assetsDir, paths)).toBeNull();
+        }
     });
 
     it('S2: marks termination unproven under K1 when navigation fails or readProcessStartTime returns null after window launch', async () => {
@@ -566,7 +560,6 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
                     sourcePath: fixtures.pdfPath,
                     scratchRoot: fixtures.scratchRoot,
                     assetsDir: fixtures.assetsDir,
-                    pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
                     broker,
                     processOps: {
                         getAllWebContents: () => [],
@@ -595,7 +588,6 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
                     sourcePath: fixtures.pdfPath,
                     scratchRoot: fixtures.scratchRoot,
                     assetsDir: fixtures.assetsDir,
-                    pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
                     broker,
                     processOps: {
                         getAllWebContents: () => [],
@@ -638,7 +630,6 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
             sourcePath: fixtures.pdfPath,
             scratchRoot: fixtures.scratchRoot,
             assetsDir: fixtures.assetsDir,
-            pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
             broker,
             processOps: {
                 getAllWebContents: () => [],
@@ -690,7 +681,6 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
             sourcePath: fixtures.pdfPath,
             scratchRoot: fixtures.scratchRoot,
             assetsDir: fixtures.assetsDir,
-            pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
             broker,
             processOps: {
                 getAllWebContents: () => [],
@@ -715,7 +705,6 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
             sourcePath: fixtures.pdfPath,
             scratchRoot: fixtures.scratchRoot,
             assetsDir: fixtures.assetsDir,
-            pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
             broker: unprovenBroker,
             graceExitMs: 5,
             sigtermWaitMs: 5,
@@ -750,7 +739,6 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
             sourcePath: fixtures.pdfPath,
             scratchRoot: fixtures.scratchRoot,
             assetsDir: fixtures.assetsDir,
-            pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
             broker,
             processOps: {
                 getAllWebContents: () => [],
@@ -780,7 +768,6 @@ describe('pdfRasterHost S1-S9 lifecycle, containment, broker, and verification r
             sourcePath: fixtures.pdfPath,
             scratchRoot: fixtures.scratchRoot,
             assetsDir: fixtures.assetsDir,
-            pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
             broker: secondBroker,
             processOps: {
                 getAllWebContents: () => [],
@@ -852,7 +839,6 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
             sourcePath: fixtures.pdfPath,
             scratchRoot: fixtures.scratchRoot,
             assetsDir: fixtures.assetsDir,
-            pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
             broker,
             processOps: {
                 getAllWebContents: () => [],
@@ -904,7 +890,6 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                         sourcePath: fixtures.pdfPath,
                         scratchRoot: fixtures.scratchRoot,
                         assetsDir: fixtures.assetsDir,
-                        pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
                         brokerRun,
                         processOps: {
                             getAllWebContents: () => [],
@@ -944,7 +929,6 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
             sourcePath: fixtures.pdfPath,
             scratchRoot: fixtures.scratchRoot,
             assetsDir: fixtures.assetsDir,
-            pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
             broker: topLevelBroker,
             complexity: cheapKnownComplexity,
             processOps: {
@@ -1026,7 +1010,6 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                 derivedView: view,
                 scratchRoot: fixtures.scratchRoot,
                 assetsDir: fixtures.assetsDir,
-                pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
                 broker,
                 processOps: {
                     getAllWebContents: () => [],
@@ -1093,7 +1076,6 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
             derivedView: view,
             scratchRoot: fixtures.scratchRoot,
             assetsDir: fixtures.assetsDir,
-            pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
             broker,
             processOps: {
                 getAllWebContents: () => [],
@@ -1123,7 +1105,6 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                 derivedView: view,
                 scratchRoot: fixtures.scratchRoot,
                 assetsDir: fixtures.assetsDir,
-                pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
                 broker,
                 processOps: {
                     getAllWebContents: () => [],
@@ -1156,7 +1137,6 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
                         derivedView: view,
                         scratchRoot: fixtures.scratchRoot,
                         assetsDir: fixtures.assetsDir,
-                        pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
                         brokerRun,
                         processOps: {
                             getAllWebContents: () => [],
@@ -1306,7 +1286,6 @@ describe('P2-05 raster host layer policy, complexity admission, caller presets, 
             sourcePath: fixtures.pdfPath,
             scratchRoot: fixtures.scratchRoot,
             assetsDir: fixtures.assetsDir,
-            pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
             broker,
             flightGate,
             processOps: {
@@ -1582,7 +1561,6 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
             sourcePath: fixtures.pdfPath,
             scratchRoot: fixtures.scratchRoot,
             assetsDir: fixtures.assetsDir,
-            pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
             broker,
             limits: {maxTilePx: tileCapPx},
             processOps: {
@@ -1621,7 +1599,6 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
             sourcePath: fixtures.pdfPath,
             scratchRoot: fixtures.scratchRoot,
             assetsDir: fixtures.assetsDir,
-            pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
             broker,
             limits: {maxTilePx: tileCapPx},
             onPageTileWritten: ({targetPath}) => {
@@ -1665,7 +1642,6 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
             sourcePath: fixtures.pdfPath,
             scratchRoot: fixtures.scratchRoot,
             assetsDir: fixtures.assetsDir,
-            pdfjsAssetsDir: fixtures.pdfjsAssetsDir,
             broker,
             limits: {maxTilePx: tileCapPx},
             onRendererReady: ({webContents}) => {

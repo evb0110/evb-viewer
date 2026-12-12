@@ -7,6 +7,7 @@ import {PREBUILT_WASM_FILES, WASM_ARTIFACTS} from './wasm-artifacts.mjs';
 /** @type {Record<import('../packages/node-runtime/verifiedWasmLoader.ts').TDesktopWasmRole, [string, string?]>} */
 const ROLES = {
     'page-ops': ['public/wasm/evb-pdf-page-ops.wasm', 'pdf-page-ops'],
+    'pdf-tile': ['public/wasm/evb-pdf-tile.wasm', 'pdf-tile'],
     qpdf: ['public/wasm/evb-qpdf.wasm'],
     search: ['public/wasm/evb-pdf-search.wasm', 'pdf-search'],
     djvu: ['public/wasm/evb-djvulibre.wasm'],

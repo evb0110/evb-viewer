@@ -418,6 +418,9 @@ describe('desktop PageOps readPageDisplayList runner transport', () => {
             '123',
             '[{"op":"unknown"}]',
             '[{"op":"setFillColor","rgb":[0,0,999]}]',
+            '[{"op":"setFillAlpha","alpha":1.5}]',
+            '[{"op":"setStrokeAlpha","alpha":-0.1}]',
+            '[{"op":"setBlendMode","mode":"luminosity"}]',
         ]) {
             expect(() =>
                 executeDesktopPageOpsRequest(

@@ -1,7 +1,9 @@
 import * as fs from 'node:fs';
 import {parentPort, workerData, type Transferable} from 'node:worker_threads';
+import * as v from 'valibot';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import {PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS} from '@contracts/nativePdfTextBoxAppearance';
+import {PDF_PAGE_IMAGE_REQUEST_SCHEMA} from '@contracts/pdfPageImage';
 import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import {assertPdfPageOpsRasterCapabilities} from '@node-runtime/pdfPageOpsRasterCapabilities';
 import {
@@ -15,6 +17,7 @@ import {
     createPdfPageOpsWasmRunner,
     executeDesktopPageOpsDecodePageImageStaged,
     executeDesktopPageOpsRequest,
+    loadPdfTileWasmModule,
     PdfPageOpsNativeError,
     type IDesktopPageOpsAppendOutcome,
     type IDesktopPageOpsHostOptions,
@@ -61,6 +64,12 @@ function encodeBoundedUtf8Stream(text: string, maxBytes: number): Buffer {
 interface IPdfPageOpsWorkerData {
     kind?: 'page-ops';
     wasmModule: WebAssembly.Module;
+    wasmPath?: string;
+}
+
+function isValidPdfPageTileRequest(raw: unknown): boolean {
+    const parsed = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, raw, {abortEarly: true});
+    return parsed.success && !('resource' in parsed.output);
 }
 
 interface IQpdfWorkerData {
@@ -330,8 +339,21 @@ if (startupData.kind === 'page-ops-raster-capability') {
     });
 } else {
     const runner = createPdfPageOpsWasmRunner(startupData.wasmModule, {workerOwnsRetirement: true});
+    let cachedTileModulePromise: Promise<WebAssembly.Module> | null = null;
+    const loadTileModule = () => {
+        if (cachedTileModulePromise === null) {
+            const pending = loadPdfTileWasmModule({pageOpsWasmPath: startupData.wasmPath});
+            cachedTileModulePromise = pending;
+            void pending.catch(() => {
+                if (cachedTileModulePromise === pending) {
+                    cachedTileModulePromise = null;
+                }
+            });
+        }
+        return cachedTileModulePromise;
+    };
 
-    port.on('message', ({id, kind, request, requestJsonPath, requestJsonByteLength, host}: IPageOpsWorkerMessage) => {
+    port.on('message', async ({id, kind, request, requestJsonPath, requestJsonByteLength, host}: IPageOpsWorkerMessage) => {
         runner.beginRequestMemorySample();
         const telemetry = new WasmJobCollector();
         runner.attachRequestTelemetry?.(telemetry);
@@ -364,18 +386,28 @@ if (startupData.kind === 'page-ops-raster-capability') {
                     effectiveRequest = {...effectiveRequest, passwordBytes};
                 }
             }
+            let effectiveHost: IPageOpsWorkerHostOptions = host;
+            if (effectiveRequest.kind === 'decodePageImage' && isValidPdfPageTileRequest(effectiveRequest.request)) {
+                const tileWasmModule = await loadTileModule();
+                effectiveHost = {...host, tileWasmModule};
+            }
             if (
                 effectiveRequest.kind === 'decodePageImage' &&
-                typeof host.pageImageOutputPath === 'string' &&
-                host.pageImageOutputPath.length > 0
+                typeof effectiveHost.pageImageOutputPath === 'string' &&
+                effectiveHost.pageImageOutputPath.length > 0
             ) {
-                const staged = executeDesktopPageOpsDecodePageImageStaged(runner, effectiveRequest, host, host.pageImageOutputPath);
+                const staged = executeDesktopPageOpsDecodePageImageStaged(
+                    runner,
+                    effectiveRequest,
+                    effectiveHost,
+                    effectiveHost.pageImageOutputPath,
+                );
                 port.postMessage({
                     id,
                     kind: effectiveRequest.kind,
                     ok: true,
                     data: {
-                        pixelsPath: staged.written ? host.pageImageOutputPath : null,
+                        pixelsPath: staged.written ? effectiveHost.pageImageOutputPath : null,
                         byteLength: staged.byteLength,
                     },
                     ...readMemory(),
@@ -383,7 +415,12 @@ if (startupData.kind === 'page-ops-raster-capability') {
                 return;
             }
             const appendOutcome: IDesktopPageOpsAppendOutcome = {sealed: null};
-            const rawData = executeDesktopPageOpsRequest(runner, effectiveRequest, {...host, deferAppendReplay: true}, appendOutcome);
+            const rawData = executeDesktopPageOpsRequest(
+                runner,
+                effectiveRequest,
+                {...effectiveHost, deferAppendReplay: true},
+                appendOutcome,
+            );
             // The sealed tail is posted only after the request settled and closed every handle it opened.
             const appendExtent = appendOutcome.sealed === null ? {} : {appendExtent: appendOutcome.sealed};
             if (effectiveRequest.kind === 'textBoxAppearance') {

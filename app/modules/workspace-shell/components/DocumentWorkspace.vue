@@ -99,7 +99,6 @@
 </template>
 
 <script setup lang="ts">
-import '@app/assets/css/pdfjs-overrides.scss';
 import '@app/assets/css/pdf-comment-markers.scss';
 import '@app/assets/css/pdf-comment-ui.scss';
 import '@app/assets/css/pdf-search-highlights.scss';

@@ -267,21 +267,6 @@ const OPEN_PHASE_SPANS = [
         start: 'pdf-open-source-read-start',
     },
     {
-        end: 'pdf-document-range-preload-end',
-        phase: 'pdfjs-range-preload',
-        start: 'pdf-document-range-preload-start',
-    },
-    {
-        end: 'pdf-document-options-end',
-        phase: 'pdfjs-worker-options',
-        start: 'pdf-document-options-start',
-    },
-    {
-        end: 'pdf-document-get-document-resolve',
-        phase: 'pdfjs-parse',
-        start: 'pdf-document-get-document-submit',
-    },
-    {
         end: 'pdf-open-validate-end',
         phase: 'parser-validation',
         start: 'pdf-open-validate-start',
@@ -291,6 +276,11 @@ const OPEN_PHASE_SPANS = [
         phase: 'document-state-commit',
         start: 'pdf-open-state-commit-start',
     },
+    {
+        end: 'pdf-document-engine-open',
+        phase: 'engine-open',
+        start: 'pdf-open-state-commit-end',
+    },
 ] as const;
 
 /**
@@ -298,7 +288,7 @@ const OPEN_PHASE_SPANS = [
  * phase. A slow open is only actionable if the trace still says which phase
  * consumed the time, so losing one of these is a regression in its own right.
  */
-const REQUIRED_OPEN_PHASES = ['preflight-open-capability', 'parser-validation', 'pdfjs-parse', 'document-state-commit'] as const;
+const REQUIRED_OPEN_PHASES = ['preflight-open-capability', 'parser-validation', 'engine-open', 'document-state-commit'] as const;
 
 interface IOpenPhaseMeasurement {
     durationMs: number | null;
@@ -376,7 +366,7 @@ async function readOpenPhaseLedger(session: IElectronE2ESession): Promise<IOpenP
             const measuredMs = phases.reduce((total, entry) => total + (entry.durationMs ?? 0), 0);
             const openStartWallTime = findEntry('pdf-open-direct-start')?.payload.wallTimeMs;
             const routeStartMissing = openStartIndex === -1;
-            const resolvedPages = findEntry('pdf-document-get-document-resolve')?.payload.numPages;
+            const resolvedPages = findEntry('pdf-document-engine-open')?.payload.numPages;
             return {
                 firstCanvasMountedMs,
                 firstRenderBeginMs: offsetOf('renderer-single-page-begin'),

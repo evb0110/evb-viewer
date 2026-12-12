@@ -1,4 +1,5 @@
 import {PDFDocument} from 'pdf-lib';
+import type {Page} from 'playwright';
 import {describe, expect, it} from 'vitest';
 import {
     lifecycle,
@@ -11,7 +12,117 @@ import {
 } from './documentLifecycleTestHelpers';
 import {createReadingBook, readReadingView} from './documentReadingTestHelpers';
 
+async function openPhysicalBook(page: Page, name: string, bytes: Buffer) {
+    await page.addInitScript((fileName) => {
+        Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
+        Reflect.set(window, 'showOpenFilePicker', async () => [new File([], fileName)]);
+        Object.defineProperties(File.prototype, {
+            kind: {get: () => 'file'},
+            createWritable: {
+                value: async function (this: File) {
+                    const root = await navigator.storage.getDirectory();
+                    return (await root.getFileHandle(this.name)).createWritable();
+                },
+            },
+            isSameEntry: {
+                value: async function (this: File, other: FileSystemHandle) {
+                    return this.name === other.name;
+                },
+            },
+            getFile: {
+                value: async function (this: File) {
+                    const root = await navigator.storage.getDirectory();
+                    const file = await (await root.getFileHandle(this.name)).getFile();
+                    return new File([await file.arrayBuffer()], this.name, {
+                        type: 'application/pdf',
+                        lastModified: Number(sessionStorage.getItem('physical-mtime') ?? 100),
+                    });
+                },
+            },
+        });
+    }, name);
+    await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+    await waitForOpenFileReady(page);
+    await page.evaluate(
+        async ({fileName, content}) => {
+            const root = await navigator.storage.getDirectory();
+            const output = await (await root.getFileHandle(fileName, {create: true})).createWritable();
+            await output.write(Uint8Array.from(atob(content), (character) => character.charCodeAt(0)));
+            await output.close();
+        },
+        {
+            fileName: name,
+            content: bytes.toString('base64'),
+        },
+    );
+    await page
+        .getByRole('button', {
+            name: 'Open File',
+            exact: true,
+        })
+        .first()
+        .click();
+    await expect.poll(async () => (await readReadingView(page)).visibleText, {timeout: 30_000}).toBe('Physical authority page 1');
+    await settleActiveOpen(page);
+}
+
+async function readPhysicalBook(page: Page, name: string) {
+    const savedBase64 = await page.evaluate(async (fileName) => {
+        const root = await navigator.storage.getDirectory();
+        const file = await (await root.getFileHandle(fileName)).getFile();
+        return new Promise<string>((resolveRead, rejectRead) => {
+            const reader = new FileReader();
+            reader.onload = () => resolveRead(String(reader.result).split(',')[1]!);
+            reader.onerror = () => rejectRead(reader.error);
+            reader.readAsDataURL(file);
+        });
+    }, name);
+    return Buffer.from(savedBase64, 'base64');
+}
+
 describe('browser document lifecycle UI', () => {
+    it('renders new pages and thumbnails after an annotation save changes a path-backed revision', async () => {
+        const context = await lifecycle.browser.newContext({viewport: {width: 1280, height: 900}});
+        const page = await context.newPage();
+        const problems = collectConsoleProblems(page);
+        const name = 'path-backed-save.pdf';
+        const note = 'Note on a large working copy';
+        try {
+            const book = await createReadingBook('Physical authority', name);
+            const pdf = await PDFDocument.load(book.buffer);
+            // Keep the xref at EOF and exceed the viewer's 16 MiB direct binary limit.
+            pdf.context.register(pdf.context.stream(new Uint8Array(17 * 1024 * 1024)));
+            await openPhysicalBook(page, name, Buffer.from(await pdf.save({useObjectStreams: false})));
+            await addNote(page, note, {x: 90, y: 100});
+            const save = page.locator('.save-split-primary').first();
+            await save.click();
+            await expect.poll(() => save.isDisabled(), {timeout: 15_000}).toBe(true);
+            await expect.poll(() => save.getAttribute('aria-busy'), {timeout: 15_000}).toBe('false');
+            expect(noteTexts(await PDFDocument.load(await readPhysicalBook(page, name)))).toContain(note);
+            await settleActiveOpen(page);
+            await page.locator('.page_container[data-page="6"]').first().scrollIntoViewIfNeeded();
+            await expect.poll(async () => (await readReadingView(page)).visibleText, {timeout: 30_000}).toBe('Physical authority page 6');
+            const canvas = page.locator('.page_container--rendered[data-page="6"] .page_canvas__render-layer canvas').first();
+            const width = await canvas.evaluate((node: HTMLCanvasElement) => node.width);
+            expect(width).toBeGreaterThan(0);
+            await page
+                .getByRole('button', {name: /zoom in/iu})
+                .first()
+                .click();
+            await expect.poll(() => canvas.evaluate((node: HTMLCanvasElement) => node.width), {timeout: 15_000}).toBeGreaterThan(width);
+            if (!(await page.locator('[data-testid="document-thumbnail-list"]').first().isVisible())) {
+                await page.getByRole('button', {name: 'Toggle Sidebar', exact: true}).click();
+            }
+            const thumb = page.locator('[data-thumbnail-page="6"]').first();
+            await thumb.scrollIntoViewIfNeeded();
+            await thumb.locator('canvas, img').first().waitFor({state: 'visible'});
+            expect(await thumb.getAttribute('data-thumbnail-render-error')).toBeNull();
+            expect(problems).toEqual([]);
+        } finally {
+            await context.close();
+        }
+    });
+
     // T3: Save compares the file's size and modification time with those it opened, so any write
     // elsewhere, including a touch that keeps the bytes, is refused with Save As.
     it.each(['unsampled-edit', 'mtime-only'] as const)('refuses Save to a file changed elsewhere by %s', async (scenario) => {
@@ -29,57 +140,7 @@ describe('browser document lifecycle UI', () => {
         const changed = scenario === 'unsampled-edit';
         const bytes = changed ? Buffer.concat([book.buffer, Buffer.from('\n%'), Buffer.alloc(17 * 1024 * 1024, 32)]) : book.buffer;
         try {
-            await page.addInitScript((fileName) => {
-                Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
-                Reflect.set(window, 'showOpenFilePicker', async () => [new File([], fileName)]);
-                Object.defineProperties(File.prototype, {
-                    kind: {get: () => 'file'},
-                    createWritable: {
-                        value: async function (this: File) {
-                            const root = await navigator.storage.getDirectory();
-                            return (await root.getFileHandle(this.name)).createWritable();
-                        },
-                    },
-                    isSameEntry: {
-                        value: async function (this: File, other: FileSystemHandle) {
-                            return this.name === other.name;
-                        },
-                    },
-                    getFile: {
-                        value: async function (this: File) {
-                            const root = await navigator.storage.getDirectory();
-                            const file = await (await root.getFileHandle(this.name)).getFile();
-                            return new File([await file.arrayBuffer()], this.name, {
-                                type: 'application/pdf',
-                                lastModified: Number(sessionStorage.getItem('physical-mtime') ?? 100),
-                            });
-                        },
-                    },
-                });
-            }, name);
-            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
-            await waitForOpenFileReady(page);
-            await page.evaluate(
-                async ({fileName, content}) => {
-                    const root = await navigator.storage.getDirectory();
-                    const output = await (await root.getFileHandle(fileName, {create: true})).createWritable();
-                    await output.write(Uint8Array.from(atob(content), (character) => character.charCodeAt(0)));
-                    await output.close();
-                },
-                {
-                    fileName: name,
-                    content: bytes.toString('base64'),
-                },
-            );
-            await page
-                .getByRole('button', {
-                    name: 'Open File',
-                    exact: true,
-                })
-                .first()
-                .click();
-            await expect.poll(async () => (await readReadingView(page)).visibleText, {timeout: 30_000}).toBe('Physical authority page 1');
-            await settleActiveOpen(page);
+            await openPhysicalBook(page, name, bytes);
             await addNote(page, note, {
                 x: 90,
                 y: 100,
@@ -110,17 +171,7 @@ describe('browser document lifecycle UI', () => {
             await save.click();
             // Both success and refusal settle the save operation; inspect actual disk bytes.
             await expect.poll(() => save.getAttribute('aria-busy'), {timeout: 15_000}).toBe('false');
-            const savedBase64 = await page.evaluate(async (fileName) => {
-                const root = await navigator.storage.getDirectory();
-                const file = await (await root.getFileHandle(fileName)).getFile();
-                return new Promise<string>((resolveRead, rejectRead) => {
-                    const reader = new FileReader();
-                    reader.onload = () => resolveRead(String(reader.result).split(',')[1]!);
-                    reader.onerror = () => rejectRead(reader.error);
-                    reader.readAsDataURL(file);
-                });
-            }, name);
-            const saved = Buffer.from(savedBase64, 'base64');
+            const saved = await readPhysicalBook(page, name);
             if (changed) {
                 expect(saved[1024 * 1024]).toBe(88);
             }

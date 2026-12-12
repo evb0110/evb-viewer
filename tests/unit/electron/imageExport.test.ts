@@ -25,7 +25,7 @@ import {
 } from '@tests/unit/electron/helpers/crashedExportRestart';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 
-vi.mock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({loadBrowserPdfjsDocument: vi.fn()}));
+vi.mock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({loadBrowserPdfDocument: vi.fn()}));
 
 interface IManagedScratchDir {
     path: string;

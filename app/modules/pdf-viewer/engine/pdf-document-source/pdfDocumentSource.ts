@@ -1,36 +1,14 @@
-import type {PDFDataRangeTransport} from 'pdfjs-dist';
-import pdfjsLib, {configurePdfjsWorkerSrc, createPdfjsDocumentOptions, preparePdfjsBrowserRuntime} from '@app/services/pdfjs/runtimeLib';
-import {BrowserLogger} from '@app/utils/browserLogger';
 import {getDocumentFilesCapability} from '@app/utils/platformDocuments';
 import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
 import {getPerformanceProfile} from '@app/utils/performanceProfile';
-import {pdfjsDocumentTeardownCoordinator} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfjsDocumentTeardownCoordinator';
-import {
-    createPdfRangeRequestBridge,
-    type IPdfPreloadedRange,
-} from '@app/modules/pdf-viewer/engine/pdf-document-source/createPdfRangeRequestBridge';
-import {createPdfEngineDocument} from './createPdfEngineDocument';
+import {openPdfEngineDocument} from './createPdfEngineDocument';
 import {awaitWithAbort} from '@app/utils/asyncHelpers';
-import {isStaleRevisionError, createStaleRevisionError} from '@contracts/documentMutationErrors';
-import type {TPdfViewerQuery, TPdfViewerData} from '@contracts/pdfViewerData';
+import {isStaleRevisionError} from '@contracts/documentMutationErrors';
 import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TDocumentRef} from '@contracts/documentRef';
+import type {TPdfSource} from '@app/types/pdfUi';
 import type {IPdfDocument, IPdfDocumentPageLease, IPdfPage, TPdfDocumentPageLeaseRetention} from '@app/types/pdfDocument';
 
 export const maxCachedPdfPages = getPerformanceProfile().maxCachedPdfPages;
-
-type TPdfSource =
-    | Blob
-    | {
-          kind: 'path';
-          path: TDocumentRef;
-          size: number;
-      };
-
-interface IPdfRevisionSource {
-    path: TDocumentRef;
-    revision: TDocumentRevisionToken;
-}
 
 interface IPdfCachedPageEntry {
     page: IPdfPage;
@@ -88,8 +66,7 @@ async function waitForPdfPageRequest(request: Promise<IPdfPage>, signal: AbortSi
     }
 }
 
-// PDF.js never settles work on a destroyed document, so work holding one of
-// its pages must be told when the cache gives that document up.
+// Notify page holders as soon as the cache retires their document.
 const pageDocumentTeardownSignals = new WeakMap<IPdfPage, AbortSignal>();
 
 /** Aborts when the page cache gives up the document this page came from. */
@@ -106,7 +83,7 @@ export function createStalePdfDocumentError(message: string) {
 /**
  * Bounded owner of live PDF page handles for one document session.
  *
- * Leases keep a page alive across an in-flight PDF.js render; eviction is
+ * Leases keep a page alive across an in-flight render. Eviction is
  * deferred until the last lease releases, which is what preserves the
  * settle-before-release invariant shared with `runCoordinatedPdfPageRender`.
  */
@@ -379,7 +356,7 @@ export function createPdfDocumentPageCache(options: ICreatePdfDocumentPageCacheO
         }
         pageDocumentTeardownSignals.set(page, documentTeardown.signal);
 
-        // A visible render may have claimed the same PDF.js proxy while the
+        // A visible render may have claimed the same page handle while the
         // transient request was in flight. Join that owner instead of cleaning
         // a page which is about to paint.
         const claimed = entriesByProxy.get(page);
@@ -421,16 +398,14 @@ export function createPdfDocumentPageCache(options: ICreatePdfDocumentPageCacheO
     }
 
     function leaseTransientBackgroundPage(pageNumber: number, signal?: AbortSignal): Promise<IPdfDocumentPageLease> {
-        // Do not call page.cleanup() on release for metrics/annotation-only
-        // background leases: PDF.js returns the same page to a later visible
-        // render, and cleaning a metrics/annotation-only page has caused
-        // scanned-page renders to stall.
+        // A metadata read can share a handle with a visible render. It
+        // never owns a prepared raster session to release.
         return acquireTransientLease(pageNumber, false, signal);
     }
 
     function leaseTransientRenderPage(pageNumber: number, signal?: AbortSignal): Promise<IPdfDocumentPageLease> {
         // Rail-only thumbnail renders never enter or evict the shared viewport
-        // LRU; once the last uncached lease settles, release PDF.js render data
+        // LRU. Release render data once the last uncached lease settles
         // so long thumbnail sweeps maintain a flat retained-memory plateau.
         return acquireTransientLease(pageNumber, true, signal);
     }
@@ -465,386 +440,98 @@ export function createPdfDocumentPageCache(options: ICreatePdfDocumentPageCacheO
     };
 }
 
-configurePdfjsWorkerSrc(pdfjsLib);
-
-type TPdfDataRangeTransportCtor = new (length: number, initialData: Uint8Array, progressiveDone?: boolean) => PDFDataRangeTransport;
-
-const RANGE_CHUNK_BYTES = 1024 * 1024;
-// Blob loading is the explicit small-input compatibility route. Desktop
-// path-backed documents use the range transport and never cross this boundary
-// as one JavaScript value.
-const PDFJS_BLOB_URL_MAX_BYTES = 16 * 1024 * 1024;
-
-interface ICreatePdfjsDocumentSourceLoaderOptions {
+interface ICreatePdfDocumentSourceLoaderOptions {
     getRenderVersion: () => number;
     onRangeReadFailure: (error: unknown, version: number) => void;
 }
 
-/** Owns the PDF.js loading task, range transport, and object URL for a document session. */
-export function createPdfjsDocumentSourceLoader(options: ICreatePdfjsDocumentSourceLoaderOptions) {
-    let objectUrl: string | null = null;
-    let loadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
-    let rangeTransport: PDFDataRangeTransport | null = null;
-    let loadingTaskLifecycleKey = '';
-    let cancelPendingOpen: (() => void) | null = null;
-    const {createRangeReadFailureHandler, attachRangeRequestHandler} = createPdfRangeRequestBridge({
-        getRenderVersion: options.getRenderVersion,
-        onRangeReadFailure: options.onRangeReadFailure,
-    });
+/** Owns pending opens only. The accepted document owns all subsequent worker reads. */
+export function createPdfDocumentSourceLoader(options: ICreatePdfDocumentSourceLoaderOptions) {
+    let pending: AbortController | undefined;
 
-    async function getPdfjsDocumentOptions() {
-        await preparePdfjsBrowserRuntime(pdfjsLib);
-        return createPdfjsDocumentOptions(pdfjsLib);
+    function cancelPendingOpen() {
+        pending?.abort();
+        pending = undefined;
     }
 
-    function abortTransport(message: string) {
-        if (!rangeTransport) {
-            return;
-        }
-        try {
-            rangeTransport.abort();
-        } catch (error) {
-            BrowserLogger.debug('pdf-document', message, error);
-        } finally {
-            rangeTransport = null;
-        }
-    }
-
-    function destroyLoadingTask(rejectedMessage: string, thrownMessage: string, thrownLogLevel: 'debug' | 'warn' = 'debug') {
-        if (!loadingTask) {
-            return;
-        }
-        const task = loadingTask;
-        loadingTask = null;
-        // A queued PDF.js GetReader can still open the blob until destroy()
-        // settles. Retire this URL with its task, independent of later opens.
-        const taskUrl = objectUrl;
-        objectUrl = null;
-        pdfjsDocumentTeardownCoordinator.track(loadingTaskLifecycleKey, {
-            message: rejectedMessage,
-            run: async () => {
-                try {
-                    await task.destroy();
-                } catch (error) {
-                    BrowserLogger[thrownLogLevel]('pdf-document', thrownMessage, error);
-                } finally {
-                    if (taskUrl) {
-                        URL.revokeObjectURL(taskUrl);
-                    }
-                }
-            },
-        });
-    }
-
-    function revokeObjectUrl() {
-        if (!objectUrl) {
-            return;
-        }
-        URL.revokeObjectURL(objectUrl);
-        objectUrl = null;
-    }
-
-    function getBlobSizeError(src: Blob) {
-        if (src.size <= PDFJS_BLOB_URL_MAX_BYTES) {
+    async function open(src: TPdfSource, version: number, pinned?: TDocumentRevisionToken | null): Promise<IPdfDocument | null> {
+        if (version !== options.getRenderVersion()) {
             return null;
         }
-        return new RangeError(`Blob-backed PDF is ${src.size} bytes; PDF.js blob loading is capped at ${PDFJS_BLOB_URL_MAX_BYTES} bytes`);
-    }
-
-    function supersedeActiveOpen() {
-        cancelPendingOpen?.();
-        cancelPendingOpen = null;
-        abortTransport('Failed to abort PDF range transport before opening a new document');
-        destroyLoadingTask(
-            'PDF loading task destroy rejected before opening a new document',
-            'Failed to destroy PDF loading task before opening a new document',
-        );
-        revokeObjectUrl();
-    }
-
-    function createOpenCancellation() {
-        let resolve!: () => void;
-        const promise = new Promise<void>((resolvePromise) => {
-            resolve = resolvePromise;
-        });
+        cancelPendingOpen();
         const controller = new AbortController();
-        controller.signal.addEventListener('abort', () => resolve(), {once: true});
-        const cancellation = {promise, controller, resolve: () => controller.abort()};
-        cancelPendingOpen = cancellation.resolve;
-        return cancellation;
-    }
-
-    async function openBlob(src: Blob, version: number, cancelled: Promise<void>) {
-        if (version !== options.getRenderVersion()) {
-            return null;
-        }
-        const optionsStartedAt = performance.now();
-        logPdfRenderTrace('pdf-document-options-start', {
-            version,
-            sourceKind: 'blob',
-            declaredSize: src.size,
-        });
-        const documentOptions = await Promise.race([getPdfjsDocumentOptions(), cancelled.then(() => null)]);
-        if (!documentOptions) {
-            return null;
-        }
-        logPdfRenderTrace('pdf-document-options-end', {
-            version,
-            sourceKind: 'blob',
-            elapsedMs: performance.now() - optionsStartedAt,
-        });
-        if (version !== options.getRenderVersion()) {
-            return null;
-        }
-        objectUrl = URL.createObjectURL(src);
-        const startedAt = performance.now();
-        logPdfRenderTrace('pdf-document-get-document-submit', {
-            version,
-            sourceKind: 'blob',
-            declaredSize: src.size,
-        });
-        loadingTask = pdfjsLib.getDocument({
-            url: objectUrl,
-            ...documentOptions,
-        });
-        const task = loadingTask;
-        const document = await Promise.race([task.promise, cancelled.then(() => null)]);
-        if (!document) {
-            return null;
-        }
-        if (loadingTask === task) {
-            loadingTask = null;
-        }
-        logPdfRenderTrace('pdf-document-get-document-resolve', {
-            version,
-            sourceKind: 'blob',
-            declaredSize: src.size,
-            numPages: document.numPages,
-            elapsedMs: performance.now() - startedAt,
-        });
-        return document;
-    }
-
-    async function openPath(src: Extract<TPdfSource, {kind: 'path'}>, version: number, cancelled: Promise<void>) {
-        const length = src.size;
-        const initialLength = Math.min(RANGE_CHUNK_BYTES, length);
-        const tailStart = Math.max(initialLength, length - RANGE_CHUNK_BYTES);
-        const documentFiles = getDocumentFilesCapability();
-        const preloadStartedAt = performance.now();
-        logPdfRenderTrace('pdf-document-range-preload-start', {
-            version,
-            sourceKind: 'path',
-            path: src.path,
-            declaredSize: length,
-        });
-        const [initialData, tailData] = (await Promise.race([
-            Promise.all([
-                documentFiles.readFileRange(src.path, 0, initialLength),
-                tailStart > initialLength ? documentFiles.readFileRange(src.path, tailStart, length - tailStart) : Promise.resolve(null),
-            ]),
-            cancelled.then(() => null),
-        ])) ?? [null, null];
-        if (!initialData) {
-            return null;
-        }
-        logPdfRenderTrace('pdf-document-range-preload-end', {
-            version,
-            sourceKind: 'path',
-            path: src.path,
-            declaredSize: length,
-            bytesRead: initialData.byteLength + (tailData?.byteLength ?? 0),
-            elapsedMs: performance.now() - preloadStartedAt,
-        });
-        if (version !== options.getRenderVersion()) {
-            return null;
-        }
-        const optionsStartedAt = performance.now();
-        const documentOptions = await Promise.race([getPdfjsDocumentOptions(), cancelled.then(() => null)]);
-        if (!documentOptions) {
-            return null;
-        }
-        logPdfRenderTrace('pdf-document-options-end', {
-            version,
-            sourceKind: 'path',
-            path: src.path,
-            elapsedMs: performance.now() - optionsStartedAt,
-        });
-        if (version !== options.getRenderVersion()) {
-            return null;
-        }
-        const pdfjsWithRangeTransport = pdfjsLib as typeof pdfjsLib & {PDFDataRangeTransport?: TPdfDataRangeTransportCtor};
-        const Transport = pdfjsWithRangeTransport.PDFDataRangeTransport;
-        if (!Transport) {
-            throw new Error('PDF.js range transport API is unavailable');
-        }
-        rangeTransport = new Transport(length, initialData, false);
-        const transport = rangeTransport;
-        const preloadedRanges: IPdfPreloadedRange[] = tailData
-            ? [
-                  {
-                      begin: tailStart,
-                      data: tailData,
-                  },
-              ]
-            : [];
-        const rangeFailure = createRangeReadFailureHandler();
-        attachRangeRequestHandler(transport, src, version, rangeFailure, preloadedRanges);
-        const startedAt = performance.now();
-        logPdfRenderTrace('pdf-document-get-document-submit', {
-            version,
-            sourceKind: 'path',
-            path: src.path,
-            declaredSize: length,
-        });
-        loadingTask = pdfjsLib.getDocument({
-            range: transport,
-            rangeChunkSize: RANGE_CHUNK_BYTES,
-            disableAutoFetch: true,
-            disableStream: true,
-            ...documentOptions,
-        });
-        const task = loadingTask;
-        const document = await Promise.race([task.promise, rangeFailure.rangeReadFailure, cancelled.then(() => null)]);
-        rangeFailure.complete();
-        if (!document) {
-            return null;
-        }
-        logPdfRenderTrace('pdf-document-get-document-resolve', {
-            version,
-            sourceKind: 'path',
-            path: src.path,
-            declaredSize: length,
-            numPages: document.numPages,
-            elapsedMs: performance.now() - startedAt,
-        });
-        return document;
-    }
-
-    async function openRevision(
-        src: TPdfSource,
-        version: number,
-        {controller, promise}: ReturnType<typeof createOpenCancellation>,
-        {path, revision}: IPdfRevisionSource,
-    ) {
         const {signal} = controller;
-        const files = getDocumentFilesCapability();
-        const openCompatibility = () => (src instanceof Blob ? openBlob(src, version, promise) : openPath(src, version, promise));
-        if (!files.getPdfViewerData) {
-            return openCompatibility();
-        }
+        pending = controller;
 
-        async function read(query: TPdfViewerQuery): Promise<TPdfViewerData> {
-            try {
-                return await awaitWithAbort(
-                    files.getPdfViewerData(path, {
-                        query,
-                        expectedDocumentRevisionToken: revision,
-                        signal,
-                    }),
+        async function load() {
+            // A snapshot stays readable across saves to its working copy. Only
+            // path sources need to fence each read against the current revision.
+            if (src instanceof Blob) {
+                const {loadBrowserPdfDocument} = await import('@app/platform/browser-api/public');
+                return loadBrowserPdfDocument(src, {
                     signal,
-                );
-            } catch (error) {
-                if (signal.aborted || isStaleRevisionError(error)) {
+                    onRangeReadFailure: (error) => options.onRangeReadFailure(error, version),
+                });
+            }
+            const files = getDocumentFilesCapability();
+            const {path} = src;
+            const revision = pinned ?? (await awaitWithAbort(files.getDocumentRevision(path), signal)).token;
+            signal.throwIfAborted();
+            async function observe<T>(result: Promise<T>, active: AbortSignal) {
+                try {
+                    return await awaitWithAbort(result, active);
+                } catch (error) {
+                    if (!active.aborted && isStaleRevisionError(error)) {
+                        options.onRangeReadFailure(error, version);
+                        controller.abort(error);
+                    }
                     throw error;
                 }
-                // Recovery-mode PDFs and formats the range parser cannot yet open.
-                return {kind: 'unsupported'};
             }
+            return openPdfEngineDocument({
+                controller,
+                read: (query) =>
+                    observe(
+                        files.getPdfViewerData(path, {
+                            query,
+                            expectedDocumentRevisionToken: revision,
+                            signal,
+                        }),
+                        signal,
+                    ),
+                readTile: (request, active) =>
+                    observe(
+                        files.getPdfPageImage(path, {
+                            request,
+                            expectedDocumentRevisionToken: revision,
+                            signal: active,
+                        }),
+                        active,
+                    ),
+            });
         }
 
         try {
-            const info = await read({kind: 'document'});
+            const document = await load();
             if (version !== options.getRenderVersion() || signal.aborted) {
+                await document.loadingTask.destroy();
                 return null;
             }
-            if (info.kind !== 'document') {
-                return openCompatibility();
-            }
-            logPdfRenderTrace('pdf-document-engine-open', {version, numPages: info.pageCount});
-            return createPdfEngineDocument({
-                info,
-                controller,
-                read,
-                async openCompatibilityDocument() {
-                    // An in-place rewrite can advance the path after open. Never
-                    // combine that newer file with this document's page handles.
-                    async function checkRevision() {
-                        signal.throwIfAborted();
-                        if (!(src instanceof Blob)) {
-                            const current = await awaitWithAbort(files.getDocumentRevision(path), signal);
-                            if (current.token !== revision) {
-                                throw createStaleRevisionError({
-                                    documentRef: path,
-                                    expectedRevision: revision,
-                                    actualRevision: current.token,
-                                });
-                            }
-                        }
-                        if (version !== options.getRenderVersion()) {
-                            throw createStalePdfDocumentError('The document has been superseded');
-                        }
-                    }
-                    await checkRevision();
-                    const document = await openCompatibility();
-                    if (!document) {
-                        throw createStalePdfDocumentError('The document was closed during loading');
-                    }
-                    try {
-                        await checkRevision();
-                        if (document.numPages !== info.pageCount) {
-                            throw new RangeError('Inconsistent PDF page count');
-                        }
-                        return document;
-                    } catch (error) {
-                        await document.loadingTask.destroy();
-                        throw error;
-                    }
-                },
-            });
+            logPdfRenderTrace('pdf-document-engine-open', {version, numPages: document.numPages});
+            return document;
         } catch (error) {
-            if (signal.aborted) {
+            if (pending !== controller || version !== options.getRenderVersion()) {
                 return null;
             }
+            controller.abort(error);
             throw error;
+        } finally {
+            if (pending === controller) {
+                pending = undefined;
+            }
         }
     }
-
-    return {
-        setLifecycleKey(lifecycleKey: string) {
-            loadingTaskLifecycleKey = lifecycleKey;
-        },
-        open(src: TPdfSource, version: number, source?: IPdfRevisionSource): Promise<IPdfDocument | null> {
-            if (version !== options.getRenderVersion()) {
-                return Promise.resolve(null);
-            }
-            const blobSizeError = src instanceof Blob ? getBlobSizeError(src) : null;
-            if (blobSizeError) {
-                return Promise.reject(blobSizeError);
-            }
-            supersedeActiveOpen();
-            const cancellation = createOpenCancellation();
-            const request = source
-                ? openRevision(src, version, cancellation, source)
-                : src instanceof Blob
-                  ? openBlob(src, version, cancellation.promise)
-                  : openPath(src, version, cancellation.promise);
-            return request.finally(() => {
-                if (cancelPendingOpen === cancellation.resolve) {
-                    cancelPendingOpen = null;
-                }
-            });
-        },
-        cancelPendingOpen() {
-            cancelPendingOpen?.();
-            cancelPendingOpen = null;
-        },
-        abortTransport,
-        destroyLoadingTask,
-        revokeObjectUrl,
-        clearLoadingTaskHandle() {
-            loadingTask = null;
-        },
-    };
+    return {open, cancelPendingOpen};
 }
 
 /**

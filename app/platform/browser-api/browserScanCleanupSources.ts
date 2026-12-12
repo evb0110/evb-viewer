@@ -6,7 +6,7 @@ import {reduceScanCleanupRasterRows, type IScanCleanupRasterRow} from '@evb/scan
 import type {IDetectedPageRaster, IPdfPageSize} from '@evb/scan-cleanup/core/types';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
 import {BROWSER_DOCUMENT_FULL_READ_TOO_LARGE, BrowserDocumentReadError} from '@app/platform/browser/browserDocumentReadError';
-import {loadBrowserPdfjsDocument} from '@app/platform/browser-api/loadBrowserPdfjsDocument';
+import {loadBrowserPdfDocument} from '@app/platform/browser-api/loadBrowserPdfDocument';
 import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import type {IBrowserScanCleanupSource} from '@app/platform/browser-api/browserScanCleanupJob';
 
@@ -75,7 +75,7 @@ export async function readBoundedRevisionBlobBytes(blob: Blob, maxBytes: number,
  * Opens one revision of a source: its page records, read in bounded page
  * windows via range-backed `inspectScanCleanupPdfFile` over the revision-pinned
  * Blob (never buffering the whole PDF into JS or WASM linear memory), and its
- * PDF.js document. The page-ops session that inspection parsed the revision
+ * viewer document. The page-ops session that inspection parsed the revision
  * under stays open for the revision's rasters until the source closes; a failed
  * open closes it at once.
  */
@@ -226,7 +226,7 @@ async function openSource(ref: string, revision: string, signal: AbortSignal): P
             throw new Error('Scan cleanup page geometry does not cover the document in page order');
         }
         signal.throwIfAborted();
-        const pdf = await loadBrowserPdfjsDocument(ref);
+        const pdf = await loadBrowserPdfDocument(ref);
         try {
             signal.throwIfAborted();
             await assertCurrent();

@@ -1117,16 +1117,16 @@ fn solve(mut matrix: Vec<Vec<f64>>) -> Option<Vec<f64>> {
         }
         matrix.swap(pivot, best);
         let divisor = matrix[pivot][pivot];
-        for column in pivot..=size {
-            matrix[pivot][column] /= divisor;
+        let (above, rest) = matrix.split_at_mut(pivot);
+        let (pivot_row, below) = rest.split_first_mut()?;
+        for value in &mut pivot_row[pivot..=size] {
+            *value /= divisor;
         }
-        for row in 0..size {
-            if row == pivot {
-                continue;
-            }
-            let factor = matrix[row][pivot];
-            for column in pivot..=size {
-                matrix[row][column] -= factor * matrix[pivot][column];
+        for row in above.iter_mut().chain(below) {
+            let factor = row[pivot];
+            for (value, &coefficient) in row[pivot..=size].iter_mut().zip(&pivot_row[pivot..=size])
+            {
+                *value -= factor * coefficient;
             }
         }
     }

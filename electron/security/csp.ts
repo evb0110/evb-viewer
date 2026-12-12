@@ -69,12 +69,10 @@ export function buildContentSecurityPolicy(isDev: boolean, options: IBuildConten
     const scriptSrcSources = isDev
         ? ["'self'", "'unsafe-inline'", "'wasm-unsafe-eval'"]
         : ["'self'", ...normalizeCspHashSources(options.inlineScriptHashes), "'wasm-unsafe-eval'"];
-    // 'wasm-unsafe-eval' is required in production too: pdf.js's renderer WebWorker compiles
-    // bundled WASM (jbig2, openjpeg, qcms) on demand for PDFs containing
-    // JBIG2/JPEG2000-encoded images or ICC color profiles. Without this directive
-    // those PDFs silently fail to render those streams.
+    // Renderer workers compile the bundled Rust PDF and image modules
+    // on demand in production as well as development.
     const scriptSrc = `script-src ${scriptSrcSources.join(' ')}`;
-    // Vue/PDF.js render geometry through inline style attributes and Electron preload injects a small style tag.
+    // Vue and the PDF layers set geometry through inline style attributes and Electron preload injects a small style tag.
     const styleSrc = "style-src 'self' 'unsafe-inline'";
 
     return [

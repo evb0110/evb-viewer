@@ -5,10 +5,10 @@ use crate::split_pages::PdfMatrix;
 
 #[path = "print_appearances.rs"]
 mod appearances;
-use appearances::annotation_normal_appearance;
 #[cfg(test)]
 pub(super) use appearances::write_print_appearances_path;
 pub(crate) use appearances::write_print_appearances_to_source;
+use appearances::{annotation_normal_appearance, normal_appearance_object};
 pub(super) use appearances::{materialize_print_appearances_for_layout, PrintFonts};
 
 /// Standard ISO 32000-1 Table 169 subtypes plus ISO 32000-2 subtypes the
@@ -216,6 +216,14 @@ fn no_rotate_matrix(rect: PdfRect, page_rotation: i64) -> Option<[f64; 6]> {
     }
 }
 
+pub(super) struct AppearancePage<'a> {
+    pub(super) page_id: ObjectId,
+    pub(super) page_number: u32,
+    pub(super) visible_box: PdfRect,
+    pub(super) rotation: i64,
+    pub(super) source_streams: Option<&'a HashMap<ObjectId, (u64, u64)>>,
+}
+
 /// Draws the normal appearance of every printable, visible, OC-visible
 /// annotation on `placed_page` directly into the sheet content above the page
 /// Form's `Do`, inside a saved graphics state clipped to the page's visible
@@ -223,7 +231,7 @@ fn no_rotate_matrix(rect: PdfRect, page_rotation: i64) -> Option<[f64; 6]> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn flatten_printable_annotations_on_sheet(
     document: &mut Document,
-    placed_page: &PlacedPage,
+    placed_page: &AppearancePage<'_>,
     page_to_sheet: PdfMatrix,
     oc_context: &PrintOcContext,
     xobjects: &mut Dictionary,
@@ -266,8 +274,17 @@ pub(super) fn flatten_printable_annotations_on_sheet(
             );
             continue;
         };
-        // Intentional empty normal appearance draws nothing and does not warn.
-        if appearance.content.is_empty() {
+        let backed = placed_page.source_streams.and_then(|streams| {
+            let reference = normal_appearance_object(document, &annotation)?
+                .as_reference()
+                .ok()?;
+            streams
+                .get(&reference)
+                .filter(|(_, len)| *len > 0)
+                .map(|_| reference)
+        });
+        // In a sparse source a stream with an unread body is not an empty appearance.
+        if appearance.content.is_empty() && backed.is_none() {
             continue;
         }
         let Some(rect) = read_annotation_rect(document, &annotation) else {
@@ -356,7 +373,8 @@ pub(super) fn flatten_printable_annotations_on_sheet(
         }
 
         let appearance_name = unused_resource_name(xobjects, "PrintAnnot");
-        xobjects.set(appearance_name.clone(), document.add_object(appearance));
+        let form_id = backed.unwrap_or_else(|| document.add_object(appearance));
+        xobjects.set(appearance_name.clone(), form_id);
         let graphics_state = match annotation_graphics_state(document, &annotation) {
             Some(state) => {
                 let name = unused_resource_name(graphics_states, "PrintAnnot");

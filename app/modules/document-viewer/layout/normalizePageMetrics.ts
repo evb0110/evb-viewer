@@ -40,7 +40,7 @@ const EXPLICIT_SPARSE_PAGE_METRICS = Symbol('explicitSparsePageMetrics');
 /**
  * Marks a raw page-metrics array as explicitly sparse so normalization and
  * layout stay on the sparse path even when `totalPages <= PDF_PAGE_METRICS_DENSE_LIMIT`
- * (for example, low-tier PDF.js fallback opens above the low-tier eager cutoff).
+ * (for example, when opening a large file on a low-memory device).
  */
 export function markSparsePageMetrics<T extends IPdfPageMetric[]>(pageMetrics: T): T {
     if (!isExplicitSparsePageMetrics(pageMetrics)) {

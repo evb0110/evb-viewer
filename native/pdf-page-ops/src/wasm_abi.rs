@@ -90,6 +90,7 @@ abi! {
         // engine wrote to the host's sink and verified there; for a save,
         // followed by its identity bindings as JSON.
         RESPONSE_WRITTEN: u32 = 11;
+        RESPONSE_VIEWER_SLICE: u32 = 12;
     }
     operations {
         // The five page-structure edits use FILE_REQUEST_HEADER framing.
@@ -259,6 +260,8 @@ abi! {
         OP_DECODE_PAGE_IMAGE_FILE = 53 => "decodePageImageFile";
         // One range-backed source, no page array, JSON query in the tail.
         OP_READ_VIEWER_DATA = 54 => "readViewerData";
+        // One range-backed page, with optional appearance selection. Answers RESPONSE_VIEWER_SLICE.
+        OP_READ_VIEWER_SLICE = 55 => "readViewerSlice";
     }
     layouts {
         REQUEST_HEADER: RequestHeader {
@@ -374,6 +377,7 @@ fn generated_wire_schema() -> String {
         is_encrypted: false,
         is_tagged: false,
         has_acro_form: false,
+        has_acro_form_fields: None,
         has_xfa: false,
         needs_rendering: None,
         pdfa_level: None,
@@ -387,6 +391,7 @@ fn generated_wire_schema() -> String {
             "isEncrypted",
             "isTagged",
             "hasAcroForm",
+            "hasAcroFormFields",
             "hasXfa",
             "needsRendering",
             "pdfaLevel",
@@ -394,6 +399,7 @@ fn generated_wire_schema() -> String {
         ],
         "PdfConformanceFacts",
     );
+    assert!(conformance_json["hasAcroFormFields"].is_null());
     assert!(conformance_json["needsRendering"].is_null());
     assert!(conformance_json["pdfaLevel"].is_null());
     assert_eq!(conformance_json["pdfaMetadataReason"], "absent");
@@ -589,6 +595,7 @@ fn generated_wire_schema() -> String {
          \x20   isEncrypted: boolean;\n\
          \x20   isTagged: boolean;\n\
          \x20   hasAcroForm: boolean;\n\
+         \x20   hasAcroFormFields: boolean | null;\n\
          \x20   hasXfa: boolean;\n\
          \x20   needsRendering: boolean | null;\n\
          \x20   pdfaLevel: string | null;\n\
@@ -891,6 +898,12 @@ pub(crate) fn page_op_output_limit() -> Box<dyn std::error::Error> {
     ))
 }
 
+fn write_bytes_header(header: &mut [u8], kind: u32, data_len: u32) {
+    header[BYTES_HEADER.kind..BYTES_HEADER.kind + U32_BYTES].copy_from_slice(&kind.to_le_bytes());
+    header[BYTES_HEADER.data_length..BYTES_HEADER.data_length + U32_BYTES]
+        .copy_from_slice(&data_len.to_le_bytes());
+}
+
 pub(crate) fn encode_bytes(kind: u32, bytes: Vec<u8>) -> Result<Vec<u8>> {
     let data_len = u32::try_from(bytes.len()).map_err(|_| page_op_output_limit())?;
     let framed_len = BYTES_HEADER
@@ -902,9 +915,22 @@ pub(crate) fn encode_bytes(kind: u32, bytes: Vec<u8>) -> Result<Vec<u8>> {
     }
     let mut output = Vec::with_capacity(framed_len);
     output.resize(BYTES_HEADER.bytes, 0);
-    output[BYTES_HEADER.kind..BYTES_HEADER.kind + U32_BYTES].copy_from_slice(&kind.to_le_bytes());
-    output[BYTES_HEADER.data_length..BYTES_HEADER.data_length + U32_BYTES]
-        .copy_from_slice(&data_len.to_le_bytes());
+    write_bytes_header(&mut output, kind, data_len);
     output.extend_from_slice(&bytes);
     Ok(output)
+}
+
+/// Fills an already-reserved leading `BYTES_HEADER` in place without allocating
+/// or copying the payload buffer.
+pub(crate) fn finish_framed_bytes(kind: u32, mut framed: Vec<u8>) -> Result<Vec<u8>> {
+    let payload_len = framed
+        .len()
+        .checked_sub(BYTES_HEADER.bytes)
+        .ok_or_else(page_op_output_limit)?;
+    let data_len = u32::try_from(payload_len).map_err(|_| page_op_output_limit())?;
+    if framed.len() > MAX_BUFFER_BYTES {
+        return Err(page_op_output_limit());
+    }
+    write_bytes_header(&mut framed, kind, data_len);
+    Ok(framed)
 }

@@ -9,10 +9,13 @@ use super::*;
 use lopdf::xref::{Xref, XrefType};
 use std::{io, rc::Rc};
 
+mod range_cache;
 mod viewer;
 
+pub(crate) use range_cache::RangeCacheSource;
 pub(crate) use viewer::{
-    has_annotations, load_viewer_page_source, read_viewer_data, viewer_page_needs_appearance,
+    has_annotations, load_viewer_image_source, load_viewer_page_source, read_viewer_data,
+    read_viewer_slice_with_prefix, viewer_page_needs_appearance,
 };
 
 /// The largest object, cross-reference section or object stream read whole.
@@ -36,6 +39,12 @@ const TAIL_BYTES: usize = 64 * 1024;
 pub(crate) trait ByteSource {
     fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()>;
     fn copy_range(&self, offset: u64, len: u64, output: &mut impl Write) -> io::Result<()>;
+
+    /// Returns already-cached contiguous bytes starting at `offset` (up to
+    /// `max_len`) without performing any host read, or `None` if uncached.
+    fn cached_prefix(&self, _offset: u64, _max_len: usize) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 impl<T: ByteSource + ?Sized> ByteSource for &T {
@@ -45,6 +54,10 @@ impl<T: ByteSource + ?Sized> ByteSource for &T {
 
     fn copy_range(&self, offset: u64, len: u64, output: &mut impl Write) -> io::Result<()> {
         (**self).copy_range(offset, len, output)
+    }
+
+    fn cached_prefix(&self, offset: u64, max_len: usize) -> Option<Vec<u8>> {
+        (**self).cached_prefix(offset, max_len)
     }
 }
 
@@ -1871,7 +1884,11 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
                     };
                     self.load_dict_keys_shallow(
                         &state_dict,
-                        &[b"CA", b"ca", b"BM", b"TR", b"TR2", b"OP", b"op", b"AIS"],
+                        &[
+                            b"Type", b"LW", b"LC", b"LJ", b"ML", b"D", b"RI", b"FL", b"CA", b"ca",
+                            b"BM", b"TR", b"TR2", b"BG", b"BG2", b"UCR", b"UCR2", b"HT", b"OP",
+                            b"op", b"OPM", b"AIS", b"SA", b"TK", b"SM",
+                        ],
                     )?;
                     if let Ok(smask) = state_dict.get(b"SMask").cloned() {
                         if let Some(Object::Dictionary(smask_dict)) =
@@ -2845,6 +2862,18 @@ fn is_parse_error(error: &(dyn Error + 'static)) -> bool {
         .is_some_and(|n| matches!(n.code, NativeErrorCode::InvalidRequest))
 }
 
+fn map_parse_at_error(offset: u64, error: ParseFailure) -> Box<dyn Error> {
+    match error {
+        Crowded => too_many_elements(format!("at offset {offset}")),
+        TooManyObjects => object_ceiling_error(),
+        DuplicateKey(key) => corrupt(format!(
+            "PDF object at offset {offset} has duplicate dictionary key /{key}"
+        )),
+        MalformedObject => malformed_object(format!("PDF object at offset {offset} is malformed")),
+        _ => corrupt(format!("PDF object at offset {offset} is malformed")),
+    }
+}
+
 struct Reader<'a, S: ?Sized> {
     bytes: &'a S,
     len: u64,
@@ -2901,6 +2930,26 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
             .filter(|start| *start < self.len)
             .ok_or_else(|| corrupt(format!("PDF offset {offset} is outside the file")))?;
         let mut window = FIRST_WINDOW_BYTES;
+        let available = usize::try_from(self.len - start)
+            .unwrap_or(usize::MAX)
+            .min(FIRST_WINDOW_BYTES);
+        if let Some(cached) = self.bytes.cached_prefix(start, available) {
+            let truncated = (cached.len() as u64) < self.len - start;
+            match parse(&mut Cursor {
+                bytes: &cached,
+                strict: self.strict,
+                track_reals: self.track_reals,
+                ..Cursor::default()
+            }) {
+                Ok(value) => return Ok(value),
+                Err(Incomplete) if truncated => {
+                    if cached.len() >= FIRST_WINDOW_BYTES {
+                        window = window.saturating_mul(8).min(MAX_OBJECT_BYTES);
+                    }
+                }
+                Err(other) => return Err(map_parse_at_error(offset, other)),
+            }
+        }
         loop {
             let bytes = Self::read(self.bytes, self.len, start, window)?;
             let truncated = (bytes.len() as u64) < self.len - start;
@@ -2922,23 +2971,7 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
                     ),
                     ))
                 }
-                Err(Crowded) => return Err(too_many_elements(format!("at offset {offset}"))),
-                Err(TooManyObjects) => return Err(object_ceiling_error()),
-                Err(DuplicateKey(key)) => {
-                    return Err(corrupt(format!(
-                        "PDF object at offset {offset} has duplicate dictionary key /{key}"
-                    )))
-                }
-                Err(MalformedObject) => {
-                    return Err(malformed_object(format!(
-                        "PDF object at offset {offset} is malformed"
-                    )))
-                }
-                Err(_) => {
-                    return Err(corrupt(format!(
-                        "PDF object at offset {offset} is malformed"
-                    )))
-                }
+                Err(other) => return Err(map_parse_at_error(offset, other)),
             }
         }
     }

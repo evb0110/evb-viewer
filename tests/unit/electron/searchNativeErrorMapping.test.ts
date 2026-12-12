@@ -94,7 +94,7 @@ const fake = vi.hoisted(() => ({
     }>,
     visibilityStarted: null as (() => void) | null,
     visibilityRelease: null as Promise<void> | null,
-    pdfjsPages: [] as number[],
+    extractedPages: [] as number[],
     pdfjsRelease: null as Promise<void> | null,
     indexCommand: null as Extract<TPdfSearchWorkerCommand, {op: 'index'}> | null,
     indexPages: [] as TDecodedPageRecord[],
@@ -373,10 +373,10 @@ vi.mock('@electron/utils/workerTask', async (importOriginal) => ({
                 const emittedPages = batchLimit !== null && batchLimit < pages.length ? pages.slice(0, batchLimit) : pages;
                 const nextPage = batchLimit !== null && batchLimit < pages.length ? pages[batchLimit] : undefined;
                 for (const pageNumber of emittedPages) {
-                    fake.pdfjsPages.push(pageNumber);
+                    fake.extractedPages.push(pageNumber);
                     writer.writeRecord({
                         pageNumber,
-                        text: fake.pageTexts.get(pageNumber) ?? `pdfjs page ${pageNumber}`,
+                        text: fake.pageTexts.get(pageNumber) ?? `worker page ${pageNumber}`,
                     });
                     options.onProgressMessage?.({
                         type: 'progress',
@@ -472,7 +472,7 @@ afterEach(() => {
     fake.visibilityCalls = [];
     fake.visibilityStarted = null;
     fake.visibilityRelease = null;
-    fake.pdfjsPages = [];
+    fake.extractedPages = [];
     fake.pdfjsRelease = null;
     fake.indexCommand = null;
     fake.indexPages = [];
@@ -535,8 +535,8 @@ describe('native search error mapping', () => {
 
 describe('search index text budget', () => {
     it('S5: preserves decoded EVB OCR text and layout via shared admission while reading undecoded pages in PDF.js and enforces maxPageBytes on decoded lines', async () => {
-        fake.pageTexts.set(1, 'pdfjs fallback should not run for page 1');
-        fake.pageTexts.set(2, 'pdfjs page 2');
+        fake.pageTexts.set(1, 'worker fallback should not run for page 1');
+        fake.pageTexts.set(2, 'worker page 2');
         fake.evbOcrPages = new Map([[1, 'EVB decoded paragraph']]);
 
         const collected = [];
@@ -545,7 +545,7 @@ describe('search index text budget', () => {
         }
 
         // Only undecoded page 2 was sent to PDF.js; page 1 kept its EVB OCR text and layout.
-        expect(fake.pdfjsPages).toEqual([2]);
+        expect(fake.extractedPages).toEqual([2]);
         expect(collected).toEqual([
             {
                 pageNumber: 1,
@@ -561,12 +561,12 @@ describe('search index text budget', () => {
             },
             {
                 pageNumber: 2,
-                text: 'pdfjs page 2',
+                text: 'worker page 2',
             },
         ]);
 
         // Decoded pure-EVB OCR page exceeding maxPageBytes reports overBudget via shared owner and stops extraction.
-        fake.pdfjsPages = [];
+        fake.extractedPages = [];
         const capped = [];
         for await (const page of streamPdfPageTexts(join(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'), {
             maxPageBytes: 4,
@@ -574,7 +574,7 @@ describe('search index text budget', () => {
             capped.push(page);
         }
         expect(capped).toEqual([{pageNumber: 1, text: '', overBudget: true}]);
-        expect(fake.pdfjsPages).toEqual([]);
+        expect(fake.extractedPages).toEqual([]);
     });
 
     it('treats worker OOM as an extraction failure that invalidates partial index and catalog output instead of returning empty text', async () => {
@@ -827,7 +827,7 @@ describe('PDF.js admission and producer cancellation (native-seam test)', () => 
         expect(await observed).toBe(reason);
         await pages.return(undefined);
         blocker.release();
-        expect(fake.pdfjsPages).toEqual([]);
+        expect(fake.extractedPages).toEqual([]);
         expect(broker.getSnapshot()).toMatchObject({
             active: 0,
             queued: 0,

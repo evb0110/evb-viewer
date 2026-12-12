@@ -356,7 +356,7 @@ function identityWithPdfRef(identity: IAnnotationIdentity, pdfRef: string | unde
 
 /**
  * Native shape creation reports the managed stable key because the new PDF
- * object has no PDF.js reference yet. Keep the store's canonical id as the
+ * object has no PDF object reference yet. Keep the store's canonical id as the
  * owner while accepting that writer-facing alias during acknowledgement.
  */
 function nativeBindingAliasesForEntity(entity: AnnotationEntity): readonly string[] {

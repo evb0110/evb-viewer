@@ -841,9 +841,6 @@
     --app-pdf-annotation-editor-margin: 1px auto -3px;
     --app-pdf-annotation-handle-size: 6px;
     --app-pdf-annotation-handle-radius: 2px;
-    --app-pdfjs-signature-control-radius: 8px;
-    --app-pdfjs-signature-control-padding: 8px 10px;
-    --app-pdfjs-editor-icon-size: 16px;
 
     /* File-type badge palette (for FileTypeIcon) */
     --app-file-icon-pdf-fill: oklch(98% 0.012 30);
@@ -951,17 +948,6 @@
     --app-scrollbar-track: transparent;
     --app-scrollbar-thumb: color-mix(in oklab, var(--ui-border) 55%, var(--ui-text-muted) 45%);
     --app-scrollbar-thumb-hover: color-mix(in oklab, var(--ui-border) 35%, var(--ui-text-muted) 65%);
-    --pdfjs-comment-edit-icon: url('/pdfjs/comment-editButton.svg');
-    --pdfjs-comment-popup-edit-icon: url('/pdfjs/comment-popup-editButton.svg');
-    --pdfjs-comment-close-icon: url('/pdfjs/comment-closeButton.svg');
-    --pdfjs-highlight-icon: url('/pdfjs/toolbarButton-editorHighlight.svg');
-    --pdfjs-delete-icon: url('/pdfjs/editor-toolbar-delete.svg');
-    --comment-edit-button-icon: var(--pdfjs-comment-edit-icon);
-    --comment-popup-edit-button-icon: var(--pdfjs-comment-popup-edit-icon);
-    --comment-popup-delete-button-icon: var(--pdfjs-delete-icon);
-    --comment-close-button-icon: var(--pdfjs-comment-close-icon);
-    --editor-toolbar-highlight-image: var(--pdfjs-highlight-icon);
-    --editor-toolbar-delete-image: var(--pdfjs-delete-icon);
 }
 
 .settings-locale-select-content {

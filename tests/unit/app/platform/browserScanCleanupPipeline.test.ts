@@ -710,8 +710,8 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
                 },
             ],
         });
-        const pdfMod = await import('@app/platform/browser-api/loadBrowserPdfjsDocument');
-        vi.spyOn(pdfMod, 'loadBrowserPdfjsDocument').mockResolvedValue(
+        const pdfMod = await import('@app/platform/browser-api/loadBrowserPdfDocument');
+        vi.spyOn(pdfMod, 'loadBrowserPdfDocument').mockResolvedValue(
             cast({
                 loadingTask: {destroy: vi.fn(async () => undefined)},
             }),
@@ -779,8 +779,8 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
                   }
                 : {pageCount: 0, pages: []},
         );
-        const pdfMod = await import('@app/platform/browser-api/loadBrowserPdfjsDocument');
-        vi.spyOn(pdfMod, 'loadBrowserPdfjsDocument').mockResolvedValue(cast({loadingTask: {destroy: vi.fn(async () => undefined)}}));
+        const pdfMod = await import('@app/platform/browser-api/loadBrowserPdfDocument');
+        vi.spyOn(pdfMod, 'loadBrowserPdfDocument').mockResolvedValue(cast({loadingTask: {destroy: vi.fn(async () => undefined)}}));
 
         const firstBorrow = borrowBrowserScanCleanupSource(ref, firstToken);
         const secondBorrow = borrowBrowserScanCleanupSource(ref, secondToken);
@@ -892,8 +892,8 @@ describe('stale OPFS Blob refresh on NotReadableError', () => {
             })
             .mockResolvedValueOnce({pageCount: 0, pages: []});
 
-        const pdfMod = await import('@app/platform/browser-api/loadBrowserPdfjsDocument');
-        vi.spyOn(pdfMod, 'loadBrowserPdfjsDocument').mockResolvedValue(
+        const pdfMod = await import('@app/platform/browser-api/loadBrowserPdfDocument');
+        vi.spyOn(pdfMod, 'loadBrowserPdfDocument').mockResolvedValue(
             cast({
                 loadingTask: {destroy: vi.fn(async () => undefined)},
             }),

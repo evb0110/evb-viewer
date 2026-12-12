@@ -6,7 +6,14 @@ import {
     type IAppendExtentManifest,
     type IExtentSegment,
 } from './pdfAppendExtents';
-import {loadVerifiedWasmModule, readWasmFileIdentity, resolvePackagedOrDevWasmPath} from './verifiedWasmLoader';
+import {
+    loadVerifiedWasmModule,
+    loadVerifiedWasmModuleSync,
+    readExpectedDesktopWasmSha256,
+    readWasmFileIdentity,
+    readWasmFileIdentitySync,
+    resolvePackagedOrDevWasmPath,
+} from './verifiedWasmLoader';
 import {execFileSync} from 'node:child_process';
 import * as v from 'valibot';
 import {assertNever} from '@contracts/assertNever';
@@ -37,7 +44,9 @@ import {
     PDF_PAGE_IMAGE_MAX_PIXELS,
     PDF_PAGE_IMAGE_REPORT_SCHEMA,
     PDF_PAGE_IMAGE_REQUEST_SCHEMA,
+    PDF_VIEWER_SLICE_MAX_BYTES,
     type TPdfPageImageRequest,
+    type TPdfPageTileRequest,
 } from '@contracts/pdfPageImage';
 import {
     PDF_VIEWER_DATA_MAX_JSON_BYTES,
@@ -100,6 +109,7 @@ import {admitNativeWasmTool, type INativeWasmStandardExports} from '@contracts/a
 import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
 import {NATIVE_ERROR_ENVELOPE_SCHEMA, type INativeErrorEnvelope, type TNativeErrorCode} from '@contracts/nativeErrors';
 import {decodeSerializableErrorEnvelope} from '@contracts/serializableError';
+import {decodePdfViewerSliceResponse, encodePdfViewerSliceOptions, renderPdfPageTile} from '@wasm-runtime/pdfPageTile';
 import type {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 
 /** The stdout/stderr/exit shape the qpdf runner and the retired PageOps CLI report. */
@@ -119,6 +129,7 @@ export const MAX_SIDECAR_BYTES = 256 * MIB;
 export const PDF_PAGE_DISPLAY_LIST_MAX_RESPONSE_BYTES = PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES + BYTES_HEADER.bytes;
 export const PDF_PAGE_IMAGE_MAX_RESPONSE_BYTES = PDF_PAGE_IMAGE_MAX_REPORT_BYTES + WRITTEN_HEADER.bytes;
 export const PDF_VIEWER_DATA_MAX_RESPONSE_BYTES = PDF_VIEWER_DATA_MAX_JSON_BYTES + BYTES_HEADER.bytes;
+export const PDF_VIEWER_SLICE_MAX_RESPONSE_BYTES = PDF_VIEWER_SLICE_MAX_BYTES + BYTES_HEADER.bytes;
 const MAX_OPEN_EXTRA_SOURCE_FDS = 16;
 const MAX_U32 = 0xffff_ffff;
 const CONFORMANCE_FLAG_STRICT = 1 << 0;
@@ -132,6 +143,7 @@ const textDecoder = new TextDecoder();
 const requestMagicBytes = textEncoder.encode(REQUEST_MAGIC);
 
 export const PDF_PAGE_OPS_WASM_FILE_NAME = 'evb-pdf-page-ops.wasm';
+export const PDF_TILE_WASM_FILE_NAME = 'evb-pdf-tile.wasm';
 
 export function isPdfPageOpsWasmPath(command: string) {
     return basename(command).toLowerCase() === PDF_PAGE_OPS_WASM_FILE_NAME;
@@ -2123,6 +2135,9 @@ function withHostFiles<T>(
                 unlinkBestEffortSync(sink.path);
             }
         } else {
+            if (!sink && source0Witness && source0Path) {
+                assertFileWitnessUnchanged(source0Path, source0Witness, 'Input PDF');
+            }
             committed = true;
         }
         return result;
@@ -2463,6 +2478,10 @@ export interface IDesktopPageOpsHostOptions {
     appendExtents?: IDesktopPageOpsAppendExtents;
     /** Worker dispatch reports replay readiness to the task owner. */
     deferAppendReplay?: boolean;
+    /** Preloaded `evb-pdf-tile.wasm` module supplied by the worker or caller for page tile renders. */
+    tileWasmModule?: WebAssembly.Module;
+    /** Optional path to `evb-pdf-tile.wasm` when `tileWasmModule` is not preloaded. */
+    tileWasmPath?: string;
 }
 
 /** The private pilot request of one Optimize append pass. */
@@ -2852,6 +2871,123 @@ function readExactPrivateFileSync(filePath: string, expectedByteLength: number, 
     }
 }
 
+function writeExclusivePrivateFileSync(filePath: string, bytes: Uint8Array, label: string): void {
+    const noFollow = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+    const fd = openSync(filePath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR | noFollow, 0o600);
+    let open = true;
+    try {
+        if (!writeExactSync(fd, bytes, 0, null)) {
+            throw new PdfPageOpsNativeError('io', `Short write while staging ${label}: ${filePath}`);
+        }
+        closeSync(fd);
+        open = false;
+        const st = lstatSync(filePath);
+        if (st.isSymbolicLink() || !st.isFile() || st.size !== bytes.byteLength) {
+            throw new PdfPageOpsNativeError('io', `${label} staged file size did not match expected byte length`);
+        }
+    } catch (error) {
+        if (open) {
+            try {
+                closeSync(fd);
+            } catch {
+                // Best-effort close on unwind.
+            }
+        }
+        unlinkBestEffortSync(filePath);
+        throw error;
+    }
+}
+
+function runReadViewerSlice(
+    runner: IPdfPageOpsWasmRunner,
+    inputPath: string,
+    request: TPdfPageTileRequest,
+    host: IDesktopPageOpsHostOptions,
+): Uint8Array {
+    const maxSliceBytes = resolveBoundedJsonMaxBytes(host, PDF_VIEWER_SLICE_MAX_BYTES);
+    const maxOutputBytes = maxSliceBytes + BYTES_HEADER.bytes;
+    const tail = encodePdfViewerSliceOptions(request);
+    return withHostFiles(
+        {
+            sourcePaths: [inputPath],
+            verifyWitness: true,
+        },
+        (io) => {
+            const rawResponse = runner.runFileRequest(
+                encodeFileRequest({
+                    operation: OPERATION_CODES.readViewerSlice,
+                    sourceCount: 1,
+                    afterPage: 0,
+                    pages: [request.pageNumber],
+                    tail,
+                }),
+                io,
+                {maxOutputBytes},
+            );
+            if (rawResponse.byteLength > maxOutputBytes) {
+                throw new PdfPageOpsNativeError(
+                    'too-large',
+                    `evb-pdf-page-ops read-viewer-slice response exceeded ${maxOutputBytes} bytes`,
+                );
+            }
+            let slice: Uint8Array;
+            try {
+                slice = decodePdfViewerSliceResponse(rawResponse);
+            } catch (error) {
+                throw new PdfPageOpsNativeError(
+                    'invalid-request',
+                    error instanceof Error ? error.message : 'evb-pdf-page-ops returned an invalid viewer slice response',
+                );
+            }
+            if (slice.byteLength === 0 || slice.byteLength > maxSliceBytes) {
+                throw new PdfPageOpsNativeError(
+                    slice.byteLength > maxSliceBytes ? 'too-large' : 'invalid-request',
+                    slice.byteLength > maxSliceBytes
+                        ? `evb-pdf-page-ops read-viewer-slice payload exceeded ${maxSliceBytes} bytes`
+                        : 'evb-pdf-page-ops read-viewer-slice returned an empty viewer slice',
+                );
+            }
+            return {result: slice, commitOutput: false};
+        },
+    );
+}
+
+function runRenderPageTile(
+    runner: IPdfPageOpsWasmRunner,
+    inputPath: string,
+    request: TPdfPageTileRequest,
+    expectedByteLength: number,
+    host: IDesktopPageOpsHostOptions,
+): Uint8Array<ArrayBuffer> {
+    const slice = runReadViewerSlice(runner, inputPath, request, host);
+    const tileModule = host.tileWasmModule ?? loadPdfTileWasmModuleSync({wasmPath: host.tileWasmPath});
+    const pixels = renderPdfPageTile(tileModule, slice, request);
+    if (!(pixels instanceof Uint8Array) || !(pixels.buffer instanceof ArrayBuffer) || pixels.byteLength !== expectedByteLength) {
+        throw new PdfPageOpsNativeError(
+            'native-failure',
+            `evb-pdf-tile returned ${pixels instanceof Uint8Array ? pixels.byteLength : 'non-binary'} bytes for expected ${expectedByteLength}-byte tile`,
+        );
+    }
+    return pixels;
+}
+
+function runRenderPageTileStaged(
+    runner: IPdfPageOpsWasmRunner,
+    inputPath: string,
+    request: TPdfPageTileRequest,
+    expectedByteLength: number,
+    host: IDesktopPageOpsHostOptions,
+    stagedOutputPath: string,
+): IStagedPageImageOutcome {
+    if (sameFileSync(inputPath, stagedOutputPath)) {
+        invalidRequest('Output path must not overwrite the input PDF');
+    }
+    assertNotSymlinkTarget(stagedOutputPath, 'Output path');
+    const pixels = runRenderPageTile(runner, inputPath, request, expectedByteLength, host);
+    writeExclusivePrivateFileSync(stagedOutputPath, pixels, 'decoded page tile');
+    return {written: true, byteLength: expectedByteLength};
+}
+
 function runDecodePageImageStaged(
     runner: IPdfPageOpsWasmRunner,
     request: TDesktopPageOpsRequest<'decodePageImage'>,
@@ -2864,6 +3000,9 @@ function runDecodePageImageStaged(
     }
     if (lstatExists(stagedOutputPath)) {
         invalidRequest(`decode-page-image staged output path already exists: ${stagedOutputPath}`);
+    }
+    if (!('resource' in validated)) {
+        return runRenderPageTileStaged(runner, request.inputPath, validated, expectedByteLength, host, stagedOutputPath);
     }
     const maxReportBytes =
         host.maxResponseBytes === undefined
@@ -3195,7 +3334,10 @@ function dispatchDesktopPageOpsRequest(
         }
 
         case 'decodePageImage': {
-            const {expectedByteLength} = parseDecodePageImageRequest(request.request);
+            const {request: validated, expectedByteLength} = parseDecodePageImageRequest(request.request);
+            if (!('resource' in validated)) {
+                return {pixels: runRenderPageTile(runner, request.inputPath, validated, expectedByteLength, host)};
+            }
             const tempDir = mkdtempSync(join(tmpdir(), 'evb-page-image-'));
             try {
                 if (process.platform !== 'win32') {
@@ -3718,5 +3860,91 @@ export async function loadPdfPageOpsWasmModule(
         throw new PdfPageOpsNativeError('native-failure', `${PDF_PAGE_OPS_WASM_FILE_NAME} was not found`);
     }
     const {module} = await loadVerifiedWasmModule({role: 'page-ops', filePath, expectedSha256, expectedFileIdentity: expectedIdentity});
+    return module;
+}
+
+export function resolvePdfTileWasmPath(
+    options: {
+        pageOpsWasmPath?: string | undefined;
+        currentDir?: string;
+        envOverridePath?: string;
+        isPackaged?: boolean;
+        resourcesPath?: string;
+    } = {},
+): string | null {
+    const siblingBase = options.pageOpsWasmPath?.trim();
+    if (siblingBase) {
+        return join(dirname(resolve(siblingBase)), PDF_TILE_WASM_FILE_NAME);
+    }
+    return resolvePackagedOrDevWasmPath({
+        ...options,
+        fileName: PDF_TILE_WASM_FILE_NAME,
+        currentDir: options.currentDir ?? __dirname,
+    });
+}
+
+export async function loadPdfTileWasmModule(
+    options: {
+        wasmPath?: string | undefined;
+        pageOpsWasmPath?: string | undefined;
+        expectedIdentity?: string | undefined;
+        expectedSha256?: string | undefined;
+    } = {},
+): Promise<WebAssembly.Module> {
+    const filePath = options.wasmPath ?? resolvePdfTileWasmPath({pageOpsWasmPath: options.pageOpsWasmPath});
+    if (!filePath) {
+        throw new PdfPageOpsNativeError('native-failure', `${PDF_TILE_WASM_FILE_NAME} was not found`);
+    }
+    const expectedSha256 = readExpectedDesktopWasmSha256('pdf-tile', {
+        explicit: options.expectedSha256,
+        stagedArtifactId: 'pdf-tile',
+    });
+    const {module} = await loadVerifiedWasmModule({
+        role: 'pdf-tile',
+        filePath,
+        expectedSha256,
+        expectedFileIdentity: options.expectedIdentity,
+    });
+    return module;
+}
+
+interface ICachedSyncTileModule {
+    identity: string;
+    sha256: string;
+    module: WebAssembly.Module;
+}
+
+const cachedSyncTileModules = new Map<string, ICachedSyncTileModule>();
+
+function loadPdfTileWasmModuleSync(
+    options: {
+        wasmPath?: string | undefined;
+        pageOpsWasmPath?: string | undefined;
+        expectedSha256?: string | undefined;
+    } = {},
+): WebAssembly.Module {
+    const filePath = options.wasmPath ?? resolvePdfTileWasmPath({pageOpsWasmPath: options.pageOpsWasmPath});
+    if (!filePath) {
+        throw new PdfPageOpsNativeError('native-failure', `${PDF_TILE_WASM_FILE_NAME} was not found`);
+    }
+    const resolvedPath = resolve(filePath);
+    const expectedSha256 = readExpectedDesktopWasmSha256('pdf-tile', {
+        explicit: options.expectedSha256,
+        stagedArtifactId: 'pdf-tile',
+    });
+    const identity = readWasmFileIdentitySync(resolvedPath);
+    const existing = identity === null ? undefined : cachedSyncTileModules.get(resolvedPath);
+    if (existing && existing.identity === identity && existing.sha256 === expectedSha256) {
+        return existing.module;
+    }
+    const {module, sha256} = loadVerifiedWasmModuleSync({
+        role: 'pdf-tile',
+        filePath: resolvedPath,
+        expectedSha256,
+        ...(identity === null ? {} : {expectedFileIdentity: identity}),
+    });
+    if (identity !== null) {
+        cachedSyncTileModules.set(resolvedPath, {identity, sha256, module});
+    }
     return module;
 }

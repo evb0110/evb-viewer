@@ -6,7 +6,7 @@ export const PDF_VIEWER_DATA_MAX_JSON_BYTES = 1024 * 1024;
 const finite = v.pipe(v.number(), v.finite());
 const pageNumber = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(0xffff_ffff));
 const pageIndex = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(0xffff_fffe));
-const reference = v.strictObject({
+export const PDF_VIEWER_REFERENCE_SCHEMA = v.strictObject({
     num: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(0xffff_ffff)),
     gen: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(65535)),
 });
@@ -15,10 +15,17 @@ export const PDF_VIEWER_QUERY_SCHEMA = v.variant('kind', [
     v.strictObject({kind: v.literal('document')}),
     v.strictObject({kind: v.literal('page'), pageNumber}),
     v.strictObject({kind: v.literal('labels')}),
-    v.strictObject({kind: v.literal('annotations'), pageNumber, intent: PDF_VIEWER_ANNOTATION_INTENT_SCHEMA}),
+    v.strictObject({
+        kind: v.literal('annotations'),
+        pageNumber,
+        intent: PDF_VIEWER_ANNOTATION_INTENT_SCHEMA,
+        includeLinkText: v.exactOptional(v.boolean()),
+    }),
     v.strictObject({kind: v.literal('structure'), pageNumber}),
+    v.strictObject({kind: v.literal('sourceDpi'), pageNumber}),
+    v.strictObject({kind: v.literal('stampSize'), pageNumber, ref: PDF_VIEWER_REFERENCE_SCHEMA}),
     v.strictObject({kind: v.literal('destination'), name: v.pipe(v.string(), v.maxLength(65535))}),
-    v.strictObject({kind: v.literal('pageIndex'), ref: reference}),
+    v.strictObject({kind: v.literal('pageIndex'), ref: PDF_VIEWER_REFERENCE_SCHEMA}),
     v.strictObject({
         kind: v.literal('text'),
         pageNumber,
@@ -61,7 +68,10 @@ export const PDF_VIEWER_TEXT_CONTENT_SCHEMA = v.strictObject({
 });
 
 const explicitDestination = v.tupleWithRest(
-    [v.union([reference, pageIndex]), v.strictObject({name: v.picklist(['XYZ', 'Fit', 'FitH', 'FitV', 'FitR', 'FitB', 'FitBH', 'FitBV'])})],
+    [
+        v.union([PDF_VIEWER_REFERENCE_SCHEMA, pageIndex]),
+        v.strictObject({name: v.picklist(['XYZ', 'Fit', 'FitH', 'FitV', 'FitR', 'FitB', 'FitBH', 'FitBV'])}),
+    ],
     v.nullable(finite),
 );
 
@@ -116,7 +126,7 @@ export const PDF_VIEWER_DATA_SCHEMA = v.variant('kind', [
     v.strictObject({
         kind: v.literal('page'),
         pageNumber,
-        ref: reference,
+        ref: PDF_VIEWER_REFERENCE_SCHEMA,
         view: v.strictTuple([finite, finite, finite, finite]),
         rotation: v.picklist([0, 90, 180, 270]),
         userUnit: v.pipe(finite, v.gtValue(0)),
@@ -125,6 +135,8 @@ export const PDF_VIEWER_DATA_SCHEMA = v.variant('kind', [
     }),
     PDF_VIEWER_ANNOTATIONS_SCHEMA,
     v.strictObject({kind: v.literal('structure'), tree: v.nullable(structureTree)}),
+    v.strictObject({kind: v.literal('sourceDpi'), dpi: v.nullable(v.pipe(finite, v.minValue(0)))}),
+    v.strictObject({kind: v.literal('stampSize'), width: pageNumber, height: pageNumber}),
     v.strictObject({kind: v.literal('labels'), labels: v.nullable(v.array(v.string()))}),
     v.strictObject({kind: v.literal('destination'), destination: v.nullable(explicitDestination)}),
     v.strictObject({kind: v.literal('pageIndex'), pageIndex: v.nullable(pageIndex)}),

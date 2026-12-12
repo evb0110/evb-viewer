@@ -13,7 +13,8 @@ import type {IPdfOptimizeProgress} from '@contracts/electronApiDocuments';
 import {createRequestId} from '@contracts/shared';
 import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {createCliPdfjsRenderers} from '@scripts/scanCleanupCliAdapters';
+import {readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import {createCliRustRenderers} from '@scripts/scanCleanupCliAdapters';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
 import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
 import {installPdfImageCombineTestLane} from '@tests/helpers/pdfImageCombineTestLane';
@@ -62,12 +63,18 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
     return {
         ...actual,
         openPdfRasterJob: async (options: {sourcePath: string; scratchRoot?: string}) => {
-            const renderers = createCliPdfjsRenderers(resolve('.'));
+            const renderers = createCliRustRenderers(resolve('.'));
             const stageDir = await mkdtemp(join(options.scratchRoot ?? state.tempRoot, 'opt-raster-mock-'));
             const dummyPaths = {pdftoppmBinary: 'pdf-raster-host', qpdfBinary: 'qpdf'};
             let counter = 0;
             return {
-                renderPage: async (req: {page: number; dpi: number; channels: 1 | 3; annotations: 'disable' | 'enable'}) => {
+                renderPage: async (req: {
+                    page: number;
+                    dpi: number;
+                    userUnit?: number;
+                    channels: 1 | 3;
+                    annotations: 'disable' | 'enable';
+                }) => {
                     counter += 1;
                     const ppmPath = join(stageDir, `page-${String(req.page)}-${String(counter)}.ppm`);
                     await renderers.renderPagePpm(
@@ -76,7 +83,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                         req.page,
                         options.sourcePath,
                         ppmPath,
-                        req.dpi,
+                        req.dpi * (req.userUnit ?? 1),
                         undefined,
                         undefined,
                         undefined,
@@ -108,8 +115,8 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                         await rm(ppmPath, {force: true});
                         return {outputPath: pgmPath, bytes: gray.byteLength, width, height, channels: 1 as const};
                     }
-                    const ppmStat = await stat(ppmPath);
-                    return {outputPath: ppmPath, bytes: ppmStat.size, width: 0, height: 0, channels: 3 as const};
+                    const [ppmStat, dims] = await Promise.all([stat(ppmPath), readPpmDimensions(ppmPath)]);
+                    return {outputPath: ppmPath, bytes: ppmStat.size, width: dims.width, height: dims.height, channels: 3 as const};
                 },
                 close: async (closeOptions?: {keepStagedOutputs?: boolean}) => {
                     await renderers.dispose();

@@ -1,3 +1,4 @@
+import {PDF_ANNOTATION_ELEMENT_ID_PREFIX} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import type {IPdfPage} from '@app/types/pdfDocument';
 
 export interface IPdfStructTreeAriaOptions {
@@ -45,7 +46,6 @@ export interface IPdfStructTreeNode {
 
 export type TPdfStructTreeChild = IPdfStructTreeNode | IPdfStructTreeContent;
 
-const ANNOTATION_ID_PREFIX = 'pdfjs_internal_id_';
 const MAX_STRUCT_TREE_DEPTH = 128;
 const MAX_STRUCT_TREE_NODES = 100_000;
 const MAX_TABLE_SPAN = 10_000;
@@ -408,11 +408,11 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
         if (direct) {
             return direct;
         }
-        if (annotationId.startsWith(ANNOTATION_ID_PREFIX)) {
-            const stripped = annotationId.slice(ANNOTATION_ID_PREFIX.length);
+        if (annotationId.startsWith(PDF_ANNOTATION_ELEMENT_ID_PREFIX)) {
+            const stripped = annotationId.slice(PDF_ANNOTATION_ELEMENT_ID_PREFIX.length);
             return annotationRecords.get(stripped) ?? null;
         }
-        return annotationRecords.get(`${ANNOTATION_ID_PREFIX}${annotationId}`) ?? null;
+        return annotationRecords.get(`${PDF_ANNOTATION_ELEMENT_ID_PREFIX}${annotationId}`) ?? null;
     }
 
     function buildStructureDom(rawTree: unknown): HTMLElement | null {

@@ -46,27 +46,34 @@ pub(super) fn annotation_normal_appearance<'a>(
     document: &'a impl PdfObjectSource,
     annotation: &'a Dictionary,
 ) -> Option<&'a Stream> {
+    let object = normal_appearance_object(document, annotation)?;
+    let stream = document.resolved(object).ok()?.as_stream().ok()?;
+    is_valid_appearance_stream(document, stream).then_some(stream)
+}
+
+/// Preserve the indirect reference when a sparse source only has a stream skeleton.
+pub(super) fn normal_appearance_object<'a>(
+    document: &'a impl PdfObjectSource,
+    annotation: &'a Dictionary,
+) -> Option<&'a Object> {
     let appearances = document
         .resolved(annotation.get(b"AP").ok()?)
         .ok()?
         .as_dict()
         .ok()?;
-    let normal = document.resolved(appearances.get(b"N").ok()?).ok()?;
-    let stream = if let Ok(stream) = normal.as_stream() {
-        stream
-    } else {
-        let state = document
-            .resolved(annotation.get(b"AS").ok()?)
-            .ok()?
-            .as_name()
-            .ok()?;
-        document
-            .resolved(normal.as_dict().ok()?.get(state).ok()?)
-            .ok()?
-            .as_stream()
-            .ok()?
-    };
-    is_valid_appearance_stream(document, stream).then_some(stream)
+    let normal = appearances.get(b"N").ok()?;
+    match document.resolved(normal).ok()? {
+        Object::Stream(_) => Some(normal),
+        Object::Dictionary(states) => {
+            let state = document
+                .resolved(annotation.get(b"AS").ok()?)
+                .ok()?
+                .as_name()
+                .ok()?;
+            states.get(state).ok()
+        }
+        _ => None,
+    }
 }
 
 /// The subtypes EVB draws itself: FreeText and those `synthesized_appearance`

@@ -292,7 +292,7 @@ describe('changed-area classifier', () => {
             ['.cargo/config.toml', fullNativeJobs],
             ['rust-toolchain.toml', fullNativeJobs],
             ['public/fonts/annotation/DejaVuSans.ttf', fullNativeJobs],
-            ['public/pdf/standard_fonts/LiberationSans-Regular.ttf', fullNativeJobs],
+            ['tests/fixtures/fonts/liberation-sans/LiberationSans-Regular.ttf', fullNativeJobs],
             ['tests/fixtures/electron/interop/hebrew-punctuation-reference.pdf', fullNativeJobs],
         ] as const) {
             const selection = classifyChangedFiles([file], RUST_PR);
@@ -539,11 +539,11 @@ describe('changed-area classifier', () => {
 
     it.each([
         'electron-builder.yml',
-        'electron/pdf/pdfjsAssets.ts',
-        'electron/features/search/pdfjsPageTexts.ts',
+        'electron/pdf/pdfRasterHost.ts',
+        'electron/features/search/pdfTextExtraction.ts',
         'packages/electron-worker-bundles/electronWorkerBundles.js',
-        'public/pdf/assets.json',
-        'scripts/package-pdfjs.cjs',
+        'app/platform/browser-api/rangePdf.worker.ts',
+        'app/platform/pdf-raster/entry.ts',
         'scripts/release/assert-packaged-app-contents.mjs',
         'scripts/run-build-strict.mjs',
         'scripts/build-electron.mjs',
@@ -551,7 +551,7 @@ describe('changed-area classifier', () => {
         'scripts/build-warning-allowlist.json',
         'scripts/prune-build-artifacts.mjs',
         'scripts/generateBuildArtifacts.ts',
-        'scripts/sync-pdfjs-viewer-css.mjs',
+        'electron/features/search/rustPdfViewerSource.ts',
         'scripts/verify-pdfjs-provenance.mjs',
         'scripts/upload-sentry-sourcemaps.mjs',
         'scripts/check-electron-builder-asar-unpack.mjs',
@@ -566,7 +566,7 @@ describe('changed-area classifier', () => {
     });
 
     it('requests packaged smoke only for full PR gates with packaging changes or an unavailable diff', () => {
-        const packaging = 'scripts/package-pdfjs.cjs';
+        const packaging = 'app/platform/pdf-raster/entry.ts';
         const pullRequest = {event: 'pull_request'};
         expect(classifyChangedFiles(['electron/utils/printHandoff.ts'], pullRequest)).toMatchObject({
             selected: DESKTOP_PRODUCT_JOBS,
@@ -735,7 +735,6 @@ describe('changed-area classifier', () => {
             'scripts/lib/cli-error.mjs',
             'scripts/check-web-deploy-assets.mjs',
             'scripts/lib/build-environment.mjs',
-            'scripts/copy-pdfjs-assets.mjs',
             'scripts/build-browser-extension.mjs',
             'scripts/afterPack.cjs',
             'scripts/ci/classify-changed-areas.mjs',

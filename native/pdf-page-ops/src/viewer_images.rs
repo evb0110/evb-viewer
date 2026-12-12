@@ -142,7 +142,7 @@ struct ValidatedImageSpec<'d> {
     width: u32,
     height: u32,
     color: ImageColorKind,
-    indexed_lookup: Option<&'d Object>,
+    indexed_palette: Option<Vec<u8>>,
     interpolate: bool,
     soft_mask: Option<ValidatedSoftMask<'d>>,
 }
@@ -201,7 +201,13 @@ pub(crate) fn decode_page_image<S: ByteSource>(
         ));
     }
 
-    let (pdf, page_id) = crate::load_viewer_page_source(source, len, request.page_number)?;
+    let cached_source = crate::RangeCacheSource::new(source);
+    let (pdf, page_id) = crate::load_viewer_image_source(
+        cached_source,
+        len,
+        request.page_number,
+        request.resource.as_bytes(),
+    )?;
     let doc = &pdf.document;
     decode_page_image_from_doc(
         doc,
@@ -250,15 +256,7 @@ fn decode_page_image_from_doc<'d>(
         }
     };
 
-    let indexed_palette = match (&spec.color, spec.indexed_lookup) {
-        (ImageColorKind::Indexed { base, hival, .. }, Some(lookup_obj)) => {
-            match read_indexed_palette(doc, lookup_obj, *base, *hival, read_stream)? {
-                Ok(palette) => Some(palette),
-                Err(reason) => return Ok(DecodePageImageReport::Unsupported { reason }),
-            }
-        }
-        _ => None,
-    };
+    let indexed_palette = spec.indexed_palette;
 
     let mut compatibility = SampleCompatibility::Exact;
     let Some(base_samples) = image_samples_read(
@@ -350,36 +348,205 @@ fn decode_page_image_from_doc<'d>(
     })
 }
 
-/// Strictly validates that an `/ExtGState` dictionary is a graphics-state
-/// identity for opaque normal painting (no alpha, blend mode, soft mask,
-/// transfer function, overprint, stroke style, or unknown keys).
-pub(super) fn validate_identity_ext_g_state(
+fn ext_gs_number(val: &Object) -> Option<f64> {
+    let raw = match *val {
+        Object::Integer(v) => v as f64,
+        Object::Real(v) => crate::scan_cleanup_pdf::written_real(f64::from(v)),
+        _ => return None,
+    };
+    if !raw.is_finite() {
+        return None;
+    }
+    Some(if raw == 0.0 { 0.0 } else { raw })
+}
+
+/// Strictly validates and parses a supported `/ExtGState` dictionary for the
+/// Canvas2D display list. Fails closed on unsupported or unknown keys (such as
+/// `SMask` dictionaries, `AIS true`, overprint `OP`/`op true`, non-separable
+/// blend modes, transfer functions, halftones, or `Font`).
+pub(super) fn parse_ext_g_state(
     document: &Document,
     scope: &ResourceScope<'_>,
     name: &[u8],
-) -> std::result::Result<(), &'static str> {
+) -> std::result::Result<crate::viewer_paths::ExtGStateUpdate, &'static str> {
+    use crate::viewer_paths::{
+        BlendMode, ExtGStateUpdate, LineCap, LineJoin, RenderingIntent, MAX_DASH_ARRAY_LEN,
+    };
+
     let Some(&raw_gs) = scope.ext_g_states.get(name) else {
         return Err("ExtGState not found in page resources");
     };
     let Some(dict) = resolved_dictionary(document, raw_gs) else {
         return Err("ExtGState is not a dictionary");
     };
+    let mut update = ExtGStateUpdate::default();
     for (key, raw_val) in dict {
         let Ok(val) = document.resolved(raw_val) else {
             return Err("unresolved ExtGState entry");
         };
         let ok = match key.as_slice() {
-            b"Type" => val.as_name().ok() == Some(b"ExtGState".as_slice()),
-            b"CA" | b"ca" => object_number(val) == Some(1.0),
+            b"Type" => {
+                matches!(val, Object::Null) || val.as_name().ok() == Some(b"ExtGState".as_slice())
+            }
+            b"LW" => match val {
+                Object::Null => true,
+                _ => match ext_gs_number(val) {
+                    Some(w) if w >= 0.0 => {
+                        update.line_width = Some(w);
+                        true
+                    }
+                    _ => false,
+                },
+            },
+            b"LC" => match val {
+                Object::Null => true,
+                Object::Integer(0) => {
+                    update.line_cap = Some(LineCap::Butt);
+                    true
+                }
+                Object::Integer(1) => {
+                    update.line_cap = Some(LineCap::Round);
+                    true
+                }
+                Object::Integer(2) => {
+                    update.line_cap = Some(LineCap::Square);
+                    true
+                }
+                _ => false,
+            },
+            b"LJ" => match val {
+                Object::Null => true,
+                Object::Integer(0) => {
+                    update.line_join = Some(LineJoin::Miter);
+                    true
+                }
+                Object::Integer(1) => {
+                    update.line_join = Some(LineJoin::Round);
+                    true
+                }
+                Object::Integer(2) => {
+                    update.line_join = Some(LineJoin::Bevel);
+                    true
+                }
+                _ => false,
+            },
+            b"ML" => match val {
+                Object::Null => true,
+                _ => match ext_gs_number(val) {
+                    Some(limit) if limit > 0.0 => {
+                        update.miter_limit = Some(limit);
+                        true
+                    }
+                    _ => false,
+                },
+            },
+            b"D" => match val {
+                Object::Null => true,
+                Object::Array(pair) if pair.len() == 2 => {
+                    let Ok(Object::Array(raw_pattern)) = document.resolved(&pair[0]) else {
+                        return Err("invalid ExtGState dash pattern");
+                    };
+                    let Ok(phase_obj) = document.resolved(&pair[1]) else {
+                        return Err("unresolved ExtGState dash phase");
+                    };
+                    let Some(phase) = ext_gs_number(phase_obj) else {
+                        return Err("invalid ExtGState dash phase");
+                    };
+                    if raw_pattern.is_empty() {
+                        update.dash = Some((Vec::new(), 0.0));
+                        true
+                    } else if raw_pattern.len() > MAX_DASH_ARRAY_LEN {
+                        return Err("ExtGState dash array length limit exceeded");
+                    } else {
+                        let mut array = Vec::with_capacity(raw_pattern.len());
+                        let mut any_positive = false;
+                        for item in raw_pattern {
+                            let Ok(resolved_item) = document.resolved(item) else {
+                                return Err("unresolved ExtGState dash element");
+                            };
+                            let Some(len) = ext_gs_number(resolved_item) else {
+                                return Err("invalid ExtGState dash element");
+                            };
+                            if len < 0.0 {
+                                return Err("negative ExtGState dash length");
+                            }
+                            if len > 0.0 {
+                                any_positive = true;
+                            }
+                            array.push(len);
+                        }
+                        if !any_positive {
+                            return Err("all-zero ExtGState dash array");
+                        }
+                        update.dash = Some((array, phase));
+                        true
+                    }
+                }
+                _ => false,
+            },
+            b"RI" => match val {
+                Object::Null => true,
+                Object::Name(intent) => match RenderingIntent::from_pdf_name(intent) {
+                    Ok(ri) => {
+                        update.rendering_intent = Some(ri);
+                        true
+                    }
+                    Err(_) => false,
+                },
+                _ => false,
+            },
+            b"FL" => match val {
+                Object::Null => true,
+                _ => match ext_gs_number(val) {
+                    Some(fl) if (0.0..=100.0).contains(&fl) => {
+                        update.flatness = Some(fl);
+                        true
+                    }
+                    _ => false,
+                },
+            },
+            b"CA" => match val {
+                Object::Null => true,
+                _ => match ext_gs_number(val) {
+                    Some(alpha) if (0.0..=1.0).contains(&alpha) => {
+                        update.stroke_alpha = Some(alpha);
+                        true
+                    }
+                    _ => false,
+                },
+            },
+            b"ca" => match val {
+                Object::Null => true,
+                _ => match ext_gs_number(val) {
+                    Some(alpha) if (0.0..=1.0).contains(&alpha) => {
+                        update.fill_alpha = Some(alpha);
+                        true
+                    }
+                    _ => false,
+                },
+            },
             b"BM" => match val {
-                Object::Name(name) => matches!(name.as_slice(), b"Normal" | b"Compatible"),
-                Object::Array(items) => items.first().is_some_and(|first| {
-                    document
-                        .resolved(first)
+                Object::Null => true,
+                Object::Name(mode) => match BlendMode::from_pdf_name(mode) {
+                    Ok(bm) => {
+                        update.blend_mode = Some(bm);
+                        true
+                    }
+                    Err(_) => false,
+                },
+                Object::Array(items) if !items.is_empty() && items.len() <= 32 => {
+                    let first = document
+                        .resolved(&items[0])
                         .ok()
                         .and_then(|o| o.as_name().ok())
-                        .is_some_and(|n| matches!(n, b"Normal" | b"Compatible"))
-                }),
+                        .and_then(|n| BlendMode::from_pdf_name(n).ok());
+                    if let Some(bm) = first {
+                        update.blend_mode = Some(bm);
+                        true
+                    } else {
+                        false
+                    }
+                }
                 _ => false,
             },
             b"SMask" => {
@@ -395,16 +562,24 @@ pub(super) fn validate_identity_ext_g_state(
                         .ok()
                         .is_some_and(|n| matches!(n, b"Identity" | b"Default"))
             }
-            b"OP" | b"op" | b"AIS" => matches!(val.as_bool(), Ok(false)),
-            b"OPM" => matches!(val.as_i64(), Ok(0)),
-            b"SA" | b"TK" => val.as_bool().is_ok(),
+            b"BG" | b"UCR" => matches!(val, Object::Null),
+            b"BG2" | b"UCR2" | b"HT" => {
+                matches!(val, Object::Null) || val.as_name().ok() == Some(b"Default".as_slice())
+            }
+            b"OP" | b"op" | b"AIS" => matches!(val, Object::Null | Object::Boolean(false)),
+            b"OPM" => matches!(val, Object::Null | Object::Integer(0 | 1)),
+            b"SA" | b"TK" => matches!(val, Object::Null | Object::Boolean(_)),
+            b"SM" => match val {
+                Object::Null => true,
+                _ => ext_gs_number(val).is_some_and(|sm| (0.0..=1.0).contains(&sm)),
+            },
             _ => false,
         };
         if !ok {
             return Err("unsupported ExtGState parameter");
         }
     }
-    Ok(())
+    Ok(update)
 }
 
 /// Shared metadata-only validation of a page `/XObject` image resource.
@@ -465,13 +640,13 @@ fn validate_page_image_resource<'d>(
             width,
             height,
             color: ImageColorKind::Stencil { inverted },
-            indexed_lookup: None,
+            indexed_palette: None,
             interpolate: interpolate(dict),
             soft_mask: None,
         });
     }
 
-    let (color, indexed_lookup) =
+    let (color, indexed_palette) =
         validate_image_color_space_and_decode(document, scope, dict, bits, is_jpx, read_stream)?;
 
     let is_indexed = matches!(color, ImageColorKind::Indexed { .. });
@@ -493,7 +668,7 @@ fn validate_page_image_resource<'d>(
         width,
         height,
         color,
-        indexed_lookup,
+        indexed_palette,
         interpolate: interpolate(dict),
         soft_mask,
     })
@@ -608,7 +783,7 @@ fn validate_image_color_space_and_decode<'d>(
     bits_i64: i64,
     is_jpx: bool,
     read_stream: &impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<Cow<'d, Stream>>,
-) -> std::result::Result<(ImageColorKind, Option<&'d Object>), &'static str> {
+) -> std::result::Result<(ImageColorKind, Option<Vec<u8>>), &'static str> {
     let Some(raw_cs) = dict
         .get(b"ColorSpace")
         .ok()
@@ -643,13 +818,11 @@ fn validate_image_color_space_and_decode<'d>(
             };
             validate_indexed_decode(document, dict, bits)?;
             // Verify lookup table is readable and large enough right now so
-            // display-list admission fails closed on malformed lookup tables.
-            let _palette = read_indexed_palette(document, &values[3], base, hival, read_stream)
+            // display-list admission fails closed on malformed lookup tables,
+            // and keep the decoded palette so op 53 never re-reads the stream.
+            let palette = read_indexed_palette(document, &values[3], base, hival, read_stream)
                 .map_err(|_| "Indexed ColorSpace lookup stream could not be read")??;
-            return Ok((
-                ImageColorKind::Indexed { base, hival, bits },
-                Some(&values[3]),
-            ));
+            return Ok((ImageColorKind::Indexed { base, hival, bits }, Some(palette)));
         }
     }
 

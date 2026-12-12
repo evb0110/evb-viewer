@@ -2,7 +2,7 @@ import {createHash, randomUUID} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {copyFile, mkdir, readFile, rename, rm, stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {
     PDF_RASTER_LIMIT_PRESETS,
@@ -16,7 +16,8 @@ import {hasNativeErrorCode, type TNativeErrorCode} from '@contracts/nativeErrors
 import {isErrnoException, isRecord} from '@contracts/runtimeGuards';
 import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
 import {normalizePdfPageRotation, normalizePdfUserUnit, resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
-import {getBundledPdfjsSnapshot, type IPdfjsSnapshot} from '@electron/pdf/pdfjsAssets';
+import {resolvePdfTileWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
+import {readExpectedDesktopWasmSha256, type TDesktopWasmRole} from '@node-runtime/verifiedWasmLoader';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
 import {runDesktopPageOpsWasm, type TRunDesktopPageOps} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {createPdfDerivedView, PdfDerivedViewError, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
@@ -74,7 +75,7 @@ const OP47_BYTES_PER_PIXEL = 9;
 const I1_COMPLEXITY_TIMEOUT_MS = 60_000;
 const I1_COMPLEXITY_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const I1_COMPLEXITY_CACHE_MAX_ENTRIES = 64;
-const RASTER_HOST_BUNDLE_FILES = ['entry.js', 'sink.worker.js', 'preload.cjs'] as const;
+const RASTER_HOST_BUNDLE_FILES = ['entry.js', 'rangePdf.worker.js', 'sink.worker.js', 'preload.cjs'] as const;
 const DETERMINISTIC_OP47_DECLINE_ERROR_CODES = new Set<TNativeErrorCode>([
     'too-large',
     'unsupported-filter',
@@ -126,6 +127,47 @@ interface IFileDigestCacheEntry {
 }
 
 const fileDigestCache = new Map<string, IFileDigestCacheEntry>();
+const singleFileSha256Cache = new Map<string, IFileDigestCacheEntry>();
+
+async function hashSingleFileCached(filePath: string): Promise<string | null> {
+    try {
+        const st = await stat(filePath, {bigint: true});
+        if (!st.isFile()) {
+            return null;
+        }
+        const fingerprint = `${filePath}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+        const cached = singleFileSha256Cache.get(filePath);
+        if (cached?.fingerprint === fingerprint) {
+            return cached.digest;
+        }
+        const digest = await sha256ScanCleanupFile(filePath);
+        singleFileSha256Cache.set(filePath, {fingerprint, digest});
+        return digest;
+    } catch {
+        return null;
+    }
+}
+
+async function resolveDesktopWasmArtifactSha256(input: {
+    role: Extract<TDesktopWasmRole, 'page-ops' | 'pdf-tile'>;
+    stagedArtifactId: 'pdf-page-ops' | 'pdf-tile';
+    resolvedPath: string | null | undefined;
+    defaultPath: string | null;
+}): Promise<string | null> {
+    const {role, stagedArtifactId, resolvedPath, defaultPath} = input;
+    if (resolvedPath === null || resolvedPath === undefined || !existsSync(resolvedPath)) {
+        return null;
+    }
+    const isDefaultArtifact = defaultPath !== null && resolve(resolvedPath) === resolve(defaultPath);
+    if (isDefaultArtifact) {
+        try {
+            return readExpectedDesktopWasmSha256(role, {stagedArtifactId});
+        } catch {
+            // Unstaged test or checkout without .tmp/wasm-build-ids.json: fall back to hashing the resolved file.
+        }
+    }
+    return hashSingleFileCached(resolvedPath);
+}
 
 async function hashFilesDeterministically(filePaths: readonly string[]): Promise<string | null> {
     const fingerprints: string[] = [];
@@ -186,14 +228,16 @@ export function resolveDefaultRasterHostBundleDir(
 
 /**
  * Resolves real content digests for the active Scan Cleanup host raster
- * producer: PDF.js version & assets digest, raster host bundle digest,
- * protocol & policy versions, paint policy, and page-ops Wasm digest.
+ * producer: isolated renderer bundle digest (`entry.js`, `rangePdf.worker.js`,
+ * `sink.worker.js`, `preload.cjs`, optional `index.html`), protocol & policy
+ * versions, paint policy, and Rust WASM (`evb-pdf-page-ops.wasm` +
+ * `evb-pdf-tile.wasm`) digests.
  * Never hashes randomized scratch paths or Poppler binaries.
  */
 export async function resolveScanCleanupHostRasterProducerIdentity(options?: {
     pageOpsWasmPath?: string | null | undefined;
+    tileWasmPath?: string | null | undefined;
     paintPolicy?: Partial<IScanCleanupRasterPaintPolicy> | undefined;
-    pdfjsSnapshot?: IPdfjsSnapshot | undefined;
     rasterAssetsDir?: string | undefined;
 }): Promise<IScanCleanupRasterProducerIdentity> {
     const paintPolicy: IScanCleanupRasterPaintPolicy = {
@@ -201,13 +245,6 @@ export async function resolveScanCleanupHostRasterProducerIdentity(options?: {
         ...options?.paintPolicy,
         whiteRgb: [255, 255, 255],
     };
-    const pdfjsSnapshot = options?.pdfjsSnapshot ?? getBundledPdfjsSnapshot();
-    const pdfjsVersion = pdfjsSnapshot.version;
-    const pdfjsAssetDigest = await hashFilesDeterministically([
-        join(pdfjsSnapshot.baseDir, 'assets.json'),
-        join(pdfjsSnapshot.assetRoot, '.pdfjs-version'),
-        join(pdfjsSnapshot.assetRoot, 'pdf.worker.min.mjs'),
-    ]);
 
     const rasterDir = options?.rasterAssetsDir ?? resolveDefaultRasterHostBundleDir();
     let rasterHostBundleDigest: string | null = null;
@@ -220,20 +257,38 @@ export async function resolveScanCleanupHostRasterProducerIdentity(options?: {
         rasterHostBundleDigest = await hashFilesDeterministically(rasterFiles);
     }
 
-    const pageOpsPath = options?.pageOpsWasmPath === undefined ? resolveNativePageOpsPath() : options.pageOpsWasmPath;
-    let pageOpsWasmSha256: string | null = null;
-    if (pageOpsPath !== null && pageOpsPath !== undefined && existsSync(pageOpsPath)) {
-        pageOpsWasmSha256 = await sha256ScanCleanupFile(pageOpsPath).catch(() => null);
-    }
+    const defaultPageOpsPath = resolveNativePageOpsPath();
+    const pageOpsPath = options?.pageOpsWasmPath === undefined ? defaultPageOpsPath : options.pageOpsWasmPath;
+    const pageOpsWasmSha256 = await resolveDesktopWasmArtifactSha256({
+        role: 'page-ops',
+        stagedArtifactId: 'pdf-page-ops',
+        resolvedPath: pageOpsPath,
+        defaultPath: defaultPageOpsPath,
+    });
+
+    const defaultTilePath = resolvePdfTileWasmPath({
+        ...(defaultPageOpsPath === null ? {} : {pageOpsWasmPath: defaultPageOpsPath}),
+    });
+    const tilePath =
+        options?.tileWasmPath !== undefined
+            ? options.tileWasmPath
+            : pageOpsPath !== null && pageOpsPath !== undefined
+              ? resolvePdfTileWasmPath({pageOpsWasmPath: pageOpsPath})
+              : defaultTilePath;
+    const tileWasmSha256 = await resolveDesktopWasmArtifactSha256({
+        role: 'pdf-tile',
+        stagedArtifactId: 'pdf-tile',
+        resolvedPath: tilePath,
+        defaultPath: defaultTilePath,
+    });
 
     return {
         recipeVersion: SCAN_CLEANUP_RASTER_RECIPE_VERSION,
         policyVersion: SCAN_CLEANUP_RASTER_POLICY_VERSION,
         rasterProtocolVersion: PDF_RASTER_PROTOCOL_VERSION,
-        pdfjsVersion,
-        pdfjsAssetDigest,
         rasterHostBundleDigest,
         pageOpsWasmSha256,
+        tileWasmSha256,
         paintPolicy,
     };
 }

@@ -1,3 +1,4 @@
+import {PDF_ANNOTATION_ELEMENT_ID_PREFIX} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import {inspectAllowedExternalUrl} from '@contracts/externalUrl';
 import {
     appendQuadClipPath,
@@ -10,10 +11,10 @@ import {
 } from './annotationGeometry';
 import {resolveAnnotationIconSrc} from './annotationIcons';
 import {
-    PDFJS_ANNOTATION_ELEMENT_ID_PREFIX,
     SAFE_PDF_NAMED_ACTIONS,
     resolveAnnotationContents,
     resolveAnnotationId,
+    resolveLinkCaption,
     type IAnnotationRenderContext,
     type IRenderablePdfAnnotation,
     type TAnnotationCanvasMap,
@@ -76,7 +77,7 @@ function assignElementIdentity(element: HTMLElement, annotationId: string | unde
     if (!annotationId) {
         return;
     }
-    element.id = `${PDFJS_ANNOTATION_ELEMENT_ID_PREFIX}${annotationId}`;
+    element.id = `${PDF_ANNOTATION_ELEMENT_ID_PREFIX}${annotationId}`;
     element.setAttribute('data-element-id', annotationId);
 }
 
@@ -134,7 +135,7 @@ function bindLinkAnchor(
     assignElementIdentity(anchor, annotationId);
     anchor.draggable = false;
 
-    const overlaidText = normalizeText(annotation.overlaidText);
+    const overlaidText = resolveLinkCaption(annotation);
     const rawUrl = typeof annotation.url === 'string' ? annotation.url.trim() : '';
 
     if (rawUrl.length > 0) {
@@ -220,7 +221,7 @@ export function renderLinkAnnotationElement(
 
     const quadShapes = extractQuadClipShapes(annotation.quadPoints, rect, context.dontFlip, context.pageBounds);
     if (quadShapes.length > 0) {
-        appendQuadClipPath(section, context.doc, quadShapes, context.allocateClipPathId(annotationId));
+        appendQuadClipPath(section, context.doc, quadShapes, context.allocateClipPathId());
     }
 
     const anchor = context.doc.createElement('a');
@@ -544,7 +545,7 @@ export function renderStaticAnnotationElement(
     if (MARKUP_KINDS.has(kind)) {
         const quadShapes = extractQuadClipShapes(annotation.quadPoints, rect, context.dontFlip, context.pageBounds);
         if (quadShapes.length > 0) {
-            appendQuadClipPath(section, context.doc, quadShapes, context.allocateClipPathId(annotationId));
+            appendQuadClipPath(section, context.doc, quadShapes, context.allocateClipPathId());
         }
     }
 }

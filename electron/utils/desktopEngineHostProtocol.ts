@@ -78,6 +78,7 @@ const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/u;
 
 const DESKTOP_WASM_ROLES = [
     'page-ops',
+    'pdf-tile',
     'qpdf',
     'search',
     'djvu',

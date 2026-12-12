@@ -1,7 +1,7 @@
 import {writeFile} from 'node:fs/promises';
 import {createCanvas} from '@napi-rs/canvas';
 import {PDFDocument, PDFName, StandardFonts} from 'pdf-lib';
-import {extractTextWithPdfjs} from '@electron/features/search/pdfjsPageTexts';
+import {extractPdfDocumentText} from '@electron/features/search/pdfTextExtraction';
 
 /**
  * Three pages matching scanned books that typeset vector folios or footnotes beside scans:
@@ -64,7 +64,7 @@ export async function writeHybridScannedFolioFixturePdf(filePath: string) {
  * and footnote. Every count is 1 when OCR kept the painted text exactly once.
  */
 export async function readHybridScannedFolioWordCounts(pdfPath: string) {
-    const pages = await extractTextWithPdfjs(pdfPath);
+    const pages = await extractPdfDocumentText(pdfPath);
     const countWord = (index: number, word: string) => (pages[index]?.text ?? '').toLocaleLowerCase().split(word).length - 1;
     return {
         counts: {

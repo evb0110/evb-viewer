@@ -76,7 +76,7 @@ function normalizeWordsToLineHeights(words: readonly IOcrWord[]): IOcrWord[] {
 }
 
 /**
- * Composable for loading OCR index data and converting it to PDF.js text content format.
+ * Composable for loading OCR index data and converting it to viewer text items.
  *
  * This enables the PDF viewer to use OCR-derived text positioning for text selection
  * and search highlighting, ensuring accurate alignment between visual content and
@@ -114,7 +114,7 @@ export const useOcrTextContent = () => {
     }
 
     /**
-     * Transforms an OCR word (in pixel coordinates) to a PDF.js text item
+     * Transforms an OCR word (in pixel coordinates) to a positioned text item
      * for use in the TextLayer.
      *
      * Coordinate conversion:
@@ -123,7 +123,7 @@ export const useOcrTextContent = () => {
      * - We scale from pixel coords to PDF user space using the image dimensions and viewport
      *
      * Baseline alignment:
-     * - PDF.js TextLayer positions text spans using baseline coordinates
+     * - The text layer positions text spans using baseline coordinates
      * - We compute the baseline Y position using the font ascent ratio
      */
     function transformWordToTextItem(
@@ -139,8 +139,7 @@ export const useOcrTextContent = () => {
             throw new Error(`EVB OCR catalog page ${ocrPage.pageNumber} is missing render geometry`);
         }
 
-        // Get raw page dimensions from viewport
-        // PDF.js viewport includes a rawDims property with the original page size
+        // Use the unscaled page dimensions when available.
         const rawDims = (viewport.rawDims as IPdfRawDims | undefined) ?? {
             pageWidth: viewport.width / viewport.scale,
             pageHeight: viewport.height / viewport.scale,
@@ -161,7 +160,6 @@ export const useOcrTextContent = () => {
         // Then we add height to get the top Y in PDF coords
         const pdfBottomY = rawDims.pageHeight - (word.y + word.height) * sy;
 
-        // Compute baseline Y for PDF.js TextLayer alignment
         // baselineY should place the text so that the top of the glyph box aligns
         // with the OCR word's top position
         // boxTopY = pdfBottomY + pdfH
@@ -171,7 +169,6 @@ export const useOcrTextContent = () => {
 
         // Transform matrix: [scaleX, skewX, skewY, scaleY, translateX, translateY]
         // For horizontal text, scaleX and scaleY are the font size
-        // PDF.js uses transform[0] and transform[3] to compute font height
         return {
             str: buildOcrTextLayerItemText(word),
             dir: textDir,
@@ -184,11 +181,11 @@ export const useOcrTextContent = () => {
     }
 
     /**
-     * Gets OCR-derived text content for a page, suitable for PDF.js TextLayer.
+     * Gets OCR-derived text content for a page, suitable for the text layer.
      *
      * @param workingCopyPath - Path to the PDF working copy
      * @param pageNumber - 1-based page number
-     * @param viewport - PDF.js viewport for coordinate transformation
+     * @param viewport - Page viewport for coordinate transformation
      * @returns Text content or null if no OCR data is available
      */
     async function getOcrTextContent(

@@ -78,7 +78,7 @@ const pdfPageOps = process.env.EVB_PDF_PAGE_OPS_PATH ?? join(repositoryRoot, 'pu
 const required = process.env.EVB_OCR_QUALITY_REQUIRED === '1';
 const degradedOptIn = required || process.env.EVB_OCR_QUALITY_DEGRADED === '1';
 const tessdataDirectory = process.env.EVB_TESSDATA_PATH ?? join(repositoryRoot, 'resources', 'tesseract', 'tessdata');
-const fontPath = join(repositoryRoot, 'public', 'pdf', 'standard_fonts', 'LiberationSans-Regular.ttf');
+const fontPath = join(repositoryRoot, 'tests', 'fixtures', 'fonts', 'liberation-sans', 'LiberationSans-Regular.ttf');
 const scratchRoot = join(repositoryRoot, '.devkit', 'tmp');
 await mkdir(scratchRoot, {recursive: true});
 const workDirectory = await mkdtemp(join(scratchRoot, 'evb-ocr-quality-'));
@@ -224,11 +224,11 @@ async function writeSinglePageTextLayer(pdfPageOpsBinary, result, dpi, directory
     return outputPath;
 }
 
-async function loadPdfjsTextExtractor() {
-    return tsImport('../electron/features/search/pdfjsPageTexts.ts', import.meta.url);
+async function loadViewerTextExtractor() {
+    return tsImport('../electron/features/search/pdfTextExtraction.ts', import.meta.url);
 }
 
-let pdfjsTextExtractor;
+let viewerTextExtractor;
 
 async function runProductionOcrQualityDocument({pipeline, sourcePdfPath, pages, tempDirectory, pdfPageOpsBinary}) {
     await mkdir(tempDirectory, {recursive: true});
@@ -297,9 +297,9 @@ async function collectCheckpointPageText(tempDirectory, ocrPageLayerText) {
     return pages;
 }
 
-async function extractPdfjsPageText(pdfPath) {
-    pdfjsTextExtractor ??= await loadPdfjsTextExtractor();
-    const pages = await pdfjsTextExtractor.extractTextWithPdfjs(pdfPath);
+async function extractViewerPageText(pdfPath) {
+    viewerTextExtractor ??= await loadViewerTextExtractor();
+    const pages = await viewerTextExtractor.extractPdfDocumentText(pdfPath);
     return pages.map((page) => page.text);
 }
 
@@ -381,7 +381,7 @@ function aggregateQuality(samples) {
     );
 }
 
-function scoreCleanLanguageSamples(manifest, rawPages, pdfjsPages, popplerPages) {
+function scoreCleanLanguageSamples(manifest, rawPages, viewerPages, popplerPages) {
     const byLanguage = new Map(
         LANGUAGE_CODES.map((code) => [
             code,
@@ -391,7 +391,7 @@ function scoreCleanLanguageSamples(manifest, rawPages, pdfjsPages, popplerPages)
                 invalidFixtureCount: 0,
                 coverageGaps: [],
                 rawOcr: [],
-                pdfjsText: [],
+                viewerText: [],
                 popplerText: [],
             },
         ]),
@@ -414,9 +414,9 @@ function scoreCleanLanguageSamples(manifest, rawPages, pdfjsPages, popplerPages)
             expected: page.text,
             actual: rawPages.get(page.pageNumber) ?? '',
         });
-        language.pdfjsText.push({
+        language.viewerText.push({
             expected: page.text,
-            actual: pdfjsPages[page.pageNumber - 1] ?? '',
+            actual: viewerPages[page.pageNumber - 1] ?? '',
         });
         language.popplerText.push({
             expected: page.text,
@@ -426,10 +426,10 @@ function scoreCleanLanguageSamples(manifest, rawPages, pdfjsPages, popplerPages)
     return [...byLanguage.values()].map((language) => {
         const scores = {
             rawOcr: aggregateQuality(language.rawOcr),
-            pdfjsText: aggregateQuality(language.pdfjsText),
+            viewerText: aggregateQuality(language.viewerText),
             popplerText: aggregateQuality(language.popplerText),
         };
-        const recognitionDefects = ['rawOcr', 'pdfjsText', 'popplerText'].filter(
+        const recognitionDefects = ['rawOcr', 'viewerText', 'popplerText'].filter(
             (extractor) => language[extractor].length > 0 && (scores[extractor].faithful.cer > 0 || scores[extractor].faithful.wer > 0),
         );
         return {
@@ -529,10 +529,10 @@ function emittedRegions(words) {
     return regions;
 }
 
-function evaluatePageOutput(page, result, pdfjsText, searchablePdfText, transformedPage) {
+function evaluatePageOutput(page, result, viewerText, searchablePdfText, transformedPage) {
     const expected = page.text ?? '';
     const raw = measureOcrQuality(expected, result.text);
-    const pdfjs = measureOcrQuality(expected, pdfjsText);
+    const viewer = measureOcrQuality(expected, viewerText);
     const searchablePdf = measureOcrQuality(expected, searchablePdfText);
     const marks = measureUnicodeMarks(expected, result.text);
     const expectedLines = referenceLines(transformedPage);
@@ -618,12 +618,12 @@ function evaluatePageOutput(page, result, pdfjsText, searchablePdfText, transfor
     const missingCriticalTokens = criticalTokens.filter(
         (token) =>
             !retainsFaithfulCriticalToken(result.text, token) ||
-            !retainsFaithfulCriticalToken(pdfjsText, token) ||
+            !retainsFaithfulCriticalToken(viewerText, token) ||
             !retainsFaithfulCriticalToken(searchablePdfText, token),
     );
     return {
         rawOcr: raw,
-        pdfjsText: pdfjs,
+        viewerText: viewer,
         searchablePdf,
         marks,
         criticalTokenCount: criticalTokens.length,
@@ -674,12 +674,12 @@ function summarizeDegradedEntries(entries) {
             expected: entry.expected,
             actual: entry.pdfActual,
         }));
-        const pdfjsEntries = group.entries.map((entry) => ({
+        const viewerEntries = group.entries.map((entry) => ({
             expected: entry.expected,
-            actual: entry.pdfjsActual,
+            actual: entry.viewerActual,
         }));
         const rawCharacterWeighted = aggregateQuality(rawEntries);
-        const pdfjsCharacterWeighted = aggregateQuality(pdfjsEntries);
+        const viewerCharacterWeighted = aggregateQuality(viewerEntries);
         const pdfCharacterWeighted = aggregateQuality(pdfEntries);
         const rawMacro = {
             cer: group.entries.reduce((sum, entry) => sum + entry.evaluation.rawOcr.faithful.cer, 0) / group.entries.length,
@@ -689,9 +689,9 @@ function summarizeDegradedEntries(entries) {
             cer: group.entries.reduce((sum, entry) => sum + entry.evaluation.searchablePdf.faithful.cer, 0) / group.entries.length,
             wer: group.entries.reduce((sum, entry) => sum + entry.evaluation.searchablePdf.faithful.wer, 0) / group.entries.length,
         };
-        const pdfjsMacro = {
-            cer: group.entries.reduce((sum, entry) => sum + entry.evaluation.pdfjsText.faithful.cer, 0) / group.entries.length,
-            wer: group.entries.reduce((sum, entry) => sum + entry.evaluation.pdfjsText.faithful.wer, 0) / group.entries.length,
+        const viewerMacro = {
+            cer: group.entries.reduce((sum, entry) => sum + entry.evaluation.viewerText.faithful.cer, 0) / group.entries.length,
+            wer: group.entries.reduce((sum, entry) => sum + entry.evaluation.viewerText.faithful.wer, 0) / group.entries.length,
         };
         return {
             profileId: group.profileId,
@@ -704,9 +704,9 @@ function summarizeDegradedEntries(entries) {
                 macro: rawMacro,
                 characterWeighted: rawCharacterWeighted,
             },
-            pdfjsText: {
-                macro: pdfjsMacro,
-                characterWeighted: pdfjsCharacterWeighted,
+            viewerText: {
+                macro: viewerMacro,
+                characterWeighted: viewerCharacterWeighted,
             },
             searchablePdf: {
                 macro: pdfMacro,
@@ -814,9 +814,9 @@ async function runMeasuredDegradedCase({
             timeout: 30_000,
         })
     ).stdout;
-    const pdfjsText = (await extractPdfjsPageText(repairedPdfPath))[0] ?? '';
+    const viewerText = (await extractViewerPageText(repairedPdfPath))[0] ?? '';
     const transformed = transformPageGeometry(page, realized.affine);
-    const evaluation = evaluatePageOutput(page, result, pdfjsText, searchablePdfText, transformedPage ?? transformed);
+    const evaluation = evaluatePageOutput(page, result, viewerText, searchablePdfText, transformedPage ?? transformed);
     const scratchBytes = await directoryBytes(caseDirectory);
     const resourceUsage = process.resourceUsage();
     const peakRssBytes = Math.max(...memorySamples, resourceUsage.maxRSS * 1024);
@@ -834,7 +834,7 @@ async function runMeasuredDegradedCase({
         productionLanguage: selectedLanguage,
         expected: page.text,
         rawActual: result.text,
-        pdfjsActual: pdfjsText,
+        viewerActual: viewerText,
         pdfActual: searchablePdfText,
         cleanImageSha256,
         realized,
@@ -990,9 +990,9 @@ async function runCleanLanguageBenchmark({productionRunner, pdfPageOpsBinary}) {
         throw new Error(`MLOCR-02 production PDF OCR failed: ${workerResult.errors.join('; ')}`);
     }
     const rawPages = await collectCheckpointPageText(workerTempDirectory, productionRunner.ocrPageLayerText);
-    const pdfjsPages = await extractPdfjsPageText(workerResult.pdfPath);
+    const viewerPages = await extractViewerPageText(workerResult.pdfPath);
     const popplerPages = await extractPopplerPageText(workerResult.pdfPath);
-    const languages = scoreCleanLanguageSamples(fixture.manifest, rawPages, pdfjsPages, popplerPages);
+    const languages = scoreCleanLanguageSamples(fixture.manifest, rawPages, viewerPages, popplerPages);
     const report = {
         status: 'complete',
         pdfStage: 'production-pipeline-native-ocr-text-layer',
@@ -1015,7 +1015,7 @@ async function runCleanLanguageBenchmark({productionRunner, pdfPageOpsBinary}) {
             fontSha256ById: Object.fromEntries(Object.entries(fixture.manifest.fonts).map(([id, font]) => [id, font.sha256])),
             extractorPageCounts: {
                 rawOcr: rawPages.size,
-                pdfjsText: pdfjsPages.length,
+                viewerText: viewerPages.length,
                 popplerText: popplerPages.length,
             },
         },
@@ -1032,46 +1032,46 @@ async function runCleanLanguageBenchmark({productionRunner, pdfPageOpsBinary}) {
 // than was measured. Lower a ceiling when recognition improves, and raise one
 // only with a measured reason in the same change.
 const MLOCR_02_BASELINE_MAX_ERRORS = {
-    eng: {rawOcr: [0.0002, 0], pdfjsText: [0.0002, 0], popplerText: [0.0002, 0]},
-    fra: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
-    spa: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0.0002, 0.0026]},
-    por: {rawOcr: [0.0006, 0.0038], pdfjsText: [0.0006, 0.0038], popplerText: [0.0006, 0.0038]},
-    ita: {rawOcr: [0.0062, 0], pdfjsText: [0.0062, 0], popplerText: [0.0062, 0]},
-    nld: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
-    deu: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
-    pol: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0.0019, 0.0119]},
-    ces: {rawOcr: [0.0014, 0], pdfjsText: [0.0014, 0], popplerText: [0.0014, 0]},
-    slk: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
-    hun: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
-    ron: {rawOcr: [0.0004, 0.0029], pdfjsText: [0.0004, 0.0029], popplerText: [0.0004, 0.0029]},
-    swe: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
-    dan: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
-    nor: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
-    fin: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0.0422, 0.0505]},
-    hrv: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0.0391, 0.0342]},
-    ind: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
-    vie: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
-    lat: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
-    tur: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
-    ell: {rawOcr: [0.0013, 0.0085], pdfjsText: [0.0013, 0.0085], popplerText: [0.0013, 0.0085]},
-    grc: {rawOcr: [0.0012, 0.006], pdfjsText: [0.0012, 0.006], popplerText: [0.0024, 0.0084]},
-    kmr: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0.0043, 0.0183]},
-    lit: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
-    lav: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
-    isl: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
-    sqi: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0.0009, 0.0026]},
-    rus: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0.0328, 0.0289]},
-    ukr: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
-    bul: {rawOcr: [0.0003, 0.0015], pdfjsText: [0.0003, 0.0015], popplerText: [0.0003, 0.0015]},
-    srp: {rawOcr: [0, 0], pdfjsText: [0, 0], popplerText: [0, 0]},
-    kat: {rawOcr: [0.001, 0.0149], pdfjsText: [0.001, 0.0149], popplerText: [0.001, 0.0149]},
-    ara: {rawOcr: [0.0295, 0.0431], pdfjsText: [0.0295, 0.0431], popplerText: [0.1082, 0.0728]},
-    heb: {rawOcr: [0.0043, 0.0245], pdfjsText: [0.0043, 0.0245], popplerText: [0.0439, 0.0367]},
-    syr: {rawOcr: [0.0015, 0.007], pdfjsText: [0.0015, 0.007], popplerText: [0.07, 0.007]},
+    eng: {rawOcr: [0.0002, 0], viewerText: [0.0002, 0], popplerText: [0.0002, 0]},
+    fra: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
+    spa: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0002, 0.0026]},
+    por: {rawOcr: [0.0006, 0.0038], viewerText: [0.0006, 0.0038], popplerText: [0.0006, 0.0038]},
+    ita: {rawOcr: [0.0062, 0], viewerText: [0.0062, 0], popplerText: [0.0062, 0]},
+    nld: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
+    deu: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
+    pol: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0019, 0.0119]},
+    ces: {rawOcr: [0.0014, 0], viewerText: [0.0014, 0], popplerText: [0.0014, 0]},
+    slk: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
+    hun: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
+    ron: {rawOcr: [0.0004, 0.0029], viewerText: [0.0004, 0.0029], popplerText: [0.0004, 0.0029]},
+    swe: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
+    dan: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
+    nor: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
+    fin: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0422, 0.0505]},
+    hrv: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0391, 0.0342]},
+    ind: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
+    vie: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
+    lat: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
+    tur: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
+    ell: {rawOcr: [0.0013, 0.0085], viewerText: [0.0013, 0.0085], popplerText: [0.0013, 0.0085]},
+    grc: {rawOcr: [0.0012, 0.006], viewerText: [0.0012, 0.006], popplerText: [0.0024, 0.0084]},
+    kmr: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0043, 0.0183]},
+    lit: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
+    lav: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
+    isl: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
+    sqi: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0009, 0.0026]},
+    rus: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0328, 0.0289]},
+    ukr: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
+    bul: {rawOcr: [0.0003, 0.0015], viewerText: [0.0003, 0.0015], popplerText: [0.0003, 0.0015]},
+    srp: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
+    kat: {rawOcr: [0.001, 0.0149], viewerText: [0.001, 0.0149], popplerText: [0.001, 0.0149]},
+    ara: {rawOcr: [0.0295, 0.0431], viewerText: [0.0295, 0.0431], popplerText: [0.1082, 0.0728]},
+    heb: {rawOcr: [0.0043, 0.0245], viewerText: [0.0043, 0.0245], popplerText: [0.0439, 0.0367]},
+    syr: {rawOcr: [0.0015, 0.007], viewerText: [0.0015, 0.007], popplerText: [0.07, 0.007]},
 };
 
 // The report keeps every non-zero score in `failures`; the run fails only when
-// a page goes unscored, the PDF.js text layer reads worse than recognition, or
+// a page goes unscored, the viewer text layer reads worse than recognition, or
 // any score rises above its baseline ceiling.
 function assertCleanLanguageReport(report) {
     const pagesPerLanguage = report.fixture.pageCount / LANGUAGE_CODES.length;
@@ -1085,7 +1085,7 @@ function assertCleanLanguageReport(report) {
             .filter((code) => !reportedLanguages.includes(code))
             .map((code) => `${code}: baseline language was not measured`),
         ...report.languages.flatMap((language) => {
-            const {rawOcr, pdfjsText} = language.scores;
+            const {rawOcr, viewerText} = language.scores;
             const ceilings = MLOCR_02_BASELINE_MAX_ERRORS[language.language] ?? {};
             return [
                 ...(language.sampleCount === pagesPerLanguage && language.invalidFixtureCount === 0 && language.coverageGaps.length === 0
@@ -1094,10 +1094,10 @@ function assertCleanLanguageReport(report) {
                           `${language.language}: ${language.sampleCount} of ${pagesPerLanguage} pages scored, ${language.coverageGaps.length} with missing glyphs`,
                       ]),
                 ...['cer', 'wer']
-                    .filter((metric) => pdfjsText.faithful[metric] > rawOcr.faithful[metric])
+                    .filter((metric) => viewerText.faithful[metric] > rawOcr.faithful[metric])
                     .map(
                         (metric) =>
-                            `${language.language}: pdfjsText ${metric} ${pdfjsText.faithful[metric]} exceeds rawOcr ${rawOcr.faithful[metric]}`,
+                            `${language.language}: viewerText ${metric} ${viewerText.faithful[metric]} exceeds rawOcr ${rawOcr.faithful[metric]}`,
                     ),
                 ...Object.entries(ceilings).flatMap(([extractor, [maxCer, maxWer]]) =>
                     Object.entries({cer: maxCer, wer: maxWer})
@@ -1339,21 +1339,21 @@ async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageO
             preprocessingCoverage.add(result.preprocessing);
             const repairedPdfPath = await writeSinglePageTextLayer(pdfPageOpsBinary, result, 300, caseDirectory);
             const {stdout: searchablePdfText} = await execFileAsync(pdftotext, [repairedPdfPath, '-'], {timeout: 30_000});
-            const pdfjsText = (await extractPdfjsPageText(repairedPdfPath))[0] ?? '';
+            const viewerText = (await extractViewerPageText(repairedPdfPath))[0] ?? '';
             const expected = testCase.lines.join('\n');
             const rawMetrics = measureOcrQuality(expected, result.text);
-            const pdfjsMetrics = measureOcrQuality(expected, pdfjsText);
+            const viewerMetrics = measureOcrQuality(expected, viewerText);
             const popplerMetrics = measureOcrQuality(expected, searchablePdfText);
             const missingFaithful = testCase.criticalTokens.filter(
                 (token) =>
                     !retainsFaithfulCriticalToken(result.text, token) ||
-                    !retainsFaithfulCriticalToken(pdfjsText, token) ||
+                    !retainsFaithfulCriticalToken(viewerText, token) ||
                     !retainsFaithfulCriticalToken(searchablePdfText, token),
             );
             const missingCompatibility = testCase.criticalTokens.filter(
                 (token) =>
                     !retainsCriticalToken(result.text, token) ||
-                    !retainsCriticalToken(pdfjsText, token) ||
+                    !retainsCriticalToken(viewerText, token) ||
                     !retainsCriticalToken(searchablePdfText, token),
             );
             const caseFailures = [];
@@ -1386,7 +1386,7 @@ async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageO
                 durationMs,
                 metrics: {
                     rawOcr: summarizeMetricPair(rawMetrics),
-                    pdfjsText: summarizeMetricPair(pdfjsMetrics),
+                    viewerText: summarizeMetricPair(viewerMetrics),
                     popplerText: summarizeMetricPair(popplerMetrics),
                 },
                 criticalTokens: {
@@ -1402,7 +1402,7 @@ async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageO
                 allFailures.push({id: testCase.id, failures: caseFailures});
             }
             process.stdout.write(
-                `[subset] ${testCase.id}: raw CER=${rawMetrics.faithful.cer.toFixed(4)} WER=${rawMetrics.faithful.wer.toFixed(4)}, pdfjs CER=${pdfjsMetrics.faithful.cer.toFixed(4)} WER=${pdfjsMetrics.faithful.wer.toFixed(4)}, poppler CER=${popplerMetrics.faithful.cer.toFixed(4)} WER=${popplerMetrics.faithful.wer.toFixed(4)}, words=${result.wordCount}, durationMs=${durationMs.toFixed(1)}\n`,
+                `[subset] ${testCase.id}: raw CER=${rawMetrics.faithful.cer.toFixed(4)} WER=${rawMetrics.faithful.wer.toFixed(4)}, viewer CER=${viewerMetrics.faithful.cer.toFixed(4)} WER=${viewerMetrics.faithful.wer.toFixed(4)}, poppler CER=${popplerMetrics.faithful.cer.toFixed(4)} WER=${popplerMetrics.faithful.wer.toFixed(4)}, words=${result.wordCount}, durationMs=${durationMs.toFixed(1)}\n`,
             );
             continue;
         }
@@ -1425,22 +1425,22 @@ async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageO
         });
         const repairedPdfPath = await writeSinglePageTextLayer(pdfPageOpsBinary, result, PAGE_DPI, caseDirectory);
         const {stdout: searchablePdfText} = await execFileAsync(pdftotext, [repairedPdfPath, '-'], {timeout: 30_000});
-        const pdfjsText = (await extractPdfjsPageText(repairedPdfPath))[0] ?? '';
+        const viewerText = (await extractViewerPageText(repairedPdfPath))[0] ?? '';
         const expected = page.text ?? '';
         const rawMetrics = measureOcrQuality(expected, result.text);
-        const pdfjsMetrics = measureOcrQuality(expected, pdfjsText);
+        const viewerMetrics = measureOcrQuality(expected, viewerText);
         const popplerMetrics = measureOcrQuality(expected, searchablePdfText);
         const criticalTokens = page.criticalTokens ?? [];
         const missingFaithful = criticalTokens.filter(
             (token) =>
                 !retainsFaithfulCriticalToken(result.text, token) ||
-                !retainsFaithfulCriticalToken(pdfjsText, token) ||
+                !retainsFaithfulCriticalToken(viewerText, token) ||
                 !retainsFaithfulCriticalToken(searchablePdfText, token),
         );
         const missingCompatibility = criticalTokens.filter(
             (token) =>
                 !retainsCriticalToken(result.text, token) ||
-                !retainsCriticalToken(pdfjsText, token) ||
+                !retainsCriticalToken(viewerText, token) ||
                 !retainsCriticalToken(searchablePdfText, token),
         );
         const caseFailures = [];
@@ -1451,8 +1451,8 @@ async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageO
             if (result.text.trim() !== '') {
                 caseFailures.push(`control page emitted non-empty raw OCR text`);
             }
-            if (pdfjsText.trim() !== '') {
-                caseFailures.push(`control page emitted non-empty PDF.js text`);
+            if (viewerText.trim() !== '') {
+                caseFailures.push(`control page emitted non-empty viewer text`);
             }
             if (searchablePdfText.trim() !== '') {
                 caseFailures.push(`control page emitted non-empty Poppler text`);
@@ -1461,14 +1461,14 @@ async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageO
             if (result.wordCount === 0) {
                 caseFailures.push('recognized wordCount is 0');
             }
-            if (pdfjsMetrics.faithful.cer > rawMetrics.faithful.cer) {
+            if (viewerMetrics.faithful.cer > rawMetrics.faithful.cer) {
                 caseFailures.push(
-                    `pdfjsText faithful CER ${pdfjsMetrics.faithful.cer.toFixed(4)} exceeds rawOcr ${rawMetrics.faithful.cer.toFixed(4)}`,
+                    `viewerText faithful CER ${viewerMetrics.faithful.cer.toFixed(4)} exceeds rawOcr ${rawMetrics.faithful.cer.toFixed(4)}`,
                 );
             }
-            if (pdfjsMetrics.faithful.wer > rawMetrics.faithful.wer) {
+            if (viewerMetrics.faithful.wer > rawMetrics.faithful.wer) {
                 caseFailures.push(
-                    `pdfjsText faithful WER ${pdfjsMetrics.faithful.wer.toFixed(4)} exceeds rawOcr ${rawMetrics.faithful.wer.toFixed(4)}`,
+                    `viewerText faithful WER ${viewerMetrics.faithful.wer.toFixed(4)} exceeds rawOcr ${rawMetrics.faithful.wer.toFixed(4)}`,
                 );
             }
             if (missingFaithful.length > 0) {
@@ -1479,7 +1479,7 @@ async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageO
                 if (ceilings) {
                     const extractorMetrics = {
                         rawOcr: rawMetrics,
-                        pdfjsText: pdfjsMetrics,
+                        viewerText: viewerMetrics,
                         popplerText: popplerMetrics,
                     };
                     for (const [extractor, [maxCer, maxWer]] of Object.entries(ceilings)) {
@@ -1506,7 +1506,7 @@ async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageO
             durationMs,
             metrics: {
                 rawOcr: summarizeMetricPair(rawMetrics),
-                pdfjsText: summarizeMetricPair(pdfjsMetrics),
+                viewerText: summarizeMetricPair(viewerMetrics),
                 popplerText: summarizeMetricPair(popplerMetrics),
             },
             criticalTokens: {
@@ -1522,7 +1522,7 @@ async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageO
             allFailures.push({id: page.id, failures: caseFailures});
         }
         process.stdout.write(
-            `[subset] ${page.id}: raw CER=${rawMetrics.faithful.cer.toFixed(4)} WER=${rawMetrics.faithful.wer.toFixed(4)}, pdfjs CER=${pdfjsMetrics.faithful.cer.toFixed(4)} WER=${pdfjsMetrics.faithful.wer.toFixed(4)}, poppler CER=${popplerMetrics.faithful.cer.toFixed(4)} WER=${popplerMetrics.faithful.wer.toFixed(4)}, words=${result.wordCount}, durationMs=${durationMs.toFixed(1)}\n`,
+            `[subset] ${page.id}: raw CER=${rawMetrics.faithful.cer.toFixed(4)} WER=${rawMetrics.faithful.wer.toFixed(4)}, viewer CER=${viewerMetrics.faithful.cer.toFixed(4)} WER=${viewerMetrics.faithful.wer.toFixed(4)}, poppler CER=${popplerMetrics.faithful.cer.toFixed(4)} WER=${popplerMetrics.faithful.wer.toFixed(4)}, words=${result.wordCount}, durationMs=${durationMs.toFixed(1)}\n`,
         );
     }
 

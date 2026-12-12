@@ -8,16 +8,18 @@ import {
     type TPdfRasterAnnotationMode,
     type TPdfRasterFailureCode,
     type TPdfRasterFailureStage,
-    type TPdfRasterIntent,
     type TPdfRasterMainToRendererMessage,
     type TPdfRasterRendererToMainMessage,
     type TPdfRasterRendererToSinkMessage,
     type TPdfRasterSinkToRendererMessage,
 } from '@contracts/pdfRasterJob';
-import {createBrowserPdfBoxRaster, streamBrowserPdfRasterTiles} from '@app/platform/browser-api/public';
-import {PdfRasterLayerPolicyUnavailableError, resolvePdfDefaultOptionalContentConfig} from '@app/platform/pdf-raster/layerPolicy';
-import pdfjsLib, {AnnotationMode, createPdfjsDocumentOptions, preparePdfjsBrowserRuntime} from '@app/services/pdfjs/runtimeLib';
-import type {IPdfDocument, IPdfPage, TPdfPageRenderOptions} from '@app/types/pdfDocument';
+import {
+    createBrowserPdfBoxRaster,
+    openRangePdfDocument,
+    streamBrowserPdfRasterTiles,
+    toTransferableUint8Array,
+} from '@app/platform/browser-api/public';
+import {AnnotationMode, type IPdfDocument, type IPdfPage} from '@app/types/pdfDocument';
 import {normalizePdfPageRotation} from '@pdf-core/popplerPageGeometry';
 
 interface IRangeInterval {
@@ -118,8 +120,7 @@ function startPdfRasterRenderer() {
     let openedRevision: string | null = null;
     let openedLimits: IPdfRasterOpenLimits | null = null;
     let pdfDocument: IPdfDocument | null = null;
-    let activeLoadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
-    let activeRangeTransport: {abort: () => void} | null = null;
+    const lifetime = new AbortController();
     let sinkWorker: Worker | null = null;
     let pendingSinkReply: IPendingSinkReply | null = null;
     let pendingRange: IPendingRangeRequest | null = null;
@@ -134,26 +135,8 @@ function startPdfRasterRenderer() {
     let activePageController: AbortController | null = null;
     let pendingTileAck: IPendingTileAck | null = null;
     let reusablePackedBuffer: ArrayBuffer | null = null;
-    const pdfDefaultLayerConfigCache = new Map<
-        TPdfRasterIntent,
-        Promise<Awaited<NonNullable<TPdfPageRenderOptions['optionalContentConfigPromise']>>>
-    >();
     let closedOrCanceled = false;
     let closingPromise: Promise<void> | null = null;
-
-    function getJobPdfDefaultLayerConfig(intent: TPdfRasterIntent) {
-        let cached = pdfDefaultLayerConfigCache.get(intent);
-        if (cached === undefined) {
-            cached = resolvePdfDefaultOptionalContentConfig(pdfDocument, intent).catch((error) => {
-                if (pdfDefaultLayerConfigCache.get(intent) === cached) {
-                    pdfDefaultLayerConfigCache.delete(intent);
-                }
-                throw error;
-            });
-            pdfDefaultLayerConfigCache.set(intent, cached);
-        }
-        return cached;
-    }
 
     function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
         if (signal.aborted) {
@@ -423,7 +406,7 @@ function startPdfRasterRenderer() {
     }
 
     async function handleOpen(message: Extract<TPdfRasterMainToRendererMessage, {type: 'open'}>) {
-        if (closedOrCanceled || pdfDocument !== null || activeLoadingTask !== null) {
+        if (closedOrCanceled || openedRevision !== null) {
             sendFailed('open', 'INVALID_STATE', 'Document is already opened or job is closed');
             return;
         }
@@ -434,157 +417,19 @@ function startPdfRasterRenderer() {
         uniqueIntervals.length = 0;
 
         try {
-            await preparePdfjsBrowserRuntime(pdfjsLib);
+            const openedDoc = await openRangePdfDocument({
+                length: message.length,
+                maxRangeBytes: Math.min(message.limits.maxRangeReadBytes, message.limits.maxSingleRangeSpanBytes),
+                signal: lifetime.signal,
+                workerUrl: './rangePdf.worker.js',
+                readRange: (offset, length) => requestBoundedRange(offset, length, message.length),
+            });
             if (closedOrCanceled) {
-                return;
-            }
-            const docLength = message.length;
-            const chunkSize = message.limits.maxRangeReadBytes;
-            const commonOptions = createPdfjsDocumentOptions(pdfjsLib);
-
-            let loadingTask: ReturnType<typeof pdfjsLib.getDocument>;
-            if (docLength <= chunkSize) {
-                const initialData = await requestBoundedRange(0, docLength, docLength);
-                if (closedOrCanceled) {
-                    return;
-                }
-                loadingTask = pdfjsLib.getDocument({
-                    data: initialData,
-                    disableStream: true,
-                    disableAutoFetch: true,
-                    ...commonOptions,
-                });
-            } else {
-                const initialData = await requestBoundedRange(0, chunkSize, docLength);
-                if (closedOrCanceled) {
-                    return;
-                }
-                const tailStart = Math.max(chunkSize, docLength - chunkSize);
-                const tailLength = docLength - tailStart;
-                let preloadedTail: Uint8Array | null = await requestBoundedRange(tailStart, tailLength, docLength);
-                if (closedOrCanceled) {
-                    return;
-                }
-
-                class BoundedHostRangeTransport extends pdfjsLib.PDFDataRangeTransport {
-                    private aborted = false;
-                    private deliveryChain: Promise<void> = Promise.resolve();
-
-                    public constructor() {
-                        super(docLength, initialData, false);
-                    }
-
-                    public clearPreloadedTail() {
-                        preloadedTail = null;
-                    }
-
-                    public override requestDataRange = (begin: number, end: number) => {
-                        if (this.aborted || closedOrCanceled || end <= begin) {
-                            return;
-                        }
-                        this.deliveryChain = this.deliveryChain.then(() => this.serveRange(begin, end));
-                    };
-
-                    public override abort = () => {
-                        this.aborted = true;
-                        preloadedTail = null;
-                    };
-
-                    private async serveRange(begin: number, end: number) {
-                        if (this.aborted || closedOrCanceled) {
-                            return;
-                        }
-                        try {
-                            if (end - begin > message.limits.maxSingleRangeSpanBytes) {
-                                throw new PdfRasterRendererError(
-                                    'range',
-                                    'RANGE_LIMIT_EXCEEDED',
-                                    `Single PDF.js range span ${end - begin} exceeds limit ${message.limits.maxSingleRangeSpanBytes}`,
-                                );
-                            }
-                            for (let pieceBegin = begin; pieceBegin < end;) {
-                                if (this.aborted || closedOrCanceled) {
-                                    return;
-                                }
-                                const pieceEnd = Math.min(end, pieceBegin + chunkSize);
-                                const pieceLength = pieceEnd - pieceBegin;
-                                let piece: Uint8Array;
-                                if (preloadedTail !== null && pieceBegin >= tailStart && pieceEnd <= docLength) {
-                                    piece = preloadedTail.slice(pieceBegin - tailStart, pieceEnd - tailStart);
-                                } else {
-                                    piece = await requestBoundedRange(pieceBegin, pieceLength, docLength);
-                                }
-                                if (piece.byteLength !== pieceLength) {
-                                    throw new PdfRasterRendererError(
-                                        'range',
-                                        'SHORT_READ',
-                                        `Short range piece: expected ${pieceLength}, got ${piece.byteLength}`,
-                                    );
-                                }
-                                if (this.aborted || closedOrCanceled) {
-                                    return;
-                                }
-                                this.onDataRange(begin, piece, pieceEnd === end);
-                                pieceBegin = pieceEnd;
-                            }
-                        } catch (error) {
-                            if (!this.aborted && !closedOrCanceled) {
-                                this.aborted = true;
-                                preloadedTail = null;
-                                const typed =
-                                    error instanceof PdfRasterRendererError
-                                        ? error
-                                        : new PdfRasterRendererError('range', 'DOCUMENT_OPEN_FAILED', getErrorMessage(error));
-                                this.abort();
-                                if (activePageController !== null && !activePageController.signal.aborted) {
-                                    activePageController.abort(typed);
-                                }
-                                if (activePageSeq !== null) {
-                                    activePageFailedSeq = activePageSeq;
-                                }
-                                sendFailed(typed.stage, typed.code, typed.message, activePageSeq ?? undefined);
-                            }
-                        }
-                    }
-                }
-
-                const transport = new BoundedHostRangeTransport();
-                activeRangeTransport = transport;
-                loadingTask = pdfjsLib.getDocument({
-                    range: transport,
-                    rangeChunkSize: chunkSize,
-                    disableStream: true,
-                    disableAutoFetch: true,
-                    ...commonOptions,
-                });
-                activeLoadingTask = loadingTask;
-                const openedDoc = (await loadingTask.promise) as unknown as IPdfDocument;
-                transport.clearPreloadedTail();
-                if (closedOrCanceled) {
-                    await loadingTask.destroy().catch(() => undefined);
-                    return;
-                }
-                pdfDocument = openedDoc;
-                postToMain({
-                    type: 'opened',
-                    job: message.job,
-                    numPages: openedDoc.numPages,
-                });
-                return;
-            }
-
-            activeLoadingTask = loadingTask;
-            const openedDoc = (await loadingTask.promise) as unknown as IPdfDocument;
-            if (closedOrCanceled) {
-                await loadingTask.destroy().catch(() => undefined);
+                await openedDoc.loadingTask.destroy();
                 return;
             }
             pdfDocument = openedDoc;
-            postToMain({
-                type: 'opened',
-                job: message.job,
-                numPages: openedDoc.numPages,
-            });
+            postToMain({type: 'opened', job: message.job, numPages: openedDoc.numPages});
         } catch (error) {
             if (closedOrCanceled) {
                 return;
@@ -660,7 +505,6 @@ function startPdfRasterRenderer() {
         const pageController = new AbortController();
         activePageController = pageController;
         const deadlineTimer = setTimeout(() => {
-            activeRangeTransport?.abort();
             pageController.abort(
                 new PdfRasterRendererError(
                     stage,
@@ -668,6 +512,7 @@ function startPdfRasterRenderer() {
                     probe ? 'Page geometry probe deadline exceeded' : 'Page render deadline exceeded',
                 ),
             );
+            lifetime.abort(pageController.signal.reason);
         }, remainingMs);
 
         let pdfPage: IPdfPage | null = null;
@@ -763,20 +608,6 @@ function startPdfRasterRenderer() {
         let sinkBegun = false;
         try {
             const layerPolicy = message.layerPolicy ?? 'intent-usage';
-            let optionalContentConfigPromise: TPdfPageRenderOptions['optionalContentConfigPromise'];
-            if (layerPolicy === 'pdf-default') {
-                try {
-                    const frozenConfig = await raceWithAbort(getJobPdfDefaultLayerConfig(message.intent), signal);
-                    signal.throwIfAborted();
-                    optionalContentConfigPromise = Promise.resolve(frozenConfig);
-                } catch (error) {
-                    if (error instanceof PdfRasterLayerPolicyUnavailableError) {
-                        throw new PdfRasterRendererError('render', 'LAYER_POLICY_UNAVAILABLE', error.message);
-                    }
-                    throw error;
-                }
-            }
-
             const observedUserUnit =
                 typeof pdfPage.userUnit === 'number' && Number.isFinite(pdfPage.userUnit) && pdfPage.userUnit > 0 ? pdfPage.userUnit : null;
             if (observedUserUnit === null || Math.abs(observedUserUnit - message.userUnit) > 1e-4) {
@@ -823,12 +654,11 @@ function startPdfRasterRenderer() {
             await streamBrowserPdfRasterTiles(pdfPage, boxRaster.viewport, signal, {
                 annotationMode: mapAnnotationMode(message.annotations),
                 intent: message.intent,
-                ...(optionalContentConfigPromise === undefined ? {} : {optionalContentConfigPromise}),
+                layerPolicy,
                 maxPixels: limits.maxPixels,
                 maxDimensionPx: limits.maxDimensionPx,
                 tileSizePx: limits.maxTilePx,
                 channels: message.channels,
-                willReadFrequently: true,
                 region: {
                     x: boxRaster.x,
                     y: boxRaster.y,
@@ -836,10 +666,9 @@ function startPdfRasterRenderer() {
                     height: message.height,
                 },
                 tooLarge: (w, h) => new PdfRasterRendererError('render', 'RASTER_TOO_LARGE', `Raster ${w}x${h} exceeds limits`),
-                onTile: async (tile, _canvas, context) => {
+                onRgbaTile: async (tile, rgba) => {
                     signal.throwIfAborted();
-                    const imageData = context.getImageData(0, 0, tile.tileWidth, tile.tileHeight);
-                    const rgbaBuffer = imageData.data.buffer;
+                    const rgbaBuffer = toTransferableUint8Array(new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength)).buffer;
                     const returnBuffer = reusablePackedBuffer;
                     reusablePackedBuffer = null;
                     const transfer: Transferable[] = returnBuffer !== null ? [rgbaBuffer, returnBuffer] : [rgbaBuffer];
@@ -923,6 +752,7 @@ function startPdfRasterRenderer() {
                 activePageController.abort(new PdfRasterRendererError('close', 'CANCELED', reason));
                 activePageController = null;
             }
+            lifetime.abort(new PdfRasterRendererError('close', 'CANCELED', reason));
             rejectPendingRange(new PdfRasterRendererError('range', 'CANCELED', reason));
             rejectPendingTileAck(new PdfRasterRendererError('sink', 'CANCELED', reason));
             if (sinkWorker !== null && boundJob !== null) {
@@ -944,20 +774,10 @@ function startPdfRasterRenderer() {
                 }
                 sinkWorker = null;
             }
-            if (activeRangeTransport !== null) {
-                try {
-                    activeRangeTransport.abort();
-                } catch {
-                    // Best-effort transport abort.
-                }
-                activeRangeTransport = null;
-            }
-            pdfDefaultLayerConfigCache.clear();
-            if (activeLoadingTask !== null) {
-                const task = activeLoadingTask;
-                activeLoadingTask = null;
+            if (pdfDocument !== null) {
+                const task = pdfDocument.loadingTask;
                 pdfDocument = null;
-                await Promise.race([task.destroy().catch(() => undefined), new Promise<void>((resolve) => setTimeout(resolve, 1_000))]);
+                await task.destroy().catch(() => undefined);
             }
             if (boundJob !== null) {
                 postToMain({
@@ -1058,7 +878,7 @@ function startPdfRasterRenderer() {
             type: 'ready',
             job: handshake.job,
             nonce: handshake.nonce,
-            engineIdentity: `pdfjs-${pdfjsLib.version}`,
+            engineIdentity: 'evb-pdf-tile-v1',
         });
     });
 

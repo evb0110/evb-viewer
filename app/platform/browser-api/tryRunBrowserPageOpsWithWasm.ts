@@ -1,7 +1,13 @@
 import {type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
 import {getErrorMessage} from '@app/utils/error';
 import {encodeOcrTextVisibilityTail} from '@contracts/pdfOcrTextVisibility';
-import {PDF_PAGE_IMAGE_REPORT_SCHEMA, PDF_PAGE_IMAGE_REQUEST_SCHEMA, PDF_PAGE_IMAGE_RESULT_SCHEMA} from '@contracts/pdfPageImage';
+import {
+    PDF_PAGE_IMAGE_REPORT_SCHEMA,
+    PDF_PAGE_IMAGE_REQUEST_SCHEMA,
+    PDF_PAGE_IMAGE_RESULT_SCHEMA,
+    PDF_VIEWER_SLICE_MAX_BYTES,
+    type TPdfPageTileRequest,
+} from '@contracts/pdfPageImage';
 import {
     isMatchingPdfViewerDataResult,
     PDF_VIEWER_DATA_MAX_JSON_BYTES,
@@ -34,7 +40,7 @@ import {
 } from '@contracts/browserPageOpsWorker';
 import {decodeBrowserPdfCatalog} from '@contracts/browserPdfCatalog';
 import {isRecord} from '@contracts/runtimeGuards';
-import {resolvePdfjsPageCropStatus, type IPdfjsRectBox, type TPdfjsPageCropStatus} from '@pdf-core/pdfjsPageText';
+import {resolvePdfPageCropStatus, type IPdfRectBox, type TPdfPageCropStatus} from '@pdf-core/pdfPageText';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {
     blobSource,
@@ -51,7 +57,10 @@ import {
     type IPageStructureFiles,
     type IPdfPageOpsWasmExports,
 } from '@app/platform/browser/pdfPageEngine';
+import {loadPdfTileWasm} from '@app/platform/browser-api/loadPdfTileWasm';
 import {runBrowserDecryptFileWasm} from '@app/platform/browser-api/runBrowserDecryptFileWasm';
+import {isWasmRuntimeError} from '@wasm-runtime/nativeWasmTool';
+import {decodePdfViewerSliceResponse, encodePdfViewerSliceOptions, renderPdfPageTile} from '@wasm-runtime/pdfPageTile';
 import * as v from 'valibot';
 export {isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 
@@ -590,9 +599,89 @@ async function runExtractMrcDecodedFile(tool: IPdfPageOpsWasmExports, payload: I
     );
 }
 
+const VIEWER_SLICE_MAX_RESPONSE_BYTES = PDF_VIEWER_SLICE_MAX_BYTES + BYTES_HEADER.bytes;
+
+/**
+ * Renders one PDF page tile by reading its single-page slice with `readViewerSlice` (op 55)
+ * over positional Blob ranges and no sink, then lazily loading `evb-pdf-tile.wasm` to paint
+ * straight-alpha RGBA8 pixels.
+ */
+async function runRenderPageTileFile(
+    tool: IPdfPageOpsWasmExports,
+    source: Blob,
+    request: TPdfPageTileRequest,
+): Promise<IBrowserPageOpsWasmResultMap['decodePageImage'] | IBrowserPageOpsWasmFailure> {
+    const {FileReaderSync} = globalThis as {FileReaderSync?: new () => {readAsArrayBuffer(blob: Blob): ArrayBuffer}};
+    if (!FileReaderSync) {
+        return createWasmFailure('invalid-request', 'A range-backed page tile render requires FileReaderSync inside a worker');
+    }
+    let tail: Uint8Array;
+    try {
+        tail = encodePdfViewerSliceOptions(request);
+    } catch (error) {
+        return createWasmFailure('invalid-request', error instanceof Error ? getErrorMessage(error) : 'Invalid page tile request');
+    }
+    const files: IPageStructureFiles = {
+        sources: [createSyncBlobSource(source, new FileReaderSync())],
+        sink: NO_SINK,
+        copy: () => Promise.reject(new Error('A read copies nothing')),
+    };
+    const output = await withOpenFiles(files, async () =>
+        runFileRequest(tool, {
+            operation: OPERATION_CODES.readViewerSlice,
+            sourceCount: 1,
+            afterPage: 0,
+            pages: [request.pageNumber],
+            payload: tail,
+        }),
+    );
+    if (isBrowserPageOpsWasmFailure(output)) {
+        return output;
+    }
+    if (output.byteLength > VIEWER_SLICE_MAX_RESPONSE_BYTES) {
+        return createWasmFailure('too-large', 'Viewer slice response exceeded size limit');
+    }
+    let slice: Uint8Array;
+    try {
+        slice = decodePdfViewerSliceResponse(output);
+    } catch {
+        return createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+    }
+    if (slice.byteLength > PDF_VIEWER_SLICE_MAX_BYTES) {
+        return createWasmFailure('too-large', 'Viewer slice exceeded size limit');
+    }
+    let tileModule: WebAssembly.Module;
+    try {
+        tileModule = await loadPdfTileWasm();
+    } catch (error) {
+        return createWasmFailure(
+            error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'io',
+            `The browser PDF tile renderer could not be loaded: ${getErrorMessage(error)}`,
+        );
+    }
+    let pixels: Uint8Array<ArrayBuffer>;
+    try {
+        pixels = renderPdfPageTile(tileModule, slice, request);
+    } catch (error) {
+        return createWasmFailure(
+            isWasmRuntimeError(error) ? 'too-large' : 'native-failure',
+            `Page tile rendering failed: ${getErrorMessage(error)}`,
+        );
+    }
+    const expectedBytes = request.width * request.height * 4;
+    if (!(pixels instanceof Uint8Array) || pixels.byteLength !== expectedBytes) {
+        return createWasmFailure('invalid-request', 'Page tile renderer returned malformed output');
+    }
+    const parsedResult = v.safeParse(PDF_PAGE_IMAGE_RESULT_SCHEMA, {pixels: toTransferableUint8Array(pixels)}, {abortEarly: true});
+    return parsedResult.success
+        ? parsedResult.output
+        : createWasmFailure('invalid-request', 'Page tile renderer returned malformed output');
+}
+
 /**
  * Decodes one page `/Image` XObject with `decodePageImageFile` (op 53), streaming straight-alpha RGBA8 pixels
- * into a sink bounded to the request's exact `width * height * 4` byte budget.
+ * into a sink bounded to the request's exact `width * height * 4` byte budget, or renders a page tile via
+ * `readViewerSlice` (op 55) and `evb-pdf-tile.wasm`.
  */
 async function runDecodePageImageFile(
     tool: IPdfPageOpsWasmExports,
@@ -601,6 +690,9 @@ async function runDecodePageImageFile(
     const parsedRequest = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, payload.request, {abortEarly: true});
     if (!parsedRequest.success) {
         return createWasmFailure('invalid-request', 'Invalid decodePageImage request');
+    }
+    if (!('resource' in parsedRequest.output)) {
+        return runRenderPageTileFile(tool, payload.source, parsedRequest.output);
     }
     const {pageNumber, resource, width, height} = parsedRequest.output;
     const maxPixels = width * height;
@@ -777,7 +869,7 @@ async function runRepairPageTree(
     };
 }
 
-function decodeSidecarBox(record: Record<string, unknown>, prefix: 'media' | 'crop'): IPdfjsRectBox | null | undefined {
+function decodeSidecarBox(record: Record<string, unknown>, prefix: 'media' | 'crop'): IPdfRectBox | null | undefined {
     const x = record[`${prefix}XPoints`];
     const y = record[`${prefix}YPoints`];
     const width = record[`${prefix}WidthPoints`];
@@ -815,7 +907,7 @@ async function runReadPageCropStatuses(
     payload: IBrowserPageOpsWasmRequestMap['readPageCropStatuses'],
 ): Promise<IBrowserPageOpsWasmResultMap['readPageCropStatuses'] | IBrowserPageOpsWasmFailure> {
     const requested = new Set(payload.pages);
-    const statuses = new Map<number, TPdfjsPageCropStatus>();
+    const statuses = new Map<number, TPdfPageCropStatus>();
     const decoder = new TextDecoder();
     let pendingLine = '';
     let sawHeader = false;
@@ -838,8 +930,7 @@ async function runReadPageCropStatuses(
             }
             const mediaBox = decodeSidecarBox(entry, 'media');
             const cropBox = decodeSidecarBox(entry, 'crop');
-            const cropStatus: TPdfjsPageCropStatus =
-                cropBox === undefined ? 'unknown' : resolvePdfjsPageCropStatus(mediaBox ?? null, cropBox);
+            const cropStatus: TPdfPageCropStatus = cropBox === undefined ? 'unknown' : resolvePdfPageCropStatus(mediaBox ?? null, cropBox);
             statuses.set(entry.pageNumber, cropStatus);
         }
     };

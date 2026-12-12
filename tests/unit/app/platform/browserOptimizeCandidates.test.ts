@@ -42,19 +42,11 @@ const state = vi.hoisted(() => ({
     valid: true,
     holdPreview: null as null | ((signal: AbortSignal) => Promise<void>),
     cleanedPages: 0,
+    openedDocuments: 0,
     destroyedDocuments: 0,
     renders: [] as Array<{scale: number; annotationMode: number; width?: number; height?: number}>,
     /** Bytes the canvas encoder returns for a preview of this size; a real PNG when null. */
     previewPngBytes: null as null | ((width: number, height: number) => number),
-}));
-
-vi.mock('@app/platform/browser-api/browserPdfjsDocumentInit', () => ({
-    createPdfjsDocumentInit: () => {
-        throw new Error('a lossless run opens no PDF.js document');
-    },
-    getPdfjsLib: async () => {
-        throw new Error('a lossless run opens no PDF.js document');
-    },
 }));
 
 vi.mock('@app/platform/browserDocumentStore', () => ({
@@ -210,21 +202,24 @@ vi.mock('@app/platform/browser-api/browserPageOpsCore', () => ({
     },
 }));
 
-vi.mock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({
-    loadBrowserPdfjsDocument: async () => ({
-        numPages: 2,
-        loadingTask: {
-            destroy: async () => {
-                state.destroyedDocuments += 1;
+vi.mock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
+    loadBrowserPdfDocument: async () => {
+        state.openedDocuments += 1;
+        return {
+            numPages: 2,
+            loadingTask: {
+                destroy: async () => {
+                    state.destroyedDocuments += 1;
+                },
             },
-        },
-        getPage: async () => ({
-            getViewport: ({scale}: {scale: number}) => ({width: 612 * scale, height: 792 * scale, scale}),
-            cleanup: () => {
-                state.cleanedPages += 1;
-            },
-        }),
-    }),
+            getPage: async () => ({
+                getViewport: ({scale}: {scale: number}) => ({width: 612 * scale, height: 792 * scale, scale}),
+                cleanup: () => {
+                    state.cleanedPages += 1;
+                },
+            }),
+        };
+    },
 }));
 
 vi.mock('@app/platform/browser-api/browserPdfRaster', () => ({
@@ -291,6 +286,7 @@ describe('browser Optimize PDF candidates', () => {
         state.revision = 'rev-1';
         state.holdPreview = null;
         state.cleanedPages = 0;
+        state.openedDocuments = 0;
         state.destroyedDocuments = 0;
         state.source = new Uint8Array(1000).fill(7);
         state.sourceBlob = null;
@@ -333,6 +329,7 @@ describe('browser Optimize PDF candidates', () => {
             },
         });
         expect([...state.stored.values()]).toEqual([{bytes: state.compacted, retention: 'transient'}]);
+        expect(state.openedDocuments).toBe(0);
 
         const second = await prepareReady();
         // Preparing again replaces the document's candidate.
@@ -418,7 +415,7 @@ describe('browser Optimize PDF candidates', () => {
 
     it('captures one bounded source page and rejects a stale revision without staging, rewriting, or picking', async () => {
         const {browserOptimizeMethods: methods} = await import('@app/platform/browser-api/browserOptimizeMethods');
-        const {AnnotationMode} = await import('@app/services/pdfjs/runtimeLib');
+        const {AnnotationMode} = await import('@app/types/pdfDocument');
         const request = createRequestId('draft');
         const revision = requireDocumentRevisionToken(state.revision);
 

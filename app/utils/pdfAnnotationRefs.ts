@@ -1,8 +1,8 @@
 export {
-    formatPdfJsAnnotationRef,
-    normalizePdfJsAnnotationId,
+    formatCompactPdfAnnotationRef,
+    normalizePdfAnnotationId,
     parsePdfAnnotationRef,
-    parsePdfJsAnnotationRef,
+    parseCompactPdfAnnotationRef,
     parsePdfNativeAnnotationRef,
 } from '@contracts/pdfAnnotationRefs';
 export type {IPdfAnnotationRef} from '@contracts/pdfAnnotationRefs';

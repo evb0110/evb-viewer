@@ -1,0 +1,1817 @@
+use super::*;
+use lopdf::{dictionary, Stream};
+use std::cell::RefCell;
+
+struct RecordingSource<'a> {
+    bytes: &'a [u8],
+    reads: RefCell<Vec<(u64, u64)>>,
+}
+
+impl<'a> RecordingSource<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            reads: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn read_count(&self) -> usize {
+        self.reads.borrow().len()
+    }
+
+    fn total_bytes_read(&self) -> u64 {
+        self.reads.borrow().iter().map(|(_, len)| *len).sum()
+    }
+
+    fn overlaps(&self, start: u64, end: u64) -> bool {
+        assert!(start < end);
+        self.reads.borrow().iter().any(|&(r_start, r_len)| {
+            let r_end = r_start.saturating_add(r_len);
+            r_start < end && start < r_end
+        })
+    }
+}
+
+impl ByteSource for RecordingSource<'_> {
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        self.reads.borrow_mut().push((offset, buffer.len() as u64));
+        self.bytes.read_at(offset, buffer)
+    }
+
+    fn copy_range(&self, offset: u64, len: u64, output: &mut impl Write) -> io::Result<()> {
+        self.reads.borrow_mut().push((offset, len));
+        self.bytes.copy_range(offset, len, output)
+    }
+}
+
+fn add_spacer_stream(doc: &mut Document, bytes: usize) {
+    doc.add_object(Stream::new(Dictionary::new(), vec![b' '; bytes]));
+}
+
+fn save_pdf(doc: &mut Document) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).unwrap();
+    bytes
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn load_slice(bytes: &[u8]) -> Document {
+    let doc = Document::load_mem(bytes).expect("slice must be a valid PDF");
+    assert_eq!(doc.get_pages().len(), 1, "slice must have exactly 1 page");
+    assert!(!doc.trailer.has(b"Info"), "slice trailer must strip /Info");
+    assert!(
+        !doc.trailer.has(b"Encrypt"),
+        "slice trailer must not have /Encrypt"
+    );
+    doc
+}
+
+fn rect_tuple(rect: PdfRect) -> (f64, f64, f64, f64) {
+    (rect.x1, rect.y1, rect.x2, rect.y2)
+}
+
+fn slice_page_dict(doc: &Document) -> &Dictionary {
+    let page_id = *doc.get_pages().get(&1).expect("page 1");
+    doc.get_dictionary(page_id).expect("page 1 dict")
+}
+
+#[test]
+fn preserves_inherited_resources_and_geometry_without_shadowed_ancestor_reads() {
+    let mut doc = Document::with_version("1.7");
+    let root_pages = doc.new_object_id();
+    let mid_pages = doc.new_object_id();
+    // Leading spacer past header/first-window reads.
+    add_spacer_stream(&mut doc, 8 * 1024);
+
+    let shadowed_font = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Courier",
+    });
+    let shadowed_blob = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"SHADOWED_ANCESTOR_BLOB_PAYLOAD_0123456789".repeat(256),
+    ));
+    // Trailing spacer past TAIL_BYTES (64 KiB) so startxref probe never overlaps shadowed_blob.
+    add_spacer_stream(&mut doc, 80 * 1024);
+    let root_resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "FShadow" => shadowed_font },
+        "XObject" => dictionary! { "XShadow" => shadowed_blob },
+    });
+
+    let active_font = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let mid_resources = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => active_font },
+    });
+
+    let content = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"BT /F1 14 Tf 40 700 Td (Inherited) Tj ET".to_vec(),
+    ));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => mid_pages,
+        "Contents" => content,
+    });
+
+    doc.set_object(
+        mid_pages,
+        dictionary! {
+            "Type" => "Pages",
+            "Parent" => root_pages,
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => 1,
+            "CropBox" => vec![20.into(), 30.into(), 420.into(), 530.into()],
+            "Rotate" => 90,
+            "Resources" => mid_resources,
+        },
+    );
+    doc.set_object(
+        root_pages,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(mid_pages)],
+            "Count" => 1,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Rotate" => 180,
+            "Resources" => root_resources,
+        },
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => root_pages,
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let pdf_bytes = save_pdf(&mut doc);
+    let shadowed_pos =
+        find_subslice(&pdf_bytes, b"SHADOWED_ANCESTOR_BLOB_PAYLOAD_").unwrap() as u64;
+
+    let source = RecordingSource::new(&pdf_bytes);
+    let sliced = read_viewer_page_slice(&source, pdf_bytes.len() as u64, 1, 256 * 1024).unwrap();
+
+    assert!(
+        !source.overlaps(shadowed_pos, shadowed_pos + 128),
+        "must not read shadowed ancestor /Resources stream"
+    );
+    assert!(
+        find_subslice(&sliced, b"SHADOWED_ANCESTOR_BLOB_PAYLOAD_").is_none(),
+        "shadowed ancestor resources must not leak into slice"
+    );
+
+    let out = load_slice(&sliced);
+    let page = slice_page_dict(&out);
+    assert_eq!(
+        resolve_page_rotation(&out, *out.get_pages().get(&1).unwrap()).unwrap(),
+        90
+    );
+    assert_eq!(
+        rect_tuple(
+            resolve_inherited_box(&out, *out.get_pages().get(&1).unwrap(), b"MediaBox").unwrap()
+        ),
+        (0.0, 0.0, 612.0, 792.0)
+    );
+    assert_eq!(
+        rect_tuple(
+            resolve_inherited_box(&out, *out.get_pages().get(&1).unwrap(), b"CropBox").unwrap()
+        ),
+        (20.0, 30.0, 420.0, 530.0)
+    );
+    let res = out
+        .resolved(page.get(b"Resources").unwrap())
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let fonts = out
+        .resolved(res.get(b"Font").unwrap())
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    assert!(fonts.has(b"F1"));
+    assert!(!fonts.has(b"FShadow"));
+}
+
+#[test]
+fn preserves_clipped_rotation_user_unit_and_indirect_geometry() {
+    let mut doc = Document::with_version("1.7");
+    let root_pages = doc.new_object_id();
+
+    let x1 = doc.add_object(Object::Integer(-50));
+    let media_box = doc.add_object(Object::Array(vec![
+        Object::Reference(x1),
+        Object::Integer(-40),
+        Object::Integer(550),
+        Object::Integer(760),
+    ]));
+    let crop_box = doc.add_object(Object::Array(vec![
+        Object::Integer(20),
+        Object::Integer(30),
+        Object::Integer(420),
+        Object::Integer(530),
+    ]));
+    let rotate_ref = doc.add_object(Object::Integer(270));
+    let user_unit_ref = doc.add_object(Object::Real(2.5));
+    let content = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"0.2 0.4 0.8 rg 20 30 400 500 re f".to_vec(),
+    ));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => root_pages,
+        "MediaBox" => media_box,
+        "CropBox" => crop_box,
+        "Rotate" => rotate_ref,
+        "UserUnit" => user_unit_ref,
+        "Resources" => dictionary! {},
+        "Contents" => content,
+    });
+    doc.set_object(
+        root_pages,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => 1,
+        },
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => root_pages,
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let pdf_bytes = save_pdf(&mut doc);
+    let sliced =
+        read_viewer_page_slice(pdf_bytes.as_slice(), pdf_bytes.len() as u64, 1, 256 * 1024)
+            .unwrap();
+    let out = load_slice(&sliced);
+    let out_page_id = *out.get_pages().get(&1).unwrap();
+    let geom = get_page_geometry(&out, 1).unwrap();
+    assert_eq!(rect_tuple(geom.media_box), (-50.0, -40.0, 550.0, 760.0));
+    assert_eq!(
+        geom.crop_box.map(rect_tuple),
+        Some((20.0, 30.0, 420.0, 530.0))
+    );
+    assert_eq!(geom.rotation, 270);
+    assert!((geom.user_unit - 2.5).abs() < 1e-6);
+    assert_eq!(resolve_page_user_unit(&out, out_page_id).unwrap(), 2.5);
+}
+
+#[test]
+fn preserves_nested_forms_and_shared_resources_cycle() {
+    let mut doc = Document::with_version("1.7");
+    let root_pages = doc.new_object_id();
+    let page_resources = doc.new_object_id();
+
+    let inner_img = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => 1,
+            "Height" => 1,
+            "ColorSpace" => "DeviceRGB",
+            "BitsPerComponent" => 8,
+        },
+        vec![255, 128, 0],
+    ));
+    let inner_form = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Resources" => dictionary! {
+                "XObject" => dictionary! { "ImInner" => inner_img },
+            },
+        },
+        b"q 50 0 0 50 0 0 cm /ImInner Do Q".to_vec(),
+    ));
+    // Outer form deliberately shares the page's `/Resources` dict (forming a
+    // legitimate real-world object cycle: page_resources -> outer_form -> page_resources).
+    let outer_form = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+            "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceRGB", "I" => true },
+            "Resources" => page_resources,
+        },
+        b"q 1 0 0 1 10 10 cm /FmInner Do Q".to_vec(),
+    ));
+    doc.set_object(
+        page_resources,
+        dictionary! {
+            "XObject" => dictionary! {
+                "FmOuter" => outer_form,
+                "FmInner" => inner_form,
+            },
+        },
+    );
+    let content = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"q 1 0 0 1 20 20 cm /FmOuter Do Q".to_vec(),
+    ));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => root_pages,
+        "MediaBox" => vec![0.into(), 0.into(), 300.into(), 300.into()],
+        "Resources" => page_resources,
+        "Contents" => content,
+    });
+    doc.set_object(
+        root_pages,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => 1,
+        },
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => root_pages,
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let pdf_bytes = save_pdf(&mut doc);
+    let sliced =
+        read_viewer_page_slice(pdf_bytes.as_slice(), pdf_bytes.len() as u64, 1, 256 * 1024)
+            .unwrap();
+    let out = load_slice(&sliced);
+    let page = slice_page_dict(&out);
+    let res_ref = page.get(b"Resources").unwrap().as_reference().unwrap();
+    let res = out.get_dictionary(res_ref).unwrap();
+    let xobjs = out
+        .resolved(res.get(b"XObject").unwrap())
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let outer = out
+        .resolved(xobjs.get(b"FmOuter").unwrap())
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    assert_eq!(
+        outer
+            .dict
+            .get(b"Resources")
+            .unwrap()
+            .as_reference()
+            .unwrap(),
+        res_ref,
+        "shared Resources cycle must preserve object identity"
+    );
+    let inner = out
+        .resolved(xobjs.get(b"FmInner").unwrap())
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    let inner_res = inner.dict.get(b"Resources").unwrap().as_dict().unwrap();
+    let inner_xobjs = inner_res.get(b"XObject").unwrap().as_dict().unwrap();
+    let img = out
+        .resolved(inner_xobjs.get(b"ImInner").unwrap())
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    assert_eq!(img.content, vec![255, 128, 0]);
+}
+
+#[test]
+fn strips_indirect_metadata_annotations_scripts_outlines_and_keeps_oc_and_output_intents() {
+    let mut doc = Document::with_version("1.7");
+    let root_pages = doc.new_object_id();
+    add_spacer_stream(&mut doc, 8 * 1024);
+
+    let info_author = doc.add_object(Object::string_literal("SECRET_INDIRECT_INFO_AUTHOR"));
+    let info_dict = doc.add_object(dictionary! { "Author" => info_author });
+    let cat_meta = doc.add_object(Stream::new(
+        dictionary! { "Type" => "Metadata", "Subtype" => "XML" },
+        b"<xmp>SECRET_CATALOG_XMP_METADATA_PAYLOAD</xmp>".repeat(128),
+    ));
+    let page_meta = doc.add_object(Stream::new(
+        dictionary! { "Type" => "Metadata", "Subtype" => "XML" },
+        b"<xmp>SECRET_PAGE_XMP_METADATA_PAYLOAD</xmp>".repeat(128),
+    ));
+    let xobj_meta = doc.add_object(Stream::new(
+        dictionary! { "Type" => "Metadata", "Subtype" => "XML" },
+        b"<xmp>SECRET_XOBJ_XMP_METADATA_PAYLOAD</xmp>".repeat(128),
+    ));
+    let piece_blob = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"SECRET_PIECEINFO_PRIVATE_BLOB".repeat(128),
+    ));
+    let thumb_stream = doc.add_object(Stream::new(
+        dictionary! { "Subtype" => "Image", "Width" => 1, "Height" => 1, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8 },
+        b"SECRET_THUMBNAIL_PAYLOAD".repeat(128),
+    ));
+    let annot_ap = doc.add_object(Stream::new(
+        dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 10.into(), 10.into()] },
+        b"SECRET_ANNOT_APPEARANCE_STREAM".repeat(128),
+    ));
+    // Trailing spacer past TAIL_BYTES (64 KiB) + FIRST_WINDOW_BYTES (4 KiB).
+    add_spacer_stream(&mut doc, 80 * 1024);
+    let annot = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Text",
+        "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
+        "Contents" => Object::string_literal("SECRET_ANNOT_COMMENT"),
+        "AP" => dictionary! { "N" => annot_ap },
+    });
+    let js_action = doc.add_object(dictionary! {
+        "Type" => "Action",
+        "S" => "JavaScript",
+        "JS" => Object::string_literal("app.alert('SECRET_JS_PAYLOAD')"),
+    });
+    let outline_item = doc.add_object(dictionary! {
+        "Title" => Object::string_literal("SECRET_OUTLINE_TITLE"),
+    });
+    let outlines = doc.add_object(dictionary! {
+        "Type" => "Outlines",
+        "First" => outline_item,
+        "Last" => outline_item,
+        "Count" => 1,
+    });
+    let acroform = doc.add_object(dictionary! {
+        "Fields" => vec![Object::Reference(annot)],
+    });
+
+    // Optional content and OutputIntent ICC profile must survive.
+    let ocg_visible = doc.add_object(dictionary! {
+        "Type" => "OCG",
+        "Name" => Object::string_literal("VisibleLayer"),
+    });
+    let ocg_hidden = doc.add_object(dictionary! {
+        "Type" => "OCG",
+        "Name" => Object::string_literal("HiddenLayer"),
+    });
+    let oc_config = doc.add_object(dictionary! {
+        "BaseState" => "ON",
+        "OFF" => vec![Object::Reference(ocg_hidden)],
+        "Metadata" => cat_meta,
+    });
+    let oc_props = doc.add_object(dictionary! {
+        "OCGs" => vec![Object::Reference(ocg_visible), Object::Reference(ocg_hidden)],
+        "D" => oc_config,
+        "Configs" => vec![dictionary! { "Name" => Object::string_literal("AlternateConfig") }.into()],
+    });
+    let icc_profile = doc.add_object(Stream::new(
+        dictionary! {
+            "N" => 3,
+            "Metadata" => xobj_meta,
+        },
+        b"FAKE_ICC_PROFILE_BYTES_1234".to_vec(),
+    ));
+    let output_intent = doc.add_object(dictionary! {
+        "Type" => "OutputIntent",
+        "S" => "GTS_PDFX",
+        "OutputConditionIdentifier" => Object::string_literal("sRGB"),
+        "DestOutputProfile" => icc_profile,
+    });
+
+    let paint_form = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 50.into(), 50.into()],
+            "OC" => ocg_hidden,
+            "Metadata" => xobj_meta,
+            "PieceInfo" => piece_blob,
+            "Resources" => dictionary! {},
+        },
+        b"0 1 0 rg 0 0 50 50 re f".to_vec(),
+    ));
+    let content = doc.add_object(Stream::new(
+        dictionary! { "Metadata" => page_meta },
+        b"/OC /LVis BDC 1 0 0 rg 10 10 80 80 re f EMC /FmHidden Do".to_vec(),
+    ));
+
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => root_pages,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+        "Resources" => dictionary! {
+            "XObject" => dictionary! { "FmHidden" => paint_form },
+            "Properties" => dictionary! { "LVis" => ocg_visible },
+        },
+        "Contents" => content,
+        "Annots" => vec![Object::Reference(annot)],
+        "Metadata" => page_meta,
+        "PieceInfo" => piece_blob,
+        "Thumb" => thumb_stream,
+        "AA" => dictionary! { "O" => js_action },
+    });
+    doc.set_object(
+        root_pages,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => 1,
+        },
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => root_pages,
+        "Metadata" => cat_meta,
+        "Outlines" => outlines,
+        "OpenAction" => js_action,
+        "AA" => dictionary! { "WC" => js_action },
+        "AcroForm" => acroform,
+        "Names" => dictionary! { "JavaScript" => js_action },
+        "PageLabels" => dictionary! { "Nums" => vec![0.into(), dictionary! { "S" => "D" }.into()] },
+        "OCProperties" => oc_props,
+        "OutputIntents" => vec![Object::Reference(output_intent)],
+    });
+    doc.trailer.set("Root", catalog_id);
+    doc.trailer.set("Info", info_dict);
+
+    let pdf_bytes = save_pdf(&mut doc);
+    let source = RecordingSource::new(&pdf_bytes);
+    let sliced = read_viewer_page_slice(&source, pdf_bytes.len() as u64, 1, 256 * 1024).unwrap();
+
+    for secret in [
+        b"SECRET_INDIRECT_INFO_AUTHOR".as_slice(),
+        b"SECRET_CATALOG_XMP_METADATA_PAYLOAD",
+        b"SECRET_PAGE_XMP_METADATA_PAYLOAD",
+        b"SECRET_XOBJ_XMP_METADATA_PAYLOAD",
+        b"SECRET_PIECEINFO_PRIVATE_BLOB",
+        b"SECRET_THUMBNAIL_PAYLOAD",
+        b"SECRET_ANNOT_APPEARANCE_STREAM",
+        b"SECRET_ANNOT_COMMENT",
+        b"SECRET_JS_PAYLOAD",
+        b"SECRET_OUTLINE_TITLE",
+        b"AlternateConfig",
+    ] {
+        assert!(
+            find_subslice(&sliced, secret).is_none(),
+            "stripped payload {:?} must not appear in slice",
+            String::from_utf8_lossy(secret)
+        );
+    }
+
+    for unread_secret in [
+        b"SECRET_CATALOG_XMP_METADATA_PAYLOAD".as_slice(),
+        b"SECRET_PAGE_XMP_METADATA_PAYLOAD",
+        b"SECRET_XOBJ_XMP_METADATA_PAYLOAD",
+        b"SECRET_PIECEINFO_PRIVATE_BLOB",
+        b"SECRET_THUMBNAIL_PAYLOAD",
+        b"SECRET_ANNOT_APPEARANCE_STREAM",
+    ] {
+        let pos = find_subslice(&pdf_bytes, unread_secret).unwrap() as u64;
+        assert!(
+            !source.overlaps(pos, pos + unread_secret.len() as u64),
+            "stripped stream {:?} must not be read from source",
+            String::from_utf8_lossy(unread_secret)
+        );
+    }
+
+    let out = load_slice(&sliced);
+    let catalog = out.catalog().unwrap();
+    assert!(!catalog.has(b"Outlines"));
+    assert!(!catalog.has(b"AcroForm"));
+    assert!(!catalog.has(b"OpenAction"));
+    assert!(!catalog.has(b"AA"));
+    assert!(!catalog.has(b"Names"));
+    assert!(!catalog.has(b"Metadata"));
+    assert!(!catalog.has(b"PageLabels"));
+    assert!(catalog.has(b"OCProperties"));
+    assert!(catalog.has(b"OutputIntents"));
+
+    let out_oc = out
+        .resolved(catalog.get(b"OCProperties").unwrap())
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    assert!(!out_oc.has(b"Configs"));
+    let ocgs = out
+        .resolved(out_oc.get(b"OCGs").unwrap())
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(ocgs.len(), 2);
+    let oc_d = out
+        .resolved(out_oc.get(b"D").unwrap())
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let off_ref = oc_d.get(b"OFF").unwrap().as_array().unwrap()[0]
+        .as_reference()
+        .unwrap();
+
+    // Verify OCG object identity matches between /OCProperties /D /OFF and Form /OC.
+    let page = slice_page_dict(&out);
+    assert!(!page.has(b"Annots"));
+    assert!(!page.has(b"Metadata"));
+    assert!(!page.has(b"PieceInfo"));
+    assert!(!page.has(b"Thumb"));
+    assert!(!page.has(b"AA"));
+    let res = page.get(b"Resources").unwrap().as_dict().unwrap();
+    let fm_ref = res
+        .get(b"XObject")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"FmHidden")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    let fm = out.get_object(fm_ref).unwrap().as_stream().unwrap();
+    assert_eq!(fm.dict.get(b"OC").unwrap().as_reference().unwrap(), off_ref);
+    assert!(!fm.dict.has(b"Metadata"));
+    assert!(!fm.dict.has(b"PieceInfo"));
+
+    // Verify OutputIntent ICC profile stream survived intact.
+    let intents = out
+        .resolved(catalog.get(b"OutputIntents").unwrap())
+        .unwrap()
+        .as_array()
+        .unwrap();
+    let intent_dict = out.resolved(&intents[0]).unwrap().as_dict().unwrap();
+    let prof_stream = out
+        .resolved(intent_dict.get(b"DestOutputProfile").unwrap())
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    assert_eq!(prof_stream.content, b"FAKE_ICC_PROFILE_BYTES_1234");
+    assert!(!prof_stream.dict.has(b"Metadata"));
+}
+
+#[test]
+fn avoids_parent_page_tree_via_cyclic_backlinks() {
+    let mut doc = Document::with_version("1.7");
+    let root_pages = doc.new_object_id();
+    let page1_id = doc.new_object_id();
+    let page2_id = doc.new_object_id();
+    add_spacer_stream(&mut doc, 8 * 1024);
+
+    let unrelated_blob = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"UNRELATED_PAGE2_BACKLINK_SENTINEL".repeat(256),
+    ));
+    add_spacer_stream(&mut doc, 80 * 1024);
+    let form_with_backlinks = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 50.into(), 50.into()],
+            "Parent" => root_pages,
+            "Resources" => dictionary! {
+                "Properties" => dictionary! {
+                    "BackToRoot" => root_pages,
+                    "BackToPage1" => page1_id,
+                    "BackToPage2" => page2_id,
+                },
+            },
+        },
+        b"0 0 1 rg 0 0 20 20 re f".to_vec(),
+    ));
+    let c1 = doc.add_object(Stream::new(Dictionary::new(), b"/FmBack Do".to_vec()));
+    doc.set_object(
+        page1_id,
+        dictionary! {
+            "Type" => "Page",
+            // Deliberately cyclic /Parent pointing to itself!
+            "Parent" => page1_id,
+            "Contents" => c1,
+            "Resources" => dictionary! {
+                "XObject" => dictionary! { "FmBack" => form_with_backlinks },
+            },
+        },
+    );
+    doc.set_object(
+        page2_id,
+        dictionary! {
+            "Type" => "Page",
+            "Parent" => root_pages,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => unrelated_blob,
+            "Resources" => dictionary! {},
+        },
+    );
+    doc.set_object(
+        root_pages,
+        dictionary! {
+            "Type" => "Pages",
+            "MediaBox" => vec![0.into(), 0.into(), 400.into(), 400.into()],
+            "Kids" => vec![Object::Reference(page1_id), Object::Reference(page2_id)],
+            "Count" => 2,
+        },
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => root_pages,
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let pdf_bytes = save_pdf(&mut doc);
+    let p2_pos = find_subslice(&pdf_bytes, b"UNRELATED_PAGE2_BACKLINK_SENTINEL").unwrap() as u64;
+    let source = RecordingSource::new(&pdf_bytes);
+    let sliced = read_viewer_page_slice(&source, pdf_bytes.len() as u64, 1, 256 * 1024).unwrap();
+
+    assert!(
+        !source.overlaps(p2_pos, p2_pos + 128),
+        "cyclic backlink must never read unrelated page 2 content stream"
+    );
+    assert!(find_subslice(&sliced, b"UNRELATED_PAGE2_BACKLINK_SENTINEL").is_none());
+
+    let out = load_slice(&sliced);
+    let out_page_id = *out.get_pages().get(&1).unwrap();
+    assert_eq!(
+        rect_tuple(resolve_inherited_box(&out, out_page_id, b"MediaBox").unwrap()),
+        (0.0, 0.0, 400.0, 400.0)
+    );
+}
+
+#[test]
+fn rejects_unsupported_unreadable_cyclic_and_oversized_payloads() {
+    // 1. Corrupt / non-PDF bytes
+    assert!(read_viewer_page_slice(b"not a pdf".as_slice(), 9, 1, 64 * 1024).is_err());
+
+    // 2. Encrypted PDF
+    {
+        let mut doc = Document::with_version("1.7");
+        let root_pages = doc.new_object_id();
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => root_pages,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Resources" => dictionary! {},
+        });
+        doc.set_object(
+            root_pages,
+            dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page_id)], "Count" => 1 },
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root_pages });
+        let encrypt = doc.add_object(dictionary! { "Filter" => "Standard", "V" => 2 });
+        doc.trailer.set("Root", catalog);
+        doc.trailer.set("Encrypt", encrypt);
+        let bytes = save_pdf(&mut doc);
+        let err =
+            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 64 * 1024).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<NativeError>().map(|e| e.code),
+            Some(NativeErrorCode::Encrypted)
+        );
+    }
+
+    // 3. External stream (/F)
+    {
+        let mut doc = Document::with_version("1.7");
+        let root_pages = doc.new_object_id();
+        let ext = doc.add_object(Stream::new(
+            dictionary! { "F" => Object::string_literal("external.bin") },
+            Vec::new(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => root_pages,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Contents" => ext,
+            "Resources" => dictionary! {},
+        });
+        doc.set_object(
+            root_pages,
+            dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page_id)], "Count" => 1 },
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root_pages });
+        doc.trailer.set("Root", catalog);
+        let bytes = save_pdf(&mut doc);
+        assert!(
+            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 64 * 1024).is_err()
+        );
+    }
+
+    // 4. Crypt-filtered stream
+    {
+        let mut doc = Document::with_version("1.7");
+        let root_pages = doc.new_object_id();
+        let crypt = doc.add_object(Stream::new(
+            dictionary! { "Filter" => "Crypt" },
+            b"abc".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => root_pages,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Contents" => crypt,
+            "Resources" => dictionary! {},
+        });
+        doc.set_object(
+            root_pages,
+            dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page_id)], "Count" => 1 },
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root_pages });
+        doc.trailer.set("Root", catalog);
+        let bytes = save_pdf(&mut doc);
+        let err =
+            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 64 * 1024).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<NativeError>().map(|e| e.code),
+            Some(NativeErrorCode::Encrypted)
+        );
+    }
+
+    // 5. Indirect reference alias cycle
+    {
+        let mut doc = Document::with_version("1.7");
+        let root_pages = doc.new_object_id();
+        let a = doc.new_object_id();
+        let b = doc.new_object_id();
+        doc.set_object(a, Object::Reference(b));
+        doc.set_object(b, Object::Reference(a));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => root_pages,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Resources" => a,
+        });
+        doc.set_object(
+            root_pages,
+            dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page_id)], "Count" => 1 },
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root_pages });
+        doc.trailer.set("Root", catalog);
+        let bytes = save_pdf(&mut doc);
+        assert!(
+            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 64 * 1024).is_err()
+        );
+    }
+
+    // 6. Page tree /Kids cycle
+    {
+        let mut doc = Document::with_version("1.7");
+        let root_pages = doc.new_object_id();
+        let child_pages = doc.new_object_id();
+        doc.set_object(
+            child_pages,
+            dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(root_pages)], "Count" => 1 },
+        );
+        doc.set_object(
+            root_pages,
+            dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(child_pages)], "Count" => 1 },
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root_pages });
+        doc.trailer.set("Root", catalog);
+        let bytes = save_pdf(&mut doc);
+        assert!(
+            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 64 * 1024).is_err()
+        );
+    }
+
+    // 7. Malformed /Contents (cyclic array & non-stream) + out-of-range page + max_bytes admission
+    {
+        let mut doc = Document::with_version("1.7");
+        let root_pages = doc.new_object_id();
+        let bad_contents = doc.new_object_id();
+        doc.set_object(
+            bad_contents,
+            Object::Array(vec![Object::Reference(bad_contents)]),
+        );
+        add_spacer_stream(&mut doc, 8 * 1024);
+        let big_stream = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"OVERSIZED_STREAM_BODY_MARKER_".repeat(512),
+        ));
+        add_spacer_stream(&mut doc, 80 * 1024);
+        let p1 = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => root_pages,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Contents" => bad_contents,
+            "Resources" => dictionary! {},
+        });
+        let p2 = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => root_pages,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Contents" => big_stream,
+            "Resources" => dictionary! {},
+        });
+        doc.set_object(
+            root_pages,
+            dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(p1), Object::Reference(p2)], "Count" => 2 },
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root_pages });
+        doc.trailer.set("Root", catalog);
+        let bytes = save_pdf(&mut doc);
+
+        assert!(
+            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 0, 64 * 1024).is_err()
+        );
+        assert!(
+            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 3, 64 * 1024).is_err()
+        );
+        assert!(
+            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 64 * 1024).is_err()
+        );
+
+        // Stream admission rejects before reading oversized stream body past the 4 KiB header window!
+        let marker_pos = find_subslice(&bytes, b"OVERSIZED_STREAM_BODY_MARKER_").unwrap() as u64;
+        let source = RecordingSource::new(&bytes);
+        let err = read_viewer_page_slice(&source, bytes.len() as u64, 2, 4096).unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<NativeError>().map(|e| e.code),
+            Some(NativeErrorCode::TooLarge)
+        );
+        assert!(
+            !source.overlaps(marker_pos + 5 * 1024, marker_pos + 12 * 1024),
+            "oversized stream payload must be rejected before copying bytes"
+        );
+
+        // Exact tight max_bytes triggers bounded writer TooLarge.
+        let full =
+            read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 2, 64 * 1024).unwrap();
+        let err_tight = read_viewer_page_slice(
+            bytes.as_slice(),
+            bytes.len() as u64,
+            2,
+            full.len().saturating_sub(1),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err_tight.downcast_ref::<NativeError>().map(|e| e.code),
+            Some(NativeErrorCode::TooLarge)
+        );
+    }
+}
+
+#[test]
+fn extracts_compressed_object_stream_page_without_reading_unrelated_objstm() {
+    // Build a PDF 1.5 with two Object Streams: ObjStm 10 holds page 1's
+    // objects, ObjStm 20 holds page 2's objects (which must stay unread).
+    let mut pdf = Vec::new();
+    pdf.extend_from_slice(b"%PDF-1.5\n%\xE2\xE3\xCF\xD3\n");
+    let mut offsets: BTreeMap<u32, (u8, u64, u16)> = BTreeMap::new();
+
+    let push_obj =
+        |pdf: &mut Vec<u8>, offsets: &mut BTreeMap<u32, (u8, u64, u16)>, num: u32, body: &[u8]| {
+            let off = pdf.len() as u64;
+            offsets.insert(num, (1, off, 0));
+            pdf.extend_from_slice(format!("{num} 0 obj\n").as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        };
+
+    // 1: Catalog, 2: Pages, 3: Page1 content stream, 4: Page2 content stream
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        1,
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+    );
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        2,
+        b"<< /Type /Pages /Kids [11 0 R 21 0 R] /Count 2 >>",
+    );
+    let c1 = b"BT /F1 12 Tf 10 10 Td (CompressedObjStm) Tj ET";
+    push_obj(
+        &mut pdf,
+        &mut offsets,
+        3,
+        format!(
+            "<< /Length {} >>\nstream\n{}\nendstream",
+            c1.len(),
+            std::str::from_utf8(c1).unwrap()
+        )
+        .as_bytes(),
+    );
+    // Spacer before unread objects so header/first-window reads don't overlap them.
+    let lead_pad = vec![b' '; 8 * 1024];
+    let mut lead_body = format!("<< /Length {} >>\nstream\n", lead_pad.len()).into_bytes();
+    lead_body.extend_from_slice(&lead_pad);
+    lead_body.extend_from_slice(b"\nendstream");
+    push_obj(&mut pdf, &mut offsets, 5, &lead_body);
+
+    let c2 = b"UNRELATED_COMPRESSED_PAGE2_STREAM".repeat(256);
+    let mut c2_body = format!("<< /Length {} >>\nstream\n", c2.len()).into_bytes();
+    c2_body.extend_from_slice(&c2);
+    c2_body.extend_from_slice(b"\nendstream");
+    push_obj(&mut pdf, &mut offsets, 4, &c2_body);
+
+    // ObjStm 20: holds 21 (Page2) + padding, followed by an 80 KiB trailing spacer
+    // so TAIL_BYTES (64 KiB) never touches ObjStm 20 or stream 4.
+    let o21 = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Extra ({}) >>",
+        "UNRELATED_OBJSTM20_SENTINEL_".repeat(256)
+    );
+    let h20 = "21 0 ";
+    let mut s20 = h20.as_bytes().to_vec();
+    s20.extend_from_slice(o21.as_bytes());
+    let mut b20 = format!(
+        "<< /Type /ObjStm /N 1 /First {} /Length {} >>\nstream\n",
+        h20.len(),
+        s20.len()
+    )
+    .into_bytes();
+    b20.extend_from_slice(&s20);
+    b20.extend_from_slice(b"\nendstream");
+    push_obj(&mut pdf, &mut offsets, 20, &b20);
+    offsets.insert(21, (2, 20, 0));
+
+    let trail_pad = vec![b' '; 80 * 1024];
+    let mut trail_body = format!("<< /Length {} >>\nstream\n", trail_pad.len()).into_bytes();
+    trail_body.extend_from_slice(&trail_pad);
+    trail_body.extend_from_slice(b"\nendstream");
+    push_obj(&mut pdf, &mut offsets, 6, &trail_body);
+
+    // ObjStm 10: holds 11 (Page1), 12 (Resources1), 13 (Font1)
+    let o11 = b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources 12 0 R /Contents 3 0 R >>";
+    let o12 = b"<< /Font << /F1 13 0 R >> >>";
+    let o13 = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+    let h10 = format!(
+        "11 0 12 {} 13 {} ",
+        o11.len() + 1,
+        o11.len() + 1 + o12.len() + 1
+    );
+    let mut s10 = h10.as_bytes().to_vec();
+    s10.extend_from_slice(o11);
+    s10.push(b'\n');
+    s10.extend_from_slice(o12);
+    s10.push(b'\n');
+    s10.extend_from_slice(o13);
+    let mut b10 = format!(
+        "<< /Type /ObjStm /N 3 /First {} /Length {} >>\nstream\n",
+        h10.len(),
+        s10.len()
+    )
+    .into_bytes();
+    b10.extend_from_slice(&s10);
+    b10.extend_from_slice(b"\nendstream");
+    push_obj(&mut pdf, &mut offsets, 10, &b10);
+    offsets.insert(11, (2, 10, 0));
+    offsets.insert(12, (2, 10, 1));
+    offsets.insert(13, (2, 10, 2));
+
+    // XRef stream 30
+    let xref_offset = pdf.len() as u64;
+    offsets.insert(30, (1, xref_offset, 0));
+    let size = 31u32;
+    let mut xref_data = Vec::with_capacity(size as usize * 7);
+    for num in 0..size {
+        if num == 0 {
+            xref_data.extend_from_slice(&[0, 0, 0, 0, 0, 0xFF, 0xFF]);
+        } else if let Some(&(kind, f2, f3)) = offsets.get(&num) {
+            xref_data.push(kind);
+            xref_data.extend_from_slice(&(f2 as u32).to_be_bytes());
+            xref_data.extend_from_slice(&f3.to_be_bytes());
+        } else {
+            xref_data.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0]);
+        }
+    }
+    pdf.extend_from_slice(
+        format!(
+            "30 0 obj\n<< /Type /XRef /Size {size} /W [1 4 2] /Root 1 0 R /Length {} >>\nstream\n",
+            xref_data.len()
+        )
+        .as_bytes(),
+    );
+    pdf.extend_from_slice(&xref_data);
+    pdf.extend_from_slice(
+        format!("\nendstream\nendobj\nstartxref\n{xref_offset}\n%%EOF\n").as_bytes(),
+    );
+
+    let p2_objstm_pos = find_subslice(&pdf, b"UNRELATED_OBJSTM20_SENTINEL_").unwrap() as u64;
+    let p2_stream_pos = find_subslice(&pdf, b"UNRELATED_COMPRESSED_PAGE2_STREAM").unwrap() as u64;
+
+    let source = RecordingSource::new(&pdf);
+    let sliced = read_viewer_page_slice(&source, pdf.len() as u64, 1, 256 * 1024).unwrap();
+    assert!(
+        !source.overlaps(p2_objstm_pos, p2_objstm_pos + 1024),
+        "must not read unrelated ObjStm"
+    );
+    assert!(
+        !source.overlaps(p2_stream_pos, p2_stream_pos + 512),
+        "must not read unrelated page 2 stream"
+    );
+
+    let out = load_slice(&sliced);
+    assert!(find_subslice(&sliced, b"CompressedObjStm").is_some());
+    let page = slice_page_dict(&out);
+    let res = out
+        .resolved(page.get(b"Resources").unwrap())
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    assert!(res.get(b"Font").unwrap().as_dict().unwrap().has(b"F1"));
+}
+
+#[test]
+fn synthetic_1200_page_pdf_reads_bounded_ranges_and_zero_unrelated_large_streams() {
+    let page_count = 1200usize;
+    let target_page = 777u32;
+    let mut doc = Document::with_version("1.7");
+    let root_pages = doc.new_object_id();
+    // Spacer past root_pages' power-of-two object read window (~32 KiB for 1200
+    // /Kids entries) so page 1's large stream is strictly outside root_pages' read.
+    add_spacer_stream(&mut doc, 32 * 1024);
+    let mut kids = Vec::with_capacity(page_count);
+    let mut large_markers: Vec<(usize, Vec<u8>)> = Vec::new();
+
+    for idx in 0..page_count {
+        let pnum = idx + 1;
+        let is_target = pnum == target_page as usize;
+        let payload = if is_target {
+            b"0.1 0.2 0.3 rg 10 10 80 80 re f % TARGET_PAGE_777_UNIQUE".to_vec()
+        } else if idx % 10 == 0 {
+            let tag = format!("UNRELATED_BIG_PAGE_{pnum:04}_");
+            large_markers.push((pnum, tag.as_bytes().to_vec()));
+            let mut big = tag.into_bytes();
+            big.resize(16 * 1024, b'X');
+            big
+        } else {
+            format!("0 0 10 10 re f % p{pnum}").into_bytes()
+        };
+        let content_id = doc.add_object(Stream::new(Dictionary::new(), payload));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => root_pages,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => content_id,
+            "Resources" => dictionary! {},
+        });
+        kids.push(Object::Reference(page_id));
+    }
+
+    add_spacer_stream(&mut doc, 80 * 1024);
+    doc.set_object(
+        root_pages,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => page_count as i64,
+        },
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => root_pages,
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let pdf_bytes = save_pdf(&mut doc);
+    let source = RecordingSource::new(&pdf_bytes);
+    let sliced =
+        read_viewer_page_slice(&source, pdf_bytes.len() as u64, target_page, 256 * 1024).unwrap();
+
+    assert!(
+        source.read_count() <= 32,
+        "expected bounded range reads on 1200-page PDF, got {} reads",
+        source.read_count()
+    );
+    assert!(
+        source.total_bytes_read() < (pdf_bytes.len() as u64) / 10,
+        "expected sparse reads ({} bytes read vs {} total)",
+        source.total_bytes_read(),
+        pdf_bytes.len()
+    );
+    for (pnum, tag) in &large_markers {
+        let pos = find_subslice(&pdf_bytes, tag).unwrap() as u64;
+        // Any distant page must have zero overlap even from FIRST_WINDOW_BYTES
+        // (4 KiB) reads of target_page; adjacent pages must never have their
+        // stream bodies read past the 4 KiB window.
+        let probe_start = if (*pnum as i64 - i64::from(target_page)).abs() <= 10 {
+            pos + 4096
+        } else {
+            pos + 64
+        };
+        assert!(
+            !source.overlaps(probe_start, pos + 15 * 1024),
+            "must not read unrelated large stream of page {pnum}"
+        );
+        assert!(find_subslice(&sliced, tag).is_none());
+    }
+    assert!(find_subslice(&sliced, b"TARGET_PAGE_777_UNIQUE").is_some());
+    let _out = load_slice(&sliced);
+}
+
+#[test]
+fn slices_repo_fixtures_including_compound_paint_and_malformed_viewport() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    for rel in [
+        "viewer/compound-paint.pdf",
+        "optimize-typeset-photo.pdf",
+        "optimize-searchable-ccitt.pdf",
+    ] {
+        let bytes = fs::read(fixtures.join(rel)).unwrap();
+        let orig = Document::load_mem(&bytes).unwrap();
+        for page_num in 1..=orig.get_pages().len() as u32 {
+            let sliced = read_viewer_page_slice(
+                bytes.as_slice(),
+                bytes.len() as u64,
+                page_num,
+                4 * 1024 * 1024,
+            )
+            .unwrap_or_else(|e| panic!("{rel} page {page_num} failed: {e}"));
+            let out = load_slice(&sliced);
+            let orig_geom = get_page_geometry(&orig, page_num).unwrap();
+            let slice_geom = get_page_geometry(&out, 1).unwrap();
+            assert_eq!(
+                rect_tuple(slice_geom.media_box),
+                rect_tuple(orig_geom.media_box)
+            );
+            assert_eq!(
+                slice_geom.crop_box.map(rect_tuple),
+                orig_geom.crop_box.map(rect_tuple)
+            );
+            assert_eq!(slice_geom.rotation, orig_geom.rotation);
+            assert_eq!(slice_geom.user_unit, orig_geom.user_unit);
+        }
+    }
+    let bytes = fs::read(fixtures.join("public-malformed-viewport.pdf")).unwrap();
+    let sliced =
+        read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 256 * 1024).unwrap();
+    let _out = load_slice(&sliced);
+    assert!(read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 2, 256 * 1024).is_err());
+}
+
+#[test]
+fn balanced_1200_page_tree_reads_bounded_ranges_and_zero_unrelated_branches() {
+    let branches = 12usize;
+    let pages_per_branch = 100usize;
+    let target_page = 955u32; // branch 9 (0-based), slot 54
+    let mut doc = Document::with_version("1.7");
+    let root_pages = doc.new_object_id();
+    let mut root_kids = Vec::with_capacity(branches);
+    let mut branch_markers: Vec<(usize, Vec<u8>)> = Vec::new();
+
+    for branch in 0..branches {
+        let branch_id = doc.new_object_id();
+        let mut kids = Vec::with_capacity(pages_per_branch);
+        for slot in 0..pages_per_branch {
+            let pnum = branch * pages_per_branch + slot + 1;
+            let payload = if pnum == target_page as usize {
+                b"0.2 0.6 0.2 rg 0 0 90 90 re f % BALANCED_TARGET_955".to_vec()
+            } else if slot == 50 {
+                let tag = format!("UNRELATED_BRANCH_{branch:02}_BIG_");
+                branch_markers.push((branch, tag.as_bytes().to_vec()));
+                let mut big = tag.into_bytes();
+                big.resize(24 * 1024, b'Z');
+                big
+            } else {
+                format!("0 0 5 5 re f % bp{pnum}").into_bytes()
+            };
+            let content_id = doc.add_object(Stream::new(Dictionary::new(), payload));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => branch_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "Contents" => content_id,
+                "Resources" => dictionary! {},
+            });
+            kids.push(Object::Reference(page_id));
+        }
+        doc.set_object(
+            branch_id,
+            dictionary! {
+                "Type" => "Pages",
+                "Parent" => root_pages,
+                "Kids" => kids,
+                "Count" => pages_per_branch as i64,
+            },
+        );
+        root_kids.push(Object::Reference(branch_id));
+    }
+    add_spacer_stream(&mut doc, 80 * 1024);
+    doc.set_object(
+        root_pages,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => root_kids,
+            "Count" => (branches * pages_per_branch) as i64,
+        },
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => root_pages,
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let pdf_bytes = save_pdf(&mut doc);
+    let source = RecordingSource::new(&pdf_bytes);
+    let sliced =
+        read_viewer_page_slice(&source, pdf_bytes.len() as u64, target_page, 256 * 1024).unwrap();
+
+    assert!(
+        source.read_count() <= 40,
+        "expected bounded range reads on balanced 1200-page tree, got {}",
+        source.read_count()
+    );
+    for (branch, tag) in &branch_markers {
+        if *branch == 9 {
+            continue;
+        }
+        let pos = find_subslice(&pdf_bytes, tag).unwrap() as u64;
+        assert!(
+            !source.overlaps(pos + 64, pos + 20 * 1024),
+            "must not read unrelated branch {branch} large stream"
+        );
+        assert!(find_subslice(&sliced, tag).is_none());
+    }
+    assert!(find_subslice(&sliced, b"BALANCED_TARGET_955").is_some());
+    let _out = load_slice(&sliced);
+}
+
+#[test]
+fn preserves_indirect_stream_filter_and_strips_direct_embedded_action() {
+    let mut doc = Document::with_version("1.7");
+    let root_pages = doc.new_object_id();
+    let filter_ref = doc.add_object(Object::Name(b"ASCIIHexDecode".to_vec()));
+    // Hex for "0 0 10 10 re f"
+    let hex_body = b"3020302031302031302072652066>".to_vec();
+    let len_ref = doc.add_object(Object::Integer(hex_body.len() as i64));
+    let content = doc.add_object(Stream::new(
+        dictionary! {
+            "Filter" => filter_ref,
+            "Length" => len_ref,
+        },
+        hex_body,
+    ));
+    let gs = doc.add_object(dictionary! {
+        "Type" => "ExtGState",
+        "ca" => 0.5_f32,
+        "RogueAction" => dictionary! {
+            "Type" => "Action",
+            "S" => "JavaScript",
+            "JS" => Object::string_literal("SECRET_EMBEDDED_ACTION_JS"),
+        },
+    });
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => root_pages,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+        "Resources" => dictionary! {
+            "ExtGState" => dictionary! { "G1" => gs },
+        },
+        "Contents" => content,
+    });
+    doc.set_object(
+        root_pages,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => 1,
+        },
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => root_pages,
+    });
+    doc.trailer.set("Root", catalog_id);
+
+    let pdf_bytes = save_pdf(&mut doc);
+    let sliced =
+        read_viewer_page_slice(pdf_bytes.as_slice(), pdf_bytes.len() as u64, 1, 256 * 1024)
+            .unwrap();
+    assert!(
+        find_subslice(&sliced, b"SECRET_EMBEDDED_ACTION_JS").is_none(),
+        "direct embedded /Type /Action dictionary must be stripped"
+    );
+    let out = load_slice(&sliced);
+    let page = slice_page_dict(&out);
+    let stream = out
+        .resolved(page.get(b"Contents").unwrap())
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    let filter = out.resolved(stream.dict.get(b"Filter").unwrap()).unwrap();
+    assert_eq!(filter.as_name().unwrap(), b"ASCIIHexDecode");
+    assert_eq!(stream.decompressed_content().unwrap(), b"0 0 10 10 re f");
+}
+
+#[test]
+fn viewer_only_recovers_unambiguous_page_tree_nodes_without_type() {
+    let mut doc = Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    let branch = doc.new_object_id();
+    let content = doc.add_object(Stream::new(dictionary! {}, b"0 0 100 100 re f".to_vec()));
+    let page = doc.add_object(dictionary! {
+        "Parent" => branch,
+        "Contents" => content,
+    });
+    doc.set_object(
+        branch,
+        dictionary! {
+            "Kids" => vec![page.into()],
+            "Parent" => pages,
+            "Count" => 1,
+        },
+    );
+    doc.set_object(
+        pages,
+        dictionary! {
+            "MediaBox" => vec![0.into(), 0.into(), 120.into(), 240.into()],
+            "Kids" => vec![branch.into()],
+            "Count" => 1,
+        },
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", catalog);
+    let bytes = save_pdf(&mut doc);
+    let len = bytes.len() as u64;
+    let query = |q: &str| {
+        let response = read_viewer_data(bytes.as_slice(), len, q.as_bytes()).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&response).unwrap()
+    };
+    assert_eq!(query(r#"{"kind":"document"}"#)["pageCount"], 1);
+    assert_eq!(
+        query(r#"{"kind":"page","pageNumber":1}"#)["view"],
+        serde_json::json!([0.0, 0.0, 120.0, 240.0])
+    );
+    assert_eq!(
+        query(&format!(
+            r#"{{"kind":"pageIndex","ref":{{"num":{},"gen":0}}}}"#,
+            page.0
+        ))["pageIndex"],
+        0
+    );
+    let slice = read_viewer_page_slice(bytes.as_slice(), len, 1, 65536).unwrap();
+    let out = load_slice(&slice);
+    assert!(slice_page_dict(&out).has(b"Contents"));
+    // This tolerance belongs only to the viewer. Mutation and validation
+    // still see the author's original untyped page tree.
+    assert!(page_tree_node_kind(doc.get_dictionary(pages).unwrap()).is_err());
+
+    for kind in [Object::Name(b"Font".to_vec()), Object::Integer(3)] {
+        doc.get_dictionary_mut(page).unwrap().set("Type", kind);
+        let invalid = save_pdf(&mut doc);
+        assert!(
+            read_viewer_page_slice(invalid.as_slice(), invalid.len() as u64, 1, 65536).is_err()
+        );
+    }
+    doc.get_dictionary_mut(page).unwrap().remove(b"Type");
+    doc.get_dictionary_mut(page).unwrap().set("Count", 2);
+    let ambiguous = save_pdf(&mut doc);
+    assert!(
+        read_viewer_page_slice(ambiguous.as_slice(), ambiguous.len() as u64, 1, 65536).is_err()
+    );
+}
+
+#[test]
+fn group_list_without_a_default_config_keeps_the_page_renderable() {
+    for default in [None, Some(Object::Null)] {
+        let mut doc = Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        let group = doc.add_object(dictionary! {
+            "Type" => "OCG",
+            "Name" => Object::string_literal("Layer"),
+        });
+        let content = doc.add_object(Stream::new(
+            dictionary! {},
+            b"/OC /Drawing BDC 0 0 100 100 re f EMC".to_vec(),
+        ));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages,
+            "MediaBox" => vec![0.into(),0.into(),100.into(),100.into()],
+            "Resources" => dictionary! { "Properties" => dictionary! { "Drawing" => group } },
+            "Contents" => content,
+        });
+        doc.set_object(
+            pages,
+            dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1 },
+        );
+        let mut properties = dictionary! { "OCGs" => vec![group.into()] };
+        if let Some(default) = default {
+            properties.set("D", default);
+        }
+        let catalog = doc.add_object(
+            dictionary! { "Type" => "Catalog", "Pages" => pages, "OCProperties" => properties },
+        );
+        doc.trailer.set("Root", catalog);
+        let bytes = save_pdf(&mut doc);
+        let slice = read_viewer_page_slice(bytes.as_slice(), bytes.len() as u64, 1, 65536).unwrap();
+        let out = load_slice(&slice);
+        assert!(!out.catalog().unwrap().has(b"OCProperties"));
+        assert!(slice_page_dict(&out).has(b"Contents"));
+    }
+}
+
+#[test]
+fn widget_inheritance_is_local_masked_and_bounded() {
+    let mut doc = Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    let field = doc.new_object_id();
+    let font = doc.add_object(
+        dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" },
+    );
+    let value = doc.add_object(Object::string_literal("sensitive"));
+    let widget = doc.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Widget", "Parent" => field,
+        "Rect" => vec![15.into(),45.into(),110.into(),75.into()],
+    });
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page", "Parent" => pages, "Annots" => vec![widget.into()],
+        "MediaBox" => vec![0.into(),0.into(),300.into(),120.into()],
+    });
+    doc.set_object(
+        pages,
+        dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1 },
+    );
+    add_spacer_stream(&mut doc, 128 * 1024);
+    let unrelated = doc.add_object(Stream::new(Dictionary::new(), vec![0xab; 256 * 1024]));
+    add_spacer_stream(&mut doc, 128 * 1024);
+    doc.set_object(
+        field,
+        dictionary! {
+            "FT" => "Tx", "Ff" => 1 << 13, "V" => value, "AA" => unrelated,
+            "Kids" => vec![widget.into(), unrelated.into()],
+        },
+    );
+    let form = doc.add_object(dictionary! {
+        "Fields" => vec![field.into(), unrelated.into()], "XFA" => unrelated,
+        "DA" => Object::string_literal("/Custom 11 Tf 0 g"),
+        "DR" => dictionary! { "Font" => dictionary! { "Custom" => font, "Other" => unrelated } },
+    });
+    let catalog =
+        doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages, "AcroForm" => form });
+    doc.trailer.set("Root", catalog);
+    let render = |doc: &mut Document| {
+        let bytes = save_pdf(doc);
+        let source = RecordingSource::new(&bytes);
+        let offset = find_subslice(&bytes, &[0xab; 64]).unwrap() as u64;
+        let slice =
+            read_viewer_slice(&source, bytes.len() as u64, 1, br#"{"intent":"display"}"#).unwrap();
+        assert!(!source.overlaps(offset, offset + 256 * 1024));
+        assert!(find_subslice(&slice, b"sensitive").is_none());
+        assert!(find_subslice(&slice, b"/AcroForm").is_none());
+        let output = load_slice(&slice);
+        assert!(!slice_page_dict(&output).has(b"Annots"));
+        slice
+    };
+    let masked = render(&mut doc);
+    assert!(find_subslice(&masked, b"/PrintText 11 Tf").is_some());
+    assert!(find_subslice(&masked, b"<2A2A2A2A2A2A2A2A2A> Tj").is_some());
+
+    // Child keys win. No traversal through the other kids or their resources.
+    let child = doc.get_dictionary_mut(widget).unwrap();
+    child.set("Ff", 0);
+    child.set("V", Object::string_literal("OK"));
+    child.set("DA", Object::string_literal("/Custom 9 Tf 0 g"));
+    let overridden = render(&mut doc);
+    assert!(find_subslice(&overridden, b"/PrintText 9 Tf").is_some());
+    assert!(find_subslice(&overridden, b"<4F4B> Tj").is_some());
+
+    doc.get_dictionary_mut(field).unwrap().set("Parent", field);
+    let cyclic = render(&mut doc);
+    assert!(!slice_page_dict(&load_slice(&cyclic)).has(b"Contents"));
+}
+
+#[test]
+fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_admission() {
+    use crate::wasm_abi::{
+        encode_bytes, finish_framed_bytes, BYTES_HEADER, RESPONSE_VIEWER_SLICE, U32_BYTES,
+    };
+    use crate::{FileOperation, FileRequest, FileRequestIo, FileRequestRunner};
+    use std::io::Write as _;
+
+    #[derive(Clone)]
+    struct MemHost<'a>(&'a [u8]);
+
+    impl FileRequestIo for MemHost<'_> {
+        fn source_len(&self, source: u32) -> io::Result<u64> {
+            if source == 0 {
+                Ok(self.0.len() as u64)
+            } else {
+                Err(io::Error::other("missing source"))
+            }
+        }
+        fn source_read(&self, source: u32, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+            if source != 0 {
+                return Err(io::Error::other("missing source"));
+            }
+            self.0.read_at(offset, buffer)
+        }
+        fn source_copy(&self, _source: u32, _offset: u64, _len: u64, _at: u64) -> io::Result<bool> {
+            Ok(false)
+        }
+        fn sink_write(&self, _offset: u64, _buffer: &[u8]) -> io::Result<()> {
+            Err(io::Error::other("unexpected sink write"))
+        }
+        fn sink_read(&self, _offset: u64, _buffer: &mut [u8]) -> io::Result<()> {
+            Err(io::Error::other("unexpected sink read"))
+        }
+    }
+
+    // 1. BoundedPdfWriter prefix reservation, in-place framing (no second allocation),
+    //    exact max_bytes payload ceiling, and bounded large-buffer growth.
+    let mut writer = BoundedPdfWriter::with_prefix_and_capacity(16, BYTES_HEADER.bytes, 16);
+    assert!(!writer.limit_exceeded);
+    assert_eq!(writer.bytes.len(), BYTES_HEADER.bytes);
+    assert_eq!(writer.bytes.capacity(), BYTES_HEADER.bytes + 16);
+    let ptr_before = writer.bytes.as_ptr();
+    writer.write_all(b"0123456789abcdef").unwrap();
+    assert!(writer.write_all(b"!").is_err());
+    assert!(writer.limit_exceeded);
+    // Reset a fresh writer that stays within exact max_bytes and frames in place.
+    let mut exact = BoundedPdfWriter::with_prefix_and_capacity(16, BYTES_HEADER.bytes, 16);
+    let exact_ptr = exact.bytes.as_ptr();
+    exact.write_all(b"0123456789abcdef").unwrap();
+    let framed = finish_framed_bytes(RESPONSE_VIEWER_SLICE, exact.bytes).unwrap();
+    assert_eq!(
+        framed.as_ptr(),
+        exact_ptr,
+        "finish_framed_bytes must frame in place without reallocating"
+    );
+    assert_eq!(
+        framed,
+        encode_bytes(RESPONSE_VIEWER_SLICE, b"0123456789abcdef".to_vec()).unwrap()
+    );
+    assert_ne!(
+        ptr_before, exact_ptr,
+        "separate writers own distinct buffers"
+    );
+
+    // Undersized buffer passed to finish_framed_bytes fails cleanly.
+    assert!(finish_framed_bytes(RESPONSE_VIEWER_SLICE, vec![0; BYTES_HEADER.bytes - 1]).is_err());
+
+    // Large prefixed writer does not double past max_bytes on a small tail overflow.
+    let large_max = 2 * 1024 * 1024;
+    let mut large_writer =
+        BoundedPdfWriter::with_prefix_and_capacity(large_max, BYTES_HEADER.bytes, 1024 * 1024);
+    large_writer.write_all(&vec![0xAB; 1024 * 1024]).unwrap();
+    large_writer.write_all(b"tail").unwrap();
+    assert!(
+        large_writer.bytes.capacity() <= BYTES_HEADER.bytes + 1024 * 1024 + 512 * 1024,
+        "large prefixed writer must grow in bounded steps instead of doubling, cap={}",
+        large_writer.bytes.capacity()
+    );
+
+    // 2. Ordinary page with a large stream source: exact byte-for-byte parity between
+    //    FileRequestRunner::execute(ReadViewerSlice) and encode_bytes(read_viewer_slice),
+    //    plus exact max_bytes payload boundary with BYTES_HEADER prefix reserved.
+    let mut doc = Document::with_version("1.7");
+    let root_pages = doc.new_object_id();
+    let img_data = vec![0x5Au8; 64 * 1024];
+    let img_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => 128,
+            "Height" => 170,
+            "ColorSpace" => "DeviceRGB",
+            "BitsPerComponent" => 8,
+            "Filter" => "DCTDecode",
+        },
+        img_data,
+    ));
+    let content_id = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"q 200 0 0 200 0 0 cm /Im0 Do Q\n".to_vec(),
+    ));
+    let ap_form_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 128.into(), 170.into()],
+            "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()],
+            "Resources" => dictionary! {
+                "XObject" => dictionary! { "Im0" => img_id },
+            },
+        },
+        b"q 128 0 0 170 0 0 cm /Im0 Do Q\n".to_vec(),
+    ));
+    let stamp_annot = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Stamp",
+        "Rect" => vec![10.into(), 10.into(), 138.into(), 180.into()],
+        "F" => 4_i64,
+        "AP" => dictionary! { "N" => ap_form_id },
+    });
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => root_pages,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Resources" => dictionary! {
+            "XObject" => dictionary! { "Im0" => img_id },
+        },
+        "Contents" => content_id,
+        "Annots" => vec![Object::Reference(stamp_annot)],
+    });
+    doc.set_object(
+        root_pages,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![Object::Reference(page_id)],
+            "Count" => 1_i64,
+        },
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => root_pages,
+    });
+    doc.trailer.set("Root", catalog_id);
+    let pdf_bytes = save_pdf(&mut doc);
+
+    let runner = FileRequestRunner::new(MemHost(&pdf_bytes));
+    let stamp_tail = format!(
+        r#"{{"intent":"none","stamp":{{"num":{},"gen":{}}}}}"#,
+        img_id.0, img_id.1
+    );
+    for tail in [
+        br#"{"intent":"display"}"#.as_slice(),
+        br#"{"intent":"none"}"#.as_slice(),
+        stamp_tail.as_bytes(),
+    ] {
+        let raw = read_viewer_slice(pdf_bytes.as_slice(), pdf_bytes.len() as u64, 1, tail).unwrap();
+        let expected = encode_bytes(RESPONSE_VIEWER_SLICE, raw.clone()).unwrap();
+        let framed = runner
+            .execute(FileRequest {
+                operation: FileOperation::ReadViewerSlice,
+                source_count: 1,
+                after_page: 0,
+                pages: &[1],
+                payload: tail,
+            })
+            .unwrap();
+        assert_eq!(framed, expected);
+        assert_eq!(
+            u32::from_le_bytes(framed[..U32_BYTES].try_into().unwrap()),
+            RESPONSE_VIEWER_SLICE
+        );
+        assert_eq!(
+            u32::from_le_bytes(framed[U32_BYTES..BYTES_HEADER.bytes].try_into().unwrap()) as usize,
+            raw.len()
+        );
+    }
+
+    // Exact max_bytes boundary holds identically with BYTES_HEADER prefix reserved.
+    let opts = appearances::SliceOptions::default();
+    let exact_raw = read_selected_page_slice(
+        pdf_bytes.as_slice(),
+        pdf_bytes.len() as u64,
+        1,
+        256 * 1024,
+        0,
+        &opts,
+    )
+    .unwrap();
+    let exact_prefixed = read_selected_page_slice(
+        pdf_bytes.as_slice(),
+        pdf_bytes.len() as u64,
+        1,
+        exact_raw.len(),
+        BYTES_HEADER.bytes,
+        &opts,
+    )
+    .unwrap();
+    assert_eq!(&exact_prefixed[BYTES_HEADER.bytes..], exact_raw.as_slice());
+    let over_prefixed = read_selected_page_slice(
+        pdf_bytes.as_slice(),
+        pdf_bytes.len() as u64,
+        1,
+        exact_raw.len() - 1,
+        BYTES_HEADER.bytes,
+        &opts,
+    )
+    .unwrap_err();
+    assert_eq!(
+        over_prefixed
+            .downcast_ref::<evb_native_support::NativeError>()
+            .map(|e| e.code),
+        Some(NativeErrorCode::TooLarge)
+    );
+
+    // Same exact max_bytes boundary for stamp slices with prefix reserved.
+    let exact_stamp_raw = stamp::read_stamp_slice_with_prefix(
+        pdf_bytes.as_slice(),
+        pdf_bytes.len() as u64,
+        1,
+        img_id,
+        256 * 1024,
+        0,
+    )
+    .unwrap();
+    let exact_stamp_prefixed = stamp::read_stamp_slice_with_prefix(
+        pdf_bytes.as_slice(),
+        pdf_bytes.len() as u64,
+        1,
+        img_id,
+        exact_stamp_raw.len(),
+        BYTES_HEADER.bytes,
+    )
+    .unwrap();
+    assert_eq!(
+        &exact_stamp_prefixed[BYTES_HEADER.bytes..],
+        exact_stamp_raw.as_slice()
+    );
+    let over_stamp_prefixed = stamp::read_stamp_slice_with_prefix(
+        pdf_bytes.as_slice(),
+        pdf_bytes.len() as u64,
+        1,
+        img_id,
+        exact_stamp_raw.len() - 1,
+        BYTES_HEADER.bytes,
+    )
+    .unwrap_err();
+    assert_eq!(
+        over_stamp_prefixed
+            .downcast_ref::<evb_native_support::NativeError>()
+            .map(|e| e.code),
+        Some(NativeErrorCode::TooLarge)
+    );
+}

@@ -3,6 +3,13 @@ import type {TPdfPageDisplayList} from '@contracts/pdfPageDisplayList';
 import {paintPdfPageImage} from '@app/modules/pdf-viewer/runtime/rendering/paintPdfPageImage';
 
 type TPath = Extract<TPdfPageDisplayList[number], {op: 'paint'}>['path'];
+type TCanvas2DContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
+interface ISavedPaintState {
+    width: number;
+    fillAlpha: number;
+    strokeAlpha: number;
+}
 
 function trace(ctx: CanvasPath, path: TPath) {
     const c = path.coords;
@@ -33,9 +40,10 @@ function trace(ctx: CanvasPath, path: TPath) {
 
 // Paths are constructed in page space. Only the stroke pen and dash pattern
 // use the current linear transform. Keep thin rules visible at thumbnail size.
-function stroke(ctx: CanvasRenderingContext2D, width: number, matrix: number[] | undefined) {
+function stroke(ctx: TCanvas2DContext, width: number, alpha: number, matrix: number[] | undefined) {
     ctx.save();
     try {
+        ctx.globalAlpha = alpha;
         if (matrix) {
             ctx.transform(matrix[0]!, matrix[1]!, matrix[2]!, matrix[3]!, 0, 0);
         }
@@ -62,7 +70,7 @@ function stroke(ctx: CanvasRenderingContext2D, width: number, matrix: number[] |
     }
 }
 
-function transform(ctx: CanvasRenderingContext2D, m: readonly number[]) {
+function transform(ctx: TCanvas2DContext, m: readonly number[]) {
     ctx.transform(m[0]!, m[1]!, m[2]!, m[3]!, m[4]!, m[5]!);
 }
 
@@ -73,18 +81,49 @@ export function paintPdfDisplayList(
     device?: readonly number[],
     images?: ReadonlyMap<string, ImageBitmap>,
 ) {
-    const saved: number[] = [];
+    const saved: ISavedPaintState[] = [];
     const glyphs: Path2D[] = [];
     let width = 1;
+    let fillAlpha = 1;
+    let strokeAlpha = 1;
+    // ISO 32000-1 §11.4.7: the page group starts transparent and composites over
+    // opaque white at the end. For `source-over` (Normal) alone, painting directly
+    // onto white is algebraically identical; any other separable blend mode needs a
+    // transparent OffscreenCanvas layer so it works even on `{alpha: false}` canvases.
+    const needsIsolatedBackdrop =
+        ctx.canvas.width > 0 && ctx.canvas.height > 0 && commands.some((item) => item.op === 'setBlendMode' && item.mode !== 'source-over');
+    let layer: OffscreenCanvas | undefined;
+    let target: TCanvas2DContext = ctx;
     ctx.save();
     try {
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'source-over';
         ctx.fillStyle = '#fff';
         ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-        ctx.fillStyle = '#000';
-        if (device) {
-            transform(ctx, device);
+        if (needsIsolatedBackdrop) {
+            layer = new OffscreenCanvas(ctx.canvas.width, ctx.canvas.height);
+            const layerCtx = layer.getContext('2d');
+            if (!layerCtx) {
+                throw new Error('Could not allocate a PDF blend layer canvas');
+            }
+            target = layerCtx;
         }
-        transform(ctx, viewport);
+        target.globalAlpha = 1;
+        target.globalCompositeOperation = 'source-over';
+        target.fillStyle = '#000';
+        target.strokeStyle = '#000';
+        target.lineWidth = 1;
+        target.lineCap = 'butt';
+        target.lineJoin = 'miter';
+        target.miterLimit = 10;
+        target.lineDashOffset = 0;
+        if (typeof target.setLineDash === 'function') {
+            target.setLineDash([]);
+        }
+        if (device) {
+            transform(target, device);
+        }
+        transform(target, viewport);
         for (const item of commands) {
             switch (item.op) {
                 case 'image': {
@@ -92,7 +131,7 @@ export function paintPdfDisplayList(
                     if (!image) {
                         throw new Error('Missing decoded page image');
                     }
-                    paintPdfPageImage(ctx, item, image);
+                    paintPdfPageImage(target, item, image);
                     break;
                 }
                 case 'defineGlyph': {
@@ -102,66 +141,88 @@ export function paintPdfDisplayList(
                     break;
                 }
                 case 'drawGlyph':
-                    ctx.save();
+                    target.save();
                     try {
-                        transform(ctx, item.matrix);
-                        ctx.fill(glyphs[item.index]!);
+                        transform(target, item.matrix);
+                        target.fill(glyphs[item.index]!);
                     } finally {
-                        ctx.restore();
+                        target.restore();
                     }
                     break;
                 case 'save':
-                    ctx.save();
-                    saved.push(width);
+                    target.save();
+                    saved.push({width, fillAlpha, strokeAlpha});
                     break;
-                case 'restore':
-                    ctx.restore();
-                    width = saved.pop()!;
+                case 'restore': {
+                    target.restore();
+                    const frame = saved.pop()!;
+                    width = frame.width;
+                    fillAlpha = frame.fillAlpha;
+                    strokeAlpha = frame.strokeAlpha;
+                    target.globalAlpha = fillAlpha;
                     break;
+                }
                 case 'setFillColor':
-                    ctx.fillStyle = 'rgb(' + item.rgb.join(',') + ')';
+                    target.fillStyle = 'rgb(' + item.rgb.join(',') + ')';
                     break;
                 case 'setStrokeColor':
-                    ctx.strokeStyle = 'rgb(' + item.rgb.join(',') + ')';
+                    target.strokeStyle = 'rgb(' + item.rgb.join(',') + ')';
+                    break;
+                case 'setFillAlpha':
+                    fillAlpha = item.alpha;
+                    target.globalAlpha = fillAlpha;
+                    break;
+                case 'setStrokeAlpha':
+                    strokeAlpha = item.alpha;
+                    break;
+                case 'setBlendMode':
+                    target.globalCompositeOperation = item.mode;
                     break;
                 case 'setLineWidth':
                     width = item.width;
                     break;
                 case 'setLineCap':
-                    ctx.lineCap = item.cap;
+                    target.lineCap = item.cap;
                     break;
                 case 'setLineJoin':
-                    ctx.lineJoin = item.join;
+                    target.lineJoin = item.join;
                     break;
                 case 'setMiterLimit':
-                    ctx.miterLimit = item.limit;
+                    target.miterLimit = item.limit;
                     break;
                 case 'setLineDash':
-                    ctx.setLineDash(item.array);
-                    ctx.lineDashOffset = item.phase;
+                    target.setLineDash(item.array);
+                    target.lineDashOffset = item.phase;
                     break;
                 case 'paint':
-                    ctx.beginPath();
-                    trace(ctx, item.path);
+                    target.beginPath();
+                    trace(target, item.path);
                     if (item.fill) {
-                        ctx.fill(item.fill);
+                        target.fill(item.fill);
                     }
                     if (item.stroke) {
-                        stroke(ctx, width, item.strokeMatrix);
+                        stroke(target, width, strokeAlpha, item.strokeMatrix);
                     }
                     if (item.clip) {
                         if (item.stroke) {
-                            ctx.beginPath();
-                            trace(ctx, item.path);
+                            target.beginPath();
+                            trace(target, item.path);
                         }
-                        ctx.clip(item.clip);
+                        target.clip(item.clip);
                     }
                     break;
             }
         }
+        if (layer) {
+            ctx.drawImage(layer, 0, 0);
+        }
     } finally {
         for (let i = 0; i < saved.length; i++) {
-            ctx.restore();
+            target.restore();
+        }
+        if (layer) {
+            layer.width = 0;
+            layer.height = 0;
         }
         ctx.restore();
         ctx.beginPath();

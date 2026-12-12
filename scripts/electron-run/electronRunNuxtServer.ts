@@ -1,5 +1,4 @@
 import {getErrorMessage} from '@contracts/getErrorMessage';
-import {ensurePdfjsDevInstall} from '@scripts/ensure-pdfjs-dev-install.mjs';
 import {execFileSync, spawn, type ChildProcess} from 'node:child_process';
 import {rmSync} from 'node:fs';
 import {basename, isAbsolute, join, parse, relative, resolve} from 'node:path';
@@ -696,7 +695,7 @@ async function selectNuxtPort() {
     logLauncher('info', 'nuxt', `Using isolated port ${getNuxtPort()} for session '${getCurrentSessionName()}'`);
 }
 
-async function prepareNuxtServerStart(forceClean: boolean, logTiming: (message: string) => void, options: {mustRestart?: boolean} = {}) {
+async function prepareNuxtServerStart(forceClean: boolean, logTiming: (message: string) => void) {
     await selectNuxtPort();
     logLauncher('info', 'nuxt', `Browser dev server: http://localhost:${getNuxtPort()}/`);
     if (shouldCleanupOrphanedProjectNuxtRoots()) {
@@ -707,7 +706,7 @@ async function prepareNuxtServerStart(forceClean: boolean, logTiming: (message: 
         logTiming('Nuxt isolated-session cleanup boundary applied');
     }
 
-    if (!forceClean && !options.mustRestart && (await isReusableNuxtServerReady())) {
+    if (!forceClean && (await isReusableNuxtServerReady())) {
         logLauncher('info', 'nuxt', `Reusing existing dev server at http://127.0.0.1:${getNuxtPort()}`);
         logTiming('Nuxt existing dev server reused');
         return false;
@@ -1021,18 +1020,15 @@ async function stopTimedOutNuxtAttempt(attempt: INuxtStartupAttempt) {
 }
 
 export async function startNuxtServer(forceClean = false): Promise<ChildProcess | null> {
-    const pdfjsInstall = ensurePdfjsDevInstall();
-    const mustRestart = pdfjsInstall.repaired;
-    forceClean = forceClean || mustRestart;
     const logTiming = createStartupLogger();
-    if (!(await prepareNuxtServerStart(forceClean, logTiming, {mustRestart}))) {
+    if (!(await prepareNuxtServerStart(forceClean, logTiming))) {
         await warmupElectronAppDependenciesBestEffort(logTiming);
         return null;
     }
 
     for (let attemptIndex = 0; attemptIndex < 2; attemptIndex += 1) {
         const attempt = spawnNuxtStartupAttempt(attemptIndex, logTiming);
-        const result = await waitForNuxtStartupAttempt(attempt, attemptIndex, logTiming, {allowUnrelatedReuse: !mustRestart});
+        const result = await waitForNuxtStartupAttempt(attempt, attemptIndex, logTiming, {allowUnrelatedReuse: !forceClean});
         if (result.kind === 'ready') {
             return result.nuxt;
         }

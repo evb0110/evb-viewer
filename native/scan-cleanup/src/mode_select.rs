@@ -1731,7 +1731,7 @@ mod tests {
         // Shadow masses beside midtone fields at picture scale — what the
         // halftone classifier's rank cascade and spread verdict actually
         // see in a printed photograph (per-pixel noise is not a photo).
-        if (x / 24 + y / 24) % 2 == 0 {
+        if (x / 24 + y / 24).is_multiple_of(2) {
             30 + ((x * 37 + y * 61) % 24) as u8
         } else {
             120 + ((x * 13 + y * 41) % 48) as u8

@@ -50,8 +50,10 @@ const RELEASE_ENTRYPOINTS = [
     'dist-electron/main.js',
     'dist-electron/preload.cjs',
     'dist-electron/package.json',
+    'dist-electron/pdf-raster/rangePdf.worker.js',
     'nuxt-output/public/electron/index.html',
 ];
+const RELEASE_RENDERER_WASM_PATHS = ['wasm/evb-pdf-page-ops.wasm', 'wasm/evb-pdf-tile.wasm'];
 const WORKFLOWS = {browser: 'ci.yml', release: 'release.yml'};
 const SHA = /^[a-f0-9]{40}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
@@ -82,10 +84,10 @@ function fileEntry(root, relative) {
     return {path: relative, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex')};
 }
 
-/** @param {string} relative @param {string | null} activePdf */
-function isReleaseOutput(relative, activePdf) {
+/** @param {string} relative */
+function isReleaseOutput(relative) {
     const rendererPath = relative.startsWith(DESKTOP_RENDERER) ? relative.slice(DESKTOP_RENDERER.length) : '';
-    if (rendererPath.startsWith('pdf/') && rendererPath !== 'pdf/assets.json' && !rendererPath.startsWith(`pdf/${activePdf}/`)) {
+    if (rendererPath.startsWith('pdf/') || rendererPath.startsWith('pdfjs/')) {
         return false;
     }
     if (/^wasm\/evb-(?:tesseract-.*\.(?:mjs|wasm)|pdf-image-combine-host\.wasm)$/u.test(rendererPath)) {
@@ -93,19 +95,19 @@ function isReleaseOutput(relative, activePdf) {
     }
     return (
         RELEASE_ROOTS.some((root) => relative.startsWith(`${root}/`)) &&
-        !relative.split('/').some((part) => part.startsWith('.') && part !== '.pdfjs-version') &&
+        !relative.split('/').some((part) => part.startsWith('.')) &&
         !/\.(?:map|meta\.json)$/u.test(relative)
     );
 }
 
-/** @param {string} root @param {string} directory @param {string | null} activePdf @returns {string[]} */
-function releaseOutputPaths(root, directory, activePdf) {
+/** @param {string} root @param {string} directory @returns {string[]} */
+function releaseOutputPaths(root, directory) {
     return readdirSync(path.join(root, directory), {withFileTypes: true}).flatMap((entry) => {
         const relative = `${directory}/${entry.name}`;
-        if (!entry.isDirectory() && !isReleaseOutput(relative, activePdf)) {
+        if (!entry.isDirectory() && !isReleaseOutput(relative)) {
             return [];
         }
-        return entry.isDirectory() ? releaseOutputPaths(root, relative, activePdf) : [relative];
+        return entry.isDirectory() ? releaseOutputPaths(root, relative) : [relative];
     });
 }
 
@@ -199,8 +201,8 @@ export function assertTransferredWasmOutput(sourceRoot, outputRoot) {
     }
 }
 
-/** @param {ITransferManifest} manifest @param {IExpectedTransfer} expected @param {ITransferOcr | null} ocr @param {string | null} activePdf */
-function assertManifest(manifest, expected, ocr, activePdf) {
+/** @param {ITransferManifest} manifest @param {IExpectedTransfer} expected @param {ITransferOcr | null} ocr */
+function assertManifest(manifest, expected, ocr) {
     const {kind, commit, tree, tag, producer, sourceArchive, recipe, abi, files} = manifest;
     if (
         manifest.schemaVersion !== 1 ||
@@ -235,8 +237,7 @@ function assertManifest(manifest, expected, ocr, activePdf) {
             ? [
                   ...ocr.models.map((model) => model.path),
                   ...RELEASE_ENTRYPOINTS,
-                  `${DESKTOP_RENDERER}pdf/assets.json`,
-                  `${DESKTOP_RENDERER}pdf/${activePdf}/pdf.worker.min.mjs`,
+                  ...RELEASE_RENDERER_WASM_PATHS.map((relative) => `${DESKTOP_RENDERER}${relative}`),
               ]
             : []),
     ]);
@@ -248,7 +249,7 @@ function assertManifest(manifest, expected, ocr, activePdf) {
             !key ||
             !memberPath(relative) ||
             seen.has(key) ||
-            (!required.has(relative) && !(ocr && isReleaseOutput(relative, activePdf))) ||
+            (!required.has(relative) && !(ocr && isReleaseOutput(relative))) ||
             !Number.isSafeInteger(entry.bytes) ||
             entry.bytes <= 0 ||
             !SHA256.test(entry.sha256)
@@ -260,6 +261,16 @@ function assertManifest(manifest, expected, ocr, activePdf) {
     }
     if (required.size > 0) {
         throw new Error(`Transfer is missing required members: ${[...required].join(', ')}`);
+    }
+    if (ocr) {
+        const filesByPath = new Map(files.map((entry) => [entry.path, entry]));
+        for (const relative of RELEASE_RENDERER_WASM_PATHS) {
+            const publicFile = filesByPath.get(`public/${relative}`);
+            const rendererFile = filesByPath.get(`${DESKTOP_RENDERER}${relative}`);
+            if (!publicFile || !rendererFile || rendererFile.bytes !== publicFile.bytes || rendererFile.sha256 !== publicFile.sha256) {
+                throw new Error(`Release renderer WASM differs from transferred public WASM: ${DESKTOP_RENDERER}${relative}`);
+            }
+        }
     }
     for (const model of ocr?.models ?? []) {
         if (
@@ -310,12 +321,9 @@ export async function packWasmTransfer(root, archive, kind, tag = null) {
     }
     const identity = checkoutIdentity(root);
     const ocr = kind === 'release' ? await bundledOcr() : null;
-    const activePdf = ocr ? readJson(root, 'public/pdf/assets.json')[0] : null;
     const files = [
         ...transferWasmPaths(kind),
-        ...(ocr
-            ? [...ocr.models.map((model) => model.path), ...RELEASE_ROOTS.flatMap((dir) => releaseOutputPaths(root, dir, activePdf))]
-            : []),
+        ...(ocr ? [...ocr.models.map((model) => model.path), ...RELEASE_ROOTS.flatMap((dir) => releaseOutputPaths(root, dir))] : []),
     ]
         .sort()
         .map((relative) => fileEntry(root, relative));
@@ -338,7 +346,7 @@ export async function packWasmTransfer(root, archive, kind, tag = null) {
         sourceArchive: ocr?.source ?? null,
         files,
     });
-    assertManifest(manifest, {kind, commits: [identity.commit], tree: identity.tree, tag}, ocr, activePdf);
+    assertManifest(manifest, {kind, commits: [identity.commit], tree: identity.tree, tag}, ocr);
     assertWasmFiles(root, manifest);
     const scratch = mkdtempSync(path.join(tmpdir(), 'evb-wasm-pack-'));
     try {
@@ -416,8 +424,7 @@ export async function restoreWasmTransfer({
         assertAttestedProducer(attestations, manifest, archiveDigest, expected.sourceRefs);
     }
     const ocr = expected.kind === 'release' ? await bundledOcr() : null;
-    const activePdf = ocr ? readJson(destination, 'public/pdf/assets.json')[0] : null;
-    assertManifest(manifest, expected, ocr, activePdf);
+    assertManifest(manifest, expected, ocr);
     const paths = manifest.files.map((entry) => entry.path);
     if (!isDeepStrictEqual(names.toSorted(), [...paths, MANIFEST].sort())) {
         throw new Error('Transfer archive file set differs from its manifest');

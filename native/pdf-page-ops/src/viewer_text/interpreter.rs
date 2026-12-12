@@ -6,7 +6,9 @@ use std::rc::Rc;
 
 use lopdf::{content::Operation, Dictionary, Document, Object, ObjectId, Stream};
 
+use super::annotations::{resolve_appearance_resources, AnnotationAppearance};
 use super::fonts::{FontCache, ResolvedFont};
+use super::intersector::LinkTextIntersector;
 use super::pdf_helpers::{
     normalize_zero, object_to_finite_f64, parse_content_strict, read_and_decode_stream,
     resolve_dict, resolve_name, resolve_number, resolve_object, resolve_stream, LoadedResources,
@@ -61,11 +63,15 @@ impl TextState {
     }
 
     fn current_text_transform(&self) -> Result<Matrix2D, Decline> {
+        let d = match self.font.as_ref() {
+            Some(font) => font.text_height_scale(self.font_size)?,
+            None => self.font_size,
+        };
         let tsm = Matrix2D {
             a: self.font_size * self.text_h_scale,
             b: 0.0,
             c: 0.0,
-            d: self.font_size,
+            d,
             e: 0.0,
             f: self.text_rise,
         };
@@ -94,8 +100,10 @@ struct PendingChunk {
     initialized: bool,
     str_buf: String,
     total_width: f64,
+    total_height: f64,
     width: f64,
     height: f64,
+    vertical: bool,
     prev_transform: Option<Matrix2D>,
     prev_text_rise: f64,
     text_advance_scale: f64,
@@ -108,6 +116,7 @@ struct PendingChunk {
     font_name: Option<String>,
     has_eol: bool,
     is_actual_text: bool,
+    has_content: bool,
 }
 
 impl Default for PendingChunk {
@@ -116,8 +125,10 @@ impl Default for PendingChunk {
             initialized: false,
             str_buf: String::new(),
             total_width: 0.0,
+            total_height: 0.0,
             width: 0.0,
             height: 0.0,
+            vertical: false,
             prev_transform: None,
             prev_text_rise: 0.0,
             text_advance_scale: 1.0,
@@ -130,6 +141,7 @@ impl Default for PendingChunk {
             font_name: None,
             has_eol: false,
             is_actual_text: false,
+            has_content: false,
         }
     }
 }
@@ -146,6 +158,7 @@ struct ActiveTextSnapshot {
     font_size: f64,
     font_style_name: Option<String>,
     font_base_name: Option<String>,
+    font_vertical: bool,
 }
 
 pub(super) struct ExtractionContext<'a> {
@@ -161,13 +174,15 @@ pub(super) fn extract_text<S: ByteSource>(
     pdf: &SourcePdf<S>,
     operations: &[Operation],
     resources: &LoadedResources,
+    annotation_appearances: &[AnnotationAppearance<'_>],
     context: ExtractionContext<'_>,
+    intersector: Option<&mut LinkTextIntersector>,
 ) -> Result<PdfTextContent, Decline> {
-    let mut engine = TextExtractor::new(pdf, context);
-    engine.run_root(operations, resources)
+    let mut engine = TextExtractor::new(pdf, context, intersector);
+    engine.run_root(operations, resources, annotation_appearances)
 }
 
-struct TextExtractor<'a, S: ByteSource> {
+struct TextExtractor<'a, 'b, S: ByteSource> {
     pdf: &'a SourcePdf<S>,
     options: &'a TextOptions,
     view_box: [f64; 4],
@@ -184,10 +199,18 @@ struct TextExtractor<'a, S: ByteSource> {
     output_bytes: usize,
     styles: BTreeMap<String, PdfTextStyle>,
     has_unsupported_actual_text: bool,
+    has_emitted_text: bool,
+    last_item_has_eol: bool,
+    pending_boundary_eol: bool,
+    intersector: Option<&'b mut LinkTextIntersector>,
 }
 
-impl<'a, S: ByteSource> TextExtractor<'a, S> {
-    fn new(pdf: &'a SourcePdf<S>, context: ExtractionContext<'a>) -> Self {
+impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
+    fn new(
+        pdf: &'a SourcePdf<S>,
+        context: ExtractionContext<'a>,
+        intersector: Option<&'b mut LinkTextIntersector>,
+    ) -> Self {
         let glyphs_left = context.limits.max_glyphs;
         let max_total_cmap_bytes = context.limits.max_total_cmap_bytes;
         Self {
@@ -207,6 +230,10 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
             output_bytes: 0,
             styles: BTreeMap::new(),
             has_unsupported_actual_text: false,
+            has_emitted_text: false,
+            last_item_has_eol: true,
+            pending_boundary_eol: false,
+            intersector,
         }
     }
 
@@ -214,9 +241,13 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
         &mut self,
         operations: &[Operation],
         resources: &LoadedResources,
+        annotation_appearances: &[AnnotationAppearance<'_>],
     ) -> Result<PdfTextContent, Decline> {
         let initial_state = TextState::new(Matrix2D::IDENTITY);
         self.eval_stream(operations, resources, initial_state, None)?;
+        for appearance in annotation_appearances {
+            self.eval_annotation_appearance(appearance, resources)?;
+        }
         Ok(PdfTextContent {
             items: std::mem::take(&mut self.items),
             styles: std::mem::take(&mut self.styles),
@@ -225,7 +256,70 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
         })
     }
 
+    fn eval_annotation_appearance(
+        &mut self,
+        appearance: &AnnotationAppearance<'_>,
+        page_resources: &LoadedResources,
+    ) -> Result<(), Decline> {
+        // Materialize one scope at a time, even if many appearances refer
+        // to the same large dictionary.
+        let local = resolve_appearance_resources(&self.pdf.document, &appearance.stream.dict)?;
+        let bytes = read_and_decode_stream(
+            self.pdf,
+            appearance.stream_id,
+            appearance.stream,
+            self.limits.max_total_content_bytes,
+            self.remaining_content_bytes,
+        )?;
+        self.remaining_content_bytes = self
+            .remaining_content_bytes
+            .checked_sub(bytes.len())
+            .ok_or(Decline::BudgetExceeded)?;
+        let operations = parse_content_strict(&bytes)?;
+        if operations.is_empty() {
+            return Ok(());
+        }
+
+        let ap_resources = local.as_ref().unwrap_or(page_resources);
+        let initial_state = TextState::new(appearance.matrix);
+        self.pending_boundary_eol = self.has_emitted_text && !self.last_item_has_eol;
+        if let Some(id) = appearance.stream_id {
+            self.form_path.push(id);
+        }
+        let result = self.eval_stream(&operations, ap_resources, initial_state, None);
+        if appearance.stream_id.is_some() {
+            self.form_path.pop();
+        }
+        self.pending_boundary_eol = false;
+        result
+    }
+
     fn push_entry(&mut self, entry: PdfTextContentEntry) -> Result<(), Decline> {
+        if let PdfTextContentEntry::Item(ref item) = entry {
+            if self.pending_boundary_eol {
+                self.pending_boundary_eol = false;
+                let boundary = PdfTextItem {
+                    str: String::new(),
+                    dir: "ltr".to_string(),
+                    transform: item.transform,
+                    width: 0.0,
+                    height: 0.0,
+                    font_name: item.font_name.clone(),
+                    has_eol: true,
+                    actual_text: false,
+                };
+                self.push_entry_raw(PdfTextContentEntry::Item(boundary))?;
+            }
+            self.has_emitted_text = true;
+            self.last_item_has_eol = item.has_eol;
+        }
+        self.push_entry_raw(entry)
+    }
+
+    fn push_entry_raw(&mut self, entry: PdfTextContentEntry) -> Result<(), Decline> {
+        if self.intersector.is_some() {
+            return Ok(());
+        }
         if self.items.len() >= self.limits.max_output_items {
             return Err(Decline::BudgetExceeded);
         }
@@ -444,7 +538,13 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
                         return Err(Decline::BudgetExceeded);
                     }
                     self.ensure_state_font(&mut state, resources, &mut scoped_font_cache)?;
-                    let space_factor = -state.font_size / 1000.0;
+                    let is_vertical = state
+                        .font
+                        .as_ref()
+                        .ok_or(Decline::ShowWithoutFont)?
+                        .is_vertical();
+                    let space_factor =
+                        (if is_vertical { 1.0 } else { -1.0 }) * state.font_size / 1000.0;
                     let mut buf: Vec<u8> = Vec::new();
                     for item in items {
                         match item {
@@ -854,12 +954,14 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
         extra_spacing: f64,
     ) -> Result<(), Decline> {
         let font = Rc::clone(state.font.as_ref().ok_or(Decline::ShowWithoutFont)?);
+        let vertical = font.is_vertical();
         let needs_font_flush = match current_snapshot.as_ref() {
             None => true,
             Some(prev) => {
                 prev.font_size != state.font_size
                     || (prev.font_style_name.as_deref() != Some(font.style_name.as_str())
-                        && prev.font_base_name.as_deref() != Some(font.base_name.as_str()))
+                        && (prev.font_base_name.as_deref() != Some(font.base_name.as_str())
+                            || prev.font_vertical != vertical))
             }
         };
         if needs_font_flush {
@@ -868,19 +970,28 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
                 font_size: state.font_size,
                 font_style_name: Some(font.style_name.clone()),
                 font_base_name: Some(font.base_name.clone()),
+                font_vertical: vertical,
             });
         }
 
-        let base_char_spacing = state.char_spacing;
+        let base_char_spacing = if vertical {
+            -state.char_spacing
+        } else {
+            state.char_spacing
+        };
         if raw_bytes.is_empty() {
             let char_spacing = base_char_spacing + extra_spacing;
             if char_spacing != 0.0 {
-                state.translate_text_matrix(char_spacing * state.text_h_scale, 0.0)?;
+                if !vertical {
+                    state.translate_text_matrix(char_spacing * state.text_h_scale, 0.0)?;
+                } else {
+                    state.translate_text_matrix(0.0, -char_spacing)?;
+                }
             }
             return Ok(());
         }
 
-        let scale = state.font_size / 1000.0;
+        let scale = font.advance_scale(state.font_size)?;
 
         if let Some(at_frame) = active_actual_text {
             let glyphs = font.measure_codes_for_actual_text(raw_bytes, &mut self.glyphs_left)?;
@@ -890,14 +1001,21 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
                 let mut char_spacing =
                     base_char_spacing + if i + 1 == count { extra_spacing } else { 0.0 };
                 let scaled_dim = glyph_width * scale;
+                if !scaled_dim.is_finite() {
+                    return Err(Decline::SingularOrNonFiniteTransform);
+                }
                 if font.word_spacing_applies(code) {
                     char_spacing += state.word_spacing;
                 }
                 if at_frame.text.is_empty() {
-                    state.translate_text_matrix(
-                        (scaled_dim + char_spacing) * state.text_h_scale,
-                        0.0,
-                    )?;
+                    if !vertical {
+                        state.translate_text_matrix(
+                            (scaled_dim + char_spacing) * state.text_h_scale,
+                            0.0,
+                        )?;
+                    } else {
+                        state.translate_text_matrix(0.0, scaled_dim - char_spacing)?;
+                    }
                     continue;
                 }
                 if !at_frame.emitted {
@@ -908,20 +1026,25 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
                         two_last_chars_pos,
                         scaled_dim,
                     )? {
-                        state.translate_text_matrix(
-                            (scaled_dim + char_spacing) * state.text_h_scale,
-                            0.0,
-                        )?;
+                        if !vertical {
+                            state.translate_text_matrix(
+                                (scaled_dim + char_spacing) * state.text_h_scale,
+                                0.0,
+                            )?;
+                        } else {
+                            state.translate_text_matrix(0.0, scaled_dim - char_spacing)?;
+                        }
                         continue;
                     }
                     if should_add_whitespace(two_last_chars, *two_last_chars_pos) {
                         reset_last_chars(two_last_chars, two_last_chars_pos);
                         let trm = state.current_text_transform()?;
-                        self.push_whitespace(0.0, trm, Some(font.style_name.clone()))?;
+                        self.push_whitespace(0.0, 0.0, trm, Some(font.style_name.clone()))?;
                     }
                     self.ensure_chunk(state, &font, chunk)?;
                     chunk.is_actual_text = true;
                     chunk.str_buf.push_str(&at_frame.text);
+                    chunk.has_content = true;
                     at_frame.emitted = true;
                     if let Some(last_ch) = at_frame.text.chars().last() {
                         if !last_ch.is_whitespace() {
@@ -932,29 +1055,49 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
                     } else {
                         reset_last_chars(two_last_chars, two_last_chars_pos);
                     }
-                    let h_dim = scaled_dim * state.text_h_scale;
-                    state.translate_text_matrix(h_dim, 0.0)?;
-                    chunk.width += h_dim;
+                    if !vertical {
+                        let h_dim = scaled_dim * state.text_h_scale;
+                        state.translate_text_matrix(h_dim, 0.0)?;
+                        chunk.width += h_dim;
+                    } else {
+                        state.translate_text_matrix(0.0, scaled_dim)?;
+                        chunk.height += scaled_dim.abs();
+                    }
                     if scaled_dim != 0.0 {
                         chunk.prev_transform = Some(state.current_text_transform()?);
                         chunk.prev_text_rise = state.text_rise;
                     }
                     if char_spacing != 0.0 {
-                        state.translate_text_matrix(char_spacing * state.text_h_scale, 0.0)?;
+                        if !vertical {
+                            state.translate_text_matrix(char_spacing * state.text_h_scale, 0.0)?;
+                        } else {
+                            state.translate_text_matrix(0.0, -char_spacing)?;
+                        }
                     }
                     continue;
                 }
-                let h_dim = scaled_dim * state.text_h_scale;
-                state.translate_text_matrix(h_dim, 0.0)?;
-                if chunk.initialized && chunk.is_actual_text {
-                    chunk.width += h_dim;
+                if !vertical {
+                    let h_dim = scaled_dim * state.text_h_scale;
+                    state.translate_text_matrix(h_dim, 0.0)?;
+                    if chunk.initialized && chunk.is_actual_text {
+                        chunk.width += h_dim;
+                    }
+                } else {
+                    state.translate_text_matrix(0.0, scaled_dim)?;
+                    if chunk.initialized && chunk.is_actual_text {
+                        chunk.height += scaled_dim.abs();
+                    }
                 }
                 if scaled_dim != 0.0 {
                     chunk.prev_transform = Some(state.current_text_transform()?);
                     chunk.prev_text_rise = state.text_rise;
                 }
                 if char_spacing != 0.0 {
-                    state.translate_text_matrix(char_spacing * state.text_h_scale, 0.0)?;
+                    if !vertical {
+                        state.translate_text_matrix(char_spacing * state.text_h_scale, 0.0)?;
+                    } else {
+                        state.translate_text_matrix(0.0, -char_spacing)?;
+                    }
                 }
             }
             return Ok(());
@@ -970,12 +1113,20 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
             let mut char_spacing =
                 base_char_spacing + if i + 1 == count { extra_spacing } else { 0.0 };
             let mut scaled_dim = glyph_width * scale;
+            if !scaled_dim.is_finite() {
+                return Err(Decline::SingularOrNonFiniteTransform);
+            }
             if font.word_spacing_applies(code) {
                 char_spacing += state.word_spacing;
             }
             if category.is_whitespace {
-                char_spacing += scaled_dim;
-                state.translate_text_matrix(char_spacing * state.text_h_scale, 0.0)?;
+                if !vertical {
+                    char_spacing += scaled_dim;
+                    state.translate_text_matrix(char_spacing * state.text_h_scale, 0.0)?;
+                } else {
+                    char_spacing += -scaled_dim;
+                    state.translate_text_matrix(0.0, -char_spacing)?;
+                }
                 save_last_char(two_last_chars, two_last_chars_pos, ' ');
                 continue;
             }
@@ -988,27 +1139,71 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
                     scaled_dim,
                 )?
             {
-                state.translate_text_matrix(scaled_dim * state.text_h_scale, 0.0)?;
+                if !vertical {
+                    state.translate_text_matrix(scaled_dim * state.text_h_scale, 0.0)?;
+                } else {
+                    state.translate_text_matrix(0.0, scaled_dim)?;
+                }
                 continue;
             }
             self.ensure_chunk(state, &font, chunk)?;
             if category.is_zero_width_diacritic {
                 scaled_dim = 0.0;
             }
-            let h_dim = scaled_dim * state.text_h_scale;
-            state.translate_text_matrix(h_dim, 0.0)?;
-            chunk.width += h_dim;
-            if h_dim != 0.0 {
-                chunk.prev_transform = Some(state.current_text_transform()?);
-                chunk.prev_text_rise = state.text_rise;
+            let trm_before = if self.intersector.is_some() {
+                Some(state.current_text_transform()?)
+            } else {
+                None
+            };
+            let advanced;
+            if !vertical {
+                let h_dim = scaled_dim * state.text_h_scale;
+                state.translate_text_matrix(h_dim, 0.0)?;
+                chunk.width += h_dim;
+                advanced = h_dim != 0.0;
+                if advanced {
+                    chunk.prev_transform = Some(state.current_text_transform()?);
+                    chunk.prev_text_rise = state.text_rise;
+                }
+            } else {
+                state.translate_text_matrix(0.0, scaled_dim)?;
+                let v_dim = scaled_dim.abs();
+                chunk.height += v_dim;
+                advanced = v_dim != 0.0;
+                if advanced {
+                    chunk.prev_transform = Some(state.current_text_transform()?);
+                    chunk.prev_text_rise = state.text_rise;
+                }
             }
             let last_ch = glyph_unicode.chars().last().unwrap_or(' ');
-            if save_last_char(two_last_chars, two_last_chars_pos, last_ch) {
-                chunk.str_buf.push(' ');
+            let pending_space = save_last_char(two_last_chars, two_last_chars_pos, last_ch);
+            if let Some(intersector) = self.intersector.as_deref_mut() {
+                if pending_space {
+                    intersector.add_extra_char(" ");
+                }
+                let before = trm_before.unwrap();
+                let after = if advanced {
+                    chunk.prev_transform.unwrap_or(before)
+                } else {
+                    before
+                };
+                let mid_x = 0.5 * (before.e + after.e);
+                let mid_y = 0.5 * (before.f + after.f);
+                intersector.add_glyph(mid_x, mid_y, &glyph_unicode)?;
+                chunk.has_content = true;
+            } else {
+                if pending_space {
+                    chunk.str_buf.push(' ');
+                }
+                chunk.str_buf.push_str(&glyph_unicode);
+                chunk.has_content = true;
             }
-            chunk.str_buf.push_str(&glyph_unicode);
             if char_spacing != 0.0 {
-                state.translate_text_matrix(char_spacing * state.text_h_scale, 0.0)?;
+                if !vertical {
+                    state.translate_text_matrix(char_spacing * state.text_h_scale, 0.0)?;
+                } else {
+                    state.translate_text_matrix(0.0, -char_spacing)?;
+                }
             }
         }
         Ok(())
@@ -1023,15 +1218,29 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
         if chunk.initialized {
             return Ok(());
         }
-        self.styles
-            .entry(font.style_name.clone())
-            .or_insert_with(|| font.style.clone());
+        if self.intersector.is_none() {
+            self.styles
+                .entry(font.style_name.clone())
+                .or_insert_with(|| font.style.clone());
+            chunk.font_name = Some(font.style_name.clone());
+        } else {
+            chunk.font_name = None;
+        }
         let trm = state.current_text_transform()?;
-        chunk.font_name = Some(font.style_name.clone());
         chunk.transform = trm;
-        chunk.width = 0.0;
-        chunk.total_width = 0.0;
-        chunk.height = trm.c.hypot(trm.d);
+        if !font.is_vertical() {
+            chunk.width = 0.0;
+            chunk.total_width = 0.0;
+            chunk.height = trm.c.hypot(trm.d);
+            chunk.total_height = chunk.height;
+            chunk.vertical = false;
+        } else {
+            chunk.width = trm.a.hypot(trm.b);
+            chunk.total_width = chunk.width;
+            chunk.height = 0.0;
+            chunk.total_height = 0.0;
+            chunk.vertical = true;
+        }
         let scale_line_x = state.text_line_matrix.a.hypot(state.text_line_matrix.b);
         let scale_ctm_x = state.ctm.a.hypot(state.ctm.b);
         chunk.text_advance_scale = scale_ctm_x * scale_line_x;
@@ -1043,6 +1252,7 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
         chunk.space_in_flow_max = fs * SPACE_IN_FLOW_MAX_FACTOR;
         chunk.has_eol = false;
         chunk.is_actual_text = false;
+        chunk.has_content = false;
         chunk.initialized = true;
         Ok(())
     }
@@ -1055,13 +1265,18 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
         two_last_chars_pos: &mut usize,
         glyph_width: f64,
     ) -> Result<bool, Decline> {
+        let is_vertical = state.font.as_ref().is_some_and(|f| f.is_vertical());
         let current_trm = state.current_text_transform()?;
         let mut pos_x = current_trm.e;
         let mut pos_y = current_trm.f;
         let [vx0, vy0, vx1, vy1] = self.view_box;
         let (min_x, max_x) = (vx0.min(vx1), vx0.max(vx1));
         let (min_y, max_y) = (vy0.min(vy1), vy0.max(vy1));
-        if pos_x + glyph_width < min_x || pos_x > max_x || pos_y < min_y || pos_y > max_y {
+        if is_vertical {
+            if pos_x < min_x || pos_x > max_x || pos_y + glyph_width < min_y || pos_y > max_y {
+                return Ok(false);
+            }
+        } else if pos_x + glyph_width < min_x || pos_x > max_x || pos_y < min_y || pos_y > max_y {
             return Ok(false);
         }
         let Some(prev_trm) = chunk.prev_transform else {
@@ -1108,8 +1323,9 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
                 last_pos_y = ly;
             }
             _ => {
-                let (px, py) = apply_inverse_rotation(pos_x, pos_y, current_trm);
-                let (lx, ly) = apply_inverse_rotation(last_pos_x, last_pos_y, prev_trm);
+                let (px, py) = apply_inverse_rotation(pos_x, pos_y, current_trm, is_vertical);
+                let (lx, ly) =
+                    apply_inverse_rotation(last_pos_x, last_pos_y, prev_trm, is_vertical);
                 pos_x = px;
                 pos_y = py;
                 last_pos_x = lx;
@@ -1122,6 +1338,76 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
         } else {
             1.0
         };
+
+        if is_vertical {
+            let advance_y = (last_pos_y - pos_y) / advance_scale;
+            let advance_x = pos_x - last_pos_x;
+            let raw_h = if chunk.height != 0.0 {
+                chunk.height
+            } else {
+                chunk.total_height
+            };
+            let text_orientation = if raw_h > 0.0 {
+                1.0
+            } else if raw_h < 0.0 {
+                -1.0
+            } else {
+                0.0
+            };
+
+            if advance_y < text_orientation * chunk.negative_space_max {
+                if advance_x.abs() > 0.5 * chunk.width {
+                    self.append_eol(state, chunk, two_last_chars, two_last_chars_pos)?;
+                    return Ok(true);
+                }
+                reset_last_chars(two_last_chars, two_last_chars_pos);
+                self.flush_chunk(chunk)?;
+                return Ok(true);
+            }
+
+            if advance_x.abs() > chunk.width {
+                self.append_eol(state, chunk, two_last_chars, two_last_chars_pos)?;
+                return Ok(true);
+            }
+
+            if advance_y <= text_orientation * chunk.not_a_space {
+                reset_last_chars(two_last_chars, two_last_chars_pos);
+            }
+
+            if advance_y <= text_orientation * chunk.tracking_space_min {
+                if should_add_whitespace(two_last_chars, *two_last_chars_pos) {
+                    reset_last_chars(two_last_chars, two_last_chars_pos);
+                    let prev = chunk.prev_transform.unwrap_or(current_trm);
+                    let font_name = chunk.font_name.clone();
+                    self.flush_chunk(chunk)?;
+                    self.push_whitespace(0.0, advance_y.abs(), prev, font_name)?;
+                } else {
+                    chunk.height += advance_y;
+                }
+            } else if !self.add_fake_spaces(
+                state,
+                chunk,
+                two_last_chars,
+                two_last_chars_pos,
+                advance_y,
+                text_orientation,
+            )? {
+                if !chunk.has_content {
+                    reset_last_chars(two_last_chars, two_last_chars_pos);
+                    let prev = chunk.prev_transform.unwrap_or(current_trm);
+                    let font_name = chunk.font_name.clone();
+                    self.push_whitespace(0.0, advance_y.abs(), prev, font_name)?;
+                } else {
+                    chunk.height += advance_y;
+                }
+            }
+
+            if advance_x.abs() > chunk.width * VERTICAL_SHIFT_RATIO {
+                self.flush_chunk(chunk)?;
+            }
+            return Ok(true);
+        }
+
         let advance_x = (pos_x - last_pos_x) / advance_scale;
         let advance_y = pos_y - last_pos_y;
         let raw_w = if chunk.width != 0.0 {
@@ -1173,7 +1459,7 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
                 let prev = chunk.prev_transform.unwrap_or(current_trm);
                 let font_name = chunk.font_name.clone();
                 self.flush_chunk(chunk)?;
-                self.push_whitespace(advance_x.abs(), prev, font_name)?;
+                self.push_whitespace(advance_x.abs(), 0.0, prev, font_name)?;
             } else {
                 chunk.width += advance_x;
             }
@@ -1185,11 +1471,11 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
             advance_x,
             text_orientation,
         )? {
-            if chunk.str_buf.is_empty() {
+            if !chunk.has_content {
                 reset_last_chars(two_last_chars, two_last_chars_pos);
                 let prev = chunk.prev_transform.unwrap_or(current_trm);
                 let font_name = chunk.font_name.clone();
-                self.push_whitespace(advance_x.abs(), prev, font_name)?;
+                self.push_whitespace(advance_x.abs(), 0.0, prev, font_name)?;
             } else {
                 chunk.width += advance_x;
             }
@@ -1215,18 +1501,28 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
         {
             if chunk.initialized {
                 reset_last_chars(two_last_chars, two_last_chars_pos);
-                chunk.str_buf.push(' ');
+                if let Some(intersector) = self.intersector.as_deref_mut() {
+                    intersector.add_extra_char(" ");
+                } else {
+                    chunk.str_buf.push(' ');
+                }
+                chunk.has_content = true;
             }
             return Ok(false);
         }
         let font_name = chunk.font_name.clone();
+        let (ws_width, ws_height) = if chunk.vertical {
+            (0.0, width)
+        } else {
+            (width, 0.0)
+        };
         let trm = match chunk.prev_transform {
             Some(prev) => prev,
             None => state.current_text_transform()?,
         };
         self.flush_chunk(chunk)?;
         reset_last_chars(two_last_chars, two_last_chars_pos);
-        self.push_whitespace(width.abs(), trm, font_name)?;
+        self.push_whitespace(ws_width.abs(), ws_height.abs(), trm, font_name)?;
         Ok(true)
     }
 
@@ -1237,11 +1533,14 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
         two_last_chars: &mut [char; 2],
         two_last_chars_pos: &mut usize,
     ) -> Result<(), Decline> {
+        if let Some(intersector) = self.intersector.as_deref_mut() {
+            intersector.add_extra_char("\n");
+        }
         reset_last_chars(two_last_chars, two_last_chars_pos);
         if chunk.initialized {
             chunk.has_eol = true;
             self.flush_chunk(chunk)?;
-        } else {
+        } else if self.intersector.is_none() {
             let trm = state.current_text_transform()?;
             let font_name = state.font.as_ref().map(|f| f.style_name.clone());
             self.push_entry(PdfTextContentEntry::Item(PdfTextItem {
@@ -1261,15 +1560,20 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
     fn push_whitespace(
         &mut self,
         width: f64,
+        height: f64,
         transform: Matrix2D,
         font_name: Option<String>,
     ) -> Result<(), Decline> {
+        if let Some(intersector) = self.intersector.as_deref_mut() {
+            intersector.add_extra_char(" ");
+            return Ok(());
+        }
         self.push_entry(PdfTextContentEntry::Item(PdfTextItem {
             str: " ".to_string(),
             dir: "ltr".to_string(),
             transform: transform.as_array(),
             width: normalize_zero(width.abs()),
-            height: 0.0,
+            height: normalize_zero(height.abs()),
             font_name,
             has_eol: false,
             actual_text: false,
@@ -1280,20 +1584,31 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
         if !chunk.initialized {
             return Ok(());
         }
-        chunk.total_width += chunk.width * chunk.text_advance_scale;
+        if !chunk.vertical {
+            chunk.total_width += chunk.width * chunk.text_advance_scale;
+        } else {
+            chunk.total_height += chunk.height * chunk.text_advance_scale;
+        }
+        if self.intersector.is_some() {
+            chunk.initialized = false;
+            chunk.is_actual_text = false;
+            chunk.has_eol = false;
+            chunk.has_content = false;
+            return Ok(());
+        }
         let raw_text = std::mem::take(&mut chunk.str_buf);
         let text = if self.options.disable_normalization {
             raw_text
         } else {
             normalize_unicode_pdfjs(&raw_text)
         };
-        let (final_str, dir) = run_bidi_transform(&text, chunk.is_actual_text);
+        let (final_str, dir) = run_bidi_transform(&text, chunk.is_actual_text, chunk.vertical);
         let item = PdfTextItem {
             str: final_str,
             dir: dir.to_string(),
             transform: chunk.transform.as_array(),
             width: normalize_zero(chunk.total_width.abs()),
-            height: normalize_zero(chunk.height.abs()),
+            height: normalize_zero(chunk.total_height.abs()),
             font_name: chunk.font_name.clone(),
             has_eol: chunk.has_eol,
             actual_text: chunk.is_actual_text,
@@ -1301,6 +1616,7 @@ impl<'a, S: ByteSource> TextExtractor<'a, S> {
         chunk.initialized = false;
         chunk.is_actual_text = false;
         chunk.has_eol = false;
+        chunk.has_content = false;
         self.push_entry(PdfTextContentEntry::Item(item))
     }
 
@@ -1327,12 +1643,32 @@ fn update_advance_scale(state: &TextState, chunk: &mut PendingChunk) {
     if scale_factor == chunk.text_advance_scale {
         return;
     }
-    chunk.total_width += chunk.width * chunk.text_advance_scale;
-    chunk.width = 0.0;
+    if !chunk.vertical {
+        chunk.total_width += chunk.width * chunk.text_advance_scale;
+        chunk.width = 0.0;
+    } else {
+        chunk.total_height += chunk.height * chunk.text_advance_scale;
+        chunk.height = 0.0;
+    }
     chunk.text_advance_scale = scale_factor;
 }
 
-fn apply_inverse_rotation(x: f64, y: f64, m: Matrix2D) -> (f64, f64) {
+fn apply_inverse_rotation(x: f64, y: f64, m: Matrix2D, vertical: bool) -> (f64, f64) {
+    if vertical {
+        let scale_y = m.c.hypot(m.d);
+        if scale_y == 0.0 {
+            return (x, y);
+        }
+        let x_sign = if m.a * m.d - m.b * m.c < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        return (
+            x_sign * (m.d * x - m.c * y) / scale_y,
+            (m.c * x + m.d * y) / scale_y,
+        );
+    }
     let scale_x = m.a.hypot(m.b);
     if scale_x == 0.0 {
         return (x, y);

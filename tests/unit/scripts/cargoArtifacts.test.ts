@@ -192,7 +192,7 @@ describe('Cargo artifact staging', () => {
             expect(plan.rustTarget).toBe('aarch64-pc-windows-msvc');
         }
 
-        for (const crateName of ['evb-raster-io', 'pdf-image-combine', 'pdf-page-ops', 'pdf-search', 'scan-cleanup']) {
+        for (const crateName of ['evb-raster-io', 'pdf-image-combine', 'pdf-page-ops', 'pdf-search', 'pdf-tile', 'scan-cleanup']) {
             for (const artifact of getWasmArtifactsByCrateName(crateName)) {
                 const plan = createWasmToolBuildPlan({
                     artifact,

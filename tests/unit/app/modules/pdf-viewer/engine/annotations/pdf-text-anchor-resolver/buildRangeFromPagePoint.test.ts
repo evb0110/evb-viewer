@@ -2,7 +2,7 @@
 
 import {afterEach, describe, expect, it} from 'vitest';
 import {buildRangeFromPageText} from '@app/modules/pdf-viewer/engine/annotations/pdf-text-anchor-resolver/buildRangeFromPageText';
-import {highlightTextRunInPdfjsStyle} from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
+import {highlightTextRun} from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 
 /**
  * A click on a page arrives as a normalized fraction of the page box, while the
@@ -85,7 +85,7 @@ describe('buildRangeFromPageText', () => {
     it('finds text inside and around a search highlight without disturbing it', () => {
         const page = line('Alpha beta');
         const span = page.querySelector<HTMLSpanElement>('.text-layer span')!;
-        highlightTextRunInPdfjsStyle(
+        highlightTextRun(
             {
                 kind: 'span',
                 span,

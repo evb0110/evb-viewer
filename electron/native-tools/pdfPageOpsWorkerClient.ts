@@ -363,6 +363,9 @@ async function readStagedPageImageResult(
         throw new PdfPageOpsNativeError('invalid-request', 'evb-pdf-page-ops decodePageImage request dimensions are out of bounds');
     }
     if (candidate.pixelsPath === null) {
+        if (!('resource' in request)) {
+            throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops worker returned unsupported for a page tile request');
+        }
         if (candidate.byteLength !== 0) {
             throw new PdfPageOpsNativeError(
                 'native-failure',
@@ -1024,6 +1027,7 @@ const pageOpsWorkerPool = createDesktopWasmWorkerPool<IPageOpsTask, unknown>({
         },
         workerData: {
             kind: 'page-ops',
+            wasmPath: task.wasmPath,
         },
     }),
     open: openPageOpsExchange,

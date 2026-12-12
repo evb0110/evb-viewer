@@ -189,7 +189,8 @@ export function mirrorWasmKeys(root: string) {
     );
 }
 
-export const isPublishedToMirror = (key: string, engineKeys: ReadonlySet<string>) => !key.startsWith('wasm/') || engineKeys.has(key);
+export const isPublishedToMirror = (key: string, engineKeys: ReadonlySet<string>) =>
+    !key.startsWith('pdf/') && !key.startsWith('pdfjs/') && (!key.startsWith('wasm/') || engineKeys.has(key));
 
 function isImmutableBuildKey(key: string) {
     return key.startsWith(enginePrefix) || (key.startsWith('_nuxt/') && !key.startsWith('_nuxt/builds/'));
@@ -495,7 +496,6 @@ async function deploy() {
         for (const args of [
             ['install', '--frozen-lockfile', '--ignore-scripts'],
             ['exec', 'nuxi', 'prepare'],
-            ['run', 'copy:pdfjs'],
             ['run', 'build'],
         ]) {
             execFileSync('pnpm', args, {

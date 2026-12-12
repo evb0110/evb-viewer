@@ -26,16 +26,12 @@ const readableRevisionOfMocks = async (path: string) => ({
 });
 
 vi.mock('@app/platform/browserDocumentStore', () => ({browserDocumentStore: browserDocumentStoreMock}));
-vi.mock('@app/platform/browser-api/browserPdfjsDocumentInit', () => ({
-    createPdfjsDocumentInit: vi.fn(),
-    createPdfjsDocumentInitFromBrowserDocument: vi.fn(),
-    getPdfjsLib: vi.fn(),
+const pdfLoaderMock = vi.hoisted(() => ({
+    loadBrowserPdfDocument: vi.fn(),
 }));
-const pdfjsMock = vi.hoisted(() => ({
-    getDocument: vi.fn(),
-    loadBrowserPdfjsDocument: vi.fn(),
+vi.mock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
+    loadBrowserPdfDocument: pdfLoaderMock.loadBrowserPdfDocument,
 }));
-vi.mock('@app/platform/browser-api/loadBrowserPdfjsDocument', () => ({loadBrowserPdfjsDocument: pdfjsMock.loadBrowserPdfjsDocument}));
 vi.mock('@app/utils/yieldToBrowser', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     yieldToBrowser: vi.fn(async () => {}),
@@ -432,7 +428,7 @@ describe('browserPdfValidation', () => {
         const large = Object.defineProperty(new Blob(), 'size', {value: BROWSER_QPDF_MAX_INPUT_BYTES + 1});
         browserDocumentStoreMock.readableBlob.mockResolvedValue(large);
         const destroy = vi.fn(async () => {});
-        pdfjsMock.loadBrowserPdfjsDocument.mockResolvedValue({loadingTask: {destroy}});
+        pdfLoaderMock.loadBrowserPdfDocument.mockResolvedValue({numPages: 1, loadingTask: {destroy}});
         const {validateBrowserPdfPath, validateBrowserPdfData} = await import('@app/platform/browser-api/browserPdfValidation');
         await expect(validateBrowserPdfPath('browser://documents/large')).resolves.toMatchObject({
             isValid: true,
@@ -443,8 +439,9 @@ describe('browserPdfValidation', () => {
         const data = Uint8Array.of(1);
         Object.defineProperty(data, 'byteLength', {value: BROWSER_QPDF_MAX_INPUT_BYTES + 1});
         await expect(validateBrowserPdfData(data)).rejects.toMatchObject({code: 'browser-byte-limit'});
-        // PDF.js reads the revision the result is for, by range.
-        expect(pdfjsMock.loadBrowserPdfjsDocument).toHaveBeenCalledExactlyOnceWith(large);
+        // The Rust PDF engine reads the revision the result is for, by range.
+        expect(pdfLoaderMock.loadBrowserPdfDocument).toHaveBeenCalledExactlyOnceWith(large);
+        expect(destroy).toHaveBeenCalledTimes(1);
         expect(browserDocumentStoreMock.read).not.toHaveBeenCalled();
         expect(qpdfRun).not.toHaveBeenCalled();
     });

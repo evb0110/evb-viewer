@@ -498,20 +498,21 @@ fn fails_closed_for_unsupported_constructs_and_writes_zero_bytes() {
         }
     }
 
-    // Non-identity ExtGState (ca = 0.5) must decline.
-    let pdf_alpha_gs = make_single_page_pdf(
+    // Unsupported ExtGState (SMask dict, AIS true, non-separable BM, unknown key) must decline.
+    let pdf_smask_gs = make_single_page_pdf(
         b"/GS0 gs 0 0 10 10 re f",
         dictionary! {},
         Some(dictionary! {
-            "Font" => dictionary! { "F1" => dictionary! {"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica"} },
             "ExtGState" => dictionary! {
-                "GS0" => dictionary! { "Type" => "ExtGState", "ca" => 0.5 },
+                "GS0" => dictionary! {
+                    "Type" => "ExtGState",
+                    "SMask" => dictionary! { "Type" => "Mask", "S" => "Alpha" },
+                },
             },
         }),
         None,
     );
-    let source = &pdf_alpha_gs;
-    assert_eq!(read_list(source, 1).unwrap(), b"null");
+    assert_eq!(read_list(&pdf_smask_gs, 1).unwrap(), b"null");
 }
 
 #[test]
@@ -942,4 +943,427 @@ fn file_request_runner_executes_op52_and_op53_with_page_binding() {
         serde_json::from_slice(&resp53_b[crate::wasm_abi::WRITTEN_HEADER.bytes..]).unwrap();
     assert_eq!(rep_b["status"], "decoded");
     assert_eq!(*host.sink.borrow(), vec![200, 200, 200, 255]);
+}
+
+#[test]
+fn admits_ordinary_page_transparency_groups_including_indirect_and_declines_unsupported() {
+    // Indirect page /Group with indirect /CS array [/DeviceRGB], /I true, /K false
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let cs_name_id = doc.add_object(Object::Name(b"DeviceRGB".to_vec()));
+    let cs_arr_id = doc.add_object(Object::Array(vec![cs_name_id.into()]));
+    let group_id = doc.add_object(dictionary! {
+        "Type" => "Group",
+        "S" => "Transparency",
+        "CS" => cs_arr_id,
+        "I" => true,
+        "K" => false,
+    });
+    let content_id = doc.add_object(Stream::new(
+        dictionary! {},
+        b"1 0 0 rg 0 0 10 10 re f".to_vec(),
+    ));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+        "Group" => group_id,
+        "Contents" => content_id,
+    });
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", cat_id);
+    let mut indirect_bytes = Vec::new();
+    doc.save_to(&mut indirect_bytes).unwrap();
+    let dl: serde_json::Value =
+        serde_json::from_slice(&read_list(&indirect_bytes, 1).unwrap()).unwrap();
+    assert_eq!(dl.as_array().unwrap().len(), 2);
+
+    // Direct page /Group variants that must be admitted
+    for group in [
+        Object::Null,
+        Object::Dictionary(dictionary! { "S" => "Transparency" }),
+        Object::Dictionary(dictionary! { "S" => "Transparency", "CS" => "DeviceRGB" }),
+        Object::Dictionary(dictionary! { "S" => "Transparency", "I" => false, "K" => false }),
+        Object::Dictionary(
+            dictionary! { "Type" => "Group", "S" => "Transparency", "CS" => Object::Null },
+        ),
+    ] {
+        let pdf = make_single_page_pdf(
+            b"0 0 10 10 re f",
+            dictionary! {},
+            None,
+            Some(dictionary! { "Group" => group }),
+        );
+        let dl = read_list(&pdf, 1).unwrap();
+        assert_ne!(
+            dl, b"null",
+            "ordinary page transparency group must be admitted"
+        );
+    }
+
+    // Unsupported page /Group variants that must decline
+    for (label, group) in [
+        (
+            "knockout page group",
+            Object::Dictionary(
+                dictionary! { "S" => "Transparency", "CS" => "DeviceRGB", "K" => true },
+            ),
+        ),
+        (
+            "DeviceGray group CS",
+            Object::Dictionary(dictionary! { "S" => "Transparency", "CS" => "DeviceGray" }),
+        ),
+        (
+            "DeviceCMYK group CS",
+            Object::Dictionary(dictionary! { "S" => "Transparency", "CS" => "DeviceCMYK" }),
+        ),
+        (
+            "ICCBased group CS",
+            Object::Dictionary(dictionary! {
+                "S" => "Transparency",
+                "CS" => vec![Object::Name(b"ICCBased".to_vec()), Object::Null],
+            }),
+        ),
+        (
+            "missing /S subtype",
+            Object::Dictionary(dictionary! { "Type" => "Group", "CS" => "DeviceRGB" }),
+        ),
+        (
+            "non-Transparency subtype",
+            Object::Dictionary(dictionary! { "S" => "CustomGroup" }),
+        ),
+        (
+            "unknown key in Group",
+            Object::Dictionary(dictionary! { "S" => "Transparency", "UnknownKey" => 1 }),
+        ),
+        (
+            "non-dictionary Group",
+            Object::Name(b"Transparency".to_vec()),
+        ),
+    ] {
+        let pdf = make_single_page_pdf(
+            b"0 0 10 10 re f",
+            dictionary! {},
+            None,
+            Some(dictionary! { "Group" => group }),
+        );
+        assert_eq!(read_list(&pdf, 1).unwrap(), b"null", "must decline {label}");
+    }
+}
+
+#[test]
+fn supports_ext_g_state_alpha_blend_stroke_style_indirect_dash_nested_forms_images_and_save_restore(
+) {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+
+    let img_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => 1,
+            "Height" => 1,
+            "ColorSpace" => "DeviceRGB",
+            "BitsPerComponent" => 8,
+        },
+        vec![255, 0, 0],
+    ));
+
+    let dash_arr_id = doc.add_object(Object::Array(vec![Object::Integer(4), Object::Real(2.5)]));
+    let dash_phase_id = doc.add_object(Object::Real(1.25));
+    let dash_pair_id = doc.add_object(Object::Array(vec![
+        dash_arr_id.into(),
+        dash_phase_id.into(),
+    ]));
+
+    let gs_main = doc.add_object(dictionary! {
+        "Type" => "ExtGState",
+        "ca" => 0.4,
+        "CA" => 0.8,
+        "BM" => "Multiply",
+        "LW" => 3.5,
+        "LC" => 1,
+        "LJ" => 2,
+        "ML" => 6.0,
+        "D" => dash_pair_id,
+        "FL" => 2.0,
+        "RI" => "Perceptual",
+        "SMask" => "None",
+        "TR" => "Identity",
+        "TR2" => "Default",
+        "BG2" => "Default",
+        "UCR2" => "Default",
+        "HT" => "Default",
+        "OP" => false,
+        "op" => false,
+        "OPM" => 1,
+        "AIS" => false,
+        "SA" => true,
+        "TK" => true,
+        "SM" => 0.02,
+    });
+    let gs_form = doc.add_object(dictionary! {
+        "Type" => "ExtGState",
+        "ca" => 0.6,
+        "BM" => vec![Object::Name(b"Screen".to_vec()), Object::Name(b"Normal".to_vec())],
+    });
+    let form_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 50.into(), 50.into()],
+            "Resources" => dictionary! {
+                "ExtGState" => dictionary! { "GF" => gs_form },
+                "XObject" => dictionary! { "Im0" => img_id },
+            },
+        },
+        b"/GF gs 0 1 0 rg 0 0 20 20 re f 10 0 0 10 5 5 cm /Im0 Do".to_vec(),
+    ));
+    let content = b"1.5 i /Saturation ri q /GS1 gs 1 0 0 rg 0 0 1 RG 0 0 40 40 re B /Fm0 Do 5 5 10 10 re B Q 0 0 5 5 re B";
+    let content_id = doc.add_object(Stream::new(dictionary! {}, content.to_vec()));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+        "Group" => dictionary! { "S" => "Transparency", "CS" => "DeviceRGB" },
+        "Resources" => dictionary! {
+            "ExtGState" => dictionary! { "GS1" => gs_main },
+            "XObject" => dictionary! { "Fm0" => form_id },
+        },
+        "Contents" => content_id,
+    });
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", cat_id);
+    let mut pdf_bytes = Vec::new();
+    doc.save_to(&mut pdf_bytes).unwrap();
+
+    let dl: serde_json::Value = serde_json::from_slice(&read_list(&pdf_bytes, 1).unwrap()).unwrap();
+    let cmds = dl.as_array().expect("admitted display list");
+
+    // First B uses ca=0.4, CA=0.8, BM=multiply, LW=3.5, LC=round, LJ=bevel, ML=6, D=[4,2.5]@1.25
+    assert!(cmds.contains(&serde_json::json!({"op": "setFillAlpha", "alpha": 0.4})));
+    assert!(cmds.contains(&serde_json::json!({"op": "setStrokeAlpha", "alpha": 0.8})));
+    assert!(cmds.contains(&serde_json::json!({"op": "setBlendMode", "mode": "multiply"})));
+    assert!(cmds.contains(&serde_json::json!({"op": "setLineWidth", "width": 3.5})));
+    assert!(cmds.contains(&serde_json::json!({"op": "setLineCap", "cap": "round"})));
+    assert!(cmds.contains(&serde_json::json!({"op": "setLineJoin", "join": "bevel"})));
+    assert!(cmds.contains(&serde_json::json!({"op": "setMiterLimit", "limit": 6.0})));
+    assert!(cmds
+        .contains(&serde_json::json!({"op": "setLineDash", "array": [4.0, 2.5], "phase": 1.25})));
+
+    // Nested form sets ca=0.6, BM=screen for its rect and image, then restores back to outer q frame
+    assert!(cmds.contains(&serde_json::json!({"op": "setFillAlpha", "alpha": 0.6})));
+    assert!(cmds.contains(&serde_json::json!({"op": "setBlendMode", "mode": "screen"})));
+
+    // After outer Q, final B must resync fillAlpha=1, strokeAlpha=1, blendMode=source-over
+    let last_paint_idx = cmds.iter().rposition(|c| c["op"] == "paint").unwrap();
+    let tail = &cmds[..last_paint_idx];
+    assert!(tail
+        .iter()
+        .rev()
+        .any(|c| *c == serde_json::json!({"op": "setFillAlpha", "alpha": 1.0})));
+    assert!(tail
+        .iter()
+        .rev()
+        .any(|c| *c == serde_json::json!({"op": "setStrokeAlpha", "alpha": 1.0})));
+    assert!(tail
+        .iter()
+        .rev()
+        .any(|c| *c == serde_json::json!({"op": "setBlendMode", "mode": "source-over"})));
+}
+
+#[test]
+fn syncs_fill_alpha_and_blend_mode_for_non_mask_images_and_text_glyphs() {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let img_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => 1,
+            "Height" => 1,
+            "ColorSpace" => "DeviceRGB",
+            "BitsPerComponent" => 8,
+        },
+        vec![10, 20, 30],
+    ));
+    let content = b"q /GS1 gs 20 0 0 20 0 0 cm /Im0 Do Q 20 0 0 20 30 0 cm /Im0 Do";
+    let content_id = doc.add_object(Stream::new(dictionary! {}, content.to_vec()));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+        "Resources" => dictionary! {
+            "XObject" => dictionary! { "Im0" => img_id },
+            "ExtGState" => dictionary! {
+                "GS1" => dictionary! { "ca" => 0.5, "BM" => "Darken" },
+            },
+        },
+        "Contents" => content_id,
+    });
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let cat_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", cat_id);
+    let mut pdf_bytes = Vec::new();
+    doc.save_to(&mut pdf_bytes).unwrap();
+
+    let dl: serde_json::Value = serde_json::from_slice(&read_list(&pdf_bytes, 1).unwrap()).unwrap();
+    let cmds = dl.as_array().unwrap();
+    assert_eq!(
+        cmds[0],
+        serde_json::json!({"op": "setFillAlpha", "alpha": 0.5})
+    );
+    assert_eq!(
+        cmds[1],
+        serde_json::json!({"op": "setBlendMode", "mode": "darken"})
+    );
+    assert_eq!(cmds[2]["op"], "image");
+    assert_eq!(
+        cmds[3],
+        serde_json::json!({"op": "setFillAlpha", "alpha": 1.0})
+    );
+    assert_eq!(
+        cmds[4],
+        serde_json::json!({"op": "setBlendMode", "mode": "source-over"})
+    );
+    assert_eq!(cmds[5]["op"], "image");
+}
+
+#[test]
+fn strictly_declines_unsupported_ext_g_state_entries() {
+    let cases: Vec<(&str, Dictionary)> = vec![
+        ("AIS true", dictionary! { "AIS" => true }),
+        ("OP true", dictionary! { "OP" => true }),
+        ("op true", dictionary! { "op" => true }),
+        ("OPM 2", dictionary! { "OPM" => 2 }),
+        ("non-separable Hue", dictionary! { "BM" => "Hue" }),
+        (
+            "non-separable Saturation",
+            dictionary! { "BM" => "Saturation" },
+        ),
+        ("non-separable Color", dictionary! { "BM" => "Color" }),
+        (
+            "non-separable Luminosity",
+            dictionary! { "BM" => "Luminosity" },
+        ),
+        (
+            "BM array starting with non-separable",
+            dictionary! { "BM" => vec![Object::Name(b"Luminosity".to_vec()), Object::Name(b"Normal".to_vec())] },
+        ),
+        (
+            "empty BM array",
+            dictionary! { "BM" => Vec::<Object>::new() },
+        ),
+        ("ca > 1", dictionary! { "ca" => 1.5 }),
+        ("ca < 0", dictionary! { "ca" => -0.1 }),
+        ("CA > 1", dictionary! { "CA" => 1.1 }),
+        ("FL < 0", dictionary! { "FL" => -1.0 }),
+        ("FL > 100", dictionary! { "FL" => 101.0 }),
+        ("invalid RI", dictionary! { "RI" => "BogusIntent" }),
+        ("negative LW", dictionary! { "LW" => -2.0 }),
+        ("invalid LC", dictionary! { "LC" => 3 }),
+        ("invalid LJ", dictionary! { "LJ" => -1 }),
+        ("zero ML", dictionary! { "ML" => 0.0 }),
+        (
+            "all-zero D",
+            dictionary! { "D" => vec![Object::Array(vec![0.into(), 0.into()]), 0.into()] },
+        ),
+        (
+            "TR function",
+            dictionary! { "TR" => dictionary! { "FunctionType" => 2 } },
+        ),
+        (
+            "HT dictionary",
+            dictionary! { "HT" => dictionary! { "HalftoneType" => 1 } },
+        ),
+        (
+            "ExtGState Font",
+            dictionary! { "Font" => vec![Object::Null, 12.into()] },
+        ),
+        (
+            "unknown ExtGState key",
+            dictionary! { "CustomVendorFlag" => true },
+        ),
+    ];
+
+    for (label, gs_dict) in cases {
+        let pdf = make_single_page_pdf(
+            b"/GS0 gs 0 0 10 10 re f",
+            dictionary! {},
+            Some(dictionary! {
+                "ExtGState" => dictionary! { "GS0" => gs_dict },
+            }),
+            None,
+        );
+        assert_eq!(read_list(&pdf, 1).unwrap(), b"null", "must decline {label}");
+    }
+}
+
+#[test]
+fn admits_all_twelve_separable_blend_modes_and_compatible() {
+    let modes = [
+        ("Normal", "source-over"),
+        ("Compatible", "source-over"),
+        ("Multiply", "multiply"),
+        ("Screen", "screen"),
+        ("Overlay", "overlay"),
+        ("Darken", "darken"),
+        ("Lighten", "lighten"),
+        ("ColorDodge", "color-dodge"),
+        ("ColorBurn", "color-burn"),
+        ("HardLight", "hard-light"),
+        ("SoftLight", "soft-light"),
+        ("Difference", "difference"),
+        ("Exclusion", "exclusion"),
+    ];
+    for (pdf_name, canvas_mode) in modes {
+        let pdf = make_single_page_pdf(
+            b"/GS0 gs 0 0 10 10 re f",
+            dictionary! {},
+            Some(dictionary! {
+                "ExtGState" => dictionary! {
+                    "GS0" => dictionary! { "BM" => pdf_name },
+                },
+            }),
+            None,
+        );
+        let dl: serde_json::Value = serde_json::from_slice(&read_list(&pdf, 1).unwrap()).unwrap();
+        let cmds = dl.as_array().expect("admitted blend mode");
+        if canvas_mode == "source-over" {
+            assert_eq!(
+                cmds.len(),
+                1,
+                "{pdf_name} should stay default without setBlendMode"
+            );
+        } else {
+            assert_eq!(
+                cmds[0],
+                serde_json::json!({"op": "setBlendMode", "mode": canvas_mode}),
+                "wrong Canvas2D mode for {pdf_name}"
+            );
+        }
+    }
 }

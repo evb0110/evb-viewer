@@ -2,10 +2,25 @@ import * as v from 'valibot';
 import {PDF_PAGE_IMAGE_FIELDS, PDF_PAGE_IMAGE_MAX_PIXELS} from '@contracts/pdfPageImage';
 
 const scalar = v.pipe(v.number(), v.finite());
+const alpha = v.pipe(scalar, v.minValue(0), v.maxValue(1));
 const channel = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(255));
 const color = v.tuple([channel, channel, channel]);
 const matrix = v.tuple([scalar, scalar, scalar, scalar, scalar, scalar]);
 const winding = v.picklist(['evenodd', 'nonzero']);
+const blendMode = v.picklist([
+    'source-over',
+    'multiply',
+    'screen',
+    'overlay',
+    'darken',
+    'lighten',
+    'color-dodge',
+    'color-burn',
+    'hard-light',
+    'soft-light',
+    'difference',
+    'exclusion',
+]);
 const arities = [2, 2, 6, 4, 0, 4] as const;
 
 const path = v.pipe(
@@ -34,6 +49,9 @@ const command = v.variant('op', [
     v.object({op: v.literal('restore')}),
     v.object({op: v.literal('setFillColor'), rgb: color}),
     v.object({op: v.literal('setStrokeColor'), rgb: color}),
+    v.object({op: v.literal('setFillAlpha'), alpha}),
+    v.object({op: v.literal('setStrokeAlpha'), alpha}),
+    v.object({op: v.literal('setBlendMode'), mode: blendMode}),
     v.object({op: v.literal('setLineWidth'), width: v.pipe(scalar, v.minValue(0))}),
     v.object({op: v.literal('setLineCap'), cap: v.picklist(['butt', 'round', 'square'])}),
     v.object({op: v.literal('setLineJoin'), join: v.picklist(['bevel', 'round', 'miter'])}),

@@ -1,6 +1,7 @@
 import type {TPdfPageImageCommand} from '@contracts/pdfPageDisplayList';
 
 type TImage = ImageBitmap | OffscreenCanvas;
+type TCanvas2DContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
 function scratch(width: number, height: number) {
     const canvas = new OffscreenCanvas(width, height);
@@ -50,7 +51,7 @@ function shouldSmooth({a, b, c, d}: DOMMatrix) {
 
 // Round shared edges in device pixels for axis-aligned tiles, including
 // quarter turns and reflections. Keep arbitrary rotations in image space.
-function draw(ctx: CanvasRenderingContext2D, image: TImage, width: number, height: number, matrix: DOMMatrix) {
+function draw(ctx: TCanvas2DContext, image: TImage, width: number, height: number, matrix: DOMMatrix) {
     const {a, b, c, d, e, f} = matrix;
     if ((b === 0 && c === 0) || (a === 0 && d === 0)) {
         const left = Math.round(e - height * c);
@@ -64,7 +65,7 @@ function draw(ctx: CanvasRenderingContext2D, image: TImage, width: number, heigh
     }
 }
 
-export function paintPdfPageImage(ctx: CanvasRenderingContext2D, item: TPdfPageImageCommand, bitmap: ImageBitmap) {
+export function paintPdfPageImage(ctx: TCanvas2DContext, item: TPdfPageImageCommand, bitmap: ImageBitmap) {
     const {width, height} = item;
     let source: TImage = bitmap;
     let reduced: TImage | undefined;
