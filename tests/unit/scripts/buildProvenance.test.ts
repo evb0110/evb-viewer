@@ -1,10 +1,10 @@
-import {afterEach, describe, expect, it} from 'vitest';
-import {execFileSync} from 'node:child_process';
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {dirname, join, resolve} from 'node:path';
-import {tmpdir} from 'node:os';
-import {readBuildEnvironment, resolveBuildGitSha} from '@scripts/lib/build-environment.mjs';
-import {assertMatchingBuildProvenance, verifyInstalledPayload} from '@scripts/release/build-provenance.mjs';
+import { afterEach, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { readBuildEnvironment, resolveBuildGitSha } from '@scripts/lib/build-environment.mjs';
+import { assertMatchingBuildProvenance, verifyInstalledPayload } from '@scripts/release/build-provenance.mjs';
 
 const dirs: string[] = [];
 
@@ -20,7 +20,7 @@ async function writeProvenance(overrides: Record<string, unknown> = {}) {
             version: '1.2.3',
             arch: 'x64',
             channel: 'direct',
-            appAsar: {sha256: 'asar-hash'},
+            appAsar: { sha256: 'asar-hash' },
             payload: {
                 byteLength: 17,
                 fileCount: 1,
@@ -54,7 +54,7 @@ afterEach(async () =>
 describe('release build provenance', () => {
     it('rejects a Store package whose application payload differs', async () => {
         await expect(
-            assertMatchingBuildProvenance(await writeProvenance(), await writeProvenance({appAsar: {sha256: 'different'}})),
+            assertMatchingBuildProvenance(await writeProvenance(), await writeProvenance({ appAsar: { sha256: 'different' } })),
         ).rejects.toThrow('app.asar hash mismatch');
     });
 
@@ -88,39 +88,39 @@ describe('release build provenance', () => {
     it('embeds HEAD git SHA on a clean checkout and when only package.json version is stamped for release', async () => {
         const repoDir = await mkdtemp(join(tmpdir(), 'evb-build-git-sha-'));
         dirs.push(repoDir);
-        const runGit = (args: string[]) => execFileSync('git', args, {cwd: repoDir, encoding: 'utf8'}).trim();
+        const runGit = (args: string[]) => execFileSync('git', args, { cwd: repoDir, encoding: 'utf8' }).trim();
         runGit(['init', '-q']);
         runGit(['config', 'user.email', 'test@example.com']);
         runGit(['config', 'user.name', 'Test User']);
-        const basePackage = {name: 'evb-viewer', version: '0.1.459', private: true};
+        const basePackage = { name: 'evb-viewer', version: '0.1.459', private: true };
         await writeFile(join(repoDir, 'package.json'), `${JSON.stringify(basePackage, null, 2)}\n`);
         runGit(['add', 'package.json']);
         runGit(['commit', '-q', '-m', 'init']);
         const headSha = runGit(['rev-parse', 'HEAD']);
         const env = readBuildEnvironment({});
 
-        expect(resolveBuildGitSha(env, {cwd: repoDir})).toBe(headSha);
+        expect(resolveBuildGitSha(env, { cwd: repoDir })).toBe(headSha);
 
         // Release workflow stamps package.json version from the tag before building.
-        await writeFile(join(repoDir, 'package.json'), `${JSON.stringify({...basePackage, version: '0.1.531'}, null, 2)}\n`);
-        expect(resolveBuildGitSha(env, {cwd: repoDir})).toBe(headSha);
+        await writeFile(join(repoDir, 'package.json'), `${JSON.stringify({ ...basePackage, version: '0.1.531' }, null, 2)}\n`);
+        expect(resolveBuildGitSha(env, { cwd: repoDir })).toBe(headSha);
 
         // Staged-only version stamp (porcelain `M  package.json`) also resolves HEAD SHA.
         runGit(['add', 'package.json']);
-        expect(resolveBuildGitSha(env, {cwd: repoDir})).toBe(headSha);
+        expect(resolveBuildGitSha(env, { cwd: repoDir })).toBe(headSha);
         runGit(['reset', '-q', 'HEAD', '--', 'package.json']);
 
         // Any non-version edit to package.json must withhold the git SHA.
         await writeFile(
             join(repoDir, 'package.json'),
-            `${JSON.stringify({...basePackage, version: '0.1.531', description: 'modified'}, null, 2)}\n`,
+            `${JSON.stringify({ ...basePackage, version: '0.1.531', description: 'modified' }, null, 2)}\n`,
         );
-        expect(resolveBuildGitSha(env, {cwd: repoDir})).toBeNull();
+        expect(resolveBuildGitSha(env, { cwd: repoDir })).toBeNull();
 
         // Restore version-only package.json, then add an untracked file: must withhold the git SHA.
-        await writeFile(join(repoDir, 'package.json'), `${JSON.stringify({...basePackage, version: '0.1.531'}, null, 2)}\n`);
+        await writeFile(join(repoDir, 'package.json'), `${JSON.stringify({ ...basePackage, version: '0.1.531' }, null, 2)}\n`);
         await writeFile(join(repoDir, 'extra.txt'), 'dirty\n');
-        expect(resolveBuildGitSha(env, {cwd: repoDir})).toBeNull();
+        expect(resolveBuildGitSha(env, { cwd: repoDir })).toBeNull();
     });
 
     describe('installed NSIS payload verification', () => {
@@ -129,7 +129,7 @@ describe('release build provenance', () => {
             dirs.push(dir);
             for (const [relativePath, content] of Object.entries(files)) {
                 const filePath = join(dir, relativePath);
-                await mkdir(dirname(filePath), {recursive: true});
+                await mkdir(dirname(filePath), { recursive: true });
                 await writeFile(filePath, content);
             }
             return dir;
@@ -158,7 +158,7 @@ describe('release build provenance', () => {
             const cliOutput = execFileSync(
                 process.execPath,
                 [resolve('scripts/release/build-provenance.mjs'), '--verify-installed-payload', unpackedDir, installedDir],
-                {encoding: 'utf8'},
+                { encoding: 'utf8' },
             );
             expect(cliOutput).toContain('Installed payload matches unpacked build (4 files');
         });
@@ -175,7 +175,7 @@ describe('release build provenance', () => {
 
         it('fails when an unpacked native binary is missing from the installed directory', async () => {
             const unpackedDir = await createPayloadDir(basePayload);
-            const {'resources/app.asar.unpacked/native/evb-pdf-tool.exe': _omitted, ...installedFiles} = basePayload;
+            const { 'resources/app.asar.unpacked/native/evb-pdf-tool.exe': _omitted, ...installedFiles } = basePayload;
             const installedDir = await createPayloadDir(installedFiles);
 
             await expect(verifyInstalledPayload(unpackedDir, installedDir)).rejects.toThrow(

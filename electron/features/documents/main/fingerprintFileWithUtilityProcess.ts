@@ -1,18 +1,18 @@
-import {open, stat} from 'node:fs/promises';
-import {mainJobBroker, type IJobBrokerRunContext, type TTerminationProofSink} from '@electron/resources/jobBroker';
-import {hasNativeErrorCode} from '@contracts/nativeErrors';
+import { open, stat } from 'node:fs/promises';
+import { mainJobBroker, type IJobBrokerRunContext, type TTerminationProofSink } from '@electron/resources/jobBroker';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
 import {
     decodeDocumentSaveUtilityRequest,
     getDocumentSaveUtilityReusePlan,
     type IDocumentSaveUtilityValidateRequest,
 } from '@electron/features/documents/main/documentSaveUtilityProtocol';
-import {fingerprintFileBounded} from '@electron/features/documents/main/fingerprintFileBounded';
-import {validatePdfStructureFromPath} from '@electron/features/documents/main/pdfConformancePathAnalysis';
-import {validateTargetedPdfObjects, type TRunQpdfValidationCommand} from '@electron/features/documents/main/validateTargetedPdfObjects';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {abortErrorFromSignal, raceWithAbortSignal} from '@electron/utils/abort';
-import {getErrorMessage} from '@electron/utils/error';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import { fingerprintFileBounded } from '@electron/features/documents/main/fingerprintFileBounded';
+import { validatePdfStructureFromPath } from '@electron/features/documents/main/pdfConformancePathAnalysis';
+import { validateTargetedPdfObjects, type TRunQpdfValidationCommand } from '@electron/features/documents/main/validateTargetedPdfObjects';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { abortErrorFromSignal, raceWithAbortSignal } from '@electron/utils/abort';
+import { getErrorMessage } from '@electron/utils/error';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 
 const ADMISSION_TIMEOUT_MS = 15_000;
 const FINGERPRINT_TIMEOUT_MS = 2 * 60_000;
@@ -117,8 +117,8 @@ export async function validateDocumentSaveStagingFile(
             ...commandOptions,
             wasmPath: validationBinary,
             signal: operationSignal,
-            ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
-            ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+            ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
+            ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
         });
     };
 
@@ -131,8 +131,8 @@ export async function validateDocumentSaveStagingFile(
         receiptSha256 = request.stagedArtifact.sha256;
     }
     const inspection = await inspectPdf(request.sourcePath, request.expectedBytes, {
-        ...(receiptSha256 === undefined ? {} : {sha256: receiptSha256}),
-        ...(reuse.tailCheck ? {tailCheck: true} : {}),
+        ...(receiptSha256 === undefined ? {} : { sha256: receiptSha256 }),
+        ...(reuse.tailCheck ? { tailCheck: true } : {}),
         signal: operationSignal,
     });
     let strictStructuralValidated = false;
@@ -140,7 +140,7 @@ export async function validateDocumentSaveStagingFile(
         try {
             const result = await runValidationCommand(
                 request.validationBinary,
-                {command: 'check', inputPath: request.sourcePath},
+                { command: 'check', inputPath: request.sourcePath },
                 {
                     allowedExitCodes: [0, 3],
                 },
@@ -159,14 +159,14 @@ export async function validateDocumentSaveStagingFile(
                     strict: true,
                     timeoutMs: options.timeoutMs,
                     signal: operationSignal,
-                    ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
-                    ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+                    ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
+                    ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
                 });
                 strictStructuralValidated = true;
             } else {
-                const exitCode: unknown = (error as {code?: unknown}).code;
+                const exitCode: unknown = (error as { code?: unknown }).code;
                 if (exitCode !== 3 && exitCode !== '3') {
-                    throw new Error(`PDF save staging file failed qpdf validation: ${getErrorMessage(error)}`, {cause: error});
+                    throw new Error(`PDF save staging file failed qpdf validation: ${getErrorMessage(error)}`, { cause: error });
                 }
             }
         }
@@ -187,8 +187,8 @@ export async function validateDocumentSaveStagingFile(
                         strict: true,
                         timeoutMs: options.timeoutMs,
                         signal: operationSignal,
-                        ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
-                        ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+                        ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
+                        ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
                     });
                 }
             } else {
@@ -208,7 +208,7 @@ export async function fingerprintFileWithUtilityProcess(path: string, signal?: A
         throw abortErrorFromSignal(signal);
     }
     const admissionSignal = createOperationSignal(signal, ADMISSION_TIMEOUT_MS);
-    const {size} = await raceWithAbortSignal(stat(path), admissionSignal);
+    const { size } = await raceWithAbortSignal(stat(path), admissionSignal);
     return mainJobBroker.run(
         {
             ownerId: `document-fingerprint:${path}`,

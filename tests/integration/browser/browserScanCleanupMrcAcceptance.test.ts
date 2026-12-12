@@ -1,13 +1,13 @@
-import {createHash} from 'node:crypto';
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {createServer, type Server} from 'node:http';
-import {join, resolve} from 'node:path';
-import {build} from 'esbuild';
-import type {Page} from 'playwright';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {createScanCleanupMrcPdf, SCAN_CLEANUP_MRC_FIXTURE, type IScanCleanupMrcFixturePage} from '@tests/helpers/scanCleanupMrcFixture';
-import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
+import { createHash } from 'node:crypto';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import { join, resolve } from 'node:path';
+import { build } from 'esbuild';
+import type { Page } from 'playwright';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createScanCleanupMrcPdf, SCAN_CLEANUP_MRC_FIXTURE, type IScanCleanupMrcFixturePage } from '@tests/helpers/scanCleanupMrcFixture';
+import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
 /*
  * Browser Scan Cleanup's compact MRC reads and ink calibration in Chromium
@@ -30,12 +30,12 @@ const GLOBALS_PAGE = 15;
 
 let temporaryDirectory = '';
 const servers: Server[] = [];
-const origins = {plain: '', isolated: ''};
+const origins = { plain: '', isolated: '' };
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 beforeAll(async () => {
-    await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
+    await mkdir(join(process.cwd(), '.devkit'), { recursive: true });
     temporaryDirectory = await mkdtemp(join(process.cwd(), '.devkit/browser-scan-cleanup-mrc-'));
     const bundle = (entry: string, outfile: string) =>
         build({
@@ -53,40 +53,40 @@ beforeAll(async () => {
         bundle('app/platform/browser-api/browserScanCleanup.worker.ts', SERVED['/browserScanCleanup.worker.ts']),
         bundle('app/platform/browser/nativeWasmThread.worker.ts', SERVED['/nativeWasmThread.worker.ts']),
     ]);
-    const pages = Array.from({length: PAGE_COUNT}, (_, index): IScanCleanupMrcFixturePage => {
+    const pages = Array.from({ length: PAGE_COUNT }, (_, index): IScanCleanupMrcFixturePage => {
         const pageNumber = index + 1;
         if (pageNumber === GLOBALS_PAGE) {
-            return {mask: 'globals'};
+            return { mask: 'globals' };
         }
-        return THIN_PAGES.has(pageNumber) ? {mask: 'thin', maskDecode: 'inverted'} : {mask: 'thick'};
+        return THIN_PAGES.has(pageNumber) ? { mask: 'thin', maskDecode: 'inverted' } : { mask: 'thick' };
     });
     await writeFile(join(temporaryDirectory, 'fixture.pdf'), (await createScanCleanupMrcPdf(pages)).bytes);
-    const files: Record<string, {path: string; type: string}> = {
+    const files: Record<string, { path: string; type: string }> = {
         ...Object.fromEntries(
-            Object.entries(SERVED).map(([url, name]) => [url, {path: join(temporaryDirectory, name), type: 'text/javascript'}]),
+            Object.entries(SERVED).map(([url, name]) => [url, { path: join(temporaryDirectory, name), type: 'text/javascript' }]),
         ),
         ...Object.fromEntries(
             WASM.map((name) => [
                 browserWasmPath(`${name}.wasm`),
-                {path: resolve(process.cwd(), `public/wasm/${name}.wasm`), type: 'application/wasm'},
+                { path: resolve(process.cwd(), `public/wasm/${name}.wasm`), type: 'application/wasm' },
             ]),
         ),
-        '/fixture.pdf': {path: join(temporaryDirectory, 'fixture.pdf'), type: 'application/pdf'},
+        '/fixture.pdf': { path: join(temporaryDirectory, 'fixture.pdf'), type: 'application/pdf' },
     };
     for (const isolated of [false, true]) {
         // Isolation headers ride every response, as the hosted Web app and MV3 viewer send them.
         const headers: Record<string, string> = isolated
-            ? {'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp'}
+            ? { 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' }
             : {};
         const server = createServer((request, response) => {
             const file = files[new URL(request.url ?? '/', 'http://localhost').pathname];
             if (!file) {
-                response.writeHead(200, {...headers, 'content-type': 'text/html'});
+                response.writeHead(200, { ...headers, 'content-type': 'text/html' });
                 response.end('<!doctype html><title>Scan Cleanup MRC acceptance</title><script type="module" src="/entry.js"></script>');
                 return;
             }
             void readFile(file.path).then((body) => {
-                response.writeHead(200, {...headers, 'content-type': file.type});
+                response.writeHead(200, { ...headers, 'content-type': file.type });
                 response.end(body);
             });
         });
@@ -105,15 +105,15 @@ beforeAll(async () => {
 
 afterAll(async () => {
     await Promise.all(servers.map((server) => new Promise<void>((resolveClose) => server.close(() => resolveClose()))));
-    await rm(temporaryDirectory, {force: true, recursive: true});
+    await rm(temporaryDirectory, { force: true, recursive: true });
 });
 
 interface IAcceptanceResult {
     crossOriginIsolated: boolean;
     planned: number[];
     accepted: number[];
-    digests: Record<string, {selection: string; background: string; foreground: string}>;
-    preview: {selectionEncoding: string; foreground: string; backgroundDpi: number; foregroundDpi: number} | null;
+    digests: Record<string, { selection: string; background: string; foreground: string }>;
+    preview: { selectionEncoding: string; foreground: string; backgroundDpi: number; foregroundDpi: number } | null;
     roles: string[];
     engineSha256s: string[];
     priorStatus: string | null;
@@ -149,10 +149,10 @@ describe('browser Scan Cleanup compact MRC reads and ink calibration in Chromium
                 }
             }
             const evidence = join(process.cwd(), '.devkit/browser-integration/scan-cleanup-mrc');
-            await mkdir(evidence, {recursive: true});
+            await mkdir(evidence, { recursive: true });
             await writeFile(join(evidence, 'acceptance.json'), JSON.stringify(results, null, 2));
 
-            const expectedPages = Array.from({length: PAGE_COUNT - 1}, (_, index) => index + 1);
+            const expectedPages = Array.from({ length: PAGE_COUNT - 1 }, (_, index) => index + 1);
             for (const host of ['plain', 'isolated'] as const) {
                 const result = results[host];
                 // The globals page is never planned; every other page's layers are read.

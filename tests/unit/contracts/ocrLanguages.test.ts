@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     AVAILABLE_OCR_LANGUAGES,
     EARLY_PRINT_MODEL_CODES,
@@ -25,7 +25,7 @@ function reachableModels(code: TOcrModelCode, path: readonly TOcrModelCode[] = [
 
 describe('OCR language registry', () => {
     it('pins an exact digest and byte size for every language and auxiliary model', () => {
-        const languageCodes = AVAILABLE_OCR_LANGUAGES.map(({code}) => code);
+        const languageCodes = AVAILABLE_OCR_LANGUAGES.map(({ code }) => code);
         expect(new Set(languageCodes).size).toBe(languageCodes.length);
         const modelCodes = [...new Set<TOcrModelCode>([...languageCodes, ...EARLY_PRINT_MODEL_CODES])].sort();
         expect(Object.keys(OCR_LANGUAGE_MODEL_SHA256).sort()).toEqual(modelCodes);
@@ -61,15 +61,15 @@ describe('OCR language registry', () => {
 
     it('validates a requested language list against the registry and the shared per-request bound', () => {
         expect(OCR_MAX_LANGUAGES_PER_PAGE).toBe(4);
-        expect(validateOcrLanguageSelection(['heb'])).toEqual({ok: true, languages: ['heb']});
-        expect(validateOcrLanguageSelection(['eng', 'fra'])).toEqual({ok: true, languages: ['eng', 'fra']});
+        expect(validateOcrLanguageSelection(['heb'])).toEqual({ ok: true, languages: ['heb'] });
+        expect(validateOcrLanguageSelection(['eng', 'fra'])).toEqual({ ok: true, languages: ['eng', 'fra'] });
         expect(validateOcrLanguageSelection(['heb', 'eng', 'ell', 'rus'])).toEqual({
             ok: true,
             languages: ['heb', 'eng', 'ell', 'rus'],
         });
         expect(withOcrModelSublanguages(['eng', 'rus', 'ell', 'heb'])).toEqual(['eng', 'rus', 'ell', 'grc', 'heb']);
         // Exact codes only: nothing is trimmed or merged.
-        expect(validateOcrLanguageSelection([' heb '])).toEqual({ok: false, problem: 'Unsupported OCR language:  heb '});
+        expect(validateOcrLanguageSelection([' heb '])).toEqual({ ok: false, problem: 'Unsupported OCR language:  heb ' });
         expect(validateOcrLanguageSelection(['heb', 'heb'])).toEqual({
             ok: false,
             problem: 'Duplicate OCR language: heb',
@@ -78,17 +78,17 @@ describe('OCR language registry', () => {
             ok: false,
             problem: 'Duplicate OCR language: eng',
         });
-        expect(validateOcrLanguageSelection(['hebx'])).toEqual({ok: false, problem: 'Unsupported OCR language: hebx'});
-        expect(validateOcrLanguageSelection(['hebx', 'eng'])).toEqual({ok: false, problem: 'Unsupported OCR language: hebx'});
-        expect(validateOcrLanguageSelection(['hbo'])).toEqual({ok: false, problem: 'Unsupported OCR language: hbo'});
+        expect(validateOcrLanguageSelection(['hebx'])).toEqual({ ok: false, problem: 'Unsupported OCR language: hebx' });
+        expect(validateOcrLanguageSelection(['hebx', 'eng'])).toEqual({ ok: false, problem: 'Unsupported OCR language: hebx' });
+        expect(validateOcrLanguageSelection(['hbo'])).toEqual({ ok: false, problem: 'Unsupported OCR language: hbo' });
         expect(validateOcrLanguageSelection(['eng', 'fra', 'deu', 'spa', 'ita'])).toEqual({
             ok: false,
             problem: 'OCR recognition accepts at most 4 languages per request',
         });
-        for (const value of [[], undefined, 'eng', {0: 'eng'}]) {
-            expect(validateOcrLanguageSelection(value)).toEqual({ok: false, problem: 'Choose an OCR language to recognize'});
+        for (const value of [[], undefined, 'eng', { 0: 'eng' }]) {
+            expect(validateOcrLanguageSelection(value)).toEqual({ ok: false, problem: 'Choose an OCR language to recognize' });
         }
-        expect(validateOcrLanguageSelection(Array.from({length: 129}, () => 'eng'))).toMatchObject({ok: false});
+        expect(validateOcrLanguageSelection(Array.from({ length: 129 }, () => 'eng'))).toMatchObject({ ok: false });
     });
 
     it('routes all models to evb-ocr-models at EVB_OCR_MODELS_REF', () => {

@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 
-import {execFileSync} from 'node:child_process';
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import {fileURLToPath} from 'node:url';
-import {parseArgs} from 'node:util';
-import {classifyChangedFiles, getChangedFiles, isValidRustShard} from './classify-changed-areas.mjs';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { classifyChangedFiles, getChangedFiles, isValidRustShard } from './classify-changed-areas.mjs';
 
 export const EXACT_HEAD_RECEIPT_SCHEMA_VERSION = 2;
 const SUPPORTED_RECEIPT_SCHEMA_VERSIONS = new Set([1, 2]);
@@ -137,7 +137,7 @@ function defaultGhBuffer(endpoint) {
  * @param {string} headSha
  */
 function defaultClassifyMainMerge(headSha) {
-    return classifyChangedFiles(getChangedFiles({base: `${headSha}^1`, head: headSha}), {event: 'pull_request'});
+    return classifyChangedFiles(getChangedFiles({ base: `${headSha}^1`, head: headSha }), { event: 'pull_request' });
 }
 
 /**
@@ -168,7 +168,7 @@ export function extractSingleFileFromZip(zipBuffer, expectedFileName = RECEIPT_F
             stdio: ['ignore', 'pipe', 'pipe'],
         });
     } finally {
-        rmSync(scratch, {recursive: true, force: true});
+        rmSync(scratch, { recursive: true, force: true });
     }
 }
 
@@ -334,23 +334,23 @@ function verifyCandidateBaselineRun(run, options, deps) {
         run.event !== 'pull_request' ||
         run.head_sha !== options.prHeadSha
     ) {
-        return {valid: false, reason: 'run_not_eligible'};
+        return { valid: false, reason: 'run_not_eligible' };
     }
     const runId = String(run.id);
     const runAttempt = String(run.run_attempt ?? '');
     if (!isPositiveInteger(runId) || !isPositiveInteger(runAttempt)) {
-        return {valid: false, reason: 'invalid_run_identity'};
+        return { valid: false, reason: 'invalid_run_identity' };
     }
 
     const artifacts = listRunArtifacts(options.repo, runId, deps);
     const receiptArtifact = findUnexpiredArtifact(artifacts, getReceiptArtifactName(runAttempt), runId);
     if (!receiptArtifact) {
-        return {valid: false, reason: 'missing_receipt_artifact'};
+        return { valid: false, reason: 'missing_receipt_artifact' };
     }
 
     const receipt = downloadReceiptArtifact(options.repo, receiptArtifact.id, deps);
     if (!receipt) {
-        return {valid: false, reason: 'invalid_receipt_schema'};
+        return { valid: false, reason: 'invalid_receipt_schema' };
     }
     const hasWasmProducer = receipt.wasmProducerRunId !== '';
     const hasValidWasmMetadata = hasWasmProducer
@@ -371,19 +371,19 @@ function verifyCandidateBaselineRun(run, options, deps) {
         receipt.runAttempt !== runAttempt ||
         !hasValidWasmMetadata
     ) {
-        return {valid: false, reason: 'receipt_metadata_mismatch'};
+        return { valid: false, reason: 'receipt_metadata_mismatch' };
     }
     if (options.expectedTestedCommitSha && receipt.testedCommitSha !== options.expectedTestedCommitSha) {
-        return {valid: false, reason: 'receipt_commit_mismatch'};
+        return { valid: false, reason: 'receipt_commit_mismatch' };
     }
     if (options.expectedWasmProducerAttempt !== undefined && receipt.wasmProducerAttempt !== options.expectedWasmProducerAttempt) {
-        return {valid: false, reason: 'receipt_wasm_attempt_mismatch'};
+        return { valid: false, reason: 'receipt_wasm_attempt_mismatch' };
     }
 
     if (hasWasmProducer) {
         const wasmArtifact = findUnexpiredArtifact(artifacts, BROWSER_WASM_ARTIFACT_NAME, receipt.wasmProducerRunId);
         if (!wasmArtifact) {
-            return {valid: false, reason: 'missing_wasm_artifact'};
+            return { valid: false, reason: 'missing_wasm_artifact' };
         }
     }
 
@@ -395,17 +395,17 @@ function verifyCandidateBaselineRun(run, options, deps) {
         receipt.gateMode,
     ];
     if (requiredJobs.some((name) => !succeededJobs.has(name))) {
-        return {valid: false, reason: 'missing_required_baseline_jobs'};
+        return { valid: false, reason: 'missing_required_baseline_jobs' };
     }
     if (hasWasmProducer && receipt.wasmProducerAttempt !== runAttempt) {
         const wasmAttemptJobs = listAttemptJobs(options.repo, runId, receipt.wasmProducerAttempt, deps);
         const wasmSucceeded = wasmAttemptJobs.some((job) => job.name === BUILD_WASM_JOB_NAME && job.conclusion === 'success');
         if (!wasmSucceeded) {
-            return {valid: false, reason: 'missing_wasm_producer_job'};
+            return { valid: false, reason: 'missing_wasm_producer_job' };
         }
     }
 
-    return {valid: true, receipt};
+    return { valid: true, receipt };
 }
 
 /**
@@ -424,7 +424,7 @@ function verifyCandidateBaselineRun(run, options, deps) {
 export function findReusableBaseline(options, deps = {}) {
     try {
         if (!options.headRepoId || !options.repoId || String(options.headRepoId) !== String(options.repoId)) {
-            return {reusable: false, reason: 'fork_or_missing_repo_id'};
+            return { reusable: false, reason: 'fork_or_missing_repo_id' };
         }
         if (
             !options.repo ||
@@ -434,7 +434,7 @@ export function findReusableBaseline(options, deps = {}) {
             !isSha(options.treeSha) ||
             !options.nodeVersion
         ) {
-            return {reusable: false, reason: 'invalid_lookup_parameters'};
+            return { reusable: false, reason: 'invalid_lookup_parameters' };
         }
         const ghJson = deps.ghJson ?? defaultGhJson;
         const payload = /** @type {{workflow_runs?: IGithubWorkflowRun[]}} */ (
@@ -448,14 +448,14 @@ export function findReusableBaseline(options, deps = {}) {
             .sort((left, right) => right.id - left.id);
 
         if (candidates.length === 0) {
-            return {reusable: false, reason: 'no_completed_success_runs'};
+            return { reusable: false, reason: 'no_completed_success_runs' };
         }
         let lastReason = 'no_matching_receipt';
         for (const run of candidates) {
             try {
                 const verdict = verifyCandidateBaselineRun(run, options, deps);
                 if (verdict.valid) {
-                    const {receipt} = verdict;
+                    const { receipt } = verdict;
                     return {
                         reusable: true,
                         runId: receipt.runId,
@@ -471,9 +471,9 @@ export function findReusableBaseline(options, deps = {}) {
                 lastReason = 'candidate_verification_error';
             }
         }
-        return {reusable: false, reason: lastReason};
+        return { reusable: false, reason: lastReason };
     } catch {
-        return {reusable: false, reason: 'api_error'};
+        return { reusable: false, reason: 'api_error' };
     }
 }
 
@@ -497,7 +497,7 @@ export function findReusableBaseline(options, deps = {}) {
 export function verifyReusedBaseline(options, deps = {}) {
     try {
         if (!options.headRepoId || !options.repoId || String(options.headRepoId) !== String(options.repoId)) {
-            return {valid: false, reason: 'fork_or_missing_repo_id'};
+            return { valid: false, reason: 'fork_or_missing_repo_id' };
         }
         const hasValidWasmAttempt =
             options.wasmProducerAttempt === '' ||
@@ -514,12 +514,12 @@ export function verifyReusedBaseline(options, deps = {}) {
             !isPositiveInteger(options.runAttempt) ||
             !hasValidWasmAttempt
         ) {
-            return {valid: false, reason: 'invalid_verification_parameters'};
+            return { valid: false, reason: 'invalid_verification_parameters' };
         }
         const ghJson = deps.ghJson ?? defaultGhJson;
         const run = /** @type {IGithubWorkflowRun} */ (ghJson(`repos/${options.repo}/actions/runs/${options.runId}`));
         if (String(run?.id) !== options.runId || String(run?.run_attempt ?? '') !== options.runAttempt) {
-            return {valid: false, reason: 'run_attempt_mismatch'};
+            return { valid: false, reason: 'run_attempt_mismatch' };
         }
         return verifyCandidateBaselineRun(
             run,
@@ -537,7 +537,7 @@ export function verifyReusedBaseline(options, deps = {}) {
             deps,
         );
     } catch {
-        return {valid: false, reason: 'api_error'};
+        return { valid: false, reason: 'api_error' };
     }
 }
 
@@ -566,7 +566,7 @@ export function verifyMainMerge(options, deps = {}) {
             !isPositiveInteger(options.runId) ||
             (options.runAttempt !== undefined && !isPositiveInteger(options.runAttempt))
         ) {
-            return {valid: false, reason: 'invalid_verification_parameters'};
+            return { valid: false, reason: 'invalid_verification_parameters' };
         }
         const ghJson = deps.ghJson ?? defaultGhJson;
         const run = /** @type {IGithubWorkflowRun} */ (ghJson(`repos/${options.repo}/actions/runs/${options.runId}`));
@@ -578,20 +578,20 @@ export function verifyMainMerge(options, deps = {}) {
             run.event !== 'pull_request' ||
             run.head_sha !== options.prHeadSha
         ) {
-            return {valid: false, reason: 'run_not_eligible'};
+            return { valid: false, reason: 'run_not_eligible' };
         }
         const runAttempt = String(run.run_attempt ?? '');
         if (!isPositiveInteger(runAttempt) || (options.runAttempt !== undefined && runAttempt !== options.runAttempt)) {
-            return {valid: false, reason: 'run_attempt_mismatch'};
+            return { valid: false, reason: 'run_attempt_mismatch' };
         }
         const artifacts = listRunArtifacts(options.repo, options.runId, deps);
         const receiptArtifact = findUnexpiredArtifact(artifacts, getReceiptArtifactName(runAttempt), options.runId);
         if (!receiptArtifact) {
-            return {valid: false, reason: 'missing_receipt_artifact'};
+            return { valid: false, reason: 'missing_receipt_artifact' };
         }
         const receipt = downloadReceiptArtifact(options.repo, receiptArtifact.id, deps);
         if (!receipt) {
-            return {valid: false, reason: 'invalid_receipt_schema'};
+            return { valid: false, reason: 'invalid_receipt_schema' };
         }
         if (
             !SUPPORTED_RECEIPT_SCHEMA_VERSIONS.has(receipt.schemaVersion) ||
@@ -605,13 +605,13 @@ export function verifyMainMerge(options, deps = {}) {
             receipt.runAttempt !== runAttempt ||
             receipt.testedTreeSha !== options.headTreeSha
         ) {
-            return {valid: false, reason: 'receipt_metadata_mismatch'};
+            return { valid: false, reason: 'receipt_metadata_mismatch' };
         }
         const jobs = listAttemptJobs(options.repo, options.runId, runAttempt, deps);
         const succeededJobs = new Set(jobs.filter((job) => job.conclusion === 'success').map((job) => job.name));
         const expectedClassifierJob = `Changed Area Detection (base:${options.baseRef})`;
         if (!succeededJobs.has(expectedClassifierJob) || !succeededJobs.has('gates_ok')) {
-            return {valid: false, reason: 'missing_required_merge_jobs'};
+            return { valid: false, reason: 'missing_required_merge_jobs' };
         }
 
         const mergeSelection = (deps.classifyMainMerge ?? defaultClassifyMainMerge)(options.headSha);
@@ -624,11 +624,11 @@ export function verifyMainMerge(options, deps = {}) {
             mergeSelection.lanes.some((lane) => !receiptLanes.has(lane)) ||
             mergeSelection.browser_specs.some((spec) => !receiptBrowserSpecs.has(spec))
         ) {
-            return {valid: false, reason: 'receipt_coverage_insufficient'};
+            return { valid: false, reason: 'receipt_coverage_insufficient' };
         }
-        return {valid: true, receipt};
+        return { valid: true, receipt };
     } catch {
-        return {valid: false, reason: 'api_error'};
+        return { valid: false, reason: 'api_error' };
     }
 }
 
@@ -652,7 +652,7 @@ export function verifyMainMerge(options, deps = {}) {
  */
 export function readRustProof(options, deps = {}) {
     /** @type {{rustShards: IRustShardReceiptEntry[], catastrophe: boolean}} */
-    const emptyProof = {rustShards: [], catastrophe: false};
+    const emptyProof = { rustShards: [], catastrophe: false };
     try {
         if (
             !options.repo ||
@@ -728,34 +728,34 @@ function parseReceiptCliArgs(argv) {
     return parseArgs({
         args: argv,
         options: {
-            write: {type: 'string'},
-            'find-reusable-baseline': {type: 'boolean', default: false},
-            'verify-reused-baseline': {type: 'boolean', default: false},
-            'verify-main-merge': {type: 'boolean', default: false},
-            'read-rust-proof': {type: 'boolean', default: false},
-            repo: {type: 'string', default: process.env.GITHUB_REPOSITORY ?? ''},
-            workflow: {type: 'string', default: 'ci.yml'},
-            event: {type: 'string', default: process.env.EVENT_NAME ?? process.env.GITHUB_EVENT_NAME ?? ''},
-            'base-ref': {type: 'string', default: process.env.GITHUB_BASE_REF ?? process.env.GITHUB_REF_NAME ?? ''},
-            'base-sha': {type: 'string', default: ''},
-            'pr-head-sha': {type: 'string', default: ''},
-            'head-sha': {type: 'string', default: ''},
-            'tree-sha': {type: 'string', default: ''},
-            'head-tree-sha': {type: 'string', default: ''},
-            'tested-commit-sha': {type: 'string', default: ''},
-            'gate-mode': {type: 'string', default: ''},
-            'run-id': {type: 'string', default: ''},
-            'run-attempt': {type: 'string', default: ''},
-            'node-version': {type: 'string', default: process.env.NODE_VERSION ?? ''},
-            'selected-json': {type: 'string', default: '[]'},
-            'passed-json': {type: 'string', default: '[]'},
-            'lanes-json': {type: 'string', default: '[]'},
-            'browser-specs-json': {type: 'string', default: '[]'},
-            'rust-shards-json': {type: 'string', default: '[]'},
-            'wasm-run-id': {type: 'string', default: ''},
-            'wasm-attempt': {type: 'string', default: ''},
-            'head-repo-id': {type: 'string', default: ''},
-            'repo-id': {type: 'string', default: ''},
+            write: { type: 'string' },
+            'find-reusable-baseline': { type: 'boolean', default: false },
+            'verify-reused-baseline': { type: 'boolean', default: false },
+            'verify-main-merge': { type: 'boolean', default: false },
+            'read-rust-proof': { type: 'boolean', default: false },
+            repo: { type: 'string', default: process.env.GITHUB_REPOSITORY ?? '' },
+            workflow: { type: 'string', default: 'ci.yml' },
+            event: { type: 'string', default: process.env.EVENT_NAME ?? process.env.GITHUB_EVENT_NAME ?? '' },
+            'base-ref': { type: 'string', default: process.env.GITHUB_BASE_REF ?? process.env.GITHUB_REF_NAME ?? '' },
+            'base-sha': { type: 'string', default: '' },
+            'pr-head-sha': { type: 'string', default: '' },
+            'head-sha': { type: 'string', default: '' },
+            'tree-sha': { type: 'string', default: '' },
+            'head-tree-sha': { type: 'string', default: '' },
+            'tested-commit-sha': { type: 'string', default: '' },
+            'gate-mode': { type: 'string', default: '' },
+            'run-id': { type: 'string', default: '' },
+            'run-attempt': { type: 'string', default: '' },
+            'node-version': { type: 'string', default: process.env.NODE_VERSION ?? '' },
+            'selected-json': { type: 'string', default: '[]' },
+            'passed-json': { type: 'string', default: '[]' },
+            'lanes-json': { type: 'string', default: '[]' },
+            'browser-specs-json': { type: 'string', default: '[]' },
+            'rust-shards-json': { type: 'string', default: '[]' },
+            'wasm-run-id': { type: 'string', default: '' },
+            'wasm-attempt': { type: 'string', default: '' },
+            'head-repo-id': { type: 'string', default: '' },
+            'repo-id': { type: 'string', default: '' },
         },
         strict: true,
     });
@@ -766,12 +766,12 @@ export function runExactHeadReceiptCli(argv = process.argv.slice(2), deps = {}) 
     /** @type {ReturnType<typeof parseReceiptCliArgs>['values']} */
     let values;
     try {
-        ({values} = parseReceiptCliArgs(argv));
+        ({ values } = parseReceiptCliArgs(argv));
     } catch (error) {
         const optionEnd = argv.indexOf('--');
         const optionArgs = optionEnd === -1 ? argv : argv.slice(0, optionEnd);
         if (optionArgs.includes('--read-rust-proof')) {
-            process.stdout.write(`${JSON.stringify({rustShards: [], catastrophe: false})}\n`);
+            process.stdout.write(`${JSON.stringify({ rustShards: [], catastrophe: false })}\n`);
             return 0;
         }
         throw error;
@@ -807,7 +807,7 @@ export function runExactHeadReceiptCli(argv = process.argv.slice(2), deps = {}) 
             wasmProducerRunId: values['wasm-run-id'],
             wasmProducerAttempt: values['wasm-attempt'],
         });
-        mkdirSync(path.dirname(path.resolve(values.write)), {recursive: true});
+        mkdirSync(path.dirname(path.resolve(values.write)), { recursive: true });
         writeFileSync(values.write, `${JSON.stringify(receipt)}\n`, 'utf8');
         process.stdout.write(`${JSON.stringify(receipt)}\n`);
         return 0;
@@ -865,7 +865,7 @@ export function runExactHeadReceiptCli(argv = process.argv.slice(2), deps = {}) 
                 headSha: values['head-sha'],
                 headTreeSha: values['head-tree-sha'],
                 runId: values['run-id'],
-                ...(values['run-attempt'] ? {runAttempt: values['run-attempt']} : {}),
+                ...(values['run-attempt'] ? { runAttempt: values['run-attempt'] } : {}),
             },
             deps,
         );

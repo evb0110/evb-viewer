@@ -1,13 +1,13 @@
-import {describe, expect, it} from 'vitest';
-import type {TScanCleanupProgress, TScanCleanupSummary} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import type { TScanCleanupProgress, TScanCleanupSummary } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import {
     createEmptyScanCleanupSummary,
     createScanCleanupProgressReporter,
     reportScanCleanupSummaryWarningEvent,
 } from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
-import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES} from '@contracts/scan-cleanup/inputLimits';
-import {SCAN_CLEANUP_PROGRESS_SCHEMA} from '@contracts/scan-cleanup/progress';
+import { SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES } from '@contracts/scan-cleanup/inputLimits';
+import { SCAN_CLEANUP_PROGRESS_SCHEMA } from '@contracts/scan-cleanup/progress';
 import * as v from 'valibot';
 
 describe('scan cleanup progress reporter', () => {
@@ -16,7 +16,7 @@ describe('scan cleanup progress reporter', () => {
         const emit = createScanCleanupProgressReporter(
             (progress) => reports.push(progress),
             () => false,
-            {now: () => 0},
+            { now: () => 0 },
         );
         function* completedPages() {
             for (let pageNumber = 1; pageNumber <= SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES + 1; pageNumber += 1) {
@@ -38,7 +38,7 @@ describe('scan cleanup progress reporter', () => {
         const emit = createScanCleanupProgressReporter(
             (progress) => reports.push(progress),
             () => lossless,
-            {now: () => 0},
+            { now: () => 0 },
         );
 
         emit('rasterizing', 8, 10);
@@ -65,20 +65,20 @@ describe('scan cleanup summary warning events', () => {
         const summary: TScanCleanupSummary = createEmptyScanCleanupSummary(1, []);
         delete summary.warningEvents;
 
-        reportScanCleanupSummaryWarningEvent(summary, {event: {code: 'matched-canvas-dropped'}}, () => undefined);
+        reportScanCleanupSummaryWarningEvent(summary, { event: { code: 'matched-canvas-dropped' } }, () => undefined);
         reportScanCleanupSummaryWarningEvent(
             summary,
             {
-                event: {code: 'matched-canvas-margins-reduced'},
+                event: { code: 'matched-canvas-margins-reduced' },
                 pageNumber: requirePageNumber(3),
             },
             () => undefined,
         );
 
         expect(summary.warningEvents).toEqual([
-            {event: {code: 'matched-canvas-dropped'}},
+            { event: { code: 'matched-canvas-dropped' } },
             {
-                event: {code: 'matched-canvas-margins-reduced'},
+                event: { code: 'matched-canvas-margins-reduced' },
                 pageNumber: 3,
             },
         ]);

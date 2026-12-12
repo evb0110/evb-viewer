@@ -3,11 +3,11 @@
 // Reads the captures record.mjs wrote to ../.devkit/films/capture and writes, per locale/theme,
 // public/films/<flow>/<locale>-<theme>.mp4 with a poster and a still, plus app/films/<flow>.json.
 // The page plays a plain video, so the browser never rasterises the heavy SVG states itself.
-import {bundle} from '@remotion/bundler';
-import {renderMedia, renderStill, selectComposition} from '@remotion/renderer';
-import {existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync} from 'node:fs';
+import { bundle } from '@remotion/bundler';
+import { renderMedia, renderStill, selectComposition } from '@remotion/renderer';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LANDING = path.resolve(HERE, '..');
@@ -44,7 +44,7 @@ const manifests = readdirSync(path.join(CAPTURE, 'manifests'))
             manifest: JSON.parse(readFileSync(path.join(CAPTURE, 'manifests', name), 'utf8')),
         };
     })
-    .filter(({locale, theme}) => (!localeFilter || locale === localeFilter) && (!themeFilter || theme === themeFilter));
+    .filter(({ locale, theme }) => (!localeFilter || locale === localeFilter) && (!themeFilter || theme === themeFilter));
 if (!manifests.length) {
     throw new Error(`No captures for ${flow} in ${CAPTURE}. Record them first with recorder/record.mjs.`);
 }
@@ -54,7 +54,7 @@ const serveUrl = await bundle({
     publicDir: CAPTURE,
 });
 const outDir = path.join(LANDING, 'public/films', flow);
-mkdirSync(outDir, {recursive: true});
+mkdirSync(outDir, { recursive: true });
 const indexPath = path.join(LANDING, 'app/films', `${flow}.json`);
 const index = existsSync(indexPath)
     ? JSON.parse(readFileSync(indexPath, 'utf8'))
@@ -64,9 +64,9 @@ const index = existsSync(indexPath)
           variants: {},
       };
 
-for (const {locale, theme, manifest} of manifests) {
+for (const { locale, theme, manifest } of manifests) {
     const variant = `${locale}-${theme}`;
-    const inputProps = {manifest};
+    const inputProps = { manifest };
     const composition = await selectComposition({
         serveUrl,
         id: 'film',
@@ -112,5 +112,5 @@ for (const {locale, theme, manifest} of manifests) {
 }
 
 index.variants = Object.fromEntries(Object.entries(index.variants).sort(([a], [b]) => a.localeCompare(b)));
-mkdirSync(path.dirname(indexPath), {recursive: true});
+mkdirSync(path.dirname(indexPath), { recursive: true });
 writeFileSync(indexPath, `${JSON.stringify(index, null, 2)}\n`);

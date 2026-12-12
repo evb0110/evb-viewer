@@ -1,4 +1,4 @@
-import {sanitizeAllowedExternalUrl} from '@contracts/externalUrl';
+import { sanitizeAllowedExternalUrl } from '@contracts/externalUrl';
 import {
     defineForwardedPlatformMethod,
     definePlatformFeature,

@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 
-import {afterEach, beforeEach, describe, expect, it} from 'vitest';
-import {createApp, defineComponent, h, nextTick, type Ref} from 'vue';
-import {STORAGE_KEYS} from '@app/constants/storageKeys';
-import {resolvePanelEffectiveMaxWidth} from '@app/composables/useResizablePanelWidth';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createApp, defineComponent, h, nextTick, type Ref } from 'vue';
+import { STORAGE_KEYS } from '@app/constants/storageKeys';
+import { resolvePanelEffectiveMaxWidth } from '@app/composables/useResizablePanelWidth';
 import {
     resolveScanCleanupPageListContainerWidth,
     SCAN_CLEANUP_PAGE_LIST_BOUNDS,

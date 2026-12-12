@@ -1,9 +1,9 @@
-import type {TPdfViewMode} from '@contracts/shared';
-import {isFinitePositive} from '@contracts/runtimeGuards';
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {IPdfPageMetric} from '@app/types/pdfUi';
-import {sumBy} from 'es-toolkit/math';
-import {getPageNumbersForViewMode} from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
+import type { TPdfViewMode } from '@contracts/shared';
+import { isFinitePositive } from '@contracts/runtimeGuards';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { IPdfPageMetric } from '@app/types/pdfUi';
+import { sumBy } from 'es-toolkit/math';
+import { getPageNumbersForViewMode } from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
 
 export function resolveCurrentSpreadBaseWidth(
     pageMetrics: IPdfPageMetric[],

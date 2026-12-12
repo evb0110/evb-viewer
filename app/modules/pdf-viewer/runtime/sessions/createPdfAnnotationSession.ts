@@ -1,16 +1,16 @@
-import {isAbortError} from '@contracts/isAbortError';
-import type {ComputedRef, Ref} from 'vue';
-import {normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
-import {readPdfDocumentOriginalAnnotations} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
-import type {usePdfAppAnnotationHistory} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAppAnnotationHistory';
+import { isAbortError } from '@contracts/isAbortError';
+import type { ComputedRef, Ref } from 'vue';
+import { normalizePdfAnnotationId } from '@app/utils/pdfAnnotationRefs';
+import { readPdfDocumentOriginalAnnotations } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
+import type { usePdfAppAnnotationHistory } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAppAnnotationHistory';
 import {
     createPdfDocumentAnnotations,
     pdfDocumentAnnotationsKey,
     type IPdfDocumentAnnotationsView,
 } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
-import {usePdfShapeTool} from '@app/modules/pdf-viewer/tools/public';
-import {updateAnnotationColor} from '@app/modules/pdf-viewer/annotations/updateAnnotationColor';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import { usePdfShapeTool } from '@app/modules/pdf-viewer/tools/public';
+import { updateAnnotationColor } from '@app/modules/pdf-viewer/annotations/updateAnnotationColor';
+import { BrowserLogger } from '@app/utils/browserLogger';
 import type {
     IAnnotationCommentSummary,
     IAnnotationMarkerRect,
@@ -19,14 +19,14 @@ import type {
     TAnnotationTool,
     TAnnotationSettingChange,
 } from '@app/types/annotations';
-import type {TPdfSource} from '@app/types/pdfUi';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import {pageNumberToPageIndex, requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
-import type {TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import type {TPdfViewportSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
-import type {TPdfRenderingSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfRenderingSession';
-import type {IAnnotationContextMenuPayload} from '@app/modules/pdf-viewer/engine/annotationContextMenuPayload';
-import {isTouchContextMenuEvent} from '@app/utils/touchContextMenu';
+import type { TPdfSource } from '@app/types/pdfUi';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { pageNumberToPageIndex, requirePageNumber, type TPageNumber } from '@contracts/pageNumbers';
+import type { TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
+import type { TPdfViewportSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
+import type { TPdfRenderingSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfRenderingSession';
+import type { IAnnotationContextMenuPayload } from '@app/modules/pdf-viewer/engine/annotationContextMenuPayload';
+import { isTouchContextMenuEvent } from '@app/utils/touchContextMenu';
 import type {
     IAnnotationCreationFailureReport,
     TAnnotationCreationFailureReason,
@@ -37,30 +37,30 @@ import {
     isReadOnlyAnnotation,
     type ITextBoxEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {usePdfViewerSaveTransaction} from '@app/modules/pdf-viewer/runtime/save/usePdfViewerSaveTransaction';
+import { usePdfViewerSaveTransaction } from '@app/modules/pdf-viewer/runtime/save/usePdfViewerSaveTransaction';
 import {
     annotationEditorSurfaceKey,
     textMarkupStyle,
     usePdfAnnotationEditorSurface,
 } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import {createPdfPagePointResolver} from '@app/modules/pdf-viewer/engine/annotations/pdf-page-point-resolver/createPdfPagePointResolver';
-import {markerRectFromPoint} from '@app/modules/pdf-viewer/engine/annotations/pdf-page-point-resolver/markerRectFromPoint';
-import {textNotePosition} from '@app/modules/pdf-viewer/engine/annotation-geometry/textNoteIconRect';
-import {useAnnotationTextSelectionCache} from '@app/modules/pdf-viewer/runtime/annotations/useAnnotationTextSelectionCache';
-import {createAnnotationSelectionLifecycle} from '@app/modules/pdf-viewer/runtime/annotations/createAnnotationSelectionLifecycle';
+import { createPdfPagePointResolver } from '@app/modules/pdf-viewer/engine/annotations/pdf-page-point-resolver/createPdfPagePointResolver';
+import { markerRectFromPoint } from '@app/modules/pdf-viewer/engine/annotations/pdf-page-point-resolver/markerRectFromPoint';
+import { textNotePosition } from '@app/modules/pdf-viewer/engine/annotation-geometry/textNoteIconRect';
+import { useAnnotationTextSelectionCache } from '@app/modules/pdf-viewer/runtime/annotations/useAnnotationTextSelectionCache';
+import { createAnnotationSelectionLifecycle } from '@app/modules/pdf-viewer/runtime/annotations/createAnnotationSelectionLifecycle';
 import {
     createPdfAnnotationSelectionMarkup,
     type ICreatePdfAnnotationSelectionMarkupRequest,
 } from '@app/modules/pdf-viewer/runtime/annotations/createPdfAnnotationSelectionMarkup';
-import {isNoteEligibleComment, isSelectionMarkupTool} from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
+import { isNoteEligibleComment, isSelectionMarkupTool } from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
 import {
     createAnnotationCreationFailureReporter,
     emitCanonicalAnnotationOpenNote,
     findCanonicalAnnotationComment,
     sameStringSet,
 } from '@app/modules/pdf-viewer/runtime/annotations/createPdfAnnotationSessionHelpers';
-import {createPdfAnnotationStampImageResolver} from '@app/modules/pdf-viewer/runtime/annotations/createPdfAnnotationStampImageResolver';
-import type {IPdfPage, IPdfAnnotation} from '@app/types/pdfDocument';
+import { createPdfAnnotationStampImageResolver } from '@app/modules/pdf-viewer/runtime/annotations/createPdfAnnotationStampImageResolver';
+import type { IPdfPage, IPdfAnnotation } from '@app/types/pdfDocument';
 import {
     fitNativeTextBox,
     nativeAnnotationPaintIdentity,
@@ -68,18 +68,18 @@ import {
     prepareNativeTextBoxPagePaint,
     type IAcceptedNativeTextBox,
 } from '@app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations';
-import {buildRangeFromPageText} from '@app/modules/pdf-viewer/engine/annotations/pdf-text-anchor-resolver/buildRangeFromPageText';
-import {resolvePdfAnnotationSelectionGeometry} from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfAnnotationSelectionGeometry';
-import {resolvePdfAnnotationPreviewTextFromMarkerRects} from '@app/modules/pdf-viewer/engine/annotations/pdf-annotation-preview-text/resolvePdfAnnotationPreviewText';
-import {findPdfPageContainer} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
+import { buildRangeFromPageText } from '@app/modules/pdf-viewer/engine/annotations/pdf-text-anchor-resolver/buildRangeFromPageText';
+import { resolvePdfAnnotationSelectionGeometry } from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfAnnotationSelectionGeometry';
+import { resolvePdfAnnotationPreviewTextFromMarkerRects } from '@app/modules/pdf-viewer/engine/annotations/pdf-annotation-preview-text/resolvePdfAnnotationPreviewText';
+import { findPdfPageContainer } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import type {
     ICreateTextMarkupFromTextOptions,
     ICreateTextMarkupFromTextResult,
 } from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerExpose.types';
-import type {IPdfPlacedImageFinalizePayload} from '@app/types/pdfImagePlacement';
-import {unrotateAnnotationPlacementRect} from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
-import {preparePdfAnnotationRaster} from '@app/modules/pdf-viewer/runtime/annotations/preparePdfAnnotationRaster';
-import {createAnnotationSelectionInteractionController} from '@app/modules/pdf-viewer/runtime/annotations/createAnnotationSelectionInteractionController';
+import type { IPdfPlacedImageFinalizePayload } from '@app/types/pdfImagePlacement';
+import { unrotateAnnotationPlacementRect } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
+import { preparePdfAnnotationRaster } from '@app/modules/pdf-viewer/runtime/annotations/preparePdfAnnotationRaster';
+import { createAnnotationSelectionInteractionController } from '@app/modules/pdf-viewer/runtime/annotations/createAnnotationSelectionInteractionController';
 import {
     captureCanonicalAnnotationRecovery,
     restoreCanonicalAnnotationRecovery,
@@ -115,7 +115,7 @@ export interface ICreatePdfAnnotationSessionOptions {
     emitAnnotationSetting: (payload: TAnnotationSettingChange) => void;
     emitAnnotationCommentClick: (comment: IAnnotationCommentSummary) => void;
     reportAnnotationFailure?: (failure: IAnnotationCreationFailureReport) => void;
-    emitShapeContextMenu: (payload: {shapeId: string; clientX: number; clientY: number}) => void;
+    emitShapeContextMenu: (payload: { shapeId: string; clientX: number; clientY: number }) => void;
 }
 
 const MARKUP_SUBTYPE_BY_ANNOTATION_TOOL: Partial<Record<TAnnotationTool, TMarkupSubtype>> = {
@@ -162,7 +162,7 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
     const detachAnnotationsView = documentAnnotations.attachView(documentAnnotationsView);
     onScopeDispose(detachAnnotationsView);
     documentSession.registerDisposable(detachAnnotationsView);
-    const emitForcedAnnotationMutation = () => options.emitAnnotationModified({forceDirty: true});
+    const emitForcedAnnotationMutation = () => options.emitAnnotationModified({ forceDirty: true });
 
     const annotationApplication = documentAnnotations.application;
     // A Blob-backed view can still show the original bytes after a save.
@@ -180,7 +180,7 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
             ]),
     );
     const resolveStampImage = createPdfAnnotationStampImageResolver(documentSession);
-    const {textBoxDrafts, textBoxDraftGenerations} = documentAnnotations;
+    const { textBoxDrafts, textBoxDraftGenerations } = documentAnnotations;
     watch(
         documentAnnotations.entities,
         (snapshotIncludingDeleted) => {
@@ -374,7 +374,7 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
                     ?.catch((error) => BrowserLogger.debug('annotations', 'Hidden text draft retained after protection failed', error));
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     provide(annotationEditorSurfaceKey, annotationEditorSurface);
     const shapeTool = usePdfShapeTool({
@@ -445,7 +445,7 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
         pageNumber: TPageNumber,
         pageX: number,
         pageY: number,
-        _pointOptions: {preferTextAnchor?: boolean} = {},
+        _pointOptions: { preferTextAnchor?: boolean } = {},
     ): TAnnotationCreationOutcome {
         if (!options.viewerContainer.value) {
             return failCommentAtPoint('viewer-not-ready', pageNumber);
@@ -457,7 +457,7 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
         if (!position) {
             return failCommentAtPoint('viewer-not-ready', pageNumber);
         }
-        const created = annotationEditorSurface.createNoteAt(pageNumberToPageIndex(pageNumber), position, {open: true});
+        const created = annotationEditorSurface.createNoteAt(pageNumberToPageIndex(pageNumber), position, { open: true });
         annotationEditorSurface.select([created.identity.id]);
         options.emitAnnotationModified();
         const comment = findCanonicalAnnotationComment(annotationApplication.value, created.identity.id);
@@ -547,8 +547,8 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
             matchedText,
             occurrence,
             subtype,
-            ...(reason ? {reason} : {}),
-            ...(failureReason ? {failureReason} : {}),
+            ...(reason ? { reason } : {}),
+            ...(failureReason ? { failureReason } : {}),
         });
         if (!requestedText) {
             return result(false, null, 'Text is required.');
@@ -571,7 +571,7 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
             text: requestedText,
             occurrence,
             caseSensitive: target.caseSensitive !== false,
-            ...(target.wholeWord === undefined ? {} : {wholeWord: target.wholeWord}),
+            ...(target.wholeWord === undefined ? {} : { wholeWord: target.wholeWord }),
         });
         if (!match) {
             return result(false, null, `Text was not found on page ${pageNumber}.`);
@@ -714,9 +714,9 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
                     entity.kind === 'note' ? textNotePosition(rect, annotationEditorSurface.getPageGeometry(entity.pageIndex)) : rect;
                 if (previous && (['left', 'top', 'width', 'height'] as const).some((key) => previous[key] !== next[key])) {
                     if (entity.kind === 'note') {
-                        annotationApplication.value.store.updateNote(entity.identity.id, {position: next});
+                        annotationApplication.value.store.updateNote(entity.identity.id, { position: next });
                     } else {
-                        annotationApplication.value.store.updateTextBox(entity.identity.id, {rect});
+                        annotationApplication.value.store.updateTextBox(entity.identity.id, { rect });
                     }
                 }
                 emitForcedAnnotationMutation();
@@ -917,7 +917,7 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
                     kind: 'text-box' as const,
                     canonicalRevision: entity.revision,
                     text,
-                    ...(geometry ? {geometry} : {}),
+                    ...(geometry ? { geometry } : {}),
                     generation: textBoxDraftGenerations.get(annotationId) ?? 0,
                 };
             }).filter((draft): draft is NonNullable<typeof draft> => draft !== null);
@@ -1005,7 +1005,7 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
                           rotation,
                           image,
                       })
-                    : annotationEditorSurface.createStampAt(pageIndex, rect, image, {rotation});
+                    : annotationEditorSurface.createStampAt(pageIndex, rect, image, { rotation });
                 annotationEditorSurface.select([created.identity.id]);
                 options.emitAnnotationToolAutoReset();
                 return true;

@@ -1,27 +1,27 @@
-import type {IPdfRenderTraceEntry} from '@contracts/pdfDiagnostics';
-import {findInitialRenderAuthorityViolations} from '@tests/e2e/electron/helpers/viewerCommittedSurfaceContract';
+import type { IPdfRenderTraceEntry } from '@contracts/pdfDiagnostics';
+import { findInitialRenderAuthorityViolations } from '@tests/e2e/electron/helpers/viewerCommittedSurfaceContract';
 import type * as PdfPageRendererModule from '@app/modules/pdf-viewer/runtime/rendering/usePdfPageRenderer';
-import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
+import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
 // @vitest-environment happy-dom
 
-import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
-import {getLayoutPageTop} from '@app/modules/document-viewer/public';
-import {requireDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import {computed, createApp, defineComponent, nextTick, ref, shallowRef, watch} from 'vue';
-import {afterAll, describe, expect, it, vi} from 'vitest';
-import {yieldToBrowser} from '@app/utils/yieldToBrowser';
-import type {IPdfDocumentTransition, TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import {createPdfViewportSession, type IPdfViewportDemand} from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
-import {createPdfPageRasterScheduler} from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
-import {createWorkspaceSurfaceBudgetController} from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
-import {createPdfRenderingSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfRenderingSession';
-import type {IPdfPageRasterScheduler} from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
-import {resolvePdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
+import { requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
+import { getLayoutPageTop } from '@app/modules/document-viewer/public';
+import { requireDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
+import { computed, createApp, defineComponent, nextTick, ref, shallowRef, watch } from 'vue';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { yieldToBrowser } from '@app/utils/yieldToBrowser';
+import type { IPdfDocumentTransition, TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
+import { createPdfViewportSession, type IPdfViewportDemand } from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
+import { createPdfPageRasterScheduler } from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
+import { createWorkspaceSurfaceBudgetController } from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
+import { createPdfRenderingSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfRenderingSession';
+import type { IPdfPageRasterScheduler } from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
+import { resolvePdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 import {
     createDocumentOpenSurfaceSession,
     type IDocumentOpenSurfaceSession,
 } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
-import {createDocumentViewerRuntime} from '@app/modules/document-viewer/runtime/documentViewerRuntime';
+import { createDocumentViewerRuntime } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
 import {
     createPageNavigationRequest,
     type IDocumentNavigationTicket,
@@ -31,22 +31,22 @@ import {
     fenceDocumentViewportPaneRelocationScroll,
     observeDocumentViewportWheelInteraction,
 } from '@app/modules/document-viewer/runtime/documentViewportWritePort';
-import type {IPdfViewportWritePort} from '@app/modules/pdf-viewer/runtime/viewport/pdfViewportWritePort';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import type {IDocumentViewerRuntime} from '@app/modules/document-viewer/runtime/documentViewerRuntime';
-import {createTestPdfViewportWritePort} from '@tests/helpers/createTestPdfViewportWritePort';
-import {usePdfViewerWheelZoom} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerWheelZoom';
-import {ZOOM} from '@app/constants/pdfLayout';
-import type {IFailureToastTarget} from '@app/composables/useFailureToast';
-import {renderToString} from 'vue/server-renderer';
-import {requireEpochMs} from '@contracts/timestamps';
-import {cast} from '@tests/helpers/cast';
+import type { IPdfViewportWritePort } from '@app/modules/pdf-viewer/runtime/viewport/pdfViewportWritePort';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
+import { createTestPdfViewportWritePort } from '@tests/helpers/createTestPdfViewportWritePort';
+import { usePdfViewerWheelZoom } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerWheelZoom';
+import { ZOOM } from '@app/constants/pdfLayout';
+import type { IFailureToastTarget } from '@app/composables/useFailureToast';
+import { renderToString } from 'vue/server-renderer';
+import { requireEpochMs } from '@contracts/timestamps';
+import { cast } from '@tests/helpers/cast';
 
 // Nuxt supplies these globals when the renderer owns its failure presenter.
 const toasts: Array<Parameters<IFailureToastTarget['add']>[0]> = [];
-vi.stubGlobal('useToast', () => ({add: (toast: Parameters<IFailureToastTarget['add']>[0]) => toasts.push(toast)}));
+vi.stubGlobal('useToast', () => ({ add: (toast: Parameters<IFailureToastTarget['add']>[0]) => toasts.push(toast) }));
 vi.mock('vue-i18n', async () => {
-    const {default: messages} = await import('@i18n-app/messages/en');
+    const { default: messages } = await import('@i18n-app/messages/en');
     return {
         useI18n: () => ({
             locale: ref('en'),
@@ -125,7 +125,7 @@ function appendPageBox(
  */
 function installGeometryObservers() {
     const original = globalThis.ResizeObserver;
-    const observers = new Set<{callback: ResizeObserverCallback; elements: Set<Element>; observer: ResizeObserver}>();
+    const observers = new Set<{ callback: ResizeObserverCallback; elements: Set<Element>; observer: ResizeObserver }>();
     globalThis.ResizeObserver = class {
         private readonly record;
         constructor(callback: ResizeObserverCallback) {
@@ -151,7 +151,7 @@ function installGeometryObservers() {
         deliver(element: Element) {
             for (const record of observers) {
                 if (record.elements.has(element)) {
-                    record.callback([{target: element} as ResizeObserverEntry], record.observer);
+                    record.callback([{ target: element } as ResizeObserverEntry], record.observer);
                 }
             }
         },
@@ -164,13 +164,13 @@ function installGeometryObservers() {
 function createDocumentFixture(pageCount = 100) {
     const subscribers: Array<(transition: IPdfDocumentTransition) => void | Promise<void>> = [];
     const pageMetrics = ref(
-        Array.from({length: pageCount}, () => ({
+        Array.from({ length: pageCount }, () => ({
             width: 600,
             height: 900,
         })),
     );
     const pageMetricsVersion = ref(0);
-    const document = {numPages: pageCount} as IPdfDocument;
+    const document = { numPages: pageCount } as IPdfDocument;
     const loadToken = ref(1);
     const loadedPageMetrics = new Set<number>();
     const fixture = {
@@ -181,7 +181,7 @@ function createDocumentFixture(pageCount = 100) {
         basePageHeight: ref<number | null>(900),
         pageMetrics,
         pageMetricsVersion,
-        acceptedSource: computed(() => new Blob(['pdf'], {type: 'application/pdf'})),
+        acceptedSource: computed(() => new Blob(['pdf'], { type: 'application/pdf' })),
         ensurePageMetricsInRange: vi.fn(async (start: number, end: number) => {
             for (let page = start; page <= end; page += 1) {
                 loadedPageMetrics.add(page);
@@ -258,7 +258,7 @@ function createViewportFixture(
         isResizing?: Ref<boolean>;
         isPageFreshlyRenderedForNavigation?: (pageNumber: number) => boolean;
         pageCount?: number;
-        pageMetrics?: Array<{width: number; height: number}>;
+        pageMetrics?: Array<{ width: number; height: number }>;
         maxBufferCanvasPixels?: number;
         settledMaxCanvasPixels?: number;
         settledMaxCanvasDimension?: number;
@@ -311,7 +311,9 @@ function createViewportFixture(
                     performancePolicy,
                     maxBufferCanvasPixels: input.maxBufferCanvasPixels ?? 100,
                     settledMaxCanvasPixels: input.settledMaxCanvasPixels ?? 1_000_000,
-                    ...(input.settledMaxCanvasDimension === undefined ? {} : {settledMaxCanvasDimension: input.settledMaxCanvasDimension}),
+                    ...(input.settledMaxCanvasDimension === undefined
+                        ? {}
+                        : { settledMaxCanvasDimension: input.settledMaxCanvasDimension }),
                     viewerContainer,
                     viewportWritePort: port,
                     zoom: computed(() => zoom.value),
@@ -468,7 +470,7 @@ describe('PdfViewportSession behavior', () => {
                 pageNumber: 1,
                 rotate: 0,
                 getAnnotations: async () => [],
-                getViewport: ({scale}: {scale: number}) => ({
+                getViewport: ({ scale }: { scale: number }) => ({
                     width: 600 * scale,
                     height: 900 * scale,
                     userUnit: 1,
@@ -530,7 +532,7 @@ describe('PdfViewportSession behavior', () => {
                         start: 1,
                         end: 1,
                     },
-                    {forceRerender: reason === 'Retry'},
+                    { forceRerender: reason === 'Retry' },
                 );
                 await expect.poll(() => signals.length).toBe(1);
                 const republished = rendering.renderVisiblePages({
@@ -578,7 +580,7 @@ describe('PdfViewportSession behavior', () => {
                 pageNumber: 1,
                 rotate: 0,
                 getAnnotations: async () => [],
-                getViewport: ({scale}: {scale: number}) => ({
+                getViewport: ({ scale }: { scale: number }) => ({
                     width: invalid ? Infinity : 600 * scale,
                     height: invalid ? Infinity : 900 * scale,
                     userUnit: 1,
@@ -633,8 +635,8 @@ describe('PdfViewportSession behavior', () => {
                     .then(() => {
                         settled = true;
                     });
-                await expect.poll(() => toasts.length, {timeout: 1_000}).toBe(1);
-                await expect.poll(() => settled, {timeout: 500}).toBe(true);
+                await expect.poll(() => toasts.length, { timeout: 1_000 }).toBe(1);
+                await expect.poll(() => settled, { timeout: 500 }).toBe(true);
                 await raster;
                 expect(fixture.rendering!.isPageRenderFailed(requirePageNumber(1))).toBe(true);
                 expect(fixture.container.querySelector('canvas')).toBeNull();
@@ -689,8 +691,8 @@ describe('PdfViewportSession behavior', () => {
         const page = Object.assign(Object.create(null), {
             pageNumber: 1,
             rotate: 0,
-            getAnnotations: async () => [{annotationType: 13}],
-            getViewport: ({scale}: {scale: number}) => ({
+            getAnnotations: async () => [{ annotationType: 13 }],
+            getViewport: ({ scale }: { scale: number }) => ({
                 width: 600 * scale,
                 height: 900 * scale,
                 userUnit: 1,
@@ -699,7 +701,7 @@ describe('PdfViewportSession behavior', () => {
                     pageHeight: 900,
                 },
             }),
-            render: ({canvas, annotationMode}: {canvas: HTMLCanvasElement; annotationMode: number}) => {
+            render: ({ canvas, annotationMode }: { canvas: HTMLCanvasElement; annotationMode: number }) => {
                 canvas.dataset.annotations = String(annotationMode !== 0);
                 preparationStarted.resolve(undefined);
                 return {
@@ -789,7 +791,7 @@ describe('PdfViewportSession behavior', () => {
             pageNumber: 1,
             rotate: 0,
             getAnnotations: async () => [],
-            getViewport: ({scale}: {scale: number}) => ({
+            getViewport: ({ scale }: { scale: number }) => ({
                 width: pageDimensions.width * scale,
                 height: pageDimensions.height * scale,
                 userUnit: 1,
@@ -938,148 +940,151 @@ describe('PdfViewportSession behavior', () => {
             retained: true,
             publication: true,
         },
-    ])('settles failed annotation rendering once with retained=$retained and publication=$publication', async ({retained, publication}) => {
-        const projectionReady = ref(!retained);
-        let failRender = !retained;
-        let failedAttempts = 0;
-        let rejectPendingAttempt!: (error: Error) => void;
-        const page = Object.assign(Object.create(null), {
-            pageNumber: 1,
-            rotate: 0,
-            getAnnotations: async () => [],
-            getViewport: ({scale}: {scale: number}) => ({
-                width: 600 * scale,
-                height: 900 * scale,
-                userUnit: 1,
-                rawDims: {
-                    pageWidth: 600,
-                    pageHeight: 900,
+    ])(
+        'settles failed annotation rendering once with retained=$retained and publication=$publication',
+        async ({ retained, publication }) => {
+            const projectionReady = ref(!retained);
+            let failRender = !retained;
+            let failedAttempts = 0;
+            let rejectPendingAttempt!: (error: Error) => void;
+            const page = Object.assign(Object.create(null), {
+                pageNumber: 1,
+                rotate: 0,
+                getAnnotations: async () => [],
+                getViewport: ({ scale }: { scale: number }) => ({
+                    width: 600 * scale,
+                    height: 900 * scale,
+                    userUnit: 1,
+                    rawDims: {
+                        pageWidth: 600,
+                        pageHeight: 900,
+                    },
+                }),
+                render: () => {
+                    let promise = Promise.resolve();
+                    if (failRender) {
+                        failedAttempts += 1;
+                        promise = new Promise<void>((_resolve, reject) => {
+                            rejectPendingAttempt = reject;
+                        });
+                    }
+                    return {
+                        promise,
+                        cancel() {},
+                    };
                 },
-            }),
-            render: () => {
-                let promise = Promise.resolve();
-                if (failRender) {
-                    failedAttempts += 1;
-                    promise = new Promise<void>((_resolve, reject) => {
-                        rejectPendingAttempt = reject;
+            });
+            const scheduler = createPdfPageRasterScheduler({
+                documentFence: {
+                    loadToken: 1,
+                    documentVersion: 1,
+                    documentRevision: 'revision-1',
+                },
+                maxConcurrency: 1,
+                leasePage: async () => ({
+                    page,
+                    release() {},
+                }),
+                surfaceBudget: createWorkspaceSurfaceBudgetController(10_000_000),
+            });
+            const animation = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(0);
+            const fixture = createViewportFixture({
+                pageCount: 1,
+                bufferPages: 0,
+                rasterScheduler: scheduler,
+            });
+            const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(Object.create(null));
+            document.body.append(fixture.container);
+            appendRasterTarget(fixture.container, 1);
+            fixture.documentSession.ensurePageMetricsInRange.mockResolvedValue(false);
+            fixture.viewport.markPageMounted(requirePageNumber(1));
+            const rendering = fixture.rendering!;
+            const projection = {
+                annotationProjectionReady: projectionReady,
+                hiddenAnnotationIds: ref(new Set<string>()),
+                canvasHiddenAnnotationIds: ref(new Set<string>()),
+                thumbnailHiddenAnnotationIds: ref(new Set<string>()),
+                paintIdentity: () => '',
+                preparePagePaint: () => undefined,
+            };
+            rendering.attachAnnotationProjection(projection);
+            try {
+                if (retained) {
+                    await rendering.renderVisiblePages({
+                        start: 1,
+                        end: 1,
                     });
+                    expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(true);
+                    expect(rendering.isPageRenderedForClass(requirePageNumber(1))).toBe(true);
                 }
-                return {
-                    promise,
-                    cancel() {},
-                };
-            },
-        });
-        const scheduler = createPdfPageRasterScheduler({
-            documentFence: {
-                loadToken: 1,
-                documentVersion: 1,
-                documentRevision: 'revision-1',
-            },
-            maxConcurrency: 1,
-            leasePage: async () => ({
-                page,
-                release() {},
-            }),
-            surfaceBudget: createWorkspaceSurfaceBudgetController(10_000_000),
-        });
-        const animation = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(0);
-        const fixture = createViewportFixture({
-            pageCount: 1,
-            bufferPages: 0,
-            rasterScheduler: scheduler,
-        });
-        const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(Object.create(null));
-        document.body.append(fixture.container);
-        appendRasterTarget(fixture.container, 1);
-        fixture.documentSession.ensurePageMetricsInRange.mockResolvedValue(false);
-        fixture.viewport.markPageMounted(requirePageNumber(1));
-        const rendering = fixture.rendering!;
-        const projection = {
-            annotationProjectionReady: projectionReady,
-            hiddenAnnotationIds: ref(new Set<string>()),
-            canvasHiddenAnnotationIds: ref(new Set<string>()),
-            thumbnailHiddenAnnotationIds: ref(new Set<string>()),
-            paintIdentity: () => '',
-            preparePagePaint: () => undefined,
-        };
-        rendering.attachAnnotationProjection(projection);
-        try {
-            if (retained) {
-                await rendering.renderVisiblePages({
-                    start: 1,
-                    end: 1,
-                });
-                expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(true);
-                expect(rendering.isPageRenderedForClass(requirePageNumber(1))).toBe(true);
-            }
-            const oldCanvas = fixture.container.querySelector('canvas');
-            expect(Boolean(oldCanvas)).toBe(retained);
-            projectionReady.value = true;
-            failRender = true;
-            expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(retained);
-            let settled = false;
-            const wait = rendering
-                .renderVisiblePages(
-                    {
-                        start: 1,
-                        end: 1,
-                    },
-                    {forceRerender: true},
-                )
-                .then(() => {
-                    settled = true;
-                });
-            await expect.poll(() => failedAttempts).toBe(1);
-            expect(settled).toBe(false);
-            rejectPendingAttempt(new Error('annotation appearance failed'));
-            await expect.poll(() => settled, {timeout: 1_000}).toBe(true);
-            // A failed render is not tried again until demand changes.
-            expect(failedAttempts).toBe(1);
-            await wait;
-            expect(rendering.isPageRenderFailed(requirePageNumber(1))).toBe(true);
-            expect(fixture.container.querySelector('canvas')).toBe(oldCanvas);
-            if (oldCanvas) {
-                expect(oldCanvas.width * oldCanvas.height).toBeGreaterThan(0);
-            }
-            failRender = false;
-            if (publication) {
-                await expect(
-                    rendering.publishAnnotationPaint(requirePageNumber(1), {
-                        signature: '',
-                        prepare: async () => ({
-                            document: fixture.documentSession.pdfDocument.value!,
-                            original: null,
-                            annotations: [],
-                            semanticInputs: [],
-                            excludedIds: new Set<string>(),
+                const oldCanvas = fixture.container.querySelector('canvas');
+                expect(Boolean(oldCanvas)).toBe(retained);
+                projectionReady.value = true;
+                failRender = true;
+                expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(retained);
+                let settled = false;
+                const wait = rendering
+                    .renderVisiblePages(
+                        {
+                            start: 1,
+                            end: 1,
+                        },
+                        { forceRerender: true },
+                    )
+                    .then(() => {
+                        settled = true;
+                    });
+                await expect.poll(() => failedAttempts).toBe(1);
+                expect(settled).toBe(false);
+                rejectPendingAttempt(new Error('annotation appearance failed'));
+                await expect.poll(() => settled, { timeout: 1_000 }).toBe(true);
+                // A failed render is not tried again until demand changes.
+                expect(failedAttempts).toBe(1);
+                await wait;
+                expect(rendering.isPageRenderFailed(requirePageNumber(1))).toBe(true);
+                expect(fixture.container.querySelector('canvas')).toBe(oldCanvas);
+                if (oldCanvas) {
+                    expect(oldCanvas.width * oldCanvas.height).toBeGreaterThan(0);
+                }
+                failRender = false;
+                if (publication) {
+                    await expect(
+                        rendering.publishAnnotationPaint(requirePageNumber(1), {
                             signature: '',
+                            prepare: async () => ({
+                                document: fixture.documentSession.pdfDocument.value!,
+                                original: null,
+                                annotations: [],
+                                semanticInputs: [],
+                                excludedIds: new Set<string>(),
+                                signature: '',
+                            }),
+                            isCurrent: () => true,
+                            commit: () => undefined,
                         }),
-                        isCurrent: () => true,
-                        commit: () => undefined,
-                    }),
-                ).resolves.toBe(true);
-            } else {
-                await rendering.renderVisiblePages(
-                    {
-                        start: 1,
-                        end: 1,
-                    },
-                    {forceRerender: true},
-                );
+                    ).resolves.toBe(true);
+                } else {
+                    await rendering.renderVisiblePages(
+                        {
+                            start: 1,
+                            end: 1,
+                        },
+                        { forceRerender: true },
+                    );
+                }
+                expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(true);
+                expect(rendering.isPageRenderFailed(requirePageNumber(1))).toBe(false);
+                expect(fixture.container.querySelector('canvas')).not.toBe(oldCanvas);
+            } finally {
+                rejectPendingAttempt?.(new Error('test cleanup'));
+                await fixture.dispose();
+                await scheduler.dispose();
+                fixture.container.remove();
+                context.mockRestore();
+                animation.mockRestore();
             }
-            expect(rendering.isPageVisualReady(requirePageNumber(1))).toBe(true);
-            expect(rendering.isPageRenderFailed(requirePageNumber(1))).toBe(false);
-            expect(fixture.container.querySelector('canvas')).not.toBe(oldCanvas);
-        } finally {
-            rejectPendingAttempt?.(new Error('test cleanup'));
-            await fixture.dispose();
-            await scheduler.dispose();
-            fixture.container.remove();
-            context.mockRestore();
-            animation.mockRestore();
-        }
-    });
+        },
+    );
 
     it('keeps a shown nearby raster charged when demand narrows and disposes it under budget pressure', async () => {
         const pages = [1, 2].map((pageNumber) =>
@@ -1087,7 +1092,7 @@ describe('PdfViewportSession behavior', () => {
                 pageNumber,
                 rotate: 0,
                 getAnnotations: async () => [],
-                getViewport: ({scale}: {scale: number}) => ({
+                getViewport: ({ scale }: { scale: number }) => ({
                     width: 600 * scale,
                     height: 900 * scale,
                     userUnit: 1,
@@ -1301,7 +1306,7 @@ describe('PdfViewportSession behavior', () => {
         });
         try {
             fixture.documentSession.basePageHeight.value = 100;
-            fixture.documentSession.pageMetrics.value = Array.from({length: 100}, () => ({
+            fixture.documentSession.pageMetrics.value = Array.from({ length: 100 }, () => ({
                 width: 600,
                 height: 100,
             }));
@@ -1310,7 +1315,7 @@ describe('PdfViewportSession behavior', () => {
             const epoch = fixture.viewport.viewportWritePort.getInteractionEpoch();
 
             fixture.container.scrollTop = 10_000;
-            fixture.viewport.handleTrustedScroll({isTrusted: true} as Event);
+            fixture.viewport.handleTrustedScroll({ isTrusted: true } as Event);
 
             expect(fixture.viewport.viewportWritePort.getInteractionEpoch()).toBe(epoch + 1);
             expect(fixture.viewport.currentPage.value).toBeGreaterThan(1);
@@ -1329,7 +1334,7 @@ describe('PdfViewportSession behavior', () => {
         try {
             await nextTick();
             fixture.container.scrollTop = 27_400;
-            fixture.viewport.handleTrustedScroll({isTrusted: true} as Event);
+            fixture.viewport.handleTrustedScroll({ isTrusted: true } as Event);
             await nextTick();
             const page = fixture.viewport.currentPage.value;
             expect(page).toBeGreaterThan(20);
@@ -1371,7 +1376,7 @@ describe('PdfViewportSession behavior', () => {
         });
         try {
             fixture.documentSession.basePageHeight.value = 100;
-            fixture.documentSession.pageMetrics.value = Array.from({length: 100}, () => ({
+            fixture.documentSession.pageMetrics.value = Array.from({ length: 100 }, () => ({
                 width: 600,
                 height: 100,
             }));
@@ -1379,17 +1384,17 @@ describe('PdfViewportSession behavior', () => {
             await nextTick();
 
             fixture.container.scrollTop = 300;
-            fixture.viewport.handleTrustedScroll({isTrusted: true} as Event);
+            fixture.viewport.handleTrustedScroll({ isTrusted: true } as Event);
             setCurrentPage(fixture.viewport, 4);
             const interactionEpoch = fixture.viewport.viewportWritePort.getInteractionEpoch();
-            const visibleRange = {...fixture.viewport.visibleRange.value};
+            const visibleRange = { ...fixture.viewport.visibleRange.value };
             expect(fixture.viewport.currentPage.value).toBe(4);
 
             fixture.isActive.value = false;
             await nextTick();
             fixture.container.scrollTop = 0;
             fenceDocumentViewportPaneRelocationScroll(fixture.container);
-            fixture.viewport.handleTrustedScroll({isTrusted: true} as Event);
+            fixture.viewport.handleTrustedScroll({ isTrusted: true } as Event);
 
             expect(fixture.viewport.viewportWritePort.getInteractionEpoch()).toBe(interactionEpoch);
             expect(fixture.viewport.currentPage.value).toBe(4);
@@ -1408,7 +1413,7 @@ describe('PdfViewportSession behavior', () => {
         try {
             await nextTick();
             fixture.container.scrollTop = 28_000;
-            fixture.viewport.handleTrustedScroll({isTrusted: true} as Event);
+            fixture.viewport.handleTrustedScroll({ isTrusted: true } as Event);
             await nextTick();
             const page = fixture.viewport.currentPage.value;
             const top = fixture.container.scrollTop;
@@ -1439,7 +1444,7 @@ describe('PdfViewportSession behavior', () => {
             zoomMode: 'custom',
         });
         try {
-            fixture.documentSession.pageMetrics.value = Array.from({length: 20_000}, () => ({
+            fixture.documentSession.pageMetrics.value = Array.from({ length: 20_000 }, () => ({
                 width: 600,
                 height: 1_000,
             }));
@@ -1460,7 +1465,7 @@ describe('PdfViewportSession behavior', () => {
             );
 
             fixture.container.scrollTop = documentTop;
-            fixture.viewport.handleTrustedScroll({isTrusted: true} as Event);
+            fixture.viewport.handleTrustedScroll({ isTrusted: true } as Event);
             await nextTick();
 
             // The physical offset moved away from both segment ends, onto a
@@ -1484,7 +1489,7 @@ describe('PdfViewportSession behavior', () => {
         });
         try {
             fixture.documentSession.basePageHeight.value = 100;
-            fixture.documentSession.pageMetrics.value = Array.from({length: 100}, () => ({
+            fixture.documentSession.pageMetrics.value = Array.from({ length: 100 }, () => ({
                 width: 600,
                 height: 100,
             }));
@@ -1499,7 +1504,7 @@ describe('PdfViewportSession behavior', () => {
             await yieldToBrowser();
 
             fixture.container.scrollTop = 10_000;
-            fixture.viewport.handleTrustedScroll({isTrusted: true} as Event);
+            fixture.viewport.handleTrustedScroll({ isTrusted: true } as Event);
 
             expect(fixture.viewport.singlePageScroll.navigationAnchorPage.value).toBeNull();
             expect(fixture.viewport.currentPage.value).toBeGreaterThan(1);
@@ -1520,7 +1525,7 @@ describe('PdfViewportSession behavior', () => {
                 viewportWritePort: port,
             });
             fixture.documentSession.basePageHeight.value = 100;
-            fixture.documentSession.pageMetrics.value = Array.from({length: 100}, () => ({
+            fixture.documentSession.pageMetrics.value = Array.from({ length: 100 }, () => ({
                 width: 600,
                 height: 100,
             }));
@@ -1564,13 +1569,13 @@ describe('PdfViewportSession behavior', () => {
                     reason: 'test-navigation',
                     top: 3_341,
                 });
-                fixture.viewport.handleTrustedScroll({isTrusted: true} as Event);
+                fixture.viewport.handleTrustedScroll({ isTrusted: true } as Event);
                 const before = readStream(fixture);
 
                 // Releasing them shortens the document under that offset.
                 defineDimension(fixture.container, 'scrollHeight', 3_333);
                 fixture.container.scrollTop = 2_533;
-                fixture.viewport.handleTrustedScroll({isTrusted: true} as Event);
+                fixture.viewport.handleTrustedScroll({ isTrusted: true } as Event);
                 await nextTick();
                 expect(readStream(fixture)).toMatchObject({
                     epoch: before.epoch,
@@ -1578,10 +1583,10 @@ describe('PdfViewportSession behavior', () => {
                 });
 
                 // The reader's own scroll at that end and above it is input.
-                fixture.viewport.handleTrustedScroll({isTrusted: true} as Event);
+                fixture.viewport.handleTrustedScroll({ isTrusted: true } as Event);
                 expect(port.getInteractionEpoch()).toBe(before.epoch + 1);
                 fixture.container.scrollTop = 2_400;
-                fixture.viewport.handleTrustedScroll({isTrusted: true} as Event);
+                fixture.viewport.handleTrustedScroll({ isTrusted: true } as Event);
                 expect(port.getInteractionEpoch()).toBe(before.epoch + 2);
             } finally {
                 fixture.app.unmount();
@@ -1602,7 +1607,7 @@ describe('PdfViewportSession behavior', () => {
                 // gesture the navigation superseded.
                 viewportWrites.setCommandResidueLive(true);
                 fixture.container.scrollTop += 30;
-                fixture.viewport.handleTrustedScroll({isTrusted: true} as Event);
+                fixture.viewport.handleTrustedScroll({ isTrusted: true } as Event);
                 await nextTick();
                 expect(readStream(fixture).epoch).toBe(before.epoch);
                 expect(fixture.viewport.singlePageScroll.navigationAnchorPage.value).toBe(40);
@@ -1610,7 +1615,7 @@ describe('PdfViewportSession behavior', () => {
                 // A later scroll of the reader's own takes the viewport.
                 viewportWrites.setCommandResidueLive(false);
                 fixture.container.scrollTop += 300;
-                fixture.viewport.handleTrustedScroll({isTrusted: true} as Event);
+                fixture.viewport.handleTrustedScroll({ isTrusted: true } as Event);
                 expect(readStream(fixture).epoch).toBe(before.epoch + 1);
                 expect(fixture.viewport.singlePageScroll.navigationAnchorPage.value).toBeNull();
             } finally {
@@ -1623,7 +1628,7 @@ describe('PdfViewportSession behavior', () => {
             try {
                 const port = fixture.viewport.viewportWritePort;
                 const setZoom = vi.fn();
-                const {handleViewerWheel} = usePdfViewerWheelZoom({
+                const { handleViewerWheel } = usePdfViewerWheelZoom({
                     viewerContainer: fixture.viewerContainer,
                     isReady: () => true,
                     effectiveScale: ref(ZOOM.MAX),
@@ -1729,7 +1734,7 @@ describe('PdfViewportSession behavior', () => {
     });
 
     it('places the opening page before the document reports its length', async () => {
-        const fixture = createViewportFixture({pageCount: 0});
+        const fixture = createViewportFixture({ pageCount: 0 });
         try {
             await fixture.documentSession.emit(
                 transition('loading', {
@@ -1771,7 +1776,7 @@ describe('PdfViewportSession behavior', () => {
                     fixture.viewport.settleMandatoryRaster(demand.mandatoryRaster.id, true);
                 }
             },
-            {flush: 'post'},
+            { flush: 'post' },
         );
         try {
             appendPageBox(fixture.container, 2, {
@@ -1893,7 +1898,7 @@ describe('PdfViewportSession behavior', () => {
 
             fixture.container.scrollTop = 4_000;
             fixture.documentSession.numPages.value = 10;
-            fixture.documentSession.pageMetrics.value = Array.from({length: 10}, () => ({
+            fixture.documentSession.pageMetrics.value = Array.from({ length: 10 }, () => ({
                 width: 600,
                 height: 900,
             }));
@@ -1947,7 +1952,7 @@ describe('PdfViewportSession behavior', () => {
             expect(surface.requestNavigation(2)).toBe(2);
             expect(surface.viewportSession.value.requestedPage).toBe(2);
             fixture.documentSession.numPages.value = 10;
-            fixture.documentSession.pageMetrics.value = Array.from({length: 10}, () => ({
+            fixture.documentSession.pageMetrics.value = Array.from({ length: 10 }, () => ({
                 width: 600,
                 height: 900,
             }));
@@ -2087,7 +2092,7 @@ describe('PdfViewportSession behavior', () => {
             const view = createOpeningFixture(opening.surface);
             try {
                 await paintOpening(view, opening, 1);
-                await expect(opening.openingTicket.finished).resolves.toMatchObject({kind: 'arrived'});
+                await expect(opening.openingTicket.finished).resolves.toMatchObject({ kind: 'arrived' });
 
                 view.fixture.container.scrollTop = 3_700;
                 setCurrentPage(view.fixture.viewport, 5);
@@ -2119,12 +2124,12 @@ describe('PdfViewportSession behavior', () => {
 
                 // The reader closes search before its page was placed.
                 view.fixture.viewport.singlePageScroll.endSearchNavigation();
-                await expect((search as IDocumentNavigationTicket).finished).resolves.toMatchObject({kind: 'superseded'});
+                await expect((search as IDocumentNavigationTicket).finished).resolves.toMatchObject({ kind: 'superseded' });
                 metrics.resolve(true);
                 const restore = opening.surface.navigationTicket.value;
                 expect(restore?.request).toMatchObject({
                     source: 'restore',
-                    target: {page: 3},
+                    target: { page: 3 },
                 });
 
                 await paintOpening(view, opening, 3);
@@ -2165,7 +2170,7 @@ describe('PdfViewportSession behavior', () => {
                         preservePageStructure: false,
                     }),
                 );
-                await expect(opening.openingTicket.finished).resolves.toEqual({kind: 'document-ended'});
+                await expect(opening.openingTicket.finished).resolves.toEqual({ kind: 'document-ended' });
                 await yieldToBrowser();
 
                 expect(opening.placedPages()).toEqual([]);
@@ -2181,8 +2186,8 @@ describe('PdfViewportSession behavior', () => {
             const view = createOpeningFixture(opening.surface);
             try {
                 await paintOpening(view, opening, 1);
-                await expect(opening.openingTicket.finished).resolves.toMatchObject({kind: 'arrived'});
-                const {viewport} = view.fixture;
+                await expect(opening.openingTicket.finished).resolves.toMatchObject({ kind: 'arrived' });
+                const { viewport } = view.fixture;
 
                 const ticket = viewport.singlePageScroll.scrollToPage(requirePageNumber(6));
                 if (!ticket || ticket === true) {
@@ -2251,7 +2256,7 @@ describe('PdfViewportSession behavior', () => {
             readerMovesDuringReload: boolean,
             prepare?: (documentSession: ReturnType<typeof createViewportFixture>['documentSession']) => void,
         ) {
-            const fixture = createViewportFixture({pageCount: 20});
+            const fixture = createViewportFixture({ pageCount: 20 });
             prepare?.(fixture.documentSession);
             const stop = watch(
                 fixture.viewport.demand,
@@ -2260,7 +2265,7 @@ describe('PdfViewportSession behavior', () => {
                         fixture.viewport.settleMandatoryRaster(demand.mandatoryRaster.id, true);
                     }
                 },
-                {flush: 'post'},
+                { flush: 'post' },
             );
             try {
                 fixture.container.scrollTop = 4_000;
@@ -2290,7 +2295,7 @@ describe('PdfViewportSession behavior', () => {
         }
 
         it('places the reading point on the page its map moves it to, then reports it placed', async () => {
-            const {fixture, outcome, read, placedWrites} = await reloadWithAdmission(false);
+            const { fixture, outcome, read, placedWrites } = await reloadWithAdmission(false);
             try {
                 expect(read.page).toBeGreaterThan(1);
                 expect(outcome).toBe('placed');
@@ -2316,10 +2321,10 @@ describe('PdfViewportSession behavior', () => {
                 el.className = 'page_container';
                 el.dataset.page = String(page);
                 Object.defineProperties(el, {
-                    offsetTop: {value: 0},
-                    offsetLeft: {value: 0},
-                    offsetWidth: {value: 600},
-                    offsetHeight: {value: 900},
+                    offsetTop: { value: 0 },
+                    offsetLeft: { value: 0 },
+                    offsetWidth: { value: 600 },
+                    offsetHeight: { value: 900 },
                 });
                 return el;
             };
@@ -2339,7 +2344,7 @@ describe('PdfViewportSession behavior', () => {
                     fixture.viewport.markPageUnmounted(oldPage);
                     fixture.viewport.markPageMounted(requirePageNumber(nextPage));
                 },
-                {flush: 'post'},
+                { flush: 'post' },
             );
             const stopRaster = watch(
                 fixture.viewport.demand,
@@ -2348,7 +2353,7 @@ describe('PdfViewportSession behavior', () => {
                         fixture.viewport.settleMandatoryRaster(demand.mandatoryRaster.id, true);
                     }
                 },
-                {flush: 'post'},
+                { flush: 'post' },
             );
             try {
                 const selectiveReorderPlan = {
@@ -2378,7 +2383,7 @@ describe('PdfViewportSession behavior', () => {
         });
 
         it('leaves the view where the reader moved it during the reload', async () => {
-            const {fixture, outcome, read, placedWrites} = await reloadWithAdmission(true);
+            const { fixture, outcome, read, placedWrites } = await reloadWithAdmission(true);
             try {
                 expect(outcome).toBe('superseded');
                 expect(placedWrites).toHaveLength(0);
@@ -2406,7 +2411,7 @@ describe('PdfViewportSession behavior', () => {
                         fixture.viewport.settleMandatoryRaster(demand.mandatoryRaster.id, true);
                     }
                 },
-                {flush: 'post'},
+                { flush: 'post' },
             );
             try {
                 fixture.container.scrollTop = 4_000;
@@ -2452,7 +2457,7 @@ describe('PdfViewportSession behavior', () => {
         });
 
         it('settles an admission that is still waiting when the view closes', async () => {
-            const fixture = createViewportFixture({pageCount: 20});
+            const fixture = createViewportFixture({ pageCount: 20 });
             const admission = fixture.viewport.admitReload((page) => page);
             await fixture.dispose();
             await expect(admission.finished).resolves.toBe('superseded');
@@ -2527,7 +2532,7 @@ describe('PdfViewportSession behavior', () => {
             defineDimension(fixture.container, 'scrollHeight', 20_000);
             vi.spyOn(fixture.container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1440, 800));
 
-            const page1 = appendPageBox(fixture.container, 1, {height: 1773, left: 20, top: 20, width: 1370});
+            const page1 = appendPageBox(fixture.container, 1, { height: 1773, left: 20, top: 20, width: 1370 });
             vi.spyOn(page1, 'getBoundingClientRect').mockReturnValue(new DOMRect(35, 20, 1370, 1773));
 
             await vi.waitFor(() => expect(surface.snapshot.value.committedViewport?.pageNumber).toBe(1));
@@ -2540,7 +2545,7 @@ describe('PdfViewportSession behavior', () => {
             const layout = fixture.viewport.viewModel.pageLayout.value!;
             const page2Top = getLayoutPageTop(layout, requirePageIndex(1, 10))!;
             fixture.container.scrollTop = page2Top + 100;
-            fixture.viewport.handleTrustedScroll({isTrusted: true} as Event);
+            fixture.viewport.handleTrustedScroll({ isTrusted: true } as Event);
             await nextTick();
 
             expect(applySpy).not.toHaveBeenCalled();
@@ -2564,7 +2569,7 @@ describe('PdfViewportSession layout placement receipt', () => {
 
     /** Records when the receipt settles, without awaiting it. */
     function track(receipt: Promise<void>) {
-        const state = {settled: false};
+        const state = { settled: false };
         void receipt.then(() => {
             state.settled = true;
         });
@@ -2578,7 +2583,7 @@ describe('PdfViewportSession layout placement receipt', () => {
             // The first reading of the box is its baseline: nothing to place.
             await fixture.viewport.whenLayoutPlaced();
             fixture.container.scrollTop = 27_400;
-            fixture.viewport.handleTrustedScroll({isTrusted: true} as Event);
+            fixture.viewport.handleTrustedScroll({ isTrusted: true } as Event);
             await nextTick();
             const page = fixture.viewport.currentPage.value;
             expect(page).toBeGreaterThan(20);
@@ -2630,17 +2635,17 @@ describe('PdfViewportSession layout placement receipt', () => {
             pageNumber: 1,
             rotate: 0,
             getAnnotations: async () => [],
-            getViewport: ({scale}: {scale: number}) => ({
+            getViewport: ({ scale }: { scale: number }) => ({
                 width: 400 * scale,
                 height: 600 * scale,
                 userUnit: 1,
-                rawDims: {pageWidth: 400, pageHeight: 600},
+                rawDims: { pageWidth: 400, pageHeight: 600 },
             }),
-            render: () => ({promise: Promise.resolve(), cancel() {}}),
+            render: () => ({ promise: Promise.resolve(), cancel() {} }),
         });
         const scheduler = createPdfPageRasterScheduler({
-            documentFence: {loadToken: 1, documentVersion: 1, documentRevision: 'rev-1'},
-            leasePage: async () => ({page, release() {}}),
+            documentFence: { loadToken: 1, documentVersion: 1, documentRevision: 'rev-1' },
+            leasePage: async () => ({ page, release() {} }),
             surfaceBudget: createWorkspaceSurfaceBudgetController(256 * 1024 * 1024),
         });
         const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
@@ -2662,7 +2667,7 @@ describe('PdfViewportSession layout placement receipt', () => {
         try {
             defineDimension(fixture.container, 'clientWidth', 800);
             defineDimension(fixture.container, 'clientHeight', 800);
-            const pageBox = appendPageBox(fixture.container, 1, {height: 600, top: 0, width: 400});
+            const pageBox = appendPageBox(fixture.container, 1, { height: 600, top: 0, width: 400 });
             const pageCanvas = document.createElement('div');
             pageCanvas.className = 'page_canvas';
             const canvasHost = document.createElement('div');
@@ -2672,7 +2677,7 @@ describe('PdfViewportSession layout placement receipt', () => {
             fixture.documentSession.ensurePageMetricsInRange.mockResolvedValue(false);
             fixture.viewport.markPageMounted(requirePageNumber(1));
 
-            await expect.poll(() => fixture.rendering!.isPagePainted(requirePageNumber(1)), {timeout: 2_000}).toBe(true);
+            await expect.poll(() => fixture.rendering!.isPagePainted(requirePageNumber(1)), { timeout: 2_000 }).toBe(true);
             const firstCanvas = canvasHost.querySelector<HTMLCanvasElement>('canvas')!;
             expect(firstCanvas).toBeTruthy();
 
@@ -2680,9 +2685,9 @@ describe('PdfViewportSession layout placement receipt', () => {
             // and a 1x1 probe waits for contextrestored before repainting.
             gpuContextLost = true;
             lostByCanvas.set(firstCanvas, true);
-            firstCanvas.dispatchEvent(new Event('contextlost', {cancelable: true}));
+            firstCanvas.dispatchEvent(new Event('contextlost', { cancelable: true }));
             expect(fixture.rendering!.isPagePainted(requirePageNumber(1))).toBe(false);
-            await expect.poll(() => probeCanvas !== null, {timeout: 2_000}).toBe(true);
+            await expect.poll(() => probeCanvas !== null, { timeout: 2_000 }).toBe(true);
             expect(probeCanvas!.width).toBe(1);
             expect(probeCanvas!.height).toBe(1);
 
@@ -2695,7 +2700,7 @@ describe('PdfViewportSession layout placement receipt', () => {
                         const current = canvasHost.querySelector<HTMLCanvasElement>('canvas');
                         return current !== null && current !== firstCanvas && fixture.rendering!.isPagePainted(requirePageNumber(1));
                     },
-                    {timeout: 2_000},
+                    { timeout: 2_000 },
                 )
                 .toBe(true);
             expect(probeCanvas!.width).toBe(0);
@@ -2704,7 +2709,7 @@ describe('PdfViewportSession layout placement receipt', () => {
             // Returning from a short hide with the old canvas still natively lost (and no contextrestored)
             // immediately replaces it with a fresh canvas instead of waiting indefinitely.
             const secondCanvas = canvasHost.querySelector<HTMLCanvasElement>('canvas')!;
-            Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+            Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
             document.dispatchEvent(new Event('visibilitychange'));
             lostByCanvas.set(secondCanvas, true);
             Reflect.deleteProperty(document, 'visibilityState');
@@ -2715,7 +2720,7 @@ describe('PdfViewportSession layout placement receipt', () => {
                         const current = canvasHost.querySelector<HTMLCanvasElement>('canvas');
                         return current !== null && current !== secondCanvas && fixture.rendering!.isPagePainted(requirePageNumber(1));
                     },
-                    {timeout: 2_000},
+                    { timeout: 2_000 },
                 )
                 .toBe(true);
         } finally {
@@ -2737,25 +2742,25 @@ describe('PdfViewportSession layout placement receipt', () => {
             pageNumber: 1,
             rotate: 0,
             getAnnotations: async () => [],
-            getViewport: ({scale}: {scale: number}) => ({
+            getViewport: ({ scale }: { scale: number }) => ({
                 width: 400 * scale,
                 height: 600 * scale,
                 userUnit: 1,
-                rawDims: {pageWidth: 400, pageHeight: 600},
+                rawDims: { pageWidth: 400, pageHeight: 600 },
             }),
-            render: ({canvas}: {canvas: HTMLCanvasElement}) => {
+            render: ({ canvas }: { canvas: HTMLCanvasElement }) => {
                 renderCalls += 1;
                 if (renderCalls === 1) {
                     firstCanvas = canvas;
                     lostByCanvas.set(canvas, true);
-                    canvas.dispatchEvent(new Event('contextlost', {cancelable: true}));
+                    canvas.dispatchEvent(new Event('contextlost', { cancelable: true }));
                 }
-                return {promise: Promise.resolve(), cancel() {}};
+                return { promise: Promise.resolve(), cancel() {} };
             },
         });
         const scheduler = createPdfPageRasterScheduler({
-            documentFence: {loadToken: 1, documentVersion: 1, documentRevision: 'rev-1'},
-            leasePage: async () => ({page, release() {}}),
+            documentFence: { loadToken: 1, documentVersion: 1, documentRevision: 'rev-1' },
+            leasePage: async () => ({ page, release() {} }),
             surfaceBudget: createWorkspaceSurfaceBudgetController(256 * 1024 * 1024),
         });
         const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
@@ -2774,7 +2779,7 @@ describe('PdfViewportSession layout placement receipt', () => {
         try {
             defineDimension(fixture.container, 'clientWidth', 800);
             defineDimension(fixture.container, 'clientHeight', 800);
-            const pageBox = appendPageBox(fixture.container, 1, {height: 600, top: 0, width: 400});
+            const pageBox = appendPageBox(fixture.container, 1, { height: 600, top: 0, width: 400 });
             const pageCanvas = document.createElement('div');
             pageCanvas.className = 'page_canvas';
             const canvasHost = document.createElement('div');
@@ -2784,7 +2789,7 @@ describe('PdfViewportSession layout placement receipt', () => {
             fixture.documentSession.ensurePageMetricsInRange.mockResolvedValue(false);
             fixture.viewport.markPageMounted(requirePageNumber(1));
 
-            await expect.poll(() => renderCalls, {timeout: 2_000}).toBe(1);
+            await expect.poll(() => renderCalls, { timeout: 2_000 }).toBe(1);
             await yieldToBrowser();
             expect(fixture.rendering!.isPagePainted(requirePageNumber(1))).toBe(false);
             expect(firstCanvas).toBeTruthy();
@@ -2792,7 +2797,7 @@ describe('PdfViewportSession layout placement receipt', () => {
             // Restoring the lost context after discard must wake the session and repaint the page.
             lostByCanvas.set(firstCanvas!, false);
             firstCanvas!.dispatchEvent(new Event('contextrestored'));
-            await expect.poll(() => fixture.rendering!.isPagePainted(requirePageNumber(1)), {timeout: 2_000}).toBe(true);
+            await expect.poll(() => fixture.rendering!.isPagePainted(requirePageNumber(1)), { timeout: 2_000 }).toBe(true);
             expect(renderCalls).toBe(2);
             expect(fixture.rendering!.isPageRenderFailed(requirePageNumber(1))).toBe(false);
         } finally {
@@ -2805,7 +2810,7 @@ describe('PdfViewportSession layout placement receipt', () => {
     });
 
     it('applies unified area and edge caps when planning viewport buffer residency for wide pages', async () => {
-        const wideMetrics = Array.from({length: 4}, () => ({width: 8_000, height: 800}));
+        const wideMetrics = Array.from({ length: 4 }, () => ({ width: 8_000, height: 800 }));
         const edgeClampedFixture = createViewportFixture({
             pageCount: 4,
             pageMetrics: wideMetrics,
@@ -2833,9 +2838,9 @@ describe('PdfViewportSession layout placement receipt', () => {
             }
 
             // With edge cap 4,096, each wide page estimates 4,096 x 410 = 1,679,360 px so all 3 buffer pages fit in 6M px.
-            await expect.poll(() => edgeClampedFixture.viewport.demand.value.nearbyPages, {timeout: 2_000}).toEqual([2, 3, 4]);
+            await expect.poll(() => edgeClampedFixture.viewport.demand.value.nearbyPages, { timeout: 2_000 }).toEqual([2, 3, 4]);
             // With full 16,384 edge cap, each wide page estimates 6,400,000 px so only the 2 guaranteed neighbors fit.
-            await expect.poll(() => fullEdgeFixture.viewport.demand.value.nearbyPages, {timeout: 2_000}).toEqual([2, 3]);
+            await expect.poll(() => fullEdgeFixture.viewport.demand.value.nearbyPages, { timeout: 2_000 }).toEqual([2, 3]);
         } finally {
             await edgeClampedFixture.dispose();
             await fullEdgeFixture.dispose();
@@ -2844,10 +2849,10 @@ describe('PdfViewportSession layout placement receipt', () => {
 
     it('scales getPageRenderScale by viewScale, wakes demand on toggle, avoids sparse double-scaling, and guards custom zoom snap', async () => {
         const equalizePageWidths = ref(false);
-        const sparseMetrics: Array<{width: number; height: number}> = [];
-        sparseMetrics[0] = {width: 300, height: 600};
-        sparseMetrics[2] = {width: 600, height: 600};
-        sparseMetrics[3] = {width: 1_200, height: 600};
+        const sparseMetrics: Array<{ width: number; height: number }> = [];
+        sparseMetrics[0] = { width: 300, height: 600 };
+        sparseMetrics[2] = { width: 600, height: 600 };
+        sparseMetrics[3] = { width: 1_200, height: 600 };
         const fixture = createViewportFixture({
             pageCount: 4,
             pageMetrics: sparseMetrics,
@@ -2904,23 +2909,23 @@ describe('PdfViewportSession layout placement receipt', () => {
             pageNumber: 1,
             rotate: 0,
             getAnnotations: async () => [],
-            getViewport: ({scale}: {scale: number}) => ({
+            getViewport: ({ scale }: { scale: number }) => ({
                 width: 300 * scale,
                 height: 400 * scale,
                 userUnit: 1,
-                rawDims: {pageWidth: 300, pageHeight: 400},
+                rawDims: { pageWidth: 300, pageHeight: 400 },
             }),
             render: () => {
                 renderCalls += 1;
                 if (renderCalls === 1) {
-                    return {promise: firstRenderGate.promise, cancel() {}};
+                    return { promise: firstRenderGate.promise, cancel() {} };
                 }
-                return {promise: Promise.resolve(), cancel() {}};
+                return { promise: Promise.resolve(), cancel() {} };
             },
         });
         const scheduler = createPdfPageRasterScheduler({
-            documentFence: {loadToken: 1, documentVersion: 1, documentRevision: 'rev-1'},
-            leasePage: async () => ({page, release() {}}),
+            documentFence: { loadToken: 1, documentVersion: 1, documentRevision: 'rev-1' },
+            leasePage: async () => ({ page, release() {} }),
             surfaceBudget: createWorkspaceSurfaceBudgetController(256 * 1024 * 1024),
         });
         const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
@@ -2932,9 +2937,9 @@ describe('PdfViewportSession layout placement receipt', () => {
         const fixture = createViewportFixture({
             pageCount: 3,
             pageMetrics: [
-                {width: 300, height: 400},
-                {width: 600, height: 800},
-                {width: 600, height: 800},
+                { width: 300, height: 400 },
+                { width: 600, height: 800 },
+                { width: 600, height: 800 },
             ],
             bufferPages: 0,
             rasterScheduler: scheduler,
@@ -2948,7 +2953,7 @@ describe('PdfViewportSession layout placement receipt', () => {
         try {
             defineDimension(fixture.container, 'clientWidth', 800);
             defineDimension(fixture.container, 'clientHeight', 800);
-            const pageBox = appendPageBox(fixture.container, 1, {height: 400, top: 0, width: 300});
+            const pageBox = appendPageBox(fixture.container, 1, { height: 400, top: 0, width: 300 });
             const pageCanvas = document.createElement('div');
             pageCanvas.className = 'page_canvas';
             const canvasHost = document.createElement('div');
@@ -2958,7 +2963,7 @@ describe('PdfViewportSession layout placement receipt', () => {
             fixture.documentSession.ensurePageMetricsInRange.mockResolvedValue(false);
             fixture.viewport.markPageMounted(requirePageNumber(1));
 
-            await expect.poll(() => renderCalls, {timeout: 2_000}).toBe(1);
+            await expect.poll(() => renderCalls, { timeout: 2_000 }).toBe(1);
 
             // Enter resize stretch-and-settle and toggle equalization while the first render (equalize=false, scale=1) is in flight.
             isResizing.value = true;
@@ -2971,7 +2976,7 @@ describe('PdfViewportSession layout placement receipt', () => {
 
             // Once resize settles, the new equalized render (scale=2) paints cleanly.
             isResizing.value = false;
-            await expect.poll(() => fixture.rendering!.getCommittedPageScale(requirePageNumber(1)), {timeout: 2_000}).toBeCloseTo(2, 6);
+            await expect.poll(() => fixture.rendering!.getCommittedPageScale(requirePageNumber(1)), { timeout: 2_000 }).toBeCloseTo(2, 6);
             expect(renderCalls).toBe(2);
         } finally {
             firstRenderGate.resolve();
@@ -2989,9 +2994,9 @@ describe('PdfViewportSession layout placement receipt', () => {
         const fixture = createViewportFixture({
             pageCount: 3,
             pageMetrics: [
-                {width: 600, height: 600},
-                {width: 300, height: 600},
-                {width: 600, height: 600},
+                { width: 600, height: 600 },
+                { width: 300, height: 600 },
+                { width: 600, height: 600 },
             ],
             viewMode: 'facing',
             continuousScroll: true,
@@ -3027,8 +3032,8 @@ describe('PdfViewportSession layout placement receipt', () => {
     it('recomputes continuous fit-width scale when sparse hydration shifts the median width under equalization', async () => {
         const equalizePageWidths = ref(true);
         const sparseMetrics: IPdfPageMetric[] = [];
-        sparseMetrics[0] = {width: 500, height: 700};
-        sparseMetrics[1] = {width: 500, height: 700};
+        sparseMetrics[0] = { width: 500, height: 700 };
+        sparseMetrics[1] = { width: 500, height: 700 };
         const fixture = createViewportFixture({
             pageCount: 21_001,
             pageMetrics: sparseMetrics,
@@ -3052,15 +3057,15 @@ describe('PdfViewportSession layout placement receipt', () => {
             expect(fixture.viewport.scale.effectiveScale.value).toBeCloseTo(1, 6);
 
             // A single oversized outlier does NOT shift the median away from 500pt.
-            sparseMetrics[21_000] = {width: 1_280, height: 906};
+            sparseMetrics[21_000] = { width: 1_280, height: 906 };
             fixture.documentSession.pageMetricsVersion.value += 1;
             await nextTick();
             expect(fixture.viewport.scale.effectiveScale.value).toBeCloseTo(1, 6);
 
             // Hydrating additional 600pt pages shifts the lower median from 500pt to 600pt -> facing rows become 1200pt.
             // Continuous fit-width must recompute from 1.0 to 1000/1200 (~0.8333) via the shared metric watcher.
-            sparseMetrics[10_000] = {width: 600, height: 700};
-            sparseMetrics[10_001] = {width: 600, height: 700};
+            sparseMetrics[10_000] = { width: 600, height: 700 };
+            sparseMetrics[10_001] = { width: 600, height: 700 };
             fixture.documentSession.pageMetricsVersion.value += 1;
             await nextTick();
 
@@ -3073,10 +3078,10 @@ describe('PdfViewportSession layout placement receipt', () => {
     it('uses uniform equalized Fit Height with stable displayEffectiveScale and refits when late metrics shift row heights', async () => {
         const equalizePageWidths = ref(false);
         const pageMetrics: IPdfPageMetric[] = [
-            {width: 595, height: 842},
-            {width: 595, height: 842},
-            {width: 358, height: 505},
-            {width: 1_280, height: 906},
+            { width: 595, height: 842 },
+            { width: 595, height: 842 },
+            { width: 358, height: 505 },
+            { width: 1_280, height: 906 },
         ];
         const fixture = createViewportFixture({
             pageCount: 4,
@@ -3113,8 +3118,8 @@ describe('PdfViewportSession layout placement receipt', () => {
             expect(fixture.viewport.viewModel.getPagePlaceholderStyle(requirePageNumber(4))?.width).toBe('595px');
 
             // Late metric update changing row heights triggers an automatic refit under equalized Fit Height.
-            pageMetrics[0] = {width: 595, height: 1_000};
-            pageMetrics[1] = {width: 595, height: 1_000};
+            pageMetrics[0] = { width: 595, height: 1_000 };
+            pageMetrics[1] = { width: 595, height: 1_000 };
             fixture.documentSession.pageMetricsVersion.value += 1;
             await nextTick();
             await nextTick();

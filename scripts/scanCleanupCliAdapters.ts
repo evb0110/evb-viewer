@@ -1,30 +1,30 @@
-import {randomUUID} from 'node:crypto';
-import {spawn, type ChildProcess} from 'node:child_process';
-import {EventEmitter} from 'node:events';
-import {constants as fsConstants, existsSync} from 'node:fs';
-import {access, mkdir, open, readFile, rename, rm, stat, writeFile} from 'node:fs/promises';
-import {basename, dirname, join, posix} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {decode as decodePng} from 'fast-png';
+import { randomUUID } from 'node:crypto';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { constants as fsConstants, existsSync } from 'node:fs';
+import { access, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, posix } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { decode as decodePng } from 'fast-png';
 import {
     findExternalExecutableOnPath,
     isBundledPopplerResourcePath,
     isExternalPdfOracleTool,
     resolveExternalPdfOracle,
 } from './externalPdfOracle.mjs';
-import type {IScanCleanupDetectionResult} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {admitNativeWasmTool, type INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
-import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
-import {PDF_IMAGE_COMBINE_HOST_ABI_VERSION, PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME} from '@contracts/pdfImageCombineHostAbi';
-import {createImageCombineHostBinder} from '@contracts/pdfImageCombineHostImports';
-import {PDF_PAGE_IMAGE_MAX_PIXELS, type TPdfPageTileRequest} from '@contracts/pdfPageImage';
-import type {TPdfRasterLayerPolicy} from '@contracts/pdfRasterJob';
-import {PDF_VIEWER_DATA_MAX_JSON_BYTES} from '@contracts/pdfViewerData';
-import {createScanCleanupRenderers} from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
-import {parseScanCleanupCompactManifest} from '@evb/scan-cleanup/core/compactManifest';
-import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@evb/scan-cleanup/core/policy/effectiveOptions';
-import {writePngFromPpm} from '@evb/scan-cleanup/core/rasterLayerDimensions';
-import {resolvePdfPageOpsWasmPath, resolvePdfTileWasmPath} from '@node-runtime/pdfPageOpsHost';
+import type { IScanCleanupDetectionResult } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { admitNativeWasmTool, type INativeWasmStandardExports } from '@contracts/admitNativeWasmTool';
+import { getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
+import { PDF_IMAGE_COMBINE_HOST_ABI_VERSION, PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME } from '@contracts/pdfImageCombineHostAbi';
+import { createImageCombineHostBinder } from '@contracts/pdfImageCombineHostImports';
+import { PDF_PAGE_IMAGE_MAX_PIXELS, type TPdfPageTileRequest } from '@contracts/pdfPageImage';
+import type { TPdfRasterLayerPolicy } from '@contracts/pdfRasterJob';
+import { PDF_VIEWER_DATA_MAX_JSON_BYTES } from '@contracts/pdfViewerData';
+import { createScanCleanupRenderers } from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
+import { parseScanCleanupCompactManifest } from '@evb/scan-cleanup/core/compactManifest';
+import { SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX } from '@evb/scan-cleanup/core/policy/effectiveOptions';
+import { writePngFromPpm } from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import { resolvePdfPageOpsWasmPath, resolvePdfTileWasmPath } from '@node-runtime/pdfPageOpsHost';
 import {
     createPdfPageOpsWasmRunner,
     executeDesktopPageOpsRequest,
@@ -32,10 +32,10 @@ import {
     loadPdfTileWasmModule,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
-import {readExpectedDesktopWasmSha256} from '@node-runtime/verifiedWasmLoader';
-import {normalizePdfPageRotation, normalizePdfUserUnit} from '@pdf-core/popplerPageGeometry';
-import {buildQpdfCommandArgs} from '@pdf-core/qpdfCommands';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import { readExpectedDesktopWasmSha256 } from '@node-runtime/verifiedWasmLoader';
+import { normalizePdfPageRotation, normalizePdfUserUnit } from '@pdf-core/popplerPageGeometry';
+import { buildQpdfCommandArgs } from '@pdf-core/qpdfCommands';
+import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     getScanCleanupEngineIdentitySync,
     resolveScanCleanupSingleWasmPath,
@@ -46,7 +46,7 @@ import {
     setScanCleanupEngineLaneOpenerForTests,
     type TScanCleanupEngineLaneOpener,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
-import {createScanCleanupEngineHostAdapter} from '@electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter';
+import { createScanCleanupEngineHostAdapter } from '@electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter';
 import {
     createDesktopEngineHostController,
     type IDesktopEngineHostController,
@@ -71,7 +71,7 @@ import type {
 
 class InProcessCliScanCleanupUtilityChild extends EventEmitter implements IDesktopEngineUtilityProcess {
     readonly pid = process.pid;
-    private readonly lanes = new Map<number, {controller: IDesktopEngineGroupLaneInstance; exited: boolean}>();
+    private readonly lanes = new Map<number, { controller: IDesktopEngineGroupLaneInstance; exited: boolean }>();
     private exited = false;
 
     constructor(
@@ -117,7 +117,7 @@ class InProcessCliScanCleanupUtilityChild extends EventEmitter implements IDeskt
                         callbacks: {
                             emitReady: (details) => {
                                 if (!entry.exited) {
-                                    this.emitEvent({type: 'ready', lane: laneId, ...(details !== undefined ? {details} : {})});
+                                    this.emitEvent({ type: 'ready', lane: laneId, ...(details !== undefined ? { details } : {}) });
                                 }
                             },
                             emitReply: (message, opts) => {
@@ -125,8 +125,8 @@ class InProcessCliScanCleanupUtilityChild extends EventEmitter implements IDeskt
                                     this.emitEvent({
                                         type: 'reply',
                                         lane: laneId,
-                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
-                                        ...(opts?.progress !== undefined ? {progress: opts.progress} : {}),
+                                        ...(opts?.requestId !== undefined ? { requestId: opts.requestId } : {}),
+                                        ...(opts?.progress !== undefined ? { progress: opts.progress } : {}),
                                         message,
                                     });
                                 }
@@ -136,7 +136,7 @@ class InProcessCliScanCleanupUtilityChild extends EventEmitter implements IDeskt
                                     this.emitEvent({
                                         type: 'error',
                                         lane: laneId,
-                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
+                                        ...(opts?.requestId !== undefined ? { requestId: opts.requestId } : {}),
                                         error: serializeDesktopEngineError(error),
                                     });
                                 }
@@ -147,7 +147,7 @@ class InProcessCliScanCleanupUtilityChild extends EventEmitter implements IDeskt
                                 }
                                 entry.exited = true;
                                 this.lanes.delete(laneId);
-                                this.emitEvent({type: 'exited', lane: laneId, code});
+                                this.emitEvent({ type: 'exited', lane: laneId, code });
                             },
                         },
                     });
@@ -157,15 +157,15 @@ class InProcessCliScanCleanupUtilityChild extends EventEmitter implements IDeskt
                     entry.controller = instance;
                     this.lanes.set(laneId, entry);
                 } catch (error) {
-                    this.emitEvent({type: 'error', lane: laneId, error: serializeDesktopEngineError(error)});
-                    this.emitEvent({type: 'exited', lane: laneId, code: 1});
+                    this.emitEvent({ type: 'error', lane: laneId, error: serializeDesktopEngineError(error) });
+                    this.emitEvent({ type: 'exited', lane: laneId, code: 1 });
                 }
                 return;
             }
             case 'run': {
                 const entry = this.lanes.get(request.lane);
                 if (entry && !entry.exited) {
-                    entry.controller.run(request.message, request.requestId !== undefined ? {requestId: request.requestId} : undefined);
+                    entry.controller.run(request.message, request.requestId !== undefined ? { requestId: request.requestId } : undefined);
                 }
                 return;
             }
@@ -173,9 +173,9 @@ class InProcessCliScanCleanupUtilityChild extends EventEmitter implements IDeskt
                 const entry = this.lanes.get(request.lane);
                 if (entry && !entry.exited) {
                     entry.controller.cancel?.({
-                        ...(request.requestId !== undefined ? {requestId: request.requestId} : {}),
-                        ...(request.reason !== undefined ? {reason: request.reason} : {}),
-                        ...(request.message !== undefined ? {message: request.message} : {}),
+                        ...(request.requestId !== undefined ? { requestId: request.requestId } : {}),
+                        ...(request.reason !== undefined ? { reason: request.reason } : {}),
+                        ...(request.message !== undefined ? { message: request.message } : {}),
                     });
                 }
                 return;
@@ -183,7 +183,7 @@ class InProcessCliScanCleanupUtilityChild extends EventEmitter implements IDeskt
             case 'end': {
                 const entry = this.lanes.get(request.lane);
                 if (!entry) {
-                    this.emitEvent({type: 'exited', lane: request.lane, code: 1});
+                    this.emitEvent({ type: 'exited', lane: request.lane, code: 1 });
                     return;
                 }
                 void entry.controller.terminate();
@@ -272,7 +272,7 @@ export function compactScanCleanupDetectionVerdicts(
         reconciled: result.reconciled,
         clusterAgreement: result.clusterAgreement,
         documentPrior: result.documentPrior,
-        ...(result.splitDiagnostics === undefined ? {} : {splitDiagnostics: result.splitDiagnostics}),
+        ...(result.splitDiagnostics === undefined ? {} : { splitDiagnostics: result.splitDiagnostics }),
     }));
 }
 
@@ -302,7 +302,7 @@ export interface ICliRawMaskEvidence {
 export async function snapshotCliDiagnosticMasks(manifestPath: string, outputPages: readonly number[], evidenceDirectory: string) {
     const selected = new Set(outputPages);
     const pageSpecs = parseScanCleanupCompactManifest(await readFile(manifestPath, 'utf8'));
-    await mkdir(join(evidenceDirectory, 'raw-masks'), {recursive: true});
+    await mkdir(join(evidenceDirectory, 'raw-masks'), { recursive: true });
     const evidence: ICliRawMaskEvidence[] = [];
     for (const [index, pageSpec] of pageSpecs.entries()) {
         const outputOrdinal = index + 1;
@@ -446,7 +446,7 @@ async function loadCliPdfCombineWasm() {
                 const admitted = admitNativeWasmTool(exports, {
                     prefix: 'evb_pdf_image_combine',
                     runExport: 'build_pdf',
-                    abiVersion: {export: 'evb_pdf_image_combine_host_abi_version', version: PDF_IMAGE_COMBINE_HOST_ABI_VERSION},
+                    abiVersion: { export: 'evb_pdf_image_combine_host_abi_version', version: PDF_IMAGE_COMBINE_HOST_ABI_VERSION },
                 });
                 return admitted.ok ? admitted.tool : null;
             } catch {
@@ -558,7 +558,7 @@ async function inspectCliWasmPngTone(inputPath: string): Promise<ICliWasmImageTo
         }
     }
     const grayscale = coloredPixels === 0;
-    return {grayscale};
+    return { grayscale };
 }
 
 async function normalizeCliWasmImage(
@@ -733,7 +733,7 @@ export const runCliPageOps: TScanCleanupRunPageOps = async (wasmPath, request, o
 export const runCliQpdf: TScanCleanupRunQpdf = (qpdfBinary, command, options) =>
     runCliNativeToolCommand(
         qpdfBinary,
-        buildQpdfCommandArgs(command, {input: (path) => path, output: 'outputPath' in command ? command.outputPath : ''}),
+        buildQpdfCommandArgs(command, { input: (path) => path, output: 'outputPath' in command ? command.outputPath : '' }),
         options,
     );
 
@@ -831,7 +831,7 @@ export async function runCliNativeToolCommand(
                       timedOut = true;
                       terminateCliChild(child);
                   }, options.timeoutMs);
-        options.signal?.addEventListener('abort', onAbort, {once: true});
+        options.signal?.addEventListener('abort', onAbort, { once: true });
     });
 }
 
@@ -849,7 +849,7 @@ export function resolveCliScanCleanupEngine() {
     const threadsWasm = resolveScanCleanupThreadsWasmPath();
     return {
         binaryPath: singleWasm,
-        ...(threadsWasm === null ? {} : {threadsBinaryPath: threadsWasm}),
+        ...(threadsWasm === null ? {} : { threadsBinaryPath: threadsWasm }),
         engineIdentity,
     };
 }
@@ -898,13 +898,13 @@ export function resolveCliNativeToolPath(binaryName: string, crateName: string, 
     if (crateName === 'pdf-page-ops' || binaryName === 'evb-pdf-page-ops') {
         return resolvePdfPageOpsWasmPath({
             currentDir,
-            ...(envOverride === undefined ? {} : {envOverridePath: envOverride}),
+            ...(envOverride === undefined ? {} : { envOverridePath: envOverride }),
             isPackaged: false,
         });
     }
     if (isExternalPdfOracleTool(binaryName)) {
         return resolveExternalPdfOracle(binaryName, {
-            ...(envOverride === undefined ? {} : {override: envOverride}),
+            ...(envOverride === undefined ? {} : { override: envOverride }),
             required: false,
         });
     }
@@ -962,7 +962,7 @@ function computeCliRustViewport(
     rotation: 0 | 90 | 180 | 270,
     userUnit: number,
     scale: number,
-): {width: number; height: number; transform: readonly [number, number, number, number, number, number]} {
+): { width: number; height: number; transform: readonly [number, number, number, number, number, number] } {
     const [x0, y0, x1, y1] = viewBox;
     const totalScale = scale * userUnit;
     const pageWidth = x1 - x0;
@@ -1069,7 +1069,7 @@ function resolveCliRustPageGeometry(
             inputPath: sourcePdfPath,
             pageNumber,
         });
-        const {x, y, width, height} = geometry.mediaBox;
+        const { x, y, width, height } = geometry.mediaBox;
         return {
             viewBox: normalizeCliPdfBox([x, y, x + width, y + height]),
             rotation: normalizePdfPageRotation(geometry.rotation),
@@ -1082,9 +1082,9 @@ function resolveCliRustPageGeometry(
         {
             kind: 'readViewerData',
             inputPath: sourcePdfPath,
-            query: {kind: 'page', pageNumber},
+            query: { kind: 'page', pageNumber },
         },
-        {maxResponseBytes: PDF_VIEWER_DATA_MAX_JSON_BYTES},
+        { maxResponseBytes: PDF_VIEWER_DATA_MAX_JSON_BYTES },
     );
     if (pageData.kind !== 'page') {
         throw new Error(`CLI Rust viewer metadata query is unsupported for page ${String(pageNumber)}`);
@@ -1118,7 +1118,7 @@ async function writeFullBuffer(
     let offset = 0;
     while (offset < buffer.byteLength) {
         signal?.throwIfAborted();
-        const {bytesWritten} = await handle.write(buffer, offset, buffer.byteLength - offset, position + offset);
+        const { bytesWritten } = await handle.write(buffer, offset, buffer.byteLength - offset, position + offset);
         if (bytesWritten <= 0) {
             throw new Error('Short write while staging CLI Rust raster');
         }
@@ -1281,16 +1281,16 @@ export function createCliRustRenderers(
                                 opaque: true,
                                 intent,
                                 box: tileBox,
-                                ...(layerPolicy === undefined ? {} : {layerPolicy}),
+                                ...(layerPolicy === undefined ? {} : { layerPolicy }),
                             };
-                            const {pixels} = executeDesktopPageOpsRequest(
+                            const { pixels } = executeDesktopPageOpsRequest(
                                 runtime.runner,
                                 {
                                     kind: 'decodePageImage',
                                     inputPath: sourcePdfPath,
                                     request: tileRequest,
                                 },
-                                {tileWasmModule: runtime.tileWasmModule},
+                                { tileWasmModule: runtime.tileWasmModule },
                             );
                             signal?.throwIfAborted();
                             const expectedBytes = tileWidth * tileHeight * 4;
@@ -1332,17 +1332,17 @@ export function createCliRustRenderers(
                     await writePngFromPpm(stagedPpmPath, stagedPngPath!, {
                         maxPixels,
                         maxDimensionPx,
-                        ...(signal === undefined ? {} : {signal}),
+                        ...(signal === undefined ? {} : { signal }),
                     });
                     signal?.throwIfAborted();
                     await rename(stagedPngPath!, outputPath);
-                    await rm(stagedPpmPath, {force: true}).catch(() => undefined);
+                    await rm(stagedPpmPath, { force: true }).catch(() => undefined);
                 }
             } catch (error) {
                 await Promise.all([
-                    rm(stagedPpmPath, {force: true}).catch(() => undefined),
-                    ...(stagedPngPath === undefined ? [] : [rm(stagedPngPath, {force: true}).catch(() => undefined)]),
-                    rm(outputPath, {force: true}).catch(() => undefined),
+                    rm(stagedPpmPath, { force: true }).catch(() => undefined),
+                    ...(stagedPngPath === undefined ? [] : [rm(stagedPngPath, { force: true }).catch(() => undefined)]),
+                    rm(outputPath, { force: true }).catch(() => undefined),
                 ]);
                 throw error;
             }

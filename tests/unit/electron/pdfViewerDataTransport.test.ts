@@ -1,10 +1,10 @@
-import {EventEmitter} from 'node:events';
-import {readdirSync} from 'node:fs';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import { EventEmitter } from 'node:events';
+import { readdirSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as v from 'valibot';
-import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     BYTES_HEADER,
     FILE_REQUEST_HEADER,
@@ -15,9 +15,14 @@ import {
     RESPONSE_WRITTEN,
     WRITTEN_HEADER,
 } from '@contracts/browserPageOpsWasm.generated';
-import {getDesktopPageOpsSessionAffinity, type TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import {PDF_VIEWER_DATA_MAX_JSON_BYTES, PDF_VIEWER_DATA_SCHEMA, type TPdfViewerData, type TPdfViewerQuery} from '@contracts/pdfViewerData';
-import {openCommandCancellationScope} from '@electron/native-tools/commandCancellationScope';
+import { getDesktopPageOpsSessionAffinity, type TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import {
+    PDF_VIEWER_DATA_MAX_JSON_BYTES,
+    PDF_VIEWER_DATA_SCHEMA,
+    type TPdfViewerData,
+    type TPdfViewerQuery,
+} from '@contracts/pdfViewerData';
+import { openCommandCancellationScope } from '@electron/native-tools/commandCancellationScope';
 import {
     setDesktopWasmOpenLaneForTests,
     type IDesktopWasmLaneHandle,
@@ -35,7 +40,7 @@ import {
     isBoundedDesktopEnginePlainData,
     type IDesktopEngineLaneStartDescriptor,
 } from '@electron/utils/desktopEngineHostProtocol';
-import {getDesktopPageOpsWriteTarget, PdfPageOpsNativeError, type IDesktopPageOpsHostOptions} from '@node-runtime/pdfPageOpsHost';
+import { getDesktopPageOpsWriteTarget, PdfPageOpsNativeError, type IDesktopPageOpsHostOptions } from '@node-runtime/pdfPageOpsHost';
 import {
     executeDesktopPageOpsRequest,
     PDF_VIEWER_DATA_MAX_RESPONSE_BYTES,
@@ -52,18 +57,18 @@ const mocks = vi.hoisted(() => ({
     workerPort: null as EventEmitter | null,
     workerPostMessage: vi.fn<(reply: Record<string, unknown>) => void>(),
     workerRunFileRequest: null as
-        | ((request: Uint8Array, io: IHostIoContext, options?: {wipeInput?: boolean; maxOutputBytes?: number}) => Uint8Array<ArrayBuffer>)
+        | ((request: Uint8Array, io: IHostIoContext, options?: { wipeInput?: boolean; maxOutputBytes?: number }) => Uint8Array<ArrayBuffer>)
         | null,
 }));
 
 vi.mock('node:worker_threads', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:worker_threads')>();
-    const {EventEmitter: Port} = await import('node:events');
+    const { EventEmitter: Port } = await import('node:events');
     mocks.workerPort = new Port();
     return {
         ...actual,
-        parentPort: Object.assign(mocks.workerPort, {postMessage: mocks.workerPostMessage}),
-        workerData: {kind: 'page-ops', wasmModule: {} as WebAssembly.Module},
+        parentPort: Object.assign(mocks.workerPort, { postMessage: mocks.workerPostMessage }),
+        workerData: { kind: 'page-ops', wasmModule: {} as WebAssembly.Module },
     };
 });
 
@@ -75,7 +80,7 @@ vi.mock('@node-runtime/pdfPageOpsWasmRunner', async (importOriginal) => {
             runFileRequest(
                 request: Uint8Array,
                 io: IHostIoContext,
-                options?: {wipeInput?: boolean; maxOutputBytes?: number},
+                options?: { wipeInput?: boolean; maxOutputBytes?: number },
             ): Uint8Array<ArrayBuffer> {
                 if (!mocks.workerRunFileRequest) {
                     throw new Error('Unexpected worker runFileRequest call');
@@ -126,7 +131,7 @@ const textDecoder = new TextDecoder();
 const SAMPLE_PAGE_DATA: TPdfViewerData = {
     kind: 'page',
     pageNumber: 3,
-    ref: {num: 19, gen: 0},
+    ref: { num: 19, gen: 0 },
     view: [0, 0, 595.28, 841.89],
     rotation: 90,
     userUnit: 1,
@@ -134,22 +139,22 @@ const SAMPLE_PAGE_DATA: TPdfViewerData = {
     hasStructure: false,
 };
 
-const QUERY_REPLY_PAIRS: ReadonlyArray<{query: TPdfViewerQuery; reply: TPdfViewerData}> = [
-    {query: {kind: 'document'}, reply: {kind: 'document', pageCount: 12, hasLabels: true, hasDestinations: true}},
-    {query: {kind: 'page', pageNumber: 3}, reply: SAMPLE_PAGE_DATA},
-    {query: {kind: 'labels'}, reply: {kind: 'labels', labels: ['i', 'ii', '1']}},
+const QUERY_REPLY_PAIRS: ReadonlyArray<{ query: TPdfViewerQuery; reply: TPdfViewerData }> = [
+    { query: { kind: 'document' }, reply: { kind: 'document', pageCount: 12, hasLabels: true, hasDestinations: true } },
+    { query: { kind: 'page', pageNumber: 3 }, reply: SAMPLE_PAGE_DATA },
+    { query: { kind: 'labels' }, reply: { kind: 'labels', labels: ['i', 'ii', '1'] } },
     {
-        query: {kind: 'destination', name: 'chapter-1'},
-        reply: {kind: 'destination', destination: [{num: 7, gen: 0}, {name: 'XYZ'}, 0, 720, null]},
+        query: { kind: 'destination', name: 'chapter-1' },
+        reply: { kind: 'destination', destination: [{ num: 7, gen: 0 }, { name: 'XYZ' }, 0, 720, null] },
     },
-    {query: {kind: 'pageIndex', ref: {num: 7, gen: 0}}, reply: {kind: 'pageIndex', pageIndex: 2}},
+    { query: { kind: 'pageIndex', ref: { num: 7, gen: 0 } }, reply: { kind: 'pageIndex', pageIndex: 2 } },
     {
-        query: {kind: 'text', pageNumber: 1, options: {includeMarkedContent: true, textBox: 'view'}},
+        query: { kind: 'text', pageNumber: 1, options: { includeMarkedContent: true, textBox: 'view' } },
         reply: {
             kind: 'text',
             content: {
                 items: [
-                    {type: 'beginMarkedContent', tag: 'P'},
+                    { type: 'beginMarkedContent', tag: 'P' },
                     {
                         str: 'Привет 漢字 📄',
                         dir: 'ltr',
@@ -159,9 +164,9 @@ const QUERY_REPLY_PAIRS: ReadonlyArray<{query: TPdfViewerQuery; reply: TPdfViewe
                         fontName: 'F1',
                         hasEOL: true,
                     },
-                    {type: 'endMarkedContent'},
+                    { type: 'endMarkedContent' },
                 ],
-                styles: {F1: {fontFamily: 'sans-serif', ascent: 0.8, descent: -0.2}},
+                styles: { F1: { fontFamily: 'sans-serif', ascent: 0.8, descent: -0.2 } },
                 lang: 'ru',
             },
         },
@@ -182,7 +187,7 @@ function createMockRunner(
     runFileRequest: (
         request: Uint8Array,
         io: IHostIoContext,
-        options?: {wipeInput?: boolean; maxOutputBytes?: number},
+        options?: { wipeInput?: boolean; maxOutputBytes?: number },
     ) => Uint8Array<ArrayBuffer>,
 ): IPdfPageOpsWasmRunner {
     return {
@@ -311,7 +316,7 @@ describe('desktop PageOps readViewerData runner transport', () => {
     });
 
     afterEach(async () => {
-        await rm(dir, {recursive: true, force: true});
+        await rm(dir, { recursive: true, force: true });
     });
 
     it('encodes op 54 with sourceCount=1, afterPage=0, pages=[], UTF-8 JSON tail, no sink, and decodes all variants plus unsupported', () => {
@@ -345,8 +350,8 @@ describe('desktop PageOps readViewerData runner transport', () => {
             return encodeJsonReply(replyBody);
         });
 
-        for (const {query, reply} of QUERY_REPLY_PAIRS) {
-            const request: TDesktopPageOpsRequest<'readViewerData'> = {kind: 'readViewerData', inputPath, query};
+        for (const { query, reply } of QUERY_REPLY_PAIRS) {
+            const request: TDesktopPageOpsRequest<'readViewerData'> = { kind: 'readViewerData', inputPath, query };
             expect(getDesktopPageOpsWriteTarget(request)).toBeNull();
             expect(getDesktopPageOpsSessionAffinity(request)).toBeNull();
             expect(resolvePageOpsWasmResources(request)).toEqual(PAGE_OPS_WASM_RESOURCES);
@@ -355,10 +360,12 @@ describe('desktop PageOps readViewerData runner transport', () => {
             expect(executeDesktopPageOpsRequest(runner, request)).toEqual(reply);
         }
 
-        replyBody = JSON.stringify({kind: 'unsupported'});
-        expect(executeDesktopPageOpsRequest(runner, {kind: 'readViewerData', inputPath, query: {kind: 'page', pageNumber: 9}})).toEqual({
-            kind: 'unsupported',
-        });
+        replyBody = JSON.stringify({ kind: 'unsupported' });
+        expect(executeDesktopPageOpsRequest(runner, { kind: 'readViewerData', inputPath, query: { kind: 'page', pageNumber: 9 } })).toEqual(
+            {
+                kind: 'unsupported',
+            },
+        );
 
         expect(frames[1]).toEqual({
             magic: REQUEST_MAGIC,
@@ -367,7 +374,7 @@ describe('desktop PageOps readViewerData runner transport', () => {
             sourceCount: 1,
             afterPage: 0,
             pageCount: 0,
-            tailText: JSON.stringify({kind: 'page', pageNumber: 3}),
+            tailText: JSON.stringify({ kind: 'page', pageNumber: 3 }),
             hasSink: false,
             sourceLen: 15,
             maxOutputBytes: PDF_VIEWER_DATA_MAX_RESPONSE_BYTES,
@@ -382,18 +389,18 @@ describe('desktop PageOps readViewerData runner transport', () => {
         expect(
             executeDesktopPageOpsRequest(
                 createMockRunner(() => encodeJsonReply(exactMaxJson)),
-                {kind: 'readViewerData', inputPath, query: {kind: 'document'}},
+                { kind: 'readViewerData', inputPath, query: { kind: 'document' } },
             ),
-        ).toEqual({kind: 'unsupported'});
+        ).toEqual({ kind: 'unsupported' });
 
         const oversizedBytes = new Uint8Array(PDF_VIEWER_DATA_MAX_JSON_BYTES + 1).fill(0xff);
         expect(() =>
             executeDesktopPageOpsRequest(
                 createMockRunner(() => encodeJsonReply(oversizedBytes)),
-                {kind: 'readViewerData', inputPath, query: {kind: 'document'}},
-                {maxResponseBytes: PDF_VIEWER_DATA_MAX_JSON_BYTES * 4},
+                { kind: 'readViewerData', inputPath, query: { kind: 'document' } },
+                { maxResponseBytes: PDF_VIEWER_DATA_MAX_JSON_BYTES * 4 },
             ),
-        ).toThrow(expect.objectContaining({code: 'too-large'}));
+        ).toThrow(expect.objectContaining({ code: 'too-large' }));
 
         let observedLimit: number | undefined;
         const tightRunner = createMockRunner((_frame, _io, options) => {
@@ -403,10 +410,10 @@ describe('desktop PageOps readViewerData runner transport', () => {
         expect(() =>
             executeDesktopPageOpsRequest(
                 tightRunner,
-                {kind: 'readViewerData', inputPath, query: {kind: 'document'}},
-                {maxResponseBytes: 2},
+                { kind: 'readViewerData', inputPath, query: { kind: 'document' } },
+                { maxResponseBytes: 2 },
             ),
-        ).toThrow(expect.objectContaining({code: 'too-large'}));
+        ).toThrow(expect.objectContaining({ code: 'too-large' }));
         expect(observedLimit).toBe(2 + BYTES_HEADER.bytes);
     });
 
@@ -417,14 +424,14 @@ describe('desktop PageOps readViewerData runner transport', () => {
             return encodeJsonReply('{"kind":"unsupported"}');
         });
         for (const badQuery of [
-            {kind: 'page', pageNumber: 0},
-            {kind: 'page', pageNumber: 0x1_0000_0000},
-            {kind: 'document', extra: 1},
-            {kind: 'destination', name: 'a'.repeat(65_536)},
+            { kind: 'page', pageNumber: 0 },
+            { kind: 'page', pageNumber: 0x1_0000_0000 },
+            { kind: 'document', extra: 1 },
+            { kind: 'destination', name: 'a'.repeat(65_536) },
         ]) {
             expect(() =>
-                executeDesktopPageOpsRequest(neverCalled, {kind: 'readViewerData', inputPath, query: badQuery as TPdfViewerQuery}),
-            ).toThrow(expect.objectContaining({code: 'invalid-request'}));
+                executeDesktopPageOpsRequest(neverCalled, { kind: 'readViewerData', inputPath, query: badQuery as TPdfViewerQuery }),
+            ).toThrow(expect.objectContaining({ code: 'invalid-request' }));
         }
         expect(called).toBe(false);
 
@@ -433,41 +440,41 @@ describe('desktop PageOps readViewerData runner transport', () => {
         expect(() =>
             executeDesktopPageOpsRequest(
                 createMockRunner(() => wrongEnvelope),
-                {kind: 'readViewerData', inputPath, query: {kind: 'document'}},
+                { kind: 'readViewerData', inputPath, query: { kind: 'document' } },
             ),
-        ).toThrow(expect.objectContaining({code: 'invalid-request'}));
+        ).toThrow(expect.objectContaining({ code: 'invalid-request' }));
 
         for (const badPayload of [
             Uint8Array.of(0xff, 0xfe),
             '{not-json',
             'null',
             '{"kind":"document","pageCount":0,"hasLabels":false,"hasDestinations":false}',
-            JSON.stringify({...SAMPLE_PAGE_DATA, rotation: 45}),
-            JSON.stringify({...SAMPLE_PAGE_DATA, extra: true}),
+            JSON.stringify({ ...SAMPLE_PAGE_DATA, rotation: 45 }),
+            JSON.stringify({ ...SAMPLE_PAGE_DATA, extra: true }),
         ]) {
             expect(() =>
                 executeDesktopPageOpsRequest(
                     createMockRunner(() => encodeJsonReply(badPayload)),
-                    {kind: 'readViewerData', inputPath, query: {kind: 'page', pageNumber: 3}},
+                    { kind: 'readViewerData', inputPath, query: { kind: 'page', pageNumber: 3 } },
                 ),
-            ).toThrow(expect.objectContaining({code: 'invalid-request'}));
+            ).toThrow(expect.objectContaining({ code: 'invalid-request' }));
         }
 
         // Wrong response variant for query kind.
         expect(() =>
             executeDesktopPageOpsRequest(
-                createMockRunner(() => encodeJsonReply(JSON.stringify({kind: 'labels', labels: null}))),
-                {kind: 'readViewerData', inputPath, query: {kind: 'document'}},
+                createMockRunner(() => encodeJsonReply(JSON.stringify({ kind: 'labels', labels: null }))),
+                { kind: 'readViewerData', inputPath, query: { kind: 'document' } },
             ),
-        ).toThrow(expect.objectContaining({code: 'invalid-request'}));
+        ).toThrow(expect.objectContaining({ code: 'invalid-request' }));
 
         // Mismatched pageNumber for page query.
         expect(() =>
             executeDesktopPageOpsRequest(
-                createMockRunner(() => encodeJsonReply(JSON.stringify({...SAMPLE_PAGE_DATA, pageNumber: 4}))),
-                {kind: 'readViewerData', inputPath, query: {kind: 'page', pageNumber: 3}},
+                createMockRunner(() => encodeJsonReply(JSON.stringify({ ...SAMPLE_PAGE_DATA, pageNumber: 4 }))),
+                { kind: 'readViewerData', inputPath, query: { kind: 'page', pageNumber: 3 } },
             ),
-        ).toThrow(expect.objectContaining({code: 'invalid-request'}));
+        ).toThrow(expect.objectContaining({ code: 'invalid-request' }));
 
         // Propagates native WASM errors.
         expect(() =>
@@ -475,9 +482,9 @@ describe('desktop PageOps readViewerData runner transport', () => {
                 createMockRunner(() => {
                     throw new PdfPageOpsNativeError('encrypted', 'Encrypted PDF');
                 }),
-                {kind: 'readViewerData', inputPath, query: {kind: 'document'}},
+                { kind: 'readViewerData', inputPath, query: { kind: 'document' } },
             ),
-        ).toThrow(expect.objectContaining({code: 'encrypted'}));
+        ).toThrow(expect.objectContaining({ code: 'encrypted' }));
     });
 });
 
@@ -510,45 +517,47 @@ describe('desktop PageOps worker client readViewerData transport', () => {
         setDesktopWasmOpenLaneForTests(null);
         mocks.configuredBroker = null;
         mocks.workerRunFileRequest = null;
-        await rm(tempDir, {recursive: true, force: true});
+        await rm(tempDir, { recursive: true, force: true });
     });
 
     function createRealWorkerRoundtripLane() {
         const replies: Array<Record<string, unknown>> = [];
         const lane = createFakeWorkerLane((message, emit) => {
-            expect(decodeDesktopEngineHostRequest({type: 'run', lane: 1, requestId: message.id, message})).not.toBeNull();
+            expect(decodeDesktopEngineHostRequest({ type: 'run', lane: 1, requestId: message.id, message })).not.toBeNull();
             mocks.workerPostMessage.mockImplementationOnce((workerReply) => {
                 replies.push(workerReply);
-                expect(decodeDesktopEngineHostEvent({type: 'reply', lane: 1, requestId: message.id, message: workerReply})).not.toBeNull();
+                expect(
+                    decodeDesktopEngineHostEvent({ type: 'reply', lane: 1, requestId: message.id, message: workerReply }),
+                ).not.toBeNull();
                 emit(workerReply);
             });
             mocks.workerPort!.emit('message', message);
         });
-        return {lane, replies};
+        return { lane, replies };
     }
 
     it('roundtrips inline and unsupported viewer data through the real worker and production protocol without staging files', async () => {
         let replyBody = JSON.stringify(SAMPLE_PAGE_DATA);
         mocks.workerRunFileRequest = () => encodeJsonReply(replyBody);
-        const {lane, replies} = createRealWorkerRoundtripLane();
+        const { lane, replies } = createRealWorkerRoundtripLane();
         setDesktopWasmOpenLaneForTests(lane.openLane);
 
         const result = await runDesktopPageOpsWasm(
             '/wasm/evb-pdf-page-ops.wasm',
-            {kind: 'readViewerData', inputPath, query: {kind: 'page', pageNumber: 3}},
-            {maxResponseBytes: PDF_VIEWER_DATA_MAX_JSON_BYTES},
+            { kind: 'readViewerData', inputPath, query: { kind: 'page', pageNumber: 3 } },
+            { maxResponseBytes: PDF_VIEWER_DATA_MAX_JSON_BYTES },
         );
         expect(result).toEqual(SAMPLE_PAGE_DATA);
-        expect((replies[0]!.data as {viewerDataJsonChunks: string[]}).viewerDataJsonChunks).toEqual([JSON.stringify(SAMPLE_PAGE_DATA)]);
+        expect((replies[0]!.data as { viewerDataJsonChunks: string[] }).viewerDataJsonChunks).toEqual([JSON.stringify(SAMPLE_PAGE_DATA)]);
 
-        replyBody = JSON.stringify({kind: 'unsupported'});
+        replyBody = JSON.stringify({ kind: 'unsupported' });
         expect(
             await runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', {
                 kind: 'readViewerData',
                 inputPath,
-                query: {kind: 'document'},
+                query: { kind: 'document' },
             }),
-        ).toEqual({kind: 'unsupported'});
+        ).toEqual({ kind: 'unsupported' });
 
         expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
     });
@@ -563,7 +572,7 @@ describe('desktop PageOps worker client readViewerData transport', () => {
         const largeTextData: TPdfViewerData = {
             kind: 'text',
             content: {
-                items: Array.from({length: 2_600}, (_, index) => ({
+                items: Array.from({ length: 2_600 }, (_, index) => ({
                     str: `${unicodeSnippets[index % unicodeSnippets.length]}${index}`,
                     dir: index % 4 === 2 ? ('rtl' as const) : ('ltr' as const),
                     transform: [11, 0, 0, 11, 72, 700 - (index % 600)] as [number, number, number, number, number, number],
@@ -572,7 +581,7 @@ describe('desktop PageOps worker client readViewerData transport', () => {
                     fontName: 'F0',
                     hasEOL: index % 5 === 0,
                 })),
-                styles: {F0: {fontFamily: 'sans-serif', ascent: 0.85, descent: -0.15}},
+                styles: { F0: { fontFamily: 'sans-serif', ascent: 0.85, descent: -0.15 } },
                 lang: 'mul',
             },
         };
@@ -580,20 +589,20 @@ describe('desktop PageOps worker client readViewerData transport', () => {
         const rawJson = JSON.stringify(largeTextData);
         expect(rawJson.length).toBeGreaterThan(CHUNK_MAX_CHARS);
         expect(Buffer.byteLength(rawJson, 'utf8')).toBeLessThan(PDF_VIEWER_DATA_MAX_JSON_BYTES);
-        expect(isBoundedDesktopEnginePlainData({id: 1, kind: 'readViewerData', ok: true, data: largeTextData})).toBe(false);
+        expect(isBoundedDesktopEnginePlainData({ id: 1, kind: 'readViewerData', ok: true, data: largeTextData })).toBe(false);
 
         mocks.workerRunFileRequest = () => encodeJsonReply(rawJson);
-        const {lane, replies} = createRealWorkerRoundtripLane();
+        const { lane, replies } = createRealWorkerRoundtripLane();
         setDesktopWasmOpenLaneForTests(lane.openLane);
 
         const result = await runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', {
             kind: 'readViewerData',
             inputPath,
-            query: {kind: 'text', pageNumber: 1, options: {}},
+            query: { kind: 'text', pageNumber: 1, options: {} },
         });
         expect(result).toEqual(largeTextData);
 
-        const chunks = (replies[0]!.data as {viewerDataJsonChunks: string[]}).viewerDataJsonChunks;
+        const chunks = (replies[0]!.data as { viewerDataJsonChunks: string[] }).viewerDataJsonChunks;
         expect(chunks.length).toBeGreaterThan(1);
         for (const chunk of chunks) {
             expect(chunk.length).toBeGreaterThan(0);
@@ -606,15 +615,15 @@ describe('desktop PageOps worker client readViewerData transport', () => {
         mocks.workerRunFileRequest = () => {
             throw new PdfPageOpsNativeError('encrypted', 'Encrypted PDF');
         };
-        const {lane} = createRealWorkerRoundtripLane();
+        const { lane } = createRealWorkerRoundtripLane();
         setDesktopWasmOpenLaneForTests(lane.openLane);
 
         await expect(
-            runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', {kind: 'readViewerData', inputPath, query: {kind: 'document'}}),
-        ).rejects.toMatchObject({code: 'encrypted'});
+            runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', { kind: 'readViewerData', inputPath, query: { kind: 'document' } }),
+        ).rejects.toMatchObject({ code: 'encrypted' });
 
         // Scientific-notation floats in explicit destination expand from 4 bytes (`1e20`) to 21 chars on JSON.stringify.
-        const argsJson = Array.from({length: 120_000}, () => '1e20').join(',');
+        const argsJson = Array.from({ length: 120_000 }, () => '1e20').join(',');
         const expandingJson = `{"kind":"destination","destination":[0,{"name":"XYZ"},${argsJson}]}`;
         expect(Buffer.byteLength(expandingJson, 'utf8')).toBeLessThan(PDF_VIEWER_DATA_MAX_JSON_BYTES);
         expect(JSON.stringify(JSON.parse(expandingJson)).length).toBeGreaterThan(TOTAL_MAX_CHARS);
@@ -624,9 +633,9 @@ describe('desktop PageOps worker client readViewerData transport', () => {
             runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', {
                 kind: 'readViewerData',
                 inputPath,
-                query: {kind: 'destination', name: 'd'},
+                query: { kind: 'destination', name: 'd' },
             }),
-        ).rejects.toMatchObject({code: 'too-large'});
+        ).rejects.toMatchObject({ code: 'too-large' });
     });
 
     it('rejects malformed, oversized, schema-invalid, and tampered viewer data replies at the client trust boundary', async () => {
@@ -634,28 +643,36 @@ describe('desktop PageOps worker client readViewerData transport', () => {
             runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', {
                 kind: 'readViewerData',
                 inputPath,
-                query: {kind: 'page', pageNumber: 0} as TPdfViewerQuery,
+                query: { kind: 'page', pageNumber: 0 } as TPdfViewerQuery,
             }),
-        ).rejects.toMatchObject({code: 'invalid-request'});
+        ).rejects.toMatchObject({ code: 'invalid-request' });
 
-        const cases: Array<{query: TPdfViewerQuery; data: unknown; expectedCode: 'native-failure' | 'too-large' | 'invalid-request'}> = [
-            {query: {kind: 'document'}, data: null, expectedCode: 'native-failure'},
-            {query: {kind: 'document'}, data: {kind: 'unsupported'}, expectedCode: 'native-failure'},
-            {query: {kind: 'document'}, data: {viewerDataJsonChunks: []}, expectedCode: 'native-failure'},
-            {query: {kind: 'document'}, data: {viewerDataJsonChunks: ['']}, expectedCode: 'native-failure'},
-            {query: {kind: 'document'}, data: {viewerDataJsonChunks: [123]}, expectedCode: 'native-failure'},
-            {query: {kind: 'document'}, data: {viewerDataJsonChunks: [`{${' '.repeat(CHUNK_MAX_CHARS)}}`]}, expectedCode: 'too-large'},
-            {query: {kind: 'document'}, data: {viewerDataJsonChunks: Array.from({length: 9}, () => ' ')}, expectedCode: 'too-large'},
-            {query: {kind: 'document'}, data: {viewerDataJsonChunks: ['{not-json']}, expectedCode: 'invalid-request'},
-            {query: {kind: 'document'}, data: {viewerDataJsonChunks: ['{"kind":"unknown"}']}, expectedCode: 'invalid-request'},
+        const cases: Array<{ query: TPdfViewerQuery; data: unknown; expectedCode: 'native-failure' | 'too-large' | 'invalid-request' }> = [
+            { query: { kind: 'document' }, data: null, expectedCode: 'native-failure' },
+            { query: { kind: 'document' }, data: { kind: 'unsupported' }, expectedCode: 'native-failure' },
+            { query: { kind: 'document' }, data: { viewerDataJsonChunks: [] }, expectedCode: 'native-failure' },
+            { query: { kind: 'document' }, data: { viewerDataJsonChunks: [''] }, expectedCode: 'native-failure' },
+            { query: { kind: 'document' }, data: { viewerDataJsonChunks: [123] }, expectedCode: 'native-failure' },
             {
-                query: {kind: 'document'},
-                data: {viewerDataJsonChunks: [JSON.stringify({kind: 'labels', labels: null})]},
+                query: { kind: 'document' },
+                data: { viewerDataJsonChunks: [`{${' '.repeat(CHUNK_MAX_CHARS)}}`] },
+                expectedCode: 'too-large',
+            },
+            {
+                query: { kind: 'document' },
+                data: { viewerDataJsonChunks: Array.from({ length: 9 }, () => ' ') },
+                expectedCode: 'too-large',
+            },
+            { query: { kind: 'document' }, data: { viewerDataJsonChunks: ['{not-json'] }, expectedCode: 'invalid-request' },
+            { query: { kind: 'document' }, data: { viewerDataJsonChunks: ['{"kind":"unknown"}'] }, expectedCode: 'invalid-request' },
+            {
+                query: { kind: 'document' },
+                data: { viewerDataJsonChunks: [JSON.stringify({ kind: 'labels', labels: null })] },
                 expectedCode: 'invalid-request',
             },
             {
-                query: {kind: 'page', pageNumber: 3},
-                data: {viewerDataJsonChunks: [JSON.stringify({...SAMPLE_PAGE_DATA, pageNumber: 9})]},
+                query: { kind: 'page', pageNumber: 3 },
+                data: { viewerDataJsonChunks: [JSON.stringify({ ...SAMPLE_PAGE_DATA, pageNumber: 9 })] },
                 expectedCode: 'invalid-request',
             },
         ];
@@ -677,7 +694,7 @@ describe('desktop PageOps worker client readViewerData transport', () => {
                     inputPath,
                     query: testCase.query,
                 }),
-            ).rejects.toMatchObject({code: testCase.expectedCode});
+            ).rejects.toMatchObject({ code: testCase.expectedCode });
             await shutdownPdfPageOpsWorkers();
         }
         expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
@@ -690,12 +707,12 @@ describe('desktop PageOps worker client readViewerData transport', () => {
         });
         setDesktopWasmOpenLaneForTests(lane.openLane);
 
-        const scope = openCommandCancellationScope({prefix: 'viewer-data-test'});
+        const scope = openCommandCancellationScope({ prefix: 'viewer-data-test' });
         try {
             const pending = runDesktopPageOpsWasm(
                 '/wasm/evb-pdf-page-ops.wasm',
-                {kind: 'readViewerData', inputPath, query: {kind: 'document'}},
-                {cancelGroup: scope.name},
+                { kind: 'readViewerData', inputPath, query: { kind: 'document' } },
+                { cancelGroup: scope.name },
             );
             await posted.promise;
             scope.cancel();

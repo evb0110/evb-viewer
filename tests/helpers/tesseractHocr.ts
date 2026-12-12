@@ -97,7 +97,7 @@ export function tesseractHocrLine(width: number, height: number, words: readonly
                     words: words.map((text) => {
                         const box: TBox = [left, 30, Math.min(width, left + 120), 60];
                         left += 130;
-                        return {text, box};
+                        return { text, box };
                     }),
                 },
             ],

@@ -1,6 +1,6 @@
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {describe, expect, it} from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it } from 'vitest';
 
 interface IDynamicCodeAnalysis {
     allowedIdioms: string[];
@@ -14,12 +14,12 @@ interface IWorkerDynamicCodePolicyModule {
     analyzeDynamicCodeConstruction: (content: string) => IDynamicCodeAnalysis;
 }
 
-const {analyzeDynamicCodeConstruction} = (await import(
+const { analyzeDynamicCodeConstruction } = (await import(
     pathToFileURL(path.resolve(process.cwd(), 'scripts/lib/worker-dynamic-code-policy.mjs')).href
 )) as IWorkerDynamicCodePolicyModule;
 
 function violationKinds(content: string) {
-    return analyzeDynamicCodeConstruction(content).violations.map(({kind}) => kind);
+    return analyzeDynamicCodeConstruction(content).violations.map(({ kind }) => kind);
 }
 
 // The analyzer is a textual scan for bare `eval`/`Function` construction call

@@ -1,7 +1,7 @@
-import {createServer} from 'node:http';
-import {createReadStream} from 'node:fs';
-import {realpath, stat} from 'node:fs/promises';
-import {extname, resolve, sep} from 'node:path';
+import { createServer } from 'node:http';
+import { createReadStream } from 'node:fs';
+import { realpath, stat } from 'node:fs/promises';
+import { extname, resolve, sep } from 'node:path';
 
 /** Loopback-only, directory-confined evidence delivery, including MP4 byte-range seeking. */
 export async function serveRecordingReview(directory: string, port = 0) {
@@ -52,7 +52,7 @@ export async function serveRecordingReview(directory: string, port = 0) {
                     end = Math.min(end, match[2] ? Number(match[2]) : end);
                 }
                 if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= info.size) {
-                    response.writeHead(416, {'Content-Range': `bytes */${info.size}`}).end();
+                    response.writeHead(416, { 'Content-Range': `bytes */${info.size}` }).end();
                     return;
                 }
             }
@@ -62,7 +62,7 @@ export async function serveRecordingReview(directory: string, port = 0) {
                 'Accept-Ranges': 'bytes',
                 'Cache-Control': 'no-cache',
                 'X-Content-Type-Options': 'nosniff',
-                ...(range ? {'Content-Range': `bytes ${start}-${end}/${info.size}`} : {}),
+                ...(range ? { 'Content-Range': `bytes ${start}-${end}/${info.size}` } : {}),
             });
             if (request.method === 'HEAD' || info.size === 0) {
                 response.end();

@@ -1,12 +1,12 @@
-import type {IDebugLogEntry} from '@contracts/electronApiCommon';
+import type { IDebugLogEntry } from '@contracts/electronApiCommon';
 import {
     parseClientDiagnosticsPreference,
     type IDiagnosticsRendererCapability,
     type IDiagnosticsStartupPolicy,
 } from '@contracts/diagnostics/diagnosticsPreference';
-import {isRecord} from '@contracts/runtimeGuards';
-import type {IWindowCloseRequest, IWindowCloseResponse} from '@contracts/systemPlatformFeature';
-import {parseRequestId, type TRequestId} from '@contracts/shared';
+import { isRecord } from '@contracts/runtimeGuards';
+import type { IWindowCloseRequest, IWindowCloseResponse } from '@contracts/systemPlatformFeature';
+import { parseRequestId, type TRequestId } from '@contracts/shared';
 
 export const CORE_IPC_CHANNELS = {
     rendererReady: 'app:rendererReady',
@@ -77,7 +77,7 @@ export function decodeIpcInvokeCancelPayload(value: unknown): {
 }
 
 export const DIAGNOSTICS_POLICY_ARGUMENT_PREFIX = '--evb-diagnostics-policy=';
-export type {IDiagnosticsStartupPolicy} from '@contracts/diagnostics/diagnosticsPreference';
+export type { IDiagnosticsStartupPolicy } from '@contracts/diagnostics/diagnosticsPreference';
 
 export type IPreloadDiagnosticsApi = IDiagnosticsRendererCapability;
 
@@ -89,7 +89,7 @@ export interface ICoreEventMap {
 }
 
 export function createDiagnosticsStartupPolicy(value: unknown): Readonly<IDiagnosticsStartupPolicy> {
-    return Object.freeze({mode: parseClientDiagnosticsPreference(value)});
+    return Object.freeze({ mode: parseClientDiagnosticsPreference(value) });
 }
 
 export function encodeDiagnosticsPolicyArgument(value: unknown) {
@@ -141,9 +141,9 @@ export function decodeShutdownSaveFlushResult(value: unknown): IShutdownSaveFlus
     return {
         callbackCount: value.callbackCount as number,
         requestId,
-        ...(dirtyWorkingCopyPaths === undefined ? {} : {dirtyWorkingCopyPaths}),
-        ...(flushedWorkingCopyPaths === undefined ? {} : {flushedWorkingCopyPaths}),
-        ...(typeof value.error === 'string' ? {error: value.error} : {}),
+        ...(dirtyWorkingCopyPaths === undefined ? {} : { dirtyWorkingCopyPaths }),
+        ...(flushedWorkingCopyPaths === undefined ? {} : { flushedWorkingCopyPaths }),
+        ...(typeof value.error === 'string' ? { error: value.error } : {}),
     };
 }
 
@@ -153,7 +153,7 @@ export function decodeWindowCloseRequest(value: unknown): IWindowCloseRequest | 
         return null;
     }
 
-    return {requestId};
+    return { requestId };
 }
 
 export function decodeWindowCloseResponse(value: unknown): IWindowCloseResponse | null {

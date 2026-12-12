@@ -1,28 +1,28 @@
-import {copyFile, mkdir, mkdtemp, open as fsOpen, readFile, rename, rm, stat, writeFile, readdir} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { copyFile, mkdir, mkdtemp, open as fsOpen, readFile, rename, rm, stat, writeFile, readdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     runScanCleanupDetection as runScanCleanupDetectionCore,
     type IScanCleanupDetectionRetention,
 } from '@evb/scan-cleanup/core/detection';
-import type {IScanCleanupDetectionRequest} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {TScanCleanupLayoutClassification} from '@contracts/scan-cleanup/domain';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import type { IScanCleanupDetectionRequest } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { TScanCleanupLayoutClassification } from '@contracts/scan-cleanup/domain';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import type {
     INativeScanCleanupManifestV3,
     INativeScanCleanupPageV3,
     INativeScanCleanupSplitDiagnosticsV3,
     TNativeScanCleanupProgressV3,
 } from '@contracts/scan-cleanup/nativeProtocolV3';
-import {decodeNativeScanCleanupPageMetadata} from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import {compactScanCleanupDetectionVerdicts} from '@scripts/scanCleanupCliAdapters';
-import {isPathWithinRoot} from '@tests/helpers/isPathWithinRoot';
-import {createArrayBackedPdfPageSizeStore, type IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import type {IScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/types';
+import { decodeNativeScanCleanupPageMetadata } from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import { compactScanCleanupDetectionVerdicts } from '@scripts/scanCleanupCliAdapters';
+import { isPathWithinRoot } from '@tests/helpers/isPathWithinRoot';
+import { createArrayBackedPdfPageSizeStore, type IPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
+import type { IScanCleanupPageRasterSource } from '@evb/scan-cleanup/core/types';
 
 const dirs: string[] = [];
-const resultStores: Array<{close: () => Promise<void>}> = [];
+const resultStores: Array<{ close: () => Promise<void> }> = [];
 const MIB = 1024 * 1024;
 
 function rasterSource(detected: boolean): IScanCleanupPageRasterSource {
@@ -34,7 +34,7 @@ function rasterSource(detected: boolean): IScanCleanupPageRasterSource {
 
 const fileSystem = {
     copyFile,
-    mkdir: async (path: string, options?: {recursive?: boolean}) => {
+    mkdir: async (path: string, options?: { recursive?: boolean }) => {
         await mkdir(path, options);
         return undefined;
     },
@@ -174,7 +174,7 @@ function createLazyPageSizeStore(pageCount: number, chunkPages = 1_024) {
     const close = vi.fn(async () => {
         closed = true;
     });
-    const store: IPdfPageSizeStore & {close: typeof close} = {
+    const store: IPdfPageSizeStore & { close: typeof close } = {
         pageCount,
         getPage: vi.fn(async (pageNumber) => {
             assertOpen();
@@ -327,7 +327,7 @@ function createStagedSidecar(
             let completedPages = 0;
             let nextIndex = 0;
             const workers = Array.from(
-                {length: Math.min(options.concurrency ?? 1, manifest.stagedInputWindow ?? 1, totalPages)},
+                { length: Math.min(options.concurrency ?? 1, manifest.stagedInputWindow ?? 1, totalPages) },
                 async () => {
                     while (nextIndex < totalPages) {
                         const page = manifest.pages[nextIndex]!;
@@ -374,7 +374,7 @@ function createStagedSidecar(
                         page.pageMetadataPath,
                         JSON.stringify({
                             ...metadata,
-                            ...(options.reconciledLayout === undefined ? {} : {layoutClassification: options.reconciledLayout}),
+                            ...(options.reconciledLayout === undefined ? {} : { layoutClassification: options.reconciledLayout }),
                             ...options.finalMetadata?.(page.sourcePageIndex + 1),
                         }),
                     );
@@ -433,7 +433,7 @@ function createSinglePageDetectionHarness(
 ) {
     const publishedPath = join(tempDir, 'published.png');
     const retention = {
-        openDocument: vi.fn(async () => ({id: 'document'})),
+        openDocument: vi.fn(async () => ({ id: 'document' })),
         pageCount: vi.fn(async () => 1),
         pageSizeStore: vi.fn(async () => pageSizeSource.store),
         rasterPages: vi.fn(async () => ({
@@ -456,7 +456,7 @@ function createSinglePageDetectionHarness(
         }),
         releaseRaster: vi.fn(async () => undefined),
         release: vi.fn(async () => undefined),
-    } satisfies IScanCleanupDetectionRetention<{id: string}>;
+    } satisfies IScanCleanupDetectionRetention<{ id: string }>;
     const sidecar = createStagedSidecar(sidecarOptions);
     return {
         retention,
@@ -500,7 +500,7 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
             new AbortController().signal,
             harness.retention,
             harness.dependencies,
-            {rasterConcurrency: 1},
+            { rasterConcurrency: 1 },
             () => undefined,
         );
         resultStores.push(detection.resultStore);
@@ -521,12 +521,12 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
             new AbortController().signal,
             harness.retention,
             harness.dependencies,
-            {rasterConcurrency: 1},
+            { rasterConcurrency: 1 },
             () => undefined,
         );
         resultStores.push(detection.resultStore);
 
-        expect(await detection.resultStore.getPage(1)).toMatchObject({pageNumber: 1});
+        expect(await detection.resultStore.getPage(1)).toMatchObject({ pageNumber: 1 });
         expect(detection.results).toHaveLength(1);
     });
 
@@ -546,7 +546,7 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
             new AbortController().signal,
             harness.retention,
             harness.dependencies,
-            {rasterConcurrency: 1},
+            { rasterConcurrency: 1 },
             () => undefined,
         );
         resultStores.push(detection.resultStore);
@@ -561,7 +561,7 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
             const harness = createSinglePageDetectionHarness(
                 tempDir,
                 createLazyPageSizeStore(1),
-                reconciledLayout === undefined ? {} : {reconciledLayout},
+                reconciledLayout === undefined ? {} : { reconciledLayout },
             );
             const publish = vi.fn<(results: unknown, progress: unknown, documentCanvasSignature: string) => void>();
             const detection = await runScanCleanupDetection(
@@ -569,7 +569,7 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
                 new AbortController().signal,
                 harness.retention,
                 harness.dependencies,
-                {rasterConcurrency: 1},
+                { rasterConcurrency: 1 },
                 publish,
             );
             resultStores.push(detection.resultStore);
@@ -614,12 +614,12 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
                 }
                 await writeFile(outputPath, png);
             });
-            const retention: IScanCleanupDetectionRetention<{id: string}> = {
-                openDocument: vi.fn(async () => ({id: 'document'})),
+            const retention: IScanCleanupDetectionRetention<{ id: string }> = {
+                openDocument: vi.fn(async () => ({ id: 'document' })),
                 pageCount: vi.fn(async () => pageCount),
                 pageSizeStore: vi.fn(async () =>
                     createArrayBackedPdfPageSizeStore(
-                        Array.from({length: pageCount}, (_, index) => ({
+                        Array.from({ length: pageCount }, (_, index) => ({
                             pageNumber: index + 1,
                             xPoints: 0,
                             yPoints: 0,
@@ -648,7 +648,7 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
                     };
                 }),
                 releaseRaster: vi.fn(async (_document, pageNumber) => {
-                    await rm(join(tempDir, `analysis-${String(pageNumber)}.png`), {force: true});
+                    await rm(join(tempDir, `analysis-${String(pageNumber)}.png`), { force: true });
                 }),
                 release: vi.fn(async () => undefined),
             };
@@ -711,7 +711,7 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
                         }
                     }),
                 },
-                {rasterConcurrency: 2},
+                { rasterConcurrency: 2 },
                 publish,
             );
 
@@ -775,8 +775,8 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
     it('classifies malformed native page metadata as a native protocol failure', async () => {
         const tempDir = await mkdtemp(join(tmpdir(), 'scan-cleanup-detection-test-'));
         dirs.push(tempDir);
-        const retention: IScanCleanupDetectionRetention<{id: string}> = {
-            openDocument: vi.fn(async () => ({id: 'document'})),
+        const retention: IScanCleanupDetectionRetention<{ id: string }> = {
+            openDocument: vi.fn(async () => ({ id: 'document' })),
             pageCount: vi.fn(async () => 1),
             pageSizeStore: vi.fn(async () =>
                 createArrayBackedPdfPageSizeStore([
@@ -849,7 +849,7 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
                     renderPage: vi.fn(),
                     renderPagePpm: vi.fn(),
                     runSidecar: vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
-                        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{pageMetadataPath: string}>};
+                        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: Array<{ pageMetadataPath: string }> };
                         await writeFile(
                             manifest.pages[0]!.pageMetadataPath,
                             JSON.stringify({
@@ -872,7 +872,7 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
                         });
                     }),
                 },
-                {rasterConcurrency: 1},
+                { rasterConcurrency: 1 },
                 () => undefined,
             ),
         ).rejects.toMatchObject({
@@ -945,8 +945,8 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
             }),
         ).toThrow('splitDiagnostics.sparseGutterCoverage must be finite');
 
-        const retention: IScanCleanupDetectionRetention<{id: string}> = {
-            openDocument: vi.fn(async () => ({id: 'document'})),
+        const retention: IScanCleanupDetectionRetention<{ id: string }> = {
+            openDocument: vi.fn(async () => ({ id: 'document' })),
             pageCount: vi.fn(async () => 1),
             pageSizeStore: vi.fn(async () =>
                 createArrayBackedPdfPageSizeStore([
@@ -994,7 +994,7 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
                 renderPage: vi.fn(),
                 renderPagePpm: vi.fn(),
                 runSidecar: vi.fn(async (_binary, manifestPath, _signal, _log, onProgress) => {
-                    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{pageMetadataPath: string}>};
+                    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: Array<{ pageMetadataPath: string }> };
                     await writeFile(manifest.pages[0]!.pageMetadataPath, JSON.stringify(nativeMetadata));
                     await onProgress({
                         stage: 'page-complete',
@@ -1010,7 +1010,7 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
                     });
                 }),
             },
-            {rasterConcurrency: 1},
+            { rasterConcurrency: 1 },
             () => undefined,
         );
         resultStores.push(detection.resultStore);
@@ -1036,12 +1036,12 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
         const renderPage = vi.fn(async (_paths, _log, _pageNumber, _source, outputPath: string) => {
             await writeFile(outputPath, PNG_1X1);
         });
-        const retention: IScanCleanupDetectionRetention<{id: string}> = {
-            openDocument: vi.fn(async () => ({id: 'document'})),
+        const retention: IScanCleanupDetectionRetention<{ id: string }> = {
+            openDocument: vi.fn(async () => ({ id: 'document' })),
             pageCount: vi.fn(async () => 2),
             pageSizeStore: vi.fn(async () =>
                 createArrayBackedPdfPageSizeStore(
-                    Array.from({length: 2}, (_, index) => ({
+                    Array.from({ length: 2 }, (_, index) => ({
                         pageNumber: index + 1,
                         xPoints: 0,
                         yPoints: 0,
@@ -1068,7 +1068,7 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
                 };
             }),
             releaseRaster: vi.fn(async (_document, pageNumber) => {
-                await rm(stagedPath(pageNumber), {force: true});
+                await rm(stagedPath(pageNumber), { force: true });
             }),
             release: vi.fn(async () => undefined),
         };
@@ -1092,7 +1092,7 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
                 renderPagePpm: vi.fn(),
                 runSidecar: sidecar.runSidecar,
             },
-            {rasterConcurrency: 2},
+            { rasterConcurrency: 2 },
             () => undefined,
         );
 
@@ -1118,10 +1118,10 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
         });
         const claimRaster = vi.fn(() => false);
         const releaseRaster = vi.fn(async () => {
-            await rm(renderedPath, {force: true});
+            await rm(renderedPath, { force: true });
         });
-        const retention: IScanCleanupDetectionRetention<{id: string}> = {
-            openDocument: vi.fn(async () => ({id: 'document'})),
+        const retention: IScanCleanupDetectionRetention<{ id: string }> = {
+            openDocument: vi.fn(async () => ({ id: 'document' })),
             pageCount: vi.fn(async () => 1),
             pageSizeStore: vi.fn(async () =>
                 createArrayBackedPdfPageSizeStore([
@@ -1168,8 +1168,8 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
             }),
             releaseRaster,
             release: vi.fn(async () => {
-                await rm(retainedPath, {force: true});
-                await rm(renderedPath, {force: true});
+                await rm(retainedPath, { force: true });
+                await rm(renderedPath, { force: true });
             }),
         };
         const sidecar = createStagedSidecar({
@@ -1190,19 +1190,19 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
                 renderPagePpm: vi.fn(),
                 runSidecar: sidecar.runSidecar,
             },
-            {rasterConcurrency: 1},
+            { rasterConcurrency: 1 },
             () => undefined,
         );
         resultStores.push(detection.resultStore);
 
-        expect(claimRaster).toHaveBeenCalledWith({id: 'document'}, 1, 150);
+        expect(claimRaster).toHaveBeenCalledWith({ id: 'document' }, 1, 150);
         expect(renderPage).toHaveBeenCalledOnce();
         expect(manifestInputs).toEqual([renderedPath]);
         expect(manifestInputs).not.toContain(retainedPath);
         await detection.resultStore.close();
         expect(retention.release).toHaveBeenCalledOnce();
-        await expect(stat(renderedPath)).rejects.toMatchObject({code: 'ENOENT'});
-        await expect(stat(retainedPath)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(stat(renderedPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(stat(retainedPath)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     // A scan stored at one pixel per point declares a page over a metre tall.
@@ -1237,8 +1237,8 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
             ),
             close: vi.fn(async () => undefined),
         };
-        const retention: IScanCleanupDetectionRetention<{id: string}> = {
-            openDocument: vi.fn(async () => ({id: 'document'})),
+        const retention: IScanCleanupDetectionRetention<{ id: string }> = {
+            openDocument: vi.fn(async () => ({ id: 'document' })),
             pageCount: vi.fn(async () => 3),
             // Full-length geometry for the same document, in the wrong order:
             // detection reads a native page number as a source page number, so
@@ -1268,7 +1268,7 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
                     renderPagePpm: vi.fn(),
                     runSidecar: vi.fn(),
                 },
-                {rasterConcurrency: 2},
+                { rasterConcurrency: 2 },
                 () => undefined,
             ),
         ).rejects.toThrow('Scan cleanup page-size store returned page 3 where page 1 was expected');
@@ -1309,8 +1309,8 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
                 dominantImageWidthPoints: 165,
                 dominantImageHeightPoints: 80,
             };
-            const retention: IScanCleanupDetectionRetention<{id: string}> = {
-                openDocument: vi.fn(async () => ({id: 'rotated-intersection'})),
+            const retention: IScanCleanupDetectionRetention<{ id: string }> = {
+                openDocument: vi.fn(async () => ({ id: 'rotated-intersection' })),
                 pageCount: vi.fn(async () => 1),
                 pageSizeStore: vi.fn(async () => createArrayBackedPdfPageSizeStore([rotatedIntersectionPage])),
                 rasterPages: vi.fn(async () => rasterSource(false)),
@@ -1333,8 +1333,8 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
                 release: vi.fn(async () => undefined),
             };
 
-            const observedBatchCalls: Array<{dpi: number; renderBox?: string | undefined; crop?: unknown}> = [];
-            const observedSingleCalls: Array<{dpi: number; renderBox?: string | undefined; crop?: unknown}> = [];
+            const observedBatchCalls: Array<{ dpi: number; renderBox?: string | undefined; crop?: unknown }> = [];
+            const observedSingleCalls: Array<{ dpi: number; renderBox?: string | undefined; crop?: unknown }> = [];
             const renderPage = vi.fn(async (...args: unknown[]) => {
                 observedSingleCalls.push({
                     dpi: Number(args[5]),
@@ -1348,13 +1348,13 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
                     dpi: number;
                     renderBox?: string;
                     crop?: unknown;
-                    targets: ReadonlyArray<{outputPath: string; pageNumber: number}>;
+                    targets: ReadonlyArray<{ outputPath: string; pageNumber: number }>;
                 }) => {
-                    observedBatchCalls.push({dpi: input.dpi, renderBox: input.renderBox, crop: input.crop});
+                    observedBatchCalls.push({ dpi: input.dpi, renderBox: input.renderBox, crop: input.crop });
                     for (const target of input.targets) {
                         await writeFile(target.outputPath, PNG_1X1);
                     }
-                    return input.targets.map((target) => ({pageNumber: target.pageNumber, width: 160, height: 330}));
+                    return input.targets.map((target) => ({ pageNumber: target.pageNumber, width: 160, height: 330 }));
                 },
             );
             const runSidecar = vi.fn(
@@ -1366,7 +1366,7 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
                     onProgress: (progress: TNativeScanCleanupProgressV3) => void | Promise<void>,
                 ) => {
                     const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
-                        pages: Array<{pageMetadataPath: string}>;
+                        pages: Array<{ pageMetadataPath: string }>;
                     };
                     await onProgress({
                         stage: 'page-input-required',
@@ -1412,11 +1412,11 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
                     getPdftoppmBinary: () => 'pdftoppm',
                     resolveBinary: () => 'evb-scan-cleanup',
                     renderPage,
-                    ...(mode === 'batch' ? {renderPageBatch} : {}),
+                    ...(mode === 'batch' ? { renderPageBatch } : {}),
                     renderPagePpm: vi.fn(),
                     runSidecar,
                 },
-                {rasterConcurrency: 1},
+                { rasterConcurrency: 1 },
                 () => undefined,
             );
             resultStores.push(detection.resultStore);
@@ -1424,7 +1424,7 @@ describe('runScanCleanupDetection non-stream raster admission', () => {
             const expectedCall = {
                 dpi: 144,
                 renderBox: 'mediabox',
-                crop: {x: 0, y: 70, width: 160, height: 330},
+                crop: { x: 0, y: 70, width: 160, height: 330 },
             };
             if (mode === 'batch') {
                 expect(observedBatchCalls).toEqual([expectedCall]);

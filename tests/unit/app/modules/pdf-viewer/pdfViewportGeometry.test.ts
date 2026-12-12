@@ -10,11 +10,11 @@ import {
     PDF_VIEWER_SCROLL_SEGMENT_MAX_HEIGHT,
     normalizePageMetrics,
 } from '@app/modules/document-viewer/public';
-import {describe, expect, it} from 'vitest';
-import {getViewportVisibilityFromLayout} from '@app/modules/pdf-viewer/engine/pdf-scroll-visibility/getViewportVisibilityFromDom';
-import type {IPdfPageMetric} from '@app/types/pdfUi';
-import type {TPdfViewMode} from '@contracts/shared';
-import {type IPdfViewportGeometry} from '@app/modules/document-viewer/layout/pdfViewportGeometry';
+import { describe, expect, it } from 'vitest';
+import { getViewportVisibilityFromLayout } from '@app/modules/pdf-viewer/engine/pdf-scroll-visibility/getViewportVisibilityFromDom';
+import type { IPdfPageMetric } from '@app/types/pdfUi';
+import type { TPdfViewMode } from '@contracts/shared';
+import { type IPdfViewportGeometry } from '@app/modules/document-viewer/layout/pdfViewportGeometry';
 
 interface IComputePdfViewportGeometryOptions {
     revision: number;
@@ -237,7 +237,7 @@ describe('pdfViewportGeometry', () => {
     ];
 
     it('resolves the visible page from the session-owned physical scroll origin', () => {
-        const pageMetrics = Array.from({length: 20_000}, () => ({
+        const pageMetrics = Array.from({ length: 20_000 }, () => ({
             width: 600,
             height: 1_000,
         }));
@@ -302,9 +302,9 @@ describe('pdfViewportGeometry', () => {
 
     it('centers mixed-width pages on one track centerline and bounds anchor scrollLeft to visible rows', () => {
         const mixedPages = [
-            {width: 560, height: 1000}, // narrow page 1 (fitting at 53%, slightly overflowing at 63%)
-            {width: 440, height: 1000}, // narrower page 2
-            {width: 1312, height: 900}, // wide page 3 (off-screen while viewing page 1)
+            { width: 560, height: 1000 }, // narrow page 1 (fitting at 53%, slightly overflowing at 63%)
+            { width: 440, height: 1000 }, // narrower page 2
+            { width: 1312, height: 900 }, // wide page 3 (off-screen while viewing page 1)
         ];
 
         // At 53% zoom on a 360px viewport: page 1 (296.8px + 32px = 328.8px) fits,
@@ -318,7 +318,7 @@ describe('pdfViewportGeometry', () => {
             paddingTop: 16,
             paddingBottom: 16,
         })!;
-        const geometry53 = createPdfViewportGeometryFromLayout(layout53, {width: 360, height: 500, paddingInline: 16}, 1, 0);
+        const geometry53 = createPdfViewportGeometryFromLayout(layout53, { width: 360, height: 500, paddingInline: 16 }, 1, 0);
         const trackCenter53 = geometry53.contentWidth / 2;
         for (const rect of geometry53.pageRects) {
             expect(rect.left + rect.width / 2).toBeCloseTo(trackCenter53, 4);
@@ -346,7 +346,7 @@ describe('pdfViewportGeometry', () => {
             paddingTop: 16,
             paddingBottom: 16,
         })!;
-        const geometry63 = createPdfViewportGeometryFromLayout(layout63, {width: 360, height: 500, paddingInline: 16}, 2, 0);
+        const geometry63 = createPdfViewportGeometryFromLayout(layout63, { width: 360, height: 500, paddingInline: 16 }, 2, 0);
         const page1Rect63 = geometry63.pageRects[0]!;
         const page1MinLeft = page1Rect63.left - 16;
         const page1MaxLeft = page1Rect63.left + page1Rect63.width + 16 - 360;
@@ -380,7 +380,7 @@ function createPhysicalScrollLayout(mixedHeights: boolean, scale = 2) {
     const totalPages = 21_601;
     const layout = buildPageLayoutMetrics({
         pageMetrics: normalizePageMetrics({
-            pageMetrics: Array.from({length: totalPages}, (_, index) => ({
+            pageMetrics: Array.from({ length: totalPages }, (_, index) => ({
                 width: 595,
                 height: mixedHeights && index % 3 === 1 ? 595 : 842,
             })),
@@ -410,7 +410,7 @@ describe.each([
         name: 'mixed-height',
         mixedHeights: true,
     },
-])('physical scroll segments with $name pages', ({mixedHeights}) => {
+])('physical scroll segments with $name pages', ({ mixedHeights }) => {
     const viewportHeight = 1_000;
 
     it('keeps the owned origin until a viewport enters an end margin and then recentres the same document offset', () => {

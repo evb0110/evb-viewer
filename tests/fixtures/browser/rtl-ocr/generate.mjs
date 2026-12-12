@@ -1,8 +1,8 @@
 import {
     readFile, writeFile,
 } from 'node:fs/promises';
-import {createHash} from 'node:crypto';
-import {PDFDocument} from 'pdf-lib';
+import { createHash } from 'node:crypto';
+import { PDFDocument } from 'pdf-lib';
 
 // Preserve the real EVB OCR streams, embedded fonts and scanned pixels. A new
 // OCR run would depend on model/engine changes and would lose this exact case.

@@ -1,4 +1,4 @@
-import type {IRecentReadingView} from '@contracts/recentReadingView';
+import type { IRecentReadingView } from '@contracts/recentReadingView';
 
 export type TDocumentOpenSurfacePresentation = 'idle' | 'page-shell' | 'committed' | 'failed';
 export type TDocumentOpenSurfaceVisualPresentation = Exclude<TDocumentOpenSurfacePresentation, 'failed'>;

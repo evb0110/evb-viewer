@@ -1,16 +1,16 @@
-import {describe, expect, it} from 'vitest';
-import {formatTranslationLeaf, type TTranslationLeaf} from '@i18n-core';
-import type {TTranslateFn} from '@i18n-app';
+import { describe, expect, it } from 'vitest';
+import { formatTranslationLeaf, type TTranslationLeaf } from '@i18n-core';
+import type { TTranslateFn } from '@i18n-app';
 import EN_MESSAGES from '@i18n-app/messages/en';
-import {estimateScanCleanupOutputPages} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {createScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {projectScanCleanupDetectionStateForRenderer} from '@contracts/scan-cleanup/projectScanCleanupDetectionStateForRenderer';
-import {selectScanCleanupPageReviewEvidence} from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
-import type {IScanCleanupMatchedSizeReviewEntry} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
-import type {TScanCleanupDetectionJobState} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requireJobId} from '@contracts/shared';
-import {requireEpochMs} from '@contracts/timestamps';
+import { estimateScanCleanupOutputPages } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { createScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { projectScanCleanupDetectionStateForRenderer } from '@contracts/scan-cleanup/projectScanCleanupDetectionStateForRenderer';
+import { selectScanCleanupPageReviewEvidence } from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
+import type { IScanCleanupMatchedSizeReviewEntry } from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
+import type { TScanCleanupDetectionJobState } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { requireJobId } from '@contracts/shared';
+import { requireEpochMs } from '@contracts/timestamps';
 import {
     resolveScanCleanupPageFindingEvidence,
     resolveScanCleanupSizeReviewJump,
@@ -97,12 +97,12 @@ describe('scan cleanup page findings', () => {
             override: auto,
         };
         expect(scanCleanupPageFindings(facts)).toEqual(['cohort-conflict']);
-        expect(scanCleanupPageFindings({...facts, cohortConflict: undefined})).toEqual(['layout-fallback']);
+        expect(scanCleanupPageFindings({ ...facts, cohortConflict: undefined })).toEqual(['layout-fallback']);
         expect(scanCleanupPageAttentionHints(t, facts).map((hint) => hint.text)).toEqual([
             'Kept as one page, while most sheets of this size are two-page spreads.',
         ]);
         for (const layoutOverride of ['single', 'spread', 'keep-left', 'keep-right'] as const) {
-            expect(scanCleanupPageFindings({...facts, override: createScanCleanupPageOverride({layoutOverride})})).toEqual([]);
+            expect(scanCleanupPageFindings({ ...facts, override: createScanCleanupPageOverride({ layoutOverride }) })).toEqual([]);
         }
     });
 
@@ -115,9 +115,9 @@ describe('scan cleanup page findings', () => {
             sizeReview: sizeEntry(30, 'oversized-peer'),
         };
         expect(scanCleanupPageFindings(facts)).toEqual(['matched-size']);
-        expect(scanCleanupPageFindings({...facts, override: createScanCleanupPageOverride({excluded: true})})).toEqual([]);
-        expect(scanCleanupPageFindings({...facts, classification: 'single-uncut-page'})).toEqual(['layout-size']);
-        expect(scanCleanupPageFindings({...facts, sizeReview: undefined})).toEqual([]);
+        expect(scanCleanupPageFindings({ ...facts, override: createScanCleanupPageOverride({ excluded: true }) })).toEqual([]);
+        expect(scanCleanupPageFindings({ ...facts, classification: 'single-uncut-page' })).toEqual(['layout-size']);
+        expect(scanCleanupPageFindings({ ...facts, sizeReview: undefined })).toEqual([]);
     });
 
     it("keeps an evicted page's verdict and layout evidence from its review evidence", () => {
@@ -126,25 +126,25 @@ describe('scan cleanup page findings', () => {
             confidence: 0.91,
             classification: 'single-uncut-page',
             layoutDecisionBasis: 'abstention-fallback',
-            suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
+            suggestedKeepHalf: { side: 'left', cutterRatio: 0.55 },
         });
         expect(evidence).not.toBeNull();
         const resolved = resolveScanCleanupPageFindingEvidence(3, new Map(), new Map(), new Map([[3, evidence!]]));
         expect(resolved).toMatchObject({
             classification: 'single-uncut-page',
             decisionBasis: 'abstention-fallback',
-            suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
+            suggestedKeepHalf: { side: 'left', cutterRatio: 0.55 },
             layoutConfidence: 0.91,
         });
         expect(
-            scanCleanupPageAttentionHints(t, {...resolved, classification: resolved.classification, override: auto}).map(
+            scanCleanupPageAttentionHints(t, { ...resolved, classification: resolved.classification, override: auto }).map(
                 (hint) => hint.finding,
             ),
         ).toEqual(['layout-fallback']);
     });
 
     it('projects review evidence with its verdict for pages beyond the renderer window', () => {
-        const results = Array.from({length: 1025}, (_, index) => ({
+        const results = Array.from({ length: 1025 }, (_, index) => ({
             pageNumber: requirePageNumber(index + 1),
             classification: 'two-page-spread' as const,
             confidence: 0.95,
@@ -157,7 +157,7 @@ describe('scan cleanup page findings', () => {
         const state: TScanCleanupDetectionJobState = {
             jobId: requireJobId('detect-evicted'),
             status: 'completed',
-            progress: {stage: 'detecting', completedUnits: 1025, totalUnits: 1025, percent: 100},
+            progress: { stage: 'detecting', completedUnits: 1025, totalUnits: 1025, percent: 100 },
             results,
             reviewEvidence: [
                 {
@@ -172,12 +172,12 @@ describe('scan cleanup page findings', () => {
         };
         const projected = projectScanCleanupDetectionStateForRenderer(state);
         expect(projected.results.some((result) => result.pageNumber === 2)).toBe(false);
-        expect(projected.reviewEvidence?.[0]).toMatchObject({classification: 'single-uncut-page', cohortConflict});
+        expect(projected.reviewEvidence?.[0]).toMatchObject({ classification: 'single-uncut-page', cohortConflict });
     });
 
     it('jumps from the preview to the first page that sets the size and counts each page once', () => {
         const single = resolveScanCleanupSizeReviewJump(new Map([[72, sizeEntry(72, 'sets-size')]]));
-        expect(single).toEqual({page: 72, entry: sizeEntry(72, 'sets-size'), count: 1, uniqueDriver: true});
+        expect(single).toEqual({ page: 72, entry: sizeEntry(72, 'sets-size'), count: 1, uniqueDriver: true });
         expect(scanCleanupSizeReviewJumpText(t, single!)).toEqual({
             message: 'Page 72 sets the matched width.',
             action: 'Review page 72',
@@ -193,7 +193,7 @@ describe('scan cleanup page findings', () => {
                 [72, sizeEntry(72, 'sets-size')],
             ]),
         );
-        expect(several).toMatchObject({page: 72, count: 4, uniqueDriver: true});
+        expect(several).toMatchObject({ page: 72, count: 4, uniqueDriver: true });
         expect(scanCleanupSizeReviewJumpText(t, several!)).toEqual({
             message: 'Page 72 sets the matched width.',
             action: 'Review 4 pages',
@@ -205,7 +205,7 @@ describe('scan cleanup page findings', () => {
                 [12, sizeEntry(12, 'sets-size')],
             ]),
         );
-        expect(tie).toMatchObject({page: 12, count: 2, uniqueDriver: false});
+        expect(tie).toMatchObject({ page: 12, count: 2, uniqueDriver: false });
         expect(scanCleanupSizeReviewJumpText(t, tie!).message).toBe('2 pages affect the matched page size.');
         expect(resolveScanCleanupSizeReviewJump(new Map())).toBeNull();
     });

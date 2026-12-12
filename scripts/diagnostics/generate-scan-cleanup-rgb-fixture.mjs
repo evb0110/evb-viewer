@@ -6,9 +6,9 @@
  * printed block letters. It contains no material from a published document.
  */
 
-import {mkdir, writeFile} from 'node:fs/promises';
-import {dirname, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const WIDTH = 320;
 const HEIGHT = 240;
@@ -167,7 +167,7 @@ function makePdf(image) {
 
 export async function generateScanCleanupRgbFixture(outputPath) {
     const output = resolve(outputPath);
-    await mkdir(dirname(output), {recursive: true});
+    await mkdir(dirname(output), { recursive: true });
     await writeFile(output, makePdf(makeRaster()));
     return output;
 }

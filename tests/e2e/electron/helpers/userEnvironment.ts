@@ -1,5 +1,5 @@
-import type {Page} from 'puppeteer-core';
-import {resizeElectronWindowContentArea, type IElectronWindowSize} from '@scripts/electron-run/resizeElectronWindow';
+import type { Page } from 'puppeteer-core';
+import { resizeElectronWindowContentArea, type IElectronWindowSize } from '@scripts/electron-run/resizeElectronWindow';
 
 // What the renderer of every hidden E2E session believes about its window,
 // identical on every host. Without this owner the same test ran in a focused

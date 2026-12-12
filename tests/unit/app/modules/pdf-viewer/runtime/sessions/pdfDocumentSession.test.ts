@@ -1,18 +1,18 @@
-import {existsSync} from 'node:fs';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {requirePageNumber, requirePageIndex} from '@contracts/pageNumbers';
-import type {IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireEpochMs} from '@contracts/timestamps';
-import {createStaleRevisionError, isStaleRevisionError} from '@contracts/documentMutationErrors';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {computed, nextTick, ref, shallowRef, watch} from 'vue';
-import type {IPdfRenderTask} from '@app/types/pdfDocument';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {createMockBrowserPdfLoader, createMockRustPdfDocuments} from './pdfDocumentSessionTestHarness';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { requirePageNumber, requirePageIndex } from '@contracts/pageNumbers';
+import type { IPdfAnnotationParseResult } from '@contracts/pdfAnnotationParseTypes';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requireEpochMs } from '@contracts/timestamps';
+import { createStaleRevisionError, isStaleRevisionError } from '@contracts/documentMutationErrors';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { computed, nextTick, ref, shallowRef, watch } from 'vue';
+import type { IPdfRenderTask } from '@app/types/pdfDocument';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createMockBrowserPdfLoader, createMockRustPdfDocuments } from './pdfDocumentSessionTestHarness';
 
 const loggerError = vi.fn();
 const loggerWarn = vi.fn();
@@ -50,17 +50,17 @@ const electronApi = createElectronPlatformApiFixture({
     },
 });
 
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => electronApi}));
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => electronApi }));
 
-const {createPdfDocumentSession, PDF_LOW_TIER_FALLBACK_GEOMETRY_DENSE_LIMIT} =
+const { createPdfDocumentSession, PDF_LOW_TIER_FALLBACK_GEOMETRY_DENSE_LIMIT } =
     await import('@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession');
-const {createPdfSourceJob} = await import('@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot');
-const {PDF_PAGE_METRICS_DENSE_LIMIT, buildPageLayoutMetrics, isExplicitSparsePageMetrics, normalizePageMetrics} =
+const { createPdfSourceJob } = await import('@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot');
+const { PDF_PAGE_METRICS_DENSE_LIMIT, buildPageLayoutMetrics, isExplicitSparsePageMetrics, normalizePageMetrics } =
     await import('@app/modules/document-viewer/public');
 const performanceProfileModule = await import('@app/utils/performanceProfile');
-const {runCoordinatedPdfPageOperation} =
+const { runCoordinatedPdfPageOperation } =
     await import('@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender');
-const {recordPdfDocumentLoadedRevision, recordPdfDocumentOriginalAnnotations} =
+const { recordPdfDocumentLoadedRevision, recordPdfDocumentOriginalAnnotations } =
     await import('@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision');
 
 function originalAnnotations(revision: IPdfAnnotationParseResult['documentRevisionToken']): IPdfAnnotationParseResult {
@@ -263,17 +263,17 @@ describe('PdfDocumentSession document loading', () => {
         rustDocuments.setDocument(path, {
             revision,
             pageCount: 2,
-            page: () => ({width: currentWidth, height: 800}),
+            page: () => ({ width: currentWidth, height: 800 }),
         });
         Reflect.set(
             electronApi.documentFiles,
             'getPdfNativePageSizes',
-            async (_path: string, options: {expectedDocumentRevisionToken: string}) => ({
+            async (_path: string, options: { expectedDocumentRevisionToken: string }) => ({
                 kind: 'exact',
                 documentRef: path,
                 documentRevisionToken: options.expectedDocumentRevisionToken,
                 pageCount: 2,
-                pages: Array.from({length: 2}, (_, index) => ({
+                pages: Array.from({ length: 2 }, (_, index) => ({
                     pageNumber: requirePageNumber(index + 1),
                     xPoints: 0,
                     yPoints: 0,
@@ -297,7 +297,7 @@ describe('PdfDocumentSession document loading', () => {
 
             currentWidth = 700;
             rustDocuments.advanceRevision(path, rewrittenRevision, {
-                page: () => ({width: currentWidth, height: 800}),
+                page: () => ({ width: currentWidth, height: 800 }),
             });
             await expect(
                 documentState.loadPdf({
@@ -366,7 +366,7 @@ describe('PdfDocumentSession document loading', () => {
             }),
         ).toBe(false);
 
-        const result = await documentState.loadPdf(new Blob(['pdf'], {type: 'application/pdf'}));
+        const result = await documentState.loadPdf(new Blob(['pdf'], { type: 'application/pdf' }));
 
         expect(result).not.toBeNull();
         expect(documentState.pageMetrics.value).toEqual([
@@ -391,8 +391,8 @@ describe('PdfDocumentSession document loading', () => {
         rustDocuments.setDocument(path, {
             revision,
             pageCount,
-            page: () => ({width: 600, height: 792}),
-            onQuery: async (query, {defaultResolve}) => {
+            page: () => ({ width: 600, height: 792 }),
+            onQuery: async (query, { defaultResolve }) => {
                 if (query.kind === 'document') {
                     await ready.promise;
                     return defaultResolve();
@@ -409,7 +409,7 @@ describe('PdfDocumentSession document loading', () => {
             documentRef: path,
             documentRevisionToken: revision,
             pageCount,
-            pages: Array.from({length: pageCount}, (_, index) => ({
+            pages: Array.from({ length: pageCount }, (_, index) => ({
                 pageNumber: requirePageNumber(index + 1),
                 xPoints: 0,
                 yPoints: 0,
@@ -482,7 +482,7 @@ describe('PdfDocumentSession document loading', () => {
         rustDocuments.setDocument(path, {
             revision,
             pageCount: 1,
-            onQuery: async (query, {defaultResolve}) => {
+            onQuery: async (query, { defaultResolve }) => {
                 if (query.kind === 'document') {
                     await ready.promise;
                 }
@@ -539,7 +539,7 @@ describe('PdfDocumentSession document loading', () => {
         rustDocuments.setDocument(path, {
             revision,
             pageCount: 1,
-            onQuery: async (query, {defaultResolve}) => {
+            onQuery: async (query, { defaultResolve }) => {
                 if (query.kind === 'document') {
                     await ready.promise;
                 }
@@ -551,7 +551,7 @@ describe('PdfDocumentSession document loading', () => {
             documentRef: path,
             documentRevisionToken: revision,
             pageCount,
-            pages: Array.from({length: pageCount}, (_, index) => ({
+            pages: Array.from({ length: pageCount }, (_, index) => ({
                 pageNumber: requirePageNumber(index + 1),
                 xPoints: 0,
                 yPoints: 0,
@@ -581,7 +581,7 @@ describe('PdfDocumentSession document loading', () => {
                     });
                 }
             },
-            {flush: 'sync'},
+            { flush: 'sync' },
         );
         try {
             const loading = documentState.loadPdf({
@@ -614,24 +614,24 @@ describe('PdfDocumentSession document loading', () => {
         const workingCopyPath = ref(path);
         const documentRevisionToken = ref(revision);
         const pageCount = 1_001;
-        const source = new Blob(['pdf'], {type: 'application/pdf'});
-        browserPdfLoader.enqueueOpen({pageCount});
+        const source = new Blob(['pdf'], { type: 'application/pdf' });
+        browserPdfLoader.enqueueOpen({ pageCount });
         rustDocuments.setDocument(path, {
             revision,
             pageCount,
-            page: () => ({width: 100, height: 200}),
+            page: () => ({ width: 100, height: 200 }),
         });
         Reflect.set(electronApi.documentFiles, 'getPdfNativePageSizes', async () => {
             if (witness === 'stale-revision') {
                 documentRevisionToken.value = requireDocumentRevisionToken('rev-newer');
-                rustDocuments.advanceRevision(path, documentRevisionToken.value, {pageCount: 1});
+                rustDocuments.advanceRevision(path, documentRevisionToken.value, { pageCount: 1 });
             }
             return {
                 kind: 'exact',
                 documentRef: path,
                 documentRevisionToken: revision,
                 pageCount,
-                pages: Array.from({length: pageCount}, (_, index) => ({
+                pages: Array.from({ length: pageCount }, (_, index) => ({
                     pageNumber: requirePageNumber(index + 1),
                     xPoints: 0,
                     yPoints: 0,
@@ -650,9 +650,9 @@ describe('PdfDocumentSession document loading', () => {
             await expect(documentState.loadPdf(source)).resolves.not.toBeNull();
             expect(documentState.acceptedSource.value).toBe(source);
             const page = await documentState.pdfDocument.value!.getPage(pageCount);
-            await expect(page.getTextContent()).resolves.toMatchObject({items: []});
+            await expect(page.getTextContent()).resolves.toMatchObject({ items: [] });
             expect(documentState.pageMetrics.value.map((metric) => metric.width)).toEqual(
-                Array.from({length: pageCount}, (_, index) => (witness === 'matching' && index === 1 ? 400 : 100)),
+                Array.from({ length: pageCount }, (_, index) => (witness === 'matching' && index === 1 ? 400 : 100)),
             );
         } finally {
             documentState.cleanup();
@@ -667,8 +667,8 @@ describe('PdfDocumentSession document loading', () => {
         const farSignals: Array<AbortSignal | undefined> = [];
         rustDocuments.setDocument(path, {
             pageCount,
-            page: (pageNumber) => (pageNumber === 1 ? {width: 300, height: 500} : {width: 320, height: 520}),
-            onQuery: async (query, {signal, defaultResolve}) => {
+            page: (pageNumber) => (pageNumber === 1 ? { width: 300, height: 500 } : { width: 320, height: 520 }),
+            onQuery: async (query, { signal, defaultResolve }) => {
                 if (query.kind === 'page' && query.pageNumber > 1) {
                     farSignals.push(signal);
                     await farPageReady.promise;
@@ -711,8 +711,8 @@ describe('PdfDocumentSession document loading', () => {
         const pendingPage = Promise.withResolvers<never>();
         rustDocuments.setDocument(path, {
             pageCount: sparsePageCount,
-            page: () => ({width: 300, height: 500}),
-            onQuery: (query, {defaultResolve}) => {
+            page: () => ({ width: 300, height: 500 }),
+            onQuery: (query, { defaultResolve }) => {
                 if (query.kind === 'page' && query.pageNumber > 1) {
                     return pendingPage.promise;
                 }
@@ -741,9 +741,9 @@ describe('PdfDocumentSession document loading', () => {
     it('uses the largest measured page as the fit baseline when page sizes differ', async () => {
         const path = requireDocumentRef('/tmp/mixed-sizes.pdf');
         const metrics = [
-            {width: 180, height: 240},
-            {width: 612, height: 792},
-            {width: 320, height: 640},
+            { width: 180, height: 240 },
+            { width: 612, height: 792 },
+            { width: 320, height: 640 },
         ];
         rustDocuments.setDocument(path, {
             pageCount: 3,
@@ -804,7 +804,7 @@ describe('PdfDocumentSession document loading', () => {
             const documentState = createPdfDocumentSession();
             const result = await documentState.loadPdf(
                 stage === 'blob-open'
-                    ? new Blob(['pdf'], {type: 'application/pdf'})
+                    ? new Blob(['pdf'], { type: 'application/pdf' })
                     : {
                           kind: 'path',
                           path,
@@ -855,14 +855,14 @@ describe('PdfDocumentSession document loading', () => {
                         expectedRevision: initialRevision,
                         actualRevision: newerRevision,
                     }),
-                    {triggerRangeReadFailure: true},
+                    { triggerRangeReadFailure: true },
                 );
             }
 
             const documentState = createPdfDocumentSession();
             const result = await documentState.loadPdf(
                 sourceKind === 'blob'
-                    ? new Blob(['pdf'], {type: 'application/pdf'})
+                    ? new Blob(['pdf'], { type: 'application/pdf' })
                     : {
                           kind: 'path',
                           path,
@@ -896,7 +896,7 @@ describe('PdfDocumentSession document loading', () => {
         rustDocuments.setDocument(path, {
             revision: initialRevision,
             pageCount: 2,
-            onQuery: (query, {defaultResolve}) => {
+            onQuery: (query, { defaultResolve }) => {
                 if (query.kind === 'document') {
                     const info = defaultResolve();
                     rustDocuments.advanceRevision(path, newerRevision);
@@ -925,9 +925,9 @@ describe('PdfDocumentSession document loading', () => {
         await documentState.dispose();
     });
 
-    it.each([{staleReadOutcome: 'resolves'}, {staleReadOutcome: 'rejects'}] as const)(
+    it.each([{ staleReadOutcome: 'resolves' }, { staleReadOutcome: 'rejects' }] as const)(
         'lets load B finish before stale load A $staleReadOutcome its pending document query',
-        async ({staleReadOutcome}) => {
+        async ({ staleReadOutcome }) => {
             const pathA = requireDocumentRef('/tmp/range-session-a.pdf');
             const pathB = requireDocumentRef('/tmp/range-session-b.pdf');
             const revisionA = requireDocumentRevisionToken('rev-session-a');
@@ -940,7 +940,7 @@ describe('PdfDocumentSession document loading', () => {
             rustDocuments.setDocument(pathA, {
                 revision: revisionA,
                 pageCount: 1,
-                onQuery: async (query, {signal, defaultResolve}) => {
+                onQuery: async (query, { signal, defaultResolve }) => {
                     if (query.kind === 'text') {
                         staleSignal = signal;
                         staleQueryStarted.resolve(undefined);
@@ -960,7 +960,7 @@ describe('PdfDocumentSession document loading', () => {
             rustDocuments.setDocument(pathB, {
                 revision: revisionB,
                 pageCount: 2,
-                onQuery: async (query, {defaultResolve}) => {
+                onQuery: async (query, { defaultResolve }) => {
                     if (query.kind === 'document') {
                         await loadBReady.promise;
                     }
@@ -1042,7 +1042,7 @@ describe('PdfDocumentSession document loading', () => {
             page: () => ({
                 width: 100,
                 height: 200,
-                stampSize: {width: 4, height: 3},
+                stampSize: { width: 4, height: 3 },
             }),
         });
 
@@ -1057,7 +1057,7 @@ describe('PdfDocumentSession document loading', () => {
         expect(rustDocuments.getDocumentRevision).toHaveBeenCalledExactlyOnceWith(path);
         const page = await documentState.getPage(requirePageNumber(1, 1));
         await page.getTextContent();
-        const stamp = await page.getStampImage({num: 7, gen: 0}, new AbortController().signal);
+        const stamp = await page.getStampImage({ num: 7, gen: 0 }, new AbortController().signal);
 
         expect(stamp).toEqual({
             width: 4,
@@ -1068,14 +1068,14 @@ describe('PdfDocumentSession document loading', () => {
         expect(rustDocuments.getPdfViewerData).toHaveBeenCalledWith(
             path,
             expect.objectContaining({
-                query: {kind: 'document'},
+                query: { kind: 'document' },
                 expectedDocumentRevisionToken: revision,
             }),
         );
         expect(rustDocuments.getPdfViewerData).toHaveBeenCalledWith(
             path,
             expect.objectContaining({
-                query: {kind: 'text', pageNumber: 1, options: {}},
+                query: { kind: 'text', pageNumber: 1, options: {} },
                 expectedDocumentRevisionToken: revision,
             }),
         );
@@ -1087,7 +1087,7 @@ describe('PdfDocumentSession document loading', () => {
                     pageNumber: 1,
                     width: 4,
                     height: 3,
-                    stamp: {num: 7, gen: 0},
+                    stamp: { num: 7, gen: 0 },
                 }),
             }),
         );
@@ -1100,8 +1100,8 @@ describe('PdfDocumentSession document loading', () => {
         const saved = requireDocumentRevisionToken('after-save');
         const documentRevisionToken = ref(revision);
         const isAnySaving = ref(false);
-        const session = createPdfDocumentSession({workingCopyPath: ref(path), documentRevisionToken, isAnySaving});
-        const source = {kind: 'path' as const, path, revision, size: 17 * 1024 * 1024};
+        const session = createPdfDocumentSession({ workingCopyPath: ref(path), documentRevisionToken, isAnySaving });
+        const source = { kind: 'path' as const, path, revision, size: 17 * 1024 * 1024 };
         const started = Promise.withResolvers<void>();
         const result = Promise.withResolvers<never>();
         rustDocuments.setDocument(path, {
@@ -1117,8 +1117,8 @@ describe('PdfDocumentSession document loading', () => {
             const page = await session.getPage(requirePageNumber(1, 1));
             return page.render({
                 canvas: null,
-                viewport: page.getViewport({scale: 1}),
-                rasterTarget: {width: 2, height: 2, write},
+                viewport: page.getViewport({ scale: 1 }),
+                rasterTarget: { width: 2, height: 2, write },
             }).promise;
         };
         try {
@@ -1129,19 +1129,19 @@ describe('PdfDocumentSession document loading', () => {
                 await started.promise;
             }
             // The store announces the committed bytes before Save publishes the replacement reader.
-            rustDocuments.setDocument(path, {revision: saved, pageCount: 1});
+            rustDocuments.setDocument(path, { revision: saved, pageCount: 1 });
             documentRevisionToken.value = saved;
             if (pending) {
-                result.reject(createStaleRevisionError({documentRef: path, expectedRevision: revision, actualRevision: saved}));
+                result.reject(createStaleRevisionError({ documentRef: path, expectedRevision: revision, actualRevision: saved }));
             }
-            await expect(pending ?? paint()).rejects.toMatchObject({name: 'RenderingCancelledException'});
+            await expect(pending ?? paint()).rejects.toMatchObject({ name: 'RenderingCancelledException' });
             expect(write).not.toHaveBeenCalled();
             expect(session.pdfDocument.value).toBe(opened!.document);
             expect(session.rasterScheduler?.snapshot().accepting).toBe(false);
             expect(session.loadError.value).toBeNull();
             expect(loggerError).not.toHaveBeenCalled();
 
-            await session.loadPdf({...source, revision: saved});
+            await session.loadPdf({ ...source, revision: saved });
             isAnySaving.value = false;
             await paint();
             expect(write).toHaveBeenCalledOnce();
@@ -1152,11 +1152,11 @@ describe('PdfDocumentSession document loading', () => {
 
     it('still fails a path read during Save if the store reports an unexpected revision', async () => {
         const path = requireDocumentRef('/tmp/save-conflict.pdf');
-        const revision = rustDocuments.setDocument(path, {pageCount: 1});
+        const revision = rustDocuments.setDocument(path, { pageCount: 1 });
         const isAnySaving = ref(false);
-        const session = createPdfDocumentSession({workingCopyPath: ref(path), documentRevisionToken: ref(revision), isAnySaving});
+        const session = createPdfDocumentSession({ workingCopyPath: ref(path), documentRevisionToken: ref(revision), isAnySaving });
         try {
-            await session.loadPdf({kind: 'path', path, revision, size: 17 * 1024 * 1024});
+            await session.loadPdf({ kind: 'path', path, revision, size: 17 * 1024 * 1024 });
             const page = await session.getPage(requirePageNumber(1, 1));
             isAnySaving.value = true;
             rustDocuments.advanceRevision(path, requireDocumentRevisionToken('unacknowledged'));
@@ -1179,7 +1179,7 @@ describe('PdfDocumentSession document loading', () => {
             let blobHandle: ReturnType<typeof browserPdfLoader.enqueueOpen> | null = null;
             if (channel === 'blob-reader') {
                 blobHandle = browserPdfLoader.enqueueOpen();
-                await expect(documentState.loadPdf(new Blob(['pdf'], {type: 'application/pdf'}))).resolves.not.toBeNull();
+                await expect(documentState.loadPdf(new Blob(['pdf'], { type: 'application/pdf' }))).resolves.not.toBeNull();
             } else {
                 rustDocuments.setDocument(path, {
                     revision: initialRevision,
@@ -1187,9 +1187,9 @@ describe('PdfDocumentSession document loading', () => {
                     page: () => ({
                         width: 100,
                         height: 200,
-                        stampSize: {width: 2, height: 2},
+                        stampSize: { width: 2, height: 2 },
                     }),
-                    onQuery: (query, {defaultResolve}) => {
+                    onQuery: (query, { defaultResolve }) => {
                         if (channel === 'page-image' && query.kind === 'stampSize') {
                             const size = defaultResolve();
                             // Advance revision right before getPdfPageImage runs.
@@ -1222,7 +1222,7 @@ describe('PdfDocumentSession document loading', () => {
                 rustDocuments.advanceRevision(path, nextRevision);
                 await expect(page.getTextContent()).rejects.toSatisfy(isStaleRevisionError);
             } else if (channel === 'page-image') {
-                await expect(page.getStampImage({num: 9, gen: 0}, new AbortController().signal)).rejects.toSatisfy(isStaleRevisionError);
+                await expect(page.getStampImage({ num: 9, gen: 0 }, new AbortController().signal)).rejects.toSatisfy(isStaleRevisionError);
             } else {
                 blobHandle!.triggerRangeReadFailure(postLoadStaleError);
             }
@@ -1249,10 +1249,10 @@ describe('PdfDocumentSession document loading', () => {
     it('keeps the accepted source bound to load B when stale load A resolves afterward', async () => {
         const staleLoad = browserPdfLoader.enqueueDeferredOpen({
             ignoreAbort: true,
-            page: () => ({width: 100, height: 200}),
+            page: () => ({ width: 100, height: 200 }),
         });
         const currentLoad = browserPdfLoader.enqueueOpen({
-            page: () => ({width: 300, height: 400}),
+            page: () => ({ width: 300, height: 400 }),
         });
 
         const documentState = createPdfDocumentSession();
@@ -1265,7 +1265,7 @@ describe('PdfDocumentSession document loading', () => {
 
         const loadedB = await documentState.loadPdf(sourceB);
         expect(currentLoad.document).not.toBeNull();
-        expect(loadedB).toEqual(expect.objectContaining({document: currentLoad.document}));
+        expect(loadedB).toEqual(expect.objectContaining({ document: currentLoad.document }));
         expect(documentState.pdfDocument.value).toBe(currentLoad.document);
         expect(documentState.acceptedSource.value).toBe(sourceB);
 
@@ -1293,10 +1293,10 @@ describe('PdfDocumentSession document loading', () => {
         });
         const active = ref(true);
         const isAnySaving = ref(false);
-        const documentState = createPdfDocumentSession({isAnySaving});
+        const documentState = createPdfDocumentSession({ isAnySaving });
         const invalidation = vi.fn(async () => undefined);
         documentState
-            .attachView({isActive: computed(() => active.value)})
+            .attachView({ isActive: computed(() => active.value) })
             .subscribe((transition) => (transition.phase === 'invalidated' ? invalidation() : undefined));
         // Lets the deactivation finish its queued cleanup step. The same
         // flush must reclaim once the save is over, below, so it is long enough.
@@ -1331,8 +1331,8 @@ describe('PdfDocumentSession document loading', () => {
     it('finishes accepted document teardown before submitting the next document load', async () => {
         const firstPath = requireDocumentRef('/tmp/first.pdf');
         const secondPath = requireDocumentRef('/tmp/second.pdf');
-        rustDocuments.setDocument(firstPath, {pageCount: 1});
-        rustDocuments.setDocument(secondPath, {pageCount: 1});
+        rustDocuments.setDocument(firstPath, { pageCount: 1 });
+        rustDocuments.setDocument(secondPath, { pageCount: 1 });
 
         const documentState = createPdfDocumentSession();
         const firstLoaded = await documentState.loadPdf({
@@ -1371,7 +1371,7 @@ describe('PdfDocumentSession document loading', () => {
 
         await expect(secondLoad).resolves.not.toBeNull();
         expect(rustDocuments.getDocumentRevision).toHaveBeenCalledWith(secondPath);
-        expect(rustDocuments.getPdfViewerData).toHaveBeenCalledWith(secondPath, expect.objectContaining({query: {kind: 'document'}}));
+        expect(rustDocuments.getPdfViewerData).toHaveBeenCalledWith(secondPath, expect.objectContaining({ query: { kind: 'document' } }));
         await documentState.dispose();
     });
 
@@ -1389,7 +1389,7 @@ describe('PdfDocumentSession document loading', () => {
             },
         });
         const source = shallowRef<Blob | null>(new Blob([Uint8Array.of(1)]));
-        const documentState = createPdfDocumentSession({src: computed(() => source.value)});
+        const documentState = createPdfDocumentSession({ src: computed(() => source.value) });
         const view = documentState.attachView();
         await documentState.loadPdf(source.value!);
         const scheduler = documentState.rasterScheduler!;
@@ -1440,7 +1440,7 @@ describe('PdfDocumentSession document loading', () => {
         });
 
         source.value = null;
-        documentState.admit(createPdfSourceJob('clear', {src: source}));
+        documentState.admit(createPdfSourceJob('clear', { src: source }));
         await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
 
         expect(opened.destroySpy).not.toHaveBeenCalled();
@@ -1459,7 +1459,7 @@ describe('PdfDocumentSession document loading', () => {
         const prepareStarted = vi.fn();
         const startCalled = vi.fn();
         const opened = browserPdfLoader.enqueueOpen({
-            onQuery: async (query, {defaultResolve}) => {
+            onQuery: async (query, { defaultResolve }) => {
                 if (query.kind === 'text') {
                     await textReady.promise;
                 }
@@ -1475,7 +1475,7 @@ describe('PdfDocumentSession document loading', () => {
             },
         });
         const source = new Blob([Uint8Array.of(1)]);
-        const documentState = createPdfDocumentSession({src: computed(() => source)});
+        const documentState = createPdfDocumentSession({ src: computed(() => source) });
         await documentState.loadPdf(source);
         const scheduler = documentState.rasterScheduler!;
         scheduler.setDemand({
@@ -1547,12 +1547,12 @@ describe('PdfDocumentSession document loading', () => {
         const path = requireDocumentRef('/tmp/deferred-lease-cleanup.pdf');
         rustDocuments.setDocument(path, {
             pageCount: 2,
-            page: () => ({width: 200, height: 400}),
+            page: () => ({ width: 200, height: 400 }),
         });
 
         const active = ref(true);
         const documentState = createPdfDocumentSession();
-        documentState.attachView({isActive: computed(() => active.value)});
+        documentState.attachView({ isActive: computed(() => active.value) });
         await documentState.loadPdf({
             kind: 'path',
             path,
@@ -1595,8 +1595,8 @@ describe('PdfDocumentSession document loading', () => {
             pageCount,
             page: (pageNumber) =>
                 pageNumber === 250
-                    ? {width: 842, height: 595, rotation: 90, userUnit: 2}
-                    : {width: 612, height: 792, rotation: 0, userUnit: 1},
+                    ? { width: 842, height: 595, rotation: 90, userUnit: 2 }
+                    : { width: 612, height: 792, rotation: 0, userUnit: 1 },
         });
 
         const documentState = createPdfDocumentSession();
@@ -1613,7 +1613,7 @@ describe('PdfDocumentSession document loading', () => {
             expect(rustDocuments.countQueries('page')).toBe(1);
             expect(rustDocuments.getPdfViewerData).toHaveBeenCalledWith(
                 path,
-                expect.objectContaining({query: {kind: 'page', pageNumber: 1}}),
+                expect.objectContaining({ query: { kind: 'page', pageNumber: 1 } }),
             );
             expect(isExplicitSparsePageMetrics(documentState.pageMetrics.value)).toBe(true);
 
@@ -1672,8 +1672,8 @@ describe('PdfDocumentSession document loading', () => {
             let pageQueries = 0;
             rustDocuments.setDocument(path, {
                 pageCount,
-                page: () => ({width: 612, height: 792, rotation: 0, userUnit: 1}),
-                onQuery: async (query, {defaultResolve}) => {
+                page: () => ({ width: 612, height: 792, rotation: 0, userUnit: 1 }),
+                onQuery: async (query, { defaultResolve }) => {
                     if (query.kind === 'page') {
                         pageQueries += 1;
                         inFlight += 1;
@@ -1729,7 +1729,7 @@ describe('PdfDocumentSession document loading', () => {
             documentRef: path,
             documentRevisionToken: revision,
             pageCount,
-            pages: Array.from({length: pageCount}, (_, index) => ({
+            pages: Array.from({ length: pageCount }, (_, index) => ({
                 pageNumber: requirePageNumber(index + 1),
                 xPoints: 0,
                 yPoints: 0,
@@ -1742,7 +1742,7 @@ describe('PdfDocumentSession document loading', () => {
         electronApi.documentFiles.getPdfNativePageSizes = getPdfNativePageSizes;
         const reader = browserPdfLoader.enqueueOpen({
             pageCount,
-            page: () => ({width: 612, height: 792, rotation: 0, userUnit: 1}),
+            page: () => ({ width: 612, height: 792, rotation: 0, userUnit: 1 }),
         });
 
         const session = createPdfDocumentSession({
@@ -1765,7 +1765,7 @@ describe('PdfDocumentSession document loading', () => {
     });
 
     it('keeps sparse mode across numPages publish, page rotation, snapshot isolation, Fit Width spreads, and transient sampling', async () => {
-        const {normalizePageMetrics, resolvePdfFitWidthRowWidths} = await import('@app/modules/document-viewer/public');
+        const { normalizePageMetrics, resolvePdfFitWidthRowWidths } = await import('@app/modules/document-viewer/public');
         const pageCount = 500;
         const lowProfile = performanceProfileModule.resolvePerformanceProfile({
             tier: 'low',
@@ -1792,7 +1792,7 @@ describe('PdfDocumentSession document loading', () => {
                     sparseWhenNumPagesPublished = isExplicitSparsePageMetrics(session.pageMetrics.value);
                 }
             },
-            {flush: 'sync'},
+            { flush: 'sync' },
         );
         try {
             await session.loadPdf(new Blob(['%PDF-1.7']));
@@ -1817,7 +1817,7 @@ describe('PdfDocumentSession document loading', () => {
             expect(widthRows.get(2)).toBe(612 * 2);
 
             // Fix 3: hydrating a later page does NOT mutate an earlier sparse snapshot's indexed reads.
-            await session.ensurePageMetricsInRange(250, 250, {retention: 'transient-background'});
+            await session.ensurePageMetricsInRange(250, 250, { retention: 'transient-background' });
             expect(snapshotBefore[249]?.width).toBe(612);
             const snapshotAfter = normalizePageMetrics({
                 pageMetrics: session.pageMetrics.value,

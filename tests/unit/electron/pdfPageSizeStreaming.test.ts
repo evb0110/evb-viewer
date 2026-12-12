@@ -1,7 +1,7 @@
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it} from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
     PDF_PAGE_SIZE_SIDECAR_FORMAT,
     PDF_PAGE_SIZE_SIDECAR_MAX_CHUNK_BYTES,
@@ -11,7 +11,7 @@ import {
     readPdfPageSizeChunks,
     readPdfPageSizeSidecarChunks,
 } from '@evb/scan-cleanup/core/pdfPageSizes';
-import {pageOpsPort, type TPageOpsTestDouble} from '@tests/helpers/scanCleanupTestPorts';
+import { pageOpsPort, type TPageOpsTestDouble } from '@tests/helpers/scanCleanupTestPorts';
 
 let tempDir: string | null = null;
 
@@ -94,7 +94,7 @@ describe('page-size sidecar reader', () => {
                     pages: [page(1)],
                 })}\n`,
             );
-            return {written: true} as never;
+            return { written: true } as never;
         };
         const read = async () => {
             const chunks = [];
@@ -120,7 +120,7 @@ describe('page-size sidecar reader', () => {
     it('reads a chunk that crosses the bounded stream window without building a document array', async () => {
         tempDir = await mkdtemp(join(tmpdir(), 'evb-page-size-sidecar-'));
         const sidecarPath = join(tempDir, 'page-sizes.jsonl');
-        const pages = Array.from({length: 5_000}, (_, index) => page(index + 1));
+        const pages = Array.from({ length: 5_000 }, (_, index) => page(index + 1));
         const header = {
             format: PDF_PAGE_SIZE_SIDECAR_FORMAT,
             schemaVersion: PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION,
@@ -185,7 +185,7 @@ describe('page-size sidecar reader', () => {
 
         const controller = new AbortController();
         const iterator = readPdfPageSizeSidecarChunks(sidecarPath, controller.signal);
-        await expect(iterator.next()).resolves.toMatchObject({done: false});
+        await expect(iterator.next()).resolves.toMatchObject({ done: false });
         controller.abort(new Error('test cancellation'));
         await expect(iterator.next()).rejects.toThrow('test cancellation');
         await iterator.return(undefined);
@@ -217,7 +217,7 @@ describe('page-size sidecar reader', () => {
                     firstPageNumber,
                     offset: 0,
                     byteLength: 0,
-                    pages: Array.from({length: Math.min(1_024, pageCount - firstPageNumber + 1)}, (_, index) =>
+                    pages: Array.from({ length: Math.min(1_024, pageCount - firstPageNumber + 1) }, (_, index) =>
                         page(firstPageNumber + index),
                     ),
                 };

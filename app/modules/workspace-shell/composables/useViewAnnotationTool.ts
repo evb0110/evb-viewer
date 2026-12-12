@@ -1,7 +1,7 @@
-import {ref, watch, type Ref} from 'vue';
-import type {TAnnotationTool} from '@app/types/annotations';
-import type {TDocumentSidebarTab} from '@app/modules/document-viewer/public';
-import type {IWorkspacePdfViewerAnnotationToolsPort} from '@app/modules/workspace-shell/types/workspacePdfViewerPorts.types';
+import { ref, watch, type Ref } from 'vue';
+import type { TAnnotationTool } from '@app/types/annotations';
+import type { TDocumentSidebarTab } from '@app/modules/document-viewer/public';
+import type { IWorkspacePdfViewerAnnotationToolsPort } from '@app/modules/workspace-shell/types/workspacePdfViewerPorts.types';
 
 /**
  * The annotation tool one view has picked. Each view of a document has its
@@ -28,7 +28,7 @@ export const useViewAnnotationTool = (deps: {
                     deps.closeAnnotationContextMenu();
                 }
             },
-            {immediate: true},
+            { immediate: true },
         );
     }
 

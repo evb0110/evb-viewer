@@ -1,8 +1,8 @@
-import {createHash} from 'node:crypto';
-import {lstat, readFile, readdir, writeFile} from 'node:fs/promises';
-import {basename, join, resolve} from 'node:path';
-import {execFileSync} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import { createHash } from 'node:crypto';
+import { lstat, readFile, readdir, writeFile } from 'node:fs/promises';
+import { basename, join, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 /** @typedef {{path: string, sha256: string, size: number}} IProvenanceFile */
 /** @typedef {{byteLength: number, fileCount: number, files: IProvenanceFile[], sha256: string}} IProvenancePayload */
@@ -37,7 +37,7 @@ function compareCodeUnits(left, right) {
 
 /** @param {string} rootPath @param {string} [currentPath] @returns {Promise<IProvenanceFile[]>} */
 async function collectPayloadFiles(rootPath, currentPath = rootPath) {
-    const entries = await readdir(currentPath, {withFileTypes: true});
+    const entries = await readdir(currentPath, { withFileTypes: true });
     const files = [];
 
     for (const entry of entries.sort((left, right) => compareCodeUnits(left.name, right.name))) {
@@ -88,11 +88,11 @@ async function createPayloadProvenance(appAsarPath) {
 }
 
 /** @param {IBuildProvenanceOptions} options */
-export async function createBuildProvenance({appAsarPath, arch, channel, outputPath}) {
+export async function createBuildProvenance({ appAsarPath, arch, channel, outputPath }) {
     const packageJson = JSON.parse(await readFile(resolve('package.json'), 'utf8'));
     const provenance = {
         schemaVersion: 2,
-        commitSha: execFileSync('git', ['rev-parse', 'HEAD'], {encoding: 'utf8'}).trim(),
+        commitSha: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
         version: packageJson.version,
         arch,
         channel,

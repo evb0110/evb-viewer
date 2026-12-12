@@ -1,37 +1,37 @@
-import {existsSync} from 'node:fs';
-import {stat, unlink, writeFile} from 'node:fs/promises';
-import {dirname, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {limitAsync} from 'es-toolkit/promise';
-import {DEFAULT_DJVU_SOURCE_DPI} from '@contracts/djvuConversionPolicy';
-import {PDF_POINTS_PER_INCH} from '@pdf-core/imageExportResolution';
+import { existsSync } from 'node:fs';
+import { stat, unlink, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { limitAsync } from 'es-toolkit/promise';
+import { DEFAULT_DJVU_SOURCE_DPI } from '@contracts/djvuConversionPolicy';
+import { PDF_POINTS_PER_INCH } from '@pdf-core/imageExportResolution';
 import {
     createPdfCombineOutputTooLargeError,
     isPdfCombineOutputTooLargeError,
     PDF_COMBINE_OUTPUT_POLICY,
 } from '@contracts/pdfCombineOutputPolicy';
-import type {TDjvuRenderMode} from '@djvu-core/djvuLibreTypes';
-import {createDjvuDiskQuotaMonitor} from '@electron/features/djvu/main/djvuArtifactManifest';
-import {runDjvuEngine} from '@electron/features/djvu/main/djvuEnginePool';
-import type {TDjvuNetpbmFormat} from '@electron/features/djvu/main/djvuEngineProtocol';
-import {runPageStructureCommand} from '@electron/features/page-ops/publicNative';
-import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
-import {resolvePdfImageCombineResidentBytes, resolvePdfImageCombineThreads} from '@electron/native-tools/pdfImageCombineBudget';
-import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
+import type { TDjvuRenderMode } from '@djvu-core/djvuLibreTypes';
+import { createDjvuDiskQuotaMonitor } from '@electron/features/djvu/main/djvuArtifactManifest';
+import { runDjvuEngine } from '@electron/features/djvu/main/djvuEnginePool';
+import type { TDjvuNetpbmFormat } from '@electron/features/djvu/main/djvuEngineProtocol';
+import { runPageStructureCommand } from '@electron/features/page-ops/publicNative';
+import { PdfCombineCapabilityError } from '@contracts/pdfCombineErrors';
+import { resolvePdfImageCombineResidentBytes, resolvePdfImageCombineThreads } from '@electron/native-tools/pdfImageCombineBudget';
+import { getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
 import {
     mainJobBroker,
     mergeTerminationProofSinks,
     type IJobBrokerRunContext,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
-import {abortErrorFromSignal} from '@electron/utils/abort';
-import {makeSiblingTempPath} from '@electron/utils/atomicReplace';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {getErrorMessage} from '@electron/utils/error';
-import {captureManagedScratchTerminationProofSink, usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {runPdfImageCombineHostInWorker} from '@electron/native-tools/pdfImageCombineHostClient';
-import {PdfImageCombineHostNativeError, tryResolvePdfImageCombineHostWasmPath} from '@node-runtime/pdfImageCombineHostWasmRunner';
+import { abortErrorFromSignal } from '@electron/utils/abort';
+import { makeSiblingTempPath } from '@electron/utils/atomicReplace';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { getErrorMessage } from '@electron/utils/error';
+import { captureManagedScratchTerminationProofSink, usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { runPdfImageCombineHostInWorker } from '@electron/native-tools/pdfImageCombineHostClient';
+import { PdfImageCombineHostNativeError, tryResolvePdfImageCombineHostWasmPath } from '@node-runtime/pdfImageCombineHostWasmRunner';
 
 interface IDjvuConversionOptions {
     subsample?: number;
@@ -109,7 +109,7 @@ function createJobSignal(jobId: string, externalSignal?: AbortSignal) {
     const onExternalAbort = () => {
         controller.abort(externalSignal?.reason ?? new DOMException(DJVU_CONVERSION_CANCELED_MESSAGE, 'AbortError'));
     };
-    externalSignal?.addEventListener('abort', onExternalAbort, {once: true});
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
     return {
         signal: controller.signal,
         cleanup() {
@@ -121,7 +121,7 @@ function createJobSignal(jobId: string, externalSignal?: AbortSignal) {
 
 function parsePageRangeSpec(pagesSpec: string | undefined, totalPages: number): number[] {
     if (!pagesSpec || pagesSpec.trim().length === 0) {
-        return Array.from({length: totalPages}, (_, index) => index + 1);
+        return Array.from({ length: totalPages }, (_, index) => index + 1);
     }
     const selected: number[] = [];
     const seen = new Set<number>();
@@ -189,10 +189,10 @@ export async function withDjvuNativeResourceLease<T>(options: {
                 nativeProcesses: 0,
                 ioWeight: 1,
             },
-            ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
             memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs,
         },
-        ({onTerminationProof}) => options.task(onTerminationProof),
+        ({ onTerminationProof }) => options.task(onTerminationProof),
     );
 }
 
@@ -203,7 +203,7 @@ export async function renderDjvuPageToImage(
     jobId: string,
     options: TDjvuImageRenderOptions,
 ): Promise<IDjvuConversionResult> {
-    const {signal, cleanup} = createJobSignal(jobId, options.signal);
+    const { signal, cleanup } = createJobSignal(jobId, options.signal);
     try {
         if (signal.aborted) {
             throw abortErrorFromSignal(signal);
@@ -216,8 +216,8 @@ export async function renderDjvuPageToImage(
                 outputPath,
                 options: {
                     format: options.format ?? 'ppm',
-                    ...(options.mode ? {mode: options.mode} : {}),
-                    ...(options.subsample !== undefined && options.subsample > 1 ? {subsample: options.subsample} : {}),
+                    ...(options.mode ? { mode: options.mode } : {}),
+                    ...(options.subsample !== undefined && options.subsample > 1 ? { subsample: options.subsample } : {}),
                     ...(options.targetWidthPx !== undefined && options.targetHeightPx !== undefined
                         ? {
                               targetWidthPx: options.targetWidthPx,
@@ -234,11 +234,11 @@ export async function renderDjvuPageToImage(
                           brokerRun: options.brokerRun,
                           ...(options.memoryAdmissionTimeoutMs === undefined
                               ? {}
-                              : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
+                              : { memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs }),
                       }
-                    : {memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs}),
-                ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
-                ...(options.sourcePageSize ? {sourcePageSize: options.sourcePageSize} : {}),
+                    : { memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs }),
+                ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
+                ...(options.sourcePageSize ? { sourcePageSize: options.sourcePageSize } : {}),
             },
         );
         const outputStat = await stat(outputPath);
@@ -279,7 +279,7 @@ export async function convertDjvuToPdfFile(
     jobId: string,
     options: IDjvuConversionOptions = {},
 ): Promise<IDjvuConversionResult> {
-    const {signal, cleanup} = createJobSignal(jobId, options.signal);
+    const { signal, cleanup } = createJobSignal(jobId, options.signal);
     try {
         if (signal.aborted) {
             throw abortErrorFromSignal(signal);
@@ -295,7 +295,7 @@ export async function convertDjvuToPdfFile(
                 type: 'getDocInfo',
                 djvuPath: inputPath,
             },
-            {signal, memoryAdmissionTimeoutMs: null},
+            { signal, memoryAdmissionTimeoutMs: null },
         );
         const totalPages = options.pageCount && options.pageCount > 0 ? options.pageCount : docInfo.pageCount;
         const selectedPages = parsePageRangeSpec(options.pages, totalPages);
@@ -313,7 +313,7 @@ export async function convertDjvuToPdfFile(
                 djvuPath: inputPath,
                 pageNumbers: selectedPages,
             },
-            {signal, memoryAdmissionTimeoutMs: null},
+            { signal, memoryAdmissionTimeoutMs: null },
         );
 
         const subsample = options.subsample && options.subsample > 1 ? Math.trunc(options.subsample) : 1;
@@ -370,7 +370,7 @@ export async function convertDjvuToPdfFile(
                                 options: {
                                     format: 'ppm',
                                     mode: 'color',
-                                    ...(subsample > 1 ? {subsample} : {}),
+                                    ...(subsample > 1 ? { subsample } : {}),
                                 },
                             },
                             {
@@ -405,7 +405,7 @@ export async function convertDjvuToPdfFile(
                         }
                     }, workerConcurrency);
 
-                    const renderTasks = Array.from({length: batchLength}, (_, offset) => renderWithLimit(offset));
+                    const renderTasks = Array.from({ length: batchLength }, (_, offset) => renderWithLimit(offset));
                     try {
                         await Promise.all(renderTasks);
                     } catch (error) {
@@ -475,7 +475,7 @@ export async function convertDjvuToPdfFile(
                                     wasmPath: hostWasmPath,
                                     compactManifestPath: manifestPath,
                                     outputPath: batchOutputPath,
-                                    ...(batchCount === 1 && directStagedOutputPath ? {stagedOutputPath: directStagedOutputPath} : {}),
+                                    ...(batchCount === 1 && directStagedOutputPath ? { stagedOutputPath: directStagedOutputPath } : {}),
                                     allowLargeOutput: true,
                                     maxPages: batchLength,
                                     maxWorkers,
@@ -516,7 +516,7 @@ export async function convertDjvuToPdfFile(
                             throw createPdfCombineOutputTooLargeError(combineError);
                         }
                         if (quotaMonitor.failure) {
-                            throw new Error(quotaMonitor.failure.message, {cause: combineCause});
+                            throw new Error(quotaMonitor.failure.message, { cause: combineCause });
                         }
                         await cleanupPartialOutput(outputPath);
                         return {
@@ -544,7 +544,7 @@ export async function convertDjvuToPdfFile(
                     }
                     const [firstChunk, ...restChunks] = chunkPaths;
                     await runPageStructureCommand(
-                        {kind: 'mergePages', inputPath: firstChunk!, outputPath, sourcePaths: restChunks},
+                        { kind: 'mergePages', inputPath: firstChunk!, outputPath, sourcePaths: restChunks },
                         {
                             signal: effectiveSignal,
                             cancelGroup: `${jobId}-merge`,
@@ -568,7 +568,7 @@ export async function convertDjvuToPdfFile(
                     throw error;
                 }
                 if (quotaMonitor.failure && !signal.aborted) {
-                    throw new Error(quotaMonitor.failure.message, {cause: error});
+                    throw new Error(quotaMonitor.failure.message, { cause: error });
                 }
                 throw error;
             } finally {

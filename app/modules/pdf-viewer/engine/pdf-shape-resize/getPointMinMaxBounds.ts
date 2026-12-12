@@ -1,4 +1,4 @@
-import type {IShapePoint} from '@app/types/annotations';
+import type { IShapePoint } from '@app/types/annotations';
 
 export function getPointMinMaxBounds(points: IShapePoint[]) {
     if (points.length === 0) {

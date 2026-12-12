@@ -1,9 +1,9 @@
-import {existsSync} from 'fs';
-import {basename, dirname, join} from 'path';
-import {rm} from 'fs/promises';
-import {moveFileToMissingPath} from '@electron/utils/atomicReplace';
-import {isSameFile} from '@electron/utils/fileIdentity';
-import {buildOutputFileNameWithSuffix} from '@pdf-core/imageExportFileName';
+import { existsSync } from 'fs';
+import { basename, dirname, join } from 'path';
+import { rm } from 'fs/promises';
+import { moveFileToMissingPath } from '@electron/utils/atomicReplace';
+import { isSameFile } from '@electron/utils/fileIdentity';
+import { buildOutputFileNameWithSuffix } from '@pdf-core/imageExportFileName';
 
 export function buildOutputPathWithSuffix(targetPath: string, suffix: string) {
     return join(dirname(targetPath), buildOutputFileNameWithSuffix(basename(targetPath), suffix));
@@ -21,7 +21,7 @@ export async function keepOriginalBeside(sourcePath: string, targetPath: string,
         const taken = existsSync(keptPath);
         if (!taken || (await isSameFile(keptPath, sourcePath))) {
             await beforeMove?.(keptPath);
-            await (taken ? rm(sourcePath, {force: true}) : moveFileToMissingPath(sourcePath, keptPath));
+            await (taken ? rm(sourcePath, { force: true }) : moveFileToMissingPath(sourcePath, keptPath));
             return keptPath;
         }
     }

@@ -1,10 +1,10 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     matchCanonicalTextMarkupGeometry,
     toCanonicalTextMarkupGeometry,
     toCanonicalTextMarkupRect,
 } from '@app/modules/pdf-viewer/engine/annotation-geometry/canonicalTextMarkupGeometry';
-import {MIN_MARKER_RECT_SIZE} from '@app/modules/pdf-viewer/engine/annotation-geometry/toMarkerRectFromPdfRect';
+import { MIN_MARKER_RECT_SIZE } from '@app/modules/pdf-viewer/engine/annotation-geometry/toMarkerRectFromPdfRect';
 
 const LINE_RECT = {
     left: 0.25,

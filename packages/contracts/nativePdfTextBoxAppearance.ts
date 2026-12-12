@@ -3,11 +3,11 @@ import type {
     IPdfNativeTextBoxAppearanceRequest,
     IPdfNativeTextBoxAppearanceMetadata,
 } from '@contracts/electronApiDocuments';
-import {firstUnsupportedAnnotationCharacter} from '@contracts/firstUnsupportedAnnotationCharacter';
-import {parsePdfAnnotationRef} from '@contracts/pdfAnnotationRefs';
-import {PDF_NATIVE_IDENTITY_BINDING_LIMITS} from '@contracts/nativePdfIdentityBindings';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {isRecord} from '@contracts/runtimeGuards';
+import { firstUnsupportedAnnotationCharacter } from '@contracts/firstUnsupportedAnnotationCharacter';
+import { parsePdfAnnotationRef } from '@contracts/pdfAnnotationRefs';
+import { PDF_NATIVE_IDENTITY_BINDING_LIMITS } from '@contracts/nativePdfIdentityBindings';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { isRecord } from '@contracts/runtimeGuards';
 import {
     PDF_NATIVE_MUTATION_LIMITS,
     fail,
@@ -101,7 +101,7 @@ export function normalizePdfNativeTextBoxAppearanceRequest(
         }
         return {
             textBox,
-            ...(source === undefined ? {} : {source: source.output}),
+            ...(source === undefined ? {} : { source: source.output }),
         };
     });
     if (totalBytes > PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS.totalTextBytes) {
@@ -206,7 +206,7 @@ export function normalizeTextBoxes(value: unknown, label: string, options: IPdfN
                 typeof original.sourceAnnotationId === 'string' &&
                 parsePdfAnnotationRef(original.sourceAnnotationId) !== null
             ) {
-                originalAppearance = {sourceAnnotationId: original.sourceAnnotationId};
+                originalAppearance = { sourceAnnotationId: original.sourceAnnotationId };
             } else if (
                 original.sourceAnnotationId === undefined &&
                 typeof original.recoveryData === 'string' &&
@@ -214,7 +214,7 @@ export function normalizeTextBoxes(value: unknown, label: string, options: IPdfN
                 original.recoveryData.length % 2 === 0 &&
                 /^[0-9a-f]+$/u.test(original.recoveryData)
             ) {
-                originalAppearance = {recoveryData: original.recoveryData};
+                originalAppearance = { recoveryData: original.recoveryData };
             } else {
                 fail(
                     `${label}[${index}].originalAppearance must identify one bounded recovery graph or retained source annotation`,
@@ -263,21 +263,23 @@ export function normalizeTextBoxes(value: unknown, label: string, options: IPdfN
         return {
             pageIndex: requirePageIndex(editor.pageIndex),
             stableKey,
-            ...(originalAppearance === undefined ? {} : {originalAppearance}),
-            ...(source === undefined ? {} : {source: source.output}),
-            ...(editor.annotationId === undefined ? {} : {annotationId}),
+            ...(originalAppearance === undefined ? {} : { originalAppearance }),
+            ...(source === undefined ? {} : { source: source.output }),
+            ...(editor.annotationId === undefined ? {} : { annotationId }),
             text: editor.text,
             rect,
             rotation: editor.rotation,
             fontSize: editor.fontSize,
             color,
-            ...(editor.author === undefined ? {} : {author: normalizeOptionalString(editor.author, `${label}[${index}].author`, options)}),
+            ...(editor.author === undefined
+                ? {}
+                : { author: normalizeOptionalString(editor.author, `${label}[${index}].author`, options) }),
             ...(editor.createdAt === undefined
                 ? {}
-                : {createdAt: normalizeOptionalTimestamp(editor.createdAt, `${label}[${index}].createdAt`, options)}),
+                : { createdAt: normalizeOptionalTimestamp(editor.createdAt, `${label}[${index}].createdAt`, options) }),
             ...(editor.modifiedAt === undefined
                 ? {}
-                : {modifiedAt: normalizeOptionalTimestamp(editor.modifiedAt, `${label}[${index}].modifiedAt`, options)}),
+                : { modifiedAt: normalizeOptionalTimestamp(editor.modifiedAt, `${label}[${index}].modifiedAt`, options) }),
         };
     });
 }

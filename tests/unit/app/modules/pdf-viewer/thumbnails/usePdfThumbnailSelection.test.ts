@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 
-import {describe, expect, it, onTestFinished, vi} from 'vitest';
-import {computed, createApp, defineComponent, h, shallowRef, nextTick, ref} from 'vue';
-import type {TPageSelection} from '@contracts/pageNumbers';
-import {usePdfThumbnailSelection} from '@app/modules/pdf-viewer/thumbnails/usePdfThumbnailSelection';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { computed, createApp, defineComponent, h, shallowRef, nextTick, ref } from 'vue';
+import type { TPageSelection } from '@contracts/pageNumbers';
+import { usePdfThumbnailSelection } from '@app/modules/pdf-viewer/thumbnails/usePdfThumbnailSelection';
 
 import PdfSidebarPageNumbering from '@app/modules/pdf-viewer/components/PdfSidebarPageNumbering.vue';
 import {
@@ -16,10 +16,12 @@ import {
 } from '@pdf-core/pdfPageSelection';
 
 vi.mock('@app/composables/useTypedI18n', () => ({
-    useTypedI18n: () => ({t: (key: string, params?: {range?: string; total?: number}) => `${key}${params ? JSON.stringify(params) : ''}`}),
+    useTypedI18n: () => ({
+        t: (key: string, params?: { range?: string; total?: number }) => `${key}${params ? JSON.stringify(params) : ''}`,
+    }),
 }));
 vi.mock('@app/composables/useFailureToast', () => ({
-    useFailureToast: () => ({presentNoticeToast: vi.fn()}),
+    useFailureToast: () => ({ presentNoticeToast: vi.fn() }),
 }));
 
 async function mountNumberingPanel() {
@@ -36,25 +38,25 @@ async function mountNumberingPanel() {
                         selected.value = selection;
                     },
                 }),
-                h('output', {class: 'selection-count'}, String(pageSelectionCount(selected.value))),
+                h('output', { class: 'selection-count' }, String(pageSelectionCount(selected.value))),
             ]),
     });
     app.component(
         'UCollapsible',
         defineComponent({
             setup:
-                (_props, {slots}) =>
+                (_props, { slots }) =>
                 () =>
                     h('div', slots.content?.()),
         }),
     );
-    app.component('UIcon', {render: () => h('span')});
+    app.component('UIcon', { render: () => h('span') });
     for (const name of ['UFormField', 'URadioGroup', 'USelect', 'UInputNumber']) {
         app.component(
             name,
             defineComponent({
                 setup:
-                    (_props, {slots}) =>
+                    (_props, { slots }) =>
                     () =>
                         h('div', slots.default?.()),
             }),
@@ -64,7 +66,7 @@ async function mountNumberingPanel() {
         'UButton',
         defineComponent({
             setup:
-                (_props, {attrs, slots}) =>
+                (_props, { attrs, slots }) =>
                 () =>
                     h('button', attrs, slots.default?.()),
         }),
@@ -72,10 +74,10 @@ async function mountNumberingPanel() {
     app.component(
         'UInput',
         defineComponent({
-            props: {modelValue: {type: String, default: ''}},
+            props: { modelValue: { type: String, default: '' } },
             emits: ['update:modelValue'],
             setup:
-                (props, {attrs, emit}) =>
+                (props, { attrs, emit }) =>
                 () =>
                     h('input', {
                         ...attrs,
@@ -93,15 +95,15 @@ async function mountNumberingPanel() {
     const input = host.querySelector<HTMLInputElement>('#page-label-range-input')!;
     async function type(text: string) {
         input.value = text;
-        input.dispatchEvent(new Event('input', {bubbles: true}));
+        input.dispatchEvent(new Event('input', { bubbles: true }));
         await nextTick();
     }
-    return {host, input, selected, type};
+    return { host, input, selected, type };
 }
 
 describe('page numbering selection input', () => {
     it('selects each valid draft and retains the last accepted selection during invalid input', async () => {
-        const {host, input, type} = await mountNumberingPanel();
+        const { host, input, type } = await mountNumberingPanel();
         await type('2');
         expect(input.value).toBe('2');
         expect(host.querySelector('output')?.textContent).toBe('1');
@@ -153,8 +155,8 @@ function createSelectionHarness(
         markUserInteraction: vi.fn(),
         onContextMenu,
         onGoToPage,
-        ...(options.keyboardMove === 'move' ? {onMove} : {}),
-        ...(options.keyboardMove === 'reorder' ? {onReorder} : {}),
+        ...(options.keyboardMove === 'move' ? { onMove } : {}),
+        ...(options.keyboardMove === 'reorder' ? { onReorder } : {}),
         onSelectionRefused,
         onSelectedPagesChange,
         ...(options.pageSelection === undefined
@@ -201,7 +203,7 @@ describe('usePdfThumbnailSelection', () => {
             startPage: 2,
             endPage: 100_002,
         } satisfies TPageSelection;
-        const {onContextMenu, selection} = createSelectionHarness({
+        const { onContextMenu, selection } = createSelectionHarness({
             pageSelection,
             totalPages: 1_000_000,
         });
@@ -216,7 +218,7 @@ describe('usePdfThumbnailSelection', () => {
         );
     });
     it('moves the focused selected pages with Alt+ArrowDown in the page model', () => {
-        const {onMove, selection} = createSelectionHarness({
+        const { onMove, selection } = createSelectionHarness({
             currentPage: 2,
             keyboardMove: 'move',
             pageSelection: {
@@ -226,7 +228,7 @@ describe('usePdfThumbnailSelection', () => {
             },
         });
 
-        const event = keyEvent('ArrowDown', {altKey: true});
+        const event = keyEvent('ArrowDown', { altKey: true });
         selection.handleContainerKeyDown(event);
 
         expect(event.defaultPrevented).toBe(true);
@@ -247,13 +249,13 @@ describe('usePdfThumbnailSelection', () => {
     });
 
     it('builds the legacy reorder permutation for Alt+ArrowUp', () => {
-        const {onReorder, selection} = createSelectionHarness({
+        const { onReorder, selection } = createSelectionHarness({
             currentPage: 2,
             keyboardMove: 'reorder',
             selectedPages: [2, 3],
         });
 
-        const event = keyEvent('ArrowUp', {altKey: true});
+        const event = keyEvent('ArrowUp', { altKey: true });
         selection.handleContainerKeyDown(event);
 
         expect(event.defaultPrevented).toBe(true);
@@ -261,7 +263,7 @@ describe('usePdfThumbnailSelection', () => {
     });
 
     it('starts Shift+Arrow and Shift+Click from the current remapped endpoints instead of a stale pre-remap anchor', async () => {
-        const {selection, selectedPages, selectedPageSelection, totalPages} = createSelectionHarness({
+        const { selection, selectedPages, selectedPageSelection, totalPages } = createSelectionHarness({
             totalPages: 6,
             currentPage: 1,
             selectedPages: [],
@@ -278,7 +280,7 @@ describe('usePdfThumbnailSelection', () => {
         selectedPages.value = [3];
         await nextTick();
 
-        selection.handleContainerKeyDown(keyEvent('ArrowDown', {shiftKey: true}));
+        selection.handleContainerKeyDown(keyEvent('ArrowDown', { shiftKey: true }));
         await nextTick();
         expect(selectedPageSelection.value).toEqual(createRangePageSelection(5, 3, 4));
         expect(selectedPages.value).toEqual([3, 4]);
@@ -288,7 +290,7 @@ describe('usePdfThumbnailSelection', () => {
         selectedPages.value = [1, 2];
         await nextTick();
 
-        selection.handleThumbnailClick(new MouseEvent('click', {shiftKey: true}), 5);
+        selection.handleThumbnailClick(new MouseEvent('click', { shiftKey: true }), 5);
         expect(selectedPageSelection.value).toEqual(createRangePageSelection(5, 1, 5));
         expect(selectedPages.value).toEqual([1, 2, 3, 4, 5]);
     });
@@ -298,18 +300,18 @@ describe('usePdfThumbnailSelection', () => {
             previousPageCount: 6,
             nextPageCount: 2,
             ranges: [
-                {kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 2},
-                {kind: 'delete', fromPageNumber: 3, count: 4},
+                { kind: 'retain', fromPageNumber: 1, toPageNumber: 1, count: 2 },
+                { kind: 'delete', fromPageNumber: 3, count: 4 },
             ],
         })!;
-        const {selection, selectedPageSelection, selectedPages} = createSelectionHarness({
+        const { selection, selectedPageSelection, selectedPages } = createSelectionHarness({
             totalPages: 2,
             currentPage: 2,
             selectedPages: [1, 2],
             pageSelection: remapped,
         });
 
-        selection.handleContainerKeyDown(keyEvent('ArrowUp', {shiftKey: true}));
+        selection.handleContainerKeyDown(keyEvent('ArrowUp', { shiftKey: true }));
         await nextTick();
 
         expect(selectedPageSelection.value).toEqual(createRangePageSelection(2, 1, 1));

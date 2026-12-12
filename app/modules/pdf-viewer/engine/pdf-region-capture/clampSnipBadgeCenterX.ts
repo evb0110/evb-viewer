@@ -1,4 +1,4 @@
-import {clamp} from 'es-toolkit/math';
+import { clamp } from 'es-toolkit/math';
 
 /** Space the Copied badge keeps from the overlay's edges. */
 export const SNIP_BADGE_EDGE_MARGIN_PX = 8;

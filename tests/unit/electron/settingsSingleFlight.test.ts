@@ -1,9 +1,9 @@
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {cast} from '@tests/helpers/cast';
-import {readFileSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
-import {tmpdir} from 'node:os';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cast } from '@tests/helpers/cast';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FsPromises from 'node:fs/promises';
 import type * as Os from 'node:os';
 import type * as ElectronTranslations from '@electron/te';
@@ -28,11 +28,11 @@ const mocks = vi.hoisted(() => ({
     setElectronLocale: vi.fn<typeof ElectronTranslations.setElectronLocale>(async () => undefined),
 }));
 
-vi.mock('electron', () => ({app: {getPath: () => mocks.userDataPath}}));
-vi.mock('@electron/config', () => ({config: {renderer: {trustedUrl: mocks.trustedRendererUrl}}}));
-vi.mock('@electron/menu', () => ({updateRecentFilesMenu: vi.fn()}));
-vi.mock('@electron/te', () => ({setElectronLocale: mocks.setElectronLocale}));
-vi.mock('@electron/window/registry', () => ({getAllRegisteredAppWindows: () => mocks.appWindows}));
+vi.mock('electron', () => ({ app: { getPath: () => mocks.userDataPath } }));
+vi.mock('@electron/config', () => ({ config: { renderer: { trustedUrl: mocks.trustedRendererUrl } } }));
+vi.mock('@electron/menu', () => ({ updateRecentFilesMenu: vi.fn() }));
+vi.mock('@electron/te', () => ({ setElectronLocale: mocks.setElectronLocale }));
+vi.mock('@electron/window/registry', () => ({ getAllRegisteredAppWindows: () => mocks.appWindows }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof FsPromises>();
@@ -42,7 +42,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
             if (args[0] === join(mocks.userDataPath, 'settings.json')) {
                 return mocks.readFile(...args);
             }
-            return Promise.reject(Object.assign(new Error('No such file'), {code: 'ENOENT'}));
+            return Promise.reject(Object.assign(new Error('No such file'), { code: 'ENOENT' }));
         },
     };
 });
@@ -81,7 +81,7 @@ describe('settings single-flight loading', () => {
         paths.push(mocks.userDataPath);
         await writeFile(join(mocks.userDataPath, 'settings.json'), '{}');
         mocks.readFile.mockResolvedValue('{}');
-        mocks.userInfo.mockReturnValue({username: 'electron-user'});
+        mocks.userInfo.mockReturnValue({ username: 'electron-user' });
     });
 
     afterEach(async () => {
@@ -99,7 +99,7 @@ describe('settings single-flight loading', () => {
         const foreign = createAppWindow('https://example.com/elsewhere');
         const app = createAppWindow(mocks.trustedRendererUrl);
         mocks.appWindows.push(foreign.window, app.window);
-        const {updateSettings} = await import('@electron/settings');
+        const { updateSettings } = await import('@electron/settings');
 
         await updateSettings((settings) => {
             settings.skippedUpdateVersion = '9.9.9';
@@ -107,7 +107,7 @@ describe('settings single-flight loading', () => {
         });
 
         expect(foreign.send).not.toHaveBeenCalled();
-        expect(app.send).toHaveBeenCalledWith('settings:changed', expect.objectContaining({skippedUpdateVersion: '9.9.9'}));
+        expect(app.send).toHaveBeenCalledWith('settings:changed', expect.objectContaining({ skippedUpdateVersion: '9.9.9' }));
     });
 
     it('does not send a write from a replaced profile to the windows of the new one', async () => {
@@ -136,22 +136,22 @@ describe('settings single-flight loading', () => {
     it('keeps native UI text in the current locale after an older shutdown finishes', async () => {
         const translations = await vi.importActual<typeof ElectronTranslations>('@electron/te');
         mocks.setElectronLocale.mockImplementation(translations.setElectronLocale);
-        const {updateSettings} = await import('@electron/settings');
+        const { updateSettings } = await import('@electron/settings');
         await updateSettings(() => ({
             assistantPanelEnabled: true,
             locale: 'en',
         }));
-        const {createSettingsMainBindings} = await import('@electron/features/settings/createSettingsMainBindings');
+        const { createSettingsMainBindings } = await import('@electron/features/settings/createSettingsMainBindings');
         const started = deferred<undefined>();
         const release = deferred<undefined>();
         const bindings = createSettingsMainBindings(async () => {
             started.resolve(undefined);
             await release.promise;
         });
-        const first = bindings.save({senderId: 11} as never, {assistantPanelEnabled: false});
+        const first = bindings.save({ senderId: 11 } as never, { assistantPanelEnabled: false });
         await started.promise;
         try {
-            await bindings.save({senderId: 12} as never, {locale: 'ru'});
+            await bindings.save({ senderId: 12 } as never, { locale: 'ru' });
         } finally {
             release.resolve(undefined);
         }
@@ -166,16 +166,16 @@ describe('settings single-flight loading', () => {
             authorName: 'Existing user',
         });
         await writeFile(settingsPath, originalContent);
-        const readError = Object.assign(new Error('I/O failure'), {code: 'EIO'});
+        const readError = Object.assign(new Error('I/O failure'), { code: 'EIO' });
         mocks.readFile.mockRejectedValue(readError);
-        const {consumeSettingsRecoveryNotice, loadSettings} = await import('@electron/settings');
+        const { consumeSettingsRecoveryNotice, loadSettings } = await import('@electron/settings');
 
         await expect(loadSettings()).resolves.toMatchObject({
             version: 2,
             theme: 'light',
         });
         expect(readFileSync(settingsPath, 'utf-8')).toBe(originalContent);
-        expect(consumeSettingsRecoveryNotice()).toEqual({reason: 'unreadable'});
+        expect(consumeSettingsRecoveryNotice()).toEqual({ reason: 'unreadable' });
     });
 
     it('does not let a queued update write or repopulate the cache for an old profile', async () => {
@@ -220,18 +220,18 @@ describe('settings single-flight loading', () => {
             locale: 'ru',
         });
         writeFileSync(settingsPath, stored);
-        const unreadable = Object.assign(new Error('transient I/O failure'), {code: 'EIO'});
+        const unreadable = Object.assign(new Error('transient I/O failure'), { code: 'EIO' });
         mocks.readFile.mockRejectedValueOnce(unreadable).mockRejectedValueOnce(unreadable);
         const settingsModule = await import('@electron/settings');
 
-        await expect(settingsModule.loadSettings()).resolves.toMatchObject({theme: 'light'});
+        await expect(settingsModule.loadSettings()).resolves.toMatchObject({ theme: 'light' });
         // Still unreadable: the change is refused and the file is left alone.
-        await expect(settingsModule.updateSettings(() => ({skippedUpdateVersion: '9.9.9'}))).rejects.toThrow('could not be read');
+        await expect(settingsModule.updateSettings(() => ({ skippedUpdateVersion: '9.9.9' }))).rejects.toThrow('could not be read');
         expect(readFileSync(settingsPath, 'utf-8')).toBe(stored);
 
         // Readable again: the change lands on the stored settings.
         mocks.readFile.mockResolvedValue(stored);
-        await settingsModule.updateSettings(() => ({skippedUpdateVersion: '9.9.9'}));
+        await settingsModule.updateSettings(() => ({ skippedUpdateVersion: '9.9.9' }));
         expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toMatchObject({
             theme: 'dark',
             authorName: 'Existing user',
@@ -247,18 +247,20 @@ describe('settings single-flight loading', () => {
             clientDiagnosticsPreference: 'denied',
         });
         writeFileSync(settingsPath, stored);
-        mocks.readFile.mockRejectedValue(Object.assign(new Error('transient I/O failure'), {code: 'EIO'}));
-        const {createSettingsMainBindings} = await import('@electron/features/settings/createSettingsMainBindings');
+        mocks.readFile.mockRejectedValue(Object.assign(new Error('transient I/O failure'), { code: 'EIO' }));
+        const { createSettingsMainBindings } = await import('@electron/features/settings/createSettingsMainBindings');
         const diagnostics = await import('@electron/features/diagnostics/public');
         const reporter = vi.spyOn(diagnostics, 'setMainDiagnosticsPreference').mockImplementation(() => undefined);
         const bindings = createSettingsMainBindings(async () => undefined);
 
-        await expect(bindings.save(cast({senderId: 811}), {clientDiagnosticsPreference: 'granted'})).rejects.toThrow('could not be read');
+        await expect(bindings.save(cast({ senderId: 811 }), { clientDiagnosticsPreference: 'granted' })).rejects.toThrow(
+            'could not be read',
+        );
         expect(readFileSync(settingsPath, 'utf-8')).toBe(stored);
 
         // Readable again, an unrelated change saves the stored choice with it.
         mocks.readFile.mockResolvedValue(stored);
-        await bindings.save(cast({senderId: 811}), {authorName: 'Unrelated edit'});
+        await bindings.save(cast({ senderId: 811 }), { authorName: 'Unrelated edit' });
         expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toMatchObject({
             authorName: 'Unrelated edit',
             clientDiagnosticsPreference: 'denied',

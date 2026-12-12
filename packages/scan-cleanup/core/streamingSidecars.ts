@@ -1,14 +1,14 @@
-import {createReadStream} from 'fs';
-import {copyFile, open} from 'fs/promises';
-import {join} from 'path';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS} from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
-import type {IScanCleanupTextLayerInstruction} from '@evb/scan-cleanup/core/compactManifest';
-import {ScanCleanupStreamingEvidenceError} from '@evb/scan-cleanup/core/errors';
-import {inspectScanCleanupSourceTextOmission, type IScanCleanupTextLayerPlan} from '@evb/scan-cleanup/core/sourceTextLayer';
-import type {TScanCleanupLog, TScanCleanupRunPageOps, TScanCleanupRunQpdf} from '@evb/scan-cleanup/core/types';
-import type {TScanCleanupSummary} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { createReadStream } from 'fs';
+import { copyFile, open } from 'fs/promises';
+import { join } from 'path';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS } from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
+import type { IScanCleanupTextLayerInstruction } from '@evb/scan-cleanup/core/compactManifest';
+import { ScanCleanupStreamingEvidenceError } from '@evb/scan-cleanup/core/errors';
+import { inspectScanCleanupSourceTextOmission, type IScanCleanupTextLayerPlan } from '@evb/scan-cleanup/core/sourceTextLayer';
+import type { TScanCleanupLog, TScanCleanupRunPageOps, TScanCleanupRunQpdf } from '@evb/scan-cleanup/core/types';
+import type { TScanCleanupSummary } from '@contracts/scan-cleanup/electronApiScanCleanup';
 
 type TJsonlFileHandle = Awaited<ReturnType<typeof open>>;
 
@@ -27,7 +27,7 @@ export async function appendJsonLine(handle: TJsonlFileHandle, value: unknown) {
 }
 
 export async function* readJsonLines<T>(path: string, signal?: AbortSignal): AsyncGenerator<T> {
-    const stream = createReadStream(path, {highWaterMark: 512 * 1024});
+    const stream = createReadStream(path, { highWaterMark: 512 * 1024 });
     let pending = Buffer.alloc(0);
     try {
         for await (const chunk of stream) {
@@ -97,7 +97,7 @@ async function mergeScanCleanupPdfPathSidecarUnchecked({
             const mergedPath = join(scratch, `scan-cleanup-merge-${String(level)}-${String(groupIndex)}.pdf`);
             await runQpdf(
                 qpdfBinary,
-                {command: 'assemble-pages', pages: group.map((inputPath) => ({source: 'file', inputPath})), outputPath: mergedPath},
+                { command: 'assemble-pages', pages: group.map((inputPath) => ({ source: 'file', inputPath })), outputPath: mergedPath },
                 {
                     signal,
                     commandLabel: 'qpdf(scan-cleanup:merge-bounded-batches)',
@@ -105,13 +105,13 @@ async function mergeScanCleanupPdfPathSidecarUnchecked({
                     log,
                 },
             );
-            await appendJsonLine(nextHandle, {path: mergedPath});
+            await appendJsonLine(nextHandle, { path: mergedPath });
             nextCount += 1;
             groupIndex += 1;
             group = [];
         };
         try {
-            for await (const record of readJsonLines<{path?: unknown}>(currentPath, signal)) {
+            for await (const record of readJsonLines<{ path?: unknown }>(currentPath, signal)) {
                 if (typeof record.path !== 'string' || record.path.length === 0) {
                     throw new Error('Scan cleanup batch output sidecar contains an invalid path');
                 }
@@ -136,7 +136,7 @@ async function mergeScanCleanupPdfPathSidecarUnchecked({
         level += 1;
     }
     let finalPath: string | null = null;
-    for await (const record of readJsonLines<{path?: unknown}>(currentPath, signal)) {
+    for await (const record of readJsonLines<{ path?: unknown }>(currentPath, signal)) {
         if (typeof record.path !== 'string' || record.path.length === 0) {
             throw new Error('Scan cleanup merged output sidecar contains an invalid path');
         }

@@ -4,17 +4,17 @@ import type {
     IScanCleanupPageOverride,
     TScanCleanupPageAlignment,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {ComputedRef} from 'vue';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {tryOnScopeDispose} from '@vueuse/core';
-import {isEqual} from 'es-toolkit/predicate';
+import type { ComputedRef } from 'vue';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { tryOnScopeDispose } from '@vueuse/core';
+import { isEqual } from 'es-toolkit/predicate';
 import {
     attachScanCleanupPageOverrideDefaults,
     createScanCleanupPageOverride,
     getScanCleanupPageOverride,
     setScanCleanupPageOverride,
 } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {DEFAULT_SCAN_CLEANUP_DOCUMENT_OUTPUT_MODE} from '@app/utils/browserScanCleanupPreferences';
+import { DEFAULT_SCAN_CLEANUP_DOCUMENT_OUTPUT_MODE } from '@app/utils/browserScanCleanupPreferences';
 import {
     cloneScanCleanupPreferenceValue,
     isScanCleanupSourceSha256,
@@ -33,18 +33,18 @@ import {
     saveScanCleanupDocumentPreferencesInStore,
     scheduleScanCleanupDocumentPreferencesInStore,
 } from '@app/modules/scan-cleanup/runtime/scanCleanupPreferencesStore';
-import type {IScanCleanupDocumentSettingsSnapshot} from '@app/modules/scan-cleanup/runtime/scanCleanupPreferencesStore';
+import type { IScanCleanupDocumentSettingsSnapshot } from '@app/modules/scan-cleanup/runtime/scanCleanupPreferencesStore';
 import {
     resolveScanCleanupMarginPatch,
     scanCleanupMarginsUniform,
     type TScanCleanupMarginTarget,
 } from '@app/modules/scan-cleanup/runtime/updateScanCleanupMargins';
-import {isDesktopPlatformActive} from '@app/utils/platform';
-import {scanCleanupSourceIdentityKey} from '@app/modules/scan-cleanup/composables/useScanCleanupSourceSha256';
-import {captureFailureForPresentation} from '@app/utils/failureReporter';
-import {workspaceCommandSinkKey} from '@app/types/workspaceCommand';
-import type {IFailurePresentation} from '@app/composables/useFailureToast';
-import {getFailureReceipt} from '@contracts/diagnostics/failureReceipt';
+import { isDesktopPlatformActive } from '@app/utils/platform';
+import { scanCleanupSourceIdentityKey } from '@app/modules/scan-cleanup/composables/useScanCleanupSourceSha256';
+import { captureFailureForPresentation } from '@app/utils/failureReporter';
+import { workspaceCommandSinkKey } from '@app/types/workspaceCommand';
+import type { IFailurePresentation } from '@app/composables/useFailureToast';
+import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 
 interface IUseScanCleanupDocumentSettingsOptions {
     documentLifecycleKey: ComputedRef<string | null>;
@@ -98,7 +98,7 @@ const alignmentLabels = {
 } as const satisfies Record<TScanCleanupPageAlignment, string>;
 
 export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentSettingsOptions) => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const sourceSha256 = options.sourceSha256 ?? computed(() => null);
     const legacyDocumentKey = options.legacyDocumentKey ?? options.preferenceDocumentKey ?? computed(() => null);
     const documentRevision = options.documentRevision ?? options.documentLifecycleKey;
@@ -176,7 +176,7 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
         crop: toRef(preferences, 'crop'),
         matchPageSize: toRef(preferences, 'matchPageSize'),
         pageAlignment: toRef(preferences, 'pageAlignment'),
-        marginsMm: {...preferences.marginsMm},
+        marginsMm: { ...preferences.marginsMm },
         despeckleLevel: toRef(preferences, 'despeckleLevel'),
         autoDewarp: toRef(preferences, 'autoDewarp'),
         autoDewarpDepth: toRef(preferences, 'autoDewarpDepth'),
@@ -289,7 +289,7 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
                 continue;
             }
             documentIntents.add(field);
-            Object.assign(patch, {[field]: after[field]});
+            Object.assign(patch, { [field]: after[field] });
         }
         if (Object.keys(patch).length > 0) {
             scheduleDocumentPersistence(patch);
@@ -303,7 +303,7 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
         editDocumentSettings(Object.keys(values.pageOverrides), () => {
             Object.assign(values.marginsMm, patch);
             if (values.pageOverrideDefaults?.marginsMm !== undefined) {
-                const {marginsMm: _marginsMm, ...withoutMargins} = values.pageOverrideDefaults;
+                const { marginsMm: _marginsMm, ...withoutMargins } = values.pageOverrideDefaults;
                 values.pageOverrideDefaults = createScanCleanupPageOverride(withoutMargins);
                 attachScanCleanupPageOverrideDefaults(values.pageOverrides, values.pageOverrideDefaults, values.marginsMm);
             }
@@ -348,7 +348,7 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
         const failure = getFailureReceipt(cause);
         documentSettingsLoadFailure.value = {
             ...(failure
-                ? {failure}
+                ? { failure }
                 : captureFailureForPresentation({
                       code: 'RENDERER_SCAN_CLEANUP_OPERATION_FAILED',
                       local: {
@@ -587,7 +587,7 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
                 rereadStoredSettings();
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
 
     return {

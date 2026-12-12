@@ -1,16 +1,16 @@
-import {stat} from 'fs/promises';
-import type {ICropMargins, IPageGeometry} from '@contracts/shared';
-import {normalizeCropMargins} from '@contracts/shared';
-import type {TDesktopPageOpsMutations} from '@contracts/desktopPdfPageOps';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {measureElectronPerfAsync} from '@electron/utils/measureElectronPerfAsync';
-import {getErrorMessage} from '@electron/utils/error';
-import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {mainJobBroker, type IJobBrokerRunContext} from '@electron/resources/jobBroker';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/main/resolveNativePageOpsPath';
-import {PdfPageOpsCapabilityError, type TPdfPageOpsCapabilityErrorCode} from '@contracts/pageOpsErrors';
+import { stat } from 'fs/promises';
+import type { ICropMargins, IPageGeometry } from '@contracts/shared';
+import { normalizeCropMargins } from '@contracts/shared';
+import type { TDesktopPageOpsMutations } from '@contracts/desktopPdfPageOps';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { measureElectronPerfAsync } from '@electron/utils/measureElectronPerfAsync';
+import { getErrorMessage } from '@electron/utils/error';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
+import { mainJobBroker, type IJobBrokerRunContext } from '@electron/resources/jobBroker';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/main/resolveNativePageOpsPath';
+import { PdfPageOpsCapabilityError, type TPdfPageOpsCapabilityErrorCode } from '@contracts/pageOpsErrors';
 
 const PAGE_GEOMETRY_NATIVE_TIMEOUT_MS = 2 * 60 * 1000;
 const PAGE_GEOMETRY_MAX_OUTPUT_BYTES = 64 * 1024;
@@ -44,7 +44,7 @@ function runBrokeredCropTask(
                 nativeProcesses: 1,
                 ioWeight: 3,
             },
-            ...(signal ? {signal} : {}),
+            ...(signal ? { signal } : {}),
         },
         (brokerRun) =>
             measureElectronPerfAsync(`page-ops:${type}`, () => work(brokerRun), {
@@ -94,7 +94,7 @@ async function appendPageCropMutations(
         throw new PdfPageOpsCapabilityError(
             'native-unavailable',
             `Native page operation ${operation} is unavailable because evb-pdf-page-ops was not found`,
-            {operation},
+            { operation },
         );
     }
 
@@ -112,8 +112,8 @@ async function appendPageCropMutations(
             {
                 timeoutMs: PAGE_GEOMETRY_NATIVE_TIMEOUT_MS,
                 commandLabel: `evb-pdf-page-ops(${operation})`,
-                ...(options.signal ? {signal: options.signal} : {}),
-                ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
+                ...(options.signal ? { signal: options.signal } : {}),
+                ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
             },
         );
         const outputStat = await stat(pdfPath);
@@ -157,11 +157,11 @@ export async function cropPages(
                     bottom: normalizedMargins.bottom,
                     left: normalizedMargins.left,
                     right: normalizedMargins.right,
-                    ...(normalizedMargins.physical ? {physical: true} : {}),
+                    ...(normalizedMargins.physical ? { physical: true } : {}),
                 })),
             },
             {
-                ...(signal ? {signal} : {}),
+                ...(signal ? { signal } : {}),
                 brokerRun,
             },
         ),
@@ -177,7 +177,7 @@ export async function removeCropFromPages(workingCopyPath: string, pages: number
                 pageCropRemovals: pages.map((page) => requirePageIndex(page - 1)),
             },
             {
-                ...(signal ? {signal} : {}),
+                ...(signal ? { signal } : {}),
                 brokerRun,
             },
         ),
@@ -196,19 +196,19 @@ export async function getPageGeometry(
         throw new PdfPageOpsCapabilityError(
             'native-unavailable',
             'Native page geometry is unavailable because evb-pdf-page-ops was not found',
-            {operation: 'get-page-geometry'},
+            { operation: 'get-page-geometry' },
         );
     }
 
     try {
         const result = await runDesktopPageOpsWasm(
             binaryPath,
-            {kind: 'pageGeometry', inputPath: workingCopyPath, pageNumber},
+            { kind: 'pageGeometry', inputPath: workingCopyPath, pageNumber },
             {
                 timeoutMs: PAGE_GEOMETRY_NATIVE_TIMEOUT_MS,
                 maxResponseBytes: PAGE_GEOMETRY_MAX_OUTPUT_BYTES,
                 commandLabel: 'evb-pdf-page-ops(page-geometry)',
-                ...(signal ? {signal} : {}),
+                ...(signal ? { signal } : {}),
             },
         );
         throwIfAborted(signal);

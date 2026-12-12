@@ -1,6 +1,6 @@
-import type {TDocumentRef} from '@contracts/documentRef';
-import {assertDocumentAllocationSize} from '@contracts/electronApiDocuments';
-import {getDocumentFilesCapability} from '@app/utils/platformDocuments';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { assertDocumentAllocationSize } from '@contracts/electronApiDocuments';
+import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
 
 const DEFAULT_DOCUMENT_READ_CHUNK_BYTES = 4 * 1024 * 1024;
 

@@ -1,6 +1,6 @@
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import type {IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes';
-import type {TDocumentRef} from '@contracts/documentRef';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import type { IPdfAnnotationParseResult } from '@contracts/pdfAnnotationParseTypes';
+import type { TDocumentRef } from '@contracts/documentRef';
 
 interface IPdfOriginalAnnotationSource {
     readonly ref: TDocumentRef;

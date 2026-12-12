@@ -1,5 +1,5 @@
-import type {InjectionKey} from 'vue';
-import type {TDocumentInstanceId} from '@contracts/documentInstanceId';
+import type { InjectionKey } from 'vue';
+import type { TDocumentInstanceId } from '@contracts/documentInstanceId';
 import {
     describeTabDocument,
     type IWorkspaceDocumentController,
@@ -22,7 +22,7 @@ interface IDirtyTabCloseTarget {
 }
 
 export const useDirtyTabCloseDialog = (deps: IUseDirtyTabCloseDialogDeps) => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const dirtyTabCloseDialogOpen = ref(false);
     const dirtyTabCloseTargetId = ref<string | null>(null);
     const dirtyTabCloseTarget = ref<IDirtyTabCloseTarget | null>(null);

@@ -1,4 +1,4 @@
-import {MAX_BUFFER_BYTES} from '@contracts/browserPageOpsWasm.generated';
+import { MAX_BUFFER_BYTES } from '@contracts/browserPageOpsWasm.generated';
 
 /**
  * Whole-input WASM transport ceilings; range-based viewing does not use them.

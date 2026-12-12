@@ -1,32 +1,32 @@
-import {execFile} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {existsSync} from 'node:fs';
-import {mkdir, mkdtemp, open, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {promisify} from 'node:util';
-import {decode as decodePng} from 'fast-png';
-import {PDFDocument, PDFName, PDFNumber, PDFRawStream} from 'pdf-lib';
-import {afterAll, afterEach, beforeAll, describe, expect, it} from 'vitest';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import {resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsHost';
-import {createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest, loadPdfPageOpsWasmModule} from '@node-runtime/pdfPageOpsWasmRunner';
-import {detectSourceDpiDetails} from '@evb/scan-cleanup/core/sourceDpiDetection';
-import {reduceScanCleanupRasterRows, toScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/sourceRasterFacts';
-import {extractPdfMrcLayersBatch} from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
-import {createPdfJobDecryptScope, detectSourceDpiDetails as detectElectronSourceDpiDetails} from '@electron/pdf/sourceDpiDetection';
-import {createPdfDerivedView, PdfDerivedViewError} from '@electron/pdf/pdfDerivedView';
-import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {resolveOcrPipelinePaths} from '@electron/features/ocr/main/paths';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {resolveScanCleanupCompactSourceBudget} from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
-import {scalePdfSourceDpiForUserUnit} from '@pdf-core/popplerPageGeometry';
-import {resolveExternalPdfOracle} from '../../helpers/externalPdfOracle';
-import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {TScanCleanupRunCommand, TScanCleanupRunPageOps} from '@evb/scan-cleanup/core/types';
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import {pageOpsPort} from '@tests/helpers/scanCleanupTestPorts';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { decode as decodePng } from 'fast-png';
+import { PDFDocument, PDFName, PDFNumber, PDFRawStream } from 'pdf-lib';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import { resolvePdfPageOpsWasmPath } from '@node-runtime/pdfPageOpsHost';
+import { createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest, loadPdfPageOpsWasmModule } from '@node-runtime/pdfPageOpsWasmRunner';
+import { detectSourceDpiDetails } from '@evb/scan-cleanup/core/sourceDpiDetection';
+import { reduceScanCleanupRasterRows, toScanCleanupPageRasterSource } from '@evb/scan-cleanup/core/sourceRasterFacts';
+import { extractPdfMrcLayersBatch } from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
+import { createPdfJobDecryptScope, detectSourceDpiDetails as detectElectronSourceDpiDetails } from '@electron/pdf/sourceDpiDetection';
+import { createPdfDerivedView, PdfDerivedViewError } from '@electron/pdf/pdfDerivedView';
+import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { resolveOcrPipelinePaths } from '@electron/features/ocr/main/paths';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { resolveScanCleanupCompactSourceBudget } from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
+import { scalePdfSourceDpiForUserUnit } from '@pdf-core/popplerPageGeometry';
+import { resolveExternalPdfOracle } from '../../helpers/externalPdfOracle';
+import type { IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { TScanCleanupRunCommand, TScanCleanupRunPageOps } from '@evb/scan-cleanup/core/types';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import { pageOpsPort } from '@tests/helpers/scanCleanupTestPorts';
 
 const execFileAsync = promisify(execFile);
 
@@ -105,13 +105,13 @@ async function wrapJp2FilesIntoPdf(jp2Paths: readonly string[], outputPath: stri
                 jp2Bytes,
             ),
         );
-        page.node.set(PDFName.of('Resources'), wrapper.context.obj({XObject: wrapper.context.obj({Im: imgRef})}));
+        page.node.set(PDFName.of('Resources'), wrapper.context.obj({ XObject: wrapper.context.obj({ Im: imgRef }) }));
         page.node.set(
             PDFName.of('Contents'),
             wrapper.context.register(wrapper.context.stream(`q ${String(widthPx)} 0 0 ${String(heightPx)} 0 0 cm /Im Do Q\n`)),
         );
     }
-    await writeFile(outputPath, await wrapper.save({useObjectStreams: false}));
+    await writeFile(outputPath, await wrapper.save({ useObjectStreams: false }));
 }
 
 function parseBinaryPpm(bytes: Uint8Array) {
@@ -161,7 +161,7 @@ async function createScratchDir() {
 }
 
 afterEach(async () => {
-    await Promise.all(scratchDirs.splice(0).map((dir) => rm(dir, {recursive: true, force: true})));
+    await Promise.all(scratchDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
 function sha256Hex(bytes: Uint8Array) {
@@ -177,8 +177,8 @@ function createDirectPageOps(wasmRunner: ReturnType<typeof createPdfPageOpsWasmR
 }
 
 /** The receipt a Scan Cleanup write resolves with, and the kept partial when the request asked for one. */
-function receiptOf(result: {report: Readonly<Record<string, unknown>>; partialPath?: string}) {
-    return {...result.report, ...(result.partialPath === undefined ? {} : {partialPath: result.partialPath})};
+function receiptOf(result: { report: Readonly<Record<string, unknown>>; partialPath?: string }) {
+    return { ...result.report, ...(result.partialPath === undefined ? {} : { partialPath: result.partialPath }) };
 }
 
 /** Minimal valid JP2 (JPEG 2000) codestream header bytes (1x1 grayscale) so Poppler pdfimages -list / -all accepts it. */
@@ -218,7 +218,7 @@ function addMrcPageToDocument(
     const heightPt = options.heightPt ?? 432;
     const [bgW, bgH] = options.bgPx ?? [400, 600];
     const [fgW, fgH] = options.fgPx ?? [1200, 1800];
-    const {context} = doc;
+    const { context } = doc;
     const page = doc.addPage([widthPt, heightPt]);
     if (options.userUnit !== undefined) {
         page.node.set(PDFName.of('UserUnit'), PDFNumber.of(options.userUnit));
@@ -233,11 +233,11 @@ function addMrcPageToDocument(
         ColorSpace: PDFName.of('DeviceGray'),
         BitsPerComponent: PDFNumber.of(1),
         Filter: PDFName.of('JBIG2Decode'),
-        ...(options.decode ? {Decode: options.decode} : {}),
+        ...(options.decode ? { Decode: options.decode } : {}),
     });
     if (options.jbig2Globals) {
         const globalsRef = context.register(PDFRawStream.of(context.obj({}), Buffer.from('GLOBALS')));
-        maskDict.set(PDFName.of('DecodeParms'), context.obj({JBIG2Globals: globalsRef}));
+        maskDict.set(PDFName.of('DecodeParms'), context.obj({ JBIG2Globals: globalsRef }));
     }
     const maskRef = context.register(PDFRawStream.of(maskDict, maskPayload));
 
@@ -302,7 +302,7 @@ function addMrcPageToDocument(
 }
 
 function addPlainImagePage(doc: PDFDocument, widthPt: number, heightPt: number, pxW: number, pxH: number, userUnit?: number) {
-    const {context} = doc;
+    const { context } = doc;
     const page = doc.addPage([widthPt, heightPt]);
     if (userUnit !== undefined) {
         page.node.set(PDFName.of('UserUnit'), PDFNumber.of(userUnit));
@@ -320,7 +320,7 @@ function addPlainImagePage(doc: PDFDocument, widthPt: number, heightPt: number, 
             Buffer.alloc(pxW * pxH),
         ),
     );
-    page.node.set(PDFName.of('Resources'), context.obj({XObject: context.obj({Im: imgRef})}));
+    page.node.set(PDFName.of('Resources'), context.obj({ XObject: context.obj({ Im: imgRef }) }));
     page.node.set(PDFName.of('Contents'), context.register(context.stream(`q ${widthPt} 0 0 ${heightPt} 0 0 cm /Im Do Q\n`)));
 }
 
@@ -330,7 +330,7 @@ function makeAutoScanCleanupOptions(): IScanCleanupOptions {
         binarization: 'auto',
         matchPageSize: false,
         cropContent: true,
-        marginsMm: {top: 10, right: 10, bottom: 10, left: 10},
+        marginsMm: { top: 10, right: 10, bottom: 10, left: 10 },
         dewarp: false,
         deskew: true,
         splitPages: 'auto',
@@ -347,7 +347,7 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
         const wasmRunner = createPdfPageOpsWasmRunner(wasmModule);
 
         const doc = await PDFDocument.create();
-        const {context} = doc;
+        const { context } = doc;
 
         // Page 1: non-unit UserUnit (2.5) with 600x900 image painted on 144x216 pt -> raw 300 ppi, physical 120 ppi.
         addPlainImagePage(doc, 144, 216, 600, 900, 2.5);
@@ -372,7 +372,7 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
                 Type: 'XObject',
                 Subtype: 'Form',
                 BBox: [0, 0, 1, 1],
-                Resources: {XObject: {InnerIm: formImgRef}},
+                Resources: { XObject: { InnerIm: formImgRef } },
             }),
         );
         const outerFormRef = context.register(
@@ -381,7 +381,7 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
                 Subtype: 'Form',
                 BBox: [0, 0, 1, 1],
                 Matrix: [2, 0, 0, 2, 0, 0],
-                Resources: {XObject: {InnerForm: innerFormRef}},
+                Resources: { XObject: { InnerForm: innerFormRef } },
             }),
         );
         const unusedRef = context.register(
@@ -415,7 +415,7 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
                 Type: 'XObject',
                 Subtype: 'Form',
                 BBox: [0, 0, 1, 1],
-                Resources: {XObject: {Stamp: annotImgRef}},
+                Resources: { XObject: { Stamp: annotImgRef } },
             }),
         );
         const hiddenAnnotImgRef = context.register(
@@ -436,7 +436,7 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
                 Type: 'XObject',
                 Subtype: 'Form',
                 BBox: [0, 0, 1, 1],
-                Resources: {XObject: {Hidden: hiddenAnnotImgRef}},
+                Resources: { XObject: { Hidden: hiddenAnnotImgRef } },
             }),
         );
         page2.node.set(
@@ -467,14 +467,14 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
                     Type: PDFName.of('Annot'),
                     Subtype: PDFName.of('Stamp'),
                     Rect: [0, 0, 72, 72],
-                    AP: context.obj({N: visibleApRef}),
+                    AP: context.obj({ N: visibleApRef }),
                 }),
                 context.obj({
                     Type: PDFName.of('Annot'),
                     Subtype: PDFName.of('Stamp'),
                     F: PDFNumber.of(2), // Hidden
                     Rect: [0, 0, 72, 72],
-                    AP: context.obj({N: hiddenApRef}),
+                    AP: context.obj({ N: hiddenApRef }),
                 }),
             ]),
         );
@@ -484,7 +484,7 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
         page3.node.set(PDFName.of('Contents'), context.register(context.stream('0 0 100 100 re f\n')));
 
         const pdfPath = join(scratch, 'complex-parity.pdf');
-        await writeFile(pdfPath, await doc.save({useObjectStreams: false}));
+        await writeFile(pdfPath, await doc.save({ useObjectStreams: false }));
 
         const i1Calls: TDesktopPageOpsRequest[] = [];
         const i1Runner = createDirectPageOps(wasmRunner, i1Calls);
@@ -496,13 +496,13 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
             true,
         );
         expect(i1Result.documentDpi).toBe(300);
-        expect(await i1Result.getPageRaster(1)).toEqual({dpi: 300, width: 600, height: 900});
+        expect(await i1Result.getPageRaster(1)).toEqual({ dpi: 300, width: 600, height: 900 });
         expect(scalePdfSourceDpiForUserUnit((await i1Result.getPageRaster(1))!.dpi, 2.5)).toBe(120);
-        expect(await i1Result.getPageRaster(2)).toEqual({dpi: 100, width: 400, height: 400});
+        expect(await i1Result.getPageRaster(2)).toEqual({ dpi: 100, width: 400, height: 400 });
         expect(await i1Result.getPageRaster(3)).toBeUndefined();
         expect(i1Result.compactLayeredPageCountComplete).toBe(true);
 
-        const {stdout: oracleStdout} = await execFileAsync(ORACLE_PDFIMAGES, ['-list', pdfPath]);
+        const { stdout: oracleStdout } = await execFileAsync(ORACLE_PDFIMAGES, ['-list', pdfPath]);
         const oracleResult = parseExternalPdfImagesListOutput(oracleStdout);
         expect(i1Result.documentDpi).toBe(oracleResult.documentDpi);
         for (const pageNumber of [1, 2, 3]) {
@@ -518,19 +518,19 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
         const options = makeAutoScanCleanupOptions();
 
         for (const scenario of [
-            {name: 'below-half', compactPages: 1, totalPages: 3, expectBudget: false},
-            {name: 'at-half', compactPages: 2, totalPages: 4, expectBudget: true},
-            {name: 'above-half', compactPages: 3, totalPages: 4, expectBudget: true},
+            { name: 'below-half', compactPages: 1, totalPages: 3, expectBudget: false },
+            { name: 'at-half', compactPages: 2, totalPages: 4, expectBudget: true },
+            { name: 'above-half', compactPages: 3, totalPages: 4, expectBudget: true },
         ]) {
             const doc = await PDFDocument.create();
             for (let page = 1; page <= scenario.totalPages; page += 1) {
                 if (page <= scenario.compactPages) {
-                    addMrcPageToDocument(doc, {tag: `${scenario.name}-p${String(page)}`});
+                    addMrcPageToDocument(doc, { tag: `${scenario.name}-p${String(page)}` });
                 } else {
                     addPlainImagePage(doc, 288, 432, 1200, 1800);
                 }
             }
-            const pdfBytes = await doc.save({useObjectStreams: false});
+            const pdfBytes = await doc.save({ useObjectStreams: false });
             const pdfPath = join(scratch, `majority-${scenario.name}.pdf`);
             await writeFile(pdfPath, pdfBytes);
 
@@ -545,13 +545,13 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
             const i1Budget = resolveScanCleanupCompactSourceBudget({
                 documentPageCount: scenario.totalPages,
                 options,
-                ...(i1Result.compactLayeredPageCount === undefined ? {} : {compactLayeredPageCount: i1Result.compactLayeredPageCount}),
+                ...(i1Result.compactLayeredPageCount === undefined ? {} : { compactLayeredPageCount: i1Result.compactLayeredPageCount }),
                 partialRun: false,
                 sourceBytes: pdfBytes.byteLength,
             });
             expect(i1Budget !== null).toBe(scenario.expectBudget);
 
-            const {stdout: oracleStdout} = await execFileAsync(ORACLE_PDFIMAGES, ['-list', pdfPath]);
+            const { stdout: oracleStdout } = await execFileAsync(ORACLE_PDFIMAGES, ['-list', pdfPath]);
             const oracleResult = parseExternalPdfImagesListOutput(oracleStdout);
             expect(i1Result.compactLayeredPageCount).toBe(oracleResult.compactLayeredPageCount);
             expect(i1Result.documentDpi).toBe(oracleResult.documentDpi);
@@ -587,12 +587,12 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
             bgPayload: REAL_JP2_16X24_BG2,
         });
         // Page 3 has JBIG2Globals -> must be rejected cleanly by I2.
-        addMrcPageToDocument(doc, {tag: 'P3-GLOBALS', jbig2Globals: true});
+        addMrcPageToDocument(doc, { tag: 'P3-GLOBALS', jbig2Globals: true });
         // Page 4 has transport-wrapped Flate+JPX foreground -> must be rejected cleanly by I2.
-        addMrcPageToDocument(doc, {tag: 'P4-WRAPPED', transportWrapFg: true});
+        addMrcPageToDocument(doc, { tag: 'P4-WRAPPED', transportWrapFg: true });
 
         const pdfPath = join(scratch, 'mrc-batch.pdf');
-        await writeFile(pdfPath, await doc.save({useObjectStreams: false}));
+        await writeFile(pdfPath, await doc.save({ useObjectStreams: false }));
 
         const targets = [1, 2, 3, 4].map((pageNumber) => ({
             pageNumber,
@@ -602,9 +602,9 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
         }));
 
         const extractedBgInputs: string[] = [];
-        const calls: Array<{command: string; args: string[]}> = [];
+        const calls: Array<{ command: string; args: string[] }> = [];
         const runCommand: TScanCleanupRunCommand = async (command, args) => {
-            calls.push({command, args: [...args]});
+            calls.push({ command, args: [...args] });
             if (command === '/combine') {
                 const dashDash = args.indexOf('--');
                 extractedBgInputs.push(...args.slice(dashDash + 1));
@@ -613,7 +613,7 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
                 expect(sha256Hex(await readFile(extractedBgInputs[1]!))).toBe(sha256Hex(page2Payloads.bgPayload));
                 const outputIndex = args.indexOf('--output');
                 await wrapJp2FilesIntoPdf(extractedBgInputs, args[outputIndex + 1]!, 16, 24);
-                return {stdout: '', stderr: '', exitCode: 0};
+                return { stdout: '', stderr: '', exitCode: 0 };
             }
             throw new Error(`Unexpected command invoked: ${command}`);
         };
@@ -650,8 +650,8 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
         // Verify real pdftoppm decoded 16x24 RGB background PPM dimensions and pixels!
         const parsedBg1 = parseBinaryPpm(i2Bg1);
         const parsedBg2 = parseBinaryPpm(i2Bg2);
-        expect(parsedBg1).toMatchObject({magic: 'P6', width: 16, height: 24, maxVal: 255});
-        expect(parsedBg2).toMatchObject({magic: 'P6', width: 16, height: 24, maxVal: 255});
+        expect(parsedBg1).toMatchObject({ magic: 'P6', width: 16, height: 24, maxVal: 255 });
+        expect(parsedBg2).toMatchObject({ magic: 'P6', width: 16, height: 24, maxVal: 255 });
         expect(parsedBg1.pixels.byteLength).toBe(16 * 24 * 3);
         expect(parsedBg2.pixels.byteLength).toBe(16 * 24 * 3);
         // Page 1 is warm red-orange (R >> B), page 2 is cool teal-blue (B >> R).
@@ -691,7 +691,7 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
         const wasmRunner = createPdfPageOpsWasmRunner(wasmModule);
 
         const doc = await PDFDocument.create();
-        const {context} = doc;
+        const { context } = doc;
         // Page 1: JPX image with /SMaskInData 1 -> I1 marks page 1 incomplete.
         const page1 = doc.addPage([288, 432]);
         const jpxRef = context.register(
@@ -709,13 +709,13 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
                 makeSyntheticJpxPayload('SMASKINDATA'),
             ),
         );
-        page1.node.set(PDFName.of('Resources'), context.obj({XObject: context.obj({Im: jpxRef})}));
+        page1.node.set(PDFName.of('Resources'), context.obj({ XObject: context.obj({ Im: jpxRef }) }));
         page1.node.set(PDFName.of('Contents'), context.register(context.stream('q 288 0 0 432 0 0 cm /Im Do Q\n')));
         // Page 2: normal complete page.
         addPlainImagePage(doc, 288, 432, 1200, 1800);
 
         const pdfPath = join(scratch, 'incomplete-smaskindata.pdf');
-        await writeFile(pdfPath, await doc.save({useObjectStreams: false}));
+        await writeFile(pdfPath, await doc.save({ useObjectStreams: false }));
 
         const calls: TDesktopPageOpsRequest[] = [];
         const runner = createDirectPageOps(wasmRunner, calls);
@@ -725,7 +725,7 @@ describe('W05 range-backed pdfimages replacement (I1 inventory + I2 raw MRC extr
         expect(calls.every((request) => request.kind === 'inspectScanCleanupPdf' || request.kind === 'closeScanCleanupSession')).toBe(true);
         expect(partial.compactLayeredPageCountComplete).toBe(false);
         expect(await partial.getPageRaster(1)).toBeUndefined();
-        expect(await partial.getPageRaster(2)).toEqual({dpi: 300, width: 1200, height: 1800});
+        expect(await partial.getPageRaster(2)).toEqual({ dpi: 300, width: 1200, height: 1800 });
     });
 });
 
@@ -824,7 +824,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
                 expectedYPpi: 2,
                 expectedExactYPpi: 1.8,
             },
-            {id: 'group-empty', cmd: 'q /S gs Q', expectedCount: 1, expectedXPpi: 2, expectedYPpi: 2, expectedExactYPpi: 1.8},
+            { id: 'group-empty', cmd: 'q /S gs Q', expectedCount: 1, expectedXPpi: 2, expectedYPpi: 2, expectedExactYPpi: 1.8 },
             {
                 id: 'group-twice',
                 cmd: 'q /S gs 0 0 10 10 re f 20 0 10 10 re f Q',
@@ -833,7 +833,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
                 expectedYPpi: 2,
                 expectedExactYPpi: 1.8,
             },
-            {id: 'group-repeat', cmd: 'q /S gs /S gs Q', expectedCount: 2, expectedXPpi: 2, expectedYPpi: 2, expectedExactYPpi: 1.8},
+            { id: 'group-repeat', cmd: 'q /S gs /S gs Q', expectedCount: 2, expectedXPpi: 2, expectedYPpi: 2, expectedExactYPpi: 1.8 },
             {
                 id: 'group-scaled',
                 cmd: 'q 2 0 0 2 0 0 cm /S gs Q',
@@ -860,7 +860,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
             const inspected = executeDesktopPageOpsRequest(wasmRunner, {
                 kind: 'inspectScanCleanupPdf',
                 inputPath: pdfPath,
-                selector: {kind: 'pages', pages: [1]},
+                selector: { kind: 'pages', pages: [1] },
             }) as unknown as {
                 pages: Array<{
                     rasterInventoryComplete: boolean;
@@ -890,7 +890,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
             }
 
             {
-                const {stdout} = await execFileAsync(ORACLE_PDFIMAGES, ['-list', pdfPath]);
+                const { stdout } = await execFileAsync(ORACLE_PDFIMAGES, ['-list', pdfPath]);
                 const dataLines = stdout
                     .trim()
                     .split('\n')
@@ -914,12 +914,12 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         const wasmRunner = createPdfPageOpsWasmRunner(wasmModule);
 
         const imgHeader = '/Type /XObject /Subtype /Image /Width 16 /Height 24';
-        const expectedDefaultPacked = Buffer.from(Array.from({length: 24}, (_, y) => (y % 2 === 0 ? [0x55, 0xaa] : [0xaa, 0x55])).flat());
+        const expectedDefaultPacked = Buffer.from(Array.from({ length: 24 }, (_, y) => (y % 2 === 0 ? [0x55, 0xaa] : [0xaa, 0x55])).flat());
         const expectedInvertedPacked = Buffer.from(expectedDefaultPacked.map((b) => ~b & 0xff));
 
         for (const variant of [
-            {name: 'std', decode: '[0 1]', expectedPacked: expectedDefaultPacked, expectedSourcePol: 'default'},
-            {name: 'inv', decode: '[1 0]', expectedPacked: expectedInvertedPacked, expectedSourcePol: 'inverted'},
+            { name: 'std', decode: '[0 1]', expectedPacked: expectedDefaultPacked, expectedSourcePol: 'default' },
+            { name: 'inv', decode: '[1 0]', expectedPacked: expectedInvertedPacked, expectedSourcePol: 'inverted' },
         ]) {
             const pdfBytes = buildRawPdfFromObjects([
                 '<< /Type /Catalog /Pages 2 0 R >>',
@@ -961,7 +961,14 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
                     partialPath: string;
                     targetPath: string;
                 };
-                foreground: {widthPx: number; heightPx: number; byteLength: number; path: string; partialPath: string; targetPath: string};
+                foreground: {
+                    widthPx: number;
+                    heightPx: number;
+                    byteLength: number;
+                    path: string;
+                    partialPath: string;
+                    targetPath: string;
+                };
                 selectionMask: {
                     widthPx: number;
                     heightPx: number;
@@ -1027,7 +1034,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         // S1 regression: existing destination file is NEVER overwritten or deleted when a sibling output target is invalid (EISDIR),
         // nor when extraction succeeds into private exclusive partial files.
         const s1Dir = join(scratch, 's1-tuple-safety');
-        await mkdir(s1Dir, {recursive: true});
+        await mkdir(s1Dir, { recursive: true });
         const existingBgPath = join(s1Dir, 'bg.png');
         const invalidFgDirPath = join(s1Dir, 'fg-is-a-dir.jp2');
         const maskPath = join(s1Dir, 'mask.png');
@@ -1061,9 +1068,9 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         });
         const okReceipt = receiptOf(okRes) as unknown as {
             status: string;
-            background: {partialPath: string};
-            foreground: {partialPath: string};
-            selectionMask: {partialPath: string};
+            background: { partialPath: string };
+            foreground: { partialPath: string };
+            selectionMask: { partialPath: string };
         };
         expect(okReceipt.status).toBe('extracted');
         expect(await readFile(existingBgPath, 'utf8')).toBe('existing-destination-sentinel');
@@ -1081,16 +1088,16 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         const wasmRunner = createPdfPageOpsWasmRunner(wasmModule);
 
         const doc = await PDFDocument.create();
-        const {context} = doc;
+        const { context } = doc;
         const globalsRef = context.register(PDFRawStream.of(context.obj({}), REAL_SHARED_JBIG2_GLOBALS));
 
-        const pagesMeta: Array<{pageNumber: number; maskObjNum: number; fgObjNum: number; maskLen: number}> = [];
+        const pagesMeta: Array<{ pageNumber: number; maskObjNum: number; fgObjNum: number; maskLen: number }> = [];
         for (const spec of [
-            {pageNumber: 1, maskBytes: REAL_SHARED_JBIG2_PAGE1, decode: [0, 1], arrayParms: false},
-            {pageNumber: 2, maskBytes: REAL_SHARED_JBIG2_PAGE2, decode: [1, 0], arrayParms: true},
+            { pageNumber: 1, maskBytes: REAL_SHARED_JBIG2_PAGE1, decode: [0, 1], arrayParms: false },
+            { pageNumber: 2, maskBytes: REAL_SHARED_JBIG2_PAGE2, decode: [1, 0], arrayParms: true },
         ]) {
             const page = doc.addPage([64, 32]);
-            const dpDictRef = context.register(context.obj({JBIG2Globals: globalsRef}));
+            const dpDictRef = context.register(context.obj({ JBIG2Globals: globalsRef }));
             const maskDict = context.obj({
                 Type: PDFName.of('XObject'),
                 Subtype: PDFName.of('Image'),
@@ -1131,7 +1138,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
                     Buffer.alloc(16 * 8 * 3, 240),
                 ),
             );
-            page.node.set(PDFName.of('Resources'), context.obj({XObject: context.obj({Bg: bgRef, Fg: fgRef})}));
+            page.node.set(PDFName.of('Resources'), context.obj({ XObject: context.obj({ Bg: bgRef, Fg: fgRef }) }));
             page.node.set(PDFName.of('Contents'), context.register(context.stream('q 64 0 0 32 0 0 cm /Bg Do /Fg Do Q\n')));
             pagesMeta.push({
                 pageNumber: spec.pageNumber,
@@ -1142,7 +1149,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         }
 
         const pdfPath = join(scratch, 'real-shared-jbig2-globals.pdf');
-        await writeFile(pdfPath, await doc.save({useObjectStreams: false}));
+        await writeFile(pdfPath, await doc.save({ useObjectStreams: false }));
 
         for (const m of pagesMeta) {
             // I2 must return unsupported: jbig2-globals and write NO file.
@@ -1165,7 +1172,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
                     parentGenerationNumber: 0,
                 },
             });
-            expect(receiptOf(i2Res)).toEqual({status: 'unsupported', reason: 'jbig2-globals'});
+            expect(receiptOf(i2Res)).toEqual({ status: 'unsupported', reason: 'jbig2-globals' });
             expect(existsSync(i2Out)).toBe(false);
 
             // I3 tuple mode must return unsupported: jbig2-globals and write NO files.
@@ -1180,7 +1187,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
                 foregroundOutputPath: fgOut,
                 selectionMaskOutputPath: maskOut,
             });
-            expect(receiptOf(i3Res)).toEqual({status: 'unsupported', reason: 'jbig2-globals'});
+            expect(receiptOf(i3Res)).toEqual({ status: 'unsupported', reason: 'jbig2-globals' });
             expect(existsSync(bgOut)).toBe(false);
             expect(existsSync(fgOut)).toBe(false);
             expect(existsSync(maskOut)).toBe(false);
@@ -1197,7 +1204,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         const plainDoc = await PDFDocument.create();
         plainDoc.addPage([144, 216]);
         const plainPdfPath = join(scratch, 'no-mrc.pdf');
-        await writeFile(plainPdfPath, await plainDoc.save({useObjectStreams: false}));
+        await writeFile(plainPdfPath, await plainDoc.save({ useObjectStreams: false }));
 
         const sentinelBg = join(scratch, 'preexisting-stage-bg.dat');
         const sentinelFg = join(scratch, 'preexisting-stage-fg.dat');
@@ -1218,9 +1225,9 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
                 foregroundOutputPath: join(scratch, 'dest-fg.jp2'),
                 selectionMaskOutputPath: join(scratch, 'dest-mask.png'),
             },
-            {stagedOutputPaths: [sentinelBg, sentinelFg, sentinelMask] as const},
+            { stagedOutputPaths: [sentinelBg, sentinelFg, sentinelMask] as const },
         );
-        expect(receiptOf(tupleRes)).toMatchObject({status: 'unsupported'});
+        expect(receiptOf(tupleRes)).toMatchObject({ status: 'unsupported' });
         expect(await readFile(sentinelBg, 'utf8')).toBe('unowned-bg-sentinel');
         expect(await readFile(sentinelFg, 'utf8')).toBe('unowned-fg-sentinel');
         expect(await readFile(sentinelMask, 'utf8')).toBe('unowned-mask-sentinel');
@@ -1231,11 +1238,11 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
                 kind: 'extractMrcDecoded',
                 inputPath: plainPdfPath,
                 outputPath: join(scratch, 'dest-single.png'),
-                instructions: {pageNumber: 1, layer: 'selectionMask'},
+                instructions: { pageNumber: 1, layer: 'selectionMask' },
             },
-            {stagedOutputPath: sentinelSingle},
+            { stagedOutputPath: sentinelSingle },
         );
-        expect(receiptOf(singleRes)).toMatchObject({status: 'unsupported'});
+        expect(receiptOf(singleRes)).toMatchObject({ status: 'unsupported' });
         expect(await readFile(sentinelSingle, 'utf8')).toBe('unowned-single-sentinel');
 
         // 2. Valid MRC PDF where a pre-existing staging path triggers O_EXCL failure:
@@ -1285,10 +1292,10 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
                 REAL_JP2_16X24_BG1,
             ),
         );
-        mrcPage.node.set(PDFName.of('Resources'), mrcContext.obj({XObject: mrcContext.obj({Bg: bgRef, Fg: fgRef})}));
+        mrcPage.node.set(PDFName.of('Resources'), mrcContext.obj({ XObject: mrcContext.obj({ Bg: bgRef, Fg: fgRef }) }));
         mrcPage.node.set(PDFName.of('Contents'), mrcContext.register(mrcContext.stream('q 16 0 0 24 0 0 cm /Bg Do /Fg Do Q\n')));
         const validMrcPath = join(scratch, 'valid-mrc-s1.pdf');
-        await writeFile(validMrcPath, await mrcDoc.save({useObjectStreams: false}));
+        await writeFile(validMrcPath, await mrcDoc.save({ useObjectStreams: false }));
 
         const freshMaskStage = join(scratch, 'fresh-mask-stage.part');
         const freshBgStage = join(scratch, 'fresh-bg-stage.part');
@@ -1303,7 +1310,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
                     foregroundOutputPath: join(scratch, 'mrc-dest-fg.jp2'),
                     selectionMaskOutputPath: join(scratch, 'mrc-dest-mask.png'),
                 }, // Layer 1 (selectionMask) creates freshMaskStage; layer 2 (foreground) collides with sentinelFg!
-                {stagedOutputPaths: [freshBgStage, sentinelFg, freshMaskStage] as const},
+                { stagedOutputPaths: [freshBgStage, sentinelFg, freshMaskStage] as const },
             ),
         ).toThrow();
         expect(await readFile(sentinelFg, 'utf8')).toBe('unowned-fg-sentinel');
@@ -1317,9 +1324,9 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
                     kind: 'extractMrcDecoded',
                     inputPath: validMrcPath,
                     outputPath: join(scratch, 'mrc-dest-single.png'),
-                    instructions: {pageNumber: 1, layer: 'selectionMask'},
+                    instructions: { pageNumber: 1, layer: 'selectionMask' },
                 },
-                {stagedOutputPath: sentinelSingle},
+                { stagedOutputPath: sentinelSingle },
             ),
         ).toThrow();
         expect(await readFile(sentinelSingle, 'utf8')).toBe('unowned-single-sentinel');
@@ -1332,10 +1339,10 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         const wasmRunner = createPdfPageOpsWasmRunner(wasmModule);
 
         const cases = [
-            {userUnit: 1, widthPt: 288, heightPt: 432, imgW: 1200, imgH: 1800, expectedRawDpi: 300, expectedPhysicalDpi: 300},
-            {userUnit: 2, widthPt: 144, heightPt: 216, imgW: 1200, imgH: 1800, expectedRawDpi: 600, expectedPhysicalDpi: 300},
-            {userUnit: 2.5, widthPt: 144, heightPt: 216, imgW: 600, imgH: 900, expectedRawDpi: 300, expectedPhysicalDpi: 120},
-            {userUnit: 3, widthPt: 96, heightPt: 144, imgW: 600, imgH: 900, expectedRawDpi: 450, expectedPhysicalDpi: 150},
+            { userUnit: 1, widthPt: 288, heightPt: 432, imgW: 1200, imgH: 1800, expectedRawDpi: 300, expectedPhysicalDpi: 300 },
+            { userUnit: 2, widthPt: 144, heightPt: 216, imgW: 1200, imgH: 1800, expectedRawDpi: 600, expectedPhysicalDpi: 300 },
+            { userUnit: 2.5, widthPt: 144, heightPt: 216, imgW: 600, imgH: 900, expectedRawDpi: 300, expectedPhysicalDpi: 120 },
+            { userUnit: 3, widthPt: 96, heightPt: 144, imgW: 600, imgH: 900, expectedRawDpi: 450, expectedPhysicalDpi: 150 },
         ] as const;
 
         const doc = await PDFDocument.create();
@@ -1346,7 +1353,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
             }
         }
         const pdfPath = join(scratch, 'user-unit-parity.pdf');
-        await writeFile(pdfPath, await doc.save({useObjectStreams: false}));
+        await writeFile(pdfPath, await doc.save({ useObjectStreams: false }));
 
         const i1Calls: TDesktopPageOpsRequest[] = [];
         const i1Result = await detectSourceDpiDetails(
@@ -1356,9 +1363,9 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
             undefined,
             undefined,
             createDirectPageOps(wasmRunner, i1Calls),
-            {pdfPageOpsBinary: WASM_PATH!},
+            { pdfPageOpsBinary: WASM_PATH! },
         );
-        const {stdout: oracleStdout} = await execFileAsync(ORACLE_PDFIMAGES, ['-list', pdfPath]);
+        const { stdout: oracleStdout } = await execFileAsync(ORACLE_PDFIMAGES, ['-list', pdfPath]);
         const oracleResult = parseExternalPdfImagesListOutput(oracleStdout);
 
         for (const [idx, c] of cases.entries()) {
@@ -1388,16 +1395,16 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         addPlainImagePage(plainDoc, 288, 432, 1200, 1800);
         addPlainImagePage(plainDoc, 288, 432, 1200, 1800);
         const plainPath = join(scratch, 'plain-base.pdf');
-        await writeFile(plainPath, await plainDoc.save({useObjectStreams: false}));
+        await writeFile(plainPath, await plainDoc.save({ useObjectStreams: false }));
 
         // 1. Empty-password encrypted revisions R2, R3, R4, R6 (and R5 if qpdf supports --force-R5):
         //    decrypt-empty-password runs AT MOST ONCE per job across multiple batches and disposes cleanly.
-        const revisionSpecs: ReadonlyArray<{label: string; expectedRev: 2 | 3 | 4 | 5 | 6}> = [
-            {label: 'R2', expectedRev: 2},
-            {label: 'R3', expectedRev: 3},
-            {label: 'R4', expectedRev: 4},
-            {label: 'R5', expectedRev: 5},
-            {label: 'R6', expectedRev: 6},
+        const revisionSpecs: ReadonlyArray<{ label: string; expectedRev: 2 | 3 | 4 | 5 | 6 }> = [
+            { label: 'R2', expectedRev: 2 },
+            { label: 'R3', expectedRev: 3 },
+            { label: 'R4', expectedRev: 4 },
+            { label: 'R5', expectedRev: 5 },
+            { label: 'R6', expectedRev: 6 },
         ];
 
         for (const spec of revisionSpecs) {
@@ -1637,9 +1644,9 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
                         undefined,
                         directRunner,
                         undefined,
-                        {decryptScope: scope, pdfPageOpsBinary: WASM_PATH!},
+                        { decryptScope: scope, pdfPageOpsBinary: WASM_PATH! },
                     ),
-                ).rejects.toMatchObject({name: 'AbortError'});
+                ).rejects.toMatchObject({ name: 'AbortError' });
                 expect(scope.outcome.kind).toBe('canceled');
             } finally {
                 await scope.dispose();
@@ -1665,7 +1672,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
                     undefined,
                     directRunner,
                     undefined,
-                    {decryptScope: scope, pdfPageOpsBinary: WASM_PATH!},
+                    { decryptScope: scope, pdfPageOpsBinary: WASM_PATH! },
                 );
                 expect(batch1.encryptedOutcome?.kind).toBe('decrypted');
 
@@ -1703,7 +1710,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
         addPlainImagePage(plainDoc, 288, 432, 1200, 1800);
         addPlainImagePage(plainDoc, 288, 432, 1200, 1800);
         const plainPath = join(scratch, 'r1-plain.pdf');
-        await writeFile(plainPath, await plainDoc.save({useObjectStreams: false}));
+        await writeFile(plainPath, await plainDoc.save({ useObjectStreams: false }));
         const encPath = join(scratch, 'r1-enc.pdf');
         await runDesktopQpdfWasm({
             command: 'fixture-encrypt',
@@ -1766,7 +1773,7 @@ describe('P2-04 page-ops: ExtGState groups, I3 decoded MRC, JBIG2Globals verdict
                     undefined,
                     directRunner,
                     undefined,
-                    {decryptScope: scope, pdfPageOpsBinary: WASM_PATH!},
+                    { decryptScope: scope, pdfPageOpsBinary: WASM_PATH! },
                 );
                 expect(batch1.encryptedOutcome?.kind).toBe('decrypted');
                 await expect(

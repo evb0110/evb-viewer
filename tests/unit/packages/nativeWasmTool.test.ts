@@ -1,7 +1,7 @@
-import {describe, expect, it, onTestFinished, vi} from 'vitest';
-import {WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@contracts/getCheckedWasmMemoryView';
-import {createPdfSearchWasmRunner, PdfSearchNativeError} from '@electron/features/search/pdfSearchWasmRunner';
-import {PDF_SEARCH_WASM_EXPORT_PREFIX} from '@contracts/searchIndexWire';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { WASM_REQUEST_ALLOCATION_ABI_VERSION } from '@contracts/getCheckedWasmMemoryView';
+import { createPdfSearchWasmRunner, PdfSearchNativeError } from '@electron/features/search/pdfSearchWasmRunner';
+import { PDF_SEARCH_WASM_EXPORT_PREFIX } from '@contracts/searchIndexWire';
 import {
     callNativeWasmTool,
     callNativeWasmToolWithRecovery,
@@ -14,11 +14,11 @@ import {
 const wasmPageBytes = 65_536;
 const requestPointer = 16;
 const outputPointer = 32;
-const limits = {label: 'test tool', maxRequestBytes: 3, maxOutputBytes: 3};
-const abi = {prefix: 'test', runExport: 'execute'};
+const limits = { label: 'test tool', maxRequestBytes: 3, maxOutputBytes: 3 };
+const abi = { prefix: 'test', runExport: 'execute' };
 
 function createTool(shared = false) {
-    const memory = new WebAssembly.Memory({initial: 1, maximum: 2, shared});
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared });
     return {
         memory,
         alloc: vi.fn<INativeWasmTool['alloc']>((_byteLength) => requestPointer),
@@ -31,7 +31,7 @@ function createTool(shared = false) {
     } satisfies INativeWasmTool;
 }
 
-function createExports(tool = createTool(), {prefix, runExport} = abi): WebAssembly.Exports {
+function createExports(tool = createTool(), { prefix, runExport } = abi): WebAssembly.Exports {
     return {
         memory: tool.memory,
         evb_wasm_request_allocation_abi_version: () => WASM_REQUEST_ALLOCATION_ABI_VERSION,
@@ -59,7 +59,7 @@ function desktopRunnerWithTwoInstances(first: ReturnType<typeof createTool>) {
     const second = createTool();
     new Uint8Array(first.memory.buffer)[outputPointer] = 41;
     new Uint8Array(second.memory.buffer)[outputPointer] = 42;
-    const searchAbi = {prefix: PDF_SEARCH_WASM_EXPORT_PREFIX, runExport: 'run'};
+    const searchAbi = { prefix: PDF_SEARCH_WASM_EXPORT_PREFIX, runExport: 'run' };
     const instanceFor = (tool: ReturnType<typeof createTool>) => ({
         exports: createExports(tool, searchAbi),
     });
@@ -128,7 +128,7 @@ describe('native WASM byte calls', () => {
         const recovery = createRecovery();
         expect(callNativeWasmToolWithRecovery(tool, limits, new Uint8Array(size), recovery)).toEqual({
             status: 'failed',
-            error: {code: 'too-large', message: 'test tool request exceeds the admission ceiling'},
+            error: { code: 'too-large', message: 'test tool request exceeds the admission ceiling' },
         });
         expect(tool.alloc).not.toHaveBeenCalled();
         expect(recovery.onAllocationFailure).not.toHaveBeenCalled();
@@ -145,7 +145,7 @@ describe('native WASM byte calls', () => {
 
         expect(callNativeWasmToolWithRecovery(tool, limits, request, recovery)).toEqual({
             status: 'failed',
-            error: {code: 'too-large', message: 'test tool could not allocate request memory'},
+            error: { code: 'too-large', message: 'test tool could not allocate request memory' },
         });
         expect(() => callNativeWasmToolWithRecovery(tool, limits, request, recovery)).toThrow(allocationError);
         expect(recovery.onAllocationFailure).toHaveBeenCalledOnce();
@@ -185,23 +185,23 @@ describe('native WASM byte calls', () => {
     });
 
     it.each([
-        {length: 0, code: 'invalid-request'},
-        {length: limits.maxOutputBytes + 1, code: 'too-large'},
-    ])('rejects a $length-byte output before reading its pointer', ({length, code}) => {
+        { length: 0, code: 'invalid-request' },
+        { length: limits.maxOutputBytes + 1, code: 'too-large' },
+    ])('rejects a $length-byte output before reading its pointer', ({ length, code }) => {
         const tool = createTool();
         tool.outputLen.mockReturnValue(length);
         expect(callNativeWasmTool(tool, limits, Uint8Array.of(1))).toEqual({
             status: 'failed',
-            error: {code, message: 'test tool returned an invalid output envelope'},
+            error: { code, message: 'test tool returned an invalid output envelope' },
         });
         expect(tool.outputPtr).not.toHaveBeenCalled();
         expect(tool.free).toHaveBeenCalledExactlyOnceWith(requestPointer, 1);
     });
 
     it.each([
-        {name: 'output', resultCode: 0},
-        {name: 'error', resultCode: -1},
-    ])('checks the $name span after a returned run and still frees the request', ({resultCode}) => {
+        { name: 'output', resultCode: 0 },
+        { name: 'error', resultCode: -1 },
+    ])('checks the $name span after a returned run and still frees the request', ({ resultCode }) => {
         const tool = createTool();
         const recovery = createRecovery();
         tool.outputPtr.mockReturnValue(wasmPageBytes - 1);
@@ -224,8 +224,8 @@ describe('native WASM byte calls', () => {
             code: 'invalid-request',
             message: 'invalid input',
         },
-        {name: 'plain error text', source: 'invalid input', code: 'native-failure', message: 'invalid input'},
-    ])('decodes $name from a checked copy of shared error bytes', ({source, code, message}) => {
+        { name: 'plain error text', source: 'invalid input', code: 'native-failure', message: 'invalid input' },
+    ])('decodes $name from a checked copy of shared error bytes', ({ source, code, message }) => {
         const tool = createTool(true);
         const encoded = new TextEncoder().encode(source);
         new Uint8Array(tool.memory.buffer, outputPointer, encoded.length).set(encoded);
@@ -234,7 +234,7 @@ describe('native WASM byte calls', () => {
 
         expect(callNativeWasmTool(tool, limits, Uint8Array.of(1))).toEqual({
             status: 'failed',
-            error: {code, message},
+            error: { code, message },
         });
     });
 
@@ -259,7 +259,7 @@ describe('native WASM byte calls', () => {
         tool.outputLen.mockReturnValue(3);
 
         const result = callNativeWasmToolWithWriter(tool, limits, 3, writeInto);
-        expect(result).toEqual({status: 'succeeded', output: Uint8Array.of(10, 11, 12)});
+        expect(result).toEqual({ status: 'succeeded', output: Uint8Array.of(10, 11, 12) });
         expect(writeInto).toHaveBeenCalledOnce();
         expect(tool.free).toHaveBeenCalledExactlyOnceWith(requestPointer, 3);
     });
@@ -271,7 +271,7 @@ describe('native WASM byte calls', () => {
             const writeInto = vi.fn();
             expect(callNativeWasmToolWithWriter(tool, limits, byteLength, writeInto)).toEqual({
                 status: 'failed',
-                error: {code: 'too-large', message: 'test tool request exceeds the admission ceiling'},
+                error: { code: 'too-large', message: 'test tool request exceeds the admission ceiling' },
             });
             expect(tool.alloc).not.toHaveBeenCalled();
             expect(writeInto).not.toHaveBeenCalled();
@@ -303,7 +303,7 @@ describe('native WASM byte calls', () => {
         faultTool.run.mockReturnValue(NATIVE_WASM_ENGINE_FAULT);
         expect(callNativeWasmToolWithWriter(faultTool, limits, 2, (target) => target.set([1, 2]))).toEqual({
             status: 'failed',
-            error: {code: 'panic', message: 'test tool stopped: one of its threads failed'},
+            error: { code: 'panic', message: 'test tool stopped: one of its threads failed' },
         });
         expect(faultTool.free).not.toHaveBeenCalled();
     });

@@ -1,7 +1,7 @@
-import {existsSync} from 'fs';
-import {dirname, resolve} from 'path';
-import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
-import {buildOutputPathWithSuffix} from '@electron/utils/boundedPathComponent';
+import { existsSync } from 'fs';
+import { dirname, resolve } from 'path';
+import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
+import { buildOutputPathWithSuffix } from '@electron/utils/boundedPathComponent';
 
 interface IImageExportTarget {
     // The template and protected page/part suffix, before conflict resolution.
@@ -16,7 +16,7 @@ export interface IStagedImageFile extends IImageExportTarget {
 }
 
 export function resolveOutputPathConflict(file: IImageExportTarget, reservedPaths: Set<string>) {
-    const {targetPath, suffix: protectedSuffix, allowOverwrite, stagedPath} = file;
+    const { targetPath, suffix: protectedSuffix, allowOverwrite, stagedPath } = file;
     if (stagedPath !== undefined && resolve(dirname(stagedPath)) !== resolve(dirname(targetPath))) {
         throw new Error(`Image export staged output is not beside its target: ${targetPath}`);
     }
@@ -48,7 +48,7 @@ export function resolveSuffixedOutputPathConflicts(
     allowSingleOverwrite = true,
     reservedPaths = new Set<string>(),
 ) {
-    return targets.map(({path, suffix}) =>
+    return targets.map(({ path, suffix }) =>
         resolveOutputPathConflict(
             {
                 targetPath: path,

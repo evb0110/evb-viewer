@@ -1,28 +1,28 @@
 import * as v from 'valibot';
-import {sameWitness} from '@document-store/contentWitness';
-import {getErrorMessage} from '@app/utils/error';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {RECENT_READING_VIEW_SCHEMA, type IRecentReadingView} from '@contracts/recentReadingView';
-import {isRecord} from '@contracts/runtimeGuards';
-import {safeJsonParse} from '@contracts/safeJsonParse';
-import {RECENT_FILES_LIMIT, type IRecentFile} from '@contracts/shared';
-import {createEpochMs} from '@contracts/timestamps';
-import {readLocalStorageItem, safeSetLocalStorageItem} from '@app/utils/localStorage';
-import {BROWSER_RECENT_FILES_STORAGE_KEY} from '@app/utils/browserRuntimePersistence';
+import { sameWitness } from '@document-store/contentWitness';
+import { getErrorMessage } from '@app/utils/error';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { RECENT_READING_VIEW_SCHEMA, type IRecentReadingView } from '@contracts/recentReadingView';
+import { isRecord } from '@contracts/runtimeGuards';
+import { safeJsonParse } from '@contracts/safeJsonParse';
+import { RECENT_FILES_LIMIT, type IRecentFile } from '@contracts/shared';
+import { createEpochMs } from '@contracts/timestamps';
+import { readLocalStorageItem, safeSetLocalStorageItem } from '@app/utils/localStorage';
+import { BROWSER_RECENT_FILES_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
 import {
     parseRecentFilesPayload,
     parseRecentFilesStorageSnapshot,
     serializeRecentFilesPayload,
     writeRecentFilesCookieSnapshot,
 } from '@app/utils/recentFilesPersistence';
-import {tryBrowserDocumentRefId} from '@app/platform/browser/browserDocumentRefs';
-import {fileHandleStore} from '@app/platform/browser/browserFileHandleStore';
+import { tryBrowserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
+import { fileHandleStore } from '@app/platform/browser/browserFileHandleStore';
 import {
     BROWSER_RECENT_FILES_STORAGE_LOCK_KEY,
     forgetRecentCopies,
     tryReadRecentFilesFromStorage,
 } from '@app/platform/browser/browserRecentSourceRoots';
-import {runBrowserLock} from '@app/platform/browser/runBrowserLock';
+import { runBrowserLock } from '@app/platform/browser/runBrowserLock';
 
 export class BrowserRecentFilesStorageUnavailableError extends Error {
     public constructor(cause?: unknown) {
@@ -32,7 +32,7 @@ export class BrowserRecentFilesStorageUnavailableError extends Error {
     }
 }
 
-export {BROWSER_RECENT_FILES_STORAGE_LOCK_KEY, tryReadRecentFilesFromStorage};
+export { BROWSER_RECENT_FILES_STORAGE_LOCK_KEY, tryReadRecentFilesFromStorage };
 
 // Where a reader left a Recent document, with the witness of the source file
 // it was left on. As on desktop it rides on its Recent entry, so
@@ -191,8 +191,8 @@ export class BrowserRecentFilesStore {
                 fileSize: normalizedSize,
                 modifiedAt: now,
             });
-            const {recentFiles, evictedRefs} = pruneRecentFiles(nextFiles);
-            return {files: recentFiles, value: [...replacedRefs, ...evictedRefs]};
+            const { recentFiles, evictedRefs } = pruneRecentFiles(nextFiles);
+            return { files: recentFiles, value: [...replacedRefs, ...evictedRefs] };
         });
         await forgetRecentCopies(evicted);
     }
@@ -207,7 +207,7 @@ export class BrowserRecentFilesStore {
     public async remove(ref: string) {
         const removed = await runSerializedRecentFilesStorageMutation((currentRecentFiles) => {
             const nextRecentFiles = currentRecentFiles.filter((candidate) => candidate.originalPath !== ref);
-            return {files: nextRecentFiles, value: nextRecentFiles.length !== currentRecentFiles.length};
+            return { files: nextRecentFiles, value: nextRecentFiles.length !== currentRecentFiles.length };
         });
         await forgetRecentCopies([ref]);
         return removed;
@@ -218,9 +218,9 @@ export class BrowserRecentFilesStore {
         await runSerializedRecentFilesStorageMutation((currentFiles) => {
             const readingViews = readStoredReadingViews();
             if (currentFiles.some((file) => file.originalPath === ref)) {
-                readingViews.set(ref, {view, sourceWitness});
+                readingViews.set(ref, { view, sourceWitness });
             }
-            return {files: currentFiles, value: undefined, readingViews};
+            return { files: currentFiles, value: undefined, readingViews };
         });
     }
 
@@ -231,7 +231,7 @@ export class BrowserRecentFilesStore {
     }
 
     public async clear() {
-        await runSerializedRecentFilesStorageMutation(() => ({files: [], value: undefined}));
+        await runSerializedRecentFilesStorageMutation(() => ({ files: [], value: undefined }));
         await forgetRecentCopies();
     }
 }

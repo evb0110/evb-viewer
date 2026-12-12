@@ -1,13 +1,13 @@
-import {createPdfAnnotationPreviewTextResolver} from '@app/modules/pdf-viewer/engine/annotations/pdf-annotation-preview-text/resolvePdfAnnotationPreviewText';
-import type {IPdfTextPreviewItem} from '@app/modules/pdf-viewer/engine/annotations/pdf-annotation-preview-text/pdfAnnotationPreviewTextTypes';
-import {pdfAnnotationRefKey} from '@app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity';
-import type {IPdfDocumentTransition, TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {PDF_SELECTABLE_TEXT_OPTIONS} from '@pdf-core/pdfPageText';
-import type {IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes';
-import {pageIndexToPageNumber, requirePageIndex} from '@contracts/pageNumbers';
+import { createPdfAnnotationPreviewTextResolver } from '@app/modules/pdf-viewer/engine/annotations/pdf-annotation-preview-text/resolvePdfAnnotationPreviewText';
+import type { IPdfTextPreviewItem } from '@app/modules/pdf-viewer/engine/annotations/pdf-annotation-preview-text/pdfAnnotationPreviewTextTypes';
+import { pdfAnnotationRefKey } from '@app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity';
+import type { IPdfDocumentTransition, TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { PDF_SELECTABLE_TEXT_OPTIONS } from '@pdf-core/pdfPageText';
+import type { IPdfAnnotationParseResult } from '@contracts/pdfAnnotationParseTypes';
+import { pageIndexToPageNumber, requirePageIndex } from '@contracts/pageNumbers';
 
-type TParsedHighlight = Extract<IPdfAnnotationParseResult['entities'][number], {kind: 'highlight'}>;
+type TParsedHighlight = Extract<IPdfAnnotationParseResult['entities'][number], { kind: 'highlight' }>;
 type TParsedHighlightPage = [number, TParsedHighlight[]];
 
 const PARSED_HIGHLIGHT_TEXT_CONCURRENCY = 4;
@@ -52,7 +52,7 @@ export async function deriveSelectedTextForParsedHighlights({
                 stale = true;
                 return false;
             }
-            const pageViewport = lease.page.getViewport({scale: 1});
+            const pageViewport = lease.page.getViewport({ scale: 1 });
             const textContent = await lease.page.getTextContent(PDF_SELECTABLE_TEXT_OPTIONS);
             if (signal?.aborted || !transition.isCurrent()) {
                 stale = true;
@@ -90,7 +90,7 @@ export async function deriveSelectedTextForParsedHighlights({
         }
     };
 
-    const workers = Array.from({length: concurrency}, async () => {
+    const workers = Array.from({ length: concurrency }, async () => {
         while (!stale) {
             const pageEntry = pageEntries[nextPageIndex];
             nextPageIndex += 1;

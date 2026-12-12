@@ -1,6 +1,6 @@
-import type {MaybeRefOrGetter} from 'vue';
-import type {IDocumentNavigationTicket} from '@app/modules/document-viewer/public';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
+import type { MaybeRefOrGetter } from 'vue';
+import type { IDocumentNavigationTicket } from '@app/modules/document-viewer/public';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 
 interface IUseWorkspaceToolbarPageModelOptions {
     /** The physical page projection shown in the page indicator. */

@@ -1,8 +1,8 @@
-import type {Ref} from 'vue';
-import {useEventListener} from '@vueuse/core';
-import type {IBookmarkItem, IBookmarkMenuPayload} from '@app/types/pdfOutline';
-import {findBookmarkById} from '@app/utils/pdfOutlineHelpers';
-import {usePositionedMenu} from '@app/composables/usePositionedMenu';
+import type { Ref } from 'vue';
+import { useEventListener } from '@vueuse/core';
+import type { IBookmarkItem, IBookmarkMenuPayload } from '@app/types/pdfOutline';
+import { findBookmarkById } from '@app/utils/pdfOutlineHelpers';
+import { usePositionedMenu } from '@app/composables/usePositionedMenu';
 
 export const usePdfOutlineContextMenu = (bookmarks: Ref<IBookmarkItem[]>, isEditMode: Ref<boolean>, onEscape: () => void) => {
     const windowTarget = typeof window === 'undefined' ? undefined : window;

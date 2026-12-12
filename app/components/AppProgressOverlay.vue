@@ -65,7 +65,7 @@
 </template>
 
 <script setup lang="ts">
-import {clamp} from 'es-toolkit/math';
+import { clamp } from 'es-toolkit/math';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
 import AppSpinner from '@app/components/AppSpinner.vue';
 
@@ -97,7 +97,7 @@ const {
     value,
 } = defineProps<IAppProgressOverlayProps>();
 
-const emit = defineEmits<{cancel: []}>();
+const emit = defineEmits<{ cancel: [] }>();
 const overlayElement = ref<HTMLElement | null>(null);
 const titleId = useId();
 const detailId = useId();
@@ -145,7 +145,7 @@ function restoreModalInert() {
 
 function focusModalEntry() {
     const focusableElements = getFocusableElements();
-    (focusableElements[0] ?? overlayElement.value)?.focus({preventScroll: true});
+    (focusableElements[0] ?? overlayElement.value)?.focus({ preventScroll: true });
 }
 
 function isFocusableFallback(element: HTMLElement) {
@@ -182,7 +182,7 @@ function restoreFocus() {
             return;
         }
         const target = element?.isConnected ? element : findFocusFallback();
-        target?.focus({preventScroll: true});
+        target?.focus({ preventScroll: true });
     });
 }
 
@@ -213,7 +213,7 @@ function handleKeydown(event: KeyboardEvent) {
     const focusableElements = getFocusableElements();
     if (focusableElements.length === 0) {
         event.preventDefault();
-        overlayElement.value?.focus({preventScroll: true});
+        overlayElement.value?.focus({ preventScroll: true });
         return;
     }
 
@@ -225,7 +225,7 @@ function handleKeydown(event: KeyboardEvent) {
                 ? focusableElements.length - 1
                 : 0
             : (activeIndex + (event.shiftKey ? -1 : 1) + focusableElements.length) % focusableElements.length;
-    focusableElements[nextIndex]?.focus({preventScroll: true});
+    focusableElements[nextIndex]?.focus({ preventScroll: true });
 }
 
 watch(

@@ -1,13 +1,13 @@
-import type {TPdfViewRotation, TPdfViewMode} from '@contracts/shared';
-import {getErrorMessage} from '@app/utils/error';
-import {pageNumberToPageIndex, requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import type { TPdfViewRotation, TPdfViewMode } from '@contracts/shared';
+import { getErrorMessage } from '@app/utils/error';
+import { pageNumberToPageIndex, requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 import type * as Vue from 'vue';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TPdfRasterDisplayProfile} from '@app/types/pdfRasterDisplayProfile';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TPdfRasterDisplayProfile } from '@app/types/pdfRasterDisplayProfile';
 import type * as PdfUi from '@app/types/pdfUi';
-import {createNativeDocumentRefValue, parseDocumentRef} from '@contracts/documentRef';
+import { createNativeDocumentRefValue, parseDocumentRef } from '@contracts/documentRef';
 import {
     createPdfPageSource,
     projectPdfPageMetricForView,
@@ -15,11 +15,11 @@ import {
     type IDocumentViewerRuntime,
     type IDocumentOpenSurfaceRenderOwner,
 } from '@app/modules/document-viewer/public';
-import {createPdfPagePainter} from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
-import {renderPdfDocumentThumbnail} from '@app/modules/pdf-viewer/runtime/renderPdfDocumentThumbnail';
-import type {IPdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
-import {usePdfPageRenderer} from '@app/modules/pdf-viewer/runtime/rendering/usePdfPageRenderer';
-import type {IPdfLayerRenderResult, IRenderVisiblePagesOptions} from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
+import { createPdfPagePainter } from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
+import { renderPdfDocumentThumbnail } from '@app/modules/pdf-viewer/runtime/renderPdfDocumentThumbnail';
+import type { IPdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
+import { usePdfPageRenderer } from '@app/modules/pdf-viewer/runtime/rendering/usePdfPageRenderer';
+import type { IPdfLayerRenderResult, IRenderVisiblePagesOptions } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
 import {
     isCanvasContextLost,
     isNativeCanvas2dContextLost,
@@ -34,28 +34,28 @@ import {
     type IPdfRasterJob,
     type TPdfPageRasterState,
 } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
-import type {TPdfRasterPublication} from '@app/modules/pdf-viewer/runtime/rendering/usePdfPageRenderer';
-import {getPageContainer} from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/getPageContainer';
+import type { TPdfRasterPublication } from '@app/modules/pdf-viewer/runtime/rendering/usePdfPageRenderer';
+import { getPageContainer } from '@app/modules/pdf-viewer/engine/pdf-page-buffer-manager/getPageContainer';
 import type {
     IPdfPageRasterScheduler,
     IPdfRasterDemand,
     IPdfRasterRenderTarget,
     TPdfRasterLane,
 } from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
-import {bindPdfOpenSurfaceRenderContext} from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
-import {resolvePdfRasterSourceMaxPixels} from '@app/types/pdfRasterDisplayProfile';
-import {getPerformanceProfile} from '@app/utils/performanceProfile';
-import {usePdfViewerRenderStallRecovery} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerRenderStallRecovery';
-import {createPdfInitialVisualCommit} from '@app/modules/pdf-viewer/runtime/lifecycle/createPdfInitialVisualCommit';
-import {createPdfRasterQualityRefineGate} from '@app/modules/pdf-viewer/runtime/sessions/createPdfRasterQualityRefineGate';
-import {createPdfDetailRaster} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDetailRaster';
-import {getParsedPageAnnotations} from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
-import type {IPdfPage} from '@app/types/pdfDocument';
-import {withPageStageTimeout} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
-import {resolvePdfPageRenderTimeoutMs, resolvePdfPageTextLayerTimeoutMs} from '@app/constants/timeouts';
-import {resolvePdfRasterJobPages} from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfRasterJobPages';
-import type {TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import type {TPdfViewportSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
+import { bindPdfOpenSurfaceRenderContext } from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
+import { resolvePdfRasterSourceMaxPixels } from '@app/types/pdfRasterDisplayProfile';
+import { getPerformanceProfile } from '@app/utils/performanceProfile';
+import { usePdfViewerRenderStallRecovery } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerRenderStallRecovery';
+import { createPdfInitialVisualCommit } from '@app/modules/pdf-viewer/runtime/lifecycle/createPdfInitialVisualCommit';
+import { createPdfRasterQualityRefineGate } from '@app/modules/pdf-viewer/runtime/sessions/createPdfRasterQualityRefineGate';
+import { createPdfDetailRaster } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDetailRaster';
+import { getParsedPageAnnotations } from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
+import type { IPdfPage } from '@app/types/pdfDocument';
+import { withPageStageTimeout } from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
+import { resolvePdfPageRenderTimeoutMs, resolvePdfPageTextLayerTimeoutMs } from '@app/constants/timeouts';
+import { resolvePdfRasterJobPages } from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfRasterJobPages';
+import type { TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
+import type { TPdfViewportSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
 interface IPreparedViewportRaster {
     job: IPdfRasterJob;
     container: HTMLElement;
@@ -114,7 +114,7 @@ export interface ICreatePdfRenderingSessionOptions {
     workingCopyPath: Vue.ComputedRef<TDocumentRef | null>;
     documentRevisionToken: Vue.ComputedRef<TDocumentRevisionToken | null>;
     maxBufferCanvasPixels: number;
-    emitInitialVisualReady: (payload: {pageNumber: TPageNumber}) => void;
+    emitInitialVisualReady: (payload: { pageNumber: TPageNumber }) => void;
     emitLoadError: (error: unknown) => void;
 }
 export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOptions) => {
@@ -165,7 +165,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     const canvasRenderer = usePdfCanvasRenderer({
         paintPage,
         outputScale: options.outputScale,
-        ...(options.viewRotation === undefined ? {} : {viewRotation: options.viewRotation}),
+        ...(options.viewRotation === undefined ? {} : { viewRotation: options.viewRotation }),
         defaultMaxCanvasPixels: performanceProfile.settledMaxCanvasPixels,
         defaultMaxCanvasDimension: performanceProfile.settledMaxCanvasDimension,
         prepareAnnotations: (page, coordination) =>
@@ -278,10 +278,10 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                         finish(() => resolve(true));
                     }
                 },
-                {flush: 'sync'},
+                { flush: 'sync' },
             );
             const timeoutId = window.setTimeout(giveUp, resolvePdfPageTextLayerTimeoutMs());
-            signal.addEventListener('abort', onAbort, {once: true});
+            signal.addEventListener('abort', onAbort, { once: true });
             textLayerWaits.add(giveUp);
         });
     }
@@ -333,7 +333,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         if (!target || !shown) {
             return false;
         }
-        const {canvas} = shown.render;
+        const { canvas } = shown.render;
         const layout = shown.render.layoutViewport ?? shown.render.viewport;
         const metric = documentSession.pageMetrics.value[pageNumber - 1];
         const geometry = metric && projectPdfPageMetricForView(metric, options.viewRotation?.value ?? 0);
@@ -409,7 +409,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         return annotations?.every((annotation) => ((annotation.annotationFlags ?? 0) & PDF_ANNOTATION_FLAG_NO_ZOOM) === 0) ? render : null;
     }
     function getPageRasterState(pageNumber: TPageNumber): TPdfPageRasterState {
-        const {job, shown} = pageResources.get(pageNumber);
+        const { job, shown } = pageResources.get(pageNumber);
         if (job?.rasterState === 'in-flight' || job?.rasterState === 'failed') {
             return isRasterTargetCurrent(job, pageNumber) ? job.rasterState : 'stale-scale';
         }
@@ -431,7 +431,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     }
     function isPreparedRasterCurrent(prepared: IPreparedViewportRaster) {
         const pageNumber = prepared.job.demand.pageNumber;
-        const {job, shown} = pageResources.get(pageNumber);
+        const { job, shown } = pageResources.get(pageNumber);
         // A wanted job implies its render version: a new version clears every job.
         return (
             !prepared.signal.aborted &&
@@ -527,9 +527,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                   };
             const render = await canvasRenderer.prepareCanvasRender(page, job.targetScale, {
                 ...job.renderOptions,
-                ...(effectiveMaxCanvasPixels === undefined ? {} : {maxCanvasPixels: effectiveMaxCanvasPixels}),
-                ...(resolvePostAnnotationMaxCanvasPixels === undefined ? {} : {resolvePostAnnotationMaxCanvasPixels}),
-                ...(reusable ? {reuseCanvasOf: reusable} : {}),
+                ...(effectiveMaxCanvasPixels === undefined ? {} : { maxCanvasPixels: effectiveMaxCanvasPixels }),
+                ...(resolvePostAnnotationMaxCanvasPixels === undefined ? {} : { resolvePostAnnotationMaxCanvasPixels }),
+                ...(reusable ? { reuseCanvasOf: reusable } : {}),
                 ...(job.renderOptions.annotationCommit
                     ? {
                           annotationInput: () =>
@@ -537,7 +537,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                       }
                     : {}),
                 hiddenAnnotationIds: () => pageRenderer.canvasHiddenAnnotationIds.value,
-                ...(sourceMaxPixels === null ? {} : {sourceMaxPixels}),
+                ...(sourceMaxPixels === null ? {} : { sourceMaxPixels }),
                 onContextLost: (canvas) => watchPendingContextRestore(demand.pageNumber, [canvas]),
                 onRenderStall: (payload) => handlePageRenderStall(payload),
                 pageRenderCoordination: {
@@ -584,10 +584,10 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 signal,
                 render,
                 reusedRender,
-                ...(isBudgetDowngraded ? {budgetDowngraded: true} : {}),
+                ...(isBudgetDowngraded ? { budgetDowngraded: true } : {}),
                 ...(prepareContext?.availableBytesBeforeRender === undefined
                     ? {}
-                    : {availableBytesBeforeRender: prepareContext.availableBytesBeforeRender}),
+                    : { availableBytesBeforeRender: prepareContext.availableBytesBeforeRender }),
             };
         },
         start: (prepared) => prepared.render.startRender(),
@@ -613,7 +613,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             pageRenderer.presentPageRenderFailure(
                 pageNumber,
                 outcome.error,
-                () => cancelInFlightRenders().then(() => renderVisiblePages(singlePageRange(pageNumber), {bufferOverride: 0})),
+                () => cancelInFlightRenders().then(() => renderVisiblePages(singlePageRange(pageNumber), { bufferOverride: 0 })),
                 () =>
                     demand.lane === 'navigation-target' ||
                     (viewport.viewportWork.activeWorkKind.value !== 'navigation' &&
@@ -801,7 +801,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     ? {
                           ...renderOptions,
                           contentIntent: 'canvas-only-buffer' as const,
-                          ...(maxCanvasPixels !== undefined ? {maxCanvasPixels} : {}),
+                          ...(maxCanvasPixels !== undefined ? { maxCanvasPixels } : {}),
                       }
                     : !renderOptions.annotationCommit &&
                         wantedJob?.renderOptions.annotationCommit?.isCurrent() &&
@@ -902,7 +902,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     }
     function renderVisiblePages(
         range: PdfUi.IPageRange,
-        options: IRenderVisiblePagesOptions & {annotationCommit: NonNullable<IRenderVisiblePagesOptions['annotationCommit']>},
+        options: IRenderVisiblePagesOptions & { annotationCommit: NonNullable<IRenderVisiblePagesOptions['annotationCommit']> },
     ): Promise<Array<Awaited<ReturnType<IPdfPageRasterScheduler['request']>>> | undefined>;
     function renderVisiblePages(range: PdfUi.IPageRange, options?: IRenderVisiblePagesOptions): Promise<void>;
     function renderVisiblePages(range: PdfUi.IPageRange, requestedRenderOptions: IRenderVisiblePagesOptions = {}) {
@@ -1083,7 +1083,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             return renderVisiblePages(singlePageRange(pageNumber), {
                 bufferOverride: 0,
                 prioritizeTextLayer: true,
-                ...(replace ? {forceRerender: true} : {}),
+                ...(replace ? { forceRerender: true } : {}),
             });
         },
     });
@@ -1112,11 +1112,11 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             }
         }
     }
-    async function cancelRasterDemand(cancelOptions?: {demoteResidents?: boolean}) {
+    async function cancelRasterDemand(cancelOptions?: { demoteResidents?: boolean }) {
         dropJobs();
         await Promise.all([activeRasterScheduler?.cancelSource(viewportRasterSourceId, cancelOptions), detailRaster.cancel()]);
     }
-    async function cancelInFlightRenders(cancelOptions?: {demoteResidents?: boolean}) {
+    async function cancelInFlightRenders(cancelOptions?: { demoteResidents?: boolean }) {
         const cancellation = cancelRasterDemand(cancelOptions);
         bumpRenderVersion();
         await cancellation;
@@ -1126,7 +1126,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     const stopAnnotationPaintWatch = watch(
         () => [...pageResources.resources.keys()].map(pageRenderer.annotationPaintIdentity).join('\n'),
         queueFrame,
-        {flush: 'post'},
+        { flush: 'post' },
     );
     // Persist-only revisions reauthorize pixels; replacement documents do not.
     // The load path nulls the document first, so authority tracks the last loaded document instead of the watcher's previous value.
@@ -1155,7 +1155,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 bumpRenderVersion(preserved, preserved ? (plan.pagesToInvalidate ?? []) : []);
             }
         },
-        {flush: 'post'},
+        { flush: 'post' },
     );
     function clearPageRotationPreview(pageNumber: TPageNumber, restoreCanvasStyle: boolean) {
         const preview = rotationPreviewCanvases.get(pageNumber);
@@ -1293,8 +1293,9 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
     // Unsettled only while a range page this pass could paint (mounted, given a job, not failed) has no
     // pixels at the current scale, as when Fit Width moved the scale under it; a retired version settles.
     function isMandatoryRasterSettled(range: PdfUi.IPageRange, version: number) {
-        const pages = Array.from({length: Math.max(0, Math.min(range.end, documentSession.numPages.value) - range.start + 1)}, (_, index) =>
-            toPageNumber(range.start + index),
+        const pages = Array.from(
+            { length: Math.max(0, Math.min(range.end, documentSession.numPages.value) - range.start + 1) },
+            (_, index) => toPageNumber(range.start + index),
         );
         return (
             version !== renderVersion ||
@@ -1712,7 +1713,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             if (demand.mandatoryRaster) {
                 viewport.settleMandatoryRaster(demand.mandatoryRaster.id, true);
             }
-            void cancelRasterDemand({demoteResidents: !options.isActive.value});
+            void cancelRasterDemand({ demoteResidents: !options.isActive.value });
             return;
         }
         const mandatory = demand.mandatoryRaster;
@@ -1831,7 +1832,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         () => {
             queueDetailReconcileFrame();
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     // The viewport hands superseded work's rasters over; renders requested
     // after the handoff start once the cancellation has settled.
@@ -1880,7 +1881,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
               },
           )
         : () => {};
-    const {handlePageRenderStall} = usePdfViewerRenderStallRecovery({
+    const { handlePageRenderStall } = usePdfViewerRenderStallRecovery({
         src: computed(() => documentSession.acceptedSource.value),
         numPages: documentSession.numPages,
         currentPage: viewport.currentPage,
@@ -1905,7 +1906,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                 stop();
                 reject(signal.reason);
             }
-            signal.addEventListener('abort', abort, {once: true});
+            signal.addEventListener('abort', abort, { once: true });
         });
     }
     // The chassis page source. A reload of the same document keeps the bound
@@ -1976,7 +1977,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
             authority.bindSource(pageSource);
             onCleanup(() => pageSource.dispose());
         },
-        {immediate: true},
+        { immediate: true },
     );
     const unsubscribeDocumentTransitions = documentSession.subscribe(async (transition) => {
         if (!transition.isCurrent()) {

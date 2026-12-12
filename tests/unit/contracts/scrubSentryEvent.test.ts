@@ -1,7 +1,7 @@
-import {describe, expect, it} from 'vitest';
-import {beforeSendSentryEvent, scrubSentryEvent, scrubSentryFramePath} from '@contracts/diagnostics/scrubSentryEvent';
-import {privacyCanaries} from '@tests/helpers/diagnosticsPrivacyFixture';
-import {genuineAppFrame, sentryPrivacyFixture} from '@tests/helpers/sentryPrivacyFixture';
+import { describe, expect, it } from 'vitest';
+import { beforeSendSentryEvent, scrubSentryEvent, scrubSentryFramePath } from '@contracts/diagnostics/scrubSentryEvent';
+import { privacyCanaries } from '@tests/helpers/diagnosticsPrivacyFixture';
+import { genuineAppFrame, sentryPrivacyFixture } from '@tests/helpers/sentryPrivacyFixture';
 
 // Shaped like what @sentry/electron 7 builds in main for a logger.error with an
 // ENOENT cause, before beforeSend runs.
@@ -22,14 +22,14 @@ const mainEvent = {
         ip_address: '{{auto}}',
         username: 'jane',
     },
-    extra: {path: '/Users/jane/Documents/Contract with Acme.pdf'},
+    extra: { path: '/Users/jane/Documents/Contract with Acme.pdf' },
     breadcrumbs: [
         {
             category: 'console',
             message: 'Opened /Users/jane/Documents/Contract with Acme.pdf',
         },
     ],
-    request: {url: 'evb-viewer://app/electron?open=%2FUsers%2Fjane%2Fsecret.pdf'},
+    request: { url: 'evb-viewer://app/electron?open=%2FUsers%2Fjane%2Fsecret.pdf' },
     contexts: {
         os: {
             name: 'macOS',
@@ -63,7 +63,7 @@ const mainEvent = {
                 mechanism: {
                     type: 'generic',
                     handled: true,
-                    data: {path: '/Users/jane/Documents'},
+                    data: { path: '/Users/jane/Documents' },
                 },
                 stacktrace: {
                     frames: [
@@ -74,7 +74,7 @@ const mainEvent = {
                             lineno: 1,
                             colno: 48210,
                             in_app: true,
-                            vars: {documentText: 'Confidential terms of the agreement'},
+                            vars: { documentText: 'Confidential terms of the agreement' },
                             pre_context: ['const text = document.text;'],
                             context_line: 'await writeFile(path, text);',
                         },
@@ -98,7 +98,7 @@ const mainEvent = {
             },
         ],
     },
-    modules: {electron: '44.3.0'},
+    modules: { electron: '44.3.0' },
 };
 
 // A renderer error forwarded to main through the SDK's IPC bridge.
@@ -106,8 +106,8 @@ const rendererEvent = {
     event_id: 'fedcba9876543210fedcba9876543210',
     level: 'error',
     platform: 'javascript',
-    tags: {diagnostic_code: 'RENDERER_PDF_SEARCH_OPERATION_FAILED'},
-    message: {formatted: 'Search failed for "quarterly revenue" in C:\\Users\\Jane\\Desktop\\Report 2026.pdf'},
+    tags: { diagnostic_code: 'RENDERER_PDF_SEARCH_OPERATION_FAILED' },
+    message: { formatted: 'Search failed for "quarterly revenue" in C:\\Users\\Jane\\Desktop\\Report 2026.pdf' },
     contexts: {
         browser: {
             name: 'Chrome',
@@ -152,7 +152,7 @@ describe('scrubSentryEvent', () => {
             'timestamp',
         ]);
         expect(scrubbed.contexts).toEqual({
-            app: {app_version: '0.1.459'},
+            app: { app_version: '0.1.459' },
             os: {
                 name: 'macOS',
                 version: '15.4',
@@ -261,8 +261,8 @@ describe('scrubSentryEvent', () => {
 
 describe('Sentry privacy canaries', () => {
     it('projects nested metadata and app-marker lookalikes while retaining controlled diagnostics', () => {
-        const {event, attachments} = sentryPrivacyFixture();
-        const hint = {attachments};
+        const { event, attachments } = sentryPrivacyFixture();
+        const hint = { attachments };
         const result = beforeSendSentryEvent(event, hint);
         const serialized = JSON.stringify(result);
         for (const canary of privacyCanaries) {
@@ -274,23 +274,23 @@ describe('Sentry privacy canaries', () => {
         expect(result).toMatchObject({
             message: 'Application error',
             release: 'evb-viewer-desktop@1.2.3',
-            tags: {diagnostic_code: 'MAIN_SAVE_FAILED'},
+            tags: { diagnostic_code: 'MAIN_SAVE_FAILED' },
             contexts: {
-                app: {app_version: '1.2.3'},
-                runtime: {name: 'Electron'},
-                browser: {version: '140.0.1'},
-                os: {name: 'macOS'},
+                app: { app_version: '1.2.3' },
+                runtime: { name: 'Electron' },
+                browser: { version: '140.0.1' },
+                os: { name: 'macOS' },
             },
             sdk: {
                 name: 'sentry.javascript.electron',
                 version: '7.20.0',
                 integrations: ['NormalizePaths'],
-                packages: [{name: 'npm:@sentry/electron', version: '7.20.0'}],
+                packages: [{ name: 'npm:@sentry/electron', version: '7.20.0' }],
             },
         });
         expect(result.exception.values[0]?.stacktrace.frames.slice(0, 2)).toEqual([
-            {filename: genuineAppFrame, abs_path: genuineAppFrame, function: 'persistDocument', lineno: 1},
-            {filename: '<external>', abs_path: '<external>'},
+            { filename: genuineAppFrame, abs_path: genuineAppFrame, function: 'persistDocument', lineno: 1 },
+            { filename: '<external>', abs_path: '<external>' },
         ]);
     });
 });

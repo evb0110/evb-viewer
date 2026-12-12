@@ -51,7 +51,7 @@
                     v-for="(head, index) in arrowHeads"
                     :key="`head-${index}`"
                     class="pdf-annotation-editor-shape__arrowhead"
-                    :class="{'is-open': !head.closed}"
+                    :class="{ 'is-open': !head.closed }"
                     :points="head.points"
                 />
             </template>
@@ -60,11 +60,11 @@
 </template>
 
 <script setup lang="ts">
-import type {IShapeEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {toPdfScaledCssLength} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
-import type {IAnnotationPageDimensions} from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
+import type { IShapeEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { toPdfScaledCssLength } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
+import type { IAnnotationPageDimensions } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
 
-const {entity, selected, originalAppearance, pageSize} = defineProps<{
+const { entity, selected, originalAppearance, pageSize } = defineProps<{
     entity: IShapeEntity;
     selected: boolean;
     originalAppearance?: boolean;
@@ -88,7 +88,7 @@ const linePoints = computed(() => (entity.points?.length ? entity.points : (enti
 // apart from an overlay that drifted off its page.
 const OUTSIDE_PAGE_EPSILON = 0.001;
 const isDrawnPastPageEdge = computed(() => {
-    const {rect} = entity;
+    const { rect } = entity;
     const coordinates = [
         rect.left,
         rect.top,

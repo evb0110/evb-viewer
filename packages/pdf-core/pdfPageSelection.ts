@@ -73,7 +73,7 @@ export function createPageMoveRanges(pageCount: number, ranges: readonly IPageMo
     }
 
     const normalized = [...ranges].map((segment) => {
-        const {startPage, endPage} = segment;
+        const { startPage, endPage } = segment;
         const normalizedStart = normalizeSelectionPage(startPage, normalizedPageCount);
         const normalizedEnd = normalizeSelectionPage(endPage, normalizedPageCount);
         if (normalizedStart > normalizedEnd) {
@@ -938,7 +938,7 @@ function normalizeSurvivorSegmentsFromDelta(delta: IPageIdentityDelta, nextPageC
     const normalized: IPageSelectionIdentitySegment[] = [];
     let lastDestEnd = 0;
     for (const segment of rawSegments) {
-        let {fromPageNumber, toPageNumber, count} = segment;
+        let { fromPageNumber, toPageNumber, count } = segment;
         if (toPageNumber <= lastDestEnd) {
             const trim = lastDestEnd - toPageNumber + 1;
             if (trim >= count) {
@@ -1252,7 +1252,7 @@ function findLastUnselectedPageInRange(
  * Returns the first and last selected page numbers without expanding a large
  * lazy selection into a page array.
  */
-export function getPageSelectionEndpoints(selection: TPageSelection): {first: number; last: number} | null {
+export function getPageSelectionEndpoints(selection: TPageSelection): { first: number; last: number } | null {
     if (pageSelectionCount(selection) === 0 || selection.pageCount <= 0) {
         return null;
     }
@@ -1262,7 +1262,7 @@ export function getPageSelectionEndpoints(selection: TPageSelection): {first: nu
         return null;
     }
     const last = findLastSelectedPageInRange(selection, firstRange.startPage, selection.pageCount, cache);
-    return last === null ? null : {first: firstRange.startPage, last};
+    return last === null ? null : { first: firstRange.startPage, last };
 }
 export function pageMoveRangeLength(move: IPageMoveRange) {
     return move.endPage - move.startPage + 1;
@@ -1426,7 +1426,7 @@ export function mapPageNumberBeforePageMove(page: number, move: TPageMoveOperati
 /** Builds a full permutation for small/browser-only implementations. */
 export function buildPageMoveOrder(move: TPageMoveOperation) {
     const order = new Array<number>(move.pageCount);
-    for (const {fromPageNumber, toPageNumber, count} of createPageMoveMappings(move)) {
+    for (const { fromPageNumber, toPageNumber, count } of createPageMoveMappings(move)) {
         for (let offset = 0; offset < count; offset += 1) {
             order[toPageNumber - 1 + offset] = fromPageNumber + offset;
         }

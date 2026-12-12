@@ -1,23 +1,23 @@
-import {mapPdfAnnotationParseEntity} from '@app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity';
-import type {TPdfAnnotationParseEntity} from '@contracts/pdfAnnotationParseTypes';
-import {getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, ref, shallowRef} from 'vue';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import {requireEpochMs} from '@contracts/timestamps';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { mapPdfAnnotationParseEntity } from '@app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity';
+import type { TPdfAnnotationParseEntity } from '@contracts/pdfAnnotationParseTypes';
+import { getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, ref, shallowRef } from 'vue';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { createStaleRevisionError } from '@contracts/documentMutationErrors';
+import { requireEpochMs } from '@contracts/timestamps';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
 import {
     asAnnotationId,
     toLegacyShapeAnnotation,
     type INoteEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {usePdfViewerSaveTransaction} from '@app/modules/pdf-viewer/runtime/save/usePdfViewerSaveTransaction';
-import {useBookmarkState} from '@app/modules/pdf-viewer/runtime/composables/pdf/useBookmarkState';
-import {cast} from '@tests/helpers/cast';
+import { usePdfViewerSaveTransaction } from '@app/modules/pdf-viewer/runtime/save/usePdfViewerSaveTransaction';
+import { useBookmarkState } from '@app/modules/pdf-viewer/runtime/composables/pdf/useBookmarkState';
+import { cast } from '@tests/helpers/cast';
 import {
     createDeferred,
     createDeps,
@@ -68,9 +68,9 @@ describe('concurrent canonical edits during workspace save', () => {
                 },
             };
             application.store.replaceFromDocument([edited, deleted], []);
-            application.store.updateNote(edited.identity.id, {contents: 'accepted unsaved text'});
+            application.store.updateNote(edited.identity.id, { contents: 'accepted unsaved text' });
             application.store.delete(deleted.identity.id);
-            const {deps} = createDeps({
+            const { deps } = createDeps({
                 originalPath: ref(requireDocumentRef('/tmp/source.pdf')),
                 workingCopyPath: ref(requireDocumentRef('/tmp/work.pdf')),
                 annotationDirty: ref(true),
@@ -92,8 +92,8 @@ describe('concurrent canonical edits during workspace save', () => {
             await expect(mode === 'save' ? service.handleSave() : service.handleSaveAs()).resolves.toBe(false);
             expect(deps.trySavePdfNativeMutations).toHaveBeenCalledWith(
                 expect.objectContaining({
-                    updates: [expect.objectContaining({text: 'accepted unsaved text'})],
-                    deletes: [expect.objectContaining({objectNumber: 13})],
+                    updates: [expect.objectContaining({ text: 'accepted unsaved text' })],
+                    deletes: [expect.objectContaining({ objectNumber: 13 })],
                 }),
                 expect.anything(),
             );
@@ -130,19 +130,19 @@ describe('concurrent canonical edits during workspace save', () => {
             mode: 'save-as',
             capturedEdit: true,
         },
-    ] as const)('retains newer text and history for $mode with capturedEdit=$capturedEdit', async ({mode, capturedEdit}) => {
+    ] as const)('retains newer text and history for $mode with capturedEdit=$capturedEdit', async ({ mode, capturedEdit }) => {
         const application = new AnnotationApplication('concurrent-save');
         const note = savedNote();
         application.store.replaceFromDocument([note], []);
         if (capturedEdit) {
-            application.store.updateNote(note.identity.id, {contents: 'captured text'});
+            application.store.updateNote(note.identity.id, { contents: 'captured text' });
         }
         const enteredPersistence = createDeferred<undefined>();
         const finishPersistence = createDeferred<undefined>();
         const originalPath = ref(requireDocumentRef('/tmp/source.pdf'));
         const workingCopyPath = ref(requireDocumentRef('/tmp/work.pdf'));
         const revision = ref(requireDocumentRevisionToken('rev-1'));
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             originalPath,
             workingCopyPath,
             documentRevisionToken: revision,
@@ -186,7 +186,7 @@ describe('concurrent canonical edits during workspace save', () => {
         const saving = mode === 'save-as' ? service.handleSaveAs() : service.handleSave();
         await enteredPersistence.promise;
 
-        application.store.updateNote(note.identity.id, {contents: 'newer unsaved text'});
+        application.store.updateNote(note.identity.id, { contents: 'newer unsaved text' });
         finishPersistence.resolve(undefined);
         await expect(saving).resolves.toBe(true);
 
@@ -197,16 +197,16 @@ describe('concurrent canonical edits during workspace save', () => {
         expect(application.store.hasChangesSinceSavedBaseline()).toBe(true);
         expect(application.store.undo()).toBe(true);
         if (capturedEdit) {
-            expect(application.store.get(note.identity.id)).toMatchObject({contents: 'captured text'});
+            expect(application.store.get(note.identity.id)).toMatchObject({ contents: 'captured text' });
             expect(application.store.undo()).toBe(true);
         }
-        expect(application.store.get(note.identity.id)).toMatchObject({contents: 'saved text'});
+        expect(application.store.get(note.identity.id)).toMatchObject({ contents: 'saved text' });
         expect(application.store.hasChangesSinceSavedBaseline()).toBe(capturedEdit);
         expect(application.store.redo()).toBe(true);
         if (capturedEdit) {
             expect(application.store.redo()).toBe(true);
         }
-        expect(application.store.get(note.identity.id)).toMatchObject({contents: 'newer unsaved text'});
+        expect(application.store.get(note.identity.id)).toMatchObject({ contents: 'newer unsaved text' });
         expect(application.store.hasChangesSinceSavedBaseline()).toBe(true);
     });
 });
@@ -307,7 +307,7 @@ describe('scoped annotation save readback through transaction and workspace serv
                     const mapped = mapPdfAnnotationParseEntity(parsed);
                     const fresh = {
                         ...mapped,
-                        identity: {id: mapped.identity.id},
+                        identity: { id: mapped.identity.id },
                         persistedRevision: -1,
                     };
                     if (fresh.kind === 'shape') {
@@ -336,20 +336,20 @@ describe('scoped annotation save readback through transaction and workspace serv
                     if (existing) {
                         application.store.replaceFromDocument([outside, mapped], []);
                         if (mapped.kind === 'shape') {
-                            application.store.updateShape(mapped.identity.id, {strokeWidth: 3});
+                            application.store.updateShape(mapped.identity.id, { strokeWidth: 3 });
                         }
                         if (mapped.kind === 'text-markup') {
-                            application.store.updateTextMarkup(mapped.identity.id, {color: '#22c55e'});
+                            application.store.updateTextMarkup(mapped.identity.id, { color: '#22c55e' });
                         }
                         if (mapped.kind === 'text-box') {
-                            application.store.updateTextBox(mapped.identity.id, {text: 'edited'});
+                            application.store.updateTextBox(mapped.identity.id, { text: 'edited' });
                         }
                         if (mapped.kind === 'placed-image') {
-                            application.store.updatePlacedImage(mapped.identity.id, {rotation: 30});
+                            application.store.updatePlacedImage(mapped.identity.id, { rotation: 30 });
                         }
                     }
                     const revision = ref(requireDocumentRevisionToken('rev-1'));
-                    const {deps} = createDeps({
+                    const { deps } = createDeps({
                         originalPath: ref(requireDocumentRef('/tmp/source.pdf')),
                         workingCopyPath: ref(requireDocumentRef('/tmp/work.pdf')),
                         documentRevisionToken: revision,
@@ -414,7 +414,7 @@ describe('scoped annotation save readback through transaction and workspace serv
                         return {
                             documentRevisionToken: revision.value,
                             pageCount: 2,
-                            ...(options.pageIndices ? {pageIndices: [...options.pageIndices]} : {}),
+                            ...(options.pageIndices ? { pageIndices: [...options.pageIndices] } : {}),
                             entities: options.pageIndices && readback !== 'recognized' ? [] : [parsed],
                             foreign:
                                 options.pageIndices && readback === 'foreign'
@@ -436,7 +436,7 @@ describe('scoped annotation save readback through transaction and workspace serv
                     expect(scopes).toEqual(readback === 'recognized' ? [[0]] : [[0], undefined]);
                     expect(application.store.get(mapped.identity.id)).toMatchObject({
                         kind: mapped.kind,
-                        identity: {pdfRef: '50 0 R'},
+                        identity: { pdfRef: '50 0 R' },
                     });
                     if (readback === 'recognized') {
                         expect(application.store.get(outside.identity.id)).toEqual(outside);
@@ -450,7 +450,7 @@ describe('scoped annotation save readback through transaction and workspace serv
 
 describe('metadata edited while a save is writing', () => {
     it('keeps a bookmark accepted after the saved revision unsaved', async () => {
-        const owner = useBookmarkState({markDirty: () => undefined});
+        const owner = useBookmarkState({ markDirty: () => undefined });
         const bookmark = (title: string) =>
             cast<Parameters<typeof owner.handleBookmarksChange>[0]['bookmarks']>([
                 {
@@ -467,7 +467,7 @@ describe('metadata edited while a save is writing', () => {
         const entered = createDeferred<undefined>();
         const finish = createDeferred<undefined>();
         let saved: unknown;
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             originalPath: ref(requireDocumentRef('/tmp/source.pdf')),
             workingCopyPath: ref(requireDocumentRef('/tmp/work.pdf')),
             bookmarkItems: owner.bookmarkItems,
@@ -502,7 +502,7 @@ describe('metadata edited while a save is writing', () => {
     });
 
     it('keeps an outline changed back while saving unsaved against the saved one', async () => {
-        const owner = useBookmarkState({markDirty: () => undefined});
+        const owner = useBookmarkState({ markDirty: () => undefined });
         const bookmark = (title: string) =>
             cast<Parameters<typeof owner.handleBookmarksChange>[0]['bookmarks']>([
                 {
@@ -523,7 +523,7 @@ describe('metadata edited while a save is writing', () => {
         const entered = createDeferred<undefined>();
         const finish = createDeferred<undefined>();
         let saved: unknown;
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             originalPath: ref(requireDocumentRef('/tmp/source.pdf')),
             workingCopyPath: ref(requireDocumentRef('/tmp/work.pdf')),
             bookmarkItems: owner.bookmarkItems,
@@ -569,7 +569,7 @@ describe('post-publication annotation read-back fault injection', () => {
 
     it.each([
         ['worker error', () => new Error('WASM annotation parser crashed'), false],
-        ['stale revision during read-back', () => createStaleRevisionError({message: 'Revision moved during read-back'}), true],
+        ['stale revision during read-back', () => createStaleRevisionError({ message: 'Revision moved during read-back' }), true],
         ['aborted read-back', () => new DOMException('Read-back aborted', 'AbortError'), false],
     ] as const)(
         'still succeeds with a refresh warning, captured revision, and concurrent edits when read-back fails (%s)',
@@ -578,7 +578,7 @@ describe('post-publication annotation read-back fault injection', () => {
             const application = new AnnotationApplication('readback-fault');
             const note = savedNote();
             application.store.replaceFromDocument([note], []);
-            application.store.updateNote(note.identity.id, {contents: 'captured before save'});
+            application.store.updateNote(note.identity.id, { contents: 'captured before save' });
 
             const enteredReadBack = createDeferred<undefined>();
             const releaseReadBack = createDeferred<undefined>();
@@ -587,7 +587,7 @@ describe('post-publication annotation read-back fault injection', () => {
             const committedRevision = requireDocumentRevisionToken('rev-2');
             const nextRevision = requireDocumentRevisionToken('rev-3');
             const receipts: Array<typeof committedRevision> = [];
-            const {deps} = createDeps({
+            const { deps } = createDeps({
                 originalPath: ref(requireDocumentRef('/tmp/source.pdf')),
                 workingCopyPath: ref(requireDocumentRef('/tmp/work.pdf')),
                 documentRevisionToken: revision,
@@ -634,7 +634,7 @@ describe('post-publication annotation read-back fault injection', () => {
 
             await enteredReadBack.promise;
             // User accepts another edit (and for the stale case, the renderer revision also advances to rev-3) while read-back is in flight.
-            application.store.updateNote(note.identity.id, {contents: 'accepted during failed read-back'});
+            application.store.updateNote(note.identity.id, { contents: 'accepted during failed read-back' });
             annotationEditToken.value += 1;
             if (advanceRevisionDuringReadBack) {
                 revision.value = nextRevision;
@@ -657,7 +657,7 @@ describe('post-publication annotation read-back fault injection', () => {
             expect(warnSpy).toHaveBeenCalledWith(
                 'workspace',
                 expect.stringContaining('Annotation read-back'),
-                expect.objectContaining({reason: 'refresh-failed'}),
+                expect.objectContaining({ reason: 'refresh-failed' }),
             );
         },
     );
@@ -667,13 +667,13 @@ describe('post-publication annotation read-back fault injection', () => {
         const application = new AnnotationApplication('readback-fault-clean');
         const note = savedNote();
         application.store.replaceFromDocument([note], []);
-        application.store.updateNote(note.identity.id, {contents: 'saved note'});
+        application.store.updateNote(note.identity.id, { contents: 'saved note' });
 
         const annotationEditToken = ref(1);
         const revision = ref(requireDocumentRevisionToken('rev-1'));
         const committedRevision = requireDocumentRevisionToken('rev-2');
         const receipts: Array<typeof committedRevision> = [];
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             originalPath: ref(requireDocumentRef('/tmp/source.pdf')),
             workingCopyPath: ref(requireDocumentRef('/tmp/work.pdf')),
             documentRevisionToken: revision,
@@ -717,7 +717,7 @@ describe('post-publication annotation read-back fault injection', () => {
         expect(warnSpy).toHaveBeenCalledWith(
             'workspace',
             expect.stringContaining('Annotation read-back'),
-            expect.objectContaining({reason: 'refresh-failed'}),
+            expect.objectContaining({ reason: 'refresh-failed' }),
         );
     });
 
@@ -726,7 +726,7 @@ describe('post-publication annotation read-back fault injection', () => {
         const application = new AnnotationApplication('readback-stale-resolved');
         const note = savedNote();
         application.store.replaceFromDocument([note], []);
-        application.store.updateNote(note.identity.id, {contents: 'captured at rev-1'});
+        application.store.updateNote(note.identity.id, { contents: 'captured at rev-1' });
 
         const enteredReadBack = createDeferred<undefined>();
         const releaseReadBack = createDeferred<undefined>();
@@ -734,7 +734,7 @@ describe('post-publication annotation read-back fault injection', () => {
         const committedRevision = requireDocumentRevisionToken('rev-2');
         const nextRevision = requireDocumentRevisionToken('rev-3');
         const receipts: Array<typeof committedRevision> = [];
-        const {deps} = createDeps({
+        const { deps } = createDeps({
             originalPath: ref(requireDocumentRef('/tmp/source.pdf')),
             workingCopyPath: ref(requireDocumentRef('/tmp/work.pdf')),
             documentRevisionToken: revision,
@@ -773,7 +773,7 @@ describe('post-publication annotation read-back fault injection', () => {
             return {
                 documentRevisionToken: committedRevision,
                 pageCount: 1,
-                ...(options.pageIndices ? {pageIndices: [...options.pageIndices]} : {}),
+                ...(options.pageIndices ? { pageIndices: [...options.pageIndices] } : {}),
                 entities: [],
                 foreign: [],
             };
@@ -783,7 +783,7 @@ describe('post-publication annotation read-back fault injection', () => {
         const saving = service.handleSave((token) => receipts.push(token));
 
         await enteredReadBack.promise;
-        application.store.updateNote(note.identity.id, {contents: 'newer rev-3 edit'});
+        application.store.updateNote(note.identity.id, { contents: 'newer rev-3 edit' });
         revision.value = nextRevision;
         releaseReadBack.resolve(undefined);
 
@@ -791,11 +791,11 @@ describe('post-publication annotation read-back fault injection', () => {
         expect(replaceSpy).not.toHaveBeenCalled();
         expect(deps.markAnnotationSaved).not.toHaveBeenCalled();
         expect(receipts).toEqual([committedRevision]);
-        expect(application.store.get(note.identity.id)).toMatchObject({contents: 'newer rev-3 edit'});
+        expect(application.store.get(note.identity.id)).toMatchObject({ contents: 'newer rev-3 edit' });
         expect(warnSpy).toHaveBeenCalledWith(
             'workspace',
             'Annotation read-back skipped after published save',
-            expect.objectContaining({reason: 'refresh-failed'}),
+            expect.objectContaining({ reason: 'refresh-failed' }),
         );
     });
 });

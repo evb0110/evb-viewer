@@ -1,9 +1,9 @@
-import type {ComputedRef, Ref} from 'vue';
-import {tryOnScopeDispose, useEventListener} from '@vueuse/core';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IShutdownSaveFlushResponse, ISystemCapability} from '@contracts/systemPlatformFeature';
-import {getSystemCapability} from '@app/utils/getSystemCapability';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import type { ComputedRef, Ref } from 'vue';
+import { tryOnScopeDispose, useEventListener } from '@vueuse/core';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IShutdownSaveFlushResponse, ISystemCapability } from '@contracts/systemPlatformFeature';
+import { getSystemCapability } from '@app/utils/getSystemCapability';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 type TReadableRef<T> = ComputedRef<T> | Ref<T>;
 
@@ -40,7 +40,7 @@ export const useBrowserDirtyUnloadGuard = (hasPendingUnsavedChanges: () => boole
             }
             onCleanup(useEventListener(targetWindow, 'beforeunload', handleBeforeUnload));
         },
-        {immediate: true},
+        { immediate: true },
     );
 };
 
@@ -55,7 +55,7 @@ export const useShutdownSaveFlushReporting = (deps: IShutdownSaveFlushReportingD
         BrowserLogger.info('workspace', 'Leaving dirty document for checkpoint recovery during shutdown', {
             workingCopyPath: capturedWorkingCopyPath,
         });
-        return {dirtyWorkingCopyPaths: [capturedWorkingCopyPath]};
+        return { dirtyWorkingCopyPaths: [capturedWorkingCopyPath] };
     });
 
     tryOnScopeDispose(unsubscribe);

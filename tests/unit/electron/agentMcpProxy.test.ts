@@ -1,7 +1,7 @@
-import {describe, expect, it} from 'vitest';
-import {spawn} from 'node:child_process';
-import {createServer} from 'node:http';
-import {once} from 'node:events';
+import { describe, expect, it } from 'vitest';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 
 interface IProxyClient {
     send(message: Record<string, unknown>): void;
@@ -108,9 +108,9 @@ function createProxyClient(url: string, token = 'proxy-test-token'): IProxyClien
 
 async function createMcpEndpoint() {
     const requests: IReceivedMessage[] = [];
-    const tools = Array.from({length: 15}, (_, index) => ({
+    const tools = Array.from({ length: 15 }, (_, index) => ({
         name: `server-owned-tool-${index + 1}`,
-        inputSchema: {type: 'object'},
+        inputSchema: { type: 'object' },
     }));
     const server = createServer((request, response) => {
         let body = '';
@@ -125,7 +125,7 @@ async function createMcpEndpoint() {
                 message,
             });
             if (message.method === 'notifications/initialized') {
-                response.writeHead(202, {Connection: 'close'});
+                response.writeHead(202, { Connection: 'close' });
                 response.end();
                 return;
             }
@@ -136,17 +136,17 @@ async function createMcpEndpoint() {
                     result = {
                         protocolVersion: '2025-11-25',
                         capabilities: {},
-                        serverInfo: {name: 'server-owned-name'},
+                        serverInfo: { name: 'server-owned-name' },
                     };
                     break;
                 case 'tools/list':
-                    result = {tools};
+                    result = { tools };
                     break;
                 case 'resources/templates/list':
-                    result = {resourceTemplates: [{name: 'server-owned-resource'}]};
+                    result = { resourceTemplates: [{ name: 'server-owned-resource' }] };
                     break;
                 case 'prompts/list':
-                    result = {prompts: [{name: 'server-owned-prompt'}]};
+                    result = { prompts: [{ name: 'server-owned-prompt' }] };
                     break;
                 case 'tools/call':
                     result = {
@@ -201,7 +201,7 @@ describe('evb-mcp-proxy', () => {
                 jsonrpc: '2.0',
                 id: 1,
                 method: 'initialize',
-                params: {protocolVersion: '2025-11-25'},
+                params: { protocolVersion: '2025-11-25' },
             });
             const initialized = await client.waitForResponse(1);
             expect(asRecord(asRecord(initialized.result).serverInfo).name).toBe('server-owned-name');
@@ -236,10 +236,10 @@ describe('evb-mcp-proxy', () => {
             });
 
             const listed = asRecord((await client.waitForResponse(2)).result);
-            const listedTools = listed.tools as Array<{name: string}>;
+            const listedTools = listed.tools as Array<{ name: string }>;
             expect(listedTools).toEqual(endpoint.tools);
-            expect(asRecord((await client.waitForResponse(3)).result).resourceTemplates).toEqual([{name: 'server-owned-resource'}]);
-            expect(asRecord((await client.waitForResponse(4)).result).prompts).toEqual([{name: 'server-owned-prompt'}]);
+            expect(asRecord((await client.waitForResponse(3)).result).resourceTemplates).toEqual([{ name: 'server-owned-resource' }]);
+            expect(asRecord((await client.waitForResponse(4)).result).prompts).toEqual([{ name: 'server-owned-prompt' }]);
             expect(asRecord((await client.waitForResponse(5)).result).content).toEqual([
                 {
                     type: 'text',
@@ -247,7 +247,7 @@ describe('evb-mcp-proxy', () => {
                 },
             ]);
 
-            expect(endpoint.requests.map(({message}) => message.method)).toEqual(
+            expect(endpoint.requests.map(({ message }) => message.method)).toEqual(
                 expect.arrayContaining([
                     'initialize',
                     'notifications/initialized',
@@ -257,7 +257,7 @@ describe('evb-mcp-proxy', () => {
                     'tools/call',
                 ]),
             );
-            expect(endpoint.requests.every(({authorization}) => authorization === 'Bearer proxy-test-token')).toBe(true);
+            expect(endpoint.requests.every(({ authorization }) => authorization === 'Bearer proxy-test-token')).toBe(true);
         } finally {
             await client.stop();
             await endpoint.close();
@@ -281,7 +281,7 @@ describe('evb-mcp-proxy', () => {
             const response = await client.waitForResponse('offline');
             expect(response).toMatchObject({
                 id: 'offline',
-                error: {code: -32603},
+                error: { code: -32603 },
             });
             expect(asRecord(response.error).message).toContain('endpoint is unavailable');
             expect(response).not.toHaveProperty('result');
@@ -307,7 +307,7 @@ describe('evb-mcp-proxy', () => {
                 id: 'after-bad-frame',
                 result: {},
             });
-            expect(endpoint.requests.map(({message: request}) => request.method)).toContain('ping');
+            expect(endpoint.requests.map(({ message: request }) => request.method)).toContain('ping');
         } finally {
             await client.stop();
             await endpoint.close();
@@ -322,7 +322,7 @@ describe('evb-mcp-proxy', () => {
                     Connection: 'close',
                     'Content-Type': 'application/json',
                 });
-                response.end(JSON.stringify({error: 'Unauthorized.'}));
+                response.end(JSON.stringify({ error: 'Unauthorized.' }));
             });
         });
         server.listen(0, '127.0.0.1');
@@ -343,7 +343,7 @@ describe('evb-mcp-proxy', () => {
             const response = await client.waitForResponse('auth-fail');
             expect(response).toMatchObject({
                 id: 'auth-fail',
-                error: {code: -32603},
+                error: { code: -32603 },
             });
             expect(asRecord(response.error).message).toContain('401');
         } finally {
@@ -427,9 +427,9 @@ describe('evb-mcp-proxy', () => {
                 body += chunk;
             });
             request.on('end', () => {
-                const message = JSON.parse(body) as {method?: string};
+                const message = JSON.parse(body) as { method?: string };
                 if (message.method === 'notifications/cancelled') {
-                    response.writeHead(202, {Connection: 'close'});
+                    response.writeHead(202, { Connection: 'close' });
                     response.end();
                     return;
                 }
@@ -466,7 +466,7 @@ describe('evb-mcp-proxy', () => {
             client.send({
                 jsonrpc: '2.0',
                 method: 'notifications/cancelled',
-                params: {requestId: 'slow-1'},
+                params: { requestId: 'slow-1' },
             });
             await Promise.race([
                 aborted.promise,
@@ -494,7 +494,7 @@ describe('evb-mcp-proxy', () => {
                     method?: string;
                 };
                 if (message.method === 'notifications/cancelled') {
-                    response.writeHead(202, {Connection: 'close'});
+                    response.writeHead(202, { Connection: 'close' });
                     response.end();
                     return;
                 }
@@ -516,7 +516,7 @@ describe('evb-mcp-proxy', () => {
                         JSON.stringify({
                             jsonrpc: '2.0',
                             id: message.id,
-                            result: {sibling: 'ok'},
+                            result: { sibling: 'ok' },
                         }),
                     );
                 });
@@ -586,7 +586,7 @@ describe('evb-mcp-proxy', () => {
                 `${JSON.stringify({
                     jsonrpc: '2.0',
                     method: 'notifications/cancelled',
-                    params: {requestId: 11},
+                    params: { requestId: 11 },
                 })}\n`,
             );
             await Promise.race([
@@ -602,7 +602,7 @@ describe('evb-mcp-proxy', () => {
                 {
                     jsonrpc: '2.0',
                     id: 12,
-                    result: {sibling: 'ok'},
+                    result: { sibling: 'ok' },
                 },
             ]);
             expect(stdoutLines).toHaveLength(1);

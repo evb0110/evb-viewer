@@ -1,29 +1,29 @@
-import {createHash} from 'node:crypto';
-import {access, copyFile, mkdtemp, readFile, readdir, realpath, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import { createHash } from 'node:crypto';
+import { access, copyFile, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {setTimeout as delay} from 'node:timers/promises';
-import {fileURLToPath} from 'node:url';
-import {GlobalFonts} from '@napi-rs/canvas';
-import {PDFDocument} from 'pdf-lib';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { GlobalFonts } from '@napi-rs/canvas';
+import { PDFDocument } from 'pdf-lib';
 import puppeteer from 'puppeteer-core';
-import type {Page} from 'puppeteer-core';
-import {APP_LOG_FILE_NAME} from '@contracts/logRecord';
-import {PACKAGED_STARTUP_READY_MARKER} from '@contracts/packagedStartupReadyMarker';
-import type {IPageOpsMetadataSnapshot} from '@contracts/electronApiPageOps';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
-import type {TWorkerBundleId} from '@electron-worker-bundles/electronWorkerBundles.js';
+import type { Page } from 'puppeteer-core';
+import { APP_LOG_FILE_NAME } from '@contracts/logRecord';
+import { PACKAGED_STARTUP_READY_MARKER } from '@contracts/packagedStartupReadyMarker';
+import type { IPageOpsMetadataSnapshot } from '@contracts/electronApiPageOps';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
+import type { TWorkerBundleId } from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     assertNoPackagedRendererFailures,
     assertNoRetiredNativeToolRequests,
     stripRetiredNativeToolEnv,
 } from '@scripts/release/assertNoPackagedRendererFailures';
-import {startOwnedPackagedProcess} from '@scripts/release/runPackagedAutomation';
-import type {IOwnedPackagedProcess} from '@scripts/release/runPackagedAutomation';
-import {waitForPackagedCdpEndpoint, waitForPackagedRendererPage} from '@scripts/release/waitForPackagedCdpEndpoint';
-import {findFreePort, isProcessAlive} from '@scripts/electron-run/electronRunProcessTree';
-import {capturePackagedCorePdfFailureArtifacts} from '@tests/e2e/electron/helpers/capturePackagedCorePdfFailureArtifacts';
+import { startOwnedPackagedProcess } from '@scripts/release/runPackagedAutomation';
+import type { IOwnedPackagedProcess } from '@scripts/release/runPackagedAutomation';
+import { waitForPackagedCdpEndpoint, waitForPackagedRendererPage } from '@scripts/release/waitForPackagedCdpEndpoint';
+import { findFreePort, isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
+import { capturePackagedCorePdfFailureArtifacts } from '@tests/e2e/electron/helpers/capturePackagedCorePdfFailureArtifacts';
 import {
     assertOcrPdfSemanticOutput,
     getActiveWorkspaceWorkingCopyPath,
@@ -40,17 +40,17 @@ import {
     waitForPdfLoaded,
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {createCanonicalTextBoxWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {installPageEvaluationShims} from '@tests/e2e/electron/helpers/pageRuntime';
-import {getWorkspaceToolbarSnapshot} from '@tests/e2e/electron/helpers/workspaceExpose';
+import { createCanonicalTextBoxWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { installPageEvaluationShims } from '@tests/e2e/electron/helpers/pageRuntime';
+import { getWorkspaceToolbarSnapshot } from '@tests/e2e/electron/helpers/workspaceExpose';
 import {
     buildNonEmbeddedCjkSearchFixtureBytes,
     NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY,
     readPdfAnnotationSummary,
     readPdfCatalogWithPdfjs,
 } from '@tests/e2e/electron/helpers/fixtures';
-import {readHybridScannedFolioWordCounts, writeHybridScannedFolioFixturePdf} from '@tests/helpers/ocrOutputFixtures';
-import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
+import { readHybridScannedFolioWordCounts, writeHybridScannedFolioFixturePdf } from '@tests/helpers/ocrOutputFixtures';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
 
 const STARTUP_TIMEOUT_MS = 75_000;
 const OPERATION_TIMEOUT_MS = 45_000;
@@ -124,7 +124,7 @@ const PACKAGED_SMOKE_METADATA: IPageOpsMetadataSnapshot = {
             startNumber: 1,
         },
     ],
-    bookmarks: PACKAGED_SMOKE_BOOKMARKS.map((bookmark) => ({...bookmark})),
+    bookmarks: PACKAGED_SMOKE_BOOKMARKS.map((bookmark) => ({ ...bookmark })),
     untitledBookmarkLabel: 'Untitled',
 };
 
@@ -235,7 +235,10 @@ export function assertPackagedStartupReadyMarker(appLogContents: string, appLogP
     }
 }
 
-export async function quitAppGracefully(page: {evaluate: (fn: () => Promise<void>) => Promise<unknown>} | null, exited?: Promise<unknown>) {
+export async function quitAppGracefully(
+    page: { evaluate: (fn: () => Promise<void>) => Promise<unknown> } | null,
+    exited?: Promise<unknown>,
+) {
     if (!page) {
         return;
     }
@@ -251,7 +254,7 @@ export async function quitAppGracefully(page: {evaluate: (fn: () => Promise<void
         const racers: Promise<unknown>[] = [
             page
                 .evaluate(() => {
-                    const quit = (window as {__quitForAutomation?: () => Promise<void>}).__quitForAutomation;
+                    const quit = (window as { __quitForAutomation?: () => Promise<void> }).__quitForAutomation;
                     if (typeof quit !== 'function') {
                         throw new Error('Packaged smoke session does not expose quit automation');
                     }
@@ -293,7 +296,7 @@ export class PackagedSmokePhaseTracker {
     private readonly now: () => number;
     private readonly log: (line: string) => void;
 
-    constructor(options: {now?: () => number; log?: (line: string) => void} = {}) {
+    constructor(options: { now?: () => number; log?: (line: string) => void } = {}) {
         this.now = options.now ?? (() => Date.now());
         this.log = options.log ?? ((line) => console.log(line));
         this.phaseStartedAt = this.now();
@@ -314,18 +317,18 @@ export class PackagedSmokePhaseTracker {
     }
 
     formatSignalMessage(signal: NodeJS.Signals): string {
-        const {phase, elapsedSeconds} = this.snapshot();
+        const { phase, elapsedSeconds } = this.snapshot();
         return `[packaged-smoke] [signal ${signal}] active phase: ${phase} (${elapsedSeconds}s)`;
     }
 
     annotateError(error: unknown): Error {
         const baseError = error instanceof Error ? error : new Error(String(error));
-        const {phase, elapsedSeconds} = this.snapshot();
+        const { phase, elapsedSeconds } = this.snapshot();
         const phaseNote = `[phase: ${phase}, elapsed: ${elapsedSeconds}s]`;
         if (baseError.message.includes(phaseNote)) {
             return baseError;
         }
-        const annotated = new Error(`${baseError.message} ${phaseNote}`, {cause: baseError});
+        const annotated = new Error(`${baseError.message} ${phaseNote}`, { cause: baseError });
         annotated.name = baseError.name;
         if (baseError.stack) {
             annotated.stack = baseError.stack.replace(baseError.message, annotated.message);
@@ -391,9 +394,9 @@ async function run() {
             sessionName: 'packaged-core-pdf-smoke',
             // Finder and desktop launchers start the app in /. Windows keeps the
             // runner's empty task-owned directory, which holds no app files either.
-            ...(process.platform === 'win32' ? {} : {cwd: '/'}),
+            ...(process.platform === 'win32' ? {} : { cwd: '/' }),
             env: {
-                ...stripRetiredNativeToolEnv(process.env, {shadowDirRoot: isolatedPathDirectory}),
+                ...stripRetiredNativeToolEnv(process.env, { shadowDirRoot: isolatedPathDirectory }),
                 ELECTRON_FILE_LOG_LEVEL: 'debug',
                 EVB_E2E_SAVE_DIALOG_PATH: exportedImagePath,
                 EVB_ENABLE_RENDERER_FILE_OPEN_HELPER: '1',
@@ -419,7 +422,7 @@ async function run() {
         };
 
         owned = await starting;
-        const {child} = owned;
+        const { child } = owned;
         child.stdout?.pipe(process.stdout);
         child.stderr?.pipe(process.stderr);
         child.stderr?.on('data', (chunk: Buffer) => collectDeprecations(chunk.toString('utf8')));
@@ -475,7 +478,7 @@ async function run() {
             throw new Error('Packaged smoke page rotation failed');
         }
         const rotatedBytes = await readDocumentBytes(page, workingCopyPath);
-        const rotatedDocument = await PDFDocument.load(rotatedBytes, {updateMetadata: false});
+        const rotatedDocument = await PDFDocument.load(rotatedBytes, { updateMetadata: false });
         if (rotatedDocument.getPage(0).getRotation().angle !== 90) {
             throw new Error('Packaged smoke page rotation was not persisted to PDF bytes');
         }
@@ -500,14 +503,14 @@ async function run() {
         // Exercise a full qpdf --check validation via the packaged evb-qpdf.wasm worker.
         phaseTracker.setPhase('validate PDF with qpdf WASM');
         const qpdfValidation = await page.evaluate(
-            async ({pdfPath}) => {
+            async ({ pdfPath }) => {
                 const api = (window as IE2EWindow).electronAPI;
                 if (!api?.documentPdf?.validatePdfPath) {
                     throw new Error('electronAPI.documentPdf.validatePdfPath is unavailable');
                 }
                 return api.documentPdf.validatePdfPath(pdfPath);
             },
-            {pdfPath: workingCopyPath},
+            { pdfPath: workingCopyPath },
         );
         if (!qpdfValidation.isValid || qpdfValidation.tool !== 'qpdf') {
             throw new Error(`Packaged smoke qpdf WASM validation failed: ${JSON.stringify(qpdfValidation)}`);
@@ -515,14 +518,14 @@ async function run() {
 
         phaseTracker.setPhase('search Latin text');
         const searchResult = await page.evaluate(
-            async ({pdfPath}) => {
+            async ({ pdfPath }) => {
                 const api = (window as IE2EWindow).electronAPI;
                 if (!api?.search?.run) {
                     throw new Error('electronAPI.search.run is unavailable');
                 }
                 return api.search.run(pdfPath, 'searchable text');
             },
-            {pdfPath: workingCopyPath},
+            { pdfPath: workingCopyPath },
         );
         if (
             searchResult.results.length < 1 ||
@@ -542,14 +545,14 @@ async function run() {
             await waitForViewerInteractive(page, STARTUP_TIMEOUT_MS);
             const searchWorkingCopyPath = await getActiveWorkspaceWorkingCopyPath(page);
             const fixtureMatches = await page.evaluate(
-                async ({pdfPath, query}) => {
+                async ({ pdfPath, query }) => {
                     const api = (window as IE2EWindow).electronAPI;
                     if (!api?.search?.run) {
                         throw new Error('electronAPI.search.run is unavailable');
                     }
                     return api.search.run(pdfPath, query);
                 },
-                {pdfPath: searchWorkingCopyPath, query},
+                { pdfPath: searchWorkingCopyPath, query },
             );
             if (!fixtureMatches.results.some((entry) => entry.pageNumber === 2 && entry.excerpt.match.replace(/\s+/gu, '') === query)) {
                 throw new Error(`Packaged smoke ${label} search found no page-2 match: ${JSON.stringify(fixtureMatches.results)}`);
@@ -558,7 +561,7 @@ async function run() {
 
         phaseTracker.setPhase('export PDF page to PNG');
         const exportResult = await page.evaluate(
-            async ({pdfPath, pageNumber}) => {
+            async ({ pdfPath, pageNumber }) => {
                 const api = (window as IE2EWindow).electronAPI;
                 if (!api?.imageExport?.exportPdfToImages) {
                     throw new Error('electronAPI.imageExport.exportPdfToImages is unavailable');
@@ -613,7 +616,7 @@ async function run() {
                 [...document.querySelectorAll<HTMLImageElement>('.preview-pane img.preview-pixel')].some(
                     (img) => img.complete && img.naturalWidth > 0,
                 ),
-            {timeout: STARTUP_TIMEOUT_MS},
+            { timeout: STARTUP_TIMEOUT_MS },
         );
 
         // Hybrid pages keep their painted folio and footnote. The OCR job first
@@ -628,7 +631,7 @@ async function run() {
         const hybridSourcePath = await getActiveWorkspaceWorkingCopyPath(page);
         const hybridOcr = await runOcrSearchablePdf(page, hybridSourcePath, `packaged-core-hybrid-${Date.now()}`, 'lantern', ['eng'], {
             pageNumbers: [1, 2, 3],
-            options: {renderDpi: 200, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            options: { renderDpi: 200, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true },
         });
         if (!hybridOcr.success || !hybridOcr.pdfPath) {
             throw new Error(`Packaged smoke hybrid OCR failed: ${hybridOcr.errors.join('; ')}`);

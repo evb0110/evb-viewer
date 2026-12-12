@@ -1,5 +1,5 @@
-import type {IFailurePresentation} from '@app/composables/useFailureToast';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
+import type { IFailurePresentation } from '@app/composables/useFailureToast';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
 
 export type TFatalRuntimeErrorKind = 'runtime' | 'startup';
 

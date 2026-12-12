@@ -1,25 +1,30 @@
-import {execFile, spawn} from 'node:child_process';
-import {APP_LOG_FILE_NAME, decodeLogRecord, formatLogData} from '@contracts/logRecord';
-import {createHash} from 'node:crypto';
-import {createReadStream} from 'node:fs';
-import {copyFile, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import { execFile, spawn } from 'node:child_process';
+import { APP_LOG_FILE_NAME, decodeLogRecord, formatLogData } from '@contracts/logRecord';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {setTimeout as delay} from 'node:timers/promises';
-import {promisify} from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import puppeteer from 'puppeteer-core';
-import type {Browser, Page} from 'puppeteer-core';
-import {collectDescendantPidsUnix, findFreePort} from '@scripts/electron-run/electronRunProcessTree';
-import {emulateAutomationFocus} from '@scripts/electron-run/emulateAutomationFocus';
-import {assertNoRetiredNativeToolRequests, stripRetiredNativeToolEnv} from '@scripts/release/assertNoPackagedRendererFailures';
-import {startOwnedPackagedProcess, type TOwnedHelperCleanup} from '@scripts/release/runPackagedAutomation';
-import {establishUserEnvironment} from '@tests/e2e/electron/helpers/userEnvironment';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {activatePaneByTab} from '@tests/e2e/electron/helpers/workspaceTabs';
-import {evaluateInPage, installPageEvaluationShims, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {clickVisibleToolbarButton, openPdfInApp, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import type {IWorkspaceExposeProbeWindow} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {waitForPackagedCdpEndpoint, waitForPackagedRendererPage} from '@scripts/release/waitForPackagedCdpEndpoint';
+import type { Browser, Page } from 'puppeteer-core';
+import { collectDescendantPidsUnix, findFreePort } from '@scripts/electron-run/electronRunProcessTree';
+import { emulateAutomationFocus } from '@scripts/electron-run/emulateAutomationFocus';
+import { assertNoRetiredNativeToolRequests, stripRetiredNativeToolEnv } from '@scripts/release/assertNoPackagedRendererFailures';
+import { startOwnedPackagedProcess, type TOwnedHelperCleanup } from '@scripts/release/runPackagedAutomation';
+import { establishUserEnvironment } from '@tests/e2e/electron/helpers/userEnvironment';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { activatePaneByTab } from '@tests/e2e/electron/helpers/workspaceTabs';
+import { evaluateInPage, installPageEvaluationShims, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import {
+    clickVisibleToolbarButton,
+    openPdfInApp,
+    waitForPdfLoaded,
+    waitForViewerInteractive,
+} from '@tests/e2e/electron/helpers/viewerCore';
+import type { IWorkspaceExposeProbeWindow } from '@tests/e2e/electron/helpers/workspaceExpose';
+import { waitForPackagedCdpEndpoint, waitForPackagedRendererPage } from '@scripts/release/waitForPackagedCdpEndpoint';
 import {
     SCAN_CLEANUP_RUN_METER_SELECTOR,
     SCAN_CLEANUP_TOOLBAR_CANCEL_DETECTION_SELECTOR,
@@ -158,7 +163,7 @@ async function preserveFinalPdfIdentity(args: IArguments, sourcePath: string, ou
 
 async function sampleProcessTreeRss(rootPid: number): Promise<IResourceSample> {
     const pids = [rootPid, ...collectDescendantPidsUnix(rootPid)].filter((pid, index, values) => values.indexOf(pid) === index);
-    const {stdout} = await execFileAsync('/bin/ps', ['-o', 'rss=', '-p', pids.join(',')]);
+    const { stdout } = await execFileAsync('/bin/ps', ['-o', 'rss=', '-p', pids.join(',')]);
     const rssKilobytes = stdout
         .split(/\s+/u)
         .map((value) => Number.parseInt(value, 10))
@@ -263,7 +268,7 @@ async function verifyCleanupQueuedDuringDetection(page: Page, expectedPageCount:
                 Number(match[1]) < expected
             );
         },
-        {timeout: STARTUP_TIMEOUT_MS},
+        { timeout: STARTUP_TIMEOUT_MS },
         expectedPageCount,
         SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR,
         SCAN_CLEANUP_TOOLBAR_COUNT_SELECTOR,
@@ -284,7 +289,7 @@ async function verifyCleanupQueuedDuringDetection(page: Page, expectedPageCount:
             const action = document.querySelector<HTMLButtonElement>(primaryActionSelector);
             return meter !== null && meter.textContent.trim().length > 0 && action?.disabled === false;
         },
-        {timeout: 10_000},
+        { timeout: 10_000 },
         SCAN_CLEANUP_RUN_METER_SELECTOR,
         SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR,
     );
@@ -309,7 +314,7 @@ async function verifyCleanupQueuedDuringDetection(page: Page, expectedPageCount:
         page,
         (runMeterSelector: string, cancelDetectionSelector: string) =>
             document.querySelector(runMeterSelector) === null && document.querySelector(cancelDetectionSelector) !== null,
-        {timeout: 10_000},
+        { timeout: 10_000 },
         SCAN_CLEANUP_RUN_METER_SELECTOR,
         SCAN_CLEANUP_TOOLBAR_CANCEL_DETECTION_SELECTOR,
     );
@@ -358,7 +363,7 @@ async function activatePane(page: Page, paneId: string, toolbarSelector: string)
         (targetPaneId: string, targetToolbarSelector: string) =>
             document.querySelector<HTMLElement>('.editor-pane.is-active')?.dataset.editorPaneId === targetPaneId &&
             document.querySelector(targetToolbarSelector) !== null,
-        {timeout: 30_000},
+        { timeout: 30_000 },
         paneId,
         toolbarSelector,
     );
@@ -392,7 +397,7 @@ async function verifyPaneGeometry(page: Page, sourcePath: string) {
     }
     console.log('Packaged verification stage: split request completed');
     try {
-        await waitForFunctionInPage(page, () => document.querySelectorAll('.editor-pane').length === 2, {timeout: 10_000});
+        await waitForFunctionInPage(page, () => document.querySelectorAll('.editor-pane').length === 2, { timeout: 10_000 });
     } catch {
         const state = await evaluateInPage(page, () => ({
             activePaneId: document.querySelector<HTMLElement>('.editor-pane.is-active')?.dataset.editorPaneId ?? null,
@@ -462,7 +467,7 @@ async function verifyNewTabAfterScale(page: Page): Promise<INewTabEvidence> {
                 document.querySelector('.empty-state') !== null
             );
         },
-        {timeout: STARTUP_TIMEOUT_MS},
+        { timeout: STARTUP_TIMEOUT_MS },
         before.activeTabId,
         before.tabCount,
     );
@@ -494,7 +499,7 @@ async function waitForCleanedOutput(page: Page, sourcePath: string) {
                 typeof active?.originalPath === 'string' && active.originalPath !== source && active.originalPath.endsWith('— cleaned.pdf')
             );
         },
-        {timeout: CLEANUP_TIMEOUT_MS},
+        { timeout: CLEANUP_TIMEOUT_MS },
         sourcePath,
     );
     const outputPath = await evaluateInPage(page, () => {
@@ -550,7 +555,7 @@ async function runArtifactAudit(args: IArguments, sourcePath: string, outputPath
                   '--source-pages',
                   args.sourcePages,
                   '--metadata-pages',
-                  Array.from({length: args.expectedPageCount}, (_value, index) => String(index + 1)).join(','),
+                  Array.from({ length: args.expectedPageCount }, (_value, index) => String(index + 1)).join(','),
               ]
             : []),
         ...(args.syntheticSpecPath ? ['--fixture-spec', args.syntheticSpecPath] : []),
@@ -620,7 +625,7 @@ export async function runPackagedScanCleanupVerification(args: IArguments) {
                 `--remote-debugging-port=${cdpPort}`,
             ],
             env: {
-                ...stripRetiredNativeToolEnv(process.env, {shadowDirRoot: isolatedPathDirectory}),
+                ...stripRetiredNativeToolEnv(process.env, { shadowDirRoot: isolatedPathDirectory }),
                 EVB_ENABLE_RENDERER_FILE_OPEN_HELPER: '1',
                 EVB_SCAN_CLEANUP_EVIDENCE_DIR: nativeMetadataPath,
                 ELECTRON_FILE_LOG_LEVEL: 'debug',
@@ -628,10 +633,10 @@ export async function runPackagedScanCleanupVerification(args: IArguments) {
             stdio: ['ignore', 'pipe', 'pipe'],
         });
     } catch (error) {
-        await rm(isolatedPathDirectory, {recursive: true, force: true}).catch(() => {});
+        await rm(isolatedPathDirectory, { recursive: true, force: true }).catch(() => {});
         throw error;
     }
-    const {child} = owned;
+    const { child } = owned;
     const appLogPath = path.join(owned.logDirectory, APP_LOG_FILE_NAME);
     const failures: unknown[] = [];
     // A signal ends the run through the same owned stop as every other path.
@@ -639,7 +644,7 @@ export async function runPackagedScanCleanupVerification(args: IArguments) {
     // instead of reaching Node's default exit mid-cleanup.
     const stopOnSignal = (signal: NodeJS.Signals) => {
         failures.push(new Error(`Packaged scan-cleanup verification interrupted by ${signal}`));
-        void owned.stop({force: true}).catch((error) => console.error(error));
+        void owned.stop({ force: true }).catch((error) => console.error(error));
     };
     process.on('SIGINT', stopOnSignal);
     process.on('SIGTERM', stopOnSignal);
@@ -843,14 +848,14 @@ export async function runPackagedScanCleanupVerification(args: IArguments) {
     // save and turns teardown into an unrelated Save As workflow, so the
     // owned processes are killed outright.
     try {
-        helperCleanup = await owned.stop({force: true});
-        await writeFile(path.join(args.artifactDir, 'packaged-process-cleanup.json'), `${JSON.stringify({helperCleanup}, null, 2)}\n`);
+        helperCleanup = await owned.stop({ force: true });
+        await writeFile(path.join(args.artifactDir, 'packaged-process-cleanup.json'), `${JSON.stringify({ helperCleanup }, null, 2)}\n`);
     } catch (error) {
         failures.push(error);
     } finally {
         process.off('SIGINT', stopOnSignal);
         process.off('SIGTERM', stopOnSignal);
-        await rm(isolatedPathDirectory, {recursive: true, force: true}).catch(() => {});
+        await rm(isolatedPathDirectory, { recursive: true, force: true }).catch(() => {});
     }
     if (failures.length > 1) {
         throw new AggregateError(failures, 'Packaged scan-cleanup verification and its teardown failed');

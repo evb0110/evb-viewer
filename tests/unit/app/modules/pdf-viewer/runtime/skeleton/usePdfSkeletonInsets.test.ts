@@ -1,8 +1,8 @@
-import {createSSRApp, defineComponent, ref} from 'vue';
-import {renderToString} from 'vue/server-renderer';
-import {describe, expect, it} from 'vitest';
-import {usePdfSkeletonInsets} from '@app/modules/pdf-viewer/runtime/skeleton/usePdfSkeletonInsets';
-import type {IContentInsets} from '@app/types/pdfUi';
+import { createSSRApp, defineComponent, ref } from 'vue';
+import { renderToString } from 'vue/server-renderer';
+import { describe, expect, it } from 'vitest';
+import { usePdfSkeletonInsets } from '@app/modules/pdf-viewer/runtime/skeleton/usePdfSkeletonInsets';
+import type { IContentInsets } from '@app/types/pdfUi';
 
 interface ISkeletonInsetsHarness {
     basePageHeight: ReturnType<typeof ref<number | null>>;
@@ -42,7 +42,7 @@ async function mountSkeletonInsetsHarness(
 
 describe('usePdfSkeletonInsets', () => {
     it('derives stable page-relative insets purely from admitted base page dimensions', async () => {
-        const {skeleton} = await mountSkeletonInsetsHarness();
+        const { skeleton } = await mountSkeletonInsetsHarness();
         const expectedInsets: IContentInsets = {
             top: 80,
             right: 48,

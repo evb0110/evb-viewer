@@ -1,10 +1,10 @@
-import {copyFile, mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef} from 'pdf-lib';
-import {describe, expect, it, onTestFinished} from 'vitest';
-import type {Page} from 'puppeteer-core';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef } from 'pdf-lib';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import type { Page } from 'puppeteer-core';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {
     openPdfInApp,
     waitForPdfLoaded,
@@ -12,9 +12,9 @@ import {
     openAnnotationsTab,
     saveViaVisibleToolbar,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {activateMenuItemAsUser, clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {waitForViewportQuiet} from '@tests/e2e/electron/helpers/viewportPageObservation';
-import {createCanonicalTextBoxWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { activateMenuItemAsUser, clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { waitForViewportQuiet } from '@tests/e2e/electron/helpers/viewportPageObservation';
+import { createCanonicalTextBoxWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';
 
 async function lineDragPoints(page: Page, text: string) {
     return page.evaluate((expected: string) => {
@@ -50,7 +50,7 @@ async function lineDragPoints(page: Page, text: string) {
 /** Cmd+C reaches the app menu only through the OS, so macOS presses the menu item. */
 async function pressCopy(page: Page) {
     if (process.platform === 'darwin') {
-        await activateMenuItemAsUser(page, {accelerator: 'CmdOrCtrl+C'});
+        await activateMenuItemAsUser(page, { accelerator: 'CmdOrCtrl+C' });
     } else {
         await page.keyboard.down('Control');
         await page.keyboard.press('C');
@@ -98,9 +98,9 @@ async function importedHighlightRegion(page: Page) {
 
 async function importedHighlightPixels(page: Page, screenshotPath: string) {
     const region = await importedHighlightRegion(page);
-    const bytes = await page.screenshot({path: screenshotPath});
+    const bytes = await page.screenshot({ path: screenshotPath });
     return page.evaluate(
-        async ({data, region}) => {
+        async ({ data, region }) => {
             const image = new Image();
             image.src = `data:image/png;base64,${data}`;
             await image.decode();
@@ -134,10 +134,10 @@ async function importedHighlightPixels(page: Page, screenshotPath: string) {
 }
 
 describe('Electron E2E - Text Select over existing highlight', () => {
-    const sessions = createElectronE2ESessionFixture({sessionName: () => `e2e-text-select-highlight-${Date.now()}`});
+    const sessions = createElectronE2ESessionFixture({ sessionName: () => `e2e-text-select-highlight-${Date.now()}` });
 
     it('keeps a Locked highlight unchanged after arrow keys and Save', async () => {
-        const {page} = sessions.getSession();
+        const { page } = sessions.getSession();
         const directory = await mkdtemp(join(tmpdir(), 'evb-locked-highlight-'));
         onTestFinished(() =>
             rm(directory, {
@@ -149,7 +149,7 @@ describe('Electron E2E - Text Select over existing highlight', () => {
         await copyFile(resolve('tests/fixtures/electron/restricted-markup/Highlight-132.pdf'), path);
         const before = await readImportedHighlight(path);
         const artifacts = join('.devkit', 'artifacts', `locked-highlight-${Date.now()}`);
-        await mkdir(artifacts, {recursive: true});
+        await mkdir(artifacts, { recursive: true });
         await copyFile(path, join(artifacts, 'input.pdf'));
         await openPdfInApp(page, path);
         await waitForPdfLoaded(page);
@@ -170,7 +170,7 @@ describe('Electron E2E - Text Select over existing highlight', () => {
         await page.keyboard.press('ArrowRight');
         await page.keyboard.press('ArrowDown');
         const dirtyAfterArrows = Boolean(await page.$('.tab.is-dirty'));
-        await page.screenshot({path: join(artifacts, 'after-arrows.png')});
+        await page.screenshot({ path: join(artifacts, 'after-arrows.png') });
         // Force a real incremental Save even when the restricted mark stayed untouched.
         await createCanonicalTextBoxWithPointer(page, 'Unrelated save beside Locked', {
             x: 0.2,
@@ -179,7 +179,7 @@ describe('Electron E2E - Text Select over existing highlight', () => {
         await saveViaVisibleToolbar(page, 30_000, path);
         const saved = await readImportedHighlight(path);
         await copyFile(path, join(artifacts, 'saved.pdf'));
-        await page.screenshot({path: join(artifacts, 'saved.png')});
+        await page.screenshot({ path: join(artifacts, 'saved.png') });
         console.log('LOCKED_HIGHLIGHT', {
             before,
             saved,
@@ -194,14 +194,14 @@ describe('Electron E2E - Text Select over existing highlight', () => {
     });
 
     it('copies Hello after a CDP word drag through stacked highlights', async () => {
-        const {page} = sessions.getSession();
+        const { page } = sessions.getSession();
         await openPdfInApp(page, resolve('tests/fixtures/electron/generated-text.pdf'));
         await waitForPdfLoaded(page);
         await waitForViewerInteractive(page);
         await page.waitForSelector('.page_container[data-page="1"] [data-annotation-hit-target]');
         const points = await lineDragPoints(page, 'Hello');
         const stackedTargets = await page.evaluate(
-            ({x, y}) => document.elementsFromPoint(x, y).filter((element) => element.hasAttribute('data-annotation-hit-target')).length,
+            ({ x, y }) => document.elementsFromPoint(x, y).filter((element) => element.hasAttribute('data-annotation-hit-target')).length,
             points.start,
         );
         expect(stackedTargets).toBeGreaterThan(1);

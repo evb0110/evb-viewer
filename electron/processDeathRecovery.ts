@@ -1,14 +1,14 @@
-import type {ILogger} from '@electron/utils/createLogger';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import type {IMainFailureInput} from '@electron/features/diagnostics/public';
-import {DESKTOP_ENGINE_HOST_SERVICE_NAME_LIST} from '@electron/utils/desktopEngineHostProtocol';
+import type { ILogger } from '@electron/utils/createLogger';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IMainFailureInput } from '@electron/features/diagnostics/public';
+import { DESKTOP_ENGINE_HOST_SERVICE_NAME_LIST } from '@electron/utils/desktopEngineHostProtocol';
 
 export const PROCESS_SAFE_MODE_ARGUMENT = '--evb-safe-mode';
 const GPU_CRASH_WINDOW_MS = 5 * 60 * 1_000;
 const GPU_CRASH_RELAUNCH_THRESHOLD = 2;
 
 interface IProcessSafeModeApp {
-    commandLine: {appendSwitch(name: string): void};
+    commandLine: { appendSwitch(name: string): void };
 }
 
 interface IChildProcessGoneDetails {
@@ -87,7 +87,7 @@ export function createProcessDeathRecovery(options: IProcessDeathRecoveryOptions
             // Diagnostics must not change process-death handling or recovery.
         }
         if (receipt === undefined) {
-            options.logger.error(message, {code: 'MAIN_PROCESS_RECOVERY_FAILED'});
+            options.logger.error(message, { code: 'MAIN_PROCESS_RECOVERY_FAILED' });
         } else {
             options.logger.error(message, receipt);
         }
@@ -106,18 +106,18 @@ export function createProcessDeathRecovery(options: IProcessDeathRecoveryOptions
         // safe-mode relaunch below.
         if (isAppTerminatedUtilityProcess(details)) {
             options.logger.debug(message);
-            return {action: 'logged' as const};
+            return { action: 'logged' as const };
         }
         // Electron also emits this app-level event for renderer deaths. The
         // webContents listener owns that occurrence so the same death cannot
         // create both a child-process and renderer-process receipt.
         if (details.type === 'Renderer') {
             options.logger.warn(message);
-            return {action: 'logged' as const};
+            return { action: 'logged' as const };
         }
         if (details.type !== 'GPU') {
             reportFailure('MAIN_CHILD_PROCESS_GONE', message);
-            return {action: 'logged' as const};
+            return { action: 'logged' as const };
         }
 
         const cutoff = now() - GPU_CRASH_WINDOW_MS;
@@ -125,18 +125,18 @@ export function createProcessDeathRecovery(options: IProcessDeathRecoveryOptions
         gpuCrashTimestamps.push(now());
         if (gpuCrashTimestamps.length < GPU_CRASH_RELAUNCH_THRESHOLD) {
             reportFailure('MAIN_CHILD_PROCESS_GONE', message);
-            return {action: 'logged' as const};
+            return { action: 'logged' as const };
         }
         if (options.argv.includes(PROCESS_SAFE_MODE_ARGUMENT)) {
             reportFailure(
                 'MAIN_GPU_SAFE_MODE_RECOVERY',
                 '[process-death] GPU failed repeatedly while software-rendering safe mode was active',
             );
-            return {action: 'safe-mode-failed' as const};
+            return { action: 'safe-mode-failed' as const };
         }
         if (safeModeRelaunchRequested) {
             options.logger.warn(message);
-            return {action: 'safe-mode-relaunch-pending' as const};
+            return { action: 'safe-mode-relaunch-pending' as const };
         }
 
         const relaunchArgs = [
@@ -147,8 +147,8 @@ export function createProcessDeathRecovery(options: IProcessDeathRecoveryOptions
         reportFailure('MAIN_GPU_SAFE_MODE_RECOVERY', message);
         options.logger.warn('[process-death] Relaunching in software-rendering safe mode after repeated GPU crashes');
         options.requestSafeModeRelaunch(relaunchArgs);
-        return {action: 'safe-mode-relaunch' as const};
+        return { action: 'safe-mode-relaunch' as const };
     }
 
-    return {handleChildProcessGone};
+    return { handleChildProcessGone };
 }

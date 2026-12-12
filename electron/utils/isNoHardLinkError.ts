@@ -1,4 +1,4 @@
-import {isErrnoException} from '@contracts/runtimeGuards';
+import { isErrnoException } from '@contracts/runtimeGuards';
 
 // What link() reports on a volume without hard links (FAT32, exFAT, some network shares) or across volumes. Windows
 // reports exFAT's refusal as EISDIR.

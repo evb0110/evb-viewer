@@ -1,5 +1,5 @@
-import {isAbortError} from '@contracts/isAbortError';
-import {isTimeoutError} from '@contracts/isTimeoutError';
+import { isAbortError } from '@contracts/isAbortError';
+import { isTimeoutError } from '@contracts/isTimeoutError';
 
 function lockManager() {
     return typeof navigator === 'undefined' ? undefined : (navigator.locks as LockManager | undefined);
@@ -22,7 +22,7 @@ export function runBrowserLock<T>(name: string, operation: () => Promise<T>, sig
         name,
         {
             mode: 'exclusive',
-            ...(signal ? {signal} : {}),
+            ...(signal ? { signal } : {}),
         },
         operation,
     );
@@ -43,7 +43,7 @@ export function holdBrowserLock(name: string, waitMs = 0): Promise<(() => void) 
         const held = new Promise<void>((resolveHeld) => {
             release = resolveHeld;
         });
-        const options: LockOptions = waitMs > 0 ? {signal: AbortSignal.timeout(waitMs)} : {ifAvailable: true};
+        const options: LockOptions = waitMs > 0 ? { signal: AbortSignal.timeout(waitMs) } : { ifAvailable: true };
         locks
             .request(name, options, (lock) => {
                 resolve(lock ? release : null);
@@ -65,6 +65,6 @@ export async function heldBrowserLockNames() {
     if (!locks) {
         return null;
     }
-    const {held = []} = await locks.query();
+    const { held = [] } = await locks.query();
     return new Set(held.flatMap((lock) => (lock.name ? [lock.name] : [])));
 }

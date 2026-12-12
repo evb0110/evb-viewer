@@ -1,16 +1,16 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {IScanCleanupOptions} from '@contracts/scan-cleanup/domain';
-import type {IScanCleanupPrintFrame} from '@contracts/scan-cleanup/ipc';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { IScanCleanupOptions } from '@contracts/scan-cleanup/domain';
+import type { IScanCleanupPrintFrame } from '@contracts/scan-cleanup/ipc';
 import type {
     IScanCleanupPlacementAnchorX,
     IScanCleanupPrintLandmarks,
     IScanCleanupSheetPoint,
     TScanCleanupPrintLandmarkKind,
 } from '@contracts/scan-cleanup/nativeProtocolV3';
-import {SCAN_CLEANUP_PRINT_FRAME_MAX_CANDIDATES_PER_COHORT} from '@contracts/scan-cleanup/decodeScanCleanupPlacementAnchorSummary';
-import {SCAN_CLEANUP_PLACEMENT_ANCHOR_SUMMARY_MAX_CLUSTERS} from '@contracts/scan-cleanup/inputLimits';
-import {getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {SCAN_CLEANUP_PLACEMENT_MAX_OFFSET_POINTS} from '@contracts/scan-cleanup/sourceCleanupGeometryCodecs';
+import { SCAN_CLEANUP_PRINT_FRAME_MAX_CANDIDATES_PER_COHORT } from '@contracts/scan-cleanup/decodeScanCleanupPlacementAnchorSummary';
+import { SCAN_CLEANUP_PLACEMENT_ANCHOR_SUMMARY_MAX_CLUSTERS } from '@contracts/scan-cleanup/inputLimits';
+import { getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { SCAN_CLEANUP_PLACEMENT_MAX_OFFSET_POINTS } from '@contracts/scan-cleanup/sourceCleanupGeometryCodecs';
 import {
     SCAN_CLEANUP_INK_ANCHOR_TOLERANCE_MM,
     resolveScanCleanupOutputPlacement,
@@ -115,7 +115,7 @@ function collectScanCleanupPrintLeaves(options: IScanCleanupOptions, sheet: ISca
         return [];
     }
     const quarterTurned = pageOverride.rotationDegrees === 90 || pageOverride.rotationDegrees === 270;
-    const paper = quarterTurned ? {widthPoints: displayed.heightPoints, heightPoints: displayed.widthPoints} : displayed;
+    const paper = quarterTurned ? { widthPoints: displayed.heightPoints, heightPoints: displayed.widthPoints } : displayed;
     const layout = resolveScanCleanupPageLayout(options.layoutMode, pageOverride.layoutOverride);
     const produced = resolveScanCleanupProducedHalves(options, pageOverride, sheet);
     const offcut = layout === 'auto' && pageOverride.manualSplit === null && sheet.layoutClassification === 'page-with-offcut';
@@ -214,7 +214,7 @@ interface IFrameSample {
     leafWidthPoints: number;
     bodyLeft?: IFrameSampleLandmark;
     bodyRight?: IFrameSampleLandmark;
-    headCenter?: IFrameSampleLandmark & {yPoints: number};
+    headCenter?: IFrameSampleLandmark & { yPoints: number };
 }
 
 interface ISideSampler {
@@ -233,7 +233,7 @@ function evenlySpacedOrdinals(count: number, limit: number) {
     if (taken <= 1) {
         return new Set(taken === 0 ? [] : [0]);
     }
-    return new Set(Array.from({length: taken}, (_, index) => Math.floor((index * (count - 1)) / (taken - 1))));
+    return new Set(Array.from({ length: taken }, (_, index) => Math.floor((index * (count - 1)) / (taken - 1))));
 }
 
 export function createScanCleanupPrintFrameSampler(census: IScanCleanupPrintFrameCensus): IScanCleanupPrintFrameSampler {
@@ -275,8 +275,8 @@ function toFrameSample(leaf: IScanCleanupPrintLeaf): IFrameSample | null {
         paper: leaf.paper,
         widthPoints: (frame.rightXNormalized - frame.leftXNormalized) * leaf.sheetWidthPoints,
         leafWidthPoints: leaf.leafWidthPoints,
-        ...(bodyLeft === undefined ? {} : {bodyLeft}),
-        ...(bodyRight === undefined ? {} : {bodyRight}),
+        ...(bodyLeft === undefined ? {} : { bodyLeft }),
+        ...(bodyRight === undefined ? {} : { bodyRight }),
         ...(head === undefined || leaf.landmarks.headCenter === undefined
             ? {}
             : {
@@ -322,9 +322,9 @@ function lowerMedian(values: readonly number[]) {
  */
 function densestWindow(values: readonly number[]) {
     const order = values
-        .map((value, index) => ({value, index}))
+        .map((value, index) => ({ value, index }))
         .sort((left, right) => left.value - right.value || left.index - right.index);
-    let best = {start: 0, end: 0};
+    let best = { start: 0, end: 0 };
     let start = 0;
     for (let end = 1; end <= order.length; end += 1) {
         while (order[end - 1]!.value - order[start]!.value > FRAME_TOLERANCE_POINTS) {
@@ -335,7 +335,7 @@ function densestWindow(values: readonly number[]) {
         const span = order[end - 1]!.value - order[start]!.value;
         const bestSpan = bestSize === 0 ? Number.POSITIVE_INFINITY : order[best.end - 1]!.value - order[best.start]!.value;
         if (size > bestSize || (size === bestSize && span < bestSpan)) {
-            best = {start, end};
+            best = { start, end };
         }
     }
     return order.slice(best.start, best.end).map((entry) => entry.index);
@@ -406,7 +406,7 @@ function fitFrame(members: readonly IFrameSample[], paper: IScanCleanupPaper): I
         return null;
     }
     const head = fitFrameLandmark(members, 'headCenter', (landmark) => landmark.yPoints);
-    const project = (landmark: IFrameSampleLandmark & {support: number; spreadPoints: number}) => ({
+    const project = (landmark: IFrameSampleLandmark & { support: number; spreadPoints: number }) => ({
         leafXPoints: landmark.leafXPoints,
         offsetPoints: landmark.offsetPoints,
         support: landmark.support,
@@ -420,8 +420,8 @@ function fitFrame(members: readonly IFrameSample[], paper: IScanCleanupPaper): I
         paperWidthPoints: paper.widthPoints,
         paperHeightPoints: paper.heightPoints,
         widthPoints: lowerMedian(members.map((member) => member.widthPoints)),
-        ...(bodyLeft === undefined ? {} : {bodyLeft: project(bodyLeft)}),
-        ...(bodyRight === undefined ? {} : {bodyRight: project(bodyRight)}),
+        ...(bodyLeft === undefined ? {} : { bodyLeft: project(bodyLeft) }),
+        ...(bodyRight === undefined ? {} : { bodyRight: project(bodyRight) }),
         ...(head === undefined
             ? {}
             : {
@@ -476,11 +476,11 @@ export function resolveScanCleanupPrintFrames(sampler: IScanCleanupPrintFrameSam
                     for (const edge of ['bodyLeft', 'bodyRight'] as const) {
                         const observed = widthWindow.flatMap((sample) => {
                             const landmark = sample[edge];
-                            return landmark === undefined ? [] : [{...landmark, sample}];
+                            return landmark === undefined ? [] : [{ ...landmark, sample }];
                         });
                         const agreed = agreeingLandmarks(observed);
                         if (agreed.length > members.length) {
-                            members = agreed.map(({sample}) => sample);
+                            members = agreed.map(({ sample }) => sample);
                         }
                     }
                 }
@@ -662,7 +662,7 @@ export function resolveScanCleanupSheetPrintAnchors(
         if (runnerUp !== undefined && runnerUp.pageNumbers.length >= RIVAL_FRAME_SHARE * winner.pageNumbers.length) {
             const candidates = [winner, runnerUp].flatMap((frame) => {
                 const candidate = matchScanCleanupPrintFrame(frame, leaf);
-                return candidate === null ? [] : [{frame, candidate}];
+                return candidate === null ? [] : [{ frame, candidate }];
             });
             const only = candidates.length === 1 ? candidates[0]! : undefined;
             match = only !== undefined && hasNearbySupport(only.frame, leaf.pageNumber) ? only.candidate : null;

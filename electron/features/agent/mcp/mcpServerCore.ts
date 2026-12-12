@@ -1,9 +1,9 @@
-import type {IAgentTabSnapshot, IAgentWorkspaceSnapshot, TAgentCommand} from '@contracts/agent';
-import {parseTabId, type TTabId} from '@contracts/windowTabs';
-import {parseAgentResourceUri} from '@contracts/agentResourceUri';
-import {isRecord} from '@contracts/runtimeGuards';
-import type {IAgentDocumentPageReadOptions, IAgentDocumentSearchOptions} from '@electron/features/agent/documentText';
-import {getErrorMessage} from '@electron/utils/error';
+import type { IAgentTabSnapshot, IAgentWorkspaceSnapshot, TAgentCommand } from '@contracts/agent';
+import { parseTabId, type TTabId } from '@contracts/windowTabs';
+import { parseAgentResourceUri } from '@contracts/agentResourceUri';
+import { isRecord } from '@contracts/runtimeGuards';
+import type { IAgentDocumentPageReadOptions, IAgentDocumentSearchOptions } from '@electron/features/agent/documentText';
+import { getErrorMessage } from '@electron/utils/error';
 import {
     ASSISTANT_BOOKMARK_WORKFLOW,
     ASSISTANT_DOCUMENT_EDIT_SAFETY_WORKFLOW,
@@ -11,8 +11,8 @@ import {
     ASSISTANT_OCR_READINESS_WORKFLOW,
     ASSISTANT_PAGE_NUMBER_WORKFLOW,
 } from '@electron/features/agent/assistantPresetWorkflows';
-import {createErrorResponse, createResultResponse, getJsonRpcId, type IJsonRpcResponse} from '@electron/features/agent/mcp/mcpJsonRpc';
-import {getOptionalTabId, getOptionalWindowId, getParamsObject} from '@electron/features/agent/mcp/mcpRequestParams';
+import { createErrorResponse, createResultResponse, getJsonRpcId, type IJsonRpcResponse } from '@electron/features/agent/mcp/mcpJsonRpc';
+import { getOptionalTabId, getOptionalWindowId, getParamsObject } from '@electron/features/agent/mcp/mcpRequestParams';
 import {
     describeAgentCapability,
     getCapabilityTemplate,
@@ -28,17 +28,17 @@ import {
     createMcpToolsForCaller,
     validateMcpToolArguments,
 } from '@electron/features/agent/mcp/mcpToolDefinitions';
-import type {IMcpResourceDefinition} from '@electron/features/agent/mcp/mcpDefinitionTypes';
+import type { IMcpResourceDefinition } from '@electron/features/agent/mcp/mcpDefinitionTypes';
 import {
     MAX_READ_DOCUMENT_PAGES_PER_REQUEST,
     getDocumentSearchPages,
     normalizePageNumber,
     planDocumentPageRead,
 } from '@electron/features/agent/mcp/mcpPageSelection';
-import {createMcpToolExecutionErrorResult, createMcpToolResult} from '@electron/features/agent/mcp/createMcpToolResult';
-import type {ILocalMcpServerIdentity, IProcessMcpRequestOptions, TMcpCallerKind} from '@electron/features/agent/mcp/mcpServerCoreTypes';
-import {enforceCapabilityPolicy, enforceReadActionToolPolicy, getMcpCallerKind} from '@electron/features/agent/mcp/mcpToolPolicy';
-export {ASSISTANT_MCP_TOOL_HANDLER_NAMES} from '@electron/features/agent/mcp/mcpToolPolicy';
+import { createMcpToolExecutionErrorResult, createMcpToolResult } from '@electron/features/agent/mcp/createMcpToolResult';
+import type { ILocalMcpServerIdentity, IProcessMcpRequestOptions, TMcpCallerKind } from '@electron/features/agent/mcp/mcpServerCoreTypes';
+import { enforceCapabilityPolicy, enforceReadActionToolPolicy, getMcpCallerKind } from '@electron/features/agent/mcp/mcpToolPolicy';
+export { ASSISTANT_MCP_TOOL_HANDLER_NAMES } from '@electron/features/agent/mcp/mcpToolPolicy';
 export type {
     ILocalMcpServerDescriptor,
     ILocalMcpServerIdentity,
@@ -167,23 +167,23 @@ function getDocumentSearchOptions(params: unknown, tab?: IAgentTabSnapshot): IAg
     const pages = tab ? getDocumentSearchPages(params, getTabPageCount(tab)) : [];
     return {
         query: getRequiredQuery(params),
-        ...(maxResults === undefined ? {} : {maxResults}),
-        ...(pages.length === 0 ? {} : {pages}),
-        ...(matchCase === undefined ? {} : {matchCase}),
-        ...(wholeWord === undefined ? {} : {wholeWord}),
-        ...(useRegex === undefined ? {} : {useRegex}),
+        ...(maxResults === undefined ? {} : { maxResults }),
+        ...(pages.length === 0 ? {} : { pages }),
+        ...(matchCase === undefined ? {} : { matchCase }),
+        ...(wholeWord === undefined ? {} : { wholeWord }),
+        ...(useRegex === undefined ? {} : { useRegex }),
     };
 }
 
 async function executeReadDocumentPages(params: unknown, options: IProcessMcpRequestOptions, capabilityName: string) {
-    const {windowId, tab} = await getTargetTabFromParams(params, options);
+    const { windowId, tab } = await getTargetTabFromParams(params, options);
     const readDocumentPages = getRequiredCapability(options.readDocumentPages, capabilityName);
     const pageCount = getTabPageCount(tab);
     const plan = planDocumentPageRead(params, tab.currentPage ?? (pageCount !== null ? 1 : null), pageCount);
     const maxCharsPerPage = getOptionalFiniteNumber(params, 'maxCharsPerPage');
     const readOptions: IAgentDocumentPageReadOptions = {
         pages: plan.pages,
-        ...(maxCharsPerPage === undefined ? {} : {maxCharsPerPage}),
+        ...(maxCharsPerPage === undefined ? {} : { maxCharsPerPage }),
     };
     const result = await readDocumentPages(
         {
@@ -199,9 +199,9 @@ async function executeReadDocumentPages(params: unknown, options: IProcessMcpReq
         remainingPageCount: plan.remainingPageCount,
         maxPagesPerRequest: MAX_READ_DOCUMENT_PAGES_PER_REQUEST,
         truncated: plan.truncated,
-        ...(plan.nextStartPage === undefined ? {} : {nextStartPage: plan.nextStartPage}),
-        ...(plan.nextEndPage === undefined ? {} : {nextEndPage: plan.nextEndPage}),
-        ...(plan.nextPages === undefined ? {} : {nextPages: plan.nextPages}),
+        ...(plan.nextStartPage === undefined ? {} : { nextStartPage: plan.nextStartPage }),
+        ...(plan.nextEndPage === undefined ? {} : { nextEndPage: plan.nextEndPage }),
+        ...(plan.nextPages === undefined ? {} : { nextPages: plan.nextPages }),
     };
 }
 
@@ -277,12 +277,12 @@ function createActionParams(params: unknown) {
     const windowId = getOptionalWindowId(params);
     return {
         ...input,
-        ...(tabId ? {tabId} : {}),
-        ...(windowId === undefined ? {} : {windowId}),
+        ...(tabId ? { tabId } : {}),
+        ...(windowId === undefined ? {} : { windowId }),
     };
 }
 
-async function runAgentActionTool(params: unknown, options: IProcessMcpRequestOptions, dispatchOptions: {readOnlyOnly?: boolean} = {}) {
+async function runAgentActionTool(params: unknown, options: IProcessMcpRequestOptions, dispatchOptions: { readOnlyOnly?: boolean } = {}) {
     const id = getRequiredCapabilityId(params);
     const requestedId = getRequestedCapabilityId(params);
     const template = getCapabilityTemplate(id);
@@ -308,7 +308,7 @@ async function runAgentActionTool(params: unknown, options: IProcessMcpRequestOp
             dryRun: true,
             wouldRun: true,
             targetTabId: tab.tabId,
-            ...(page === undefined ? {} : {page}),
+            ...(page === undefined ? {} : { page }),
         };
     }
     if (id === 'workspace.snapshot') {
@@ -325,7 +325,7 @@ async function runAgentActionTool(params: unknown, options: IProcessMcpRequestOp
     }
 
     if (id === 'document.inspect_text') {
-        const {tab} = await getTargetTabFromParams(actionParams, options);
+        const { tab } = await getTargetTabFromParams(actionParams, options);
         const inspectDocumentText = getRequiredCapability(options.inspectDocumentText, id);
         return inspectDocumentText(
             {
@@ -337,7 +337,7 @@ async function runAgentActionTool(params: unknown, options: IProcessMcpRequestOp
     }
 
     if (id === 'document.search') {
-        const {tab} = await getTargetTabFromParams(actionParams, options);
+        const { tab } = await getTargetTabFromParams(actionParams, options);
         const searchDocument = getRequiredCapability(options.searchDocument, id);
         return searchDocument(
             {
@@ -359,7 +359,7 @@ async function runAgentActionTool(params: unknown, options: IProcessMcpRequestOp
         id === 'annotation.list' ||
         id === 'annotation.list_notes'
     ) {
-        const {tab} = await getTargetTabFromParams(actionParams, options);
+        const { tab } = await getTargetTabFromParams(actionParams, options);
         let resourceKind = 'notes';
         if (id === 'toc.read') {
             resourceKind = 'toc';
@@ -386,7 +386,7 @@ async function runAgentActionTool(params: unknown, options: IProcessMcpRequestOp
         return options.runCommand(
             {
                 name: 'activate_tab',
-                arguments: {tabId: getRequiredTabId(actionParams)},
+                arguments: { tabId: getRequiredTabId(actionParams) },
             },
             windowId,
         );
@@ -398,7 +398,7 @@ async function runAgentActionTool(params: unknown, options: IProcessMcpRequestOp
             name: 'go_to_page',
             arguments: {
                 page: getRequiredPage(actionParams),
-                ...(tabId ? {tabId} : {}),
+                ...(tabId ? { tabId } : {}),
             },
         };
         return options.runCommand(command, windowId);
@@ -409,9 +409,9 @@ async function runAgentActionTool(params: unknown, options: IProcessMcpRequestOp
         name: 'run_action',
         arguments: {
             id,
-            ...(tabId ? {tabId} : {}),
-            ...(input ? {input} : {}),
-            ...(dryRun === undefined ? {} : {dryRun}),
+            ...(tabId ? { tabId } : {}),
+            ...(input ? { input } : {}),
+            ...(dryRun === undefined ? {} : { dryRun }),
         },
     };
     return options.runCommand(actionCommand, windowId);
@@ -456,7 +456,7 @@ async function callTool(name: string, params: unknown, options: IProcessMcpReque
     }
 
     if (name === 'evb_read_action') {
-        return createMcpToolResult(await runAgentActionTool(params, options, {readOnlyOnly: true}));
+        return createMcpToolResult(await runAgentActionTool(params, options, { readOnlyOnly: true }));
     }
 
     if (name === 'evb_job_status') {
@@ -477,7 +477,7 @@ async function callTool(name: string, params: unknown, options: IProcessMcpReque
     }
 
     if (name === 'evb_inspect_document_text') {
-        const {tab} = await getTargetTabFromParams(params, options);
+        const { tab } = await getTargetTabFromParams(params, options);
         const inspectDocumentText = getRequiredCapability(options.inspectDocumentText, 'evb_inspect_document_text');
         return createMcpToolResult(
             await inspectDocumentText(
@@ -491,7 +491,7 @@ async function callTool(name: string, params: unknown, options: IProcessMcpReque
     }
 
     if (name === 'evb_search_document' || name === 'evb_viewer_search_open_document') {
-        const {tab} = await getTargetTabFromParams(params, options);
+        const { tab } = await getTargetTabFromParams(params, options);
         const searchDocument = getRequiredCapability(options.searchDocument, name);
         return createMcpToolResult(
             await searchDocument(
@@ -513,7 +513,7 @@ async function callTool(name: string, params: unknown, options: IProcessMcpReque
             await options.runCommand(
                 {
                     name: 'activate_tab',
-                    arguments: {tabId: getRequiredTabId(params)},
+                    arguments: { tabId: getRequiredTabId(params) },
                 },
                 windowId,
             ),
@@ -526,7 +526,7 @@ async function callTool(name: string, params: unknown, options: IProcessMcpReque
             name: 'go_to_page',
             arguments: {
                 page: getRequiredPage(params),
-                ...(tabId ? {tabId} : {}),
+                ...(tabId ? { tabId } : {}),
             },
         };
         return createMcpToolResult(await options.runCommand(command, windowId));
@@ -647,7 +647,7 @@ async function readMcpResource(params: unknown, options: IProcessMcpRequestOptio
     const parsed = parseResourceUri(getParamsObject(params).uri);
     if (parsed.host === 'workspace' && parsed.parts[0] === 'current') {
         const snapshot = await options.getWorkspaceSnapshot(windowId);
-        return {contents: [createTextResourceContent(parsed.uri, JSON.stringify(snapshot, null, 2), 'application/json')]};
+        return { contents: [createTextResourceContent(parsed.uri, JSON.stringify(snapshot, null, 2), 'application/json')] };
     }
 
     if (parsed.host !== 'document') {
@@ -674,7 +674,7 @@ async function readMcpResource(params: unknown, options: IProcessMcpRequestOptio
             },
             windowId,
         );
-        return {contents: [createTextResourceContent(parsed.uri, JSON.stringify(result, null, 2), 'application/json')]};
+        return { contents: [createTextResourceContent(parsed.uri, JSON.stringify(result, null, 2), 'application/json')] };
     }
 
     if (resourceKind === 'page') {
@@ -686,14 +686,14 @@ async function readMcpResource(params: unknown, options: IProcessMcpRequestOptio
         const result = await readDocumentPages(
             {
                 tab,
-                options: {pages: [page]},
+                options: { pages: [page] },
             },
             windowId,
         );
         const pages: unknown[] = Array.isArray(result.pages) ? result.pages : [];
         const pageResult = pages.find((candidate) => isRecord(candidate) && candidate.page === page);
         const text = isRecord(pageResult) && typeof pageResult.text === 'string' ? pageResult.text : '';
-        return {contents: [createTextResourceContent(parsed.uri, text, 'text/plain')]};
+        return { contents: [createTextResourceContent(parsed.uri, text, 'text/plain')] };
     }
 
     if (
@@ -714,7 +714,7 @@ async function readMcpResource(params: unknown, options: IProcessMcpRequestOptio
             },
             windowId,
         );
-        return {contents: [createTextResourceContent(parsed.uri, JSON.stringify(result, null, 2), 'application/json')]};
+        return { contents: [createTextResourceContent(parsed.uri, JSON.stringify(result, null, 2), 'application/json')] };
     }
 
     throw new Error(`Unknown EVB document resource kind: ${resourceKind}`);
@@ -815,12 +815,12 @@ export async function processMcpRequest(rawRequest: unknown, options: IProcessMc
             return createResultResponse(id, {
                 protocolVersion: getClientProtocolVersion(request.params),
                 capabilities: {
-                    tools: {listChanged: false},
+                    tools: { listChanged: false },
                     resources: {
                         subscribe: false,
                         listChanged: false,
                     },
-                    prompts: {listChanged: false},
+                    prompts: { listChanged: false },
                 },
                 serverInfo: {
                     name: options.identity.name,
@@ -833,7 +833,7 @@ export async function processMcpRequest(rawRequest: unknown, options: IProcessMc
         }
 
         if (method === 'tools/list') {
-            return createResultResponse(id, {tools: createMcpToolsForCaller(getMcpCallerKind(options))});
+            return createResultResponse(id, { tools: createMcpToolsForCaller(getMcpCallerKind(options)) });
         }
 
         if (method === 'tools/call') {
@@ -876,7 +876,7 @@ export async function processMcpRequest(rawRequest: unknown, options: IProcessMc
         }
 
         if (method === 'resources/templates/list') {
-            return createResultResponse(id, {resourceTemplates: MCP_RESOURCE_TEMPLATES});
+            return createResultResponse(id, { resourceTemplates: MCP_RESOURCE_TEMPLATES });
         }
 
         if (method === 'resources/read') {
@@ -884,7 +884,7 @@ export async function processMcpRequest(rawRequest: unknown, options: IProcessMc
         }
 
         if (method === 'prompts/list') {
-            return createResultResponse(id, {prompts: MCP_PROMPTS});
+            return createResultResponse(id, { prompts: MCP_PROMPTS });
         }
 
         if (method === 'prompts/get') {

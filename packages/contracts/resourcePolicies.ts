@@ -1,4 +1,4 @@
-import {isRecord} from '@contracts/runtimeGuards';
+import { isRecord } from '@contracts/runtimeGuards';
 
 export const SCAN_CLEANUP_MAX_RASTER_CONCURRENCY = 64;
 
@@ -64,6 +64,6 @@ export function decodeScanCleanupRuntimePolicy(value: unknown): IScanCleanupRunt
         rasterConcurrency: value.rasterConcurrency,
         logicalCpus: value.logicalCpus,
         totalRamBytes: value.totalRamBytes,
-        ...(rasterMaxPixels === undefined ? {} : {rasterMaxPixels}),
+        ...(rasterMaxPixels === undefined ? {} : { rasterMaxPixels }),
     };
 }

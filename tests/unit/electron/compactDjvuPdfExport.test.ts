@@ -1,9 +1,9 @@
-import type {IDjvuPageStructure} from '@djvu-core/djvuLibreTypes';
-import {mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises';
-import {dirname, join} from 'node:path';
-import {tmpdir} from 'node:os';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {mainJobBroker, MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES} from '@electron/resources/jobBroker';
+import type { IDjvuPageStructure } from '@djvu-core/djvuLibreTypes';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mainJobBroker, MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES } from '@electron/resources/jobBroker';
 
 const mocks = vi.hoisted(() => ({
     runDjvuEngine: vi.fn(),
@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
     runPdfImageCombineHostInWorker: vi.fn(),
     runPdfImageCombineHostProbeNetpbmInWorker: vi.fn(),
     tryResolvePdfImageCombineHostWasmPath: vi.fn(),
-    createDjvuDiskQuotaMonitorCalls: [] as Array<{paths: readonly string[]; fileSystemPath: string}>,
+    createDjvuDiskQuotaMonitorCalls: [] as Array<{ paths: readonly string[]; fileSystemPath: string }>,
 }));
 
 vi.mock('electron', () => ({
@@ -20,7 +20,7 @@ vi.mock('electron', () => ({
         isPackaged: false,
     },
 }));
-vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({runDjvuEngine: mocks.runDjvuEngine}));
+vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({ runDjvuEngine: mocks.runDjvuEngine }));
 vi.mock('@electron/features/djvu/main/ddjvuConversion', () => ({
     renderDjvuPageToImage: mocks.renderDjvuPageToImage,
     withDjvuNativeResourceLease: (options: {
@@ -41,9 +41,9 @@ vi.mock('@electron/features/djvu/main/ddjvuConversion', () => ({
                     nativeProcesses: 1,
                     ioWeight: 1,
                 },
-                ...(options.signal ? {signal: options.signal} : {}),
+                ...(options.signal ? { signal: options.signal } : {}),
             },
-            ({onTerminationProof}) => options.task(onTerminationProof),
+            ({ onTerminationProof }) => options.task(onTerminationProof),
         ),
 }));
 vi.mock('@electron/features/djvu/main/djvuArtifactManifest', async (importOriginal) => {
@@ -81,7 +81,7 @@ vi.mock('@electron/utils/createLogger', () => ({
     }),
 }));
 
-const {buildCompactDjvuAwarePdfFromDjvu} = await import('@electron/features/djvu/main/buildCompactDjvuAwarePdfFromDjvu');
+const { buildCompactDjvuAwarePdfFromDjvu } = await import('@electron/features/djvu/main/buildCompactDjvuAwarePdfFromDjvu');
 
 interface ITestDumpPage {
     pageNumber: number;
@@ -105,7 +105,7 @@ describe('buildCompactDjvuAwarePdfFromDjvu', () => {
         tempDir = await mkdtemp(join(tmpdir(), 'compact-djvu-export-test-'));
         await writeFile(join(tempDir, 'input.djvu'), 'fixture');
         setDjvuDump(
-            Array.from({length: 44}, (_value, index) => ({
+            Array.from({ length: 44 }, (_value, index) => ({
                 pageNumber: index + 1,
                 pageBytes: 32_705,
                 maskBytes: 512,
@@ -156,7 +156,7 @@ describe('buildCompactDjvuAwarePdfFromDjvu', () => {
                     format?: string;
                 } = {},
             ) => {
-                await mkdir(dirname(outputPath), {recursive: true});
+                await mkdir(dirname(outputPath), { recursive: true });
                 if (options.mode === 'foreground') {
                     await writeFile(
                         outputPath,
@@ -204,7 +204,7 @@ describe('buildCompactDjvuAwarePdfFromDjvu', () => {
         const firstDone = Promise.withResolvers<undefined>();
         const missing: string[] = [];
         let combines = 0;
-        mocks.runPdfImageCombineHostInWorker.mockImplementation(async (options: {compactManifestPath?: string; outputPath: string}) => {
+        mocks.runPdfImageCombineHostInWorker.mockImplementation(async (options: { compactManifestPath?: string; outputPath: string }) => {
             combines += 1;
             if (combines === 1) {
                 firstHeld.resolve(undefined);
@@ -231,7 +231,7 @@ describe('buildCompactDjvuAwarePdfFromDjvu', () => {
         const acquire = vi.spyOn(mainJobBroker, 'acquire');
         const convert = async (name: string) => {
             const exportDir = join(tempDir, name);
-            await mkdir(exportDir, {recursive: true});
+            await mkdir(exportDir, { recursive: true });
             return buildCompactDjvuAwarePdfFromDjvu({
                 jobId: `job-${name}`,
                 djvuPath: join(tempDir, 'input.djvu'),
@@ -251,10 +251,10 @@ describe('buildCompactDjvuAwarePdfFromDjvu', () => {
         const second = convert('second');
         await vi.waitFor(() => expect(acquire.mock.calls.filter(([request]) => request.kind === 'djvu-compact-combine')).toHaveLength(2));
         releaseFirst.resolve(undefined);
-        await expect(first).resolves.toMatchObject({success: true});
+        await expect(first).resolves.toMatchObject({ success: true });
         firstDone.resolve(undefined);
 
-        await expect(second).resolves.toMatchObject({success: true});
+        await expect(second).resolves.toMatchObject({ success: true });
         expect(missing).toEqual([]);
     });
 
@@ -332,7 +332,7 @@ describe('buildCompactDjvuAwarePdfFromDjvu', () => {
                 background: true,
             },
         ]);
-        const {PdfImageCombineHostNativeError} = await import('@node-runtime/pdfImageCombineHostWasmRunner');
+        const { PdfImageCombineHostNativeError } = await import('@node-runtime/pdfImageCombineHostWasmRunner');
         mocks.runPdfImageCombineHostInWorker.mockRejectedValueOnce(
             new PdfImageCombineHostNativeError('too-large', 'Image-combine output exceeded the shared cap'),
         );
@@ -437,7 +437,7 @@ describe('buildCompactDjvuAwarePdfFromDjvu', () => {
 });
 
 function setDjvuDump(pages: ITestDumpPage[]) {
-    mocks.runDjvuEngine.mockImplementation(async (request: {type: string; pageNumbers?: readonly number[]}) => {
+    mocks.runDjvuEngine.mockImplementation(async (request: { type: string; pageNumbers?: readonly number[] }) => {
         if (request.type === 'getPageStructures') {
             return pages.map((page): IDjvuPageStructure => ({
                 pageNumber: page.pageNumber,
@@ -482,7 +482,7 @@ async function readCompactManifest(tempDir: string) {
 function renderModesForPage(pageNumber: number) {
     return mocks.renderDjvuPageToImage.mock.calls
         .filter((call) => call[2] === pageNumber)
-        .map((call) => (call[4] as {mode?: string}).mode ?? 'full');
+        .map((call) => (call[4] as { mode?: string }).mode ?? 'full');
 }
 
 function renderOptionsForPage(pageNumber: number) {
@@ -492,7 +492,7 @@ function renderOptionsForPage(pageNumber: number) {
 }
 
 function pageSizes(count: number) {
-    return Array.from({length: count}, () => ({
+    return Array.from({ length: count }, () => ({
         width: 1200,
         height: 1600,
         dpi: 300,
@@ -502,14 +502,14 @@ function pageSizes(count: number) {
 function monochromeForegroundProbe() {
     const width = 20;
     const height = 20;
-    const pixels = Array.from({length: width * height}, (_value, index) => (index % 97 === 0 ? [0, 0, 0] : [255, 255, 255])).flat();
+    const pixels = Array.from({ length: width * height }, (_value, index) => (index % 97 === 0 ? [0, 0, 0] : [255, 255, 255])).flat();
     return Buffer.from(`P6\n${width} ${height}\n255\n${String.fromCharCode(...pixels)}`, 'binary');
 }
 
 function coloredForegroundProbe() {
     const width = 20;
     const height = 20;
-    const pixels = Array.from({length: width * height}, (_value, index) => (index % 10 === 0 ? [220, 20, 20] : [255, 255, 255])).flat();
+    const pixels = Array.from({ length: width * height }, (_value, index) => (index % 10 === 0 ? [220, 20, 20] : [255, 255, 255])).flat();
     return Buffer.from(`P6\n${width} ${height}\n255\n${String.fromCharCode(...pixels)}`, 'binary');
 }
 
@@ -542,8 +542,8 @@ function pbm(width: number, height: number, isBlack: (x: number, y: number) => b
 
 describe('pdfImageCombineHostClient utility-host family isolation and staged publication', () => {
     it('blocks publication on wrong identity or killed writer, discards stage only after exit proof, and keeps image-encode healthy', async () => {
-        const {EventEmitter} = await import('node:events');
-        const {DESKTOP_ENGINE_HOST_SERVICE_NAMES, DesktopEngineHostExitError} = await import('@electron/utils/desktopEngineHostProtocol');
+        const { EventEmitter } = await import('node:events');
+        const { DESKTOP_ENGINE_HOST_SERVICE_NAMES, DesktopEngineHostExitError } = await import('@electron/utils/desktopEngineHostProtocol');
         const hostClient = await vi.importActual<typeof import('@electron/native-tools/pdfImageCombineHostClient')>(
             '@electron/native-tools/pdfImageCombineHostClient',
         );
@@ -662,7 +662,7 @@ describe('pdfImageCombineHostClient utility-host family isolation and staged pub
                 type: 'combine-staged',
                 receipt: {
                     stagedOutputPath: staged0,
-                    stagedIdentity: {dev: '999999', ino: '999999999999', canon: staged0},
+                    stagedIdentity: { dev: '999999', ino: '999999999999', canon: staged0 },
                     result: {
                         pageCount: 1,
                         processedSpecs: 1,
@@ -671,7 +671,7 @@ describe('pdfImageCombineHostClient utility-host family isolation and staged pub
                         peakInFlightBytes: 1024,
                         exclusiveAdmissions: 0,
                     },
-                    metrics: {wasmLinearMemoryHighWaterBytes: 65536, wasmLinearMemoryEndBytes: 65536, elapsedMs: 1, workerCount: 1},
+                    metrics: { wasmLinearMemoryHighWaterBytes: 65536, wasmLinearMemoryEndBytes: 65536, elapsedMs: 1, workerCount: 1 },
                 },
             });
             await lane0.firstTerminate.promise;
@@ -679,10 +679,10 @@ describe('pdfImageCombineHostClient utility-host family isolation and staged pub
             expect(await readFile(staged0, 'utf8')).toBe('%PDF-1.7 forged');
             expect(await readFile(pdfOutputPath, 'utf8')).toBe('existing pdf');
             lane0.resolveExit(0);
-            await expect(wrongIdJob).rejects.toMatchObject({code: 'native-failure'});
+            await expect(wrongIdJob).rejects.toMatchObject({ code: 'native-failure' });
             await expect(wrongIdProofs[0]).resolves.toBe(true);
             expect(await readFile(pdfOutputPath, 'utf8')).toBe('existing pdf');
-            await expect(stat(staged0)).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(stat(staged0)).rejects.toMatchObject({ code: 'ENOENT' });
 
             // 2. Killed combine writer cannot publish and discards stage only after exit proof settles.
             const killedProofs: Promise<boolean>[] = [];
@@ -712,7 +712,7 @@ describe('pdfImageCombineHostClient utility-host family isolation and staged pub
             await expect(killedJob).rejects.toBe(hostExit);
             await expect(killedProofs[0]).resolves.toBe(true);
             expect(await readFile(pdfOutputPath, 'utf8')).toBe('existing pdf');
-            await expect(stat(staged1)).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(stat(staged1)).rejects.toMatchObject({ code: 'ENOENT' });
 
             // 3. Independent image-encode family stays healthy and publishes atomically.
             const convertJob = hostClient.runPdfImageCombineHostConvertImageInWorker({
@@ -727,7 +727,7 @@ describe('pdfImageCombineHostClient utility-host family isolation and staged pub
             expect(lane2.kind).toBe('image-encode');
             expect(DESKTOP_ENGINE_HOST_SERVICE_NAMES[lane2.family]).toBe('EVB Image Encode engine');
             const staged2 = msg2.stagedOutputPath as string;
-            const identity2 = msg2.stagedIdentity as {dev: string; ino: string; canon: string | null};
+            const identity2 = msg2.stagedIdentity as { dev: string; ino: string; canon: string | null };
             const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
             await writeFile(staged2, pngBytes);
             lane2.emitter.emit('message', {
@@ -735,8 +735,8 @@ describe('pdfImageCombineHostClient utility-host family isolation and staged pub
                 receipt: {
                     stagedOutputPath: staged2,
                     stagedIdentity: identity2,
-                    result: {width: 1, height: 1, channels: 3, bytesWritten: pngBytes.byteLength},
-                    metrics: {wasmLinearMemoryHighWaterBytes: 65536, wasmLinearMemoryEndBytes: 65536, elapsedMs: 1},
+                    result: { width: 1, height: 1, channels: 3, bytesWritten: pngBytes.byteLength },
+                    metrics: { wasmLinearMemoryHighWaterBytes: 65536, wasmLinearMemoryEndBytes: 65536, elapsedMs: 1 },
                 },
             });
             await lane2.firstTerminate.promise;
@@ -751,7 +751,7 @@ describe('pdfImageCombineHostClient utility-host family isolation and staged pub
                 logicalOutputBytes: pngBytes.byteLength,
             });
             expect(await readFile(pngOutputPath)).toEqual(pngBytes);
-            await expect(stat(staged2)).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(stat(staged2)).rejects.toMatchObject({ code: 'ENOENT' });
 
             // 4. Host death after combine-staged reply and before clean exit proof must reject and discard stage (D5).
             const lateCrashJob = hostClient.runPdfImageCombineHostInWorker({
@@ -762,7 +762,7 @@ describe('pdfImageCombineHostClient utility-host family isolation and staged pub
             const lane3 = lanes[3]!;
             const msg3 = await lane3.firstPost.promise;
             const staged3 = msg3.stagedOutputPath as string;
-            const identity3 = msg3.stagedIdentity as {dev: string; ino: string; canon: string | null};
+            const identity3 = msg3.stagedIdentity as { dev: string; ino: string; canon: string | null };
             const pdfBytes3 = Buffer.from('%PDF-1.7 late-crash');
             await writeFile(staged3, pdfBytes3);
             lane3.emitter.emit('message', {
@@ -778,7 +778,7 @@ describe('pdfImageCombineHostClient utility-host family isolation and staged pub
                         peakInFlightBytes: 1024,
                         exclusiveAdmissions: 0,
                     },
-                    metrics: {wasmLinearMemoryHighWaterBytes: 65536, wasmLinearMemoryEndBytes: 65536, elapsedMs: 1, workerCount: 1},
+                    metrics: { wasmLinearMemoryHighWaterBytes: 65536, wasmLinearMemoryEndBytes: 65536, elapsedMs: 1, workerCount: 1 },
                 },
             });
             await lane3.firstTerminate.promise;
@@ -794,10 +794,10 @@ describe('pdfImageCombineHostClient utility-host family isolation and staged pub
             lane3.resolveExit(137);
             await expect(lateCrashJob).rejects.toBe(lateHostExit);
             expect(await readFile(pdfOutputPath, 'utf8')).toBe('existing pdf');
-            await expect(stat(staged3)).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(stat(staged3)).rejects.toMatchObject({ code: 'ENOENT' });
 
             // 5. Synchronous lane fork failure must unlink reserved stage and staged compact manifest (D6).
-            const {getAppTempDir} = await import('@electron/utils/appTempDir');
+            const { getAppTempDir } = await import('@electron/utils/appTempDir');
             const manifestsBefore = (await readdir(getAppTempDir())).filter((name) => name.startsWith('.evb-combine-manifest-'));
             const workFilesBefore = await readdir(workDir);
             hostClient.setPdfImageCombineOpenLaneForTests(() => {
@@ -815,7 +815,7 @@ describe('pdfImageCombineHostClient utility-host family isolation and staged pub
             expect(await readdir(workDir)).toEqual(workFilesBefore);
         } finally {
             hostClient.setPdfImageCombineOpenLaneForTests(null);
-            await rm(workDir, {recursive: true, force: true});
+            await rm(workDir, { recursive: true, force: true });
         }
     });
 });

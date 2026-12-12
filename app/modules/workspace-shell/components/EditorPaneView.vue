@@ -57,22 +57,22 @@
 </template>
 
 <script setup lang="ts">
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import type {IEditorPaneState} from '@contracts/editorPanes';
-import type {ITab, TTabView} from '@app/types/tabs';
-import type {ITabContextAvailability, TTabContextCommand} from '@app/types/tabContextMenu';
-import type {ISettingsPresentation, IStartPresentation, TStartSection} from '@app/types/startSection';
-import type {ITabLifecycleState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { IEditorPaneState } from '@contracts/editorPanes';
+import type { ITab, TTabView } from '@app/types/tabs';
+import type { ITabContextAvailability, TTabContextCommand } from '@app/types/tabContextMenu';
+import type { ISettingsPresentation, IStartPresentation, TStartSection } from '@app/types/startSection';
+import type { ITabLifecycleState } from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
 import {
     describeTabDocument,
     type IWorkspaceDocumentController,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import DocumentWorkspaceTab from '@app/modules/workspace-shell/components/DocumentWorkspaceTab.vue';
 import TabBar from '@app/modules/workspace-shell/components/layout/TabBar.vue';
-import {documentViewStagedKey} from '@app/modules/workspace-shell/documentViewContext';
-import {useDocumentContextRegistry} from '@app/modules/workspace-shell/documentContext';
-import {documentViewActivatePaneKey, hasRunningDocumentActivity} from '@app/modules/workspace-shell/documentActivity';
+import { documentViewStagedKey } from '@app/modules/workspace-shell/documentViewContext';
+import { useDocumentContextRegistry } from '@app/modules/workspace-shell/documentContext';
+import { documentViewActivatePaneKey, hasRunningDocumentActivity } from '@app/modules/workspace-shell/documentActivity';
 
 const {
     activePaneId,

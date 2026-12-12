@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {inferDocumentRefBackend, requireDocumentRef} from '@contracts/documentRef';
+import { describe, expect, it } from 'vitest';
+import { inferDocumentRefBackend, requireDocumentRef } from '@contracts/documentRef';
 import {
     getDocumentRefBaseName,
     getDocumentRefDisplayLabel,
@@ -7,8 +7,8 @@ import {
     isNativeDocumentRef,
     resolveDocumentRefBackend,
 } from '@app/utils/documentRef';
-import {createBrowserDocumentRef} from '@app/platform/browser/browserDocumentRefs';
-import type {TDocumentRef} from '@contracts/documentRef';
+import { createBrowserDocumentRef } from '@app/platform/browser/browserDocumentRefs';
+import type { TDocumentRef } from '@contracts/documentRef';
 
 function isDocumentRefFixture(value: unknown): value is TDocumentRef {
     // Legacy document refs are branded strings, so the brand has no runtime

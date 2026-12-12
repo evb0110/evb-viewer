@@ -129,7 +129,7 @@ import {
 // The rail shows a page's findings in two places: the hints that need the
 // user's attention at the top of the Pages tab, its technical details at the
 // foot. `part` picks which one this instance renders.
-const {facts, pageNumber, part} = defineProps<{
+const { facts, pageNumber, part } = defineProps<{
     facts: IScanCleanupPageFacts;
     pageNumber: number;
     part: 'hints' | 'details';
@@ -141,7 +141,7 @@ const emit = defineEmits<{
     'keep-size': [];
     'keep-half': [suggestion: IScanCleanupKeepHalfSuggestion];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const findingsRoot = useTemplateRef<HTMLElement>('findingsRoot');
 
 interface IFindingAction {
@@ -261,7 +261,7 @@ async function answer(run: () => void) {
         panel?.querySelector<HTMLElement>('[data-page-layout-control]') ??
         findingsRoot.value ??
         panel?.querySelector<HTMLElement>('[data-settings-tab="pages"]');
-    target?.focus({preventScroll: false});
+    target?.focus({ preventScroll: false });
 }
 </script>
 

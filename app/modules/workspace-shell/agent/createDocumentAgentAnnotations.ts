@@ -1,7 +1,7 @@
-import type {Ref} from 'vue';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import type {TAgentTextMarkupKind} from '@app/modules/pdf-viewer/public';
-import {markerRectFromPoint, normalizeMarkerRect} from '@app/modules/pdf-viewer/public';
+import type { Ref } from 'vue';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import type { TAgentTextMarkupKind } from '@app/modules/pdf-viewer/public';
+import { markerRectFromPoint, normalizeMarkerRect } from '@app/modules/pdf-viewer/public';
 import {
     getAgentBooleanInput,
     getAgentNumberInput,
@@ -19,7 +19,7 @@ interface ICreateDocumentAgentAnnotationsOptions {
 }
 
 export function createDocumentAgentAnnotations(options: ICreateDocumentAgentAnnotationsOptions) {
-    const {annotationComments, currentPage} = options;
+    const { annotationComments, currentPage } = options;
 
     function getAgentTextMarkupCreateOptions(input: Record<string, unknown>) {
         const text =

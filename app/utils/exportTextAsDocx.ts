@@ -1,21 +1,21 @@
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import {isAbortError} from '@contracts/isAbortError';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TTranslateFn} from '@i18n-app';
-import type {IDocxExportFileCapability, IDocxExportStreamBeginResult} from '@contracts/docxExport';
-import type {TSessionId} from '@contracts/shared';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import { isAbortError } from '@contracts/isAbortError';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TTranslateFn } from '@i18n-app';
+import type { IDocxExportFileCapability, IDocxExportStreamBeginResult } from '@contracts/docxExport';
+import type { TSessionId } from '@contracts/shared';
 import {
     resolveDocxParagraphDirection,
     type TDocxParagraphDirection,
     type TDocxTextPage,
     type TDocxTextPageSource,
 } from '@app/utils/docxStreaming';
-import {hasRtlOcrLanguage} from '@app/utils/ocr/hasRtlOcrLanguage';
-import {getDocumentRefBaseName, isBrowserDocumentRef} from '@app/utils/documentRef';
-import {loadDocumentTextCatalogPages, prepareDocumentTextCatalogTextPages} from '@app/utils/ocr/loadOcrText';
-import {getDocumentFilesCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
-import {createRevealInFolderToastAction, REVEAL_TOAST_DURATION_MS} from '@app/utils/revealSavedFileInFolder';
+import { hasRtlOcrLanguage } from '@app/utils/ocr/hasRtlOcrLanguage';
+import { getDocumentRefBaseName, isBrowserDocumentRef } from '@app/utils/documentRef';
+import { loadDocumentTextCatalogPages, prepareDocumentTextCatalogTextPages } from '@app/utils/ocr/loadOcrText';
+import { getDocumentFilesCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
+import { createRevealInFolderToastAction, REVEAL_TOAST_DURATION_MS } from '@app/utils/revealSavedFileInFolder';
 
 type TDocxChunkBuilder = (
     pages: TDocxTextPageSource,
@@ -33,13 +33,13 @@ function* getNonEmptyPages(catalogPages: ReadonlyArray<Exclude<TDocxTextPage, st
         if (text) {
             yield {
                 text,
-                ...(page.layout === undefined ? {} : {layout: page.layout}),
+                ...(page.layout === undefined ? {} : { layout: page.layout }),
             };
         }
     }
 }
 
-function hasNonEmptyPage(catalogPages: ReadonlyArray<{text: string}> | null) {
+function hasNonEmptyPage(catalogPages: ReadonlyArray<{ text: string }> | null) {
     return (catalogPages ?? []).some((page) => page.text.trim().length > 0);
 }
 
@@ -73,7 +73,7 @@ async function writeDocxChunksThroughSerialTransport(
         }
     };
     throwIfAborted(signal);
-    signal?.addEventListener('abort', handleAbort, {once: true});
+    signal?.addEventListener('abort', handleAbort, { once: true });
     try {
         beginPromise = stream.beginDocxFileStream(outPath);
         const beginResult = await beginPromise;
@@ -209,9 +209,9 @@ export async function exportTextAsDocx(params: {
                 color: pages ? 'warning' : 'success',
                 title: params.t('notifications.docxSavedTitle'),
                 description: pages
-                    ? params.t('notifications.docxPartialDescription', {name, pages})
-                    : params.t('notifications.docxSavedDescription', {name}),
-                ...(revealAction ? {duration: REVEAL_TOAST_DURATION_MS, actions: [revealAction]} : {}),
+                    ? params.t('notifications.docxPartialDescription', { name, pages })
+                    : params.t('notifications.docxSavedDescription', { name }),
+                ...(revealAction ? { duration: REVEAL_TOAST_DURATION_MS, actions: [revealAction] } : {}),
             });
             return true;
         } finally {

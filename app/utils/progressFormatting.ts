@@ -1,4 +1,4 @@
-import {clamp} from 'es-toolkit/math';
+import { clamp } from 'es-toolkit/math';
 
 export function displayProcessedCount(processed: number, total: number) {
     if (total <= 0) {

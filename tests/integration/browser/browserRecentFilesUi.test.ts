@@ -1,10 +1,10 @@
-import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {PDFDocument} from 'pdf-lib';
-import type {Download} from 'playwright';
-import {describe, expect, it} from 'vitest';
-import {readDownloadBytes} from './browserIntegrationChromium';
-import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { PDFDocument } from 'pdf-lib';
+import type { Download } from 'playwright';
+import { describe, expect, it } from 'vitest';
+import { readDownloadBytes } from './browserIntegrationChromium';
+import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
 import {
     openPdfFromChooser,
     lifecycle,
@@ -35,19 +35,19 @@ describe('browser document lifecycle UI', () => {
                     mimeType: 'application/pdf',
                     buffer: readFileSync(resolve(process.cwd(), 'tests/fixtures/electron/generated-text.pdf')),
                 });
-                await page.locator('.page_container--rendered canvas').first().waitFor({timeout: 30000});
+                await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30000 });
                 await addNote(page, 'review first saved note', {
                     x: 160,
                     y: 180,
                 });
-                await page.getByRole('button', {name: 'Open Note', exact: true}).click();
-                expect(await page.getByRole('textbox', {name: 'Write annotation note', exact: true}).inputValue()).toBe(
+                await page.getByRole('button', { name: 'Open Note', exact: true }).click();
+                expect(await page.getByRole('textbox', { name: 'Write annotation note', exact: true }).inputValue()).toBe(
                     'review first saved note',
                 );
-                await page.getByRole('button', {name: 'Minimize note', exact: true}).click();
-                expect(await page.getByRole('button', {name: 'Save', exact: true}).isEnabled()).toBe(true);
+                await page.getByRole('button', { name: 'Minimize note', exact: true }).click();
+                expect(await page.getByRole('button', { name: 'Save', exact: true }).isEnabled()).toBe(true);
                 const recoveryCount = async () => (await readRecoveries(page)).length;
-                await expect.poll(recoveryCount, {timeout: 30_000}).toBe(1);
+                await expect.poll(recoveryCount, { timeout: 30_000 }).toBe(1);
                 const firstDownload = page.waitForEvent('download');
                 await page
                     .getByRole('button', {
@@ -55,15 +55,15 @@ describe('browser document lifecycle UI', () => {
                         exact: true,
                     })
                     .click();
-                await page.getByRole('menuitem', {name: /^Save As/u}).click();
+                await page.getByRole('menuitem', { name: /^Save As/u }).click();
                 const firstBytes = await readDownloadBytes(await firstDownload);
                 expect(Array.from(noteTexts(await PDFDocument.load(firstBytes)))).toContain('review first saved note');
                 await settleActiveOpen(page);
-                await expect.poll(recoveryCount, {timeout: 30_000}).toBe(0);
+                await expect.poll(recoveryCount, { timeout: 30_000 }).toBe(0);
                 if (mode === 'clear-recent') {
                     const sourceRef = await page.evaluate(() => {
                         const api = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi;
-                        return api.readActiveWorkspaceStateValues?.<{originalPath: string}>(['originalPath']).originalPath;
+                        return api.readActiveWorkspaceStateValues?.<{ originalPath: string }>(['originalPath']).originalPath;
                     });
                     const tabId = await page.locator('.tab.is-active[data-tab-id]').first().getAttribute('data-tab-id');
                     await page
@@ -97,13 +97,13 @@ describe('browser document lifecycle UI', () => {
                     expect(
                         await page.evaluate(async (ref) => {
                             const api = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi;
-                            const {size} = await api.getAutomationPlatformCapabilities!().documentFiles.statFile(ref);
+                            const { size } = await api.getAutomationPlatformCapabilities!().documentFiles.statFile(ref);
                             return size > 0;
                         }, sourceRef!),
                     ).toBe(true);
                     expect((await readPersistedDocumentBytes(page, sourceRef!)).length).toBeGreaterThan(0);
                     await page.locator(`.tab[data-tab-id="${tabId}"]`).click();
-                    await page.locator('.page_container--rendered canvas').first().waitFor({timeout: 30000});
+                    await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30000 });
                 }
                 await addNote(page, 'review second saved note', {
                     x: 260,
@@ -119,11 +119,11 @@ describe('browser document lifecycle UI', () => {
                     .click();
                 const workingRef = await page.evaluate(() => {
                     const api = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi;
-                    return api.readActiveWorkspaceStateValues?.<{workingCopyPath: string}>(['workingCopyPath']).workingCopyPath;
+                    return api.readActiveWorkspaceStateValues?.<{ workingCopyPath: string }>(['workingCopyPath']).workingCopyPath;
                 });
                 const savedSource = await page.evaluate(() => {
                     const api = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi;
-                    return api.readActiveWorkspaceStateValues?.<{originalPath: string}>(['originalPath']).originalPath;
+                    return api.readActiveWorkspaceStateValues?.<{ originalPath: string }>(['originalPath']).originalPath;
                 });
                 await expect
                     .poll(
@@ -131,10 +131,10 @@ describe('browser document lifecycle UI', () => {
                             Array.from(
                                 noteTexts(await PDFDocument.load(Uint8Array.from(await readPersistedDocumentBytes(page, savedSource!)))),
                             ),
-                        {timeout: 15_000},
+                        { timeout: 15_000 },
                     )
                     .toEqual(expect.arrayContaining(['review first saved note', 'review second saved note']));
-                await expect.poll(() => downloads.length, {timeout: 15_000}).toBe(1);
+                await expect.poll(() => downloads.length, { timeout: 15_000 }).toBe(1);
                 const downloadedBytes = await readDownloadBytes(downloads[0]!);
                 expect(Array.from(noteTexts(await PDFDocument.load(downloadedBytes)))).toEqual(
                     expect.arrayContaining(['review first saved note', 'review second saved note']),

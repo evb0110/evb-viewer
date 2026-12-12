@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {bindPdfOpenSurfaceRenderContext} from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
+import { describe, expect, it } from 'vitest';
+import { bindPdfOpenSurfaceRenderContext } from '@app/modules/pdf-viewer/engine/pdf-page-render-pipeline/bindPdfOpenSurfaceRenderContext';
 
 describe('bindPdfOpenSurfaceRenderContext', () => {
     it('binds every render request to the authority context at dispatch time', () => {

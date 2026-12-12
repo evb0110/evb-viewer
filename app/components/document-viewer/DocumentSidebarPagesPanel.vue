@@ -14,7 +14,7 @@
 </template>
 
 <script setup lang="ts">
-const {acceptsExternalPdfDrop = false} = defineProps<{acceptsExternalPdfDrop?: boolean | undefined}>();
+const { acceptsExternalPdfDrop = false } = defineProps<{ acceptsExternalPdfDrop?: boolean | undefined }>();
 </script>
 
 <style scoped>

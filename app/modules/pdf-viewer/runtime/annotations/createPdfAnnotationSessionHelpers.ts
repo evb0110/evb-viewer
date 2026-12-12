@@ -1,13 +1,13 @@
-import type {Ref, ShallowRef} from 'vue';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import type {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import type { Ref, ShallowRef } from 'vue';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import type { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
 import {
     type IAnnotationCreationFailureReport,
     type TAnnotationCreationOutcome,
     getAnnotationCreationExpectedOutcome,
 } from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { requirePageNumber, type TPageNumber } from '@contracts/pageNumbers';
 
 function reportAnnotationCreationFailure(
     report: ((failure: IAnnotationCreationFailureReport) => void) | undefined,
@@ -29,8 +29,8 @@ function reportAnnotationCreationFailure(
     const failure = BrowserLogger.error(
         'annotations',
         'Annotation creation failed',
-        {reason: input.reason},
-        {code: 'RENDERER_ANNOTATION_OPERATION_FAILED'},
+        { reason: input.reason },
+        { code: 'RENDERER_ANNOTATION_OPERATION_FAILED' },
     );
     report?.({
         ...input,

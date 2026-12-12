@@ -1,7 +1,7 @@
-import {statfs} from 'fs/promises';
-import type {IResolvedStreamingRasterHandoffBudget} from '@evb/scan-cleanup/core/streamingRasterHandoff';
-import type {IScanCleanupStreamingHandoffLimits, TScanCleanupLog} from '@evb/scan-cleanup/core/types';
-import {createFileBackedPdfCombineEnv} from '@contracts/pdfCombineOutputPolicy';
+import { statfs } from 'fs/promises';
+import type { IResolvedStreamingRasterHandoffBudget } from '@evb/scan-cleanup/core/streamingRasterHandoff';
+import type { IScanCleanupStreamingHandoffLimits, TScanCleanupLog } from '@evb/scan-cleanup/core/types';
+import { createFileBackedPdfCombineEnv } from '@contracts/pdfCombineOutputPolicy';
 
 // PPM removes the costly PNG encode/decode step on both sides of the native
 // handoff: pdftoppm writes a JPEG 2000 scan page in about a second where the
@@ -414,9 +414,9 @@ export function resolveStreamingRasterHandoffBudget(input: {
     return {
         producerConcurrency: Math.min(producerConcurrency, maxInFlightPages),
         maxChunkPages,
-        ...(minChunkPages === undefined ? {} : {minChunkPages}),
+        ...(minChunkPages === undefined ? {} : { minChunkPages }),
         maxInFlightPages,
         maxInFlightBytes,
-        ...(input.serializeStages === true ? {serializeStages: true} : {}),
+        ...(input.serializeStages === true ? { serializeStages: true } : {}),
     };
 }

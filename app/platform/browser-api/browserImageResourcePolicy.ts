@@ -1,5 +1,5 @@
-import {readBrowserRasterImageMetadata} from '@app/platform/browser-api/browserRasterImageMetadata';
-import {ANNOTATION_RASTER_MAX_BYTES} from '@contracts/workspaceCheckpoint';
+import { readBrowserRasterImageMetadata } from '@app/platform/browser-api/browserRasterImageMetadata';
+import { ANNOTATION_RASTER_MAX_BYTES } from '@contracts/workspaceCheckpoint';
 
 export interface IBrowserImageResourceLimits {
     maxEncodedBytes: number;
@@ -65,7 +65,7 @@ interface IImageDecoderLike {
 }
 
 interface IImageDecoderConstructorLike {
-    new (options: {data: BufferSource; type: string}): IImageDecoderLike;
+    new (options: { data: BufferSource; type: string }): IImageDecoderLike;
     isTypeSupported?(type: string): Promise<boolean>;
 }
 
@@ -93,7 +93,7 @@ async function readStreamWithLimit(stream: ReadableStream<Uint8Array>, maxBytes:
     const chunks: Uint8Array[] = [];
     let totalBytes = 0;
     for (;;) {
-        const {done, value} = await reader.read();
+        const { done, value } = await reader.read();
         if (done) {
             break;
         }
@@ -291,7 +291,7 @@ async function probeWithImageDecoder(bytes: Uint8Array, mimeType: string, signal
         type: mimeType,
     });
     const closeDecoder = () => decoder.close();
-    signal?.addEventListener('abort', closeDecoder, {once: true});
+    signal?.addEventListener('abort', closeDecoder, { once: true });
     try {
         await decoder.tracks.ready;
         throwIfAborted(signal);
@@ -371,7 +371,7 @@ export async function probeBrowserImageFile(
             metadata = {
                 width: rasterMetadata.orientation >= 5 ? rasterMetadata.height : rasterMetadata.width,
                 height: rasterMetadata.orientation >= 5 ? rasterMetadata.width : rasterMetadata.height,
-                ...(rasterMetadata.orientation === 1 ? {} : {orientation: rasterMetadata.orientation}),
+                ...(rasterMetadata.orientation === 1 ? {} : { orientation: rasterMetadata.orientation }),
                 frameCount:
                     extension === '.png'
                         ? countPngFrames(bytes)
@@ -406,7 +406,7 @@ function resolvePreviewDimensions(width: number, height: number, maxEdge: number
 export async function createStaticBrowserImagePreview(image: IProbedBrowserImage, maxEdge: number, signal?: AbortSignal) {
     throwIfAborted(signal);
     const target = resolvePreviewDimensions(image.width, image.height, maxEdge);
-    const sourceBlob = new Blob([image.bytes as BlobPart], {type: image.mimeType});
+    const sourceBlob = new Blob([image.bytes as BlobPart], { type: image.mimeType });
     const bitmap = await createImageBitmap(sourceBlob, {
         resizeWidth: target.width,
         resizeHeight: target.height,

@@ -1,5 +1,5 @@
-import {sameWitness} from './contentWitness';
-import {hasNoUserEdits} from './manifest';
+import { sameWitness } from './contentWitness';
+import { hasNoUserEdits } from './manifest';
 import type {
     DocumentDirectory,
     IDraftRevisionGuard,
@@ -11,7 +11,7 @@ import type {
     TReplacement,
     TSaveResult,
 } from './documentDirectory';
-import type {IStoreFile} from './storePort';
+import type { IStoreFile } from './storePort';
 
 export type TRevisionTokenScheme = 'numeric' | 'browser';
 
@@ -81,33 +81,33 @@ export interface ICheckRevisionOptions {
 }
 
 export type TRevisionCheckResult =
-    | {status: 'ok'; expectedId: number | null; currentToken: string}
-    | {status: 'missing-revision'; currentToken: string}
-    | {status: 'stale-revision'; expected: string | null; actual: string};
+    | { status: 'ok'; expectedId: number | null; currentToken: string }
+    | { status: 'missing-revision'; currentToken: string }
+    | { status: 'stale-revision'; expected: string | null; actual: string };
 
 export type TOpenMutationResult =
-    | {status: 'committed'; revision: IRevision; previousToken: string; currentToken: string}
-    | {status: 'missing-revision'; currentToken: string}
-    | {status: 'stale-revision'; expected: string | null; actual: string}
-    | {status: 'conflict'};
+    | { status: 'committed'; revision: IRevision; previousToken: string; currentToken: string }
+    | { status: 'missing-revision'; currentToken: string }
+    | { status: 'stale-revision'; expected: string | null; actual: string }
+    | { status: 'conflict' };
 
 export type TOpenRestoreResult =
-    | {status: 'committed'; revision: IRevision | null; previousToken: string; currentToken: string}
-    | {status: 'missing-revision'; currentToken: string}
-    | {status: 'stale-revision'; expected: string | null; actual: string}
-    | {status: 'conflict'; sourceBackingUnavailable: boolean};
+    | { status: 'committed'; revision: IRevision | null; previousToken: string; currentToken: string }
+    | { status: 'missing-revision'; currentToken: string }
+    | { status: 'stale-revision'; expected: string | null; actual: string }
+    | { status: 'conflict'; sourceBackingUnavailable: boolean };
 
 export type TOpenStageAppendResult =
-    | {status: 'staged'; lease: string}
-    | {status: 'aborted'}
-    | {status: 'missing-revision'; currentToken: string}
-    | {status: 'stale-revision'; expected: string | null; actual: string}
-    | {status: 'conflict'};
+    | { status: 'staged'; lease: string }
+    | { status: 'aborted' }
+    | { status: 'missing-revision'; currentToken: string }
+    | { status: 'stale-revision'; expected: string | null; actual: string }
+    | { status: 'conflict' };
 
 export type TOpenSaveOutcome =
-    | {status: 'result'; result: TSaveResult; previousToken: string; currentToken: string}
-    | {status: 'missing-revision'; currentToken: string}
-    | {status: 'stale-revision'; expected: string | null; actual: string};
+    | { status: 'result'; result: TSaveResult; previousToken: string; currentToken: string }
+    | { status: 'missing-revision'; currentToken: string }
+    | { status: 'stale-revision'; expected: string | null; actual: string };
 
 export interface IOpenMutateOptions {
     requireToken?: boolean;
@@ -179,7 +179,7 @@ export class OpenDocument {
     }
 
     /** Resolves a caller's token into the store's expected revision id (`null` for unmaterialized rev 1, `-1` if stale). */
-    resolveExpectedId(expected: string | null | undefined, options: {allowStagedBase?: boolean} = {}): number | null {
+    resolveExpectedId(expected: string | null | undefined, options: { allowStagedBase?: boolean } = {}): number | null {
         const current = this.doc.state().current;
         if (expected === null || expected === undefined) {
             return current?.id ?? null;
@@ -200,32 +200,32 @@ export class OpenDocument {
         const currentToken = this.codec.format(this.doc.id, current?.id ?? 1, current?.foreign);
         if (!expected) {
             if (options.requireToken) {
-                return {status: 'missing-revision', currentToken};
+                return { status: 'missing-revision', currentToken };
             }
             if (
                 options.strict ||
                 !this.activeCheck() ||
                 (options.expectedByteRevision !== undefined && state.byteRevision !== options.expectedByteRevision)
             ) {
-                return {status: 'stale-revision', expected: expected ?? null, actual: currentToken};
+                return { status: 'stale-revision', expected: expected ?? null, actual: currentToken };
             }
-            return {status: 'ok', expectedId: current?.id ?? null, currentToken};
+            return { status: 'ok', expectedId: current?.id ?? null, currentToken };
         }
         if (
             !this.activeCheck() ||
             (options.forbidPendingAppend && this.pendingAppend !== undefined) ||
             (options.expectedByteRevision !== undefined && state.byteRevision !== options.expectedByteRevision)
         ) {
-            return {status: 'stale-revision', expected, actual: currentToken};
+            return { status: 'stale-revision', expected, actual: currentToken };
         }
         const allowStagedBase = options.strict ? false : (options.allowStagedBase ?? false);
         const matches =
             expected === currentToken ||
             (allowStagedBase && current?.foreign === 'staged' && expected === this.codec.format(this.doc.id, 1));
         if (!matches) {
-            return {status: 'stale-revision', expected, actual: currentToken};
+            return { status: 'stale-revision', expected, actual: currentToken };
         }
-        return {status: 'ok', expectedId: current?.id ?? null, currentToken};
+        return { status: 'ok', expectedId: current?.id ?? null, currentToken };
     }
 
     async mutate(expected: string | null | undefined, mutation: TMutation, options: IOpenMutateOptions = {}): Promise<TOpenMutationResult> {
@@ -256,7 +256,7 @@ export class OpenDocument {
         const result = await this.doc.run(async (): Promise<TMutationResult> => {
             previousToken = this.token();
             if (checkCurrent().status !== 'ok') {
-                return {status: 'stale-revision', current: this.doc.state().current ?? null};
+                return { status: 'stale-revision', current: this.doc.state().current ?? null };
             }
             return this.doc.applyMutation(this.doc.state().current?.id ?? null, mutation);
         });
@@ -272,7 +272,7 @@ export class OpenDocument {
         previousToken: string,
         capturedByteRevision: number,
         writeOutput: (outputPath: string) => Promise<void>,
-        options: {imported?: boolean; openOnly?: boolean} = {},
+        options: { imported?: boolean; openOnly?: boolean } = {},
     ): Promise<TOpenMutationResult> {
         const isStillCurrent = () =>
             this.activeCheck() && this.token() === previousToken && this.doc.state().byteRevision === capturedByteRevision;
@@ -280,9 +280,9 @@ export class OpenDocument {
             const result = await this.doc.run(async (): Promise<TMutationResult> => {
                 const manifest = this.doc.snapshot();
                 if (!isStillCurrent()) {
-                    return {status: 'stale-revision', current: manifest.current ?? null};
+                    return { status: 'stale-revision', current: manifest.current ?? null };
                 }
-                const {current, next, ext} = manifest;
+                const { current, next, ext } = manifest;
                 const name = `r${current ? next : next + 1}.${ext}`;
                 const output = this.doc.path(name);
                 let committed = false;
@@ -295,7 +295,7 @@ export class OpenDocument {
                         afterWrite.next !== next ||
                         afterWrite.ext !== ext
                     ) {
-                        return {status: 'stale-revision', current: afterWrite.current ?? null};
+                        return { status: 'stale-revision', current: afterWrite.current ?? null };
                     }
                     // A first copy of the file made meanwhile is revision `next`, and `name` is its next revision.
                     if (afterWrite.current) {
@@ -303,14 +303,14 @@ export class OpenDocument {
                             kind: 'rewrite',
                             source: () => Promise.resolve(),
                             drafts: 'clear',
-                            ...(options.imported ? {imported: true} : {}),
-                            ...(options.openOnly ? {openOnly: true} : {}),
+                            ...(options.imported ? { imported: true } : {}),
+                            ...(options.openOnly ? { openOnly: true } : {}),
                         });
                         committed = outcome.status === 'committed';
                         return outcome;
                     }
                     if (!sameWitness(await this.doc.store.publication.witness(afterWrite.destination!), afterWrite.baseline)) {
-                        return {status: 'conflict'};
+                        return { status: 'conflict' };
                     }
                     const file = await this.doc.store.port.open(output);
                     let revision: IRevision;
@@ -320,16 +320,16 @@ export class OpenDocument {
                             id: next + 1,
                             file: name,
                             length: await file.size(),
-                            ...(openOnly ? {openOnly: true as const} : {}),
+                            ...(openOnly ? { openOnly: true as const } : {}),
                         };
                         await file.flush();
                     } catch (error) {
                         await file.close().catch(() => undefined);
                         throw error;
                     }
-                    await this.doc.commit({...afterWrite, next: revision.id + 1, current: revision, drafts: undefined}, file);
+                    await this.doc.commit({ ...afterWrite, next: revision.id + 1, current: revision, drafts: undefined }, file);
                     committed = true;
-                    return {status: 'committed', revision};
+                    return { status: 'committed', revision };
                 } finally {
                     if (!committed) {
                         const latest = this.doc.snapshot();
@@ -353,10 +353,10 @@ export class OpenDocument {
     async restore(
         expected: string | null | undefined,
         targetToken: string,
-        options: {requireToken?: boolean; ownCurrentFileAfterRestore?: boolean} = {},
+        options: { requireToken?: boolean; ownCurrentFileAfterRestore?: boolean } = {},
     ): Promise<TOpenRestoreResult> {
         const capturedByteRevision = this.doc.state().byteRevision;
-        const pre = this.checkRevision(expected, {requireToken: options.requireToken ?? false});
+        const pre = this.checkRevision(expected, { requireToken: options.requireToken ?? false });
         if (pre.status !== 'ok') {
             return pre;
         }
@@ -375,7 +375,7 @@ export class OpenDocument {
                     (expected && expected !== this.token()) ||
                     this.doc.state().byteRevision !== capturedByteRevision
                 ) {
-                    return {status: 'stale-revision' as const, current: this.doc.snapshot().current ?? null};
+                    return { status: 'stale-revision' as const, current: this.doc.snapshot().current ?? null };
                 }
                 const outcome = await this.doc.applyRestore(this.resolveExpectedId(expected), targetId);
                 if (outcome.status === 'committed' && options.ownCurrentFileAfterRestore) {
@@ -393,12 +393,12 @@ export class OpenDocument {
             return this.stale(expected);
         }
         if (result.status === 'conflict') {
-            const {history, baseline} = this.doc.state();
+            const { history, baseline } = this.doc.state();
             const target = history.find((item) => item.id === targetId);
             const sourceBackingUnavailable = Boolean(target && !('file' in target) && !sameWitness(target.witness, baseline));
-            return {status: 'conflict', sourceBackingUnavailable};
+            return { status: 'conflict', sourceBackingUnavailable };
         }
-        return {status: 'committed', revision: result.revision, previousToken, currentToken: this.token()};
+        return { status: 'committed', revision: result.revision, previousToken, currentToken: this.token() };
     }
 
     async retain(tokens: readonly string[]): Promise<void> {
@@ -417,7 +417,7 @@ export class OpenDocument {
     async stageAppend(
         expected: string | null | undefined,
         append: (file: IStoreFile, base: number) => Promise<number | null>,
-        options: {allowForeignBase?: boolean; requireToken?: boolean} = {},
+        options: { allowForeignBase?: boolean; requireToken?: boolean } = {},
     ): Promise<TOpenStageAppendResult> {
         const allowForeignBase = options.allowForeignBase ?? false;
         const revOpts: ICheckRevisionOptions = {
@@ -435,7 +435,7 @@ export class OpenDocument {
                     return beforeEnsure;
                 }
                 if ((await this.doc.ensureCurrent(allowForeignBase)) === null) {
-                    return {status: 'conflict'};
+                    return { status: 'conflict' };
                 }
                 if (!this.activeCheck()) {
                     return this.stale(expected);
@@ -455,14 +455,14 @@ export class OpenDocument {
                     }
                     const length = await append(file, base);
                     if (length === null) {
-                        return {status: 'aborted'};
+                        return { status: 'aborted' };
                     }
                     if (!this.activeCheck()) {
                         return this.stale(expected);
                     }
                     lease = crypto.randomUUID();
-                    this.pendingAppend = {lease, token: this.token(), byteRevision: this.doc.state().byteRevision, length};
-                    return {status: 'staged', lease};
+                    this.pendingAppend = { lease, token: this.token(), byteRevision: this.doc.state().byteRevision, length };
+                    return { status: 'staged', lease };
                 } finally {
                     if (lease === null) {
                         await file.truncate(base).catch(() => undefined);
@@ -480,7 +480,7 @@ export class OpenDocument {
     async commitAppend(
         expected: string | null | undefined,
         lease: string,
-        options: {requireToken?: boolean} = {},
+        options: { requireToken?: boolean } = {},
     ): Promise<TOpenMutationResult> {
         await this.beforeEditHook?.();
         await this.beforeMutationHook?.();
@@ -519,7 +519,7 @@ export class OpenDocument {
 
     withPendingAppend<T>(lease: string, read: (path: string, length: number) => Promise<T>): Promise<T> {
         return this.doc.run(async () => {
-            const {length} = this.requirePendingAppend(lease);
+            const { length } = this.requirePendingAppend(lease);
             return read(this.doc.path(this.doc.state().current!.file), length);
         });
     }
@@ -572,7 +572,7 @@ export class OpenDocument {
                     return this.stale(expected);
                 }
                 if (committed.status === 'conflict') {
-                    return {status: 'result', result: committed, previousToken, currentToken: this.token()};
+                    return { status: 'result', result: committed, previousToken, currentToken: this.token() };
                 }
                 expectedId = committed.revision.id;
             } else {
@@ -594,7 +594,7 @@ export class OpenDocument {
                     return this.stale(expected);
                 }
                 // Resolve after pre-save hooks (which may drain a queued unchanged materialization).
-                expectedId = this.resolveExpectedId(expected, {allowStagedBase: true});
+                expectedId = this.resolveExpectedId(expected, { allowStagedBase: true });
             }
             if (!this.activeCheck()) {
                 return this.stale(expected);
@@ -602,10 +602,10 @@ export class OpenDocument {
             const result = await this.doc.save({
                 expected: expectedId,
                 byteRevision: this.doc.state().byteRevision,
-                ...(options.commitReplacement ? {commit: {...options.commitReplacement, drafts: 'clear' as const}} : {}),
-                ...(options.saveAs !== undefined ? {saveAs: options.saveAs} : {}),
+                ...(options.commitReplacement ? { commit: { ...options.commitReplacement, drafts: 'clear' as const } } : {}),
+                ...(options.saveAs !== undefined ? { saveAs: options.saveAs } : {}),
             });
-            return {status: 'result', result, previousToken, currentToken: this.token()};
+            return { status: 'result', result, previousToken, currentToken: this.token() };
         } catch (error) {
             if (!this.activeCheck()) {
                 return this.stale(expected);
@@ -626,24 +626,24 @@ export class OpenDocument {
         expected: string | null | undefined,
         lease: string,
         requireToken: boolean,
-    ): Promise<TMutationResult | {status: 'missing-revision'; currentToken: string}> {
-        const check = this.checkRevision(expected, {requireToken, allowStagedBase: true});
+    ): Promise<TMutationResult | { status: 'missing-revision'; currentToken: string }> {
+        const check = this.checkRevision(expected, { requireToken, allowStagedBase: true });
         if (check.status === 'missing-revision') {
             return check;
         }
         if (check.status === 'stale-revision') {
-            return {status: 'stale-revision', current: this.doc.state().current ?? null};
+            return { status: 'stale-revision', current: this.doc.state().current ?? null };
         }
-        const {length} = this.requirePendingAppend(lease);
+        const { length } = this.requirePendingAppend(lease);
         if ((await this.doc.currentFile().size()) !== length) {
             throw new Error('The edit staged for this document is no longer its next revision');
         }
         this.pendingAppend = undefined;
-        return this.doc.applyMutation(check.expectedId, {kind: 'extend', drafts: 'clear'});
+        return this.doc.applyMutation(check.expectedId, { kind: 'extend', drafts: 'clear' });
     }
 
     private stale(expected: string | null | undefined) {
-        return {status: 'stale-revision' as const, expected: expected ?? null, actual: this.token()};
+        return { status: 'stale-revision' as const, expected: expected ?? null, actual: this.token() };
     }
 
     private mapMutationResult(expected: string | null | undefined, previousToken: string, result: TMutationResult): TOpenMutationResult {
@@ -653,6 +653,6 @@ export class OpenDocument {
         if (result.status === 'conflict') {
             return result;
         }
-        return {status: 'committed', revision: result.revision, previousToken, currentToken: this.token()};
+        return { status: 'committed', revision: result.revision, previousToken, currentToken: this.token() };
     }
 }

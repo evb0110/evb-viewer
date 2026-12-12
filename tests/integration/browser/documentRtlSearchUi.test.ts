@@ -1,8 +1,8 @@
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import type {Page} from 'playwright';
-import {afterAll, describe, expect, it} from 'vitest';
-import {lifecycle, openPdfFromChooser, waitForOpenFileReady, keepFileChooserInterceptionEnabled} from './documentLifecycleTestHelpers';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import type { Page } from 'playwright';
+import { afterAll, describe, expect, it } from 'vitest';
+import { lifecycle, openPdfFromChooser, waitForOpenFileReady, keepFileChooserInterceptionEnabled } from './documentLifecycleTestHelpers';
 
 // Public two-page regression PDF. Subsets of DejaVu Sans, Noto Serif Hebrew
 // and Noto Sans Syriac retain real glyphs, marks and ToUnicode mappings.
@@ -120,7 +120,7 @@ describe.each(['dom'])('ordinary RTL search (%s)', (mode) => {
         `ordinary RTL search uses logical text and glyph ranges (${mode}, regex=%s)`,
         async (regex) => {
             const out = resolve('.devkit/core4-r7/app', process.env.PROOF_REVISION ?? 'head', `${mode}-${regex}`);
-            mkdirSync(out, {recursive: true});
+            mkdirSync(out, { recursive: true });
             const bytes = Buffer.from(RTL_SEARCH_PDF_BASE64, 'base64');
             writeFileSync(resolve(out, 'fixture.pdf'), bytes);
             const observations: unknown[] = [];
@@ -139,7 +139,7 @@ describe.each(['dom'])('ordinary RTL search (%s)', (mode) => {
                         window.localStorage.setItem('pdfHighlightMode', highlightMode);
                         window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
                     }, mode);
-                    await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+                    await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
                     await waitForOpenFileReady(page);
                     keepFileChooserInterceptionEnabled(page);
                     const chooser = page.waitForEvent('filechooser');
@@ -163,7 +163,7 @@ describe.each(['dom'])('ordinary RTL search (%s)', (mode) => {
                                 .querySelector('.page_container[data-page="1"] .textLayer')
                                 ?.getAttribute('data-pdf-text-layer-ready') === 'true',
                         undefined,
-                        {timeout: 30000},
+                        { timeout: 30000 },
                     );
                     if (
                         !(await page
@@ -188,7 +188,7 @@ describe.each(['dom'])('ordinary RTL search (%s)', (mode) => {
                         .click();
                 }
                 if (regex) {
-                    await page.locator('.document-search-bar button').filter({hasText: '.*'}).click();
+                    await page.locator('.document-search-bar button').filter({ hasText: '.*' }).click();
                 }
                 const input = page.locator('.document-search-bar input:visible').first();
                 const current = () =>
@@ -311,7 +311,7 @@ describe.each(['dom'])('ordinary RTL search (%s)', (mode) => {
                                 const body = await page.locator('.document-search-results').innerText();
                                 return body.includes('No results found') || body.includes('results for');
                             },
-                            {timeout: 30000},
+                            { timeout: 30000 },
                         )
                         .toBe(true);
                     await expect.poll(() => page.locator('.document-search-results-header-spinner:visible').count()).toBe(0);
@@ -329,19 +329,19 @@ describe.each(['dom'])('ordinary RTL search (%s)', (mode) => {
                         const expectedText = index === 0 ? testCase.text : (testCase.lastText ?? testCase.text);
                         await page.locator('.document-search-result:visible').nth(index).click();
                         await expect
-                            .poll(async () => (await current()).map((range) => range.text).join(''), {timeout: 10000})
+                            .poll(async () => (await current()).map((range) => range.text).join(''), { timeout: 10000 })
                             .toBe(expectedText);
                         // The monitor still requires unchanged geometry and rendered
                         // pages; only its 500 ms no-input interval uses virtual time.
                         await page.clock.fastForward(600);
                         await page.evaluate(async () => {
                             const monitor = Reflect.get(window, '__evbViewerInvariants') as {
-                                waitForSettled: (options: {timeoutMs: number}) => Promise<{
+                                waitForSettled: (options: { timeoutMs: number }) => Promise<{
                                     settled: boolean;
                                     reason?: string;
                                 }>;
                             };
-                            const outcome = await monitor.waitForSettled({timeoutMs: 10000});
+                            const outcome = await monitor.waitForSettled({ timeoutMs: 10000 });
                             if (!outcome.settled) {
                                 throw new Error(outcome.reason ?? 'Viewer did not settle');
                             }
@@ -367,7 +367,7 @@ describe.each(['dom'])('ordinary RTL search (%s)', (mode) => {
                 }
             } finally {
                 writeFileSync(resolve(out, 'outcomes.json'), JSON.stringify(observations, null, 2));
-                await page.screenshot({path: resolve(out, 'final.png')}).catch(() => {});
+                await page.screenshot({ path: resolve(out, 'final.png') }).catch(() => {});
             }
         },
         180000,
@@ -380,7 +380,7 @@ describe('saved RTL OCR search', () => {
     it('finds Arabic and pointed Hebrew OCR words with highlights after reopening saved bytes', async () => {
         const evidence = process.env.EVB_RTL_SEARCH_EVIDENCE_DIR;
         if (evidence) {
-            mkdirSync(evidence, {recursive: true});
+            mkdirSync(evidence, { recursive: true });
         }
         const saved = readFileSync(resolve('tests/fixtures/browser/rtl-ocr/saved-rtl-ocr.pdf'));
         const page = await lifecycle.browser.newPage({
@@ -480,9 +480,9 @@ describe('saved RTL OCR search', () => {
                 );
                 await page.evaluate(async () => {
                     const monitor = Reflect.get(window, '__evbViewerInvariants') as {
-                        waitForSettled: (options: {timeoutMs: number}) => Promise<{settled: boolean}>;
+                        waitForSettled: (options: { timeoutMs: number }) => Promise<{ settled: boolean }>;
                     };
-                    const outcome = await monitor.waitForSettled({timeoutMs: 10_000});
+                    const outcome = await monitor.waitForSettled({ timeoutMs: 10_000 });
                     if (!outcome.settled) {
                         throw new Error('Viewer did not settle after search navigation');
                     }
@@ -500,7 +500,7 @@ describe('saved RTL OCR search', () => {
                             2,
                         ),
                     );
-                    await page.screenshot({path: resolve(evidence, `reopened-${index}.png`)});
+                    await page.screenshot({ path: resolve(evidence, `reopened-${index}.png`) });
                 }
                 expect.soft(paint.text, `${query}`).toBe(query.replace(/\p{M}/gu, ''));
                 expect.soft(paint.lineSpanCount, `${query} unified RTL line span`).toBe(1);
@@ -527,7 +527,7 @@ describe('saved RTL OCR search', () => {
             }
         } finally {
             if (evidence) {
-                await page.screenshot({path: resolve(evidence, `reopened-final.png`)});
+                await page.screenshot({ path: resolve(evidence, `reopened-final.png`) });
             }
             await page.context().close();
         }

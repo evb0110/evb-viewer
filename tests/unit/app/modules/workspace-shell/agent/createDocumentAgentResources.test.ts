@@ -1,9 +1,9 @@
-import {describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
-import type {IAnnotationCommentSummary, IAnnotationInventoryCompleteness, TAnnotationCommentsStatus} from '@app/types/annotations';
-import type {IAnnotationNoteWindowViewModel} from '@app/types/annotationNoteWindow';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {createDocumentAgentResources} from '@app/modules/workspace-shell/agent/createDocumentAgentResources';
+import { describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
+import type { IAnnotationCommentSummary, IAnnotationInventoryCompleteness, TAnnotationCommentsStatus } from '@app/types/annotations';
+import type { IAnnotationNoteWindowViewModel } from '@app/types/annotationNoteWindow';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { createDocumentAgentResources } from '@app/modules/workspace-shell/agent/createDocumentAgentResources';
 
 function createResources(inventory: IAnnotationInventoryCompleteness | null, bookmarks: unknown[] = []) {
     return createDocumentAgentResources({
@@ -38,10 +38,10 @@ describe('createDocumentAgentResources annotation inventory completeness', () =>
         const bookmarks = [
             {
                 title: 'Chapter α',
-                items: [{title: 'Child'}],
+                items: [{ title: 'Child' }],
             },
         ];
-        const {readAgentResource} = createResources(null, bookmarks);
+        const { readAgentResource } = createResources(null, bookmarks);
         const uri = `evb://document/tab-1/${kind}`;
         const resource = JSON.parse(JSON.stringify(await readAgentResource(uri)));
         expect(resource).toEqual({
@@ -60,7 +60,7 @@ describe('createDocumentAgentResources annotation inventory completeness', () =>
     });
 
     it('marks status, annotation, and note resources as incomplete when the scan omitted pages', async () => {
-        const {readAgentResource} = createResources({
+        const { readAgentResource } = createResources({
             complete: false,
             omissions: ['page-parse-failure'],
             scannedPageCount: 2,
@@ -110,7 +110,7 @@ describe('createDocumentAgentResources annotation inventory completeness', () =>
             hasNote: true,
             annotationId: 'note-1',
         };
-        const {readAgentResource} = createDocumentAgentResources({
+        const { readAgentResource } = createDocumentAgentResources({
             annotationComments: ref<IAnnotationCommentSummary[]>([shapeComment, stickyNote]),
             annotationCommentsStatus: ref<TAnnotationCommentsStatus>('ready'),
             annotationInventory: ref(null),
@@ -128,7 +128,7 @@ describe('createDocumentAgentResources annotation inventory completeness', () =>
             currentPage: ref(1),
             hasPdf: ref(true),
             isAnySaving: ref(false),
-            normalizeAgentAnnotationComment: (comment) => ({stableKey: comment.stableKey}),
+            normalizeAgentAnnotationComment: (comment) => ({ stableKey: comment.stableKey }),
             originalPath: ref<TDocumentRef | null>(null),
             sortedAnnotationNoteWindows: ref<IAnnotationNoteWindowViewModel[]>([]),
             tabId: 'tab-1',
@@ -137,7 +137,7 @@ describe('createDocumentAgentResources annotation inventory completeness', () =>
         });
 
         await expect(readAgentResource('evb://document/tab-1/notes')).resolves.toMatchObject({
-            notes: [{stableKey: 'ann:0:note-1'}],
+            notes: [{ stableKey: 'ann:0:note-1' }],
         });
     });
 
@@ -147,7 +147,7 @@ describe('createDocumentAgentResources annotation inventory completeness', () =>
         const gate = new Promise<void>((resolve) => {
             resolveLoad = resolve;
         });
-        const {readAgentResource} = createDocumentAgentResources({
+        const { readAgentResource } = createDocumentAgentResources({
             annotationComments: ref<IAnnotationCommentSummary[]>([]),
             annotationCommentsStatus: ref<TAnnotationCommentsStatus>('ready'),
             annotationInventory: ref(null),
@@ -161,7 +161,7 @@ describe('createDocumentAgentResources annotation inventory completeness', () =>
                 issues: [],
                 summary: {},
             }),
-            createAgentPageLabelSnapshot: () => ({resolved: settled}),
+            createAgentPageLabelSnapshot: () => ({ resolved: settled }),
             currentPage: ref(1),
             hasPdf: ref(true),
             isAnySaving: ref(false),
@@ -179,6 +179,6 @@ describe('createDocumentAgentResources annotation inventory completeness', () =>
 
         const pending = readAgentResource('evb://document/tab-1/page-labels');
         resolveLoad();
-        await expect(pending).resolves.toMatchObject({resolved: true});
+        await expect(pending).resolves.toMatchObject({ resolved: true });
     });
 });

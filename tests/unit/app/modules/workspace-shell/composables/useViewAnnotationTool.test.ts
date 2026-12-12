@@ -1,9 +1,9 @@
-import {describe, expect, it, onTestFinished, vi} from 'vitest';
-import {effectScope, nextTick, ref} from 'vue';
-import {useViewAnnotationTool} from '@app/modules/workspace-shell/composables/useViewAnnotationTool';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { effectScope, nextTick, ref } from 'vue';
+import { useViewAnnotationTool } from '@app/modules/workspace-shell/composables/useViewAnnotationTool';
 
 function createHarness() {
-    const viewer = {prepareAnnotationToolChange: vi.fn<() => void | Promise<void>>()};
+    const viewer = { prepareAnnotationToolChange: vi.fn<() => void | Promise<void>>() };
     const keepActive = ref(true);
     const isMutationLocked = ref(false);
     const menuOpen = ref(true);
@@ -35,7 +35,7 @@ function createHarness() {
 
 describe('useViewAnnotationTool', () => {
     it.each([true, false])('exits note placement after creation with Keep active=%s', (setting) => {
-        const {keepActive, tools} = createHarness();
+        const { keepActive, tools } = createHarness();
         keepActive.value = setting;
         tools.handleAnnotationToolChange('note');
         tools.handleAnnotationToolAutoReset();
@@ -43,7 +43,7 @@ describe('useViewAnnotationTool', () => {
         expect(keepActive.value).toBe(setting);
     });
     it.each([true, false])('waits for text protection before changing the tool (accepted: %s)', async (accepted) => {
-        const {viewer, deps, menuOpen, tools} = createHarness();
+        const { viewer, deps, menuOpen, tools } = createHarness();
         const protection = Promise.withResolvers<undefined>();
         viewer.prepareAnnotationToolChange.mockReturnValue(protection.promise);
         tools.annotationTool.value = 'text';
@@ -63,7 +63,7 @@ describe('useViewAnnotationTool', () => {
     });
 
     it('clears an active authoring tool immediately when the document becomes mutation-locked', async () => {
-        const {isMutationLocked, menuOpen, tools, viewer} = createHarness();
+        const { isMutationLocked, menuOpen, tools, viewer } = createHarness();
         expect(tools.handleAnnotationToolChange('rectangle')).toBe(true);
         expect(tools.annotationTool.value).toBe('rectangle');
         menuOpen.value = true;
@@ -78,7 +78,7 @@ describe('useViewAnnotationTool', () => {
     });
 
     it('allows canceling or clearing to none while mutation-locked, but rejects activating authoring tools', () => {
-        const {isMutationLocked, tools} = createHarness();
+        const { isMutationLocked, tools } = createHarness();
         isMutationLocked.value = true;
 
         expect(tools.handleAnnotationToolChange('highlight')).toBe(false);

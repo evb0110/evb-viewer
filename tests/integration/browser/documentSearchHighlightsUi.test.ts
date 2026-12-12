@@ -1,8 +1,8 @@
-import {resolve} from 'node:path';
-import {PDFDocument, StandardFonts} from 'pdf-lib';
-import type {Page} from 'playwright';
-import {describe, expect, it} from 'vitest';
-import {buildPdfWithUnsupportedText} from '@tests/helpers/pdfWithUnsupportedText';
+import { resolve } from 'node:path';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import type { Page } from 'playwright';
+import { describe, expect, it } from 'vitest';
+import { buildPdfWithUnsupportedText } from '@tests/helpers/pdfWithUnsupportedText';
 import {
     lifecycle,
     waitForOpenFileReady,
@@ -17,7 +17,7 @@ async function searchFor(page: Page, term: string) {
         if ((await page.locator('[data-testid="document-sidebar"]:visible').count()) === 0) {
             await page.locator('button[aria-label="Toggle Sidebar"]:visible').first().click();
         }
-        await page.locator('[data-testid="document-sidebar"] [role="tab"]:visible', {hasText: 'Search'}).first().click();
+        await page.locator('[data-testid="document-sidebar"] [role="tab"]:visible', { hasText: 'Search' }).first().click();
     }
     await searchInput.fill(term);
     await searchInput.press('Enter');
@@ -25,7 +25,7 @@ async function searchFor(page: Page, term: string) {
 
 describe('browser document lifecycle UI', () => {
     it('finds and highlights matches on either side of a page without a usable font encoding', async () => {
-        const page = await lifecycle.browser.newPage({viewport: {width: 1280, height: 900}});
+        const page = await lifecycle.browser.newPage({ viewport: { width: 1280, height: 900 } });
         try {
             const problems = collectConsoleProblems(page);
             await openPdfFromChooser(page, {
@@ -33,18 +33,18 @@ describe('browser document lifecycle UI', () => {
                 mimeType: 'application/pdf',
                 buffer: Buffer.from(await buildPdfWithUnsupportedText()),
             });
-            await page.locator('.page_container--rendered canvas').first().waitFor({state: 'visible', timeout: 30_000});
+            await page.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible', timeout: 30_000 });
             await searchFor(page, 'readable');
             const hits = page.locator('.document-search-result:visible');
-            await expect.poll(() => hits.count(), {timeout: 30_000}).toBe(3);
+            await expect.poll(() => hits.count(), { timeout: 30_000 }).toBe(3);
             const notice = page.getByText('Some text could not be read. Search results may be incomplete.');
-            await notice.waitFor({state: 'visible'});
+            await notice.waitFor({ state: 'visible' });
             for (const [label, number] of [
                 ['Fifth', 5],
                 ['Third', 3],
                 ['First', 1],
             ] as const) {
-                await hits.filter({hasText: label}).click();
+                await hits.filter({ hasText: label }).click();
                 await page.locator(`.page_container[data-page="${number}"] .pdf-word-box:visible`).first().waitFor();
             }
             await searchFor(page, 'Fifth');
@@ -55,10 +55,10 @@ describe('browser document lifecycle UI', () => {
                 .locator('.page_container[data-page="5"] .textLayer')
                 .getByText('Fifth readable page')
                 .first()
-                .waitFor({state: 'attached'});
+                .waitFor({ state: 'attached' });
             await searchFor(page, 'Unknown encoding');
             await expect.poll(() => hits.count()).toBe(0);
-            await notice.waitFor({state: 'visible'});
+            await notice.waitFor({ state: 'visible' });
             expect(problems).toEqual([]);
         } finally {
             await page.context().close();
@@ -92,7 +92,7 @@ describe('browser document lifecycle UI', () => {
                 Reflect.set(window, 'showSaveFilePicker', undefined);
                 window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
             });
-            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
             await waitForOpenFileReady(page);
             keepFileChooserInterceptionEnabled(page);
 
@@ -117,7 +117,7 @@ describe('browser document lifecycle UI', () => {
             });
 
             await searchFor(page, 'fox');
-            await page.locator('.document-search-result:visible').first().click({timeout: 30_000});
+            await page.locator('.document-search-result:visible').first().click({ timeout: 30_000 });
 
             await expect
                 .poll(
@@ -131,7 +131,7 @@ describe('browser document lifecycle UI', () => {
                                     .map((rect) => Math.round(rect.top)),
                             ).size,
                         })),
-                    {timeout: 30_000},
+                    { timeout: 30_000 },
                 )
                 .toEqual({
                     summary: expect.stringMatching(/^5 results\b/u),
@@ -164,7 +164,7 @@ it('recognizes a scanned page with browser OCR so search finds its words', async
         const searchInput = page.locator('.document-search-bar input:visible').first();
         await searchFor(page, 'survive');
         await expect
-            .poll(() => page.locator('.document-search-results:visible').first().textContent(), {timeout: 30_000})
+            .poll(() => page.locator('.document-search-results:visible').first().textContent(), { timeout: 30_000 })
             .toMatch(/No results/u);
 
         const toolbar = page.locator('.editor-global-toolbar-shell');
@@ -175,7 +175,7 @@ it('recognizes a scanned page with browser OCR so search finds its words', async
         if (await ocrButton.isVisible()) {
             await ocrButton.click();
         } else {
-            await toolbar.getByRole('button', {name: 'More tools'}).first().click();
+            await toolbar.getByRole('button', { name: 'More tools' }).first().click();
             await page
                 .getByRole('menuitem', {
                     name: 'OCR',
@@ -189,16 +189,16 @@ it('recognizes a scanned page with browser OCR so search finds its words', async
             .first()
             .click();
         await dialog
-            .getByRole('button', {name: /start OCR/u})
+            .getByRole('button', { name: /start OCR/u })
             .first()
             .click();
-        await dialog.waitFor({state: 'hidden'});
+        await dialog.waitFor({ state: 'hidden' });
         await page.waitForFunction(
             () =>
                 document.querySelector('.document-activity-row[data-activity-kind="ocr"]') === null &&
                 document.body.innerText.includes('OCR complete'),
             undefined,
-            {timeout: 120_000},
+            { timeout: 120_000 },
         );
 
         // The same query again would step to its next result; start a new search.
@@ -211,7 +211,7 @@ it('recognizes a scanned page with browser OCR so search finds its words', async
                         /(\d+) results?/u.exec((await page.locator('.document-search-results:visible').first().textContent()) ?? '')?.[1] ??
                             0,
                     ),
-                {timeout: 30_000},
+                { timeout: 30_000 },
             )
             .toBeGreaterThanOrEqual(20);
         expect(consoleProblems).toEqual([]);

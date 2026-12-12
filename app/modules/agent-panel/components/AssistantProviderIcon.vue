@@ -21,7 +21,7 @@
 </template>
 
 <script setup lang="ts">
-import {assistantAccentForegroundColor, normalizeAssistantAccentColor, type TAssistantDriver} from '@contracts/assistant';
+import { assistantAccentForegroundColor, normalizeAssistantAccentColor, type TAssistantDriver } from '@contracts/assistant';
 
 const props = defineProps<{
     provider: TAssistantDriver;

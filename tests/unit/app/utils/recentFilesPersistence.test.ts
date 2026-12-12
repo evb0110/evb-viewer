@@ -1,16 +1,16 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     parseRecentFilesCookieSnapshot,
     readBrowserRecentFilesSnapshot,
     RECENT_FILES_COOKIE_KEY,
     serializeRecentFilesCookieSnapshot,
 } from '@app/utils/recentFilesPersistence';
-import {BROWSER_RECENT_FILES_STORAGE_KEY, BROWSER_SSR_COOKIE_MAX_AGE_SECONDS} from '@app/utils/browserRuntimePersistence';
-import type {IRecentFile} from '@contracts/shared';
-import {parseDocumentRef} from '@contracts/documentRef';
-import {requireEpochMs} from '@contracts/timestamps';
+import { BROWSER_RECENT_FILES_STORAGE_KEY, BROWSER_SSR_COOKIE_MAX_AGE_SECONDS } from '@app/utils/browserRuntimePersistence';
+import type { IRecentFile } from '@contracts/shared';
+import { parseDocumentRef } from '@contracts/documentRef';
+import { requireEpochMs } from '@contracts/timestamps';
 
-function stubBrowserStorage(options: {cookie?: string; storage?: Record<string, string>}) {
+function stubBrowserStorage(options: { cookie?: string; storage?: Record<string, string> }) {
     const storage = options.storage ?? {};
     const cookieWrites: string[] = [];
     let currentCookie = options.cookie ?? '';
@@ -26,7 +26,7 @@ function stubBrowserStorage(options: {cookie?: string; storage?: Record<string, 
             }
         },
     });
-    vi.stubGlobal('location', {protocol: 'http:'});
+    vi.stubGlobal('location', { protocol: 'http:' });
     vi.stubGlobal('window', {
         localStorage: {
             getItem: (key: string) => storage[key] ?? null,
@@ -97,8 +97,8 @@ describe('recentFilesPersistence', () => {
     it('prefers canonical local storage over a stale or truncated SSR cookie mirror and repairs the cookie', () => {
         const localFiles = [makeRecentFile(2, 'newer.pdf'), makeRecentFile(1, 'older.pdf')];
         const browser = stubBrowserStorage({
-            cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(compactPayload({truncated: true}))}`,
-            storage: {[BROWSER_RECENT_FILES_STORAGE_KEY]: JSON.stringify(localFiles)},
+            cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(compactPayload({ truncated: true }))}`,
+            storage: { [BROWSER_RECENT_FILES_STORAGE_KEY]: JSON.stringify(localFiles) },
         });
 
         const snapshot = readBrowserRecentFilesSnapshot();
@@ -111,7 +111,7 @@ describe('recentFilesPersistence', () => {
     });
 
     it('seeds missing local storage from a cookie snapshot without expiring the cookie', () => {
-        const browser = stubBrowserStorage({cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(compactPayload())}`});
+        const browser = stubBrowserStorage({ cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(compactPayload())}` });
 
         const snapshot = readBrowserRecentFilesSnapshot();
 
@@ -122,7 +122,9 @@ describe('recentFilesPersistence', () => {
     });
 
     it('preserves truncated cookie snapshots without marking them complete', () => {
-        const browser = stubBrowserStorage({cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(compactPayload({truncated: true}))}`});
+        const browser = stubBrowserStorage({
+            cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(compactPayload({ truncated: true }))}`,
+        });
 
         const snapshot = readBrowserRecentFilesSnapshot();
         expect(snapshot.hasSnapshot).toBe(true);
@@ -136,7 +138,7 @@ describe('recentFilesPersistence', () => {
     });
 
     it('bounds serialized cookie snapshots to 3200 encoded bytes and marks truncation', () => {
-        const longFiles = Array.from({length: 10}, (_, index) => makeRecentFile(index, `${'very-long-name-'.repeat(25)}${index}.pdf`));
+        const longFiles = Array.from({ length: 10 }, (_, index) => makeRecentFile(index, `${'very-long-name-'.repeat(25)}${index}.pdf`));
 
         const serialized = serializeRecentFilesCookieSnapshot(longFiles);
         expect(encodeURIComponent(serialized).length).toBeLessThanOrEqual(3_200);
@@ -194,7 +196,7 @@ describe('recentFilesPersistence', () => {
 
     it('keeps local storage intact when strict parsing rejects one invalid entry among valid entries', () => {
         const storedEntries: unknown[] = [
-            ...Array.from({length: 12}, (_, index) => makeRecentFile(index + 1)),
+            ...Array.from({ length: 12 }, (_, index) => makeRecentFile(index + 1)),
             {
                 originalPath: 'not-a-valid-ref',
                 backend: 'unknown-backend',
@@ -203,11 +205,11 @@ describe('recentFilesPersistence', () => {
             },
         ];
         const rawStored = JSON.stringify(storedEntries);
-        const cookieFiles = Array.from({length: 10}, (_, index) => makeRecentFile(index + 1));
+        const cookieFiles = Array.from({ length: 10 }, (_, index) => makeRecentFile(index + 1));
         const cookiePayload = serializeRecentFilesCookieSnapshot(cookieFiles);
         const browser = stubBrowserStorage({
             cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(cookiePayload)}`,
-            storage: {[BROWSER_RECENT_FILES_STORAGE_KEY]: rawStored},
+            storage: { [BROWSER_RECENT_FILES_STORAGE_KEY]: rawStored },
         });
 
         const snapshot = readBrowserRecentFilesSnapshot();
@@ -222,7 +224,7 @@ describe('recentFilesPersistence', () => {
         vi.stubGlobal('document', {
             cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(compactPayload())}`,
         });
-        vi.stubGlobal('location', {protocol: 'http:'});
+        vi.stubGlobal('location', { protocol: 'http:' });
         vi.stubGlobal('window', {
             localStorage: {
                 getItem: () => {
@@ -242,7 +244,7 @@ describe('recentFilesPersistence', () => {
     it('backfills local storage from cookie when stored JSON is unparseable', () => {
         const browser = stubBrowserStorage({
             cookie: `${RECENT_FILES_COOKIE_KEY}=${encodeURIComponent(compactPayload())}`,
-            storage: {[BROWSER_RECENT_FILES_STORAGE_KEY]: 'not json'},
+            storage: { [BROWSER_RECENT_FILES_STORAGE_KEY]: 'not json' },
         });
 
         const snapshot = readBrowserRecentFilesSnapshot();

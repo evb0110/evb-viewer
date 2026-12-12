@@ -1,13 +1,13 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
-import {decodeOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
-import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
-import {encodePnm} from '@ocr-core/ppmRaster';
-import {tesseractHocr} from '@tests/helpers/tesseractHocr';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createStaleRevisionError } from '@contracts/documentMutationErrors';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256 } from '@contracts/ocrLanguages';
+import { decodeOcrStructuredPageLayer } from '@contracts/ocrStructuredPageLayer';
+import type { IPdfOcrPageTextVisibility } from '@contracts/pdfOcrTextVisibility';
+import { encodePnm } from '@ocr-core/ppmRaster';
+import { tesseractHocr } from '@tests/helpers/tesseractHocr';
 
 const MOCKED_MODULES = [
     '@app/platform/browser-api/browserOcrEngineClient',
@@ -28,7 +28,7 @@ const TESSERACT_PAGE = {
             stderr: '',
             outputs: [
                 new TextEncoder().encode(
-                    tesseractHocr(100, 100, [{lines: [{box: [10, 10, 30, 22], words: [{text: 'ok', box: [10, 10, 30, 22]}]}]}]),
+                    tesseractHocr(100, 100, [{ lines: [{ box: [10, 10, 30, 22], words: [{ text: 'ok', box: [10, 10, 30, 22] }] }] }]),
                 ),
             ],
         },
@@ -37,8 +37,8 @@ const TESSERACT_PAGE = {
 
 interface IFakePage {
     pageNumber: number;
-    getTextContent(): Promise<{items: never[]}>;
-    getViewport(): {width: number; height: number; userUnit: number};
+    getTextContent(): Promise<{ items: never[] }>;
+    getViewport(): { width: number; height: number; userUnit: number };
     getSourceDpi(): Promise<number | undefined>;
     cleanup(): void;
 }
@@ -52,11 +52,11 @@ function mockBrowserOcrJobPorts(
     getPage: (pageNumber: number) => Promise<IFakePage>,
     visibilityPages: readonly IPdfOcrPageTextVisibility[] = [],
 ) {
-    const rendered: Array<{pageNumber: number; dpi: number; image: unknown}> = [];
+    const rendered: Array<{ pageNumber: number; dpi: number; image: unknown }> = [];
     const appended: number[][] = [];
     const ensureModel = vi.fn(async (_code: string) => undefined);
     vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
-        resolveBrowserOcrLanes: () => ({lanes: 1, preprocessLanes: 0}),
+        resolveBrowserOcrLanes: () => ({ lanes: 1, preprocessLanes: 0 }),
         getBrowserOcrRecognizeLaneCount: () => 2,
         preprocessBrowserOcrRaster: vi.fn(),
         runBrowserOcrEngine: vi.fn(async () => TESSERACT_PAGE),
@@ -69,11 +69,11 @@ function mockBrowserOcrJobPorts(
         const actual = await importOriginal<typeof import('@app/platform/browser-api/browserOcrRaster')>();
         return {
             ...actual,
-            getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
+            getBrowserOcrRasterSize: () => ({ width: 100, height: 100 }),
             renderBrowserOcrRaster: vi.fn(async (page: IFakePage, dpi: number) => {
                 const image = new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0]);
-                rendered.push({pageNumber: page.pageNumber, dpi, image});
-                return {image};
+                rendered.push({ pageNumber: page.pageNumber, dpi, image });
+                return { image };
             }),
         };
     });
@@ -85,12 +85,12 @@ function mockBrowserOcrJobPorts(
         })),
     }));
     vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
-        loadBrowserPdfDocument: vi.fn(async () => ({getPage, loadingTask: {destroy: vi.fn(async () => undefined)}})),
+        loadBrowserPdfDocument: vi.fn(async () => ({ getPage, loadingTask: { destroy: vi.fn(async () => undefined) } })),
     }));
     vi.doMock('@app/platform/browserDocumentStore', () => ({
         browserDocumentStore: {
-            stores: async () => ({durable: null, memory: null}),
-            readableRevision: async () => ({token: 'drt1:browser:doc:1', blob: new Blob([new Uint8Array(100)])}),
+            stores: async () => ({ durable: null, memory: null }),
+            readableRevision: async () => ({ token: 'drt1:browser:doc:1', blob: new Blob([new Uint8Array(100)]) }),
             stageAppend: async (_ref: string, _token: string, append: (file: unknown, base: number) => Promise<number | null>) =>
                 (await append({}, 100)) === null ? null : 'lease-1',
             discardAppend: vi.fn(async () => undefined),
@@ -98,20 +98,20 @@ function mockBrowserOcrJobPorts(
     }));
     vi.doMock('@app/platform/browser/browserStorePort', () => ({
         appendPdfMutationsToStoreFile: vi.fn(
-            async (_file: unknown, base: number, request: {instructions: {pages: Array<{pageNumber: number}>}}) => {
+            async (_file: unknown, base: number, request: { instructions: { pages: Array<{ pageNumber: number }> } }) => {
                 appended.push(request.instructions.pages.map((page) => page.pageNumber));
-                return {pageCount: request.instructions.pages.length, length: base + 50, identityBindings: [], sha256: 'a'.repeat(64)};
+                return { pageCount: request.instructions.pages.length, length: base + 50, identityBindings: [], sha256: 'a'.repeat(64) };
             },
         ),
     }));
-    return {rendered, appended, ensureModel};
+    return { rendered, appended, ensureModel };
 }
 
 function fakePage(pageNumber: number, overrides: Partial<IFakePage> = {}): IFakePage {
     return {
         pageNumber,
-        getTextContent: async () => ({items: []}),
-        getViewport: () => ({width: 612, height: 792, userUnit: 1}),
+        getTextContent: async () => ({ items: [] }),
+        getViewport: () => ({ width: 612, height: 792, userUnit: 1 }),
         getSourceDpi: vi.fn(async () => 200),
         cleanup: vi.fn(),
         ...overrides,
@@ -119,13 +119,13 @@ function fakePage(pageNumber: number, overrides: Partial<IFakePage> = {}): IFake
 }
 
 function jobPages(count: number) {
-    return Array.from({length: count}, (_, index) => ({pageNumber: requirePageNumber(index + 1), languages: ['eng']}));
+    return Array.from({ length: count }, (_, index) => ({ pageNumber: requirePageNumber(index + 1), languages: ['eng'] }));
 }
 
 describe('browser OCR job recovery', () => {
     beforeEach(() => {
         vi.resetModules();
-        vi.stubGlobal('navigator', {deviceMemory: 4, hardwareConcurrency: 4});
+        vi.stubGlobal('navigator', { deviceMemory: 4, hardwareConcurrency: 4 });
     });
 
     afterEach(() => {
@@ -148,15 +148,15 @@ describe('browser OCR job recovery', () => {
                 }),
             );
         }
-        const {rendered, appended} = mockBrowserOcrJobPorts(async (pageNumber) =>
-            fakePage(pageNumber, {getSourceDpi: sourceDpiSpies.get(pageNumber)!}),
+        const { rendered, appended } = mockBrowserOcrJobPorts(async (pageNumber) =>
+            fakePage(pageNumber, { getSourceDpi: sourceDpiSpies.get(pageNumber)! }),
         );
-        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
 
         const outcome = await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/recovery/source-dpi.pdf'),
             selection: jobPages(3),
-            options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            options: { supersessionPolicy: 'replace-all', replaceAllAcknowledged: true },
             signal: new AbortController().signal,
             emit: () => undefined,
         });
@@ -167,19 +167,19 @@ describe('browser OCR job recovery', () => {
             expect(sourceDpiSpies.get(pageNumber)).toHaveBeenCalledExactlyOnceWith();
         }
         // Page 2, whose scan is unknown, renders at the job's resolution, set by its siblings' 200 DPI scans.
-        expect(rendered.map(({pageNumber, dpi}) => ({pageNumber, dpi}))).toEqual([
-            {pageNumber: 1, dpi: 200},
-            {pageNumber: 2, dpi: 200},
-            {pageNumber: 3, dpi: 200},
+        expect(rendered.map(({ pageNumber, dpi }) => ({ pageNumber, dpi }))).toEqual([
+            { pageNumber: 1, dpi: 200 },
+            { pageNumber: 2, dpi: 200 },
+            { pageNumber: 3, dpi: 200 },
         ]);
     });
 
     it('reports zero pages to recognize when every selected page keeps its own text, and downloads no model', async () => {
         const text = 'This page already carries a readable text layer that OCR keeps as it is.';
-        const {ensureModel} = mockBrowserOcrJobPorts(async (pageNumber) =>
-            fakePage(pageNumber, {getTextContent: async () => ({items: [{str: text, hasEOL: false}] as never[]})}),
+        const { ensureModel } = mockBrowserOcrJobPorts(async (pageNumber) =>
+            fakePage(pageNumber, { getTextContent: async () => ({ items: [{ str: text, hasEOL: false }] as never[] }) }),
         );
-        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
         const totals: number[] = [];
 
         const outcome = await runBrowserOcrJob({
@@ -200,7 +200,7 @@ describe('browser OCR job recovery', () => {
     it('probes browser OCR pages in MediaBox + ActualText mode so cropped-only authored text keeps pages out of OCR across all policies', async () => {
         const requestedOptions: Array<Record<string, unknown> | undefined> = [];
         for (const supersessionPolicy of ['missing-only', 'replace-evb', 'replace-all'] as const) {
-            const {ensureModel} = mockBrowserOcrJobPorts(async (pageNumber) =>
+            const { ensureModel } = mockBrowserOcrJobPorts(async (pageNumber) =>
                 fakePage(pageNumber, {
                     getTextContent: async (options?: Record<string, unknown>) => {
                         requestedOptions.push(options);
@@ -208,19 +208,19 @@ describe('browser OCR job recovery', () => {
                         return {
                             items:
                                 options?.textBox === 'media'
-                                    ? ([{str: 'HIDDEN NATIVE', dir: 'ltr', hasEOL: false}] as never[])
+                                    ? ([{ str: 'HIDDEN NATIVE', dir: 'ltr', hasEOL: false }] as never[])
                                     : ([] as never[]),
                         };
                     },
                 }),
             );
-            const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+            const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
             const outcome = await runBrowserOcrJob({
                 sourceRef: requireDocumentRef(`browser://documents/recovery/cropped-${supersessionPolicy}.pdf`),
                 selection: jobPages(1),
                 options: {
                     supersessionPolicy,
-                    ...(supersessionPolicy === 'replace-all' ? {replaceAllAcknowledged: true} : {}),
+                    ...(supersessionPolicy === 'replace-all' ? { replaceAllAcknowledged: true } : {}),
                 },
                 signal: new AbortController().signal,
                 emit: () => undefined,
@@ -242,16 +242,19 @@ describe('browser OCR job recovery', () => {
 
     it('downloads only the models of the pages left to recognize, after selection', async () => {
         const text = 'This page already carries a readable text layer that OCR keeps as it is.';
-        const {ensureModel, appended} = mockBrowserOcrJobPorts(async (pageNumber) =>
-            fakePage(pageNumber, pageNumber === 1 ? {getTextContent: async () => ({items: [{str: text, hasEOL: false}] as never[]})} : {}),
+        const { ensureModel, appended } = mockBrowserOcrJobPorts(async (pageNumber) =>
+            fakePage(
+                pageNumber,
+                pageNumber === 1 ? { getTextContent: async () => ({ items: [{ str: text, hasEOL: false }] as never[] }) } : {},
+            ),
         );
-        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
 
         const outcome = await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/recovery/one-kept.pdf'),
             selection: [
-                {pageNumber: requirePageNumber(1), languages: ['rus']},
-                {pageNumber: requirePageNumber(2), languages: ['ell']},
+                { pageNumber: requirePageNumber(1), languages: ['rus'] },
+                { pageNumber: requirePageNumber(2), languages: ['ell'] },
             ],
             options: {},
             signal: new AbortController().signal,
@@ -271,7 +274,7 @@ describe('browser OCR job recovery', () => {
             mockBrowserOcrJobPorts(async (pageNumber) =>
                 ending === 'written'
                     ? fakePage(pageNumber)
-                    : fakePage(pageNumber, {getTextContent: async () => ({items: [{str: text, hasEOL: false}] as never[]})}),
+                    : fakePage(pageNumber, { getTextContent: async () => ({ items: [{ str: text, hasEOL: false }] as never[] }) }),
             );
             // Recognition's bounded collectors report three errors and two diagnostics past their bound.
             vi.doMock('@ocr-core/recognizeOcrPages', async (importOriginal) => {
@@ -286,7 +289,7 @@ describe('browser OCR job recovery', () => {
                     },
                 };
             });
-            const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+            const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
 
             const outcome = await runBrowserOcrJob({
                 sourceRef: requireDocumentRef(`browser://documents/recovery/omitted-${ending}.pdf`),
@@ -315,17 +318,17 @@ describe('browser OCR job recovery', () => {
     };
 
     it('recovers unencoded hidden text while preserving mixed and uncertain pages', async () => {
-        const {UnsupportedPdfPageTextError} = await import('@pdf-core/pdfPageText');
-        const {appended} = mockBrowserOcrJobPorts(
+        const { UnsupportedPdfPageTextError } = await import('@pdf-core/pdfPageText');
+        const { appended } = mockBrowserOcrJobPorts(
             async (pageNumber) =>
                 fakePage(pageNumber, {
                     getTextContent: async () => {
                         throw new UnsupportedPdfPageTextError(pageNumber);
                     },
                 }),
-            [hiddenPage, {...hiddenPage, pageNumber: 2, paintedText: true}, {...hiddenPage, pageNumber: 3, uncertain: 'Form XObject'}],
+            [hiddenPage, { ...hiddenPage, pageNumber: 2, paintedText: true }, { ...hiddenPage, pageNumber: 3, uncertain: 'Form XObject' }],
         );
-        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
         const result = await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/recovery/foreign-hidden-only.pdf'),
             selection: jobPages(3),
@@ -344,12 +347,12 @@ describe('browser OCR job recovery', () => {
             async (pageNumber) =>
                 fakePage(pageNumber, {
                     getTextContent: async () => {
-                        throw createStaleRevisionError({message: 'Browser revision changed during OCR probe'});
+                        throw createStaleRevisionError({ message: 'Browser revision changed during OCR probe' });
                     },
                 }),
             [hiddenPage],
         );
-        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
 
         await expect(
             runBrowserOcrJob({
@@ -359,7 +362,7 @@ describe('browser OCR job recovery', () => {
                 signal: new AbortController().signal,
                 emit: () => undefined,
             }),
-        ).rejects.toMatchObject({code: 'STALE_REVISION'});
+        ).rejects.toMatchObject({ code: 'STALE_REVISION' });
 
         const controller = new AbortController();
         controller.abort(new DOMException('OCR canceled', 'AbortError'));
@@ -371,14 +374,14 @@ describe('browser OCR job recovery', () => {
                 signal: controller.signal,
                 emit: () => undefined,
             }),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
     });
 });
 
 describe('browser OCR Rust raster fast path and fallback', () => {
     beforeEach(() => {
         vi.resetModules();
-        vi.stubGlobal('navigator', {deviceMemory: 4, hardwareConcurrency: 4});
+        vi.stubGlobal('navigator', { deviceMemory: 4, hardwareConcurrency: 4 });
     });
 
     afterEach(() => {
@@ -396,7 +399,7 @@ describe('browser OCR Rust raster fast path and fallback', () => {
             scale,
             rotation: 0,
             viewBox: [0, 0, width, height],
-            clone: ({scale: nextScale = scale}: {scale?: number} = {}) => make(nextScale),
+            clone: ({ scale: nextScale = scale }: { scale?: number } = {}) => make(nextScale),
         });
         return make(1);
     }
@@ -407,19 +410,19 @@ describe('browser OCR Rust raster fast path and fallback', () => {
         rasterReply: (
             payload: {
                 source: Blob;
-                request: {pageNumber: number; dpi: number; renderBox: string; includeAnnotations?: boolean; maxPixels: number};
+                request: { pageNumber: number; dpi: number; renderBox: string; includeAnnotations?: boolean; maxPixels: number };
             },
-            callOptions: {signal?: AbortSignal; requireWorker?: boolean; admissionPriority?: string},
+            callOptions: { signal?: AbortSignal; requireWorker?: boolean; admissionPriority?: string },
         ) => Promise<unknown>;
-        preprocessImpl?: (payload: {image: unknown; mode: string; dpi: number}) => Promise<unknown>;
+        preprocessImpl?: (payload: { image: unknown; mode: string; dpi: number }) => Promise<unknown>;
         lanes?: number;
         recognizeLaneCount?: number;
     }) {
         const pinnedBlob = new Blob([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37])]);
         const revisionToken = requireDocumentRevisionToken('drt1:browser:rust-ocr:1');
-        const loadPdfCalls: Array<{stored: unknown; options: unknown}> = [];
+        const loadPdfCalls: Array<{ stored: unknown; options: unknown }> = [];
         const pageOpensByDoc: number[][] = [];
-        const workerCalls: Array<{type: string; payload: unknown; options: unknown}> = [];
+        const workerCalls: Array<{ type: string; payload: unknown; options: unknown }> = [];
         const engineImages: unknown[] = [];
         const preprocessImages: unknown[] = [];
         const appendedLayers: Uint8Array[] = [];
@@ -429,7 +432,7 @@ describe('browser OCR Rust raster fast path and fallback', () => {
 
         vi.doMock('@app/platform/browserDocumentStore', () => ({
             browserDocumentStore: {
-                stores: async () => ({durable: null, memory: null}),
+                stores: async () => ({ durable: null, memory: null }),
                 readableRevision: vi.fn(async () => ({
                     blob: pinnedBlob,
                     token: revisionToken,
@@ -445,22 +448,22 @@ describe('browser OCR Rust raster fast path and fallback', () => {
         vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
             BrowserOcrCanonicalRasterLostError: class BrowserOcrCanonicalRasterLostError extends Error {},
             BrowserOcrEngineUnavailableError: class BrowserOcrEngineUnavailableError extends Error {},
-            resolveBrowserOcrLanes: () => ({lanes: options.lanes ?? 1, preprocessLanes: options.preprocessImpl ? 1 : 0}),
+            resolveBrowserOcrLanes: () => ({ lanes: options.lanes ?? 1, preprocessLanes: options.preprocessImpl ? 1 : 0 }),
             getBrowserOcrRecognizeLaneCount: () => options.recognizeLaneCount ?? 1,
-            preprocessBrowserOcrRaster: vi.fn(async (payload: {image: unknown; mode: string; dpi: number}) => {
+            preprocessBrowserOcrRaster: vi.fn(async (payload: { image: unknown; mode: string; dpi: number }) => {
                 preprocessImages.push(payload.image);
-                return options.preprocessImpl ? options.preprocessImpl(payload) : {image: payload.image, width: 100, height: 100};
+                return options.preprocessImpl ? options.preprocessImpl(payload) : { image: payload.image, width: 100, height: 100 };
             }),
-            analyzeBrowserOcrLayout: vi.fn(async () => ({analysis: null})),
-            analyzeBrowserOcrTableGridInWorker: vi.fn(async () => ({grid: null})),
-            detectBrowserOcrOrientationInWorker: vi.fn(async () => ({prediction: null})),
+            analyzeBrowserOcrLayout: vi.fn(async () => ({ analysis: null })),
+            analyzeBrowserOcrTableGridInWorker: vi.fn(async () => ({ grid: null })),
+            detectBrowserOcrOrientationInWorker: vi.fn(async () => ({ prediction: null })),
             takeBrowserOcrCanonicalRaster: vi.fn(async () => encodePnm(150, 150, 3, new Uint8Array(150 * 150 * 3).fill(210))),
             releaseBrowserOcrCanonicalRaster: vi.fn(),
             runBrowserOcrEngine: vi.fn(
                 async (
-                    payload: {image?: unknown},
+                    payload: { image?: unknown },
                     _signal: AbortSignal,
-                    callOptions?: {copyImage?: boolean; onImageTransferred?: () => void},
+                    callOptions?: { copyImage?: boolean; onImageTransferred?: () => void },
                 ) => {
                     if ('image' in payload) {
                         engineImages.push(payload.image);
@@ -481,15 +484,15 @@ describe('browser OCR Rust raster fast path and fallback', () => {
             const actual = await importOriginal<typeof import('@app/platform/browser-api/browserOcrRaster')>();
             return {
                 ...actual,
-                getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
+                getBrowserOcrRasterSize: () => ({ width: 100, height: 100 }),
                 renderBrowserOcrRaster: browserOcrRenderSpy,
             };
         });
         vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
             runBrowserPageOpsWorkerRequest: vi.fn(async (type: string, payload: unknown, callOptions: unknown) => {
-                workerCalls.push({type, payload, options: callOptions});
+                workerCalls.push({ type, payload, options: callOptions });
                 if (type === 'ocrTextVisibility') {
-                    return {format: 'evb-pdf-ocr-text-visibility', schemaVersion: 5, pages: []};
+                    return { format: 'evb-pdf-ocr-text-visibility', schemaVersion: 5, pages: [] };
                 }
                 if (type === 'renderScanCleanupRaster') {
                     return options.rasterReply(payload as never, callOptions as never);
@@ -499,7 +502,7 @@ describe('browser OCR Rust raster fast path and fallback', () => {
         }));
         vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
             loadBrowserPdfDocument: vi.fn(async (stored: unknown, loadOptions: unknown) => {
-                loadPdfCalls.push({stored, options: loadOptions});
+                loadPdfCalls.push({ stored, options: loadOptions });
                 const openedPages: number[] = [];
                 pageOpensByDoc.push(openedPages);
                 return {
@@ -508,19 +511,19 @@ describe('browser OCR Rust raster fast path and fallback', () => {
                         openedPages.push(pageNumber);
                         return {
                             pageNumber,
-                            getTextContent: async () => ({items: []}),
+                            getTextContent: async () => ({ items: [] }),
                             getViewport: () => createScale1Viewport(options.widthPt ?? 72, options.heightPt ?? 72, 1),
                             getSourceDpi: vi.fn(async () => 144),
                             cleanup: vi.fn(),
                         };
                     },
-                    loadingTask: {destroy: vi.fn(async () => undefined)},
+                    loadingTask: { destroy: vi.fn(async () => undefined) },
                 };
             }),
         }));
         vi.doMock('@app/platform/browser/browserStorePort', () => ({
             appendPdfMutationsToStoreFile: vi.fn(
-                async (_file: unknown, base: number, request: {instructions: {pages: unknown[]}; pageLayers: Uint8Array[]}) => {
+                async (_file: unknown, base: number, request: { instructions: { pages: unknown[] }; pageLayers: Uint8Array[] }) => {
                     appendedLayers.push(...request.pageLayers);
                     return {
                         pageCount: request.instructions.pages.length,
@@ -532,7 +535,16 @@ describe('browser OCR Rust raster fast path and fallback', () => {
             ),
         }));
 
-        return {pinnedBlob, loadPdfCalls, pageOpensByDoc, workerCalls, engineImages, preprocessImages, appendedLayers, browserOcrRenderSpy};
+        return {
+            pinnedBlob,
+            loadPdfCalls,
+            pageOpensByDoc,
+            workerCalls,
+            engineImages,
+            preprocessImages,
+            appendedLayers,
+            browserOcrRenderSpy,
+        };
     }
 
     it('routes browser OCR rasters through op 48 on the same revision-pinned Blob without opening renderPdf when renderDpi is set', async () => {
@@ -542,15 +554,15 @@ describe('browser OCR Rust raster fast path and fallback', () => {
             heightPt: 72,
             rasterReply: async () => ({
                 data: ppm,
-                report: {status: 'rendered', format: 'ppm', width: 150, height: 150, compatibility: 'exact', byteLength: ppm.byteLength},
+                report: { status: 'rendered', format: 'ppm', width: 150, height: 150, compatibility: 'exact', byteLength: ppm.byteLength },
             }),
         });
-        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
 
         const outcome = await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/rust/exact.pdf'),
-            selection: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
-            options: {renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            selection: [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
+            options: { renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true },
             signal: new AbortController().signal,
             emit: () => undefined,
         });
@@ -558,13 +570,13 @@ describe('browser OCR Rust raster fast path and fallback', () => {
         expect(outcome.kind).toBe('written');
         // Only `probePdf` opened; lazy `renderPdf` was never loaded and PDF.js rasterizer never ran.
         expect(harness.loadPdfCalls).toHaveLength(1);
-        expect(harness.loadPdfCalls[0]!.stored).toMatchObject({token: 'drt1:browser:rust-ocr:1'});
+        expect(harness.loadPdfCalls[0]!.stored).toMatchObject({ token: 'drt1:browser:rust-ocr:1' });
         expect(harness.browserOcrRenderSpy).not.toHaveBeenCalled();
 
         // Both visibility and renderScanCleanupRaster read the exact same revision-pinned Blob.
         const visibilityCall = harness.workerCalls.find((call) => call.type === 'ocrTextVisibility');
         const rasterCall = harness.workerCalls.find((call) => call.type === 'renderScanCleanupRaster');
-        expect((visibilityCall?.payload as {source: Blob}).source).toBe(harness.pinnedBlob);
+        expect((visibilityCall?.payload as { source: Blob }).source).toBe(harness.pinnedBlob);
         expect(rasterCall?.payload).toMatchObject({
             source: harness.pinnedBlob,
             request: {
@@ -575,7 +587,7 @@ describe('browser OCR Rust raster fast path and fallback', () => {
                 nativeSamplesOnly: true,
             },
         });
-        expect(rasterCall?.options).toMatchObject({requireWorker: true, admissionPriority: 'batch'});
+        expect(rasterCall?.options).toMatchObject({ requireWorker: true, admissionPriority: 'batch' });
         // Engine received the exact Rust P6 Uint8Array and layer preserved the 150x150 viewport geometry.
         expect(harness.engineImages).toHaveLength(1);
         expect(harness.engineImages[0]).toBeInstanceOf(Uint8Array);
@@ -589,7 +601,7 @@ describe('browser OCR Rust raster fast path and fallback', () => {
         const harness = setupRustRasterJob({
             widthPt: 72,
             heightPt: 72,
-            rasterReply: async ({request}) => {
+            rasterReply: async ({ request }) => {
                 const side = Math.ceil(72 * (request.dpi / 72));
                 const ppm = encodePnm(side, side, 3, new Uint8Array(side * side * 3).fill(240));
                 return {
@@ -605,12 +617,12 @@ describe('browser OCR Rust raster fast path and fallback', () => {
                 };
             },
         });
-        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
 
         const outcome = await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/rust/auto-dpi.pdf'),
-            selection: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
-            options: {supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            selection: [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
+            options: { supersessionPolicy: 'replace-all', replaceAllAcknowledged: true },
             signal: new AbortController().signal,
             emit: () => undefined,
         });
@@ -631,7 +643,7 @@ describe('browser OCR Rust raster fast path and fallback', () => {
                 name: 'unsupported-annotations',
                 reply: {
                     data: new Uint8Array(0),
-                    report: {status: 'unsupported', unsupported: 'page has annotations to draw', reason: 'page has annotations to draw'},
+                    report: { status: 'unsupported', unsupported: 'page has annotations to draw', reason: 'page has annotations to draw' },
                 },
             },
             {
@@ -671,11 +683,11 @@ describe('browser OCR Rust raster fast path and fallback', () => {
                 heightPt: 72,
                 rasterReply: async () => scenario.reply,
             });
-            const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+            const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
             const outcome = await runBrowserOcrJob({
                 sourceRef: requireDocumentRef(`browser://documents/rust/fallback-${scenario.name}.pdf`),
-                selection: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
-                options: {renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+                selection: [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
+                options: { renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true },
                 signal: new AbortController().signal,
                 emit: () => undefined,
             });
@@ -697,17 +709,17 @@ describe('browser OCR Rust raster fast path and fallback', () => {
                 throw controller.signal.reason;
             },
         });
-        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
 
         await expect(
             runBrowserOcrJob({
                 sourceRef: requireDocumentRef('browser://documents/rust/cancel.pdf'),
-                selection: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
-                options: {renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+                selection: [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
+                options: { renderDpi: 150, supersessionPolicy: 'replace-all', replaceAllAcknowledged: true },
                 signal: controller.signal,
                 emit: () => undefined,
             }),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
         expect(harness.loadPdfCalls).toHaveLength(1);
         expect(harness.browserOcrRenderSpy).not.toHaveBeenCalled();
     });
@@ -736,12 +748,12 @@ describe('browser OCR Rust raster fast path and fallback', () => {
                 throw new Error('cleanup worker crashed');
             },
         });
-        const {runBrowserOcrJob} = await import('@app/platform/browser-api/browserOcrJob');
+        const { runBrowserOcrJob } = await import('@app/platform/browser-api/browserOcrJob');
 
         const outcome = await runBrowserOcrJob({
             sourceRef: requireDocumentRef('browser://documents/rust/preprocess-recovery.pdf'),
-            selection: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
-            options: {renderDpi: 150, preprocessingMode: 'clean', supersessionPolicy: 'replace-all', replaceAllAcknowledged: true},
+            selection: [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
+            options: { renderDpi: 150, preprocessingMode: 'clean', supersessionPolicy: 'replace-all', replaceAllAcknowledged: true },
             signal: new AbortController().signal,
             emit: () => undefined,
         });
@@ -795,11 +807,11 @@ describe('browser OCR model cache self-heal', () => {
             sha256Hex: async (bytes: Uint8Array) =>
                 bytes.byteLength === pinned.byteLength && bytes.every((byte) => byte === 0) ? OCR_LANGUAGE_MODEL_SHA256[code] : 'damaged',
         }));
-        return {entries, fetchModel};
+        return { entries, fetchModel };
     }
 
     it('lets a retry repair the model while a canceled repair is still reading the cache', async () => {
-        const {fetchModel} = stubModelStorage(new Uint8Array([7]), pinned);
+        const { fetchModel } = stubModelStorage(new Uint8Array([7]), pinned);
         const cache = await caches.open('models');
         const match = cache.match.bind(cache);
         const reading = Promise.withResolvers<void>();
@@ -812,14 +824,14 @@ describe('browser OCR model cache self-heal', () => {
                 await resume.promise;
                 return damaged;
             });
-        vi.stubGlobal('caches', {open: async () => cache});
-        const {readCachedOcrModel} = await import('@app/platform/browser-api/browserOcrModels');
+        vi.stubGlobal('caches', { open: async () => cache });
+        const { readCachedOcrModel } = await import('@app/platform/browser-api/browserOcrModels');
         const controller = new AbortController();
         const first = readCachedOcrModel(code, controller.signal);
         await reading.promise;
         controller.abort();
         try {
-            await expect(first).rejects.toMatchObject({name: 'AbortError'});
+            await expect(first).rejects.toMatchObject({ name: 'AbortError' });
             expect((await readCachedOcrModel(code)).byteLength).toBe(pinned.byteLength);
         } finally {
             resume.resolve();
@@ -830,8 +842,8 @@ describe('browser OCR model cache self-heal', () => {
 
     it('downloads a damaged cached model again once and returns the pinned bytes', async () => {
         const damaged = new Uint8Array(pinned.byteLength).fill(7);
-        const {entries, fetchModel} = stubModelStorage(damaged, pinned);
-        const {readCachedOcrModel} = await import('@app/platform/browser-api/browserOcrModels');
+        const { entries, fetchModel } = stubModelStorage(damaged, pinned);
+        const { readCachedOcrModel } = await import('@app/platform/browser-api/browserOcrModels');
 
         const bytes = await readCachedOcrModel(code);
 
@@ -845,8 +857,8 @@ describe('browser OCR model cache self-heal', () => {
 
     it('fails the read when the download that heals it is not the pinned model', async () => {
         const damaged = new Uint8Array(pinned.byteLength).fill(7);
-        const {entries, fetchModel} = stubModelStorage(damaged, new Uint8Array(pinned.byteLength + 1));
-        const {readCachedOcrModel} = await import('@app/platform/browser-api/browserOcrModels');
+        const { entries, fetchModel } = stubModelStorage(damaged, new Uint8Array(pinned.byteLength + 1));
+        const { readCachedOcrModel } = await import('@app/platform/browser-api/browserOcrModels');
 
         await expect(readCachedOcrModel(code)).rejects.toThrow('larger than the pinned model');
         expect(fetchModel).toHaveBeenCalledOnce();
@@ -855,14 +867,14 @@ describe('browser OCR model cache self-heal', () => {
     });
 
     it('prunes unpinned cached models on first cache open while preserving pinned entries', async () => {
-        const {getOcrModelDownloadUrl} = await import('@contracts/ocrLanguages');
+        const { getOcrModelDownloadUrl } = await import('@contracts/ocrLanguages');
         const pinnedUrl = getOcrModelDownloadUrl(code);
         const staleUrl = 'https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/oldref/eng.traineddata';
         const cacheStore = new Map<string, Uint8Array>([
             [pinnedUrl, pinned.slice()],
             [staleUrl, new Uint8Array([1, 2, 3])],
         ]);
-        const keysFn = vi.fn(async () => [...cacheStore.keys()].map((url) => ({url}) as Request));
+        const keysFn = vi.fn(async () => [...cacheStore.keys()].map((url) => ({ url }) as Request));
         const deleteFn = vi.fn(async (request: Request | string) => {
             const key = typeof request === 'string' ? request : request.url;
             return cacheStore.delete(key);
@@ -886,7 +898,7 @@ describe('browser OCR model cache self-heal', () => {
                 bytes.byteLength === pinned.byteLength && bytes.every((byte) => byte === 0) ? OCR_LANGUAGE_MODEL_SHA256[code] : 'damaged',
         }));
 
-        const {readCachedOcrModel} = await import('@app/platform/browser-api/browserOcrModels');
+        const { readCachedOcrModel } = await import('@app/platform/browser-api/browserOcrModels');
         const bytes = await readCachedOcrModel(code);
 
         expect(bytes.byteLength).toBe(pinned.byteLength);
@@ -898,7 +910,7 @@ describe('browser OCR model cache self-heal', () => {
     });
 
     it('does not fail model reads when pruning unpinned cache entries rejects', async () => {
-        const {getOcrModelDownloadUrl} = await import('@contracts/ocrLanguages');
+        const { getOcrModelDownloadUrl } = await import('@contracts/ocrLanguages');
         const pinnedUrl = getOcrModelDownloadUrl(code);
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
         vi.stubGlobal('navigator', {});
@@ -917,7 +929,7 @@ describe('browser OCR model cache self-heal', () => {
         }));
 
         try {
-            const {readCachedOcrModel} = await import('@app/platform/browser-api/browserOcrModels');
+            const { readCachedOcrModel } = await import('@app/platform/browser-api/browserOcrModels');
             const bytes = await readCachedOcrModel(code);
             expect(bytes.byteLength).toBe(pinned.byteLength);
             expect(warnSpy).toHaveBeenCalledOnce();
@@ -949,10 +961,10 @@ describe('browser document text catalog requests', () => {
         vi.doMock('@app/platform/browserDocumentStore', () => ({
             browserDocumentStore: {
                 assertDocumentRevisionCurrent: async () => undefined,
-                readableRevision: async (path: string, expected: {token: string}) => {
+                readableRevision: async (path: string, expected: { token: string }) => {
                     expect(path).toBe(ref);
                     expect(expected.token).toBe(revision);
-                    return {blob: new Blob([new Uint8Array(10)]), token: revision, instance: 1, byteRevision: 1};
+                    return { blob: new Blob([new Uint8Array(10)]), token: revision, instance: 1, byteRevision: 1 };
                 },
             },
         }));
@@ -977,7 +989,7 @@ describe('browser document text catalog requests', () => {
                         hiddenText: false,
                         uncertain: null,
                         unsupported: null,
-                        evbOcrLines: [{block: 0, text: 'Pure EVB OCR survives', left: 10, right: 200, baseline: 100, size: 12}],
+                        evbOcrLines: [{ block: 0, text: 'Pure EVB OCR survives', left: 10, right: 200, baseline: 100, size: 12 }],
                     },
                 ],
             })),
@@ -993,28 +1005,28 @@ describe('browser document text catalog requests', () => {
                             return {
                                 items:
                                     pageNumber === 1 && options?.textBox === 'media'
-                                        ? [{str: 'CROPPED AUTHORED TEXT', dir: 'ltr', hasEOL: false}]
+                                        ? [{ str: 'CROPPED AUTHORED TEXT', dir: 'ltr', hasEOL: false }]
                                         : [],
                             };
                         },
                         cleanup: () => undefined,
                     };
                 },
-                loadingTask: {destroy: async () => undefined},
+                loadingTask: { destroy: async () => undefined },
             })),
         }));
 
-        const {browserOcrCapability} = await import('@app/platform/browser-api/browserOcrCapability');
+        const { browserOcrCapability } = await import('@app/platform/browser-api/browserOcrCapability');
         const snapshot = await browserOcrCapability.resolveDocumentTextCatalog(ref, revision);
 
         expect(snapshot.pageCount).toBe(2);
         expect(snapshot.pages).toEqual([
-            expect.objectContaining({pageNumber: 1, text: 'CROPPED AUTHORED TEXT', source: 'pdf-native'}),
+            expect.objectContaining({ pageNumber: 1, text: 'CROPPED AUTHORED TEXT', source: 'pdf-native' }),
             expect.objectContaining({
                 pageNumber: 2,
                 text: 'Pure EVB OCR survives',
                 source: 'pdf-native',
-                layout: {regions: [{columns: [['Pure EVB OCR survives']], direction: 'ltr'}]},
+                layout: { regions: [{ columns: [['Pure EVB OCR survives']], direction: 'ltr' }] },
             }),
         ]);
         // Page 2 uses the recognition order recorded in the EVB layer.

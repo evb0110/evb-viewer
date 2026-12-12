@@ -1,8 +1,8 @@
-import type {Ref} from 'vue';
-import {clamp} from 'es-toolkit/math';
-import {SIDEBAR} from '@app/constants/pdfLayout';
-import {resolvePanelEffectiveMaxWidth, useResizablePanelWidth, type IResizablePanelBounds} from '@app/composables/useResizablePanelWidth';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import type { Ref } from 'vue';
+import { clamp } from 'es-toolkit/math';
+import { SIDEBAR } from '@app/constants/pdfLayout';
+import { resolvePanelEffectiveMaxWidth, useResizablePanelWidth, type IResizablePanelBounds } from '@app/composables/useResizablePanelWidth';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 const SIDEBAR_BOUNDS: IResizablePanelBounds = {
     minWidth: SIDEBAR.MIN_WIDTH,
@@ -16,8 +16,8 @@ export function resolveSidebarEffectiveMaxWidth(containerWidth: number) {
     return resolvePanelEffectiveMaxWidth(containerWidth, SIDEBAR_BOUNDS);
 }
 
-export const useSidebarResize = (deps: {showSidebar: Ref<boolean>; initialWidth?: number | undefined}) => {
-    const {showSidebar} = deps;
+export const useSidebarResize = (deps: { showSidebar: Ref<boolean>; initialWidth?: number | undefined }) => {
+    const { showSidebar } = deps;
 
     // The requested width is the tab's preference; geometry only constrains how
     // wide the sidebar is presented, so a hidden or narrow pane never rewrites it.
@@ -36,7 +36,7 @@ export const useSidebarResize = (deps: {showSidebar: Ref<boolean>; initialWidth?
         width: sidebarWidth,
         bounds: SIDEBAR_BOUNDS,
         edge: 'end',
-        onDragResize: ({previousWidth, nextWidth, deltaX, event}) => {
+        onDragResize: ({ previousWidth, nextWidth, deltaX, event }) => {
             BrowserLogger.diagnostic('pdf-nav', `[sidebar-resize] width ${Math.round(previousWidth)}->${Math.round(nextWidth)}`, {
                 previousWidth: Math.round(previousWidth),
                 nextWidth: Math.round(nextWidth),

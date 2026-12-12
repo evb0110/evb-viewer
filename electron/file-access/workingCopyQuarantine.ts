@@ -1,6 +1,6 @@
-import {realpathSync} from 'fs';
-import {resolve} from 'path';
-import {createLogger} from '@electron/utils/createLogger';
+import { realpathSync } from 'fs';
+import { resolve } from 'path';
+import { createLogger } from '@electron/utils/createLogger';
 
 /**
  * A working copy whose readers cannot be proven stopped is quarantined instead
@@ -55,7 +55,7 @@ export function quarantineWorkingCopy(workingCopyPath: string, reason: string) {
     // a user-visible runtime report while still reaching logs and telemetry.
     // The log carries the path the caller used, which is the one that appears in
     // the rest of that caller's log lines.
-    logger.warn('Quarantined working copy', {workingCopyPath: workingCopyPath.trim(), reason});
+    logger.warn('Quarantined working copy', { workingCopyPath: workingCopyPath.trim(), reason });
 }
 
 export function isWorkingCopyQuarantined(workingCopyPath: string) {

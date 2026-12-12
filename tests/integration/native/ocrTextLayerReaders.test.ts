@@ -1,21 +1,21 @@
-import {execFile} from 'node:child_process';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {performance} from 'node:perf_hooks';
-import {promisify} from 'node:util';
-import {PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef} from 'pdf-lib';
-import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {afterAll, afterEach, beforeAll, describe, expect, it} from 'vitest';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import {encodeOcrStructuredPageLayer, type IOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {extractPdfDocumentText} from '@electron/features/search/pdfTextExtraction';
-import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
-import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {ocrPageLayerText} from '@ocr-core/ocrPageLayer';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { promisify } from 'node:util';
+import { PDFDict, PDFDocument, PDFName, PDFNumber, PDFRef } from 'pdf-lib';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import { encodeOcrStructuredPageLayer, type IOcrStructuredPageLayer } from '@contracts/ocrStructuredPageLayer';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { extractPdfDocumentText } from '@electron/features/search/pdfTextExtraction';
+import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
+import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { ocrPageLayerText } from '@ocr-core/ocrPageLayer';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 
 const execFileAsync = promisify(execFile);
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
@@ -112,12 +112,12 @@ function parsePopplerBboxWords(xml: string): IPopplerWordBox[] {
 }
 
 async function runPdftotextPage(pdftotext: string, pdfPath: string, pageNumber: number, extraArgs: readonly string[] = []) {
-    const {stdout, stderr} = await execFileAsync(
+    const { stdout, stderr } = await execFileAsync(
         pdftotext,
         [...extraArgs, '-f', String(pageNumber), '-l', String(pageNumber), pdfPath, '-'],
-        {encoding: 'utf8', timeout: 15_000},
+        { encoding: 'utf8', timeout: 15_000 },
     );
-    return {stdout, stderr};
+    return { stdout, stderr };
 }
 
 async function readPdfjsRawPageItems(pdfPath: string, pageNumbers: readonly number[]) {
@@ -129,7 +129,7 @@ async function readPdfjsRawPageItems(pdfPath: string, pageNumbers: readonly numb
     });
     try {
         const doc = await loadingTask.promise;
-        const result = new Map<number, {items: IPdfRawTextItem[]; elapsedMs: number}>();
+        const result = new Map<number, { items: IPdfRawTextItem[]; elapsedMs: number }>();
         for (const pageNumber of pageNumbers) {
             const page = await doc.getPage(pageNumber);
             try {
@@ -152,7 +152,7 @@ async function readPdfjsRawPageItems(pdfPath: string, pageNumbers: readonly numb
                         });
                     }
                 }
-                result.set(pageNumber, {items, elapsedMs});
+                result.set(pageNumber, { items, elapsedMs });
             } finally {
                 page.cleanup();
             }
@@ -165,10 +165,10 @@ async function readPdfjsRawPageItems(pdfPath: string, pageNumbers: readonly numb
 
 async function createBlankPdf(
     outputPath: string,
-    pages: readonly {layer: IOcrStructuredPageLayer; rotate?: number; cropOffset?: number}[],
+    pages: readonly { layer: IOcrStructuredPageLayer; rotate?: number; cropOffset?: number }[],
 ) {
     const document = await PDFDocument.create();
-    for (const {layer, rotate = 0, cropOffset} of pages) {
+    for (const { layer, rotate = 0, cropOffset } of pages) {
         const [width, height] = [(layer.rasterWidthPx * 72) / 300, (layer.rasterHeightPx * 72) / 300];
         const [pageWidth, pageHeight] = rotate % 180 === 0 ? [width, height] : [height, width];
         const offset = cropOffset ?? 0;
@@ -191,19 +191,19 @@ async function applyOcrLayers(
     prefix: string,
     inputPath: string,
     outputPath: string,
-    pageEntries: readonly {pageNumber: number; layer: IOcrStructuredPageLayer}[],
+    pageEntries: readonly { pageNumber: number; layer: IOcrStructuredPageLayer }[],
 ) {
     const pages = await Promise.all(
-        pageEntries.map(async ({pageNumber, layer}, index) => {
+        pageEntries.map(async ({ pageNumber, layer }, index) => {
             const source = join(workDir, `${prefix}-page-${pageNumber}-${index}.layer.json`);
             await writeFile(source, encodeOcrStructuredPageLayer(layer));
-            return {pageNumber, source};
+            return { pageNumber, source };
         }),
     );
     await runDesktopPageOpsWasm(
         pageOps,
-        {kind: 'ocrTextLayer', inputPath, outputPath, instructions: {pages}},
-        {commandLabel: 'evb-pdf-page-ops(ocr-text-layer)'},
+        { kind: 'ocrTextLayer', inputPath, outputPath, instructions: { pages } },
+        { commandLabel: 'evb-pdf-page-ops(ocr-text-layer)' },
     );
 }
 
@@ -224,14 +224,14 @@ async function readPageFontRefs(pdfPath: string, pageNumber: number) {
     return entries;
 }
 
-const PAGES: {layer: IOcrStructuredPageLayer; rotate?: number; cropOffset?: number}[] = [
-    {layer: lineLayer(['Searchable', 'layers', 'keep', 'words'], 'ltr')},
-    {layer: lineLayer(['הַקְדְשָה', 'וְהַטְהֶרֶה'], 'rtl')},
-    {layer: lineLayer(['بِسْمِ', 'كِتَابٌ', 'جَمِيلَة'], 'rtl')},
-    {layer: lineLayer(['שלום', 'Viewer', 'עולם'], 'rtl')},
-    {layer: lineLayer(['Ἐν', 'ἀρχῇ', 'ἦν'], 'ltr')},
-    {layer: lineLayer(['Turned', 'page', 'text'], 'ltr'), rotate: 90},
-    {layer: lineLayer(['Cropped', 'page', 'text'], 'ltr'), cropOffset: 36},
+const PAGES: { layer: IOcrStructuredPageLayer; rotate?: number; cropOffset?: number }[] = [
+    { layer: lineLayer(['Searchable', 'layers', 'keep', 'words'], 'ltr') },
+    { layer: lineLayer(['הַקְדְשָה', 'וְהַטְהֶרֶה'], 'rtl') },
+    { layer: lineLayer(['بِسْمِ', 'كِتَابٌ', 'جَمِيلَة'], 'rtl') },
+    { layer: lineLayer(['שלום', 'Viewer', 'עולם'], 'rtl') },
+    { layer: lineLayer(['Ἐν', 'ἀρχῇ', 'ἦν'], 'ltr') },
+    { layer: lineLayer(['Turned', 'page', 'text'], 'ltr'), rotate: 90 },
+    { layer: lineLayer(['Cropped', 'page', 'text'], 'ltr'), cropOffset: 36 },
 ];
 
 describe('OCR text layers the page tool writes', () => {
@@ -239,7 +239,7 @@ describe('OCR text layers the page tool writes', () => {
 
     afterEach(async () => {
         if (tempRoot) {
-            await rm(tempRoot, {force: true, recursive: true});
+            await rm(tempRoot, { force: true, recursive: true });
             tempRoot = '';
         }
     });
@@ -254,7 +254,7 @@ describe('OCR text layers the page tool writes', () => {
         expect(pageOps).not.toBeNull();
         // Each layer on a blank page of its raster's size at 300 DPI, as displayed.
         const document = await PDFDocument.create();
-        for (const {layer, rotate = 0, cropOffset} of PAGES) {
+        for (const { layer, rotate = 0, cropOffset } of PAGES) {
             const [width, height] = [(layer.rasterWidthPx * 72) / 300, (layer.rasterHeightPx * 72) / 300];
             const [pageWidth, pageHeight] = rotate % 180 === 0 ? [width, height] : [height, width];
             const offset = cropOffset ?? 0;
@@ -270,19 +270,19 @@ describe('OCR text layers the page tool writes', () => {
         const output = join(tempRoot, 'output.pdf');
         await writeFile(input, await document.save());
         const pages = await Promise.all(
-            PAGES.map(async ({layer}, index) => {
+            PAGES.map(async ({ layer }, index) => {
                 const source = join(tempRoot, `page-${index + 1}.layer.json`);
                 await writeFile(source, encodeOcrStructuredPageLayer(layer));
-                return {pageNumber: index + 1, source};
+                return { pageNumber: index + 1, source };
             }),
         );
         await runDesktopPageOpsWasm(
             pageOps!,
-            {kind: 'ocrTextLayer', inputPath: input, outputPath: output, instructions: {pages}},
-            {commandLabel: 'evb-pdf-page-ops(ocr-text-layer)'},
+            { kind: 'ocrTextLayer', inputPath: input, outputPath: output, instructions: { pages } },
+            { commandLabel: 'evb-pdf-page-ops(ocr-text-layer)' },
         );
 
-        const expected = PAGES.map(({layer}) => ocrPageLayerText(layer));
+        const expected = PAGES.map(({ layer }) => ocrPageLayerText(layer));
         // PDF.js shows a right-to-left word one code at a time; EVB joins the
         // glyphs of each word, the marks included, and nothing else.
         expect((await extractPdfDocumentText(output)).map((page) => page.text.replace(/\s+/gu, ' ').trim())).toEqual(expected);
@@ -292,10 +292,10 @@ describe('OCR text layers the page tool writes', () => {
             {
                 kind: 'ocrTextVisibility',
                 inputPath: output,
-                pages: Array.from({length: PAGES.length}, (_, index) => index + 1),
+                pages: Array.from({ length: PAGES.length }, (_, index) => index + 1),
                 withEvbOcrText: true,
             },
-            {commandLabel: 'evb-pdf-page-ops(ocr-text-visibility)'},
+            { commandLabel: 'evb-pdf-page-ops(ocr-text-visibility)' },
         );
         expect(report.pages.map((page) => page.evbOcrLines?.map((line) => line.text).join('\n'))).toEqual(expected);
         expect(report.pages.every((page) => page.evbOcrLayer && !page.paintedText)).toBe(true);
@@ -307,16 +307,16 @@ describe('OCR text layers the page tool writes', () => {
         expect(pageOps).not.toBeNull();
         const pdftotext = resolveExternalPdfOracle('pdftotext');
 
-        const astralPages: {layer: IOcrStructuredPageLayer; rotate?: number}[] = [
-            {layer: lineLayer([{text: 'A🙂Z', direction: 'ltr'}], 'ltr')},
-            {layer: lineLayer([{text: 'A\u{10900}🙂Z', direction: 'rtl'}], 'rtl')},
-            {layer: lineLayer([{text: '\u{10900}\u{10901}🙂', direction: 'rtl'}], 'rtl')},
+        const astralPages: { layer: IOcrStructuredPageLayer; rotate?: number }[] = [
+            { layer: lineLayer([{ text: 'A🙂Z', direction: 'ltr' }], 'ltr') },
+            { layer: lineLayer([{ text: 'A\u{10900}🙂Z', direction: 'rtl' }], 'rtl') },
+            { layer: lineLayer([{ text: '\u{10900}\u{10901}🙂', direction: 'rtl' }], 'rtl') },
             {
                 layer: lineLayer(
                     [
-                        {text: 'Plain', direction: 'ltr'},
-                        {text: 'A🙂Z', direction: 'ltr'},
-                        {text: 'Tail', direction: 'ltr'},
+                        { text: 'Plain', direction: 'ltr' },
+                        { text: 'A🙂Z', direction: 'ltr' },
+                        { text: 'Tail', direction: 'ltr' },
                     ],
                     'ltr',
                 ),
@@ -324,18 +324,18 @@ describe('OCR text layers the page tool writes', () => {
             {
                 layer: lineLayer(
                     [
-                        {text: 'e\u{0301}🙂', direction: 'ltr'},
-                        {text: 'after', direction: 'ltr'},
+                        { text: 'e\u{0301}🙂', direction: 'ltr' },
+                        { text: 'after', direction: 'ltr' },
                     ],
                     'ltr',
                 ),
             },
-            {layer: lineLayer([{text: 'שָלוֹם😀', direction: 'rtl'}], 'rtl')},
+            { layer: lineLayer([{ text: 'שָלוֹם😀', direction: 'rtl' }], 'rtl') },
             {
                 layer: lineLayer(
                     [
-                        {text: 'Turned', direction: 'ltr'},
-                        {text: 'A🙂Z', direction: 'ltr'},
+                        { text: 'Turned', direction: 'ltr' },
+                        { text: 'A🙂Z', direction: 'ltr' },
                     ],
                     'ltr',
                 ),
@@ -352,10 +352,10 @@ describe('OCR text layers the page tool writes', () => {
             'astral',
             input,
             output,
-            astralPages.map(({layer}, index) => ({pageNumber: index + 1, layer})),
+            astralPages.map(({ layer }, index) => ({ pageNumber: index + 1, layer })),
         );
 
-        const expected = astralPages.map(({layer}) => ocrPageLayerText(layer));
+        const expected = astralPages.map(({ layer }) => ocrPageLayerText(layer));
         expect((await extractPdfDocumentText(output)).map((page) => page.text.replace(/\s+/gu, ' ').trim())).toEqual(expected);
 
         // Verify raw PDF.js item widths, RTL origins, font isolation, and steady-state latency.
@@ -407,10 +407,10 @@ describe('OCR text layers the page tool writes', () => {
             {
                 kind: 'ocrTextVisibility',
                 inputPath: output,
-                pages: Array.from({length: astralPages.length}, (_, index) => index + 1),
+                pages: Array.from({ length: astralPages.length }, (_, index) => index + 1),
                 withEvbOcrText: true,
             },
-            {commandLabel: 'evb-pdf-page-ops(ocr-text-visibility)'},
+            { commandLabel: 'evb-pdf-page-ops(ocr-text-visibility)' },
         );
         expect(report.pages.map((page) => page.evbOcrLines?.map((line) => line.text).join('\n'))).toEqual(expected);
         expect(report.pages.every((page) => page.evbOcrLayer && !page.paintedText && !page.hiddenText && page.uncertain === null)).toBe(true);
@@ -485,16 +485,16 @@ describe('OCR text layers the page tool writes', () => {
                         {
                             bbox: [100, 100, 1180, 142],
                             direction: 'ltr',
-                            baseline: {slope: 0.001, intercept: -10},
+                            baseline: { slope: 0.001, intercept: -10 },
                             words: [
-                                {text: 'Еще', bbox: [100, 100, 210, 132], direction: 'ltr', spaceAfter: true},
-                                {text: 'вопрос:', bbox: [224, 110, 410, 142], direction: 'ltr', spaceAfter: true},
-                                {text: 'имели', bbox: [424, 110, 560, 132], direction: 'ltr', spaceAfter: true},
-                                {text: 'ли', bbox: [574, 110, 626, 132], direction: 'ltr', spaceAfter: true},
-                                {text: 'Вы,', bbox: [640, 100, 725, 138], direction: 'ltr', spaceAfter: true},
-                                {text: '—', bbox: [739, 119, 785, 123], direction: 'ltr', spaceAfter: true},
-                                {text: 'право', bbox: [799, 110, 955, 142], direction: 'ltr', spaceAfter: true},
-                                {text: 'обнажать', bbox: [969, 102, 1180, 132], direction: 'ltr', spaceAfter: false},
+                                { text: 'Еще', bbox: [100, 100, 210, 132], direction: 'ltr', spaceAfter: true },
+                                { text: 'вопрос:', bbox: [224, 110, 410, 142], direction: 'ltr', spaceAfter: true },
+                                { text: 'имели', bbox: [424, 110, 560, 132], direction: 'ltr', spaceAfter: true },
+                                { text: 'ли', bbox: [574, 110, 626, 132], direction: 'ltr', spaceAfter: true },
+                                { text: 'Вы,', bbox: [640, 100, 725, 138], direction: 'ltr', spaceAfter: true },
+                                { text: '—', bbox: [739, 119, 785, 123], direction: 'ltr', spaceAfter: true },
+                                { text: 'право', bbox: [799, 110, 955, 142], direction: 'ltr', spaceAfter: true },
+                                { text: 'обнажать', bbox: [969, 102, 1180, 132], direction: 'ltr', spaceAfter: false },
                             ],
                         },
                     ],
@@ -504,8 +504,8 @@ describe('OCR text layers the page tool writes', () => {
 
         const input = join(tempRoot, 'input.pdf');
         const output = join(tempRoot, 'output.pdf');
-        await createBlankPdf(input, [{layer: lineLayerFixture}]);
-        await applyOcrLayers(pageOps!, tempRoot, 'line-align', input, output, [{pageNumber: 1, layer: lineLayerFixture}]);
+        await createBlankPdf(input, [{ layer: lineLayerFixture }]);
+        await applyOcrLayers(pageOps!, tempRoot, 'line-align', input, output, [{ pageNumber: 1, layer: lineLayerFixture }]);
 
         const rawPages = await readPdfjsRawPageItems(output, [1]);
         const items = rawPages.get(1)!.items.filter((item) => item.str.length > 0);
@@ -535,8 +535,8 @@ describe('OCR text layers the page tool writes', () => {
                             bbox: [100, 100, 540, 140],
                             direction: 'ltr',
                             words: [
-                                {text: 'this', bbox: [100, 100, 240, 140], direction: 'ltr', spaceAfter: true},
-                                {text: 'justified', bbox: [242, 100, 540, 140], direction: 'ltr', spaceAfter: false},
+                                { text: 'this', bbox: [100, 100, 240, 140], direction: 'ltr', spaceAfter: true },
+                                { text: 'justified', bbox: [242, 100, 540, 140], direction: 'ltr', spaceAfter: false },
                             ],
                         },
                     ],
@@ -546,7 +546,7 @@ describe('OCR text layers the page tool writes', () => {
 
         // Page 2: 2-degree skewed line (~55 px vertical drop across 1550 px).
         const slope = 0.035;
-        const slopedWords = Array.from({length: 10}, (_, index) => {
+        const slopedWords = Array.from({ length: 10 }, (_, index) => {
             const left = 100 + index * 160;
             const right = left + 140;
             const midX = (left + right) * 0.5;
@@ -572,7 +572,7 @@ describe('OCR text layers the page tool writes', () => {
                                 Math.max(...slopedWords.map((w) => w.bbox[3])),
                             ],
                             direction: 'ltr',
-                            baseline: {slope, intercept: -8},
+                            baseline: { slope, intercept: -8 },
                             words: slopedWords,
                         },
                     ],
@@ -593,36 +593,36 @@ describe('OCR text layers the page tool writes', () => {
                         {
                             bbox: [356, 108, 2123, 164],
                             direction: 'ltr',
-                            baseline: {slope: 0, intercept: -13},
+                            baseline: { slope: 0, intercept: -13 },
                             words: [
-                                {text: 'При', bbox: [451, 108, 560, 151], direction: 'ltr', spaceAfter: true},
-                                {text: 'подготовке', bbox: [604, 121, 885, 164], direction: 'ltr', spaceAfter: true},
-                                {text: 'пособия', bbox: [930, 108, 1140, 151], direction: 'ltr', spaceAfter: true},
-                                {text: 'к', bbox: [1184, 122, 1212, 151], direction: 'ltr', spaceAfter: true},
-                                {text: 'печати', bbox: [1254, 121, 1430, 151], direction: 'ltr', spaceAfter: true},
-                                {text: 'большую', bbox: [1474, 108, 1715, 164], direction: 'ltr', spaceAfter: true},
-                                {text: 'помощь,', bbox: [1758, 121, 1976, 160], direction: 'ltr', spaceAfter: true},
-                                {text: 'свя-', bbox: [2021, 121, 2123, 151], direction: 'ltr', spaceAfter: false},
+                                { text: 'При', bbox: [451, 108, 560, 151], direction: 'ltr', spaceAfter: true },
+                                { text: 'подготовке', bbox: [604, 121, 885, 164], direction: 'ltr', spaceAfter: true },
+                                { text: 'пособия', bbox: [930, 108, 1140, 151], direction: 'ltr', spaceAfter: true },
+                                { text: 'к', bbox: [1184, 122, 1212, 151], direction: 'ltr', spaceAfter: true },
+                                { text: 'печати', bbox: [1254, 121, 1430, 151], direction: 'ltr', spaceAfter: true },
+                                { text: 'большую', bbox: [1474, 108, 1715, 164], direction: 'ltr', spaceAfter: true },
+                                { text: 'помощь,', bbox: [1758, 121, 1976, 160], direction: 'ltr', spaceAfter: true },
+                                { text: 'свя-', bbox: [2021, 121, 2123, 151], direction: 'ltr', spaceAfter: false },
                             ],
                         },
                         {
                             bbox: [356, 230, 1900, 275],
                             direction: 'ltr',
-                            baseline: {slope: 0, intercept: -14},
+                            baseline: { slope: 0, intercept: -14 },
                             words: [
-                                {text: 'держится', bbox: [356, 230, 608, 274], direction: 'ltr', spaceAfter: true},
-                                {text: 'первая', bbox: [648, 230, 823, 275], direction: 'ltr', spaceAfter: true},
-                                {text: 'часть', bbox: [861, 230, 1003, 261], direction: 'ltr', spaceAfter: true},
-                                {text: 'курса,', bbox: [1042, 230, 1204, 271], direction: 'ltr', spaceAfter: false},
+                                { text: 'держится', bbox: [356, 230, 608, 274], direction: 'ltr', spaceAfter: true },
+                                { text: 'первая', bbox: [648, 230, 823, 275], direction: 'ltr', spaceAfter: true },
+                                { text: 'часть', bbox: [861, 230, 1003, 261], direction: 'ltr', spaceAfter: true },
+                                { text: 'курса,', bbox: [1042, 230, 1204, 271], direction: 'ltr', spaceAfter: false },
                             ],
                         },
                         {
                             bbox: [356, 360, 1500, 405],
                             direction: 'ltr',
                             words: [
-                                {text: 'Глава', bbox: [356, 360, 510, 405], direction: 'ltr', spaceAfter: true},
-                                {text: '1', bbox: [540, 360, 565, 405], direction: 'ltr', spaceAfter: true},
-                                {text: '42', bbox: [1420, 360, 1500, 405], direction: 'ltr', spaceAfter: false},
+                                { text: 'Глава', bbox: [356, 360, 510, 405], direction: 'ltr', spaceAfter: true },
+                                { text: '1', bbox: [540, 360, 565, 405], direction: 'ltr', spaceAfter: true },
+                                { text: '42', bbox: [1420, 360, 1500, 405], direction: 'ltr', spaceAfter: false },
                             ],
                         },
                     ],
@@ -633,14 +633,14 @@ describe('OCR text layers the page tool writes', () => {
         const input = join(tempRoot, 'input.pdf');
         const output = join(tempRoot, 'output.pdf');
         await createBlankPdf(input, [
-            {layer: tightItalicLayer},
-            {layer: slopedLayer},
-            {layer: justifiedAndColumnsLayer},
+            { layer: tightItalicLayer },
+            { layer: slopedLayer },
+            { layer: justifiedAndColumnsLayer },
         ]);
         await applyOcrLayers(pageOps!, tempRoot, 'tight-sloped', input, output, [
-            {pageNumber: 1, layer: tightItalicLayer},
-            {pageNumber: 2, layer: slopedLayer},
-            {pageNumber: 3, layer: justifiedAndColumnsLayer},
+            { pageNumber: 1, layer: tightItalicLayer },
+            { pageNumber: 2, layer: slopedLayer },
+            { pageNumber: 3, layer: justifiedAndColumnsLayer },
         ]);
 
         const rawPages = await readPdfjsRawPageItems(output, [1, 2, 3]);
@@ -685,7 +685,7 @@ describe('OCR text layers the page tool writes', () => {
 
         const pdftotext = resolveExternalPdfOracle('pdftotext');
         if (pdftotext) {
-            const {stdout} = await runPdftotextPage(pdftotext, output, 3, ['-bbox']);
+            const { stdout } = await runPdftotextPage(pdftotext, output, 3, ['-bbox']);
             const popplerWords = parsePopplerBboxWords(stdout);
             const expectedJustified = justifiedAndColumnsLayer.blocks[0]!.lines[0]!.words;
             for (const word of expectedJustified) {

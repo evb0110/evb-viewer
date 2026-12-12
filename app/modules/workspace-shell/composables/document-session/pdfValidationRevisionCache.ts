@@ -1,4 +1,4 @@
-import type {IPdfValidationResult} from '@contracts/pdfConformance';
+import type { IPdfValidationResult } from '@contracts/pdfConformance';
 
 export interface IPdfValidationSourceRevision {
     /** Exact admitted document instance identity (authority + working copy ref + revision token). */

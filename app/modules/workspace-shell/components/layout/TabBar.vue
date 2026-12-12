@@ -53,7 +53,7 @@
                     <button
                         type="button"
                         class="tab-close"
-                        :class="{'is-visible': tab.isActive}"
+                        :class="{ 'is-visible': tab.isActive }"
                         :aria-label="t('tabs.closeTab')"
                         :disabled="!canCloseTabs"
                         :tabindex="tab.closeTabindex"
@@ -99,21 +99,21 @@
 </template>
 
 <script setup lang="ts">
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {captureFailureForPresentation} from '@app/utils/failureReporter';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import type {TTabView} from '@app/types/tabs';
-import {useTabDragReorder} from '@app/modules/workspace-shell/composables/useTabDragReorder';
-import {hasFocusLeftMenu} from '@app/utils/menuFocus';
-import type {TPaneDirection} from '@contracts/editorPanes';
-import {getDocumentRefBaseName, isBrowserDocumentRef} from '@app/utils/documentRef';
-import type {ITabContextAvailability, TDirectionalTabContextCommand, TTabContextCommand} from '@app/types/tabContextMenu';
-import type {IWindowTabTargetWindow} from '@contracts/windowTabs';
-import {canUseNativeWindowTabTransfers, getWindowTabsCapability} from '@app/utils/platformWindowTabs';
-import {hasNoShortcutModifiers} from '@app/utils/shortcutKey';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { captureFailureForPresentation } from '@app/utils/failureReporter';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import type { TTabView } from '@app/types/tabs';
+import { useTabDragReorder } from '@app/modules/workspace-shell/composables/useTabDragReorder';
+import { hasFocusLeftMenu } from '@app/utils/menuFocus';
+import type { TPaneDirection } from '@contracts/editorPanes';
+import { getDocumentRefBaseName, isBrowserDocumentRef } from '@app/utils/documentRef';
+import type { ITabContextAvailability, TDirectionalTabContextCommand, TTabContextCommand } from '@app/types/tabContextMenu';
+import type { IWindowTabTargetWindow } from '@contracts/windowTabs';
+import { canUseNativeWindowTabTransfers, getWindowTabsCapability } from '@app/utils/platformWindowTabs';
+import { hasNoShortcutModifiers } from '@app/utils/shortcutKey';
 
-const {t} = useTypedI18n();
-const {presentFailureToast} = useFailureToast();
+const { t } = useTypedI18n();
+const { presentFailureToast } = useFailureToast();
 const SPLIT_DIRECTION_ORDER = ['right', 'down'] as const satisfies readonly TPaneDirection[];
 type TDirectionalAvailabilityKind = 'split' | 'splitEmpty' | 'move';
 type TStaticCommandKind = Exclude<TTabContextCommand['kind'], 'split' | 'split-empty'>;
@@ -130,7 +130,7 @@ interface IContextMenuSection {
 }
 
 type TTabContextMenuItem =
-    | {type: 'separator'}
+    | { type: 'separator' }
     | {
           'data-tab-command': string;
           label: string;
@@ -178,7 +178,7 @@ watch(
             }
         }
     },
-    {flush: 'post'},
+    { flush: 'post' },
 );
 const contextMenu = ref<{
     visible: boolean;
@@ -290,36 +290,36 @@ function buildDirectionalActions(
 
 const primaryActions = computed(() => {
     const actions: IContextMenuAction[] = [];
-    if (isCommandEnabled({kind: 'new-tab'})) {
+    if (isCommandEnabled({ kind: 'new-tab' })) {
         actions.push({
             key: 'new-tab',
             label: t('tabs.newTab'),
             icon: 'i-ph-plus',
-            command: {kind: 'new-tab'},
+            command: { kind: 'new-tab' },
         });
     }
-    if (isCommandEnabled({kind: 'close-tab'})) {
+    if (isCommandEnabled({ kind: 'close-tab' })) {
         actions.push({
             key: 'close-tab',
             label: t('tabs.closeTab'),
             icon: 'i-ph-x',
-            command: {kind: 'close-tab'},
+            command: { kind: 'close-tab' },
         });
     }
-    if (isCommandEnabled({kind: 'close-others'})) {
+    if (isCommandEnabled({ kind: 'close-others' })) {
         actions.push({
             key: 'close-others',
             label: t('tabs.closeOthers'),
             icon: 'i-ph-x-circle',
-            command: {kind: 'close-others'},
+            command: { kind: 'close-others' },
         });
     }
-    if (isCommandEnabled({kind: 'close-right'})) {
+    if (isCommandEnabled({ kind: 'close-right' })) {
         actions.push({
             key: 'close-right',
             label: t('tabs.closeToRight'),
             icon: 'i-ph-arrow-line-right',
-            command: {kind: 'close-right'},
+            command: { kind: 'close-right' },
         });
     }
     return actions;
@@ -327,20 +327,20 @@ const primaryActions = computed(() => {
 
 const fileActions = computed(() => {
     const actions: IContextMenuAction[] = [];
-    if (isCommandEnabled({kind: 'reveal-in-folder'})) {
+    if (isCommandEnabled({ kind: 'reveal-in-folder' })) {
         actions.push({
             key: 'reveal-in-folder',
             label: t('status.showInFolder'),
             icon: 'i-ph-folder-open',
-            command: {kind: 'reveal-in-folder'},
+            command: { kind: 'reveal-in-folder' },
         });
     }
-    if (isCommandEnabled({kind: 'copy-path'})) {
+    if (isCommandEnabled({ kind: 'copy-path' })) {
         actions.push({
             key: 'copy-path',
             label: t('tabs.copyPath'),
             icon: 'i-ph-copy',
-            command: {kind: 'copy-path'},
+            command: { kind: 'copy-path' },
         });
     }
     return actions;
@@ -348,12 +348,12 @@ const fileActions = computed(() => {
 
 const windowActions = computed(() => {
     const actions: IContextMenuAction[] = [];
-    if (isCommandEnabled({kind: 'move-to-new-window'})) {
+    if (isCommandEnabled({ kind: 'move-to-new-window' })) {
         actions.push({
             key: 'move-to-new-window',
             label: t('menu.moveTabToNewWindow'),
             icon: 'i-ph-arrow-square-out',
-            command: {kind: 'move-to-new-window'},
+            command: { kind: 'move-to-new-window' },
         });
     }
 
@@ -402,16 +402,16 @@ const splitActions = computed(() =>
 const menuSections = computed(() => {
     const sections: IContextMenuSection[] = [];
     if (primaryActions.value.length > 0) {
-        sections.push({actions: primaryActions.value});
+        sections.push({ actions: primaryActions.value });
     }
     if (splitActions.value.length > 0) {
-        sections.push({actions: splitActions.value});
+        sections.push({ actions: splitActions.value });
     }
     if (fileActions.value.length > 0) {
-        sections.push({actions: fileActions.value});
+        sections.push({ actions: fileActions.value });
     }
     if (windowActions.value.length > 0) {
-        sections.push({actions: windowActions.value});
+        sections.push({ actions: windowActions.value });
     }
     return sections;
 });
@@ -420,7 +420,7 @@ const contextMenuItems = computed(() => {
     const items: TTabContextMenuItem[] = [];
     for (const section of menuSections.value) {
         if (items.length > 0) {
-            items.push({type: 'separator'});
+            items.push({ type: 'separator' });
         }
 
         items.push(
@@ -435,7 +435,7 @@ const contextMenuItems = computed(() => {
     return items;
 });
 
-const {isDragging, dragIndex, onPointerDown, shouldSuppressClick} = useTabDragReorder(
+const { isDragging, dragIndex, onPointerDown, shouldSuppressClick } = useTabDragReorder(
     tabBarRef,
     (from, to) => emit('reorder', from, to),
     (index) => {
@@ -500,7 +500,7 @@ function findTabElement(tabId: string) {
 }
 
 function focusTab(tabId: string) {
-    findTabElement(tabId)?.focus({preventScroll: true});
+    findTabElement(tabId)?.focus({ preventScroll: true });
 }
 
 // The strip hides its scrollbar, so the tab that becomes active scrolls into
@@ -510,10 +510,10 @@ watch(
     () => activeTabId,
     (tabId) => {
         if (tabId && !isDragging.value) {
-            findTabElement(tabId)?.scrollIntoView({inline: 'nearest', block: 'nearest'});
+            findTabElement(tabId)?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
         }
     },
-    {flush: 'post'},
+    { flush: 'post' },
 );
 
 // The closed menu hands focus to its tab, or to the tab that replaced it when
@@ -593,7 +593,7 @@ async function loadWindowTransferTargets() {
         presentFailureToast({
             ...captureFailureForPresentation({
                 code: 'RENDERER_TAB_TRANSFER_OPERATION_FAILED',
-                local: {source: 'toolbar-transition', message: 'Failed to list target windows', cause: error},
+                local: { source: 'toolbar-transition', message: 'Failed to list target windows', cause: error },
             }),
             title: t('tabs.transferErrors.targetWindowsUnavailable'),
         });

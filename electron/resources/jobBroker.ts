@@ -322,10 +322,10 @@ interface IActiveJob extends IJobBrokerRequest {
 }
 
 type TParkedState =
-    | {kind: 'staged'; lease: IActiveJob}
-    | {kind: 'standalone'; token: string}
-    | {kind: 'attached'; parent: IActiveJob; laneId: string; excessToken: string | null}
-    | {kind: 'released'};
+    | { kind: 'staged'; lease: IActiveJob }
+    | { kind: 'standalone'; token: string }
+    | { kind: 'attached'; parent: IActiveJob; laneId: string; excessToken: string | null }
+    | { kind: 'released' };
 
 interface IParkedEntry {
     handle: IJobBrokerParkedMemory;
@@ -428,7 +428,7 @@ function validateParkedBytes(bytes: number) {
 }
 
 function memoryOnlyResources(bytes: number): IJobResourceVector {
-    return {cpuTokens: 0, estimatedResidentBytes: bytes, nativeProcesses: 0, ioWeight: 0};
+    return { cpuTokens: 0, estimatedResidentBytes: bytes, nativeProcesses: 0, ioWeight: 0 };
 }
 
 function createAbortError(signal: AbortSignal) {
@@ -463,8 +463,8 @@ export class JobBroker {
     private dispatchRequested = false;
     // Live parked tokens this broker issued, by the exact handle object.
     private readonly parkedEntries = new Map<IJobBrokerParkedMemory, IParkedEntry>();
-    private usedResources: IJobResourceVector = {...ZERO_RESOURCES};
-    private usedBulkResources: IJobResourceVector = {...ZERO_RESOURCES};
+    private usedResources: IJobResourceVector = { ...ZERO_RESOURCES };
+    private usedBulkResources: IJobResourceVector = { ...ZERO_RESOURCES };
 
     constructor(
         private capacity: IJobResourceVector,
@@ -475,12 +475,12 @@ export class JobBroker {
         this.maxQueuedJobs = options.maxQueuedJobs ?? DEFAULT_JOB_BROKER_MAX_QUEUED_JOBS;
         this.maxQueuedJobsPerOwner = options.maxQueuedJobsPerOwner
             ?? DEFAULT_JOB_BROKER_MAX_QUEUED_JOBS_PER_OWNER;
-        this.interactiveReserve = {...(options.interactiveReserve ?? ZERO_RESOURCES)};
-        this.maxInteractiveJobResources = {...(
+        this.interactiveReserve = { ...(options.interactiveReserve ?? ZERO_RESOURCES) };
+        this.maxInteractiveJobResources = { ...(
             options.maxInteractiveJobResources
             ?? options.interactiveReserve
             ?? ZERO_RESOURCES
-        )};
+        ) };
         this.readSystemMemoryInfo = options.readSystemMemoryInfo;
         this.liveMemoryReserveBytes = options.liveMemoryReserveBytes;
         this.memoryPressurePollIntervalMs = options.memoryPressurePollIntervalMs
@@ -583,7 +583,7 @@ export class JobBroker {
                 // A blocked head that leaves may have held back runnable work.
                 this.dispatch();
             };
-            request.signal?.addEventListener('abort', handleAbort, {once: true});
+            request.signal?.addEventListener('abort', handleAbort, { once: true });
             // A queued resume pins its token so pressure eviction leaves the
             // lane alone; cancellation leaves the token charged with its lane.
             resumeEntry?.pinnedBy.add(id);
@@ -696,7 +696,7 @@ export class JobBroker {
             active.stagedPark.bytes = bytes;
             return active.stagedPark.handle;
         }
-        const entry = this.createParkedEntry(bytes, {kind: 'staged', lease: active});
+        const entry = this.createParkedEntry(bytes, { kind: 'staged', lease: active });
         active.stagedPark = entry;
         return entry.handle;
     }
@@ -738,7 +738,7 @@ export class JobBroker {
         parent.attachments ??= new Map();
         const current = parent.attachments.get(request.laneId);
         if (entry === undefined) {
-            entry = current ?? this.createParkedEntry(request.bytes, {kind: 'released'});
+            entry = current ?? this.createParkedEntry(request.bytes, { kind: 'released' });
         } else if (current !== undefined && current !== entry) {
             // A lane has one attachment; a replaced handle for it ends here.
             this.detachEntry(current);
@@ -850,11 +850,11 @@ export class JobBroker {
             if (state.lease.stagedPark === entry) {
                 state.lease.stagedPark = undefined;
             }
-            entry.state = {kind: 'released'};
+            entry.state = { kind: 'released' };
             return true;
         }
         this.detachEntry(entry);
-        entry.state = {kind: 'released'};
+        entry.state = { kind: 'released' };
         this.dispatch();
         return true;
     }
@@ -874,7 +874,7 @@ export class JobBroker {
         } else {
             return;
         }
-        entry.state = {kind: 'released'};
+        entry.state = { kind: 'released' };
         this.parkedEntries.delete(entry.handle);
     }
 
@@ -908,7 +908,7 @@ export class JobBroker {
         charge.lease = {
             token,
             get resources() {
-                return {...charge.resources};
+                return { ...charge.resources };
             },
             release: () => false,
             shrink: () => false,
@@ -932,10 +932,10 @@ export class JobBroker {
         active.stagedPark = undefined;
         if (staged?.state.kind === 'staged') {
             if (staged.bytes > 0) {
-                staged.state = {kind: 'standalone', token: this.addMemoryCharge(active, staged.bytes)};
+                staged.state = { kind: 'standalone', token: this.addMemoryCharge(active, staged.bytes) };
                 this.parkedEntries.set(staged.handle, staged);
             } else {
-                staged.state = {kind: 'released'};
+                staged.state = { kind: 'released' };
             }
         }
         const attachments = active.attachments;
@@ -948,8 +948,8 @@ export class JobBroker {
                 this.removeMemoryCharge(entry.state.excessToken);
             }
             entry.state = entry.bytes > 0
-                ? {kind: 'standalone', token: this.addMemoryCharge(active, entry.bytes)}
-                : {kind: 'released'};
+                ? { kind: 'standalone', token: this.addMemoryCharge(active, entry.bytes) }
+                : { kind: 'released' };
             if (entry.state.kind === 'released') {
                 this.parkedEntries.delete(entry.handle);
             }
@@ -1009,13 +1009,13 @@ export class JobBroker {
 
     getSnapshot() {
         return {
-            capacity: {...this.capacity},
-            maxInteractiveJobResources: {...this.maxInteractiveJobResources},
-            interactiveReserve: {...this.interactiveReserve},
+            capacity: { ...this.capacity },
+            maxInteractiveJobResources: { ...this.maxInteractiveJobResources },
+            interactiveReserve: { ...this.interactiveReserve },
             active: this.active.size,
             queued: this.queue.length,
-            used: {...this.usedResources},
-            usedBulk: {...this.usedBulkResources},
+            used: { ...this.usedResources },
+            usedBulk: { ...this.usedBulkResources },
             parked: this.getParkedSnapshot(),
         };
     }
@@ -1032,7 +1032,7 @@ export class JobBroker {
                 attachedBytes += entry.bytes;
             }
         }
-        return {tokens, standaloneBytes, attachedBytes};
+        return { tokens, standaloneBytes, attachedBytes };
     }
 
     private shrink(token: string, resources: IJobResourceVector) {
@@ -1051,7 +1051,7 @@ export class JobBroker {
             this.reconcilePendingMemory(this.readCurrentSystemMemoryInfo(), token);
         }
         this.accountLease(active, subtractResources);
-        active.resources = {...resources};
+        active.resources = { ...resources };
         if (this.isParkedMemoryLease(resources)) {
             // Parked memory-only leases (such as warm idle OCR workers) hold
             // already-resident memory that the OS snapshot already deducts.
@@ -1105,7 +1105,7 @@ export class JobBroker {
                                 } catch {
                                     // Null-prototype or hostile thrown objects must not abort broker dispatch.
                                 }
-                                logger.warn('Job broker memory reclaimer failed', {error: message});
+                                logger.warn('Job broker memory reclaimer failed', { error: message });
                             }
                         }
                     } finally {
@@ -1145,10 +1145,10 @@ export class JobBroker {
             next.removeAbortListener();
             const token = `job-${next.id}`;
             let released = false;
-            const {resumeParked, ...request} = next.request;
+            const { resumeParked, ...request } = next.request;
             const active: IActiveJob = {
                 ...request,
-                resources: {...next.request.resources},
+                resources: { ...next.request.resources },
                 token,
                 lease: undefined as unknown as IJobBrokerLease,
                 grantedAt: this.now(),
@@ -1161,7 +1161,7 @@ export class JobBroker {
                 const carried = resumeEntry.bytes;
                 this.detachEntry(resumeEntry);
                 if (next.preserveOnAbort) {
-                    resumeEntry.state = {kind: 'staged', lease: active};
+                    resumeEntry.state = { kind: 'staged', lease: active };
                     active.stagedPark = resumeEntry;
                 }
                 active.resources.estimatedResidentBytes = Math.max(active.resources.estimatedResidentBytes, carried);
@@ -1170,7 +1170,7 @@ export class JobBroker {
             const lease: IJobBrokerLease = {
                 token,
                 get resources() {
-                    return {...active.resources};
+                    return { ...active.resources };
                 },
                 release: () => {
                     if (released) {
@@ -1510,7 +1510,7 @@ export class JobBroker {
         if (waiting) {
             const waitingGrant = this.evaluateGrant(waiting.request, memoryInfo, pendingBytes);
             if (waitingGrant.grantable) {
-                return {index: waitingIndex, shouldPollLiveMemory: false, shortOfMemory: false};
+                return { index: waitingIndex, shouldPollLiveMemory: false, shortOfMemory: false };
             }
             shouldPollLiveMemory ||= waitingGrant.blockedByLiveMemory;
             shortOfMemory ||= waitingGrant.shortOfMemory;
@@ -1556,10 +1556,10 @@ export class JobBroker {
         const waitingIsProtected = this.getAgeSteps(waiting) >= 1
             || this.getEffectivePriorityRank(waiting) < this.getEffectivePriorityRank(candidate);
         if (!waitingIsProtected) {
-            return {allowed: true, blockedByLiveMemory: false, blockedByStaticMemory: false, dependsOnLiveMemory: false};
+            return { allowed: true, blockedByLiveMemory: false, blockedByStaticMemory: false, dependsOnLiveMemory: false };
         }
         if (this.canEscapeAsLeaf(candidate.request, memoryInfo, pendingBytes)) {
-            return {allowed: true, blockedByLiveMemory: false, blockedByStaticMemory: false, dependsOnLiveMemory: false};
+            return { allowed: true, blockedByLiveMemory: false, blockedByStaticMemory: false, dependsOnLiveMemory: false };
         }
         // When `waiting` cannot fit until a currently active multi-slot batch
         // lease finishes, holding back a bounded single-job candidate does not
@@ -1569,7 +1569,7 @@ export class JobBroker {
             this.fitsWithin(candidate.request.resources, MAIN_JOB_BROKER_MAX_SINGLE_JOB_RESOURCES)
             && this.isWaitingBlockedByActiveBatch(waiting.request)
         ) {
-            return {allowed: true, blockedByLiveMemory: false, blockedByStaticMemory: false, dependsOnLiveMemory: false};
+            return { allowed: true, blockedByLiveMemory: false, blockedByStaticMemory: false, dependsOnLiveMemory: false };
         }
         const waitingDependsOnLiveHeadroom = memoryInfo !== null && waiting.request.resources.estimatedResidentBytes > 0;
         const waitingIdleLiveHeadroom = waitingDependsOnLiveHeadroom
@@ -1580,7 +1580,7 @@ export class JobBroker {
         // `waiting` run and would stall all fitting work behind external memory
         // pressure.
         if (waitingDependsOnLiveHeadroom && waiting.request.resources.estimatedResidentBytes > waitingIdleLiveHeadroom) {
-            return {allowed: true, blockedByLiveMemory: false, blockedByStaticMemory: false, dependsOnLiveMemory: false};
+            return { allowed: true, blockedByLiveMemory: false, blockedByStaticMemory: false, dependsOnLiveMemory: false };
         }
         const staticOverlap = this.classifyStaticResourcesWaitingNeeds(candidate.request, waiting.request);
         if (staticOverlap.memory || staticOverlap.nonMemory) {
@@ -1620,10 +1620,10 @@ export class JobBroker {
                     + waiting.request.resources.estimatedResidentBytes
                     > waitingLiveHeadroom;
             if (candidatePreventsIdleDrain || candidateExceedsLiveHeadroom) {
-                return {allowed: false, blockedByLiveMemory: true, blockedByStaticMemory: false, dependsOnLiveMemory: true};
+                return { allowed: false, blockedByLiveMemory: true, blockedByStaticMemory: false, dependsOnLiveMemory: true };
             }
         }
-        return {allowed: true, blockedByLiveMemory: false, blockedByStaticMemory: false, dependsOnLiveMemory: false};
+        return { allowed: true, blockedByLiveMemory: false, blockedByStaticMemory: false, dependsOnLiveMemory: false };
     }
 
     private isMultiSlotBatchLease(lease: Pick<IJobBrokerRequest, 'resources'>) {
@@ -1635,8 +1635,8 @@ export class JobBroker {
 
     private isWaitingBlockedByActiveBatch(waiting: IJobBrokerRequest) {
         let hasBatchLease = false;
-        let batchTotal: IJobResourceVector = {...ZERO_RESOURCES};
-        let batchBulk: IJobResourceVector = {...ZERO_RESOURCES};
+        let batchTotal: IJobResourceVector = { ...ZERO_RESOURCES };
+        let batchBulk: IJobResourceVector = { ...ZERO_RESOURCES };
         for (const active of this.active.values()) {
             if (!this.isMultiSlotBatchLease(active)) {
                 continue;
@@ -1745,7 +1745,7 @@ export class JobBroker {
                 || (checkBulkMemoryAndIo && this.usedBulkResources.ioWeight
                     + candidate.resources.ioWeight + waiting.resources.ioWeight > this.capacity.ioWeight)
             ));
-        return {memory, nonMemory};
+        return { memory, nonMemory };
     }
 
     private isOwnerLimited(request: IJobBrokerRequest) {
@@ -1833,7 +1833,7 @@ export class JobBroker {
 
     private evaluateGrant(request: IJobBrokerRequest, memoryInfo: ISystemMemoryInfo | null, pendingBytes: number) {
         if (this.isOwnerLimited(request)) {
-            return {grantable: false, blockedByLiveMemory: false, shortOfMemory: false};
+            return { grantable: false, blockedByLiveMemory: false, shortOfMemory: false };
         }
         if (this.isHeavyInteractiveBurstLimited(request)) {
             const fitsLive = this.fitsLiveMemory(request, memoryInfo, pendingBytes);
@@ -1855,15 +1855,15 @@ export class JobBroker {
         }
         if (this.canEscapeAsLeafWithoutLiveMemory(request)) {
             if (this.fitsLeafLiveMemory(request, memoryInfo, pendingBytes)) {
-                return {grantable: true, blockedByLiveMemory: false, shortOfMemory: false};
+                return { grantable: true, blockedByLiveMemory: false, shortOfMemory: false };
             }
-            return {grantable: false, blockedByLiveMemory: true, shortOfMemory: true};
+            return { grantable: false, blockedByLiveMemory: true, shortOfMemory: true };
         }
         const shortOfStaticMemory = this.isShortOfStaticMemory(request);
         const fitsStatic = !shortOfStaticMemory && this.fitsNonMemoryStatic(request);
         const fitsLive = this.fitsLiveMemory(request, memoryInfo, pendingBytes);
         if (fitsStatic && fitsLive) {
-            return {grantable: true, blockedByLiveMemory: false, shortOfMemory: false};
+            return { grantable: true, blockedByLiveMemory: false, shortOfMemory: false };
         }
         return {
             grantable: false,

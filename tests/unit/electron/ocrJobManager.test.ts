@@ -1,17 +1,17 @@
-import {mkdtemp, rm, stat, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {requireRequestId} from '@contracts/shared';
-import {parseDocumentRef} from '@contracts/documentRef';
-import {parseDocumentRevisionToken} from '@contracts/documentRevision';
-import {OCR_COMPLETE_EVENT_CHANNEL} from '@contracts/electronApiOcr';
-import type {IOcrJob} from '@electron/features/ocr/pipeline/runOcrJob';
-import {buildOcrErrorEnvelope} from '@electron/features/ocr/contracts';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { requireRequestId } from '@contracts/shared';
+import { parseDocumentRef } from '@contracts/documentRef';
+import { parseDocumentRevisionToken } from '@contracts/documentRevision';
+import { OCR_COMPLETE_EVENT_CHANNEL } from '@contracts/electronApiOcr';
+import type { IOcrJob } from '@electron/features/ocr/pipeline/runOcrJob';
+import { buildOcrErrorEnvelope } from '@electron/features/ocr/contracts';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 import type * as ModelPreparation from '@electron/features/ocr/main/prepareLanguageModelsForJob.modelPrep';
-import type {TOcrJobResult} from '@electron/features/ocr/pipeline/types';
+import type { TOcrJobResult } from '@electron/features/ocr/pipeline/types';
 
 const mocks = vi.hoisted(() => ({
     runOcrJob: vi.fn(),
@@ -22,15 +22,15 @@ const mocks = vi.hoisted(() => ({
     getWorkingCopyRevision: vi.fn(),
 }));
 
-vi.mock('electron', () => ({BrowserWindow: {getAllWindows: () => [{webContents: {id: 7}}]}}));
-vi.mock('@electron/utils/sendPlatformEvent', () => ({sendPlatformEvent: mocks.sendPlatformEvent}));
+vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: () => [{ webContents: { id: 7 } }] } }));
+vi.mock('@electron/utils/sendPlatformEvent', () => ({ sendPlatformEvent: mocks.sendPlatformEvent }));
 // The pipeline is a stand-in here; `ocrRunJob.test.ts` covers which pages its
 // selection keeps and which models it then installs.
-vi.mock('@electron/features/ocr/pipeline/runOcrJob', () => ({runOcrJob: mocks.runOcrJob}));
+vi.mock('@electron/features/ocr/pipeline/runOcrJob', () => ({ runOcrJob: mocks.runOcrJob }));
 vi.mock('@electron/features/ocr/main/prepareLanguageModelsForJob.modelPrep', () => ({
     prepareLanguageModelsForJob: mocks.prepareLanguageModelsForJob,
 }));
-vi.mock('@electron/features/ocr/main/paths', () => ({resolveOcrPipelinePaths: () => ({})}));
+vi.mock('@electron/features/ocr/main/paths', () => ({ resolveOcrPipelinePaths: () => ({}) }));
 vi.mock('@electron/features/ocr/languageModels', () => ({
     ensureRuntimeTessdataSeeded: mocks.ensureRuntimeTessdataSeeded,
     ensureTessdataLanguages: mocks.ensureTessdataLanguages,
@@ -141,7 +141,7 @@ describe('OCR job manager on the main job registry, over a stand-in pipeline', (
         const result = await stageResult('ocr-1-merged.pdf');
         mocks.runOcrJob.mockResolvedValueOnce(result);
 
-        await expect(startJob('ocr-1')).resolves.toMatchObject({started: true});
+        await expect(startJob('ocr-1')).resolves.toMatchObject({ started: true });
         expect(await waitForCompletion()).toMatchObject({
             requestId: 'ocr-1',
             success: true,
@@ -156,8 +156,8 @@ describe('OCR job manager on the main job registry, over a stand-in pipeline', (
             jobManager.findOcrResultForDocument(join(root, 'ocr-1-merged.pdf'), documentRef, parseDocumentRevisionToken('revision-2')!),
         ).toBeNull();
 
-        await expect(jobManager.handleOcrAcknowledgeResultFile(createContext() as never, 'ocr-1')).resolves.toEqual({cleaned: true});
-        await expect(stat(join(root, 'ocr-1-merged.pdf'))).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(jobManager.handleOcrAcknowledgeResultFile(createContext() as never, 'ocr-1')).resolves.toEqual({ cleaned: true });
+        await expect(stat(join(root, 'ocr-1-merged.pdf'))).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it('reports a cancelled run as a cancelled completion', async () => {
@@ -170,9 +170,9 @@ describe('OCR job manager on the main job registry, over a stand-in pipeline', (
             ),
         );
 
-        await expect(startJob('ocr-2')).resolves.toMatchObject({started: true});
+        await expect(startJob('ocr-2')).resolves.toMatchObject({ started: true });
         await vi.waitFor(() => expect(mocks.runOcrJob).toHaveBeenCalled());
-        expect(jobManager.handleOcrCancel(createContext() as never, requireRequestId('ocr-2'))).toEqual({canceled: true});
+        expect(jobManager.handleOcrCancel(createContext() as never, requireRequestId('ocr-2'))).toEqual({ canceled: true });
         expect(await waitForCompletion()).toMatchObject({
             requestId: 'ocr-2',
             success: false,
@@ -192,20 +192,20 @@ describe('OCR job manager on the main job registry, over a stand-in pipeline', (
             recognizeAfterModels(
                 (job) =>
                     new Promise((resolve) => {
-                        job.signal.addEventListener('abort', () => resolve(result), {once: true});
+                        job.signal.addEventListener('abort', () => resolve(result), { once: true });
                     }),
             ),
         );
 
-        await expect(startJob('ocr-late')).resolves.toMatchObject({started: true});
+        await expect(startJob('ocr-late')).resolves.toMatchObject({ started: true });
         await vi.waitFor(() => expect(mocks.runOcrJob).toHaveBeenCalled());
-        expect(jobManager.handleOcrCancel(createContext() as never, requireRequestId('ocr-late'))).toEqual({canceled: true});
+        expect(jobManager.handleOcrCancel(createContext() as never, requireRequestId('ocr-late'))).toEqual({ canceled: true });
         expect(await waitForCompletion()).toMatchObject({
             requestId: 'ocr-late',
             success: false,
             errors: ['OCR job was cancelled'],
         });
-        await expect(stat(result.success ? result.pdfPath : '')).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(stat(result.success ? result.pdfPath : '')).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it('keeps every recognition error of a failed run and passes a no-pages outcome through', async () => {
@@ -219,7 +219,7 @@ describe('OCR job manager on the main job registry, over a stand-in pipeline', (
         expect(await waitForCompletion()).toMatchObject({
             success: false,
             errors: ['Page 1: engine failed', 'Page 2: engine failed'],
-            errorEnvelope: {message: 'Page 1: engine failed'},
+            errorEnvelope: { message: 'Page 1: engine failed' },
         });
 
         mocks.runOcrJob.mockResolvedValueOnce({
@@ -272,22 +272,22 @@ describe('OCR job manager on the main job registry, over a stand-in pipeline', (
     });
 
     it('cancels preparation through the job owner before recognition starts', async () => {
-        const {prepareLanguageModelsForJob} = await vi.importActual<typeof ModelPreparation>(
+        const { prepareLanguageModelsForJob } = await vi.importActual<typeof ModelPreparation>(
             '@electron/features/ocr/main/prepareLanguageModelsForJob.modelPrep',
         );
         mocks.prepareLanguageModelsForJob.mockImplementation(prepareLanguageModelsForJob);
         mocks.runOcrJob.mockImplementationOnce(recognizeAfterModels());
         const preparing = Promise.withResolvers<undefined>();
-        mocks.ensureTessdataLanguages.mockImplementation((_languages: string[], options: {signal: AbortSignal}) => {
+        mocks.ensureTessdataLanguages.mockImplementation((_languages: string[], options: { signal: AbortSignal }) => {
             preparing.resolve(undefined);
             return new Promise<void>((_resolve, reject) => {
-                options.signal.addEventListener('abort', () => reject(options.signal.reason), {once: true});
+                options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
             });
         });
 
         const started = startJob('ocr-model-cancel');
         await preparing.promise;
-        expect(jobManager.handleOcrCancel(createContext() as never, requireRequestId('ocr-model-cancel'))).toEqual({canceled: true});
+        expect(jobManager.handleOcrCancel(createContext() as never, requireRequestId('ocr-model-cancel'))).toEqual({ canceled: true });
         await expect(started).resolves.toMatchObject({
             started: false,
             error: 'OCR job was cancelled before it started',
@@ -302,6 +302,6 @@ describe('OCR job manager on the main job registry, over a stand-in pipeline', (
 
         await jobManager.shutdownOcrJobManager();
 
-        await vi.waitFor(() => expect(stat(join(root, 'ocr-6-merged.pdf'))).rejects.toMatchObject({code: 'ENOENT'}));
+        await vi.waitFor(() => expect(stat(join(root, 'ocr-6-merged.pdf'))).rejects.toMatchObject({ code: 'ENOENT' }));
     });
 });

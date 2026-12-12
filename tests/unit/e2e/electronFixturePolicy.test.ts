@@ -1,15 +1,15 @@
-import {describe, expect, it} from 'vitest';
-import {readdir, stat} from 'node:fs/promises';
-import {join, relative, sep} from 'node:path';
-import {sessionDir} from '@scripts/electron-run/electronRunSessionPaths';
-import {assertE2ESessionName, isE2ESessionName, selectStaleE2ESessionDirs} from '@scripts/electron-run/electronRunE2ESessionPrune';
-import {prunePreservedSessionArtifacts} from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { describe, expect, it } from 'vitest';
+import { readdir, stat } from 'node:fs/promises';
+import { join, relative, sep } from 'node:path';
+import { sessionDir } from '@scripts/electron-run/electronRunSessionPaths';
+import { assertE2ESessionName, isE2ESessionName, selectStaleE2ESessionDirs } from '@scripts/electron-run/electronRunE2ESessionPrune';
+import { prunePreservedSessionArtifacts } from '@tests/e2e/electron/helpers/startElectronE2ESession';
 
 const ELECTRON_FIXTURE_ROOT = join(process.cwd(), 'tests/fixtures/electron');
 const MAX_TRACKED_ELECTRON_BINARY_FIXTURE_BYTES = 2 * 1024 * 1024;
 
 async function collectFiles(directory: string): Promise<string[]> {
-    const entries = await readdir(directory, {withFileTypes: true});
+    const entries = await readdir(directory, { withFileTypes: true });
     const files = await Promise.all(
         entries.map(async (entry) => {
             const path = join(directory, entry.name);

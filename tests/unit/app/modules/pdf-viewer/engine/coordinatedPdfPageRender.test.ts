@@ -1,11 +1,11 @@
-import type {IPdfPage} from '@app/types/pdfDocument';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import type { IPdfPage } from '@app/types/pdfDocument';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     runCoordinatedPdfPageOperation,
     runCoordinatedPdfPageRender,
 } from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
-import {cast} from '@tests/helpers/cast';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { cast } from '@tests/helpers/cast';
+import { requirePageNumber } from '@contracts/pageNumbers';
 
 async function flushAsync() {
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -17,7 +17,7 @@ function createCancelledRenderError() {
     return error;
 }
 
-function createRenderTask(options: {settleOnCancel?: boolean} = {}) {
+function createRenderTask(options: { settleOnCancel?: boolean } = {}) {
     let resolveTask!: () => void;
     let rejectTask!: (error: unknown) => void;
     let settled = false;
@@ -71,8 +71,8 @@ describe('runCoordinatedPdfPageRender', () => {
         },
     ])(
         'claims same-page render ownership before a $priorityRelationship-priority synchronous caller can overlap',
-        async ({waitingPriority}) => {
-            const page = cast<IPdfPage>({pageNumber: requirePageNumber(1)});
+        async ({ waitingPriority }) => {
+            const page = cast<IPdfPage>({ pageNumber: requirePageNumber(1) });
             const events: string[] = [];
             const firstTask = createRenderTask();
             const secondTask = createRenderTask();
@@ -113,7 +113,7 @@ describe('runCoordinatedPdfPageRender', () => {
     );
 
     it('releases same-page ownership when shouldStart rejects a render', async () => {
-        const page = cast<IPdfPage>({pageNumber: requirePageNumber(1)});
+        const page = cast<IPdfPage>({ pageNumber: requirePageNumber(1) });
         const rejectedStart = vi.fn(() => createRenderTask());
 
         await expect(
@@ -125,7 +125,7 @@ describe('runCoordinatedPdfPageRender', () => {
                 shouldStart: () => false,
                 startRender: rejectedStart,
             }),
-        ).rejects.toMatchObject({name: 'RenderingCancelledException'});
+        ).rejects.toMatchObject({ name: 'RenderingCancelledException' });
         expect(rejectedStart).not.toHaveBeenCalled();
 
         const nextTask = createRenderTask();
@@ -146,7 +146,7 @@ describe('runCoordinatedPdfPageRender', () => {
     });
 
     it('preempts a lower-priority thumbnail render when the viewer needs the same page', async () => {
-        const page = cast<IPdfPage>({pageNumber: requirePageNumber(1)});
+        const page = cast<IPdfPage>({ pageNumber: requirePageNumber(1) });
         const events: string[] = [];
         const thumbnailTask = createRenderTask();
         const viewerTask = createRenderTask();
@@ -188,7 +188,7 @@ describe('runCoordinatedPdfPageRender', () => {
     });
 
     it('aborts a queued render while it waits for the coordinated page turn', async () => {
-        const page = cast<IPdfPage>({pageNumber: requirePageNumber(1)});
+        const page = cast<IPdfPage>({ pageNumber: requirePageNumber(1) });
         const events: string[] = [];
         const viewerTask = createRenderTask();
         const queuedTask = createRenderTask();
@@ -235,7 +235,7 @@ describe('runCoordinatedPdfPageRender', () => {
     });
 
     it('keeps coordinated operation ownership after abort until the operation settles', async () => {
-        const page = cast<IPdfPage>({pageNumber: requirePageNumber(1)});
+        const page = cast<IPdfPage>({ pageNumber: requirePageNumber(1) });
         const events: string[] = [];
         const operation = createDeferred<string>();
         const operationAbortController = new AbortController();

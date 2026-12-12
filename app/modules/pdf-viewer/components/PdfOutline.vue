@@ -67,7 +67,7 @@
         <DocumentBookmarkTree
             v-else-if="bookmarkStatus !== 'loading'"
             ref="bookmarkTreeRef"
-            :class="{'pdf-bookmarks-tree': isEditMode}"
+            :class="{ 'pdf-bookmarks-tree': isEditMode }"
             :items="sharedBookmarkItems"
             :active-id="activeItemId"
             :display-mode="displayMode"
@@ -95,7 +95,7 @@
             >
                 <div
                     class="pdf-bookmarks-drop-end"
-                    :class="{'is-active': dragDrop.isRootAppendDropTarget.value}"
+                    :class="{ 'is-active': dragDrop.isRootAppendDropTarget.value }"
                     @dragover.prevent="dragDrop.handleTreeEndDragOver"
                     @drop.prevent="handleTreeEndDrop"
                 />
@@ -122,20 +122,20 @@
 </template>
 
 <script setup lang="ts">
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {useTimeoutFn} from '@vueuse/core';
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import {BOOKMARK_INITIAL_SELECTION_BUDGET_MS, BOOKMARK_LOADING_INDICATOR_DELAY_MS} from '@app/constants/timeouts';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { useTimeoutFn } from '@vueuse/core';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import { BOOKMARK_INITIAL_SELECTION_BUDGET_MS, BOOKMARK_LOADING_INDICATOR_DELAY_MS } from '@app/constants/timeouts';
 
-import type {IBookmarkItem, IBookmarkDropPayload, IBookmarkIdentityInput, TBookmarkDisplayMode} from '@app/types/pdfOutline';
-import type {IPdfBookmarkChangePayload} from '@app/types/pdfUi';
+import type { IBookmarkItem, IBookmarkDropPayload, IBookmarkIdentityInput, TBookmarkDisplayMode } from '@app/types/pdfOutline';
+import type { IPdfBookmarkChangePayload } from '@app/types/pdfUi';
 import type {
     IDocumentBookmarkTreeItem,
     TDocumentBookmarkPersistenceRefusal,
     TDocumentBookmarkStatus,
 } from '@app/modules/document-viewer/public';
-import {toggleDocumentBookmarkExpansion} from '@app/modules/document-viewer/public';
-import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';
+import { toggleDocumentBookmarkExpansion } from '@app/modules/document-viewer/public';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';
 import {
     buildOutlineFromBookmarkEntries,
     createBookmarkPageIndex,
@@ -146,11 +146,11 @@ import {
     resolveBookmarkPageTargets,
     resolveMaxBookmarkDepth,
 } from '@app/utils/pdfOutlineHelpers';
-import {usePdfOutlineSelection} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineSelection';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {usePdfOutlineDragDrop} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineDragDrop';
-import {usePdfOutlineEditing} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineEditing';
-import {usePdfOutlineContextMenu} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineContextMenu';
+import { usePdfOutlineSelection } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineSelection';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { usePdfOutlineDragDrop } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineDragDrop';
+import { usePdfOutlineEditing } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineEditing';
+import { usePdfOutlineContextMenu } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineContextMenu';
 import AppSpinner from '@app/components/AppSpinner.vue';
 import PdfOutlineContextMenu from '@app/modules/pdf-viewer/components/PdfOutlineContextMenu.vue';
 import DocumentPanelEmptyState from '@app/components/document-viewer/DocumentPanelEmptyState.vue';
@@ -160,13 +160,13 @@ import {
     navigateToBookmarkDestination,
     resolveBookmarkExternalAction,
 } from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/navigateToBookmarkDestination';
-import {getShellCapability} from '@app/utils/getShellCapability';
-import {createBookmarkIdentityFactory} from '@app/modules/pdf-viewer/engine/pdf-outline-identity/createBookmarkIdentityFactory';
-import {areBookmarkEntriesEqual} from '@app/modules/pdf-viewer/engine/pdf-outline-tree/areBookmarkEntriesEqual';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {PDF_NATIVE_MUTATION_LIMITS} from '@contracts/nativePdfMutations';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {getPageOpsCapability} from '@app/utils/platformDocuments';
+import { getShellCapability } from '@app/utils/getShellCapability';
+import { createBookmarkIdentityFactory } from '@app/modules/pdf-viewer/engine/pdf-outline-identity/createBookmarkIdentityFactory';
+import { areBookmarkEntriesEqual } from '@app/modules/pdf-viewer/engine/pdf-outline-tree/areBookmarkEntriesEqual';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { PDF_NATIVE_MUTATION_LIMITS } from '@contracts/nativePdfMutations';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { getPageOpsCapability } from '@app/utils/platformDocuments';
 
 interface IProps {
     pdfDocument: IPdfDocument | null;
@@ -178,7 +178,7 @@ interface IProps {
     bookmarksDirty?: boolean | undefined;
 }
 
-const {pdfDocument, documentRef, currentPage, isEditMode: isEditModeProp, bookmarkItems, bookmarksDirty} = defineProps<IProps>();
+const { pdfDocument, documentRef, currentPage, isEditMode: isEditModeProp, bookmarkItems, bookmarksDirty } = defineProps<IProps>();
 
 const emit = defineEmits<{
     goToPage: [page: number, options?: IScrollToPageOptions];
@@ -190,7 +190,7 @@ function toggleEditMode() {
     isEditMode.value = !isEditMode.value;
 }
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 const bookmarkTreeRef = useTemplateRef<InstanceType<typeof DocumentBookmarkTree>>('bookmarkTreeRef');
 const bookmarks = ref<IBookmarkItem[]>([]);
@@ -252,7 +252,7 @@ watch(
             emit('update:isEditMode', false);
         }
     },
-    {flush: 'post'},
+    { flush: 'post' },
 );
 
 const isEditMode = computed({
@@ -307,19 +307,19 @@ const activePathBookmarkIds = computed(() => {
  * because duplicate-sibling counters belong to one tree.
  */
 function createBookmarkIdentity() {
-    return createBookmarkIdentityFactory({untitledLabel: t('bookmarks.untitled')});
+    return createBookmarkIdentityFactory({ untitledLabel: t('bookmarks.untitled') });
 }
 
 let bookmarkIdentity = createBookmarkIdentity();
 
-const {start: startLoadingIndicatorDelay, stop: cancelLoadingIndicatorDelay} = useTimeoutFn(
+const { start: startLoadingIndicatorDelay, stop: cancelLoadingIndicatorDelay } = useTimeoutFn(
     () => {
         if (isLoading.value) {
             isLoadingIndicatorVisible.value = true;
         }
     },
     BOOKMARK_LOADING_INDICATOR_DELAY_MS,
-    {immediate: false},
+    { immediate: false },
 );
 
 function stopOutlineLoading() {
@@ -373,9 +373,9 @@ function resolveBookmarkTooltip(item: IBookmarkItem): string | null {
         return action.url;
     }
     if (action.kind === 'gotor') {
-        return action.target ? t('bookmarks.remoteDocumentTarget', {target: action.target}) : null;
+        return action.target ? t('bookmarks.remoteDocumentTarget', { target: action.target }) : null;
     }
-    return action.target ? t('bookmarks.launchTarget', {target: action.target}) : null;
+    return action.target ? t('bookmarks.launchTarget', { target: action.target }) : null;
 }
 
 const sharedBookmarkItems = computed<IDocumentBookmarkTreeItem[]>(() => {
@@ -390,7 +390,7 @@ const sharedBookmarkItems = computed<IDocumentBookmarkTreeItem[]>(() => {
                 bold: item.bold,
                 italic: item.italic,
                 color: item.color,
-                ...(tooltip ? {tooltip} : {}),
+                ...(tooltip ? { tooltip } : {}),
             };
         });
     }
@@ -413,7 +413,7 @@ const contextMenuApi = usePdfOutlineContextMenu(bookmarks, isEditMode, () => {
     dragDrop.resetDragState();
 });
 
-const {bookmarkContextMenu, selectedContextBookmark, openBookmarkContextMenu, closeBookmarkContextMenu} = contextMenuApi;
+const { bookmarkContextMenu, selectedContextBookmark, openBookmarkContextMenu, closeBookmarkContextMenu } = contextMenuApi;
 
 const dragDrop = usePdfOutlineDragDrop(
     bookmarks,
@@ -478,7 +478,7 @@ function addChildBookmark(id: string) {
     }
 }
 
-function setBookmarkColor(payload: {id: string; color: string | null}) {
+function setBookmarkColor(payload: { id: string; color: string | null }) {
     editing.setBookmarkColor(payload.id, payload.color);
 }
 
@@ -508,7 +508,7 @@ const contextRemoveBookmarkLabel = computed(() => {
         return t('bookmarks.removeBookmark');
     }
 
-    return t('bookmarks.removeSelectedBookmarks', {count});
+    return t('bookmarks.removeSelectedBookmarks', { count });
 });
 
 let outlineRunId = 0;
@@ -653,7 +653,7 @@ function syncBookmarkBaselineFromCurrentItems() {
     initialBookmarkEntries.value = editing.mapBookmarksForPersistence(bookmarks.value);
 }
 
-function applyPendingBookmarkItems(entries: IPdfBookmarkEntry[], options: {syncBaseline?: boolean} = {}) {
+function applyPendingBookmarkItems(entries: IPdfBookmarkEntry[], options: { syncBaseline?: boolean } = {}) {
     outlineError.value = false;
     if (areBookmarkEntriesEqual(entries, editing.mapBookmarksForPersistence(bookmarks.value))) {
         if (options.syncBaseline) {
@@ -686,7 +686,7 @@ function applyDocumentBookmarkItems() {
     }
 
     stopOutlineLoading();
-    applyPendingBookmarkItems(pendingBookmarkEntries, {syncBaseline: !bookmarksDirty});
+    applyPendingBookmarkItems(pendingBookmarkEntries, { syncBaseline: !bookmarksDirty });
     return true;
 }
 
@@ -761,7 +761,7 @@ function handleOutlineLoadError(error: unknown, runId: number, pdfDocument: IPdf
         return;
     }
 
-    BrowserLogger.error('pdfOutline', 'Failed to load bookmarks', error, {code: 'RENDERER_PDF_OUTLINE_LOAD_FAILED'});
+    BrowserLogger.error('pdfOutline', 'Failed to load bookmarks', error, { code: 'RENDERER_PDF_OUTLINE_LOAD_FAILED' });
     outlineError.value = true;
     bookmarks.value = [];
     activeItemId.value = null;
@@ -837,7 +837,7 @@ function openBookmarkExternalUrl(url: string) {
     void getShellCapability()
         .openExternal(url)
         .catch((error: unknown) => {
-            BrowserLogger.warn('pdfOutline', 'Failed to open bookmark link', {url, error});
+            BrowserLogger.warn('pdfOutline', 'Failed to open bookmark link', { url, error });
         });
 }
 
@@ -903,16 +903,16 @@ function handleTreeEndDrop() {
     dragDrop.handleTreeEndDrop(activeItemId, emitBookmarksChange);
 }
 
-watch([() => pdfDocument, () => documentRef], () => loadOutline(), {immediate: true});
+watch([() => pdfDocument, () => documentRef], () => loadOutline(), { immediate: true });
 
 watch(
     [() => bookmarksDirty, () => bookmarkItems],
     ([isDirty, externalItems]) => {
         if (externalItems) {
-            applyPendingBookmarkItems(externalItems, {syncBaseline: !isDirty});
+            applyPendingBookmarkItems(externalItems, { syncBaseline: !isDirty });
         }
     },
-    {immediate: true},
+    { immediate: true },
 );
 
 watch(

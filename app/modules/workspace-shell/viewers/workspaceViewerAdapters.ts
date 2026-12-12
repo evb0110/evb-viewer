@@ -1,13 +1,13 @@
-import type {Component} from 'vue';
-import {createDefaultWorkspaceViewerCapabilities, type IWorkspaceViewerCapabilities} from '@app/types/workspaceExpose';
+import type { Component } from 'vue';
+import { createDefaultWorkspaceViewerCapabilities, type IWorkspaceViewerCapabilities } from '@app/types/workspaceExpose';
 import type {
     IWorkspaceViewerAdapter,
     IWorkspaceViewerResolveContext,
     TWorkspaceViewerAdapterId,
     TWorkspaceViewerDocumentType,
 } from '@app/modules/workspace-shell/viewers/workspaceViewerAdapterTypes';
-import {workspaceViewerChunkLoaders} from '@app/modules/workspace-shell/viewers/workspaceViewerChunkLoaders';
-import type {TPdfViewMode} from '@contracts/shared';
+import { workspaceViewerChunkLoaders } from '@app/modules/workspace-shell/viewers/workspaceViewerChunkLoaders';
+import type { TPdfViewMode } from '@contracts/shared';
 
 const DocumentViewerChassis = defineAsyncComponent(() =>
     workspaceViewerChunkLoaders.chassis().then((componentModule) => componentModule.default),

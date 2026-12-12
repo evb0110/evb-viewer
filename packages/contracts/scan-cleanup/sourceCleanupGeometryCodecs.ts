@@ -1,8 +1,8 @@
 import * as v from 'valibot';
 
-import {SCAN_CLEANUP_PAGE_ROTATIONS} from '@contracts/scan-cleanup/domain';
-import {SCAN_CLEANUP_NORMALIZED_BOUNDS_EPSILON} from '@contracts/scan-cleanup/geometry';
-import type {IScanCleanupSourceCleanupGeometry, TScanCleanupPrintLandmarkKind} from '@contracts/scan-cleanup/nativeProtocolV3';
+import { SCAN_CLEANUP_PAGE_ROTATIONS } from '@contracts/scan-cleanup/domain';
+import { SCAN_CLEANUP_NORMALIZED_BOUNDS_EPSILON } from '@contracts/scan-cleanup/geometry';
+import type { IScanCleanupSourceCleanupGeometry, TScanCleanupPrintLandmarkKind } from '@contracts/scan-cleanup/nativeProtocolV3';
 
 /**
  * Trust-boundary codecs for the page plan's source-space cleanup geometry and
@@ -132,7 +132,7 @@ function decodeKnotWords(encoded: string) {
         return null;
     }
     const word = (offset: number) => bytes[offset]! | (bytes[offset + 1]! << 8);
-    const knots = Array.from({length: count}, (_, index) => ({
+    const knots = Array.from({ length: count }, (_, index) => ({
         y: word(index * KNOT_BYTES),
         left: word(index * KNOT_BYTES + 2),
         right: word(index * KNOT_BYTES + 4),
@@ -158,8 +158,8 @@ export function decodeScanCleanupOwnershipRibbon(encoded: string): IScanCleanupO
     );
 }
 
-function ribbonsAreValidAndOrdered(ribbons: ReadonlyArray<{knots: string}>) {
-    let previous: {y: number; left: number} | null = null;
+function ribbonsAreValidAndOrdered(ribbons: ReadonlyArray<{ knots: string }>) {
+    let previous: { y: number; left: number } | null = null;
     for (const ribbon of ribbons) {
         const first = decodeKnotWords(ribbon.knots)?.[0];
         if (first === undefined) {
@@ -196,7 +196,7 @@ export const SCAN_CLEANUP_SOURCE_CLEANUP_GEOMETRY_SCHEMA = v.message(
                 ),
             ),
             verticalOwnership: v.pipe(
-                v.array(v.object({knots: v.pipe(v.string(), v.maxLength(MAX_RIBBON_BASE64_LENGTH))})),
+                v.array(v.object({ knots: v.pipe(v.string(), v.maxLength(MAX_RIBBON_BASE64_LENGTH)) })),
                 v.maxLength(SCAN_CLEANUP_OWNERSHIP_MAX_RIBBONS),
             ),
         }),

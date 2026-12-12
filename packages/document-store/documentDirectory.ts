@@ -1,4 +1,4 @@
-import {contentOf, sameWitness} from './contentWitness';
+import { contentOf, sameWitness } from './contentWitness';
 import {
     currentTextIdentity,
     decodeJson,
@@ -24,7 +24,7 @@ import {
     type TForeignRevisionState,
     type THistoryRevision,
 } from './manifest';
-import type {IStoreFile, IStorePort, TExternalSource} from './storePort';
+import type { IStoreFile, IStorePort, TExternalSource } from './storePort';
 
 export {
     currentTextIdentity,
@@ -41,7 +41,7 @@ export {
     STORE_ID_PATTERN,
     TEXT_IDENTITY_VERSION,
 };
-export type {IDestinationRevision, IManifest, IPendingPublish, IRevision, TForeignRevisionState, THistoryRevision};
+export type { IDestinationRevision, IManifest, IPendingPublish, IRevision, TForeignRevisionState, THistoryRevision };
 
 const COPY_BYTES = 4 * 1024 * 1024;
 
@@ -79,7 +79,8 @@ export interface IPublishSource {
  * `witness`: the destination's witness after the write, the new baseline. `keptOriginal`: where bytes another program
  * wrote around the publication were kept; with `conflict`, that program also changed the destination after the write.
  */
-export type TPublishResult = {status: 'published'; keptOriginal?: string; witness: string} | {status: 'conflict'; keptOriginal?: string};
+export type TPublishResult =
+    { status: 'published'; keptOriginal?: string; witness: string } | { status: 'conflict'; keptOriginal?: string };
 
 /** Lazy content-witness verifier for the pending current revision during interrupted-publish settlement. */
 export interface ISettleExpectedContent {
@@ -128,9 +129,9 @@ export interface IDocumentStore {
 
 export type TRevisionWriter = (file: IStoreFile) => Promise<void>;
 /** Where a new revision file's bytes come from: copied in, written, or a file the store takes over. */
-type TRevisionSource = TExternalSource | TRevisionWriter | {move: string};
+type TRevisionSource = TExternalSource | TRevisionWriter | { move: string };
 /** The drafts a mutation leaves: the current ones, new ones (`undefined` clears), or none. */
-export type TDraftsAfter = 'keep' | 'clear' | {replace: unknown};
+export type TDraftsAfter = 'keep' | 'clear' | { replace: unknown };
 /**
  * New bytes for a document: written from `source`, with `imported` its baseline and no history, as `TDocumentInit`'s,
  * or `openOnly` when the bytes are solely an open-time normalization/decryption/repair rather than a user edit;
@@ -138,11 +139,11 @@ export type TDraftsAfter = 'keep' | 'clear' | {replace: unknown};
  * current file, up to its end, after `ownCurrentFile`.
  */
 export type TReplacement =
-    | {kind: 'rewrite'; source: TExternalSource | TRevisionWriter; imported?: boolean; openOnly?: boolean}
-    | {kind: 'move'; file: string}
-    | {kind: 'extend'};
+    | { kind: 'rewrite'; source: TExternalSource | TRevisionWriter; imported?: boolean; openOnly?: boolean }
+    | { kind: 'move'; file: string }
+    | { kind: 'extend' };
 export type TTextIdentityChange = 'inherit' | 'refresh';
-export type TMutation = ({kind: 'append'; bytes: Uint8Array} | TReplacement) & {
+export type TMutation = ({ kind: 'append'; bytes: Uint8Array } | TReplacement) & {
     drafts: TDraftsAfter;
     /**
      * `'inherit'` reuses the parent revision's versioned text identity only when the writer is proven to preserve
@@ -150,11 +151,11 @@ export type TMutation = ({kind: 'append'; bytes: Uint8Array} | TReplacement) & {
      */
     textIdentity?: TTextIdentityChange;
 };
-export type TStaleRevision = {status: 'stale-revision'; current: IRevision | null};
-export type TMutationResult = {status: 'committed'; revision: IRevision} | TStaleRevision | {status: 'conflict'};
-export type TDraftResult = {status: 'stored'; revision: IRevision | null} | TStaleRevision | {status: 'conflict'};
+export type TStaleRevision = { status: 'stale-revision'; current: IRevision | null };
+export type TMutationResult = { status: 'committed'; revision: IRevision } | TStaleRevision | { status: 'conflict' };
+export type TDraftResult = { status: 'stored'; revision: IRevision | null } | TStaleRevision | { status: 'conflict' };
 /** `revision` is `null` after a restore to the destination's bytes: the document reads its destination again. */
-export type TRestoreResult = {status: 'committed'; revision: IRevision | null} | TStaleRevision | {status: 'conflict'};
+export type TRestoreResult = { status: 'committed'; revision: IRevision | null } | TStaleRevision | { status: 'conflict' };
 /**
  * `imported`: bytes the person supplied without a destination; they are the baseline, so the document starts clean.
  * `openOnly`: bytes produced solely during an open without a destination, eligible for cleanup if interrupted before any edit.
@@ -162,8 +163,8 @@ export type TRestoreResult = {status: 'committed'; revision: IRevision | null} |
  * `source` writes the first revision itself, such as bytes arriving as a stream. `name`: the file name the document
  * is created under; the manifest keeps it, and its extension, or `bin`, names the revision files, as `ext` does.
  */
-export type TDocumentInit = ({ext: string} | {name: string}) & {id?: string} & (
-        {destination: string} | {source: TExternalSource | TRevisionWriter; imported?: boolean; openOnly?: boolean}
+export type TDocumentInit = ({ ext: string } | { name: string }) & { id?: string } & (
+        { destination: string } | { source: TExternalSource | TRevisionWriter; imported?: boolean; openOnly?: boolean }
     );
 
 export interface ISaveOptions {
@@ -202,7 +203,7 @@ export type TSaveResult =
           pendingPublish?: IPendingPublish;
       }
     /** There is no destination a plain Save can check: a new document, or one only ever downloaded. */
-    | {status: 'needs-save-as'};
+    | { status: 'needs-save-as' };
 
 const extensionOf = (name: string) => /\.([A-Za-z0-9]{1,16})$/u.exec(name)?.[1]?.toLowerCase() ?? 'bin';
 
@@ -231,7 +232,7 @@ export class SavePublicationError extends Error {
             pendingPublish?: IPendingPublish | undefined;
         },
     ) {
-        super(cause instanceof Error ? cause.message : String(cause), {cause});
+        super(cause instanceof Error ? cause.message : String(cause), { cause });
         this.name = 'SavePublicationError';
         this.externalWriteCommitted = options.externalWriteCommitted;
         this.pendingPublish = options.pendingPublish;
@@ -276,7 +277,7 @@ export class DocumentDirectory {
         if (!STORE_ID_PATTERN.test(id)) {
             throw new Error(`Invalid document directory id: ${id}`);
         }
-        const manifest: IManifest = {version: 1, ext, ...('name' in init ? {name: init.name} : {}), next: 2, history: []};
+        const manifest: IManifest = { version: 1, ext, ...('name' in init ? { name: init.name } : {}), next: 2, history: [] };
         const doc = new DocumentDirectory(id, store, manifest, null, undefined);
         if ('destination' in init) {
             const baseline = await store.publication.witness(init.destination);
@@ -284,22 +285,22 @@ export class DocumentDirectory {
                 throw new Error('The destination has no readable content');
             }
             await doc.commitFirst(
-                {...manifest, destination: init.destination, baseline, destinationTextIdentity: mintTextIdentity()},
+                { ...manifest, destination: init.destination, baseline, destinationTextIdentity: mintTextIdentity() },
                 null,
                 undefined,
             );
         } else {
             const name = `r1.${ext}`;
-            const {file, length, witness} = await doc.createRevisionFile(name, init.source, init.imported === true);
+            const { file, length, witness } = await doc.createRevisionFile(name, init.source, init.imported === true);
             const current: IRevision = {
                 id: 1,
                 file: name,
                 length,
                 witness,
                 textIdentity: mintTextIdentity(),
-                ...(init.openOnly === true && init.imported !== true ? {openOnly: true as const} : {}),
+                ...(init.openOnly === true && init.imported !== true ? { openOnly: true as const } : {}),
             };
-            await doc.commitFirst({...manifest, current, baseline: witness}, file, undefined);
+            await doc.commitFirst({ ...manifest, current, baseline: witness }, file, undefined);
         }
         return doc;
     }
@@ -315,11 +316,11 @@ export class DocumentDirectory {
         if (sourceId === id) {
             throw new Error('A fork needs a new document directory');
         }
-        const {port} = store;
+        const { port } = store;
         const from = (name: string) => `${DOCUMENTS_DIR}/${sourceId}/${name}`;
         const manifest = decodeManifest(await port.read(from(MANIFEST_NAME)));
-        const {current, drafts} = manifest;
-        const doc = new DocumentDirectory(id, store, {...manifest, current: undefined, history: [], drafts: undefined}, null, undefined);
+        const { current, drafts } = manifest;
+        const doc = new DocumentDirectory(id, store, { ...manifest, current: undefined, history: [], drafts: undefined }, null, undefined);
         const target = `${DOCUMENTS_DIR}/${id}`;
         if ((await port.list(target)).length > 0) {
             throw new Error(`Document directory ${id} already exists`);
@@ -355,7 +356,7 @@ export class DocumentDirectory {
             await port.remove(target).catch(() => undefined);
             throw error;
         }
-        await doc.commitFirst({...manifest, history: []}, file, value);
+        await doc.commitFirst({ ...manifest, history: [] }, file, value);
         return doc;
     }
 
@@ -364,11 +365,11 @@ export class DocumentDirectory {
         if (!STORE_ID_PATTERN.test(id)) {
             throw new Error(`Invalid document directory id: ${id}`);
         }
-        const {port} = store;
+        const { port } = store;
         const dir = `${DOCUMENTS_DIR}/${id}`;
         const names = await port.list(dir);
         const manifest = decodeManifest(await port.read(`${dir}/${MANIFEST_NAME}`));
-        const {current} = manifest;
+        const { current } = manifest;
         const file = current && names.includes(current.file) ? await port.open(`${dir}/${current.file}`) : null;
         try {
             if (current && (!file || (await file.size()) < current.length)) {
@@ -376,7 +377,7 @@ export class DocumentDirectory {
                 return new DocumentDirectory(
                     id,
                     store,
-                    {...manifest, current: undefined, history: [], drafts: undefined},
+                    { ...manifest, current: undefined, history: [], drafts: undefined },
                     null,
                     undefined,
                     true,
@@ -390,9 +391,9 @@ export class DocumentDirectory {
     }
 
     private static async recover(store: IDocumentStore, id: string, names: string[], manifest: IManifest, file: IStoreFile | null) {
-        const {port} = store;
+        const { port } = store;
         const dir = `${DOCUMENTS_DIR}/${id}`;
-        const {current} = manifest;
+        const { current } = manifest;
         if (current && file) {
             // 1. Cut an unfinished append. A redo revision can name the same file further than `current`.
             const size = await file.size();
@@ -421,7 +422,7 @@ export class DocumentDirectory {
     }
 
     state(): IDocumentState {
-        const {manifest} = this;
+        const { manifest } = this;
         return {
             id: this.id,
             byteRevision: this.byteRevision,
@@ -462,14 +463,14 @@ export class DocumentDirectory {
         if (stale) {
             return stale;
         }
-        const {manifest} = this;
-        const {current} = manifest;
+        const { manifest } = this;
+        const { current } = manifest;
         if ((current?.id ?? 1) === revisionId) {
-            return {status: 'committed', revision: current ?? null};
+            return { status: 'committed', revision: current ?? null };
         }
         const target = manifest.history.find((revision) => revision.id === revisionId);
         if (!target) {
-            return {status: 'stale-revision', current: current ?? null};
+            return { status: 'stale-revision', current: current ?? null };
         }
         if (
             !hasFile(target) &&
@@ -479,12 +480,12 @@ export class DocumentDirectory {
                 sameWitness(await this.store.publication.witness(manifest.destination), target.witness)
             )
         ) {
-            return {status: 'conflict'};
+            return { status: 'conflict' };
         }
         let file = hasFile(target) ? this.file : null;
         if (hasFile(target)) {
             // `open` creates a missing file: the revision must be there, whole, before the manifest names it.
-            const {port} = this.store;
+            const { port } = this.store;
             if (target.file !== current?.file) {
                 file = (await port.list(`${DOCUMENTS_DIR}/${this.id}`)).includes(target.file)
                     ? await port.open(this.path(target.file))
@@ -505,13 +506,13 @@ export class DocumentDirectory {
             {
                 ...manifest,
                 current: hasFile(target) ? target : undefined,
-                ...(!hasFile(target) ? {destinationTextIdentity: target.textIdentity} : {}),
+                ...(!hasFile(target) ? { destinationTextIdentity: target.textIdentity } : {}),
                 history: this.historyAfter(manifest.history.filter((revision) => revision !== target)),
                 drafts: undefined,
             },
             file,
         );
-        return {status: 'committed', revision: hasFile(target) ? target : null};
+        return { status: 'committed', revision: hasFile(target) ? target : null };
     }
 
     /** Keeps exactly the revisions `revisionIds` names in history, from now on and after every change. */
@@ -522,7 +523,7 @@ export class DocumentDirectory {
                 (revision) => this.retained.has(revision.id) || this.isPendingVerificationRevision(revision),
             );
             if (history.length < this.manifest.history.length) {
-                await this.commit({...this.manifest, history});
+                await this.commit({ ...this.manifest, history });
             }
         });
     }
@@ -543,9 +544,9 @@ export class DocumentDirectory {
             if (stale) {
                 return stale;
             }
-            const after = await this.writeDrafts({replace: drafts});
-            await this.commit({...this.manifest, drafts: after.name}, this.file, after.value);
-            return {status: 'stored', revision: this.manifest.current ?? null};
+            const after = await this.writeDrafts({ replace: drafts });
+            await this.commit({ ...this.manifest, drafts: after.name }, this.file, after.value);
+            return { status: 'stored', revision: this.manifest.current ?? null };
         });
     }
 
@@ -582,7 +583,7 @@ export class DocumentDirectory {
     }
 
     async applyOwnCurrentFile() {
-        const {current} = this.manifest;
+        const { current } = this.manifest;
         if (!current) {
             return null;
         }
@@ -602,7 +603,7 @@ export class DocumentDirectory {
      */
     abandonCurrentFile() {
         return this.run(async () => {
-            const {current, history} = this.manifest;
+            const { current, history } = this.manifest;
             if (current) {
                 await this.moveToCopy([current, ...history.filter(hasFile).filter((other) => other.file === current.file)]);
             }
@@ -664,7 +665,7 @@ export class DocumentDirectory {
 
     private staleRevision(expected: number | null): TStaleRevision | null {
         const current = this.manifest.current ?? null;
-        return (current?.id ?? null) === expected ? null : {status: 'stale-revision', current};
+        return (current?.id ?? null) === expected ? null : { status: 'stale-revision', current };
     }
 
     private staleDraftRevision(
@@ -673,8 +674,8 @@ export class DocumentDirectory {
         capturedBaseline: string | null,
         capturedForeignStaged: boolean,
     ): TStaleRevision | null {
-        const {current, baseline, destination} = this.manifest;
-        const stale: TStaleRevision = {status: 'stale-revision', current: current ?? null};
+        const { current, baseline, destination } = this.manifest;
+        const stale: TStaleRevision = { status: 'stale-revision', current: current ?? null };
         if (capturedForeignStaged || current?.foreign === 'staged' || this.byteRevision !== capturedByteRevision) {
             return stale;
         }
@@ -709,7 +710,7 @@ export class DocumentDirectory {
         }
         const base = mutation.kind === 'append' ? await this.ensureCurrent() : this.manifest.current;
         if (base === null) {
-            return {status: 'conflict'};
+            return { status: 'conflict' };
         }
         // Drafts first: a failure leaves no open revision file, only a drafts file recovery deletes.
         const drafts = await this.writeDrafts(mutation.drafts);
@@ -728,7 +729,7 @@ export class DocumentDirectory {
             }
             await this.currentFile().flush();
             const length = mutation.kind === 'append' ? extended.length + mutation.bytes.byteLength : await this.currentFile().size();
-            revision = {id, file: extended.file, length, textIdentity};
+            revision = { id, file: extended.file, length, textIdentity };
         } else if (mutation.kind === 'extend') {
             throw new Error(`Document ${this.id} cannot extend a file another revision extends`);
         } else {
@@ -737,7 +738,7 @@ export class DocumentDirectory {
                 mutation.kind === 'rewrite'
                     ? mutation.source
                     : mutation.kind === 'move'
-                      ? {move: mutation.file}
+                      ? { move: mutation.file }
                       : this.copyThenAppend(base!, mutation.bytes);
             const created = await this.createRevisionFile(name, source, isImported);
             file = created.file;
@@ -753,22 +754,22 @@ export class DocumentDirectory {
                 length: created.length,
                 witness: created.witness,
                 textIdentity,
-                ...(canMarkOpenOnly ? {openOnly: true as const} : {}),
+                ...(canMarkOpenOnly ? { openOnly: true as const } : {}),
             };
         }
         const history = revision.witness === undefined ? this.historyAfter(manifest.history) : [];
         await this.commit(
-            {...manifest, next: id + 1, current: revision, history, baseline: revision.witness ?? manifest.baseline, drafts: drafts.name},
+            { ...manifest, next: id + 1, current: revision, history, baseline: revision.witness ?? manifest.baseline, drafts: drafts.name },
             file,
             drafts.value,
         );
-        return {status: 'committed', revision};
+        return { status: 'committed', revision };
     }
 
     /** Moves `moved`, revisions in one file, to a copy of it cut to the most they name: one manifest replace. */
     private async moveToCopy(moved: readonly IRevision[]) {
-        const {manifest} = this;
-        const {port} = this.store;
+        const { manifest } = this;
+        const { port } = this.store;
         const name = `r${manifest.next}.${manifest.ext}`;
         const length = Math.max(...moved.map((revision) => revision.length));
         let file: IStoreFile | undefined;
@@ -784,20 +785,20 @@ export class DocumentDirectory {
             throw error;
         }
         const rename = <T extends THistoryRevision>(revision: T): T =>
-            moved.includes(revision as IRevision) ? ({...revision, file: name} as T) : revision;
+            moved.includes(revision as IRevision) ? ({ ...revision, file: name } as T) : revision;
         const current = manifest.current && rename(manifest.current);
         if (current === manifest.current) {
             await file.close();
         }
         await this.commit(
-            {...manifest, next: manifest.next + 1, current, history: manifest.history.map(rename)},
+            { ...manifest, next: manifest.next + 1, current, history: manifest.history.map(rename) },
             current === manifest.current ? this.file : file,
         );
     }
 
     /** The revisions that name more of the current file than the current revision: it may grow in place without them. */
     private longerThanCurrent() {
-        const {current, history} = this.manifest;
+        const { current, history } = this.manifest;
         return history
             .filter(hasFile)
             .filter((other) => current !== undefined && other.file === current.file && other.length > current.length);
@@ -816,8 +817,8 @@ export class DocumentDirectory {
 
     /** The history a change leaves: what the caller retains, and the revision the change replaces. */
     private historyAfter(history: readonly THistoryRevision[]): THistoryRevision[] {
-        const {current, baseline} = this.manifest;
-        const archived: IRevision | undefined = current?.foreign === 'staged' ? {...current, foreign: 'committed'} : current;
+        const { current, baseline } = this.manifest;
+        const archived: IRevision | undefined = current?.foreign === 'staged' ? { ...current, foreign: 'committed' } : current;
         const replaced: THistoryRevision | undefined =
             archived ??
             (baseline === undefined
@@ -825,7 +826,9 @@ export class DocumentDirectory {
                 : {
                       id: 1,
                       witness: baseline,
-                      ...(this.manifest.destinationTextIdentity === undefined ? {} : {textIdentity: this.manifest.destinationTextIdentity}),
+                      ...(this.manifest.destinationTextIdentity === undefined
+                          ? {}
+                          : { textIdentity: this.manifest.destinationTextIdentity }),
                   });
         return [
             ...history.filter(
@@ -837,10 +840,10 @@ export class DocumentDirectory {
     }
 
     /** The transaction `save` queues; see there. */
-    private async applySave({expected, byteRevision, commit, saveAs}: ISaveOptions): Promise<TSaveResult> {
+    private async applySave({ expected, byteRevision, commit, saveAs }: ISaveOptions): Promise<TSaveResult> {
         // A caller that saw no bytes of its own may meet the unchanged copy of the destination a reader made since;
         // an unchanged `byteRevision` proves that is what revision 1 is.
-        const {current: seen} = this.manifest;
+        const { current: seen } = this.manifest;
         const base = expected === null && byteRevision === this.byteRevision && seen?.id === 1 && seen.foreign === undefined ? 1 : expected;
         if (commit) {
             const committed = await this.applyMutation(base, commit);
@@ -866,28 +869,28 @@ export class DocumentDirectory {
                 !sameWitness(prePending.witness, manifest.baseline);
             await this.commit({
                 ...manifest,
-                current: clearStagedWitness ? {...manifest.current!, witness: undefined} : manifest.current,
+                current: clearStagedWitness ? { ...manifest.current!, witness: undefined } : manifest.current,
                 pendingPublish: undefined,
-                unsettled: [...(manifest.unsettled ?? []), {...prePending, baseline: undefined}],
+                unsettled: [...(manifest.unsettled ?? []), { ...prePending, baseline: undefined }],
             });
         }
         await this.resolvePending();
-        const {destination: saved, baseline} = this.manifest;
+        const { destination: saved, baseline } = this.manifest;
         const destination = saveAs ?? saved;
         if (destination === undefined || (saveAs === undefined && baseline === undefined)) {
-            return {status: 'needs-save-as'};
+            return { status: 'needs-save-as' };
         }
         // Without bytes of its own the document still is its destination: a plain Save has nothing to write.
         if (saveAs === undefined && !this.manifest.current) {
-            return {status: 'saved', revision: null};
+            return { status: 'saved', revision: null };
         }
         // Save As publishes a destination another program changed as it is now; a plain Save refuses it below.
         const current = await this.ensureCurrent(saveAs !== undefined);
         if (!current) {
-            return {status: 'conflict'};
+            return { status: 'conflict' };
         }
         if (saveAs === undefined && sameWitness(current.witness, baseline)) {
-            return {status: 'saved', revision: current};
+            return { status: 'saved', revision: current };
         }
         await this.keepDestinationRevision();
         return this.publishRevision(current, destination, saveAs === undefined ? (baseline ?? null) : null, saveAs !== undefined);
@@ -911,7 +914,7 @@ export class DocumentDirectory {
                 ...manifest,
                 current: revision,
                 pendingPublish: next,
-                unsettled: earlier ? [...(manifest.unsettled ?? []), {...earlier, baseline: manifest.baseline}] : manifest.unsettled,
+                unsettled: earlier ? [...(manifest.unsettled ?? []), { ...earlier, baseline: manifest.baseline }] : manifest.unsettled,
             });
             own = next;
         };
@@ -919,25 +922,25 @@ export class DocumentDirectory {
         try {
             published = await this.store.publication.publish(
                 destination,
-                {path: this.path(current.file), length: current.length, file: this.currentFile(), witness: current.witness},
+                { path: this.path(current.file), length: current.length, file: this.currentFile(), witness: current.witness },
                 expected,
                 async (witness) => {
-                    await record({...own, destination, witness}, {...current, witness});
+                    await record({ ...own, destination, witness }, { ...current, witness });
                     staged = true;
                 },
-                (temp) => record({destination, temp}),
+                (temp) => record({ destination, temp }),
             );
         } catch (error) {
             if (!staged) {
                 // A publish that failed before staging its bytes left the destination as it was.
                 if (own && own.witness === undefined && this.manifest.pendingPublish === own) {
-                    await this.commit({...this.manifest, pendingPublish: undefined}).catch(() => undefined);
+                    await this.commit({ ...this.manifest, pendingPublish: undefined }).catch(() => undefined);
                 }
                 const surviving = this.manifest.pendingPublish;
                 const pendingPublish = surviving !== undefined && (surviving === own || surviving === attempted) ? surviving : undefined;
                 throw new SavePublicationError(error, {
                     externalWriteCommitted: false,
-                    ...(pendingPublish === undefined ? {} : {pendingPublish}),
+                    ...(pendingPublish === undefined ? {} : { pendingPublish }),
                 });
             }
             throw new SavePublicationError(error, {
@@ -945,32 +948,32 @@ export class DocumentDirectory {
                 pendingPublish: this.manifest.pendingPublish ?? own,
             });
         }
-        const kept = published.keptOriginal === undefined ? {} : {keptOriginal: published.keptOriginal};
+        const kept = published.keptOriginal === undefined ? {} : { keptOriginal: published.keptOriginal };
         if (published.status === 'conflict') {
             // The staged witness named a file the destination did not end up holding: `current` gets its own back.
             if (staged) {
                 try {
-                    await this.commit({...this.manifest, current, pendingPublish: undefined});
+                    await this.commit({ ...this.manifest, current, pendingPublish: undefined });
                 } catch (acknowledgmentError) {
                     const pendingPublish = this.manifest.pendingPublish;
                     return {
                         status: 'conflict',
                         ...kept,
                         acknowledgmentError,
-                        ...(pendingPublish === undefined ? {} : {pendingPublish}),
+                        ...(pendingPublish === undefined ? {} : { pendingPublish }),
                     };
                 }
             }
-            return {status: 'conflict', ...kept};
+            return { status: 'conflict', ...kept };
         }
         // The current bytes are now the destination's: both carry its witness.
         const revision = {
             ...current,
             witness: published.witness,
-            ...(current.foreign === 'staged' ? {foreign: 'committed' as const} : {}),
+            ...(current.foreign === 'staged' ? { foreign: 'committed' as const } : {}),
         };
         try {
-            await this.commit({...this.manifest, current: revision, destination, baseline: published.witness, pendingPublish: undefined});
+            await this.commit({ ...this.manifest, current: revision, destination, baseline: published.witness, pendingPublish: undefined });
         } catch (acknowledgmentError) {
             const pendingPublish = this.manifest.pendingPublish;
             // For Save As, returning `saved` while the manifest still names an earlier destination would let the UI
@@ -979,7 +982,7 @@ export class DocumentDirectory {
             if (saveAs && this.manifest.destination !== destination) {
                 throw new SavePublicationError(acknowledgmentError, {
                     externalWriteCommitted: true,
-                    ...(pendingPublish === undefined ? {} : {pendingPublish}),
+                    ...(pendingPublish === undefined ? {} : { pendingPublish }),
                 });
             }
             return {
@@ -988,10 +991,10 @@ export class DocumentDirectory {
                 ...kept,
                 externalWriteCommitted: true,
                 acknowledgmentError,
-                ...(pendingPublish === undefined ? {} : {pendingPublish}),
+                ...(pendingPublish === undefined ? {} : { pendingPublish }),
             };
         }
-        return {status: 'saved', revision, ...kept};
+        return { status: 'saved', revision, ...kept };
     }
 
     /**
@@ -1001,8 +1004,8 @@ export class DocumentDirectory {
      * that revision is refused as before.
      */
     private async keepDestinationRevision() {
-        const {manifest} = this;
-        const {destination} = manifest;
+        const { manifest } = this;
+        const { destination } = manifest;
         const kept = manifest.history.find((revision) => !hasFile(revision));
         if (!kept || destination === undefined || !sameWitness(kept.witness, manifest.baseline)) {
             return;
@@ -1018,9 +1021,9 @@ export class DocumentDirectory {
             file: name,
             length: created.length,
             witness: kept.witness,
-            ...(kept.textIdentity === undefined ? {} : {textIdentity: kept.textIdentity}),
+            ...(kept.textIdentity === undefined ? {} : { textIdentity: kept.textIdentity }),
         };
-        await this.commit({...manifest, history: manifest.history.map((other) => (other === kept ? revision : other))});
+        await this.commit({ ...manifest, history: manifest.history.map((other) => (other === kept ? revision : other)) });
     }
 
     /**
@@ -1029,7 +1032,7 @@ export class DocumentDirectory {
      * Save that builds on it: those bytes are not the baseline, so Save refuses them and Save As publishes them.
      */
     async ensureCurrent(asItIs = false): Promise<IRevision | null> {
-        const {manifest} = this;
+        const { manifest } = this;
         if (manifest.current) {
             return manifest.current;
         }
@@ -1048,10 +1051,10 @@ export class DocumentDirectory {
             file: name,
             length: created.length,
             witness: created.witness,
-            ...(inheritedTextIdentity === undefined ? {} : {textIdentity: inheritedTextIdentity}),
-            ...(created.witness === undefined ? {foreign: 'staged' as const} : {}),
+            ...(inheritedTextIdentity === undefined ? {} : { textIdentity: inheritedTextIdentity }),
+            ...(created.witness === undefined ? { foreign: 'staged' as const } : {}),
         };
-        await this.commit({...manifest, current}, created.file);
+        await this.commit({ ...manifest, current }, created.file);
         return current;
     }
 
@@ -1061,8 +1064,8 @@ export class DocumentDirectory {
      * `asItIs`: edits land on bytes the person has not seen only when a Save asks for that.
      */
     private async createFromDestination(name: string, asItIs = false) {
-        const {publication} = this.store;
-        const {destination, baseline} = this.manifest;
+        const { publication } = this.store;
+        const { destination, baseline } = this.manifest;
         const before = await publication.witness(destination!);
         if (!asItIs && !sameWitness(before, baseline)) {
             return null;
@@ -1078,7 +1081,7 @@ export class DocumentDirectory {
         });
         const unchanged = sameWitness(after, baseline);
         if (sameWitness(before, after) && (unchanged || asItIs)) {
-            return {...created, witness: unchanged ? baseline : undefined};
+            return { ...created, witness: unchanged ? baseline : undefined };
         }
         await discard();
         return null;
@@ -1090,12 +1093,12 @@ export class DocumentDirectory {
      * now, for example held by another program, stays for the next open or Save.
      */
     private async resolvePending() {
-        const {manifest} = this;
-        const {pendingPublish: pending, unsettled = []} = manifest;
+        const { manifest } = this;
+        const { pendingPublish: pending, unsettled = [] } = manifest;
         if (!pending && unsettled.length === 0) {
             return;
         }
-        const {publication} = this.store;
+        const { publication } = this.store;
         let cachedExpectedWitness: Promise<string> | undefined;
         const currentMatchesPending =
             pending !== undefined && manifest.current !== undefined && sameWitness(manifest.current.witness, pending.witness);
@@ -1156,14 +1159,14 @@ export class DocumentDirectory {
                       destination: pending.destination,
                       baseline: witness,
                       ...(manifest.current === undefined && !sameWitness(witness, manifest.baseline)
-                          ? {destinationTextIdentity: mintTextIdentity()}
+                          ? { destinationTextIdentity: mintTextIdentity() }
                           : {}),
                       ...(currentMatchesPending && (verifiedContentMatch || manifest.current!.foreign === 'staged')
                           ? {
                                 current: {
                                     ...manifest.current!,
-                                    ...(verifiedContentMatch ? {witness} : {}),
-                                    ...(manifest.current!.foreign === 'staged' ? {foreign: 'committed' as const} : {}),
+                                    ...(verifiedContentMatch ? { witness } : {}),
+                                    ...(manifest.current!.foreign === 'staged' ? { foreign: 'committed' as const } : {}),
                                 },
                             }
                           : {}),
@@ -1190,7 +1193,7 @@ export class DocumentDirectory {
      * directory refusing everything until it is opened again.
      */
     async commit(next: IManifest, file: IStoreFile | null = this.file, drafts: unknown = this.drafts, initial = false) {
-        const {port} = this.store;
+        const { port } = this.store;
         const before = this.manifest;
         const text = JSON.stringify(next);
         let failure: unknown;
@@ -1207,7 +1210,7 @@ export class DocumentDirectory {
                     await file?.close().catch(() => undefined);
                 }
                 if (onDisk !== JSON.stringify(before)) {
-                    this.refusal = new Error(`Document ${this.id} lost track of its manifest; open it again`, {cause: error});
+                    this.refusal = new Error(`Document ${this.id} lost track of its manifest; open it again`, { cause: error });
                 }
                 throw error;
             }
@@ -1276,16 +1279,16 @@ export class DocumentDirectory {
     }
 
     /** Writes the drafts a change leaves as a new file, for the change's manifest to name. */
-    private async writeDrafts(after: TDraftsAfter): Promise<{name: string | undefined; value: unknown}> {
+    private async writeDrafts(after: TDraftsAfter): Promise<{ name: string | undefined; value: unknown }> {
         if (after === 'keep') {
-            return {name: this.manifest.drafts, value: this.drafts};
+            return { name: this.manifest.drafts, value: this.drafts };
         }
         if (after === 'clear' || after.replace === undefined) {
-            return {name: undefined, value: undefined};
+            return { name: undefined, value: undefined };
         }
         const name = `drafts-${crypto.randomUUID()}.json`;
         await this.store.port.writeAtomic(this.path(name), encodeJson(after.replace));
-        return {name, value: after.replace};
+        return { name, value: after.replace };
     }
 
     /**
@@ -1293,7 +1296,7 @@ export class DocumentDirectory {
      * copy hashed as it wrote them when it names the file's whole length, otherwise read from the file.
      */
     private async createRevisionFile(name: string, source: TRevisionSource, withWitness = false) {
-        const {port} = this.store;
+        const { port } = this.store;
         const path = this.path(name);
         try {
             let copied: string | undefined;
@@ -1317,7 +1320,7 @@ export class DocumentDirectory {
                     : copied?.startsWith(`content-v2:${length}:`)
                       ? copied
                       : await file.witness(length);
-                return {file, length, witness};
+                return { file, length, witness };
             } catch (error) {
                 await file.close().catch(() => undefined);
                 throw error;

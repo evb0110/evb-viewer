@@ -1,8 +1,8 @@
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
-import {yieldToBrowser} from '@app/utils/yieldToBrowser';
-import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
-import type {IOcrWord} from '@contracts/shared';
-import {readPdfPageText, type IPdfPageTextEvbLayer, type IPdfPageTextSource, type TPdfPageCropStatus} from '@pdf-core/pdfPageText';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
+import { yieldToBrowser } from '@app/utils/yieldToBrowser';
+import type { IPdfOcrPageTextVisibility } from '@contracts/pdfOcrTextVisibility';
+import type { IOcrWord } from '@contracts/shared';
+import { readPdfPageText, type IPdfPageTextEvbLayer, type IPdfPageTextSource, type TPdfPageCropStatus } from '@pdf-core/pdfPageText';
 
 interface IBrowserSearchTextPageLike extends IPdfPageTextSource {
     cleanup?(): void;
@@ -100,12 +100,12 @@ async function runVisibleSearchRead(
     if (options.signal?.aborted) {
         controller.abort(createBrowserSearchCanceledError());
     } else {
-        options.signal?.addEventListener('abort', onExternalAbort, {once: true});
+        options.signal?.addEventListener('abort', onExternalAbort, { once: true });
     }
-    options.failureSignal?.addEventListener('abort', onFailureAbort, {once: true});
+    options.failureSignal?.addEventListener('abort', onFailureAbort, { once: true });
     try {
         const adaptedPage: IPdfPageTextSource = {
-            ...(includeViewBox && page.view !== undefined ? {view: page.view} : {}),
+            ...(includeViewBox && page.view !== undefined ? { view: page.view } : {}),
             ...(typeof page.streamTextContent === 'function'
                 ? {
                       streamTextContent: (textOptions) => page.streamTextContent!(textOptions),
@@ -130,11 +130,11 @@ async function runVisibleSearchRead(
         const result = await awaitWithAbort(
             readPdfPageText(adaptedPage, {
                 purpose: 'visible-search',
-                ...(includeWordBoxes ? {includeWordBoxes: true} : {}),
-                ...(options.visibility === undefined ? {} : {visibility: options.visibility}),
-                ...(options.evbLayer === undefined ? {} : {evbLayer: options.evbLayer}),
-                ...(options.cropStatus === undefined ? {} : {cropStatus: options.cropStatus}),
-                ...(options.maxOutputBytes === undefined ? {} : {maxOutputBytes: options.maxOutputBytes}),
+                ...(includeWordBoxes ? { includeWordBoxes: true } : {}),
+                ...(options.visibility === undefined ? {} : { visibility: options.visibility }),
+                ...(options.evbLayer === undefined ? {} : { evbLayer: options.evbLayer }),
+                ...(options.cropStatus === undefined ? {} : { cropStatus: options.cropStatus }),
+                ...(options.maxOutputBytes === undefined ? {} : { maxOutputBytes: options.maxOutputBytes }),
                 signal: controller.signal,
                 yieldControl: async () => {
                     await yieldToBrowser();
@@ -152,17 +152,17 @@ async function runVisibleSearchRead(
                 };
             }
             if (result.reason === 'unsupported-text') {
-                return {text: '', textUnavailable: true};
+                return { text: '', textUnavailable: true };
             }
             throw new Error(result.message);
         }
         return {
             text: result.text,
-            ...(result.incompleteText ? {incompleteText: true} : {}),
-            ...(result.words === undefined ? {} : {words: result.words}),
-            ...(result.pageWidth === undefined ? {} : {pageWidth: result.pageWidth}),
-            ...(result.pageHeight === undefined ? {} : {pageHeight: result.pageHeight}),
-            ...(result.croppedText === undefined ? {} : {croppedText: result.croppedText}),
+            ...(result.incompleteText ? { incompleteText: true } : {}),
+            ...(result.words === undefined ? {} : { words: result.words }),
+            ...(result.pageWidth === undefined ? {} : { pageWidth: result.pageWidth }),
+            ...(result.pageHeight === undefined ? {} : { pageHeight: result.pageHeight }),
+            ...(result.croppedText === undefined ? {} : { croppedText: result.croppedText }),
         };
     } finally {
         options.signal?.removeEventListener('abort', onExternalAbort);

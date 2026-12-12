@@ -1,7 +1,7 @@
-import type {IAgentCommandCancelRequest, IAgentMcpIntegrationStatus} from '@contracts/agent';
-import type {IAgentCapability} from '@contracts/agentPlatformFeature';
-import {createIsoTimestamp} from '@contracts/timestamps';
-import type {IAssistantState, IAssistantStateRequest} from '@contracts/assistant';
+import type { IAgentCommandCancelRequest, IAgentMcpIntegrationStatus } from '@contracts/agent';
+import type { IAgentCapability } from '@contracts/agentPlatformFeature';
+import { createIsoTimestamp } from '@contracts/timestamps';
+import type { IAssistantState, IAssistantStateRequest } from '@contracts/assistant';
 
 export function createBrowserAgentMcpStatus(): IAgentMcpIntegrationStatus {
     return {
@@ -61,7 +61,7 @@ export const browserAgentCapability = {
         }),
     interruptAssistant: (_request) => Promise.resolve(createBrowserAssistantState()),
     resetAssistantChat: (_request) => Promise.resolve(createBrowserAssistantState()),
-    disposeAssistantTab: (_request) => Promise.resolve({ok: false}),
+    disposeAssistantTab: (_request) => Promise.resolve({ ok: false }),
     getAssistantInstances: () =>
         Promise.resolve({
             ok: false,

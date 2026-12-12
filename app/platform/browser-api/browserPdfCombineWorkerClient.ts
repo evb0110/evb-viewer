@@ -7,15 +7,15 @@ import type {
     TBrowserPdfCombineWorkerRequest,
     TBrowserPdfCombineWorkerRequestType,
 } from '@contracts/browserPdfCombineWorker';
-import {BROWSER_PDF_COMBINE_WORKER_RESULT_SCHEMAS, parseBrowserPdfCombineProgressMessage} from '@contracts/browserPdfCombineWorker';
-import {isAbortError} from '@contracts/isAbortError';
-import {isNativeErrorEnvelope} from '@contracts/nativeErrors';
-import {isPdfCombineOutputTooLargeError} from '@contracts/pdfCombineOutputPolicy';
-import {readWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
-import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker';
-import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
-import {settleBrowserWorkerResult} from '@app/platform/browser-api/settleBrowserWorkerResult';
-import type {IPendingBrowserWorkerRequest} from '@app/platform/browser-api/settleBrowserWorkerResult';
+import { BROWSER_PDF_COMBINE_WORKER_RESULT_SCHEMAS, parseBrowserPdfCombineProgressMessage } from '@contracts/browserPdfCombineWorker';
+import { isAbortError } from '@contracts/isAbortError';
+import { isNativeErrorEnvelope } from '@contracts/nativeErrors';
+import { isPdfCombineOutputTooLargeError } from '@contracts/pdfCombineOutputPolicy';
+import { readWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
+import { getBrowserPageOpsWorkerRequestId } from '@contracts/browserPageOpsWorker';
+import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
+import { settleBrowserWorkerResult } from '@app/platform/browser-api/settleBrowserWorkerResult';
+import type { IPendingBrowserWorkerRequest } from '@app/platform/browser-api/settleBrowserWorkerResult';
 import {
     attachBrowserWorkerFailureReceipt,
     BrowserWorkerClient,
@@ -24,13 +24,13 @@ import {
     resolveBrowserPageLanes,
     startBrowserWorkerAdmissionDeadline,
 } from '@app/platform/browser-api/browserWorkerClient';
-import {PDF_IMAGE_COMBINE_HOST_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
+import { PDF_IMAGE_COMBINE_HOST_WASM_PATH } from '@app/platform/browser/browserToolWasmPaths';
 import {
     BROWSER_WEIGHTED_LANE_UNIT_BYTES,
     BrowserWorkerLaneMemory,
     type TBrowserHeavyWorkerPriority,
 } from '@app/platform/browser-api/browserWorkerAdmission';
-import {getErrorMessage} from '@app/utils/error';
+import { getErrorMessage } from '@app/utils/error';
 import * as v from 'valibot';
 
 const BROWSER_PDF_COMBINE_WORKER_IDLE_TTL_MS = 15_000;
@@ -91,7 +91,7 @@ function reportWorkerFailure(error: Error) {
 function buildWorkerRequestWithTransfers(request: TBrowserPdfCombineWorkerRequest) {
     // File inputs are Blobs, which reach the worker by reference.
     if (request.type === 'combineImageFiles') {
-        return {request, transfer: []};
+        return { request, transfer: [] };
     }
     const transfer: Transferable[] = [];
     const transferredBuffers = new Set<ArrayBuffer>();
@@ -108,16 +108,16 @@ function buildWorkerRequestWithTransfers(request: TBrowserPdfCombineWorkerReques
         transfer.push(cloned.data.buffer);
         return cloned;
     };
-    const inputs = request.payload.inputs.map((input) => ({...cloneInput(input)}));
+    const inputs = request.payload.inputs.map((input) => ({ ...cloneInput(input) }));
     const preprocessing = request.payload.wasmImagePreprocessing;
     const wasmImagePreprocessing = preprocessing?.pageSpecs
         ? {
               ...preprocessing,
               pageSpecs: preprocessing.pageSpecs.map((spec) => ({
                   ...spec,
-                  ...(spec.image ? {image: cloneInput(spec.image)} : {}),
-                  ...(spec.background ? {background: cloneInput(spec.background)} : {}),
-                  ...(spec.mask ? {mask: cloneInput(spec.mask)} : {}),
+                  ...(spec.image ? { image: cloneInput(spec.image) } : {}),
+                  ...(spec.background ? { background: cloneInput(spec.background) } : {}),
+                  ...(spec.mask ? { mask: cloneInput(spec.mask) } : {}),
               })),
           }
         : preprocessing;
@@ -128,7 +128,7 @@ function buildWorkerRequestWithTransfers(request: TBrowserPdfCombineWorkerReques
             payload: {
                 ...request.payload,
                 inputs,
-                ...(wasmImagePreprocessing ? {wasmImagePreprocessing} : {}),
+                ...(wasmImagePreprocessing ? { wasmImagePreprocessing } : {}),
             },
         },
         transfer,
@@ -154,7 +154,7 @@ function createBrowserPdfCombineWorkerClient() {
         preloadWasmPaths: () => [PDF_IMAGE_COMBINE_HOST_WASM_PATH],
         createWorker: () => {
             try {
-                return new Worker(new URL('./browserPdfCombine.worker.ts', import.meta.url), {type: 'module'});
+                return new Worker(new URL('./browserPdfCombine.worker.ts', import.meta.url), { type: 'module' });
             } catch (error) {
                 throw reportWorkerFailure(new BrowserPdfCombineWorkerUnavailableError(getErrorMessage(error)));
             }
@@ -224,7 +224,7 @@ export async function runBrowserPdfCombineWorkerRequest<K extends TBrowserPdfCom
         id: browserPdfCombineWorkerOwner.createRequestId(),
         type,
         payload,
-        ...(options.onEngineIdentity ? {requireEngineIdentity: true} : {}),
+        ...(options.onEngineIdentity ? { requireEngineIdentity: true } : {}),
     } as IBrowserPdfCombineWorkerRequest<K>;
 
     const deadlineMs = options.timeoutMs ?? getCombineDeadlineMs(payload, signal);
@@ -280,7 +280,7 @@ function postCombineRequest<K extends TBrowserPdfCombineWorkerRequestType>(
     isAdmitted: () => boolean,
     request: IBrowserPdfCombineWorkerRequest<K>,
     signal: AbortSignal | undefined,
-    options: {onEngineIdentity?: (sha256: string) => void; onProgress?: (processed: number, total: number) => void},
+    options: { onEngineIdentity?: (sha256: string) => void; onProgress?: (processed: number, total: number) => void },
     remainingMs: number | undefined,
     createTimeoutError: () => Error,
 ) {
@@ -299,10 +299,10 @@ function postCombineRequest<K extends TBrowserPdfCombineWorkerRequestType>(
             request.id,
             {
                 requestType: type,
-                ...(options.onEngineIdentity === undefined ? {} : {onEngineIdentity: options.onEngineIdentity}),
-                ...(options.onProgress === undefined ? {} : {onProgress: options.onProgress}),
+                ...(options.onEngineIdentity === undefined ? {} : { onEngineIdentity: options.onEngineIdentity }),
+                ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
                 resolveData: (value) => {
-                    const result = v.safeParse(BROWSER_PDF_COMBINE_WORKER_RESULT_SCHEMAS[type], {data: value}, {abortEarly: true});
+                    const result = v.safeParse(BROWSER_PDF_COMBINE_WORKER_RESULT_SCHEMAS[type], { data: value }, { abortEarly: true });
                     if (!result.success) {
                         return false;
                     }
@@ -359,12 +359,12 @@ export async function combineBrowserImageFilesIntoStoreFile(
         {
             inputs,
             output,
-            ...(options.imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints: options.imagePageWidthPoints}),
+            ...(options.imagePageWidthPoints === undefined ? {} : { imagePageWidthPoints: options.imagePageWidthPoints }),
         },
         options.signal,
         {
-            ...(options.onProgress === undefined ? {} : {onProgress: options.onProgress}),
-            ...(options.timeoutMs === undefined ? {} : {timeoutMs: options.timeoutMs}),
+            ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
+            ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
         },
     );
     return result.data;

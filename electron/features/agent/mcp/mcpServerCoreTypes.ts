@@ -1,5 +1,5 @@
-import type {IAgentWorkspaceSnapshot, TAgentCommand} from '@contracts/agent';
-import type {TTabId} from '@contracts/windowTabs';
+import type { IAgentWorkspaceSnapshot, TAgentCommand } from '@contracts/agent';
+import type { TTabId } from '@contracts/windowTabs';
 import type {
     IAgentDocumentPageReadOptions,
     IAgentDocumentSearchOptions,

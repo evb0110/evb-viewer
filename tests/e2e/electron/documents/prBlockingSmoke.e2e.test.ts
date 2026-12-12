@@ -1,14 +1,14 @@
-import {afterAll, describe, expect, it} from 'vitest';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import type {TDocumentRef} from '@contracts/documentRef';
+import { afterAll, describe, expect, it } from 'vitest';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import type { TDocumentRef } from '@contracts/documentRef';
 import {
     cleanupRunFixtures,
     createLargeScannedFixturePdf,
     createMultiPageTextFixturePdf,
     readPdfPageSnapshots,
 } from '@tests/e2e/electron/helpers/fixtures';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {getActiveWorkspaceWorkingCopyPath, readDocumentBytes} from '@tests/e2e/electron/helpers/electronApiHelpers';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { getActiveWorkspaceWorkingCopyPath, readDocumentBytes } from '@tests/e2e/electron/helpers/electronApiHelpers';
 import {
     openPdfInApp,
     waitForActiveDocumentSource,
@@ -21,12 +21,12 @@ import {
     requireWorkspaceCommand,
     waitForWorkspaceToolbarSnapshot,
 } from '@tests/e2e/electron/helpers/workspaceExpose';
-import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
-import {disablePdfDiagnosticSession, enablePdfDiagnosticSession} from '@tests/e2e/electron/helpers/pdfDiagnosticSession';
-import {installCommittedSurfaceSampler, stopCommittedSurfaceSampler} from '@tests/e2e/electron/helpers/viewerCommittedSurfaceContract';
-import {findMissingVisualFrames} from '@tests/e2e/electron/helpers/viewerVirtualizationContract';
-import {resolveClockwiseRotationDelta} from '@tests/e2e/electron/helpers/resolveClockwiseRotationDelta';
+import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
+import { disablePdfDiagnosticSession, enablePdfDiagnosticSession } from '@tests/e2e/electron/helpers/pdfDiagnosticSession';
+import { installCommittedSurfaceSampler, stopCommittedSurfaceSampler } from '@tests/e2e/electron/helpers/viewerCommittedSurfaceContract';
+import { findMissingVisualFrames } from '@tests/e2e/electron/helpers/viewerVirtualizationContract';
+import { resolveClockwiseRotationDelta } from '@tests/e2e/electron/helpers/resolveClockwiseRotationDelta';
 
 const PR_BLOCKING_SMOKE_TIMEOUT_MS = 90_000;
 
@@ -42,7 +42,7 @@ interface IPdfRenderTraceReaderWindow extends Window {
 }
 
 async function startPdfRenderTrace(page: Parameters<typeof installCommittedSurfaceSampler>[0]) {
-    await enablePdfDiagnosticSession(page, {render: true});
+    await enablePdfDiagnosticSession(page, { render: true });
 }
 
 async function stopPdfRenderTrace(page: Parameters<typeof installCommittedSurfaceSampler>[0]) {
@@ -164,10 +164,12 @@ async function runPdfDiagnosticStage<T>(
             error instanceof AggregateError
                 ? error.errors.map((containedError, index) => `; contained ${String(index + 1)}: ${String(containedError)}`).join('')
                 : '';
-        const diagnostics = await collectPdfStageDiagnostics(page).catch((diagnosticError) => ({diagnosticError: String(diagnosticError)}));
+        const diagnostics = await collectPdfStageDiagnostics(page).catch((diagnosticError) => ({
+            diagnosticError: String(diagnosticError),
+        }));
         throw new Error(
             `[pdf-stage:failed] ${stage} at ${failedAt}: ${String(error)}${containedErrors}; diagnostics=${JSON.stringify(diagnostics)}`,
-            {cause: error},
+            { cause: error },
         );
     }
 }
@@ -208,7 +210,7 @@ async function waitForVisuallyPresentedPdfPage(page: Parameters<typeof installCo
             );
             return topmost?.closest('.page_container') === target;
         },
-        {timeout: PR_BLOCKING_SMOKE_TIMEOUT_MS},
+        { timeout: PR_BLOCKING_SMOKE_TIMEOUT_MS },
         pageNumber,
     );
 }
@@ -281,7 +283,7 @@ describe('Electron E2E - PR Blocking Smoke', () => {
                     currentPage: 1,
                     minTotalPages: 3,
                 },
-                {timeoutMs: PR_BLOCKING_SMOKE_TIMEOUT_MS},
+                { timeoutMs: PR_BLOCKING_SMOKE_TIMEOUT_MS },
             ),
         );
 
@@ -323,7 +325,7 @@ describe('Electron E2E - PR Blocking Smoke', () => {
                             !toolbar.isPageOperationInProgress,
                         );
                     },
-                    {timeout: PR_BLOCKING_SMOKE_TIMEOUT_MS},
+                    { timeout: PR_BLOCKING_SMOKE_TIMEOUT_MS },
                     surfaceRevisionBeforeRotation,
                 ),
             );
@@ -347,13 +349,13 @@ describe('Electron E2E - PR Blocking Smoke', () => {
             requireWorkspaceCommand(session.page, 'handleActualSize'),
         );
         await runPdfDiagnosticStage(session.page, 'rotation:wait-actual-size', () =>
-            waitForWorkspaceToolbarSnapshot(session.page, {zoomMode: 'custom'}, {timeoutMs: PR_BLOCKING_SMOKE_TIMEOUT_MS}),
+            waitForWorkspaceToolbarSnapshot(session.page, { zoomMode: 'custom' }, { timeoutMs: PR_BLOCKING_SMOKE_TIMEOUT_MS }),
         );
         expect((await getWorkspaceToolbarSnapshot(session.page))?.zoomMode).toBe('custom');
 
         await installCommittedSurfaceSampler(session.page);
         await startPdfRenderTrace(session.page);
-        let navigationSurfaceTrace: Awaited<ReturnType<typeof stopCommittedSurfaceSampler>> = {frames: []};
+        let navigationSurfaceTrace: Awaited<ReturnType<typeof stopCommittedSurfaceSampler>> = { frames: [] };
         let navigationRenderTrace: IPdfRenderTraceEntrySnapshot[] = [];
         try {
             await runPdfDiagnosticStage(session.page, 'rotation:navigate-next', () =>
@@ -364,7 +366,7 @@ describe('Electron E2E - PR Blocking Smoke', () => {
                 requireWorkspaceCommand(session.page, 'handleFitWidth'),
             );
             await runPdfDiagnosticStage(session.page, 'rotation:wait-fit-width', () =>
-                waitForWorkspaceToolbarSnapshot(session.page, {zoomMode: 'fit-width'}, {timeoutMs: PR_BLOCKING_SMOKE_TIMEOUT_MS}),
+                waitForWorkspaceToolbarSnapshot(session.page, { zoomMode: 'fit-width' }, { timeoutMs: PR_BLOCKING_SMOKE_TIMEOUT_MS }),
             );
 
             await runPdfDiagnosticStage(session.page, 'rotation:wait-page-2-snapshot', () =>
@@ -375,7 +377,7 @@ describe('Electron E2E - PR Blocking Smoke', () => {
                         currentPage: 2,
                         minTotalPages: 3,
                     },
-                    {timeoutMs: PR_BLOCKING_SMOKE_TIMEOUT_MS},
+                    { timeoutMs: PR_BLOCKING_SMOKE_TIMEOUT_MS },
                 ),
             );
             await runPdfDiagnosticStage(session.page, 'rotation:wait-page-2-visual', () =>
@@ -420,10 +422,10 @@ describe('Electron E2E - PR Blocking Smoke', () => {
             await waitForFunctionInPage(
                 session.page,
                 () => (window as IE2EWindow).__evbTestApi?.getActiveToolbarSnapshot?.()?.zoomMode === 'fit-height',
-                {timeout: PR_BLOCKING_SMOKE_TIMEOUT_MS},
+                { timeout: PR_BLOCKING_SMOKE_TIMEOUT_MS },
             );
             await requireWorkspaceCommand(session.page, 'handleToggleSidebar');
-            await waitForWorkspaceToolbarSnapshot(session.page, {showSidebar: true}, {timeoutMs: PR_BLOCKING_SMOKE_TIMEOUT_MS});
+            await waitForWorkspaceToolbarSnapshot(session.page, { showSidebar: true }, { timeoutMs: PR_BLOCKING_SMOKE_TIMEOUT_MS });
             await clickAsUser(session.page, '.tab-list .tab.is-active .tab-close');
             await waitForFunctionInPage(
                 session.page,
@@ -431,7 +433,7 @@ describe('Electron E2E - PR Blocking Smoke', () => {
                     Array.from(document.querySelectorAll<HTMLElement>('.recent-row--data:not(.recent-row--skeleton)')).some(
                         (row) => row.dataset.recentOpenActionable === 'true' && row.dataset.recentSource === targetSourcePath,
                     ),
-                {timeout: PR_BLOCKING_SMOKE_TIMEOUT_MS},
+                { timeout: PR_BLOCKING_SMOKE_TIMEOUT_MS },
                 fixturePath,
             );
             await clickFoundAsUser(
@@ -442,12 +444,12 @@ describe('Electron E2E - PR Blocking Smoke', () => {
                             candidate.dataset.recentOpenActionable === 'true' && candidate.dataset.recentSource === targetSourcePath,
                     ),
                 fixturePath,
-                {description: `recent row for ${fixturePath}`},
+                { description: `recent row for ${fixturePath}` },
             );
             await waitForActiveDocumentSource(session.page, fixturePath, PR_BLOCKING_SMOKE_TIMEOUT_MS);
             await waitForWorkspaceHistorySettled(session.page, PR_BLOCKING_SMOKE_TIMEOUT_MS);
             await waitForPdfLoaded(session.page, PR_BLOCKING_SMOKE_TIMEOUT_MS);
-            await waitForWorkspaceToolbarSnapshot(session.page, {showSidebar: false}, {timeoutMs: PR_BLOCKING_SMOKE_TIMEOUT_MS});
+            await waitForWorkspaceToolbarSnapshot(session.page, { showSidebar: false }, { timeoutMs: PR_BLOCKING_SMOKE_TIMEOUT_MS });
             // Restoration is off by default; reopening starts at page 1 with
             // the default zoom and a closed sidebar.
             const reopenedView = await getWorkspaceToolbarSnapshot(session.page);

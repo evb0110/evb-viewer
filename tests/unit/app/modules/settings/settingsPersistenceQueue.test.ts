@@ -1,7 +1,7 @@
-import {describe, expect, it, vi} from 'vitest';
-import {DEFAULT_SETTINGS, type TSettingsSavePatch} from '@contracts/settings';
-import type {ISettingsData} from '@contracts/shared';
-import {buildSettingsPatch, createSettingsPersistenceQueue} from '@app/composables/settingsPersistenceQueue';
+import { describe, expect, it, vi } from 'vitest';
+import { DEFAULT_SETTINGS, type TSettingsSavePatch } from '@contracts/settings';
+import type { ISettingsData } from '@contracts/shared';
+import { buildSettingsPatch, createSettingsPersistenceQueue } from '@app/composables/settingsPersistenceQueue';
 
 function createSettings(overrides: Partial<ISettingsData> = {}) {
     return {
@@ -35,7 +35,7 @@ describe('settingsPersistenceQueue', () => {
             theme: 'light',
         });
 
-        expect(buildSettingsPatch(previousSettings, nextSettings)).toEqual({locale: 'fr'});
+        expect(buildSettingsPatch(previousSettings, nextSettings)).toEqual({ locale: 'fr' });
     });
 
     it('never includes settings owned by updater and MCP flows', () => {
@@ -98,11 +98,11 @@ describe('settingsPersistenceQueue', () => {
                 theme: 'light',
             }),
         );
-        expect(savePatch).toHaveBeenNthCalledWith(2, {theme: 'dark'});
+        expect(savePatch).toHaveBeenNthCalledWith(2, { theme: 'dark' });
     });
 
     it('reports a failed save without scheduling a retry', async () => {
-        const snapshot = createSettings({locale: 'fr'});
+        const snapshot = createSettings({ locale: 'fr' });
         const saveError = new Error('temporary failure');
         const statusChanges: Array<{
             status: string;
@@ -119,7 +119,7 @@ describe('settingsPersistenceQueue', () => {
             onStatusChanged(status, error) {
                 statusChanges.push({
                     status,
-                    ...(error ? {error} : {}),
+                    ...(error ? { error } : {}),
                 });
             },
         });
@@ -127,7 +127,7 @@ describe('settingsPersistenceQueue', () => {
         await expect(queue.save()).resolves.toBe(false);
 
         expect(statusChanges).toEqual([
-            {status: 'saving'},
+            { status: 'saving' },
             {
                 status: 'failed',
                 error: saveError,

@@ -1,12 +1,12 @@
-import {EventEmitter, once} from 'node:events';
-import {readFileSync, renameSync} from 'node:fs';
-import {Worker} from 'node:worker_threads';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
-import {loadVerifiedWasmModule} from '@node-runtime/verifiedWasmLoader';
-import {WasmJobCollector, wasmJobTelemetryRing} from '@wasm-runtime/wasmJobTelemetry';
-import type {IPdfSearchPagesSpoolRange, TPdfSearchWorkerDirectCommand} from '@electron/features/search/pdfSearchWorkerOps';
-import type {IDesktopEngineLane, IDesktopEngineLaneReadyInfo} from '@electron/utils/desktopEngineHostClient';
-import type {IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEngineHostProtocol';
+import { EventEmitter, once } from 'node:events';
+import { readFileSync, renameSync } from 'node:fs';
+import { Worker } from 'node:worker_threads';
+import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
+import { loadVerifiedWasmModule } from '@node-runtime/verifiedWasmLoader';
+import { WasmJobCollector, wasmJobTelemetryRing } from '@wasm-runtime/wasmJobTelemetry';
+import type { IPdfSearchPagesSpoolRange, TPdfSearchWorkerDirectCommand } from '@electron/features/search/pdfSearchWorkerOps';
+import type { IDesktopEngineLane, IDesktopEngineLaneReadyInfo } from '@electron/utils/desktopEngineHostClient';
+import type { IDesktopEngineLaneStartDescriptor } from '@electron/utils/desktopEngineHostProtocol';
 import {
     mkdtemp,
     readFile,
@@ -21,7 +21,7 @@ import {
     PDFString,
     StandardFonts,
 } from 'pdf-lib';
-import {tmpdir} from 'node:os';
+import { tmpdir } from 'node:os';
 import {
     join,
     resolve,
@@ -44,7 +44,7 @@ import {
     createPdfSearchWasmRunner,
     loadPdfSearchWasmModule,
 } from '@electron/features/search/pdfSearchWasmRunner';
-import {executePdfSearchWorkerCommand} from '@electron/features/search/pdfSearchWorkerOps';
+import { executePdfSearchWorkerCommand } from '@electron/features/search/pdfSearchWorkerOps';
 import * as pdfSearchWorkerClient from '@electron/features/search/pdfSearchWorkerClient';
 import {
     runPdfSearchWorkerCommand,
@@ -58,14 +58,14 @@ import {
     type ISearchIndexedDocument,
     type IProvisionalSearchMatches,
 } from '@electron/features/search/searchIndex';
-import {pdfSearchDocument} from '@electron/features/search/main/ipc';
-import {readPdfPageTexts, setPdfTextLaneFactoryForTests, streamPdfPageTexts} from '@electron/features/search/pdfPageTexts';
-import {readDocumentTextSnapshot} from '@electron/features/ocr/main/documentText';
-import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import {buildPdfWithUnsupportedText, EXPECTED_PARTIAL_PDF_TEXT} from '@tests/helpers/pdfWithUnsupportedText';
-import {getAppTempDir} from '@electron/utils/appTempDir';
+import { pdfSearchDocument } from '@electron/features/search/main/ipc';
+import { readPdfPageTexts, setPdfTextLaneFactoryForTests, streamPdfPageTexts } from '@electron/features/search/pdfPageTexts';
+import { readDocumentTextSnapshot } from '@electron/features/ocr/main/documentText';
+import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import { buildPdfWithUnsupportedText, EXPECTED_PARTIAL_PDF_TEXT } from '@tests/helpers/pdfWithUnsupportedText';
+import { getAppTempDir } from '@electron/utils/appTempDir';
 
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
 
@@ -85,26 +85,26 @@ import {
     type IDocumentStore,
     type IPublicationPort,
 } from '@document-store/documentDirectory';
-import {createNodeStorePort} from '@document-store/nodeStorePort';
-import {hasPreservedDocumentTextIdentity} from '@electron/features/documents/main/registerDocumentRevisionInvalidationEffects';
+import { createNodeStorePort } from '@document-store/nodeStorePort';
+import { hasPreservedDocumentTextIdentity } from '@electron/features/documents/main/registerDocumentRevisionInvalidationEffects';
 import {
     openDocumentFromFile,
     runWithWorkingCopyReadBacking,
     setDocumentStoreRootForTests,
 } from '@electron/file-access/documentStore';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {createEpochMs} from '@contracts/timestamps';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { createEpochMs } from '@contracts/timestamps';
 import {
     inspectPdfPageTextVisibility,
     openPdfPageTextVisibilitySession,
 } from '@electron/pdf/inspectPdfPageTextVisibility';
-import {runNativeToolCommand} from '@electron/native-tools/runNativeToolCommand';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
+import { runNativeToolCommand } from '@electron/native-tools/runNativeToolCommand';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
 import * as workerTasks from '@electron/utils/workerTask';
-import {findPdfSearchMatches} from '@pdf-core/pdfSearchAlgorithms';
-import {mainJobBroker} from '@electron/resources/jobBroker';
+import { findPdfSearchMatches } from '@pdf-core/pdfSearchAlgorithms';
+import { mainJobBroker } from '@electron/resources/jobBroker';
 
 /** Every broker admission slot is free: no native command leases remain active or queued. */
 function expectNativeCommandSlotsFree() {
@@ -153,7 +153,7 @@ function createBundledWorkerLane(start: IDesktopEngineLaneStartDescriptor): IDes
               expectedSha256: start.wasm.expectedSha256,
               expectedFileIdentity: start.wasm.expectedFileIdentity,
               cache: start.wasm.cache ?? true,
-          }).then(({module}) => ({...(start.workerData ?? {}), wasmModule: module}))
+          }).then(({ module }) => ({ ...(start.workerData ?? {}), wasmModule: module }))
         : Promise.resolve(start.workerData ?? {});
 
     void startup.then(
@@ -164,7 +164,7 @@ function createBundledWorkerLane(start: IDesktopEngineLaneStartDescriptor): IDes
             }
             worker = new Worker(workerPath, {
                 workerData,
-                ...(start.resourceLimits !== undefined ? {resourceLimits: start.resourceLimits} : {}),
+                ...(start.resourceLimits !== undefined ? { resourceLimits: start.resourceLimits } : {}),
             });
             worker.on('message', (payload: unknown) => emitter.emit('message', payload, {}));
             worker.on('error', (error: Error) => fail(error));
@@ -236,34 +236,34 @@ describe('evb-pdf-search.wasm unified desktop worker', () => {
         const directory = await mkdtemp(join(tmpdir(), 'evb-search-telemetry-'));
         const indexPath = join(directory, 'private.idx');
         const wasmModule = await loadPdfSearchWasmModule();
-        const worker = new Worker(resolve('dist-electron', WORKER_BUNDLES_BY_ID['pdf-search'].fileName), {workerData: {wasmModule}});
+        const worker = new Worker(resolve('dist-electron', WORKER_BUNDLES_BY_ID['pdf-search'].fileName), { workerData: { wasmModule } });
         const documentRevision = 'rev-1';
         let id = 0;
         async function run(command: TPdfSearchWorkerDirectCommand) {
             const response = once(worker, 'message');
-            worker.postMessage({id: ++id, command});
+            worker.postMessage({ id: ++id, command });
             const [reply] = await response;
             expect(reply).toHaveProperty('id', id);
             return reply;
         }
-        const statCommand = {op: 'stat', indexPath, documentRevision} as const;
+        const statCommand = { op: 'stat', indexPath, documentRevision } as const;
         try {
-            const error = await run({...statCommand, indexPath: directory});
+            const error = await run({ ...statCommand, indexPath: directory });
             expect(error).toMatchObject({
                 ok: false, nativeErrorCode: 'io', scope: 'search', generation: 0, peakLinearBytes: 0, retainedLinearBytes: 0,
-                telemetry: {phases: {instantiateMs: null, executeMs: expect.any(Number)}},
+                telemetry: { phases: { instantiateMs: null, executeMs: expect.any(Number) } },
             });
             const indexed = await run({
                 ...statCommand, op: 'index', maxPageTextBytes: 1024, maxTotalTextBytes: 1024,
-                pagesBuffer: encodePdfSearchPagesPayload([{pageNumber: 1, text: 'PW02b desktop search'}]),
+                pagesBuffer: encodePdfSearchPagesPayload([{ pageNumber: 1, text: 'PW02b desktop search' }]),
             });
             const indexBytes = (await readFile(indexPath)).byteLength;
             expect(indexed).toMatchObject({
                 ok: true, scope: 'search', generation: 1, peakLinearBytes: expect.any(Number), retainedLinearBytes: expect.any(Number),
-                data: {pageCount: 1, pagesWritten: 1},
+                data: { pageCount: 1, pagesWritten: 1 },
                 telemetry: {
-                    phases: {instantiateMs: expect.any(Number), executeMs: expect.any(Number)},
-                    io: {hostReadCalls: 0, hostWriteCalls: 1, hostWriteBytes: indexBytes, physicalWriteBytes: indexBytes},
+                    phases: { instantiateMs: expect.any(Number), executeMs: expect.any(Number) },
+                    io: { hostReadCalls: 0, hostWriteCalls: 1, hostWriteBytes: indexBytes, physicalWriteBytes: indexBytes },
                 },
             });
             expect(indexed.peakLinearBytes).toBeGreaterThan(0);
@@ -274,16 +274,16 @@ describe('evb-pdf-search.wasm unified desktop worker', () => {
             const cached = await run(statCommand);
             expect(cached).toMatchObject({
                 ok: true, generation: 1,
-                telemetry: {phases: {instantiateMs: null}, io: {hostReadCalls: 0, physicalReadCalls: 0, hostWriteCalls: 0}},
+                telemetry: { phases: { instantiateMs: null }, io: { hostReadCalls: 0, physicalReadCalls: 0, hostWriteCalls: 0 } },
             });
             expect(cached.retainedLinearBytes).toBeGreaterThan(0);
             expect(cached.peakLinearBytes).toBeGreaterThanOrEqual(indexed.retainedLinearBytes);
 
-            worker.postMessage({control: 'evict', indexPath});
+            worker.postMessage({ control: 'evict', indexPath });
             const reloaded = await run(statCommand);
             expect(reloaded).toMatchObject({
                 ok: true, generation: 1, data: cached.data,
-                telemetry: {io: {hostReadCalls: 1, hostReadBytes: indexBytes, physicalReadBytes: indexBytes, hostWriteCalls: 0}},
+                telemetry: { io: { hostReadCalls: 1, hostReadBytes: indexBytes, physicalReadBytes: indexBytes, hostWriteCalls: 0 } },
             });
 
             await shutdownPdfSearchWorkers();
@@ -296,32 +296,32 @@ describe('evb-pdf-search.wasm unified desktop worker', () => {
                     queueMs: expect.any(Number), downloadMs: null, compileReadyMs: expect.any(Number),
                     instantiateMs: expect.any(Number), executeMs: expect.any(Number), releaseMs: expect.any(Number),
                 },
-                io: {hostReadCalls: 1, hostReadBytes: indexBytes},
+                io: { hostReadCalls: 1, hostReadBytes: indexBytes },
             });
             expect(JSON.stringify(record)).not.toContain('private');
         } finally {
             await Promise.all([worker.terminate(), shutdownPdfSearchWorkers()]);
-            await rm(directory, {recursive: true, force: true});
+            await rm(directory, { recursive: true, force: true });
         }
     });
 
     it('keeps the Search request peak on high-water disposal and advances the next binding', async () => {
-        const runner = createPdfSearchWasmRunner(await loadPdfSearchWasmModule(), {highWaterBytes: 1});
+        const runner = createPdfSearchWasmRunner(await loadPdfSearchWasmModule(), { highWaterBytes: 1 });
         const command = {
             op: 'searchPages', documentRevision: 'rev-1', query: 'hit', limit: 5, contextChars: 10,
             matchCase: true, wholeWord: false, useRegex: false,
-            pagesBuffer: encodePdfSearchPagesPayload([{pageNumber: 1, text: 'hit'}]),
+            pagesBuffer: encodePdfSearchPagesPayload([{ pageNumber: 1, text: 'hit' }]),
         } as const;
         for (const generation of [1, 2]) {
             const telemetry = new WasmJobCollector();
             runner.beginRequest(telemetry);
-            expect(await executePdfSearchWorkerCommand(runner, command, {telemetry})).toMatchObject({
-                results: [{pageNumber: 1}],
+            expect(await executePdfSearchWorkerCommand(runner, command, { telemetry })).toMatchObject({
+                results: [{ pageNumber: 1 }],
             });
             const sample = runner.finishRequest();
-            expect(sample).toMatchObject({scope: 'search', generation, retainedLinearBytes: 0});
+            expect(sample).toMatchObject({ scope: 'search', generation, retainedLinearBytes: 0 });
             expect(sample.peakLinearBytes).toBeGreaterThan(65536);
-            expect(telemetry.summary()).toMatchObject({phases: {instantiateMs: expect.any(Number)}, io: {hostReadCalls: 0}});
+            expect(telemetry.summary()).toMatchObject({ phases: { instantiateMs: expect.any(Number) }, io: { hostReadCalls: 0 } });
         }
     });
 
@@ -359,14 +359,14 @@ describe('evb-pdf-search.wasm unified desktop worker', () => {
             matchIndex: 0,
             startOffset: blank.length + 1,
             endOffset: blank.length + 8,
-            excerpt: expect.objectContaining({match: ' needle'}),
+            excerpt: expect.objectContaining({ match: ' needle' }),
         })]);
         // A space in the query matches the line break; offsets count UTF-16 units.
         expect((await search('café résumé')).results).toEqual([expect.objectContaining({
             pageNumber: 2,
             startOffset: 9,
             endOffset: 20,
-            excerpt: expect.objectContaining({match: 'café\nrésumé'}),
+            excerpt: expect.objectContaining({ match: 'café\nrésumé' }),
         })]);
         expectNativeCommandSlotsFree();
     });
@@ -433,7 +433,7 @@ describe('evb-pdf-search.wasm unified desktop worker', () => {
             expect(exact.results).toHaveLength(1);
             expect(exact.results[0]).toMatchObject({
                 pageNumber: 1,
-                excerpt: expect.objectContaining({match: 'Needle'}),
+                excerpt: expect.objectContaining({ match: 'Needle' }),
             });
 
             const wholeWord = await runPdfSearchWorkerCommand({
@@ -467,7 +467,7 @@ describe('evb-pdf-search.wasm unified desktop worker', () => {
             expect(regexUnicodeNormalized.results).toHaveLength(1);
             expect(regexUnicodeNormalized.results[0]).toMatchObject({
                 pageNumber: 1,
-                excerpt: expect.objectContaining({match: 'Café naïve'}),
+                excerpt: expect.objectContaining({ match: 'Café naïve' }),
             });
 
             const stale = await runPdfSearchWorkerCommand({
@@ -475,7 +475,7 @@ describe('evb-pdf-search.wasm unified desktop worker', () => {
                 indexPath,
                 documentRevision: 'rev-2',
             });
-            expect(stale).toEqual({stale: true});
+            expect(stale).toEqual({ stale: true });
         } finally {
             await rm(directory, {
                 recursive: true,
@@ -531,7 +531,7 @@ describe('evb-pdf-search.wasm unified desktop worker', () => {
             expect(recovered.results).toHaveLength(1);
             expectNativeCommandSlotsFree();
         } finally {
-            await rm(spoolDir, {recursive: true, force: true});
+            await rm(spoolDir, { recursive: true, force: true });
         }
     });
 });
@@ -543,7 +543,7 @@ describe('native PDF search integration', () => {
     ] as const)('discards a staged worker batch and propagates failure or cancellation without publishing partial pages: %s', async (outcome) => {
         const pdfPath = resolve('tests/fixtures/electron/semtext/search.pdf');
         const baselinePages = [];
-        for await (const page of streamPdfPageTexts(pdfPath, {visiblePageOnly: true})) {baselinePages.push(page);}
+        for await (const page of streamPdfPageTexts(pdfPath, { visiblePageOnly: true })) {baselinePages.push(page);}
         expect(baselinePages).toHaveLength(2);
         const matches = baselinePages.flatMap(page => findPdfSearchMatches(page.text, '123 עולם abc')
             .map(match => ({
@@ -551,8 +551,8 @@ describe('native PDF search integration', () => {
                 text: page.text.slice(match.startOffset, match.endOffset),
             })));
         expect(matches).toEqual([
-            {pageNumber: 1, text: '123 עולם abc'},
-            {pageNumber: 2, text: '123 עולם abc'},
+            { pageNumber: 1, text: '123 עולם abc' },
+            { pageNumber: 2, text: '123 עולם abc' },
         ]);
 
         const worker = vi.spyOn(workerTasks, 'runResultWorkerTask');
@@ -651,7 +651,7 @@ describe('native PDF search integration', () => {
                         font,
                     });
                 }
-                return Buffer.from(await doc.save({useObjectStreams: false}));
+                return Buffer.from(await doc.save({ useObjectStreams: false }));
             };
             const rawWithText = await makeTwoPagePdf(true, 10);
             const rawBlank = await makeTwoPagePdf(false, 10);
@@ -704,7 +704,7 @@ describe('native PDF search integration', () => {
         const tempDir = await mkdtemp(join(tmpdir(), 'evb-provisional-inc-'));
         const indexPath = join(tempDir, 'provisional.evb-search-index');
         const scannedPageNumbersPerCall: number[][] = [];
-        const scannedSpoolRanges: Array<{offset: number; length: number}> = [];
+        const scannedSpoolRanges: Array<{ offset: number; length: number }> = [];
         const decodeSpoolRangePages = (spool: IPdfSearchPagesSpoolRange) => {
             const file = readFileSync(spool.path);
             const buf = new Uint8Array(file.buffer, file.byteOffset + spool.offset, spool.length);
@@ -722,7 +722,7 @@ describe('native PDF search integration', () => {
         const originalRunPdfSearchWorkerCommand = pdfSearchWorkerClient.runPdfSearchWorkerCommand;
         const workerSpy = vi.spyOn(pdfSearchWorkerClient, 'runPdfSearchWorkerCommand').mockImplementation((command, signal, options) => {
             if (command.op === 'searchPages') {
-                scannedSpoolRanges.push({offset: command.pagesSpool.offset, length: command.pagesSpool.length});
+                scannedSpoolRanges.push({ offset: command.pagesSpool.offset, length: command.pagesSpool.length });
                 scannedPageNumbersPerCall.push(decodeSpoolRangePages(command.pagesSpool));
             }
             return originalRunPdfSearchWorkerCommand(command, signal, options);
@@ -744,12 +744,12 @@ describe('native PDF search integration', () => {
                         for (let i = 0; i < texts.length; i += 1) {
                             await pageGates[i]!.promise;
                             onProgress(i + 1);
-                            yield {pageNumber: i + 1, text: texts[i]!};
+                            yield { pageNumber: i + 1, text: texts[i]! };
                         }
                     },
                 },
                 'needle',
-                {matchCase: false, wholeWord: false, useRegex: false, limit: 2},
+                { matchCase: false, wholeWord: false, useRegex: false, limit: 2 },
                 {
                     onProvisionalMatches(matches) {
                         provisionalUpdates.push(matches);
@@ -762,7 +762,7 @@ describe('native PDF search integration', () => {
             await vi.waitFor(() => expect(provisionalUpdates).toHaveLength(1));
             expect(provisionalUpdates[0]).toMatchObject({
                 truncated: false,
-                results: [expect.objectContaining({pageNumber: 1, matchIndex: 0})],
+                results: [expect.objectContaining({ pageNumber: 1, matchIndex: 0 })],
             });
 
             // Release page 2 -> provisional scan scans page 2 only (reaches limit=2, not yet truncated).
@@ -771,8 +771,8 @@ describe('native PDF search integration', () => {
             expect(provisionalUpdates[1]).toMatchObject({
                 truncated: false,
                 results: [
-                    expect.objectContaining({pageNumber: 1, matchIndex: 0}),
-                    expect.objectContaining({pageNumber: 2, matchIndex: 1}),
+                    expect.objectContaining({ pageNumber: 1, matchIndex: 0 }),
+                    expect.objectContaining({ pageNumber: 2, matchIndex: 1 }),
                 ],
             });
 
@@ -782,8 +782,8 @@ describe('native PDF search integration', () => {
             expect(provisionalUpdates[2]).toMatchObject({
                 truncated: true,
                 results: [
-                    expect.objectContaining({pageNumber: 1, matchIndex: 0}),
-                    expect.objectContaining({pageNumber: 2, matchIndex: 1}),
+                    expect.objectContaining({ pageNumber: 1, matchIndex: 0 }),
+                    expect.objectContaining({ pageNumber: 2, matchIndex: 1 }),
                 ],
             });
 
@@ -791,9 +791,9 @@ describe('native PDF search integration', () => {
             pageGates[3]!.resolve();
             const finalResponse = await searchPromise;
             expect(finalResponse.truncated).toBe(true);
-            expect(finalResponse.results.map((hit) => ({page: hit.pageNumber, index: hit.matchIndex}))).toEqual([
-                {page: 1, index: 0},
-                {page: 2, index: 1},
+            expect(finalResponse.results.map((hit) => ({ page: hit.pageNumber, index: hit.matchIndex }))).toEqual([
+                { page: 1, index: 0 },
+                { page: 2, index: 1 },
             ]);
 
             // Every provisional searchPages call received strictly disjoint, contiguous spool byte ranges.
@@ -804,7 +804,7 @@ describe('native PDF search integration', () => {
             expect(scannedSpoolRanges[2]!.offset).toBe(scannedSpoolRanges[1]!.offset + scannedSpoolRanges[1]!.length);
         } finally {
             workerSpy.mockRestore();
-            await rm(tempDir, {recursive: true, force: true});
+            await rm(tempDir, { recursive: true, force: true });
         }
     });
 
@@ -817,24 +817,24 @@ describe('native PDF search integration', () => {
                 const p1 = doc.addPage([400, 260]);
                 // Non-square page with CropBox [0, 0, 200, 260] and hidden text at x=250 so CropBox & rotation geometry matter.
                 p1.setCropBox(0, 0, 200, 260);
-                p1.drawText('VisibleAlpha', {x: 20, y: 180, size: 14, font});
-                p1.drawText('CroppedHidden', {x: 250, y: 180, size: 14, font});
+                p1.drawText('VisibleAlpha', { x: 20, y: 180, size: 14, font });
+                p1.drawText('CroppedHidden', { x: 250, y: 180, size: 14, font });
                 const p2 = doc.addPage([400, 260]);
-                p2.drawText('SecondPageBeta', {x: 20, y: 180, size: 14, font});
+                p2.drawText('SecondPageBeta', { x: 20, y: 180, size: 14, font });
                 return doc;
             };
 
             const extractUtf8Bytes = async (pdfPath: string) => {
-                const pages: Array<{pageNumber: number; text: string}> = [];
-                for await (const page of streamPdfPageTexts(pdfPath, {visiblePageOnly: true})) {
-                    pages.push({pageNumber: page.pageNumber, text: page.text});
+                const pages: Array<{ pageNumber: number; text: string }> = [];
+                for await (const page of streamPdfPageTexts(pdfPath, { visiblePageOnly: true })) {
+                    pages.push({ pageNumber: page.pageNumber, text: page.text });
                 }
                 return Buffer.from(JSON.stringify(pages), 'utf8');
             };
 
             const readPageOneGeometry = async (pdfPath: string) => {
                 const oraclePdfinfo = resolveExternalPdfOracle('pdfinfo');
-                const {stdout} = await runNativeToolCommand(oraclePdfinfo, ['-box', '-f', '1', '-l', '1', pdfPath], {
+                const { stdout } = await runNativeToolCommand(oraclePdfinfo, ['-box', '-f', '1', '-l', '1', pdfPath], {
                     commandLabel: 'pdfinfo(lineage geometry)',
                 });
                 const sizeMatch = /^Page\s+1\s+size:\s+(\d+(?:\.\d+)?)\s+x\s+(\d+(?:\.\d+)?)/mu.exec(stdout);
@@ -857,7 +857,7 @@ describe('native PDF search integration', () => {
             const baseGeometry = await readPageOneGeometry(basePdfPath);
             expect(baseExtracted.toString('utf8')).toContain('VisibleAlpha');
             expect(baseExtracted.toString('utf8')).not.toContain('CroppedHidden');
-            expect(baseGeometry).toEqual({rot: 0, renderedWidth: 200, renderedHeight: 260});
+            expect(baseGeometry).toEqual({ rot: 0, renderedWidth: 200, renderedHeight: 260 });
 
             // 1. Metadata-only edit: extracted UTF-8 bytes and page geometry are 100% identical.
             const metaDoc = await PDFDocument.load(await (await createBasePdf()).save());
@@ -928,7 +928,7 @@ describe('native PDF search integration', () => {
             await writeFile(rotatedPdfPath, await rotatedDoc.save());
             const rotatedGeometry = await readPageOneGeometry(rotatedPdfPath);
             expect(rotatedGeometry).not.toEqual(baseGeometry);
-            expect(rotatedGeometry).toEqual({rot: 90, renderedWidth: 260, renderedHeight: 200});
+            expect(rotatedGeometry).toEqual({ rot: 90, renderedWidth: 260, renderedHeight: 200 });
 
             // 5. Text-modifying edit (page delete) changes extracted text.
             const deletedDoc = await PDFDocument.load(await (await createBasePdf()).save());
@@ -942,7 +942,7 @@ describe('native PDF search integration', () => {
             try {
                 const entry = await openDocumentFromFile(basePdfPath, {});
                 const indexPath = join(tempDir, 'lineage.evb-search-index');
-                const readPagesSpy = vi.fn(async function* (pages: Array<{pageNumber: number; text: string}>) {
+                const readPagesSpy = vi.fn(async function* (pages: Array<{ pageNumber: number; text: string }>) {
                     for (const p of pages) {
                         yield p;
                     }
@@ -957,10 +957,10 @@ describe('native PDF search integration', () => {
                         indexPath,
                         documentRevision: entry.session.token(),
                         textIdentity: ti1,
-                        readPages: () => readPagesSpy([{pageNumber: 1, text: 'VisibleAlpha'}]),
+                        readPages: () => readPagesSpy([{ pageNumber: 1, text: 'VisibleAlpha' }]),
                     },
                     'VisibleAlpha',
-                    {matchCase: false, wholeWord: false, useRegex: false},
+                    { matchCase: false, wholeWord: false, useRegex: false },
                 );
                 expect(first.results).toHaveLength(1);
                 expect(readPagesSpy).toHaveBeenCalledTimes(1);
@@ -995,10 +995,10 @@ describe('native PDF search integration', () => {
                         indexPath,
                         documentRevision: tok2,
                         textIdentity: entry.doc.state().textIdentity,
-                        readPages: () => readPagesSpy([{pageNumber: 1, text: 'SHOULD_NOT_REINDEX'}]),
+                        readPages: () => readPagesSpy([{ pageNumber: 1, text: 'SHOULD_NOT_REINDEX' }]),
                     },
                     'VisibleAlpha',
-                    {matchCase: false, wholeWord: false, useRegex: false},
+                    { matchCase: false, wholeWord: false, useRegex: false },
                 );
                 expect(second.results).toHaveLength(1);
                 expect(readPagesSpy).toHaveBeenCalledTimes(1);
@@ -1035,10 +1035,10 @@ describe('native PDF search integration', () => {
                         indexPath,
                         documentRevision: tok3,
                         textIdentity: ti3,
-                        readPages: () => readPagesSpy([{pageNumber: 1, text: 'UpdatedAfterDelete'}]),
+                        readPages: () => readPagesSpy([{ pageNumber: 1, text: 'UpdatedAfterDelete' }]),
                     },
                     'UpdatedAfterDelete',
-                    {matchCase: false, wholeWord: false, useRegex: false},
+                    { matchCase: false, wholeWord: false, useRegex: false },
                 );
                 expect(third.results).toHaveLength(1);
                 expect(readPagesSpy).toHaveBeenCalledTimes(2);
@@ -1083,10 +1083,10 @@ describe('native PDF search integration', () => {
                         publication: {
                             witness: async () => 'w1',
                             source: async () => basePdfPath,
-                            publish: async () => ({status: 'published', witness: 'w1'}),
+                            publish: async () => ({ status: 'published', witness: 'w1' }),
                         } satisfies IPublicationPort,
                     } satisfies IDocumentStore,
-                    {ext: 'pdf', destination: basePdfPath},
+                    { ext: 'pdf', destination: basePdfPath },
                 );
                 await legacyDoc.close();
                 const legacyRev1 = await searchIndexedDocument(
@@ -1094,10 +1094,10 @@ describe('native PDF search integration', () => {
                         indexPath: join(tempDir, 'legacy.evb-search-index'),
                         documentRevision: '1',
                         textIdentity: null,
-                        readPages: () => readPagesSpy([{pageNumber: 1, text: 'LegacyOne'}]),
+                        readPages: () => readPagesSpy([{ pageNumber: 1, text: 'LegacyOne' }]),
                     },
                     'LegacyOne',
-                    {matchCase: false, wholeWord: false, useRegex: false},
+                    { matchCase: false, wholeWord: false, useRegex: false },
                 );
                 expect(legacyRev1.results).toHaveLength(1);
                 const callsBeforeLegacyRev2 = readPagesSpy.mock.calls.length;
@@ -1106,10 +1106,10 @@ describe('native PDF search integration', () => {
                         indexPath: join(tempDir, 'legacy.evb-search-index'),
                         documentRevision: '2',
                         textIdentity: null,
-                        readPages: () => readPagesSpy([{pageNumber: 1, text: 'LegacyTwo'}]),
+                        readPages: () => readPagesSpy([{ pageNumber: 1, text: 'LegacyTwo' }]),
                     },
                     'LegacyTwo',
-                    {matchCase: false, wholeWord: false, useRegex: false},
+                    { matchCase: false, wholeWord: false, useRegex: false },
                 );
                 expect(legacyRev2.results).toHaveLength(1);
                 expect(readPagesSpy).toHaveBeenCalledTimes(callsBeforeLegacyRev2 + 1);
@@ -1117,7 +1117,7 @@ describe('native PDF search integration', () => {
                 await setDocumentStoreRootForTests(null);
             }
         } finally {
-            await rm(tempDir, {recursive: true, force: true});
+            await rm(tempDir, { recursive: true, force: true });
         }
     });
 
@@ -1126,7 +1126,7 @@ describe('native PDF search integration', () => {
         const font = await doc.embedFont(StandardFonts.Helvetica);
         for (let i = 1; i <= 40; i += 1) {
             const page = doc.addPage([300, 200]);
-            page.drawText(`${prefix}_${String(i).padStart(2, '0')} body text`, {x: 20, y: 120, size: 12, font});
+            page.drawText(`${prefix}_${String(i).padStart(2, '0')} body text`, { x: 20, y: 120, size: 12, font });
         }
         const pdfPath = join(tempDir, fileName);
         await writeFile(pdfPath, await doc.save());
@@ -1159,7 +1159,7 @@ describe('native PDF search integration', () => {
                                 !abortedMidBatch &&
                                 typeof payload === 'object' &&
                                 payload !== null &&
-                                (payload as {type?: unknown}).type === 'progress'
+                                (payload as { type?: unknown }).type === 'progress'
                             ) {
                                 abortedMidBatch = true;
                                 workerExitedAtAbort = workerExited;
@@ -1176,7 +1176,7 @@ describe('native PDF search integration', () => {
             try {
                 await expect(
                     (async () => {
-                        for await (const page of streamPdfPageTexts(plainPdfPath, {signal: cancelController.signal})) {
+                        for await (const page of streamPdfPageTexts(plainPdfPath, { signal: cancelController.signal })) {
                             seenBeforeCancel.push(page.pageNumber);
                         }
                     })(),
@@ -1208,8 +1208,8 @@ describe('native PDF search integration', () => {
                                 !replacedMidWorker &&
                                 typeof payload === 'object' &&
                                 payload !== null &&
-                                (payload as {type?: unknown; pageNumber?: unknown}).type === 'progress' &&
-                                (payload as {pageNumber?: unknown}).pageNumber === 10
+                                (payload as { type?: unknown; pageNumber?: unknown }).type === 'progress' &&
+                                (payload as { pageNumber?: unknown }).pageNumber === 10
                             ) {
                                 renameSync(replacementPdfPath, replaceablePdfPath);
                                 replacedMidWorker = true;
@@ -1218,12 +1218,12 @@ describe('native PDF search integration', () => {
                         },
                     } as never);
                 }) as typeof workerTasks.runResultWorkerTask);
-            const yieldedDuringReplace: Array<{pageNumber: number; text: string}> = [];
+            const yieldedDuringReplace: Array<{ pageNumber: number; text: string }> = [];
             try {
                 await expect(
                     (async () => {
                         for await (const page of streamPdfPageTexts(replaceablePdfPath)) {
-                            yieldedDuringReplace.push({pageNumber: page.pageNumber, text: page.text});
+                            yieldedDuringReplace.push({ pageNumber: page.pageNumber, text: page.text });
                         }
                     })(),
                 ).rejects.toThrow('PDF source changed during text extraction');
@@ -1241,7 +1241,7 @@ describe('native PDF search integration', () => {
             expect(yieldedDuringReplace.some((entry) => entry.pageNumber >= 10 || entry.text.includes('REPLACEMENT_MARKER'))).toBe(false);
             expectNativeCommandSlotsFree();
         } finally {
-            await rm(tempDir, {recursive: true, force: true});
+            await rm(tempDir, { recursive: true, force: true });
         }
     });
 
@@ -1254,9 +1254,9 @@ describe('native PDF search integration', () => {
             const document: ISearchIndexedDocument = {
                 indexPath: join(tempDir, 'mixed.evb-search-index'),
                 documentRevision: 'mixed',
-                readPages: (signal, _, onProgress) => streamPdfPageTexts(pdfPath, {signal, visiblePageOnly: true}, onProgress),
+                readPages: (signal, _, onProgress) => streamPdfPageTexts(pdfPath, { signal, visiblePageOnly: true }, onProgress),
             };
-            const search = await searchIndexedDocument(document, 'readable', {matchCase: false, wholeWord: false, useRegex: false});
+            const search = await searchIndexedDocument(document, 'readable', { matchCase: false, wholeWord: false, useRegex: false });
             expect(search.results.map((result) => result.pageNumber)).toEqual([1, 3, 5]);
             expect(await ensureSearchIndex(document)).toMatchObject({
                 pageCount: 5,
@@ -1275,7 +1275,7 @@ describe('native PDF search integration', () => {
             expectNativeCommandSlotsFree();
         } finally {
             await setDocumentStoreRootForTests(null);
-            await rm(tempDir, {recursive: true, force: true});
+            await rm(tempDir, { recursive: true, force: true });
         }
     });
 
@@ -1294,7 +1294,7 @@ describe('native PDF search integration', () => {
 
             // 5. Encrypted PDF with empty user password extracts cleanly.
             const encryptedPdfPath = join(tempDir, 'encrypted-empty-user-pass.pdf');
-            await runDesktopQpdfWasm({command: 'fixture-encrypt', userPassword: '', ownerPassword: 'owner-secret', revision: 6, inputPath: plainPdfPath, outputPath: encryptedPdfPath});
+            await runDesktopQpdfWasm({ command: 'fixture-encrypt', userPassword: '', ownerPassword: 'owner-secret', revision: 6, inputPath: plainPdfPath, outputPath: encryptedPdfPath });
             const encryptedBytes = await readFile(encryptedPdfPath);
             const stagedViews = async () => (await readdir(getAppTempDir())).filter((name) => name.startsWith('pdf-derived-decrypt-')).sort();
             const existingViews = await stagedViews();
@@ -1304,7 +1304,7 @@ describe('native PDF search integration', () => {
             expect(encryptedPages[1]!.text).toContain('PAGE_MARKER_40');
             expect(await stagedViews()).toEqual(existingViews);
             const seen: number[] = [];
-            for await (const page of streamPdfPageTexts(encryptedPdfPath, {visiblePageOnly: true})) {
+            for await (const page of streamPdfPageTexts(encryptedPdfPath, { visiblePageOnly: true })) {
                 seen.push(page.pageNumber);
                 if (page.pageNumber === 3) {
                     break;
@@ -1315,8 +1315,8 @@ describe('native PDF search integration', () => {
             expect(await stagedViews()).toEqual(existingViews);
 
             const lockedPath = join(tempDir, 'requires-password.pdf');
-            await runDesktopQpdfWasm({command: 'fixture-encrypt', userPassword: 'test', ownerPassword: 'owner-secret', revision: 6, inputPath: plainPdfPath, outputPath: lockedPath});
-            await expect(readPdfPageTexts(lockedPath, [1])).rejects.toMatchObject({code: 'needs-password'});
+            await runDesktopQpdfWasm({ command: 'fixture-encrypt', userPassword: 'test', ownerPassword: 'owner-secret', revision: 6, inputPath: plainPdfPath, outputPath: lockedPath });
+            await expect(readPdfPageTexts(lockedPath, [1])).rejects.toMatchObject({ code: 'needs-password' });
             expect(await stagedViews()).toEqual(existingViews);
 
             // Decryption can leave a warm page-ops lane charged for memory only.
@@ -1324,7 +1324,7 @@ describe('native PDF search integration', () => {
             expect(broker).toMatchObject({
                 queued: 0,
                 active: broker.parked.tokens,
-                used: {cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: broker.parked.standaloneBytes},
+                used: { cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: broker.parked.standaloneBytes },
             });
             await shutdownPdfPageOpsWorkers();
             expectNativeCommandSlotsFree();
@@ -1351,17 +1351,17 @@ describe('native PDF search integration', () => {
                     indexPath: idxPath,
                     documentRevision: 'rev-zero-pdftotext',
                     readPages: (signal, pageCount, onProgress) =>
-                        streamPdfPageTexts(plainPdfPath, {signal, visiblePageOnly: true, lastPage: pageCount ?? 2}, onProgress),
+                        streamPdfPageTexts(plainPdfPath, { signal, visiblePageOnly: true, lastPage: pageCount ?? 2 }, onProgress),
                 },
                 'PAGE_MARKER_02',
-                {matchCase: false, wholeWord: false, useRegex: false},
+                { matchCase: false, wholeWord: false, useRegex: false },
             );
             expect(searched.results).toHaveLength(1);
             expect(pdftotextCalls).toEqual([]);
             expectNativeCommandSlotsFree();
         } finally {
             spawnSpy.mockRestore();
-            await rm(tempDir, {recursive: true, force: true});
+            await rm(tempDir, { recursive: true, force: true });
         }
     });
 });

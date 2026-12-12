@@ -29,7 +29,7 @@
           variant="ghost"
           size="md"
           icon="i-ph-globe"
-          :ui="{label: 'max-sm:hidden'}"
+          :ui="{ label: 'max-sm:hidden' }"
         />
 
         <UButton
@@ -42,7 +42,7 @@
           variant="ghost"
           size="md"
           icon="i-ph-google-chrome-logo"
-          :ui="{label: 'max-sm:hidden'}"
+          :ui="{ label: 'max-sm:hidden' }"
         />
 
         <UColorModeButton
@@ -142,17 +142,17 @@
 
             <div
               class="installer-list"
-              :class="{'installer-list-mirrored': hasMirrorForSelectedPlatform}"
+              :class="{ 'installer-list-mirrored': hasMirrorForSelectedPlatform }"
             >
               <div
                 v-for="installer in installersForSelectedPlatform"
                 :key="installer.id"
                 class="installer-row"
-                :class="{'installer-row-recommended': isRecommendedInstaller(installer)}"
+                :class="{ 'installer-row-recommended': isRecommendedInstaller(installer) }"
               >
                 <a
                   class="installer-item"
-                  :class="{'installer-item-recommended': isRecommendedInstaller(installer)}"
+                  :class="{ 'installer-item-recommended': isRecommendedInstaller(installer) }"
                   :href="installer.downloadUrl"
                   :aria-label="downloadAriaLabel(installer)"
                   @click="trackInstallerDownload(installer, 'github')"
@@ -391,16 +391,16 @@
 </template>
 
 <script setup lang="ts">
-import {track} from '@vercel/analytics';
-import {CHROME_WEB_STORE_URL} from '~/constants/chromeWebStoreUrl';
-import {GITHUB_REPOSITORY_URL} from '~/constants/githubRepositoryUrl';
+import { track } from '@vercel/analytics';
+import { CHROME_WEB_STORE_URL } from '~/constants/chromeWebStoreUrl';
+import { GITHUB_REPOSITORY_URL } from '~/constants/githubRepositoryUrl';
 import {
   CLIENT_PROFILE_COOKIE_KEY,
   CLIENT_PROFILE_COOKIE_MAX_AGE_SECONDS,
   resolveInitialClientProfile,
   serializeClientProfileCookie,
 } from '~~/shared/clientProfileCookie';
-import {selectInstallersForPlatform} from '~~/shared/selectInstallersForPlatform';
+import { selectInstallersForPlatform } from '~~/shared/selectInstallersForPlatform';
 import SentryAcknowledgement from '~/components/SentryAcknowledgement.vue';
 import SiteCopyright from '~/components/SiteCopyright.vue';
 import {
@@ -420,12 +420,12 @@ import {
 
 interface INavigatorUADataLike {
   platform?: string;
-  getHighEntropyValues?: (hints: string[]) => Promise<{architecture?: string}>;
+  getHighEntropyValues?: (hints: string[]) => Promise<{ architecture?: string }>;
 }
 
 type TInstallerTab = TReleasePlatform | 'chrome';
 
-const {t, locale} = useTypedI18n();
+const { t, locale } = useTypedI18n();
 const localePath = useLocalePath();
 const nuxtApp = useNuxtApp();
 const colorMode = useColorMode();
@@ -501,7 +501,7 @@ const AUDIENCE_ICONS = [
 const FAQ_KEYS = ['free', 'files', 'languages', 'formats', 'browser', 'chromeExtension', 'assistant'] as const;
 
 const features = computed(() =>
-  FEATURE_ICONS.map(({key, icon}) => ({
+  FEATURE_ICONS.map(({ key, icon }) => ({
     key,
     icon,
     title: t(`home.features.items.${key}.title`),
@@ -509,7 +509,7 @@ const features = computed(() =>
   })),
 );
 const audiences = computed(() =>
-  AUDIENCE_ICONS.map(({key, icon}) => ({
+  AUDIENCE_ICONS.map(({ key, icon }) => ({
     key,
     icon,
     title: t(`home.audience.items.${key}.title`),
@@ -520,7 +520,7 @@ const faq = computed(() =>
   FAQ_KEYS.map((key) => ({
     key,
     question: t(`home.faq.items.${key}.question`),
-    answer: t(`home.faq.items.${key}.answer`, {webAppUrl: browserEntryUrl.replace(/^https?:\/\//u, '')}),
+    answer: t(`home.faq.items.${key}.answer`, { webAppUrl: browserEntryUrl.replace(/^https?:\/\//u, '') }),
   })),
 );
 
@@ -528,7 +528,7 @@ const MICROSOFT_STORE_URL = 'https://apps.microsoft.com/detail/9N3MB1WJGX1L';
 
 const pageDescription = computed(() => t('home.seo.ogDescription'));
 
-const {canonicalUrl, ogImage} = useLandingPageSeo({
+const { canonicalUrl, ogImage } = useLandingPageSeo({
   title: () => t('home.seo.title'),
   description: () => pageDescription.value,
   ogTitle: () => t('home.seo.ogTitle'),
@@ -557,7 +557,7 @@ const {
 } = await useAsyncData<ILatestReleaseResponse>('latest-release-data', async () => {
   if (import.meta.server && requestEvent) {
     return await requestFetch<ILatestReleaseResponse>('/api/releases/latest', {
-      onResponse({response}) {
+      onResponse({ response }) {
         const setCookies = response.headers.getSetCookie?.() ?? [];
         for (const cookie of setCookies) {
           requestEvent.node.res.appendHeader('set-cookie', cookie);
@@ -682,7 +682,7 @@ onMounted(async () => {
 });
 
 async function detectClientProfile(): Promise<IUserAgentProfile> {
-  const uaData = (navigator as Navigator & {userAgentData?: INavigatorUADataLike}).userAgentData;
+  const uaData = (navigator as Navigator & { userAgentData?: INavigatorUADataLike }).userAgentData;
 
   if (!uaData) {
     return buildClientProfile(navigator.userAgent);
@@ -806,7 +806,7 @@ function installerMeta(installer: IReleaseInstaller): string {
 }
 
 function downloadAriaLabel(installer: IReleaseInstaller): string {
-  return t('home.hero.downloadInstaller', {installerLabel: `${installerLabel(installer)} ${packageLabel(installer)}`});
+  return t('home.hero.downloadInstaller', { installerLabel: `${installerLabel(installer)} ${packageLabel(installer)}` });
 }
 
 function mirrorDownloadAriaLabel(installer: IReleaseInstaller): string {

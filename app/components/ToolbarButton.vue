@@ -19,7 +19,7 @@
             square
             :aria-label="tooltip"
             :aria-pressed="active"
-            :ui="{leadingIcon: resolvedIconClass}"
+            :ui="{ leadingIcon: resolvedIconClass }"
             @click="handleClick"
         >
             <span
@@ -67,7 +67,7 @@ const {
     iconClass?: string;
 }>();
 
-const emit = defineEmits<{click: []}>();
+const emit = defineEmits<{ click: [] }>();
 
 const slots = useSlots();
 const shortcutLabel = computed(() => shortcut.trim());

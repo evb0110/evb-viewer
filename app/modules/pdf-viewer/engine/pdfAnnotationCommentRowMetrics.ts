@@ -1,5 +1,5 @@
-import {clamp} from 'es-toolkit/math';
-import {normalizeRootFontSizePx} from '@app/utils/rootFontSize';
+import { clamp } from 'es-toolkit/math';
+import { normalizeRootFontSizePx } from '@app/utils/rootFontSize';
 
 /**
  * Annotation comment rows are virtualized, so the stride the virtual list
@@ -43,7 +43,7 @@ function replyTextLineCount(contents: string) {
 
 export function resolveAnnotationCommentRowMetrics(
     rootFontSizePx: number,
-    replies: ReadonlyArray<{contents: string}> = [],
+    replies: ReadonlyArray<{ contents: string }> = [],
     measuredRowHeightPx: number | null = null,
 ): IAnnotationCommentRowMetrics {
     if (replies.length > 0 && measuredRowHeightPx !== null && Number.isFinite(measuredRowHeightPx) && measuredRowHeightPx > 0) {

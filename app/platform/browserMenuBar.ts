@@ -1,6 +1,6 @@
-import type {TMenuEventUnsubscribe} from '@contracts/electronApiCommon';
-import type {IApplicationMenuDocumentState, IDocumentsMenuCapability} from '@contracts/electronApiDocuments';
-import type {IWindowTabsCapability} from '@contracts/windowTabsPlatformFeature';
+import type { TMenuEventUnsubscribe } from '@contracts/electronApiCommon';
+import type { IApplicationMenuDocumentState, IDocumentsMenuCapability } from '@contracts/electronApiDocuments';
+import type { IWindowTabsCapability } from '@contracts/windowTabsPlatformFeature';
 
 // The browser's application menu. Desktop's native menu sends its commands to
 // the renderer on platform menu events and is drawn from the document state the
@@ -21,7 +21,7 @@ export type TBrowserMenuEventArgs = {
     [TName in TDocumentMenuEventName]: TMenuCallbackArgs<IDocumentsMenuCapability[TName]>;
 } & {
     [TName in TWindowTabsMenuEventName]: TMenuCallbackArgs<IWindowTabsCapability[TName]>;
-} & {onMenuSelectAll: []};
+} & { onMenuSelectAll: [] };
 // onMenuSelectAll is page-local: desktop's Edit > Select All sends real key input instead.
 export type TBrowserMenuEventName = keyof TBrowserMenuEventArgs;
 type TBrowserMenuListener<TName extends TBrowserMenuEventName> = (...args: TBrowserMenuEventArgs[TName]) => void;

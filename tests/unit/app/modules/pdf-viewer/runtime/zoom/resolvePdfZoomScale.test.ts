@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import {ZOOM} from '@app/constants/pdfLayout';
-import {clampPdfManualZoom, resolvePdfZoomScale} from '@app/modules/pdf-viewer/runtime/zoom/resolvePdfZoomScale';
+import { describe, expect, it } from 'vitest';
+import { ZOOM } from '@app/constants/pdfLayout';
+import { clampPdfManualZoom, resolvePdfZoomScale } from '@app/modules/pdf-viewer/runtime/zoom/resolvePdfZoomScale';
 
 describe('resolvePdfZoomScale', () => {
     it('uses the manual fallback only for non-finite zoom values', () => {

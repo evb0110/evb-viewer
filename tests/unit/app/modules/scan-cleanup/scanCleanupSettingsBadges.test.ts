@@ -1,15 +1,15 @@
-import {describe, expect, it} from 'vitest';
-import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { describe, expect, it } from 'vitest';
+import type { IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {
     resetScanCleanupOptionsToDefaults,
     resolveScanCleanupNonDefaultSettings,
 } from '@app/modules/scan-cleanup/runtime/scanCleanupSettingsBadges';
-import {DEFAULT_SCAN_CLEANUP_PREFERENCES} from '@contracts/scan-cleanup/scanCleanupSettings';
+import { DEFAULT_SCAN_CLEANUP_PREFERENCES } from '@contracts/scan-cleanup/scanCleanupSettings';
 
 function scanCleanupOptions(): IScanCleanupOptions {
     return {
         ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
-        marginsMm: {...DEFAULT_SCAN_CLEANUP_PREFERENCES.marginsMm},
+        marginsMm: { ...DEFAULT_SCAN_CLEANUP_PREFERENCES.marginsMm },
         outputMode: 'auto',
         pageOverrides: {},
     };

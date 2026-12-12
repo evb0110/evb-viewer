@@ -1,4 +1,4 @@
-import {notifyRendererDiagnosticNotice, redactRendererDiagnosticSignature} from '@app/utils/rendererDiagnosticNotices';
+import { notifyRendererDiagnosticNotice, redactRendererDiagnosticSignature } from '@app/utils/rendererDiagnosticNotices';
 
 type TConsoleError = (...args: unknown[]) => unknown;
 
@@ -14,7 +14,7 @@ const activeObservers = new WeakMap<object, IConsoleErrorObserverHandle>();
 
 /** The first stack frame outside the observer, never the console arguments. */
 function readCallSite(observer: TConsoleError) {
-    const holder: {stack?: string} = {};
+    const holder: { stack?: string } = {};
     Error.captureStackTrace(holder, observer);
     const frame = holder.stack?.split('\n').find((line) => line.trim().startsWith('at ')) ?? 'unknown';
     return frame.trim().replace(/^at /u, '');

@@ -1,11 +1,11 @@
-import {readFileSync} from 'node:fs';
-import {createServer, type IncomingMessage, type Server, type ServerResponse} from 'node:http';
-import type {AddressInfo} from 'node:net';
-import {afterEach, describe, expect, it} from 'vitest';
-import type {Page} from 'puppeteer-core';
-import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
+import { readFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { Page } from 'puppeteer-core';
+import { startElectronE2ESession, type IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { evaluateInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 
 interface IFakeUpdateServerOptions {
     version: string;
@@ -55,7 +55,7 @@ async function startFakeUpdateServer(options: IFakeUpdateServerOptions): Promise
                 if (res.writableEnded) {
                     return;
                 }
-                const payload = Buffer.from(JSON.stringify({release: {tag}}), 'utf8');
+                const payload = Buffer.from(JSON.stringify({ release: { tag } }), 'utf8');
                 res.writeHead(200, {
                     'content-type': 'application/json',
                     'content-length': String(payload.byteLength),
@@ -140,12 +140,12 @@ function resolveExpectedAppVersion() {
     if (envVersion) {
         return envVersion;
     }
-    const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as {version: string};
+    const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string };
     return pkg.version.trim();
 }
 
 async function openSettingsAndClickCheckForUpdates(page: Page) {
-    await page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, {timeout: 30_000});
+    await page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, { timeout: 30_000 });
     await clickAsUser(page, 'button[aria-label="Settings"]');
     await clickFoundAsUser(
         page,
@@ -154,7 +154,7 @@ async function openSettingsAndClickCheckForUpdates(page: Page) {
                 (button) => button.checkVisibility() && button.textContent?.trim() === 'Check for Updates',
             ),
         undefined,
-        {description: 'Settings Check for Updates button'},
+        { description: 'Settings Check for Updates button' },
     );
 }
 
@@ -181,13 +181,13 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
         });
         session = await startElectronE2ESession(`e2e-updater-ux-success-${Date.now()}`, {
             clean: true,
-            extraEnv: {EVB_E2E_UPDATE_FEED_URL: fakeServer.baseUrl},
+            extraEnv: { EVB_E2E_UPDATE_FEED_URL: fakeServer.baseUrl },
         });
-        const {page} = session;
+        const { page } = session;
         const expectedVersionLabel = `v${resolveExpectedAppVersion()}`;
 
         // 0. Idle status slot displays the running app version before any check begins.
-        await page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, {timeout: 30_000});
+        await page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, { timeout: 30_000 });
         const idleSnapshot = await evaluateInPage(page, () => {
             const status = document.querySelector<HTMLElement>('.update-status');
             const version = status?.querySelector<HTMLElement>('.update-status-version') ?? null;
@@ -218,7 +218,7 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                             slotWidth: status?.getBoundingClientRect().width ?? 0,
                         };
                     }),
-                {timeout: 15_000},
+                { timeout: 15_000 },
             )
             .toEqual({
                 checkingVisible: true,
@@ -243,7 +243,7 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                             statusAvailable: Boolean(availableStatus?.checkVisibility()),
                         };
                     }),
-                {timeout: 15_000},
+                { timeout: 15_000 },
             )
             .toMatchObject({
                 dialogVisible: true,
@@ -259,7 +259,7 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                     (button) => button.checkVisibility() && button.textContent?.trim() === 'Download',
                 ),
             undefined,
-            {description: 'Update available dialog Download button'},
+            { description: 'Update available dialog Download button' },
         );
         await fakeServer.waitForHalfDownloadSent();
 
@@ -277,7 +277,7 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                             settingsProgressVisible: Boolean(settingsProgress?.checkVisibility()),
                         };
                     }),
-                {timeout: 15_000},
+                { timeout: 15_000 },
             )
             .toEqual({
                 statusVisible: true,
@@ -302,7 +302,7 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                             readyToast,
                         };
                     }),
-                {timeout: 15_000},
+                { timeout: 15_000 },
             )
             .toEqual({
                 readyStatusVisible: true,
@@ -326,7 +326,7 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                             hasInstallAction: Boolean(installButton),
                         };
                     }),
-                {timeout: 15_000},
+                { timeout: 15_000 },
             )
             .toMatchObject({
                 dialogVisible: true,
@@ -345,11 +345,11 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
         });
         session = await startElectronE2ESession(`e2e-updater-ux-no-update-${Date.now()}`, {
             clean: true,
-            extraEnv: {EVB_E2E_UPDATE_FEED_URL: fakeServer.baseUrl},
+            extraEnv: { EVB_E2E_UPDATE_FEED_URL: fakeServer.baseUrl },
         });
-        const {page} = session;
+        const { page } = session;
 
-        await page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, {timeout: 30_000});
+        await page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, { timeout: 30_000 });
         const initialSnapshot = await evaluateInPage(page, () => {
             const status = document.querySelector<HTMLElement>('.update-status');
             const version = status?.querySelector<HTMLElement>('.update-status-version') ?? null;
@@ -382,7 +382,7 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                             .filter((node) => node.checkVisibility())
                             .map((node) => node.textContent?.trim() ?? ''),
                     ),
-                {timeout: 5_000},
+                { timeout: 5_000 },
             )
             .toContain('Check for Updates');
 
@@ -401,7 +401,7 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                             slotWidth: status?.getBoundingClientRect().width ?? 0,
                         };
                     }),
-                {timeout: 15_000},
+                { timeout: 15_000 },
             )
             .toEqual({
                 checkingVisible: true,
@@ -429,7 +429,7 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                             upToDateDialogVisible: Boolean(dialog?.checkVisibility() && dialog.textContent?.includes('You are up to date')),
                         };
                     }),
-                {timeout: 15_000},
+                { timeout: 15_000 },
             )
             .toEqual({
                 isVisible: false,
@@ -449,9 +449,9 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
         });
         session = await startElectronE2ESession(`e2e-updater-ux-error-${Date.now()}`, {
             clean: true,
-            extraEnv: {EVB_E2E_UPDATE_FEED_URL: fakeServer.baseUrl},
+            extraEnv: { EVB_E2E_UPDATE_FEED_URL: fakeServer.baseUrl },
         });
-        const {page} = session;
+        const { page } = session;
 
         await openSettingsAndClickCheckForUpdates(page);
         await clickFoundAsUser(
@@ -461,7 +461,7 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                     (button) => button.checkVisibility() && button.textContent?.trim() === 'Download',
                 ),
             undefined,
-            {description: 'Update available dialog Download button'},
+            { description: 'Update available dialog Download button' },
         );
 
         await expect
@@ -482,7 +482,7 @@ describe('Electron E2E - App updater UX (AP-17b)', () => {
                             hasDownloadFailedDescription: toastDescriptions.some((text) => text.includes('The update download failed.')),
                         };
                     }),
-                {timeout: 15_000},
+                { timeout: 15_000 },
             )
             .toEqual({
                 failedStatusVisible: true,

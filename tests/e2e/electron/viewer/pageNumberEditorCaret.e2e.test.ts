@@ -1,15 +1,15 @@
-import {describe, expect, it} from 'vitest';
-import {createPageLabelRangesFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {openPdfInApp, waitForPdfLoaded, waitForToolbarCurrentPage} from '@tests/e2e/electron/helpers/viewerCore';
-import type {Page} from 'puppeteer-core';
+import { describe, expect, it } from 'vitest';
+import { createPageLabelRangesFixturePdf } from '@tests/e2e/electron/helpers/fixtures';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { openPdfInApp, waitForPdfLoaded, waitForToolbarCurrentPage } from '@tests/e2e/electron/helpers/viewerCore';
+import type { Page } from 'puppeteer-core';
 
 describe('Electron E2E - page number editor caret', () => {
-    const sessions = createElectronE2ESessionFixture({sessionName: () => `e2e-page-editor-caret-${Date.now()}`});
+    const sessions = createElectronE2ESessionFixture({ sessionName: () => `e2e-page-editor-caret-${Date.now()}` });
 
     it('goes to the lowercase label a typed value names, not the uppercase label of the same letters', async () => {
-        const {page} = sessions.getSession();
+        const { page } = sessions.getSession();
         const fixture = await createPageLabelRangesFixturePdf(`page-label-case-${Date.now()}.pdf`, 20, [
             {
                 startPage: 1,
@@ -31,7 +31,7 @@ describe('Electron E2E - page number editor caret', () => {
     });
 
     it('displays Roman, offset, and prefixed page labels without clipping or width jitter', async () => {
-        const {page} = sessions.getSession();
+        const { page } = sessions.getSession();
         const fixture = await createPageLabelRangesFixturePdf(`page-label-no-clip-${Date.now()}.pdf`, 380, [
             {
                 startPage: 1,
@@ -68,16 +68,16 @@ describe('Electron E2E - page number editor caret', () => {
         expect(offsetMetrics.clippedParts).toEqual([]);
         expect(Math.abs(offsetMetrics.displayWidth - romanMetrics.displayWidth)).toBeLessThanOrEqual(1);
 
-        const display = await page.waitForSelector('#editor-global-toolbar-host .page-controls-display:not([disabled])', {visible: true});
+        const display = await page.waitForSelector('#editor-global-toolbar-host .page-controls-display:not([disabled])', { visible: true });
         await clickAsUser(page, display!);
-        await page.waitForSelector('#editor-global-toolbar-host .page-controls-inline-input', {visible: true});
+        await page.waitForSelector('#editor-global-toolbar-host .page-controls-inline-input', { visible: true });
         const editingWidth = await page.$eval(
             '#editor-global-toolbar-host .page-controls-display.is-editing',
             (node) => node.getBoundingClientRect().width,
         );
         expect(Math.abs(editingWidth - offsetMetrics.displayWidth)).toBeLessThanOrEqual(1);
         await page.keyboard.press('Escape');
-        await page.waitForSelector('#editor-global-toolbar-host .page-controls-inline-input', {hidden: true});
+        await page.waitForSelector('#editor-global-toolbar-host .page-controls-inline-input', { hidden: true });
 
         const prefixedFixture = await createPageLabelRangesFixturePdf(`page-label-prefixed-no-clip-${Date.now()}.pdf`, 20, [
             {
@@ -149,10 +149,10 @@ function readToolbarPageFieldGeometry(page: Page) {
 
 /** Types a displayed page label into the toolbar page editor, as a person does. */
 async function goToPageLabelViaToolbar(page: Page, label: string) {
-    const display = await page.waitForSelector('#editor-global-toolbar-host .page-controls-display:not([disabled])', {visible: true});
+    const display = await page.waitForSelector('#editor-global-toolbar-host .page-controls-display:not([disabled])', { visible: true });
     await clickAsUser(page, display!);
-    await page.waitForSelector('#editor-global-toolbar-host .page-controls-inline-input', {visible: true});
-    await clickAsUser(page, '#editor-global-toolbar-host .page-controls-inline-input', {count: 3});
+    await page.waitForSelector('#editor-global-toolbar-host .page-controls-inline-input', { visible: true });
+    await clickAsUser(page, '#editor-global-toolbar-host .page-controls-inline-input', { count: 3 });
     await page.keyboard.type(label);
     await page.keyboard.press('Enter');
 }

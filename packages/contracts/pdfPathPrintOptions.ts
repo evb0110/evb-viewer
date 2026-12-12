@@ -1,5 +1,5 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {parseRequestId, type TRequestId} from '@contracts/shared';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { parseRequestId, type TRequestId } from '@contracts/shared';
 import * as v from 'valibot';
 
 const requestIdSchema = v.pipe(
@@ -26,7 +26,7 @@ export const PDF_PATH_PRINT_OPTIONS_SCHEMA = v.object(
     'options must be an object',
 );
 
-export const PDF_DATA_PRINT_OPTIONS_SCHEMA = v.object({requestId: v.exactOptional(requestIdSchema)}, 'options must be an object');
+export const PDF_DATA_PRINT_OPTIONS_SCHEMA = v.object({ requestId: v.exactOptional(requestIdSchema) }, 'options must be an object');
 
 export const PDF_NATIVE_PRINT_DIALOG_OPENED_EVENT_SCHEMA = v.object(
     {

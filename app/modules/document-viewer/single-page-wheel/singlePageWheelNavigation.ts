@@ -1,6 +1,6 @@
-import type {TDocumentViewMode} from '@contracts/shared';
-import {stepBySpread} from '@app/utils/pdfViewMode';
-import type {TWheelDirection} from '@app/modules/document-viewer/single-page-wheel/singlePageWheelTypes';
+import type { TDocumentViewMode } from '@contracts/shared';
+import { stepBySpread } from '@app/utils/pdfViewMode';
+import type { TWheelDirection } from '@app/modules/document-viewer/single-page-wheel/singlePageWheelTypes';
 const PAGE_SCROLL_EDGE_EPSILON = 1;
 
 interface IPageScrollBounds {

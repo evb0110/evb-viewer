@@ -2,38 +2,38 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {readFileSync} from 'node:fs';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, reactive} from 'vue';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import type {IAnnotationPropertyUpdate, IAnnotationSettings, TAnnotationCommentsStatus, TAnnotationTool} from '@app/types/annotations';
+import { readFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, reactive } from 'vue';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import type { IAnnotationPropertyUpdate, IAnnotationSettings, TAnnotationCommentsStatus, TAnnotationTool } from '@app/types/annotations';
 import {
     asAnnotationId,
     type AnnotationEntity,
     type ITextBoxEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
 import PdfAnnotationsPanel from '@app/modules/pdf-viewer/components/PdfAnnotationsPanel.vue';
 
-vi.mock('@app/composables/useSettings', () => ({useSettings: () => ({settings: {authorName: null}})}));
+vi.mock('@app/composables/useSettings', () => ({ useSettings: () => ({ settings: { authorName: null } }) }));
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
         t: (key: string) => key,
-        locale: {value: 'en'},
+        locale: { value: 'en' },
     }),
 }));
-vi.mock('@app/modules/pdf-viewer/components/PdfAnnotationCommentsList.vue', () => ({default: {render: () => null}}));
+vi.mock('@app/modules/pdf-viewer/components/PdfAnnotationCommentsList.vue', () => ({ default: { render: () => null } }));
 
 const TooltipStub = defineComponent({
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
             h('span', slots.default?.()),
 });
 const ButtonStub = defineComponent({
     setup:
-        (_props, {attrs}) =>
+        (_props, { attrs }) =>
         () =>
             h('button', {
                 ...attrs,
@@ -42,16 +42,16 @@ const ButtonStub = defineComponent({
 });
 const InputStub = defineComponent({
     setup:
-        (_props, {attrs}) =>
+        (_props, { attrs }) =>
         () =>
             h('input', attrs),
 });
-const IconStub = defineComponent({setup: () => () => h('span')});
+const IconStub = defineComponent({ setup: () => () => h('span') });
 
 function textBox(overrides: Partial<ITextBoxEntity> = {}): ITextBoxEntity {
     return {
         kind: 'text-box',
-        identity: {id: asAnnotationId('selected-text')},
+        identity: { id: asAnnotationId('selected-text') },
         pageIndex: requirePageIndex(0),
         revision: 0,
         persistedRevision: 0,
@@ -100,7 +100,7 @@ function mountPanel() {
                 h(PdfAnnotationsPanel, {
                     ...state,
                     keepActive: false,
-                    settings: {...DEFAULT_ANNOTATION_SETTINGS} satisfies IAnnotationSettings,
+                    settings: { ...DEFAULT_ANNOTATION_SETTINGS } satisfies IAnnotationSettings,
                     comments: [],
                     onSetTool: (tool: TAnnotationTool) => {
                         tools.push(tool);
@@ -144,7 +144,7 @@ afterEach(() => {
 
 describe('PdfAnnotationsPanel inline inspector', () => {
     it('keeps the repeat control in place but disables it for one-shot notes', async () => {
-        const {host, state} = mountPanel();
+        const { host, state } = mountPanel();
         expect(host.querySelector<HTMLInputElement>('.annotation-tool-options input')?.disabled).toBe(false);
         state.tool = 'note';
         await nextTick();
@@ -154,7 +154,7 @@ describe('PdfAnnotationsPanel inline inspector', () => {
         expect(host.querySelector<HTMLInputElement>('.annotation-tool-options input')?.disabled).toBe(false);
     });
     it('edits defaults while a creation tool is armed even with an existing selection', async () => {
-        const {host, state, settingUpdates, propertyUpdates} = mountPanel();
+        const { host, state, settingUpdates, propertyUpdates } = mountPanel();
         state.tool = 'text';
         await nextTick();
         expect(inspector(host)?.dataset.target).toBe('defaults');
@@ -201,7 +201,7 @@ describe('PdfAnnotationsPanel in a short pane', () => {
         expect(readRule(panelPath, '.notes-panel')).toMatch(
             /scroll-padding-block-end: calc\(var\(--app-annotation-inspector-min-height\)/u,
         );
-        const {host} = mountPanel();
+        const { host } = mountPanel();
         expect(host.querySelector('.notes-panel')?.classList.contains('app-scrollbar')).toBe(true);
         expect(inspector(host)).not.toBeNull();
     });

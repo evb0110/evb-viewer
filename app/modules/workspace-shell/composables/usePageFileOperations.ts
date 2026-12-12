@@ -1,25 +1,25 @@
-import type {ComputedRef, Ref} from 'vue';
-import type {IAnnotationNoteWindowViewModel} from '@app/types/annotationNoteWindow';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
-import type {TPdfSource} from '@app/types/pdfUi';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {until} from '@vueuse/core';
-import type {IDocumentOperationOwnership, TRunWithDocumentOperationLease} from '@app/types/documentOperationKind';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {dirtyTabCloseConfirmationKey} from '@app/modules/workspace-shell/composables/useDirtyTabCloseDialog';
-import type {TDirtyTabCloseConfirmation} from '@app/modules/workspace-shell/composables/useDirtyTabCloseDialog';
-import {getErrorMessage} from '@app/utils/error';
-import {getDocumentPickerCapability} from '@app/utils/platformDocuments';
-import {onDocumentPickerSelection} from '@app/utils/documentPickerSelection';
-import {didOpenDocument} from '@app/types/documentOpenOutcome';
-import type {TDocumentOpenOutcome} from '@app/types/documentOpenOutcome';
-import type {IWorkspaceOpenRequest} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import type {IPdfPageShapeRead} from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
-import {describeDocumentTarget, describeOpenResult} from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
-import {describeRefusedDocumentOpen} from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
+import type { ComputedRef, Ref } from 'vue';
+import type { IAnnotationNoteWindowViewModel } from '@app/types/annotationNoteWindow';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
+import type { TPdfSource } from '@app/types/pdfUi';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { until } from '@vueuse/core';
+import type { IDocumentOperationOwnership, TRunWithDocumentOperationLease } from '@app/types/documentOperationKind';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { dirtyTabCloseConfirmationKey } from '@app/modules/workspace-shell/composables/useDirtyTabCloseDialog';
+import type { TDirtyTabCloseConfirmation } from '@app/modules/workspace-shell/composables/useDirtyTabCloseDialog';
+import { getErrorMessage } from '@app/utils/error';
+import { getDocumentPickerCapability } from '@app/utils/platformDocuments';
+import { onDocumentPickerSelection } from '@app/utils/documentPickerSelection';
+import { didOpenDocument } from '@app/types/documentOpenOutcome';
+import type { TDocumentOpenOutcome } from '@app/types/documentOpenOutcome';
+import type { IWorkspaceOpenRequest } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import type { IPdfPageShapeRead } from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
+import { describeDocumentTarget, describeOpenResult } from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
+import { describeRefusedDocumentOpen } from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
 
 const RECENT_OPEN_LOG_SECTION = 'recent-open';
 
@@ -93,8 +93,8 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
         runWithDocumentOperationLease,
     } = deps;
     const toast = useToast();
-    const {t} = useTypedI18n();
-    const {presentFailureToast} = useFailureToast();
+    const { t } = useTypedI18n();
+    const { presentFailureToast } = useFailureToast();
     const requestDirtyTabCloseConfirmation =
         requestDirtyTabCloseConfirmationFromDeps ?? (getCurrentInstance() ? inject(dirtyTabCloseConfirmationKey, null) : null);
     const pendingDirectOpenRequests = new Map<TDocumentRef, Promise<boolean>>();
@@ -160,7 +160,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
                 RECENT_OPEN_LOG_SECTION,
                 'Persistence gate could not complete the save',
                 {},
-                {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'},
+                { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' },
             );
         presentFailureToast({
             failure,
@@ -201,8 +201,8 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
             const failure = BrowserLogger.error(
                 RECENT_OPEN_LOG_SECTION,
                 'Switch blocked: save before switch threw',
-                {error: getErrorMessage(saveError)},
-                {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'},
+                { error: getErrorMessage(saveError) },
+                { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' },
             );
             notifySaveFailure(failure);
             return false;
@@ -210,7 +210,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
     }
 
     async function resolveDirtySwitchDecision() {
-        const {tabId} = deps;
+        const { tabId } = deps;
         if (!hasPendingPersistenceChanges()) {
             return 'clean' as const;
         }
@@ -219,8 +219,8 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
             const failure = BrowserLogger.error(
                 RECENT_OPEN_LOG_SECTION,
                 'Switch blocked: dirty-document decision is unavailable',
-                {tabId: tabId ?? null},
-                {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'},
+                { tabId: tabId ?? null },
+                { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' },
             );
             notifySaveFailure(failure);
             return 'cancel' as const;
@@ -236,7 +236,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
                     error: getErrorMessage(decisionError),
                     tabId,
                 },
-                {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'},
+                { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' },
             );
             notifySaveFailure(failure);
             return 'cancel' as const;
@@ -264,8 +264,8 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
             const failure = BrowserLogger.error(
                 RECENT_OPEN_LOG_SECTION,
                 'Switch blocked: persistence gate threw unexpectedly',
-                {error: getErrorMessage(persistError)},
-                {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'},
+                { error: getErrorMessage(persistError) },
+                { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' },
             );
             notifySaveFailure(failure);
             return false;
@@ -283,7 +283,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
         let result: TOpenFileResult | null;
         let claimedTransactionId: string | null = null;
         const stopObservingSelection = claimPendingDocumentOpen
-            ? onDocumentPickerSelection(({fileName}) => {
+            ? onDocumentPickerSelection(({ fileName }) => {
                   claimedTransactionId = claimPendingDocumentOpen({
                       kind: 'open',
                       target: fileName
@@ -350,8 +350,8 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
 
         const canProceed = await ensureCurrentDocumentPersistedBeforeSwitch();
         if (!canProceed) {
-            BrowserLogger.warn(RECENT_OPEN_LOG_SECTION, 'Open path aborted by persistence gate', {path});
-            return {status: 'cancelled'};
+            BrowserLogger.warn(RECENT_OPEN_LOG_SECTION, 'Open path aborted by persistence gate', { path });
+            return { status: 'cancelled' };
         }
         const outcome = await openFileDirect(path);
         const opened = didOpenDocument(outcome);
@@ -383,7 +383,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
             {
                 kind: 'open',
                 target: describeDocumentTarget(path),
-                ...(pageShape === undefined ? {} : {pageShape}),
+                ...(pageShape === undefined ? {} : { pageShape }),
             },
             () => runOpenFileDirectWithPersist(path),
         );
@@ -415,7 +415,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
         // Claim the tab before awaiting persistence so later page commands queue behind the open.
         return runDocumentOpen(request, async () => {
             if (!(await ensureCurrentDocumentPersistedBeforeSwitch())) {
-                return {status: 'cancelled'};
+                return { status: 'cancelled' };
             }
             return runOpenOutcome(open);
         });
@@ -439,7 +439,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
     async function handleCloseFileFromUi(
         options: NonNullable<Parameters<IWorkspaceExpose['handleCloseFileFromUi']>[0]> = {},
     ): Promise<boolean> {
-        const {ownership} = options;
+        const { ownership } = options;
         if (!ownership) {
             return runWithDocumentOperationLease('close', (held) =>
                 handleCloseFileFromUi({
@@ -459,8 +459,8 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
                 const failure = BrowserLogger.error(
                     RECENT_OPEN_LOG_SECTION,
                     'Close blocked: persistence before close threw',
-                    {error: getErrorMessage(persistError)},
-                    {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'},
+                    { error: getErrorMessage(persistError) },
+                    { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' },
                 );
                 notifySaveFailure(failure);
                 return false;

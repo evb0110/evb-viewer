@@ -1,27 +1,27 @@
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {mkdtemp, readdir, rm, symlink, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, relative} from 'node:path';
-import {webContents} from 'electron';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { webContents } from 'electron';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 import {
     commitDocumentMutation,
     getWorkingCopyRevision,
     openDocumentFromFile,
     setDocumentStoreRootForTests,
 } from '@electron/file-access/documentStore';
-import {requireDocumentRef} from '@contracts/documentRef';
+import { requireDocumentRef } from '@contracts/documentRef';
 import type * as TAppTempDir from '@electron/utils/appTempDir';
 import type * as TRecentReadingViews from '@electron/recentReadingViews';
-import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
+import { requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
 import {
     handlePdfOpeningGeometry,
     handlePdfNativePageSizes,
     parseNativePdfPageLabelRanges,
 } from '@electron/features/documents/main/nativePdfMetadata';
-import {PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsHost';
-import {readNativePdfCatalogPart} from '@electron/features/page-ops/main/readNativePdfCatalog';
+import { PdfPageOpsNativeError } from '@node-runtime/pdfPageOpsHost';
+import { readNativePdfCatalogPart } from '@electron/features/page-ops/main/readNativePdfCatalog';
 
 const mocks = vi.hoisted(() => ({
     resolveExistingReadablePdfPath: vi.fn(),
@@ -33,7 +33,7 @@ const mocks = vi.hoisted(() => ({
     appTempDir: '',
 }));
 
-vi.mock('@electron/pdf/pdfPageSizes', () => ({readPdfNativePageGeometry: mocks.readPdfNativePageGeometry}));
+vi.mock('@electron/pdf/pdfPageSizes', () => ({ readPdfNativePageGeometry: mocks.readPdfNativePageGeometry }));
 vi.mock('@electron/recentReadingViews', async (importOriginal) => ({
     ...(await importOriginal<typeof TRecentReadingViews>()),
     readRecentReadingViewOf: async () => null,
@@ -44,19 +44,19 @@ vi.mock('@electron/utils/appTempDir', async (importOriginal) => ({
     getAppTempDir: () => mocks.appTempDir,
 }));
 vi.mock('electron', () => ({
-    app: {getPath: () => mocks.appTempDir},
-    webContents: {fromId: () => ({id: 7})},
+    app: { getPath: () => mocks.appTempDir },
+    webContents: { fromId: () => ({ id: 7 }) },
 }));
-vi.mock('@electron/features/page-ops/main/resolveNativePageOpsPath', () => ({resolveNativePageOpsPath: () => '/tools/evb-pdf-page-ops'}));
+vi.mock('@electron/features/page-ops/main/resolveNativePageOpsPath', () => ({ resolveNativePageOpsPath: () => '/tools/evb-pdf-page-ops' }));
 vi.mock('@electron/features/documents/main/documentFilePathResolution', () => ({
     resolveExistingReadablePdfPath: mocks.resolveExistingReadablePdfPath,
 }));
 vi.mock('@electron/features/documents/main/documentFileReadHandlers', async (importOriginal) => {
     const actual = await importOriginal<Record<string, (...args: unknown[]) => unknown>>();
     mocks.actualReadTransport = actual.resolveDocumentReadTransport!;
-    return {...actual, resolveDocumentReadTransport: (...args: unknown[]) => mocks.resolveOriginalBackedReadTransport(...args)};
+    return { ...actual, resolveDocumentReadTransport: (...args: unknown[]) => mocks.resolveOriginalBackedReadTransport(...args) };
 });
-vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({runDesktopPageOpsWasm: mocks.runDesktopPageOpsWasm}));
+vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({ runDesktopPageOpsWasm: mocks.runDesktopPageOpsWasm }));
 vi.mock('@electron/native-tools/runNativeToolCommand', () => ({
     NativeToolBuildMismatchError: class NativeToolBuildMismatchError extends Error {},
     runNativeToolCommand: mocks.runNativeToolCommand,
@@ -103,10 +103,10 @@ describe('native PDF metadata parsing', () => {
     it('reads one catalog part whatever happened to the other, and reports its own failure', async () => {
         mocks.runDesktopPageOpsWasm.mockResolvedValue({
             bookmarksError: 'PDF catalog /Outlines must be a dictionary',
-            pageLabels: [{pageIndex: 0, style: 'r'}],
+            pageLabels: [{ pageIndex: 0, style: 'r' }],
         });
         await expect(
-            readNativePdfCatalogPart('/tools/evb-pdf-page-ops', '/tmp/a.pdf', 'pageLabels', {commandLabel: 'test'}),
+            readNativePdfCatalogPart('/tools/evb-pdf-page-ops', '/tmp/a.pdf', 'pageLabels', { commandLabel: 'test' }),
         ).resolves.toEqual([
             {
                 pageIndex: 0,
@@ -114,11 +114,11 @@ describe('native PDF metadata parsing', () => {
             },
         ]);
         await expect(
-            readNativePdfCatalogPart('/tools/evb-pdf-page-ops', '/tmp/a.pdf', 'bookmarks', {commandLabel: 'test'}),
+            readNativePdfCatalogPart('/tools/evb-pdf-page-ops', '/tmp/a.pdf', 'bookmarks', { commandLabel: 'test' }),
         ).rejects.toThrow('PDF catalog /Outlines must be a dictionary');
         expect(mocks.runDesktopPageOpsWasm).toHaveBeenCalledWith(
             '/tools/evb-pdf-page-ops',
-            {kind: 'readCatalog', inputPath: '/tmp/a.pdf'},
+            { kind: 'readCatalog', inputPath: '/tmp/a.pdf' },
             expect.anything(),
         );
     });
@@ -133,7 +133,7 @@ describe('complete PDF opening geometry', () => {
         await setDocumentStoreRootForTests(join(directory, 'store'));
         const original = join(directory, 'original.pdf');
         await writeFile(original, '%PDF-1.7\n');
-        const entry = await openDocumentFromFile(original, {ownerWebContentsId: 7});
+        const entry = await openDocumentFromFile(original, { ownerWebContentsId: 7 });
         const input = entry.ref;
         const aliasedInput = join(alias, relative(directory, input));
         const revision = await getWorkingCopyRevision(input, 7);
@@ -163,9 +163,9 @@ describe('complete PDF opening geometry', () => {
         ]);
         try {
             const current = changed
-                ? await commitDocumentMutation(entry, null, {kind: 'rewrite', source: original}, 'native-mutation')
+                ? await commitDocumentMutation(entry, null, { kind: 'rewrite', source: original }, 'native-mutation')
                 : revision;
-            const opening = await handlePdfOpeningGeometry({senderId: 7}, input);
+            const opening = await handlePdfOpeningGeometry({ senderId: 7 }, input);
             expect(opening?.width).toBe(changed ? 700 : 612);
             if (!changed) {
                 expect(entry.openingPageGeometry?.pages[0]?.widthPoints).toBe(612);
@@ -174,11 +174,11 @@ describe('complete PDF opening geometry', () => {
                 mode: 'exact' as const,
                 expectedDocumentRevisionToken: current.token,
             };
-            const first = await handlePdfNativePageSizes({senderId: 7}, input, options);
+            const first = await handlePdfNativePageSizes({ senderId: 7 }, input, options);
             expect(first.documentRef).toBe(input);
             expect(first.pages[0]?.widthPoints).toBe(changed ? 700 : 612);
             expect(entry.openingPageGeometry).toBeUndefined();
-            const next = await handlePdfNativePageSizes({senderId: 7}, input, options);
+            const next = await handlePdfNativePageSizes({ senderId: 7 }, input, options);
             expect(next.pages[0]?.widthPoints).toBe(700);
         } finally {
             await setDocumentStoreRootForTests(null);
@@ -209,7 +209,7 @@ Page 1 size: 600 x 780 pts
 Page 1 rot: 0`,
         });
         mocks.readPdfNativePageGeometry.mockResolvedValue(
-            Array.from({length: pageCount}, (_, index) => ({
+            Array.from({ length: pageCount }, (_, index) => ({
                 pageNumber: index + 1,
                 xPoints: 12,
                 yPoints: 24,
@@ -220,7 +220,7 @@ Page 1 rot: 0`,
             })),
         );
 
-        const geometry = await handlePdfOpeningGeometry({senderId: 7}, '/books/full-geometry.pdf');
+        const geometry = await handlePdfOpeningGeometry({ senderId: 7 }, '/books/full-geometry.pdf');
 
         expect(geometry).toMatchObject({
             pageNumber: 1,
@@ -254,13 +254,13 @@ describe('PDF opening geometry of a working copy that reads its original', () =>
             },
             read: async <T>(reader: (physicalPath: string) => Promise<T>) => {
                 if (originalChanged) {
-                    throw Object.assign(new Error('The original document changed after it was opened'), {code: 'SOURCE_BACKING_CHANGED'});
+                    throw Object.assign(new Error('The original document changed after it was opened'), { code: 'SOURCE_BACKING_CHANGED' });
                 }
                 return reader('/books/open-twice.pdf');
             },
         });
         mocks.readPdfNativePageGeometry.mockResolvedValue(
-            Array.from({length: 3}, (_, index) => ({
+            Array.from({ length: 3 }, (_, index) => ({
                 pageNumber: index + 1,
                 xPoints: 0,
                 yPoints: 0,
@@ -271,10 +271,10 @@ describe('PDF opening geometry of a working copy that reads its original', () =>
             })),
         );
 
-        await expect(handlePdfOpeningGeometry({senderId: 7}, '/books/open-twice.pdf')).resolves.toMatchObject({width: 612});
+        await expect(handlePdfOpeningGeometry({ senderId: 7 }, '/books/open-twice.pdf')).resolves.toMatchObject({ width: 612 });
         originalChanged = true;
 
-        await expect(handlePdfOpeningGeometry({senderId: 7}, '/books/open-twice.pdf')).rejects.toMatchObject({
+        await expect(handlePdfOpeningGeometry({ senderId: 7 }, '/books/open-twice.pdf')).rejects.toMatchObject({
             code: 'SOURCE_BACKING_CHANGED',
         });
     });
@@ -294,7 +294,7 @@ describe('PDF opening geometry typed page-ops outcomes without pdfinfo', () => {
             new PdfPageOpsNativeError('encrypted', 'Encrypted PDFs are not supported by native page ops'),
         );
 
-        await expect(handlePdfOpeningGeometry({senderId: 7}, '/books/locked.pdf')).resolves.toBeNull();
+        await expect(handlePdfOpeningGeometry({ senderId: 7 }, '/books/locked.pdf')).resolves.toBeNull();
         expect(mocks.runNativeToolCommand).not.toHaveBeenCalled();
     });
 });
@@ -327,17 +327,17 @@ describe('native text-box appearance scratch ownership', () => {
         await setDocumentStoreRootForTests(join(storeDirectory, 'store'));
         const original = join(storeDirectory, 'original.pdf');
         await writeFile(original, '%PDF-1.7\n');
-        const workingPath = (await openDocumentFromFile(original, {ownerWebContentsId: 7})).ref;
+        const workingPath = (await openDocumentFromFile(original, { ownerWebContentsId: 7 })).ref;
         const failure = new Error('Native appearance failed');
         if (unproven) {
             markUnprovenNativeTermination(failure, 'writer remains unconfirmed');
         }
         mocks.runDesktopPageOpsWasm.mockImplementationOnce(async (_binary: string, job: TDesktopPageOpsRequest<'textBoxAppearance'>) => {
-            expect(job).toEqual({kind: 'textBoxAppearance', request});
+            expect(job).toEqual({ kind: 'textBoxAppearance', request });
             throw failure;
         });
         try {
-            const {pageOpsMainBindings} = await import('@electron/features/page-ops/main/pageOpsMainBindings');
+            const { pageOpsMainBindings } = await import('@electron/features/page-ops/main/pageOpsMainBindings');
             await expect(
                 pageOpsMainBindings.renderTextBoxAppearance(
                     {

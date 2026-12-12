@@ -1,11 +1,11 @@
-import type {IDocumentNavigationTicket, IDocumentOpenSurfaceSnapshot} from '@app/modules/document-viewer/public';
-import {createPageNavigationRequest} from '@app/modules/document-viewer/navigation/documentNavigationRequest';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {shallowRef} from 'vue';
-import {createPdfReloadWaiter} from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/createPdfReloadWaiter';
-import type {TPdfReloadOutcome} from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/pdfReloadWaiterViewer';
-import {resolvePdfReloadPage} from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/resolvePdfReloadPage';
-import {cast} from '@tests/helpers/cast';
+import type { IDocumentNavigationTicket, IDocumentOpenSurfaceSnapshot } from '@app/modules/document-viewer/public';
+import { createPageNavigationRequest } from '@app/modules/document-viewer/navigation/documentNavigationRequest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { shallowRef } from 'vue';
+import { createPdfReloadWaiter } from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/createPdfReloadWaiter';
+import type { TPdfReloadOutcome } from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/pdfReloadWaiterViewer';
+import { resolvePdfReloadPage } from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/resolvePdfReloadPage';
+import { cast } from '@tests/helpers/cast';
 
 afterEach(() => vi.useRealTimers());
 
@@ -33,7 +33,7 @@ describe('createPdfReloadWaiter', () => {
                 ...settledSurface,
             }),
         );
-        const viewportSession = shallowRef(cast<{lifecycle: string}>({lifecycle: 'ready'}));
+        const viewportSession = shallowRef(cast<{ lifecycle: string }>({ lifecycle: 'ready' }));
         const navigationTicket = shallowRef<IDocumentNavigationTicket | null>(null);
         return {
             openSurface: cast<Parameters<typeof createPdfReloadWaiter>[0]['openSurface']>({
@@ -185,7 +185,7 @@ describe('createPdfReloadWaiter', () => {
         void waiter.promise.then(() => {
             resolved = true;
         });
-        surface.replace({phase: 'failed'});
+        surface.replace({ phase: 'failed' });
         await vi.advanceTimersByTimeAsync(0);
         expect(resolved).toBe(false);
         expect(place).not.toHaveBeenCalled();

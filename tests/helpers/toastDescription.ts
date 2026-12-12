@@ -1,9 +1,9 @@
-import {decodeHTML} from 'entities';
-import {createSSRApp, ssrContextKey, type ComponentInternalInstance, type VNode} from 'vue';
-import {ssrRenderVNode} from 'vue/server-renderer';
+import { decodeHTML } from 'entities';
+import { createSSRApp, ssrContextKey, type ComponentInternalInstance, type VNode } from 'vue';
+import { ssrRenderVNode } from 'vue/server-renderer';
 
-const ssrApp = createSSRApp({render: () => null});
-ssrApp.provide(ssrContextKey, {modules: new Set()});
+const ssrApp = createSSRApp({ render: () => null });
+ssrApp.provide(ssrContextKey, { modules: new Set() });
 const ssrParent = {
     appContext: ssrApp._context,
     provides: ssrApp._context.provides,

@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, effectScope, nextTick, ref} from 'vue';
-import {useTextBoxInlineEdit} from '@app/modules/pdf-viewer/annotations/editor/useTextBoxInlineEdit';
-import {asAnnotationId, type ITextBoxEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, effectScope, nextTick, ref } from 'vue';
+import { useTextBoxInlineEdit } from '@app/modules/pdf-viewer/annotations/editor/useTextBoxInlineEdit';
+import { asAnnotationId, type ITextBoxEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 describe('text box caret ownership', () => {
     const scopes: Array<ReturnType<typeof effectScope>> = [];
@@ -14,10 +14,10 @@ describe('text box caret ownership', () => {
         Reflect.deleteProperty(document, 'caretPositionFromPoint');
     });
 
-    async function start(point?: {clientX: number; clientY: number}) {
+    async function start(point?: { clientX: number; clientY: number }) {
         const entity: ITextBoxEntity = {
             kind: 'text-box',
-            identity: {id: asAnnotationId('caret')},
+            identity: { id: asAnnotationId('caret') },
             pageIndex: requirePageIndex(0),
             revision: 0,
             persistedRevision: 0,
@@ -63,11 +63,11 @@ describe('text box caret ownership', () => {
     }
 
     it('preserves the focused draft and selected text when completion fails', async () => {
-        const {element, editor, commit} = await start();
+        const { element, editor, commit } = await start();
         const publication = Promise.withResolvers<undefined>();
         commit.mockImplementation(() => publication.promise);
         element.textContent = 'Corrected text';
-        editor.handleInput({currentTarget: element});
+        editor.handleInput({ currentTarget: element });
         const completing = expect(editor.commit()).rejects.toThrow('Appearance unavailable');
         const selection = window.getSelection()!;
         const range = document.createRange();
@@ -88,23 +88,23 @@ describe('text box caret ownership', () => {
         const fonts = Object.getOwnPropertyDescriptor(document, 'fonts');
         Object.defineProperty(document, 'fonts', {
             configurable: true,
-            value: {ready: ready.promise},
+            value: { ready: ready.promise },
         });
         try {
-            const {element, editor, commit} = await start();
+            const { element, editor, commit } = await start();
             const accepted = document.createElement('output');
             document.body.append(accepted);
             commit.mockImplementation((text: string) => {
                 accepted.textContent = text;
             });
             element.textContent = 'Before fonts';
-            editor.handleInput({currentTarget: element});
+            editor.handleInput({ currentTarget: element });
             const completing = editor.commit();
             await nextTick();
             expect(accepted.textContent).toBe('');
             expect(document.activeElement).toBe(element);
             element.textContent = 'After fonts';
-            editor.handleInput({currentTarget: element});
+            editor.handleInput({ currentTarget: element });
             const selection = window.getSelection()!;
             const range = document.createRange();
             range.selectNodeContents(element);

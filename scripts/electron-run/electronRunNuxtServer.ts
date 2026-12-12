@@ -1,26 +1,26 @@
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {execFileSync, spawn, type ChildProcess} from 'node:child_process';
-import {rmSync} from 'node:fs';
-import {basename, isAbsolute, join, parse, relative, resolve} from 'node:path';
-import {delay} from 'es-toolkit/promise';
-import {buildNuxtDevServerEnv, resolveNuxtDevServerArtifactDirs} from '@scripts/electron-run/electronRunLaunchConfig';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { rmSync } from 'node:fs';
+import { basename, isAbsolute, join, parse, relative, resolve } from 'node:path';
+import { delay } from 'es-toolkit/promise';
+import { buildNuxtDevServerEnv, resolveNuxtDevServerArtifactDirs } from '@scripts/electron-run/electronRunLaunchConfig';
 import {
     createNuxtOutputRecordStream,
     logLauncher,
     printTerminalLogRecord,
     resolveTerminalLogLevel,
 } from '@scripts/electron-run/terminalLog';
-import {getActiveDevServerOutputTee} from '@scripts/electron-run/devServerOutputTee';
-import {isReusableNuxtResponse} from '@scripts/electron-run/isReusableNuxtResponse';
-import {DEFAULT_NUXT_PORT, getNuxtPort, setNuxtPort} from '@scripts/electron-run/electronRunPortConfig';
-import {collectDescendantPidsUnix, findFreePort, isProcessAlive, killProcessTree} from '@scripts/electron-run/electronRunProcessTree';
-import {createStartupLogger} from '@scripts/electron-run/createStartupLogger';
+import { getActiveDevServerOutputTee } from '@scripts/electron-run/devServerOutputTee';
+import { isReusableNuxtResponse } from '@scripts/electron-run/isReusableNuxtResponse';
+import { DEFAULT_NUXT_PORT, getNuxtPort, setNuxtPort } from '@scripts/electron-run/electronRunPortConfig';
+import { collectDescendantPidsUnix, findFreePort, isProcessAlive, killProcessTree } from '@scripts/electron-run/electronRunProcessTree';
+import { createStartupLogger } from '@scripts/electron-run/createStartupLogger';
 import {
     isVerifiedSessionProcess,
     killVerifiedSessionProcess,
     type ISessionProcessIdentityExpectation,
 } from '@scripts/electron-run/electronRunProcessIdentity';
-import {projectRoot} from '@scripts/electron-run/projectRoot';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
 import {
     classifySessionControllerOwnership,
     getSessionInfo,
@@ -29,10 +29,10 @@ import {
     registerNuxtOwnerProbe,
     type IClassifySessionControllerOwnershipOptions,
 } from '@scripts/electron-run/electronRunSessionArtifacts';
-import {getCurrentSessionName} from '@scripts/electron-run/electronRunSessionPaths';
+import { getCurrentSessionName } from '@scripts/electron-run/electronRunSessionPaths';
 
-import {ELECTRON_SERVER_PATH} from '@scripts/electron-run/appRendererUrl';
-export {ELECTRON_SERVER_PATH} from '@scripts/electron-run/appRendererUrl';
+import { ELECTRON_SERVER_PATH } from '@scripts/electron-run/appRendererUrl';
+export { ELECTRON_SERVER_PATH } from '@scripts/electron-run/appRendererUrl';
 
 const NUXT_HTTP_READINESS_TIMEOUT_MS = 1000;
 const NUXT_DEPENDENCY_WARMUP_TIMEOUT_MS = 30_000;
@@ -314,7 +314,7 @@ function listUnixProcesses(): IProcessListEntry[] {
     }
 
     try {
-        const output = execFileSync('ps', ['-ax', '-o', 'pid=,ppid=,command='], {encoding: 'utf8'});
+        const output = execFileSync('ps', ['-ax', '-o', 'pid=,ppid=,command='], { encoding: 'utf8' });
         const processes: IProcessListEntry[] = [];
         for (const line of output.split('\n')) {
             const match = line.match(/^\s*(\d+)\s+(\d+)\s+(.+)$/);
@@ -361,7 +361,7 @@ function getProcessEnvValue(pid: number, name: string) {
     }
 
     try {
-        const output = execFileSync('ps', ['eww', '-p', String(pid), '-o', 'command='], {encoding: 'utf8'});
+        const output = execFileSync('ps', ['eww', '-p', String(pid), '-o', 'command='], { encoding: 'utf8' });
         const prefix = `${name}=`;
         const token = output.split(/\s+/).find((part) => part.startsWith(prefix));
         return token ? token.slice(prefix.length) : null;
@@ -521,7 +521,7 @@ export interface IOrphanedNuxtCleanupOptions {
     roots?: readonly IProjectNuxtRootProcessMetadata[];
     probeListeners?: (port: number) => INuxtListenerProbeResult;
     verifyIdentity?: (pid: number, expectation: ISessionProcessIdentityExpectation) => boolean;
-    terminateRoot?: (options: {pid: number; expectation: ISessionProcessIdentityExpectation; graceMs: number}) => Promise<boolean>;
+    terminateRoot?: (options: { pid: number; expectation: ISessionProcessIdentityExpectation; graceMs: number }) => Promise<boolean>;
 }
 
 export interface INuxtSessionShareMetadata {
@@ -783,7 +783,7 @@ function spawnNuxtStartupAttempt(attemptIndex: number, logTiming: (message: stri
     const terminalLevel = resolveTerminalLogLevel(process.env);
     const records = createNuxtOutputRecordStream((record) => printTerminalLogRecord(record, terminalLevel));
     const checkOutput = (stream: 'stdout' | 'stderr', data: Buffer) => {
-        getActiveDevServerOutputTee()?.write('nuxt-dev-server', stream, data, {aggregate: false});
+        getActiveDevServerOutputTee()?.write('nuxt-dev-server', stream, data, { aggregate: false });
         records.write(stream, data);
         updateNuxtStartupMarkers(attempt, data.toString(), logTiming);
     };
@@ -846,8 +846,8 @@ export async function warmupElectronAppDependencies(
 
     while (Date.now() - start < timeoutMs) {
         lastSample = await sampleElectronAppDependencyWarmup({
-            ...(options.fetchImpl ? {fetchImpl: options.fetchImpl} : {}),
-            ...(options.requestTimeoutMs === undefined ? {} : {requestTimeoutMs: options.requestTimeoutMs}),
+            ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+            ...(options.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: options.requestTimeoutMs }),
         });
         if (lastSample.ok) {
             stablePolls += 1;
@@ -937,13 +937,13 @@ type TNuxtStartupResult =
           kind: 'ready';
           nuxt: ChildProcess | null;
       }
-    | {kind: 'retry'};
+    | { kind: 'retry' };
 
 async function waitForNuxtStartupAttempt(
     attempt: INuxtStartupAttempt,
     attemptIndex: number,
     logTiming: (message: string) => void,
-    options: {allowUnrelatedReuse?: boolean} = {},
+    options: { allowUnrelatedReuse?: boolean } = {},
 ): Promise<TNuxtStartupResult> {
     const timeout = 120_000;
     const WARMUP_GRACE_MS = 5_000;
@@ -987,7 +987,7 @@ async function waitForNuxtStartupAttempt(
         if (attempt.exited) {
             const cleaned = await cleanupStaleNuxtPortOwners('spawn process exited');
             if (shouldRetryNuxtStartup(cleaned, attempt, attemptIndex)) {
-                return {kind: 'retry'};
+                return { kind: 'retry' };
             }
             throw createNuxtStartupExitError(attempt);
         }
@@ -1008,7 +1008,7 @@ async function waitForNuxtStartupAttempt(
         await delay(500);
     }
 
-    return {kind: 'retry'};
+    return { kind: 'retry' };
 }
 
 async function stopTimedOutNuxtAttempt(attempt: INuxtStartupAttempt) {
@@ -1028,7 +1028,7 @@ export async function startNuxtServer(forceClean = false): Promise<ChildProcess 
 
     for (let attemptIndex = 0; attemptIndex < 2; attemptIndex += 1) {
         const attempt = spawnNuxtStartupAttempt(attemptIndex, logTiming);
-        const result = await waitForNuxtStartupAttempt(attempt, attemptIndex, logTiming, {allowUnrelatedReuse: !forceClean});
+        const result = await waitForNuxtStartupAttempt(attempt, attemptIndex, logTiming, { allowUnrelatedReuse: !forceClean });
         if (result.kind === 'ready') {
             return result.nuxt;
         }

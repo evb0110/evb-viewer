@@ -1,7 +1,7 @@
-import {requirePageIndex} from '@contracts/pageNumbers';
-import type {TPageIndex} from '@contracts/pageNumbers';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import type { TPageIndex } from '@contracts/pageNumbers';
 
-import type {IBookmarkIdentityInput, TCreateBookmarkId} from '@app/types/pdfOutline';
+import type { IBookmarkIdentityInput, TCreateBookmarkId } from '@app/types/pdfOutline';
 
 /**
  * `untitledLabel` is what persistence writes in place of a blank title.

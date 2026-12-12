@@ -1,11 +1,11 @@
-import {Window} from 'happy-dom';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {effectScope, ref} from 'vue';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {IPdfPrintLayoutReportEvent} from '@contracts/electronApiDocuments';
+import { Window } from 'happy-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { effectScope, ref } from 'vue';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { IPdfPrintLayoutReportEvent } from '@contracts/electronApiDocuments';
 
 const mocks = vi.hoisted(() => ({
-    toastAdd: vi.fn((_opts?: Record<string, unknown>) => ({id: 'toast-1'})),
+    toastAdd: vi.fn((_opts?: Record<string, unknown>) => ({ id: 'toast-1' })),
     toastRemove: vi.fn(),
     presentFailureToast: vi.fn(),
     printPdfPath: vi.fn(),
@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
     statFile: vi.fn(),
     readFile: vi.fn(),
     readFileRange: vi.fn(),
-    cancelPdfPrint: vi.fn(async () => ({canceled: true})),
+    cancelPdfPrint: vi.fn(async () => ({ canceled: true })),
     onNativePrintDialogOpened: vi.fn(() => () => undefined),
     layoutReportListener: null as ((event: IPdfPrintLayoutReportEvent) => void) | null,
     preparePdfForBrowserPrint: vi.fn(),
@@ -75,7 +75,7 @@ vi.stubGlobal('useToast', () => ({
     remove: mocks.toastRemove,
 }));
 
-import {useWorkspacePrint} from '@app/modules/workspace-shell/composables/useWorkspacePrint';
+import { useWorkspacePrint } from '@app/modules/workspace-shell/composables/useWorkspacePrint';
 
 describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
     afterEach(() => {
@@ -90,7 +90,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
         }>();
         let capturedRequestId: IPdfPrintLayoutReportEvent['requestId'] | undefined;
         mocks.printPdfPath.mockImplementationOnce(
-            async (_path, _fileName, options?: {requestId?: IPdfPrintLayoutReportEvent['requestId']}) => {
+            async (_path, _fileName, options?: { requestId?: IPdfPrintLayoutReportEvent['requestId'] }) => {
                 capturedRequestId = options?.requestId;
                 return pendingPrint.promise;
             },
@@ -102,7 +102,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
             const path = requireDocumentRef('/tmp/annotated.pdf');
             printApi = useWorkspacePrint({
                 totalPages: ref(2),
-                sourcePdf: ref({kind: 'path', path, size: 1024}),
+                sourcePdf: ref({ kind: 'path', path, size: 1024 }),
                 workingCopyPath: ref(path),
                 fileName: ref('annotated.pdf'),
                 hasPendingUnsavedChanges: ref(false),
@@ -134,7 +134,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
         };
 
         // Main emits the layout report before opening the OS print dialog (while printPdfPath is still pending).
-        mocks.layoutReportListener!({requestId: capturedRequestId!, layoutReport});
+        mocks.layoutReportListener!({ requestId: capturedRequestId!, layoutReport });
 
         const warningCallsBeforeFinish = mocks.toastAdd.mock.calls.filter(([arg]) => arg?.title === 'print.omittedAnnotationsTitle');
         expect(warningCallsBeforeFinish).toHaveLength(1);
@@ -145,7 +145,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
         });
 
         // Resolving printPdfPath with the same layoutReport must NOT emit a duplicate warning toast.
-        pendingPrint.resolve({success: true, layoutReport});
+        pendingPrint.resolve({ success: true, layoutReport });
         await submitPromise;
 
         const warningCallsAfterFinish = mocks.toastAdd.mock.calls.filter(([arg]) => arg?.title === 'print.omittedAnnotationsTitle');
@@ -154,7 +154,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
     });
 
     it('surfaces preparation failure before any frame handoff and disposes the source Blob on source replacement', async () => {
-        const browserWindow = new Window({settings: {disableIframePageLoading: true}});
+        const browserWindow = new Window({ settings: { disableIframePageLoading: true } });
         vi.stubGlobal('window', browserWindow);
         vi.stubGlobal('document', browserWindow.document);
         const printSpy = vi.fn();
@@ -163,7 +163,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
 
         const scope = effectScope();
         try {
-            const sourcePdf = ref<null | {kind: 'path'; path: ReturnType<typeof requireDocumentRef>; size: number}>(null);
+            const sourcePdf = ref<null | { kind: 'path'; path: ReturnType<typeof requireDocumentRef>; size: number }>(null);
             const workingCopyPath = ref<string | null>(requireDocumentRef('browser://documents/doc-a.pdf'));
             let disposed = 0;
             const printApi = scope.run(() =>
@@ -175,7 +175,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
                     hasPendingUnsavedChanges: ref(false),
                     getPrintableSourceData: vi.fn(async () => null),
                     createPrintableSourceBlob: async () => ({
-                        blob: new Blob([Uint8Array.of(1, 2)], {type: 'application/pdf'}),
+                        blob: new Blob([Uint8Array.of(1, 2)], { type: 'application/pdf' }),
                         dispose: async () => {
                             disposed += 1;
                         },
@@ -200,7 +200,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
                 blob: Blob;
                 pageNumbers: number[];
                 pageCount: number;
-                report: {omittedAnnotationCount: number; warnings: []};
+                report: { omittedAnnotationCount: number; warnings: [] };
             }>();
             mocks.preparePdfForBrowserPrint.mockReturnValueOnce(pendingPrep.promise);
             const inFlight = printApi.handlePrintDialogSubmit({
@@ -212,10 +212,10 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
             workingCopyPath.value = requireDocumentRef('browser://documents/doc-b.pdf');
             pendingPrep.resolve({
                 kind: 'source',
-                blob: new Blob([Uint8Array.of(1, 2)], {type: 'application/pdf'}),
+                blob: new Blob([Uint8Array.of(1, 2)], { type: 'application/pdf' }),
                 pageNumbers: [1],
                 pageCount: 2,
-                report: {omittedAnnotationCount: 0, warnings: []},
+                report: { omittedAnnotationCount: 0, warnings: [] },
             });
             await inFlight;
             expect(disposed).toBe(2);
@@ -233,7 +233,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
     });
     /** A hidden-frame browser print environment; returns the frame print handoffs and a teardown. */
     function stubBrowserPrintWindow() {
-        const browserWindow = new Window({settings: {disableIframePageLoading: true}});
+        const browserWindow = new Window({ settings: { disableIframePageLoading: true } });
         vi.stubGlobal('window', browserWindow);
         vi.stubGlobal('document', browserWindow.document);
         const framePrints: number[] = [];
@@ -268,8 +268,8 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
         const browser = stubBrowserPrintWindow();
         const scope = effectScope();
         try {
-            const sourceBlob = new Blob([Uint8Array.of(1, 2, 3)], {type: 'application/pdf'});
-            const laidOutBlob = new Blob([Uint8Array.of(4, 5, 6)], {type: 'application/pdf'});
+            const sourceBlob = new Blob([Uint8Array.of(1, 2, 3)], { type: 'application/pdf' });
+            const laidOutBlob = new Blob([Uint8Array.of(4, 5, 6)], { type: 'application/pdf' });
             let stale = false;
             const printApi = scope.run(() =>
                 useWorkspacePrint({
@@ -293,14 +293,14 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
             mocks.preparePdfForBrowserPrint.mockResolvedValueOnce({
                 kind: 'composed',
                 blob: laidOutBlob,
-                report: {omittedAnnotationCount: 0, warnings: []},
+                report: { omittedAnnotationCount: 0, warnings: [] },
                 release: async () => undefined,
             });
             mocks.renderPdfPagesForBrowserPrint.mockImplementationOnce(async () => {
                 stale = true;
             });
 
-            await printApi.handlePrintDialogSubmit({pageNumbers: [1], viewMode: 'single', orientation: 'auto'});
+            await printApi.handlePrintDialogSubmit({ pageNumbers: [1], viewMode: 'single', orientation: 'auto' });
             expect(browser.framePrints).toHaveLength(0);
         } finally {
             scope.stop();
@@ -308,7 +308,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
         }
     });
 
-    const singleAuto = {viewMode: 'single', orientation: 'auto'} as const;
+    const singleAuto = { viewMode: 'single', orientation: 'auto' } as const;
 
     function driverPrintHarness(preparePrintSource: NonNullable<Parameters<typeof useWorkspacePrint>[0]['preparePrintSource']>) {
         const scope = effectScope();
@@ -323,7 +323,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
                 preparePrintSource,
             }),
         )!;
-        return {printApi, stop: () => scope.stop()};
+        return { printApi, stop: () => scope.stop() };
     }
 
     function printLease(name = 'browser://documents/book-print.pdf') {
@@ -363,7 +363,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
                     if (stage === 'Blob open') {
                         await barrier();
                     }
-                    return {blob, assertCurrent};
+                    return { blob, assertCurrent };
                 });
             }
             if (stage === 'active slice' || stage === 'revision check') {
@@ -374,7 +374,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
                     events.push('render ended');
                 });
             }
-            const {printApi, stop} = driverPrintHarness(async () => {
+            const { printApi, stop } = driverPrintHarness(async () => {
                 if (stage === 'driver lease') {
                     await barrier();
                 }
@@ -416,7 +416,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
         const browser = stubBrowserPrintWindow();
         const lease = printLease();
         const failure = new Error(`Print ${stage} failed`);
-        const {printApi, stop} = driverPrintHarness(async () => lease);
+        const { printApi, stop } = driverPrintHarness(async () => lease);
         try {
             if (stage === 'open') {
                 mocks.openBrowserPrintableRevision.mockRejectedValueOnce(failure);
@@ -425,7 +425,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
                 const range = blob.slice(0, 5);
                 vi.spyOn(range, 'arrayBuffer').mockRejectedValueOnce(failure);
                 vi.spyOn(blob, 'slice').mockReturnValueOnce(range);
-                mocks.openBrowserPrintableRevision.mockResolvedValueOnce({blob, assertCurrent: vi.fn()});
+                mocks.openBrowserPrintableRevision.mockResolvedValueOnce({ blob, assertCurrent: vi.fn() });
                 mocks.renderPdfPagesForBrowserPrint.mockImplementationOnce(async (_document, source: Blob) => {
                     await source.slice(0, 5).arrayBuffer();
                 });
@@ -435,7 +435,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
             expect(browser.framePrints).toHaveLength(0);
             expect(browser.document.querySelector('iframe')).toBeNull();
             expect(mocks.presentFailureToast).toHaveBeenCalledExactlyOnceWith(
-                expect.objectContaining({description: `print.failedWithReason:{"reason":"${failure.message}"}`}),
+                expect.objectContaining({ description: `print.failedWithReason:{"reason":"${failure.message}"}` }),
             );
         } finally {
             stop();
@@ -452,7 +452,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
         const replacementRender = Promise.withResolvers<void>();
         const finishReplacement = Promise.withResolvers<void>();
         const prepare = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(replacement);
-        const {printApi, stop} = driverPrintHarness(prepare);
+        const { printApi, stop } = driverPrintHarness(prepare);
         mocks.openBrowserPrintableRevision.mockImplementation(async () => ({
             blob: new Blob(['pdf']),
             assertCurrent: async () => undefined,
@@ -506,8 +506,8 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
 
     it.each([16_777_216, 16_777_217])('bounds a non-browser print lease at %i bytes', async (size) => {
         const lease = printLease('/tmp/prepared-djvu-print.pdf');
-        const {printApi, stop} = driverPrintHarness(async () => lease);
-        mocks.statFile.mockResolvedValueOnce({size});
+        const { printApi, stop } = driverPrintHarness(async () => lease);
+        mocks.statFile.mockResolvedValueOnce({ size });
         mocks.readFile.mockImplementation(() => {
             throw new Error('Unexpected full read');
         });
@@ -517,7 +517,7 @@ describe('useWorkspacePrint pre-dialog omitted-annotation warnings', () => {
             }
             return new Uint8Array(length).fill(offset / 4_194_304 + 1);
         });
-        mocks.printPdfData.mockResolvedValueOnce({success: true});
+        mocks.printPdfData.mockResolvedValueOnce({ success: true });
         try {
             await printApi.handlePrintDialogSubmit(singleAuto);
             expect(lease.release).toHaveBeenCalledTimes(1);

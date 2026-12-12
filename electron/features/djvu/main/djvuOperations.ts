@@ -1,9 +1,9 @@
-import {getErrorMessage} from '@electron/utils/error';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
-import type {WebContents} from 'electron';
-import {randomUUID} from 'crypto';
-import {resolve} from 'path';
-import {estimateSizes} from '@electron/features/djvu/main/estimateSizes';
+import { getErrorMessage } from '@electron/utils/error';
+import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
+import type { WebContents } from 'electron';
+import { randomUUID } from 'crypto';
+import { resolve } from 'path';
+import { estimateSizes } from '@electron/features/djvu/main/estimateSizes';
 import {
     getDjvuHasText,
     getDjvuMetadata,
@@ -17,31 +17,35 @@ import {
     startDurableDjvuConvertJob,
     startDurableDjvuOpenJob,
 } from '@electron/features/djvu/main/pdfExport';
-import {createLogger} from '@electron/utils/createLogger';
+import { createLogger } from '@electron/utils/createLogger';
 import {
     cleanupDjvuTempPdfPath,
     handleDjvuOpenForViewing,
     isAllowedDjvuViewingPath,
     releaseDjvuViewingPath,
 } from '@electron/features/djvu/main/viewing';
-import {getDjvuPageSizesForViewing, getDjvuPageSourceInfoForViewing, renderDjvuPagePreview} from '@electron/features/djvu/main/pagePreview';
-import {resolveDjvuPreviewResidentBytes} from '@electron/features/djvu/main/djvuPreviewBudget';
-import {isDjvuPath} from '@electron/image/pdfConversion';
-import {requireOpenPath, type TOpenPath} from '@electron/file-access/openPathCapabilities';
-import {normalizeExistingPath} from '@electron/utils/normalizeExistingPath';
-import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
-import {getRecentFiles} from '@electron/recentFiles';
-import type {IPlatformMainSenderContext} from '@contracts/platformFeature';
-import {cancelConversion} from '@electron/features/djvu/main/ddjvuConversion';
-import {addDjvuMatchGeometry, djvuSearchDocument, readDjvuPageText} from '@electron/features/djvu/main/textSearch';
-import {searchIndexedDocument} from '@electron/features/search/public';
-import {validateSearchQuery} from '@pdf-core';
-import {DJVU_PLATFORM_FEATURE} from '@contracts/djvuPlatformFeature';
-import {abortErrorFromSignal, createAbortError, isAbortError} from '@electron/utils/abort';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {getCurrentMainOperationCancellationSignal, registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {pageIndexToPageNumber} from '@contracts/pageNumbers';
+import {
+    getDjvuPageSizesForViewing,
+    getDjvuPageSourceInfoForViewing,
+    renderDjvuPagePreview,
+} from '@electron/features/djvu/main/pagePreview';
+import { resolveDjvuPreviewResidentBytes } from '@electron/features/djvu/main/djvuPreviewBudget';
+import { isDjvuPath } from '@electron/image/pdfConversion';
+import { requireOpenPath, type TOpenPath } from '@electron/file-access/openPathCapabilities';
+import { normalizeExistingPath } from '@electron/utils/normalizeExistingPath';
+import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
+import { getRecentFiles } from '@electron/recentFiles';
+import type { IPlatformMainSenderContext } from '@contracts/platformFeature';
+import { cancelConversion } from '@electron/features/djvu/main/ddjvuConversion';
+import { addDjvuMatchGeometry, djvuSearchDocument, readDjvuPageText } from '@electron/features/djvu/main/textSearch';
+import { searchIndexedDocument } from '@electron/features/search/public';
+import { validateSearchQuery } from '@pdf-core';
+import { DJVU_PLATFORM_FEATURE } from '@contracts/djvuPlatformFeature';
+import { abortErrorFromSignal, createAbortError, isAbortError } from '@electron/utils/abort';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { getCurrentMainOperationCancellationSignal, registerMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { pageIndexToPageNumber } from '@contracts/pageNumbers';
 import type {
     IDjvuConvertOptions,
     IDjvuOutlineItem,
@@ -50,14 +54,14 @@ import type {
     IDjvuTextSearchOptions,
     IDjvuTextSearchProgress,
 } from '@contracts/electronApiDjvu';
-import {createRequestId, parseRequestId, requireJobId, type TJobId, type TRequestId} from '@contracts/shared';
+import { createRequestId, parseRequestId, requireJobId, type TJobId, type TRequestId } from '@contracts/shared';
 import {
     isJobBrokerLowMemoryAdmissionError,
     JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
     mainJobBroker,
     type IJobBrokerRunContext,
 } from '@electron/resources/jobBroker';
-import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
+import { getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
 
 const DJVU_SEARCH_PROGRESS_PAGE_BATCH = 8;
 const logger = createLogger('djvu-operations');
@@ -117,11 +121,11 @@ function sendDjvuTextSearchProgress(context: IDjvuOperationContext, progress: ID
         // request-scoped events (for example, during isolated Electron E2E).
         context.sender.send(DJVU_PLATFORM_FEATURE.eventChannels.onTextSearchProgress, progress);
     } catch (error) {
-        logger.debug('Failed to send DjVu text search progress', {error: String(error)});
+        logger.debug('Failed to send DjVu text search progress', { error: String(error) });
     }
 }
-const previewSenderCleanupById = new Map<number, {stop: () => void}>();
-const estimateSenderCleanupById = new Map<number, {stop: () => void}>();
+const previewSenderCleanupById = new Map<number, { stop: () => void }>();
+const estimateSenderCleanupById = new Map<number, { stop: () => void }>();
 function getPreviewState(senderId: number) {
     const existingState = previewStateBySender.get(senderId);
     if (existingState) {
@@ -255,9 +259,9 @@ function registerPreviewSenderCleanup(sender: WebContents) {
         (end) => {
             cancel(end === 'main-frame-navigation' ? 'Renderer navigation canceled DjVu preview operations' : 'Renderer lifecycle ended');
         },
-        {navigation: true},
+        { navigation: true },
     );
-    previewSenderCleanupById.set(ownerWebContentsId, {stop});
+    previewSenderCleanupById.set(ownerWebContentsId, { stop });
 }
 
 function cancelEstimateOperationsForSender(ownerWebContentsId: number, reason: string, exceptDocumentKey?: string) {
@@ -301,9 +305,9 @@ function registerEstimateSenderCleanup(sender: WebContents) {
         (end) => {
             cancel(end === 'main-frame-navigation' ? 'Renderer navigation canceled DjVu estimate operations' : 'Renderer lifecycle ended');
         },
-        {navigation: true},
+        { navigation: true },
     );
-    estimateSenderCleanupById.set(ownerWebContentsId, {stop});
+    estimateSenderCleanupById.set(ownerWebContentsId, { stop });
 }
 
 function cancelSupersededActivePreviewOperations(state: IDjvuPreviewSenderState, ownerWebContentsId: number) {
@@ -388,7 +392,7 @@ async function runCoalescedPreviewRequest<TResult>(
     if (invokeCancellationSignal?.aborted) {
         abortFromInvokeSignal();
     } else {
-        invokeCancellationSignal?.addEventListener('abort', abortFromInvokeSignal, {once: true});
+        invokeCancellationSignal?.addEventListener('abort', abortFromInvokeSignal, { once: true });
     }
     state.pendingRequests.set(requestId, {
         abortController,
@@ -465,7 +469,7 @@ async function runCoalescedPreviewRequest<TResult>(
                 if (mainOperation.signal.aborted) {
                     abortMainOperation();
                 } else {
-                    mainOperation.signal.addEventListener('abort', abortMainOperation, {once: true});
+                    mainOperation.signal.addEventListener('abort', abortMainOperation, { once: true });
                 }
                 try {
                     return await render({
@@ -600,15 +604,15 @@ export async function handleDjvuCancelPagePreview(context: IDjvuOperationContext
     const pending = previewStateBySender.get(context.senderId)?.pendingRequests.get(requestId);
     if (pending && !pending.abortController.signal.aborted) {
         pending.abortController.abort(createAbortError('DjVu preview request canceled'));
-        return {canceled: true};
+        return { canceled: true };
     }
 
     const active = activePreviewOperationsBySenderRequestKey.get(getActivePreviewOperationKey(context.senderId, requestId));
     if (!active) {
-        return {canceled: false};
+        return { canceled: false };
     }
     const canceled = await cancelPreviewOperation(context.senderId, requestId, 'DjVu preview request canceled');
-    return {canceled};
+    return { canceled };
 }
 
 export async function handleDjvuSearchText(
@@ -660,7 +664,7 @@ export async function handleDjvuSearchText(
             query,
             {
                 ...matchOptions,
-                ...(options.resultOffset === undefined ? {} : {resultOffset: options.resultOffset}),
+                ...(options.resultOffset === undefined ? {} : { resultOffset: options.resultOffset }),
             },
             {
                 signal: abortController.signal,
@@ -727,10 +731,10 @@ export async function handleDjvuSearchText(
 export function handleDjvuCancelTextSearch(context: IDjvuOperationContext, requestId: TRequestId) {
     const operation = activeTextSearchesBySenderRequestKey.get(getActiveTextSearchKey(context.senderId, requestId));
     if (!operation || operation.abortController.signal.aborted) {
-        return Promise.resolve({canceled: false});
+        return Promise.resolve({ canceled: false });
     }
     operation.abortController.abort(createAbortError('DjVu text search canceled'));
-    return Promise.resolve({canceled: true});
+    return Promise.resolve({ canceled: true });
 }
 
 // Browsing can omit an unreadable optional outline; export preservation cannot.
@@ -741,7 +745,7 @@ async function getOptionalDjvuOutlineBookmarks(filePath: string): Promise<IPdfBo
         if (isAbortError(error) || isJobBrokerLowMemoryAdmissionError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
             throw error;
         }
-        logger.debug('Failed to read optional DjVu outline', {filePath, error: String(error)});
+        logger.debug('Failed to read optional DjVu outline', { filePath, error: String(error) });
         return [];
     }
 }
@@ -795,8 +799,8 @@ export async function handleDjvuEstimateSizes(context: IDjvuOperationContext, dj
     });
     registerEstimateSenderCleanup(context.sender);
     try {
-        const pageCount = await getDjvuPageCount(normalizedDjvuPath, {signal: mainOperation.signal});
-        return await estimateSizes(normalizedDjvuPath, pageCount, {signal: mainOperation.signal});
+        const pageCount = await getDjvuPageCount(normalizedDjvuPath, { signal: mainOperation.signal });
+        return await estimateSizes(normalizedDjvuPath, pageCount, { signal: mainOperation.signal });
     } catch (error) {
         throw mainOperation.signal.aborted ? abortErrorFromSignal(mainOperation.signal) : error;
     } finally {
@@ -893,6 +897,6 @@ export async function handleDjvuCleanupTemp(_context: IDjvuOperationContext, tem
     try {
         await cleanupDjvuTempPdfPath(tempPdfPath);
     } catch (error) {
-        logger.warn('Failed to cleanup temporary DjVu PDF', {error: String(error)});
+        logger.warn('Failed to cleanup temporary DjVu PDF', { error: String(error) });
     }
 }

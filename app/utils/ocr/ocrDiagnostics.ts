@@ -1,6 +1,6 @@
-import {uniq} from 'es-toolkit/array';
-import type {IOcrDiagnostic, TOcrDiagnosticCode} from '@contracts/electronApiOcr';
-import type {TTranslateFn, TTranslationKey} from '@i18n-app';
+import { uniq } from 'es-toolkit/array';
+import type { IOcrDiagnostic, TOcrDiagnosticCode } from '@contracts/electronApiOcr';
+import type { TTranslateFn, TTranslationKey } from '@i18n-app';
 
 const ocrDiagnosticMessageKeys = {
     OCR_PREPROCESSING_UNAVAILABLE: 'ocr.diagnostic.preprocessingUnavailable',
@@ -13,7 +13,7 @@ const ocrDiagnosticMessageKeys = {
 } as const satisfies Record<TOcrDiagnosticCode, TTranslationKey>;
 
 export function localizeOcrDiagnostic(diagnostic: IOcrDiagnostic, t: TTranslateFn) {
-    return t(ocrDiagnosticMessageKeys[diagnostic.code], {page: diagnostic.pageNumber ?? 0});
+    return t(ocrDiagnosticMessageKeys[diagnostic.code], { page: diagnostic.pageNumber ?? 0 });
 }
 
 export function countKeptExistingTextPages(diagnostics: readonly IOcrDiagnostic[] | undefined) {
@@ -40,7 +40,7 @@ export function formatOcrNoPagesToProcessDescription(
         singleKeptPage?.pageNumber !== undefined
             ? localizeOcrDiagnostic(singleKeptPage, t)
             : keptCount > 0
-              ? t('ocr.existingTextKept', {count: keptCount})
+              ? t('ocr.existingTextKept', { count: keptCount })
               : null;
     const otherInfos = infoDiagnostics
         .filter((diagnostic) => diagnostic.code !== 'OCR_EXISTING_TEXT_SKIPPED')

@@ -1,6 +1,6 @@
-import type {ICanonicalAnnotationRecovery} from '@app/modules/pdf-viewer/public';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IWorkspaceMetadataRecovery} from '@contracts/workspaceCheckpoint';
+import type { ICanonicalAnnotationRecovery } from '@app/modules/pdf-viewer/public';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IWorkspaceMetadataRecovery } from '@contracts/workspaceCheckpoint';
 
 export interface IWorkspaceDocumentRecovery extends ICanonicalAnnotationRecovery {
     metadata?: IWorkspaceMetadataRecovery;

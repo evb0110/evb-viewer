@@ -1,19 +1,19 @@
-import type {Ref} from 'vue';
-import {useTimeoutFn} from '@vueuse/core';
-import {WORKSPACE_CRASH_CHECKPOINT_DEBOUNCE_MS, WORKSPACE_CRASH_CHECKPOINT_LOW_TIER_DEBOUNCE_MS} from '@app/constants/timeouts';
-import type {IEditorPaneState, TEditorLayoutNode} from '@contracts/editorPanes';
-import type {ITab} from '@app/types/tabs';
+import type { Ref } from 'vue';
+import { useTimeoutFn } from '@vueuse/core';
+import { WORKSPACE_CRASH_CHECKPOINT_DEBOUNCE_MS, WORKSPACE_CRASH_CHECKPOINT_LOW_TIER_DEBOUNCE_MS } from '@app/constants/timeouts';
+import type { IEditorPaneState, TEditorLayoutNode } from '@contracts/editorPanes';
+import type { ITab } from '@app/types/tabs';
 import {
     getDocumentWorkspace,
     type IWorkspaceDocumentController,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {buildWorkspaceCheckpoint} from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpoint';
-import {buildWorkspaceCheckpointChangeSignature} from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpointChangeSignature';
-import {getWindowTabsCapability} from '@app/utils/platformWindowTabs';
-import {guardAsync} from '@app/utils/asyncGuard';
-import {getPerformanceProfile} from '@app/utils/performanceProfile';
-import type {IWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
-import {resolveDocumentSavePerformanceTier} from '@contracts/hostResourceProfile';
+import { buildWorkspaceCheckpoint } from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpoint';
+import { buildWorkspaceCheckpointChangeSignature } from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpointChangeSignature';
+import { getWindowTabsCapability } from '@app/utils/platformWindowTabs';
+import { guardAsync } from '@app/utils/asyncGuard';
+import { getPerformanceProfile } from '@app/utils/performanceProfile';
+import type { IWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
+import { resolveDocumentSavePerformanceTier } from '@contracts/hostResourceProfile';
 
 interface IUseWorkspaceCrashCheckpointOptions {
     enabled: Ref<boolean>;
@@ -37,7 +37,9 @@ export const useWorkspaceCrashCheckpoint = (options: IUseWorkspaceCrashCheckpoin
     let disposed = false;
     const deviceTier = resolveDocumentSavePerformanceTier(getPerformanceProfile().tier);
     const debounceMs = deviceTier === 'low' ? WORKSPACE_CRASH_CHECKPOINT_LOW_TIER_DEBOUNCE_MS : WORKSPACE_CRASH_CHECKPOINT_DEBOUNCE_MS;
-    const {start: scheduleCheckpoint, stop: cancelScheduledCheckpoint} = useTimeoutFn(persistInBackground, debounceMs, {immediate: false});
+    const { start: scheduleCheckpoint, stop: cancelScheduledCheckpoint } = useTimeoutFn(persistInBackground, debounceMs, {
+        immediate: false,
+    });
 
     // One write at a time; a checkpoint built meanwhile replaces any other waiting one.
     function persistCheckpoint(checkpoint: IWorkspaceCheckpoint): Promise<void> {
@@ -49,7 +51,7 @@ export const useWorkspaceCrashCheckpoint = (options: IUseWorkspaceCrashCheckpoin
             // Deferred once so that inFlight is assigned before the body can complete and clear it.
             await Promise.resolve();
             // Only the last write decides the outcome: a later checkpoint replaces an earlier one that failed.
-            let failure: {error: unknown} | null = null;
+            let failure: { error: unknown } | null = null;
             try {
                 for (
                     let next: IWorkspaceCheckpoint | null = pendingLatest ?? checkpoint;
@@ -59,11 +61,11 @@ export const useWorkspaceCrashCheckpoint = (options: IUseWorkspaceCrashCheckpoin
                     pendingLatest = null;
                     failure = null;
                     await Promise.resolve(getWindowTabsCapability().saveWorkspaceCheckpoint?.(next)).catch((error: unknown) => {
-                        failure = {error};
+                        failure = { error };
                     });
                 }
                 if (failure) {
-                    throw (failure as {error: unknown}).error;
+                    throw (failure as { error: unknown }).error;
                 }
             } finally {
                 inFlight = null;
@@ -113,7 +115,7 @@ export const useWorkspaceCrashCheckpoint = (options: IUseWorkspaceCrashCheckpoin
                 scheduleCheckpoint();
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
 
     onBeforeUnmount(() => {
@@ -133,5 +135,5 @@ export const useWorkspaceCrashCheckpoint = (options: IUseWorkspaceCrashCheckpoin
             persistCheckpointNow(),
         ]);
     }
-    return {persistCheckpointNow, flushNow};
+    return { persistCheckpointNow, flushNow };
 };

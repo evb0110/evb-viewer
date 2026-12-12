@@ -2,14 +2,14 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, reactive} from 'vue';
-import type {IDocumentBookmarkTreeItem, TDocumentBookmarkDisplayMode} from '@app/modules/document-viewer/bookmarks/documentBookmarks';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, reactive } from 'vue';
+import type { IDocumentBookmarkTreeItem, TDocumentBookmarkDisplayMode } from '@app/modules/document-viewer/bookmarks/documentBookmarks';
 import DocumentBookmarkTree from '@app/components/document-viewer/DocumentBookmarkTree.vue';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 const IconStub = defineComponent({
@@ -19,7 +19,7 @@ const IconStub = defineComponent({
             required: true,
         },
     },
-    setup: (props) => () => h('i', {'data-icon': props.name}),
+    setup: (props) => () => h('i', { 'data-icon': props.name }),
 });
 
 interface IBookmarkTreeHarnessState {
@@ -97,7 +97,7 @@ async function mountTree(state: IBookmarkTreeHarnessState) {
         defineComponent({
             inheritAttrs: false,
             setup:
-                (_props, {slots}) =>
+                (_props, { slots }) =>
                 () =>
                     slots.default?.(),
         }),
@@ -131,7 +131,7 @@ type TScrollIntoView = (...args: unknown[]) => void;
  */
 function trackRevealedRows() {
     const revealed: string[] = [];
-    const prototype = Element.prototype as Element & {scrollIntoView?: TScrollIntoView};
+    const prototype = Element.prototype as Element & { scrollIntoView?: TScrollIntoView };
     const original = prototype.scrollIntoView;
     prototype.scrollIntoView = function trackReveal(this: HTMLElement) {
         revealed.push(this.dataset.bookmarkId ?? '');
@@ -150,8 +150,8 @@ function row(host: HTMLElement, id: string) {
 
 describe('DocumentBookmarkTree', () => {
     it('collapses children behind expandedIds in top-level mode and follows toggles', async () => {
-        const state = harnessState({displayMode: 'top-level'});
-        const {host} = await mountTree(state);
+        const state = harnessState({ displayMode: 'top-level' });
+        const { host } = await mountTree(state);
         expect(renderedIds(host)).toEqual(['a', 'b']);
         state.expandedIds = new Set(['a']);
         await nextTick();
@@ -163,7 +163,7 @@ describe('DocumentBookmarkTree', () => {
             displayMode: 'top-level',
             expandedIds: new Set(['a']),
         });
-        const {host, events} = await mountTree(state);
+        const { host, events } = await mountTree(state);
         row(host, 'a3').click();
         expect(events).toEqual([
             {
@@ -193,7 +193,7 @@ describe('DocumentBookmarkTree', () => {
             activePathIds: new Set(['a', 'a1', 'a2']),
         });
         const scrolled = trackRevealedRows();
-        const {host} = await mountTree(state);
+        const { host } = await mountTree(state);
 
         state.activeId = 'a2';
         await nextTick();

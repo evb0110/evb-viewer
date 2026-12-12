@@ -1,4 +1,4 @@
-import type {IPdfOcrLayerLine} from '@contracts/pdfOcrTextVisibility';
+import type { IPdfOcrLayerLine } from '@contracts/pdfOcrTextVisibility';
 
 /**
  * A layer line as evb-pdf-page-ops reads it: `left` is the origin of the
@@ -7,7 +7,7 @@ import type {IPdfOcrLayerLine} from '@contracts/pdfOcrTextVisibility';
  * Hebrew line has `left > right`, and a one-word line `left === right`.
  */
 function line(block: number, text: string, left: number, right: number, baseline: number): IPdfOcrLayerLine {
-    return {block, text, left, right, baseline, size: 30};
+    return { block, text, left, right, baseline, size: 30 };
 }
 
 /**

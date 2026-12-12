@@ -1,9 +1,9 @@
-import type {IShapePoint, TAnnotationTool, TDrawableShapeType} from '@app/types/annotations';
-import {ANNOTATION_TOOLS, DRAWABLE_SHAPE_TOOLS} from '@app/types/annotations';
-import {isOneOf, isRecord} from '@contracts/runtimeGuards';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
-import type {TAgentTextMarkupKind} from '@app/modules/pdf-viewer/public';
-import type {TWorkspaceAgentSidebarTab} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentTypes';
+import type { IShapePoint, TAnnotationTool, TDrawableShapeType } from '@app/types/annotations';
+import { ANNOTATION_TOOLS, DRAWABLE_SHAPE_TOOLS } from '@app/types/annotations';
+import { isOneOf, isRecord } from '@contracts/runtimeGuards';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
+import type { TAgentTextMarkupKind } from '@app/modules/pdf-viewer/public';
+import type { TWorkspaceAgentSidebarTab } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentTypes';
 
 const AGENT_SIDEBAR_TABS = ['annotations', 'bookmarks', 'thumbnails', 'search'] as const satisfies readonly TWorkspaceAgentSidebarTab[];
 

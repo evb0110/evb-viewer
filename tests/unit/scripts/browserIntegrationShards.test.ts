@@ -1,5 +1,5 @@
-import {spawnSync} from 'node:child_process';
-import {resolve} from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
 import {
     DJVU_BROWSER_SPECS,
     ESBUILD_ONLY_BROWSER_SPECS,
@@ -20,7 +20,7 @@ import {
     resolveRequestedMaxWorkers,
     shouldLaunchSharedChromiumServer,
 } from '@scripts/run-browser-integration.mjs';
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 const shardNumbers = ['1', '2', '3', '4'];
 const runner = resolve('scripts/run-browser-integration.mjs');
@@ -48,7 +48,7 @@ describe('browser integration shards', () => {
 
         const result = spawnSync(process.execPath, [runner], {
             encoding: 'utf8',
-            env: {...process.env, EVB_BROWSER_INTEGRATION_SPECS: scoped, EVB_BROWSER_INTEGRATION_SHARD: '2'},
+            env: { ...process.env, EVB_BROWSER_INTEGRATION_SPECS: scoped, EVB_BROWSER_INTEGRATION_SHARD: '2' },
         });
         expect(result.status, result.stderr).toBe(0);
         expect(result.stdout.trim()).toBe('No selected browser integration specs for shard 2.');
@@ -63,25 +63,25 @@ describe('browser integration shards', () => {
     it('accepts only Nuxt HTML responses when probing browser harness readiness', () => {
         const playwrightPlainResponse = new Response('Running', {
             status: 200,
-            headers: {'content-type': 'text/plain'},
+            headers: { 'content-type': 'text/plain' },
         });
         expect(isNuxtAppReadyResponse(playwrightPlainResponse, 'Running')).toBe(false);
 
         const loadingHtmlResponse = new Response('<!DOCTYPE html><html><body>Loading...</body></html>', {
             status: 200,
-            headers: {'content-type': 'text/html; charset=utf-8'},
+            headers: { 'content-type': 'text/html; charset=utf-8' },
         });
         expect(isNuxtAppReadyResponse(loadingHtmlResponse, '<!DOCTYPE html><html><body>Loading...</body></html>')).toBe(false);
 
         const errorNuxtResponse = new Response('<div id="__nuxt"></div>', {
             status: 503,
-            headers: {'content-type': 'text/html; charset=utf-8'},
+            headers: { 'content-type': 'text/html; charset=utf-8' },
         });
         expect(isNuxtAppReadyResponse(errorNuxtResponse, '<div id="__nuxt"></div>')).toBe(false);
 
         const nuxtAppResponse = new Response('<!DOCTYPE html><html><body><div id="__nuxt"></div></body></html>', {
             status: 200,
-            headers: {'content-type': 'text/html; charset=utf-8'},
+            headers: { 'content-type': 'text/html; charset=utf-8' },
         });
         expect(isNuxtAppReadyResponse(nuxtAppResponse, '<!DOCTYPE html><html><body><div id="__nuxt"></div></body></html>')).toBe(true);
     });
@@ -145,21 +145,21 @@ describe('browser integration shards', () => {
         expect(shouldLaunchSharedChromiumServer(['--maxWorkers=1'], {})).toBe(true);
         expect(shouldLaunchSharedChromiumServer(['--maxWorkers=2'], {})).toBe(false);
         expect(shouldLaunchSharedChromiumServer(['--max-workers', '3'], {})).toBe(false);
-        expect(shouldLaunchSharedChromiumServer(['--maxWorkers=1'], {EVB_BROWSER_INTEGRATION_PER_WORKER_CHROMIUM: '1'})).toBe(false);
-        expect(shouldLaunchSharedChromiumServer(['--maxWorkers=2'], {EVB_BROWSER_INTEGRATION_PER_WORKER_CHROMIUM: '0'})).toBe(true);
+        expect(shouldLaunchSharedChromiumServer(['--maxWorkers=1'], { EVB_BROWSER_INTEGRATION_PER_WORKER_CHROMIUM: '1' })).toBe(false);
+        expect(shouldLaunchSharedChromiumServer(['--maxWorkers=2'], { EVB_BROWSER_INTEGRATION_PER_WORKER_CHROMIUM: '0' })).toBe(true);
 
         expect(parseBrowserRunnerArgs(['--mode=esbuild', '--shard-count=1', '--maxWorkers=3'], {})).toEqual({
             mode: 'esbuild',
             shardCount: 1,
             vitestArgs: ['--maxWorkers=3'],
         });
-        expect(parseBrowserRunnerArgs(['--mode', 'nuxt', '--maxWorkers=2'], {EVB_BROWSER_INTEGRATION_SHARD_COUNT: '2'})).toEqual({
+        expect(parseBrowserRunnerArgs(['--mode', 'nuxt', '--maxWorkers=2'], { EVB_BROWSER_INTEGRATION_SHARD_COUNT: '2' })).toEqual({
             mode: 'nuxt',
             shardCount: 2,
             vitestArgs: ['--maxWorkers=2'],
         });
         expect(resolvePrebuiltNitroEntryPath({}, '/repo')).toBe(resolve('/repo', 'nuxt-output/server/index.mjs'));
-        expect(resolvePrebuiltNitroEntryPath({EVB_NUXT_OUTPUT_DIR: 'custom-output'}, '/repo')).toBe(
+        expect(resolvePrebuiltNitroEntryPath({ EVB_NUXT_OUTPUT_DIR: 'custom-output' }, '/repo')).toBe(
             resolve('/repo', 'custom-output/server/index.mjs'),
         );
     });

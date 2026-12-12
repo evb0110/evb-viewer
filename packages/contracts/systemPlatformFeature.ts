@@ -1,5 +1,5 @@
-import {definePlatformFeature, type TFeatureCapability, type TFeatureEventMap, type TFeatureInvokeMap} from '@contracts/platformFeature';
-import type {TRequestId} from '@contracts/shared';
+import { definePlatformFeature, type TFeatureCapability, type TFeatureEventMap, type TFeatureInvokeMap } from '@contracts/platformFeature';
+import type { TRequestId } from '@contracts/shared';
 import * as v from 'valibot';
 
 const MAX_RENDERER_HEAVY_WORK_ID_LENGTH = 128;
@@ -98,7 +98,7 @@ export const SYSTEM_PLATFORM_FEATURE = definePlatformFeature({
             kind: 'sync',
             args: v.strictTuple([]),
             result: memoryInfo,
-            browser: {method: 'getMemoryInfo'},
+            browser: { method: 'getMemoryInfo' },
             lazy: 'direct',
         },
         acquireRendererHeavyWork: {

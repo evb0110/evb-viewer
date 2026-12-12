@@ -1,6 +1,6 @@
-import type {IPdfPathPrintOptions, IPdfPrintLayoutReport} from '@contracts/electronApiDocuments';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
+import type { IPdfPathPrintOptions, IPdfPrintLayoutReport } from '@contracts/electronApiDocuments';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
 
 const PDF_PRINT_LAYOUT_TIMEOUT_MS = 10 * 60_000;
 const PDF_PRINT_LAYOUT_MAX_REPORT_BYTES = 64 * 1024;
@@ -29,7 +29,7 @@ export async function buildPrintablePdfPath(options: {
         }
         throw new Error('Native print layout is unavailable');
     }
-    const {report} = await runDesktopPageOpsWasm(
+    const { report } = await runDesktopPageOpsWasm(
         binaryPath,
         {
             kind: 'printLayout',
@@ -42,8 +42,8 @@ export async function buildPrintablePdfPath(options: {
             timeoutMs: PDF_PRINT_LAYOUT_TIMEOUT_MS,
             maxResponseBytes: PDF_PRINT_LAYOUT_MAX_REPORT_BYTES,
             commandLabel: 'evb-pdf-page-ops(print-layout)',
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
         },
     );
     return report;

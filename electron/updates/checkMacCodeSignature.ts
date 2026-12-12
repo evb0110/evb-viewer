@@ -1,6 +1,6 @@
 import path from 'node:path';
-import {runNativeCommand} from '@electron/native-tools/runNativeCommand';
-import {NativeProcessError} from '@electron/native-tools/processResult';
+import { runNativeCommand } from '@electron/native-tools/runNativeCommand';
+import { NativeProcessError } from '@electron/native-tools/processResult';
 
 const CODESIGN_CHECK_TIMEOUT_MS = 30_000;
 
@@ -8,7 +8,7 @@ const CODESIGN_CHECK_TIMEOUT_MS = 30_000;
 // failure code, and null when the check could not finish.
 async function runCodesign(args: string[]) {
     try {
-        return (await runNativeCommand('codesign', args, {timeoutMs: CODESIGN_CHECK_TIMEOUT_MS})).stderr;
+        return (await runNativeCommand('codesign', args, { timeoutMs: CODESIGN_CHECK_TIMEOUT_MS })).stderr;
     } catch (error) {
         return error instanceof NativeProcessError && error.kind === 'exit-code' ? false : null;
     }

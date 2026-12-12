@@ -1,21 +1,25 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {computed, effectScope, h, nextTick, provide, shallowRef} from 'vue';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { computed, effectScope, h, nextTick, provide, shallowRef } from 'vue';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
 import PdfAnnotationEditorLayer from '@app/modules/pdf-viewer/components/PdfAnnotationEditorLayer.vue';
 import {
     annotationEditorSurfaceKey,
     usePdfAnnotationEditorSurface,
 } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import {useAnnotationStoreSnapshot} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
-import type {AnnotationEntity, INoteEntity, ITextBoxEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {annotationId, createApp, createdTextBox} from '@tests/unit/app/modules/pdf-viewer/components/pdfAnnotationEditorLayerEventFixtures';
+import { useAnnotationStoreSnapshot } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
+import type { AnnotationEntity, INoteEntity, ITextBoxEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import {
+    annotationId,
+    createApp,
+    createdTextBox,
+} from '@tests/unit/app/modules/pdf-viewer/components/pdfAnnotationEditorLayerEventFixtures';
 
-vi.mock('@app/composables/useFailureToast', () => ({useFailureToast: () => ({presentNoticeToast: vi.fn()})}));
+vi.mock('@app/composables/useFailureToast', () => ({ useFailureToast: () => ({ presentNoticeToast: vi.fn() }) }));
 
 describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
     afterEach(() => {
@@ -107,7 +111,7 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
                         : entityKind === 'shape'
                           ? surface.createShape({
                                 kind: 'shape',
-                                identity: {id: annotationId},
+                                identity: { id: annotationId },
                                 pageIndex: requirePageIndex(0),
                                 revision: 0,
                                 persistedRevision: -1,
@@ -124,7 +128,7 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
                             })
                           : surface.createTextBoxAt(0, initialRect);
             if (entity.kind === 'text-box') {
-                surface.commitGesture(entity.identity.id, {text: 'Кириллический текст'});
+                surface.commitGesture(entity.identity.id, { text: 'Кириллический текст' });
             }
             surface.select([entity.identity.id]);
             if (editing) {
@@ -155,7 +159,7 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
         const app = createApp({
             setup() {
                 provide(annotationEditorSurfaceKey, surface);
-                return () => h(PdfAnnotationEditorLayer, {pageIndex: requirePageIndex(0)});
+                return () => h(PdfAnnotationEditorLayer, { pageIndex: requirePageIndex(0) });
             },
         });
         app.mount(host);
@@ -173,7 +177,7 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
         if (editing) {
             const editor = host.querySelector<HTMLElement>('[contenteditable="true"]')!;
             editor.textContent = 'Текст после правки';
-            editor.dispatchEvent(new InputEvent('input', {bubbles: true}));
+            editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
             await nextTick();
         }
         const target =
@@ -255,7 +259,7 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
             expect(preview).not.toEqual(originalRect);
         }
         async function finishAfterCaptureLoss() {
-            layer.dispatchEvent(pointer('pointermove', end, {buttons: 0}));
+            layer.dispatchEvent(pointer('pointermove', end, { buttons: 0 }));
             layer.dispatchEvent(pointer('pointerup'));
             layer.dispatchEvent(
                 new MouseEvent('click', {
@@ -372,12 +376,12 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
         return layer.querySelector('[data-annotation-visual] polyline')?.getAttribute('points') ?? null;
     }
 
-    function formatInkPoints(points: ReadonlyArray<{x: number; y: number}>) {
+    function formatInkPoints(points: ReadonlyArray<{ x: number; y: number }>) {
         return points.map((point) => `${point.x},${point.y}`).join(' ');
     }
 
     function inkBurst(from: number, count: number) {
-        return Array.from({length: count}, (_, index) => ({
+        return Array.from({ length: count }, (_, index) => ({
             x: 600 + 3 * (from + index + 1),
             y: 350 + 2 * (from + index + 1),
         }));
@@ -465,7 +469,7 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
         const app = createApp({
             setup() {
                 provide(annotationEditorSurfaceKey, surface);
-                return () => h(PdfAnnotationEditorLayer, {pageIndex: requirePageIndex(25)});
+                return () => h(PdfAnnotationEditorLayer, { pageIndex: requirePageIndex(25) });
             },
         });
         app.mount(host);
@@ -518,7 +522,7 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
             value: 20,
         });
         editor!.textContent = 'short';
-        editor!.dispatchEvent(new InputEvent('input', {bubbles: true}));
+        editor!.dispatchEvent(new InputEvent('input', { bubbles: true }));
         await nextTick();
         expect(textBox!.style.height).toBe('20%');
         Object.defineProperty(editor!, 'scrollHeight', {
@@ -526,7 +530,7 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
             value: 40,
         });
         editor!.textContent = 'draft through save hook';
-        editor!.dispatchEvent(new InputEvent('input', {bubbles: true}));
+        editor!.dispatchEvent(new InputEvent('input', { bubbles: true }));
         expect(surface.hasTextBoxDraftPending(createdTextBox.identity.id)).toBe(true);
         await surface.commitPendingTextBoxDraftsForSave();
         await nextTick();
@@ -541,7 +545,7 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
         const application = shallowRef(new AnnotationApplication('recovered-text-drafts'));
         const boxes: ITextBoxEntity[] = ['X', 'Y'].map((label, index) => ({
             ...createdTextBox,
-            identity: {id: asAnnotationId(`recovered-${label}`)},
+            identity: { id: asAnnotationId(`recovered-${label}`) },
             pageIndex: requirePageIndex(0),
             revision: 3,
             persistedRevision: persisted ? 3 : -1,
@@ -581,7 +585,7 @@ describe('PdfAnnotationEditorLayer pointer capture and draft events', () => {
         const app = createApp({
             setup() {
                 provide(annotationEditorSurfaceKey, surface);
-                return () => h(PdfAnnotationEditorLayer, {pageIndex: requirePageIndex(0)});
+                return () => h(PdfAnnotationEditorLayer, { pageIndex: requirePageIndex(0) });
             },
         });
         app.mount(host);

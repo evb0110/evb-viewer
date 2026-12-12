@@ -1,17 +1,17 @@
 // @vitest-environment happy-dom
 
-import {mkdir, mkdtemp, readFile, rename, rm} from 'node:fs/promises';
-import {join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {computed, createApp, defineComponent, h, nextTick, ref} from 'vue';
+import { mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { computed, createApp, defineComponent, h, nextTick, ref } from 'vue';
 import type * as preferencesStoreModule from '@app/modules/scan-cleanup/runtime/scanCleanupPreferencesStore';
-import {createScanCleanupSettingsStore} from '@electron/features/scan-cleanup/createScanCleanupSettingsStore';
-import {createScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {createDefaultScanCleanupSettingsFile, type IScanCleanupSettingsChange} from '@contracts/scan-cleanup/scanCleanupSettings';
-import {useWorkspaceCommandLedger} from '@app/modules/workspace-shell/composables/useWorkspaceCommandLedger';
-import {workspaceCommandSinkKey} from '@app/types/workspaceCommand';
-import {useScanCleanupSelection} from '@app/modules/scan-cleanup/composables/useScanCleanupSelection';
-import {useScanCleanupDocumentSettings} from '@app/modules/scan-cleanup/composables/useScanCleanupDocumentSettings';
+import { createScanCleanupSettingsStore } from '@electron/features/scan-cleanup/createScanCleanupSettingsStore';
+import { createScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { createDefaultScanCleanupSettingsFile, type IScanCleanupSettingsChange } from '@contracts/scan-cleanup/scanCleanupSettings';
+import { useWorkspaceCommandLedger } from '@app/modules/workspace-shell/composables/useWorkspaceCommandLedger';
+import { workspaceCommandSinkKey } from '@app/types/workspaceCommand';
+import { useScanCleanupSelection } from '@app/modules/scan-cleanup/composables/useScanCleanupSelection';
+import { useScanCleanupDocumentSettings } from '@app/modules/scan-cleanup/composables/useScanCleanupDocumentSettings';
 import {
     scanCleanupSourceIdentityKey,
     type TScanCleanupSourceIdentityState,
@@ -21,7 +21,7 @@ import {
     loadScanCleanupDocumentOutputMode,
     SCAN_CLEANUP_PREFERENCES_PERSISTENCE_DEBOUNCE_MS,
 } from '@app/utils/browserScanCleanupPreferences';
-import {discardScanCleanupDocumentState} from '@app/modules/scan-cleanup/runtime/discardScanCleanupDocumentState';
+import { discardScanCleanupDocumentState } from '@app/modules/scan-cleanup/runtime/discardScanCleanupDocumentState';
 import {
     flushScanCleanupDocumentPreferencesStore,
     flushScanCleanupPreferencesStore,
@@ -71,7 +71,7 @@ function broadcastSettings(settings: IScanCleanupSettingsChange) {
 }
 
 async function createDurableSettingsStore(onSettingsChanged = broadcastSettings, replace = rename) {
-    await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
+    await mkdir(join(process.cwd(), '.devkit'), { recursive: true });
     const directory = await mkdtemp(join(process.cwd(), '.devkit', 'p8-settings-'));
     temporaryDirectories.push(directory);
     const filePath = join(directory, 'scan-cleanup-settings.json');
@@ -95,9 +95,9 @@ function connectMainProcessSettings(store: ReturnType<typeof createScanCleanupSe
     capability.value.updateSettings.mockImplementation(store.update);
 }
 
-const platform = vi.hoisted(() => ({desktop: true}));
-vi.mock('@app/utils/platform', () => ({isDesktopPlatformActive: () => platform.desktop}));
-vi.mock('@app/utils/getScanCleanupCapability', () => ({getScanCleanupCapability: () => capability.value}));
+const platform = vi.hoisted(() => ({ desktop: true }));
+vi.mock('@app/utils/platform', () => ({ isDesktopPlatformActive: () => platform.desktop }));
+vi.mock('@app/utils/getScanCleanupCapability', () => ({ getScanCleanupCapability: () => capability.value }));
 
 describe('scan cleanup renderer preference store', () => {
     beforeEach(() => {
@@ -152,7 +152,7 @@ describe('scan cleanup renderer preference store', () => {
         const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
             throw new DOMException('Storage is full', 'QuotaExceededError');
         });
-        await scheduleScanCleanupDocumentPreferencesInStore(sourceSha256, 'browser://quota.pdf', {outputMode: 'color'});
+        await scheduleScanCleanupDocumentPreferencesInStore(sourceSha256, 'browser://quota.pdf', { outputMode: 'color' });
         await vi.advanceTimersByTimeAsync(SCAN_CLEANUP_PREFERENCES_PERSISTENCE_DEBOUNCE_MS + 1);
         expect(setItem).toHaveBeenCalled();
         expect(loadScanCleanupDocumentOutputMode(sourceSha256)).not.toBe('color');
@@ -163,7 +163,7 @@ describe('scan cleanup renderer preference store', () => {
     });
 
     it('persists later global and document edits when settings events are dropped', async () => {
-        const {filePath, store} = await createDurableSettingsStore(() => undefined);
+        const { filePath, store } = await createDurableSettingsStore(() => undefined);
         connectMainProcessSettings(store);
         const preferences = getScanCleanupPreferencesStore();
         await whenScanCleanupPreferencesReady();
@@ -171,7 +171,7 @@ describe('scan cleanup renderer preference store', () => {
         await flushScanCleanupPreferencesStore();
         preferences.binarization = 'sauvola';
         await flushScanCleanupPreferencesStore();
-        await saveScanCleanupDocumentPreferencesInStore('A'.repeat(64), '/documents/book.pdf', {outputMode: 'grayscale'});
+        await saveScanCleanupDocumentPreferencesInStore('A'.repeat(64), '/documents/book.pdf', { outputMode: 'grayscale' });
         const saved = JSON.parse(await readFile(filePath, 'utf8'));
         expect(saved.settings).toMatchObject({
             readingOrder: 'rtl',
@@ -185,19 +185,19 @@ describe('scan cleanup renderer preference store', () => {
     });
 
     it.each([
-        {scenario: 'loading a document writes nothing after hydration and debounce', edit: false, switchDocument: false},
-        {scenario: 'one document edit writes once with the saved field', edit: true, switchDocument: false},
+        { scenario: 'loading a document writes nothing after hydration and debounce', edit: false, switchDocument: false },
+        { scenario: 'one document edit writes once with the saved field', edit: true, switchDocument: false },
         {
             scenario: 'switching documents before debounce saves the pending edit under its original document',
             edit: true,
             switchDocument: true,
         },
-    ])('$scenario', async ({edit, switchDocument}) => {
-        const {filePath, store} = await createDurableSettingsStore();
+    ])('$scenario', async ({ edit, switchDocument }) => {
+        const { filePath, store } = await createDurableSettingsStore();
         const hashA = 'a'.repeat(64);
         const hashB = 'b'.repeat(64);
-        await store.update({document: {sourceSha256: hashA, patch: {outputMode: 'bw'}}});
-        const original = await store.update({document: {sourceSha256: hashB, patch: {outputMode: 'grayscale'}}});
+        await store.update({ document: { sourceSha256: hashA, patch: { outputMode: 'bw' } } });
+        const original = await store.update({ document: { sourceSha256: hashB, patch: { outputMode: 'grayscale' } } });
         connectMainProcessSettings(store);
         getScanCleanupPreferencesStore();
         await whenScanCleanupPreferencesReady();
@@ -251,7 +251,7 @@ describe('scan cleanup renderer preference store', () => {
                     ? [
                           expect.objectContaining({
                               sourceSha256: hashA,
-                              patch: expect.objectContaining({outputMode: 'color'}),
+                              patch: expect.objectContaining({ outputMode: 'color' }),
                           }),
                       ]
                     : [],
@@ -259,7 +259,7 @@ describe('scan cleanup renderer preference store', () => {
             const saved = JSON.parse(await readFile(filePath, 'utf8')) as typeof original;
             expect(saved.documentOverrides[hashA]).toEqual(
                 edit
-                    ? {...original.documentOverrides[hashA], outputMode: 'color', lastUsedAtMs: expect.any(Number)}
+                    ? { ...original.documentOverrides[hashA], outputMode: 'color', lastUsedAtMs: expect.any(Number) }
                     : original.documentOverrides[hashA],
             );
             expect(saved.documentOverrides[hashB]).toEqual(original.documentOverrides[hashB]);
@@ -274,7 +274,7 @@ describe('scan cleanup renderer preference store', () => {
     });
 
     it('retains binding edits made while document hydration is pending', async () => {
-        const {filePath, store} = await createDurableSettingsStore();
+        const { filePath, store } = await createDurableSettingsStore();
         const sourceSha256 = 'e'.repeat(64);
         const stored = await store.update({
             document: {
@@ -288,11 +288,11 @@ describe('scan cleanup renderer preference store', () => {
                         bottomMm: 14,
                     },
                     overrides: {
-                        '1': createScanCleanupPageOverride({layoutOverride: 'spread'}),
-                        '2': createScanCleanupPageOverride({rotationDegrees: 180}),
-                        '3': createScanCleanupPageOverride({rotationDegrees: 270}),
+                        '1': createScanCleanupPageOverride({ layoutOverride: 'spread' }),
+                        '2': createScanCleanupPageOverride({ rotationDegrees: 180 }),
+                        '3': createScanCleanupPageOverride({ rotationDegrees: 270 }),
                     },
-                    pageOverrideDefaults: createScanCleanupPageOverride({manualSkewDegrees: 1}),
+                    pageOverrideDefaults: createScanCleanupPageOverride({ manualSkewDegrees: 1 }),
                 },
             },
         });
@@ -328,10 +328,10 @@ describe('scan cleanup renderer preference store', () => {
         settings!.setMarginsLinked(false);
         settings!.updateMargin('topMm', 19);
         settings!.editDocumentSettings(['1', '3'], () => {
-            settings!.values.pageOverrides = {'1': createScanCleanupPageOverride({rotationDegrees: 90})};
+            settings!.values.pageOverrides = { '1': createScanCleanupPageOverride({ rotationDegrees: 90 }) };
         });
         settings!.editDocumentSettings(['3'], () => {
-            settings!.values.pageOverrides['3'] = createScanCleanupPageOverride({rotationDegrees: 90});
+            settings!.values.pageOverrides['3'] = createScanCleanupPageOverride({ rotationDegrees: 90 });
         });
         settings!.editDocumentSettings([], () => {
             settings!.values.pageOverrideDefaults!.excluded = true;
@@ -365,7 +365,7 @@ describe('scan cleanup renderer preference store', () => {
             excluded: true,
         });
         expect(settings!.documentSettingsReady.value).toBe(true);
-        const persisted = await createScanCleanupSettingsStore({filePath}).get();
+        const persisted = await createScanCleanupSettingsStore({ filePath }).get();
         expect(persisted.documentOverrides[sourceSha256]).toMatchObject({
             outputMode: 'color',
             marginsMm: {
@@ -379,7 +379,7 @@ describe('scan cleanup renderer preference store', () => {
                     rotationDegrees: 90,
                     layoutOverride: 'spread',
                 },
-                '2': {rotationDegrees: 180},
+                '2': { rotationDegrees: 180 },
             },
             pageOverrideDefaults: {
                 manualSkewDegrees: 1,
@@ -395,11 +395,11 @@ describe('scan cleanup renderer preference store', () => {
     it('promotes edits made before source hashing to the same document record', async () => {
         const legacyDocumentKey = '/documents/source-promotion.pdf';
         const sourceSha256 = 'd'.repeat(64);
-        const {filePath, store} = await createDurableSettingsStore();
+        const { filePath, store } = await createDurableSettingsStore();
         await store.update({
             document: {
                 sourceSha256,
-                patch: {outputMode: 'grayscale'},
+                patch: { outputMode: 'grayscale' },
             },
         });
         capability.value.getSettings.mockImplementation(store.get);
@@ -441,7 +441,7 @@ describe('scan cleanup renderer preference store', () => {
         await flushScanCleanupDocumentPreferencesStore();
 
         expect(settings!.values.outputMode).toBe('color');
-        expect((await createScanCleanupSettingsStore({filePath}).get()).documentOverrides[sourceSha256]?.outputMode).toBe('color');
+        expect((await createScanCleanupSettingsStore({ filePath }).get()).documentOverrides[sourceSha256]?.outputMode).toBe('color');
         expect(capability.value.updateSettings).toHaveBeenCalledOnce();
         app.unmount();
         host.remove();
@@ -496,13 +496,13 @@ describe('scan cleanup renderer preference store', () => {
         await flushScanCleanupDocumentPreferencesStore();
 
         expect(settings!.values.outputMode).toBe('grayscale');
-        expect(capability.value.updateSettings).not.toHaveBeenCalledWith(expect.objectContaining({document: expect.anything()}));
+        expect(capability.value.updateSettings).not.toHaveBeenCalledWith(expect.objectContaining({ document: expect.anything() }));
         app.unmount();
         host.remove();
     });
 
     it.each(['switch', 'dispose', 'discard'] as const)('rejects stale document hydration after %s', async (action) => {
-        const {filePath, store} = await createDurableSettingsStore();
+        const { filePath, store } = await createDurableSettingsStore();
         capability.value.getSettings.mockImplementation(store.get);
         capability.value.updateSettings.mockImplementation(store.update);
         getScanCleanupPreferencesStore();
@@ -512,13 +512,13 @@ describe('scan cleanup renderer preference store', () => {
         await store.update({
             document: {
                 sourceSha256: firstHash,
-                patch: {outputMode: 'grayscale'},
+                patch: { outputMode: 'grayscale' },
             },
         });
         const stored = await store.update({
             document: {
                 sourceSha256: secondHash,
-                patch: {outputMode: 'bw'},
+                patch: { outputMode: 'bw' },
             },
         });
         let resolveRead!: (value: typeof stored) => void;
@@ -560,7 +560,7 @@ describe('scan cleanup renderer preference store', () => {
         await flushScanCleanupDocumentPreferencesStore();
         vi.useRealTimers();
         expect(settings.values.outputMode).toBe(action === 'switch' ? 'bw' : 'color');
-        expect((await createScanCleanupSettingsStore({filePath}).get()).documentOverrides[firstHash]?.outputMode).toBe('grayscale');
+        expect((await createScanCleanupSettingsStore({ filePath }).get()).documentOverrides[firstHash]?.outputMode).toBe('grayscale');
         expect(capability.value.updateSettings).toHaveBeenCalledTimes(action === 'discard' ? 1 : 0);
         if (action !== 'dispose') {
             app.unmount();
@@ -570,7 +570,7 @@ describe('scan cleanup renderer preference store', () => {
     it.each(['reset', 'another view', 'an unchanged selected page edited in another view'] as const)(
         'undo preserves page overrides after %s',
         async (action) => {
-            const {store} = await createDurableSettingsStore();
+            const { store } = await createDurableSettingsStore();
             connectMainProcessSettings(store);
             const sourceSha256 = 'a'.repeat(64);
             const unchangedPage = action === 'an unchanged selected page edited in another view';
@@ -578,7 +578,7 @@ describe('scan cleanup renderer preference store', () => {
                 await store.update({
                     document: {
                         sourceSha256,
-                        patch: {overrideEdits: {'1': createScanCleanupPageOverride({rotationDegrees: 90})}},
+                        patch: { overrideEdits: { '1': createScanCleanupPageOverride({ rotationDegrees: 90 }) } },
                     },
                 });
             }
@@ -618,7 +618,7 @@ describe('scan cleanup renderer preference store', () => {
                     expect(settings.values.pageOverrides['1']?.rotationDegrees).toBe(90);
                 }
                 if (action === 'reset') {
-                    selection.updatePageOverride(2, createScanCleanupPageOverride({rotationDegrees: 90}));
+                    selection.updatePageOverride(2, createScanCleanupPageOverride({ rotationDegrees: 90 }));
                 }
                 // Page 1 is already turned: the bulk turn changes only page 2.
                 if (unchangedPage) {
@@ -628,7 +628,7 @@ describe('scan cleanup renderer preference store', () => {
                         rotationDegrees: 90,
                     }));
                 } else {
-                    selection.updatePageOverride(1, createScanCleanupPageOverride({rotationDegrees: 180}));
+                    selection.updatePageOverride(1, createScanCleanupPageOverride({ rotationDegrees: 180 }));
                 }
                 await nextTick();
                 await flushScanCleanupDocumentPreferencesStore();
@@ -647,7 +647,7 @@ describe('scan cleanup renderer preference store', () => {
                                                   rotationDegrees: 90,
                                                   excluded: true,
                                               }
-                                            : {rotationDegrees: 270},
+                                            : { rotationDegrees: 270 },
                                     ),
                                 },
                             },
@@ -687,7 +687,7 @@ describe('scan cleanup renderer preference store', () => {
     );
 
     it('undoes Apply this page to All and an All-scope edit as one step each', async () => {
-        const {store} = await createDurableSettingsStore();
+        const { store } = await createDurableSettingsStore();
         connectMainProcessSettings(store);
         const sourceSha256 = 'c'.repeat(64);
         const ledger = useWorkspaceCommandLedger();
@@ -736,8 +736,8 @@ describe('scan cleanup renderer preference store', () => {
         };
         try {
             await vi.waitFor(() => expect(settings.documentSettingsReady.value).toBe(true));
-            selection.updatePageOverride(2, createScanCleanupPageOverride({rotationDegrees: 90}));
-            selection.updatePageOverride(1, createScanCleanupPageOverride({rotationDegrees: 180}));
+            selection.updatePageOverride(2, createScanCleanupPageOverride({ rotationDegrees: 90 }));
+            selection.updatePageOverride(1, createScanCleanupPageOverride({ rotationDegrees: 180 }));
             const pagesEdited = {
                 defaults: 0,
                 pages: {
@@ -759,7 +759,7 @@ describe('scan cleanup renderer preference store', () => {
             expect(await shown()).toEqual(appliedToAll);
 
             // An All-scope rotation: the defaults and the pages that have their own entry.
-            selection.updatePageOverride(3, createScanCleanupPageOverride({rotationDegrees: 90}));
+            selection.updatePageOverride(3, createScanCleanupPageOverride({ rotationDegrees: 90 }));
             selection.updateScopeOverrides((current) => ({
                 ...current,
                 rotationDegrees: 270,
@@ -772,7 +772,7 @@ describe('scan cleanup renderer preference store', () => {
             await ledger.undoTimeline();
             expect(await shown(), 'one undo restores the defaults and the page together').toEqual({
                 defaults: 180,
-                pages: {3: 90},
+                pages: { 3: 90 },
             });
         } finally {
             app.unmount();
@@ -815,7 +815,7 @@ describe('scan cleanup renderer preference store', () => {
     it.each(['initial', 'document'] as const)(
         'retries failed %s hydration without persisting defaults and retains edits during the recovered write',
         async (stage) => {
-            const {filePath, store} = await createDurableSettingsStore();
+            const { filePath, store } = await createDurableSettingsStore();
             const sourceSha256 = 'f'.repeat(64);
             if (stage === 'document') {
                 capability.value.getSettings.mockImplementation(store.get);
@@ -833,7 +833,7 @@ describe('scan cleanup renderer preference store', () => {
                             bottomMm: 24,
                         },
                         outputMode: 'grayscale',
-                        overrides: {'2': createScanCleanupPageOverride({rotationDegrees: 180})},
+                        overrides: { '2': createScanCleanupPageOverride({ rotationDegrees: 180 }) },
                     },
                 },
             });
@@ -894,7 +894,7 @@ describe('scan cleanup renderer preference store', () => {
                 settings.values.outputMode = 'bw';
             });
             settings.editDocumentSettings(['3'], () => {
-                settings.values.pageOverrides['3'] = createScanCleanupPageOverride({manualSkewDegrees: 2});
+                settings.values.pageOverrides['3'] = createScanCleanupPageOverride({ manualSkewDegrees: 2 });
             });
             settings.editDocumentSettings(['3'], () => {
                 delete settings.values.pageOverrides['3'];
@@ -902,7 +902,7 @@ describe('scan cleanup renderer preference store', () => {
             releaseWrite();
             await firstFlush;
             await flushScanCleanupDocumentPreferencesStore();
-            const reloaded = await createScanCleanupSettingsStore({filePath}).get();
+            const reloaded = await createScanCleanupSettingsStore({ filePath }).get();
             expect(reloaded.documentOverrides[sourceSha256]).toMatchObject({
                 outputMode: 'bw',
                 marginsMm: {
@@ -919,7 +919,7 @@ describe('scan cleanup renderer preference store', () => {
     );
 
     it('clears the legacy storage the file-backed store adopted at hydration', async () => {
-        const {store} = await createDurableSettingsStore();
+        const { store } = await createDurableSettingsStore();
         capability.value.getSettings.mockImplementation(store.get);
         capability.value.updateSettings.mockImplementation(store.update);
         const legacyOverrides = JSON.stringify({
@@ -928,7 +928,7 @@ describe('scan cleanup renderer preference store', () => {
                 outputMode: 'color',
             },
         });
-        localStorage.setItem('evb.scanCleanup.settings.v1', JSON.stringify({readingOrder: 'rtl'}));
+        localStorage.setItem('evb.scanCleanup.settings.v1', JSON.stringify({ readingOrder: 'rtl' }));
         localStorage.setItem('evb.scanCleanup.documentOverrides.v1', legacyOverrides);
         getScanCleanupPreferencesStore({
             sourceSha256: 'd'.repeat(64),
@@ -939,7 +939,7 @@ describe('scan cleanup renderer preference store', () => {
 
         expect(capability.value.getSettings.mock.calls[0]?.[0]).toMatchObject({
             legacyStorage: {
-                settingsRaw: JSON.stringify({readingOrder: 'rtl'}),
+                settingsRaw: JSON.stringify({ readingOrder: 'rtl' }),
                 documentOverridesRaw: legacyOverrides,
             },
         });
@@ -957,7 +957,7 @@ describe('scan cleanup renderer preference store', () => {
     // Scan cleanup opens before the document's hash is known, and hydrating
     // then used to delete every legacy entry the file could not yet map.
     it('keeps a path-keyed legacy entry until its document hash is known', async () => {
-        const {store} = await createDurableSettingsStore();
+        const { store } = await createDurableSettingsStore();
         capability.value.getSettings.mockImplementation(store.get);
         capability.value.updateSettings.mockImplementation(store.update);
         const legacyDocumentKey = '/documents/legacy-before-hash.pdf';
@@ -974,7 +974,7 @@ describe('scan cleanup renderer preference store', () => {
                         rightMm: 12,
                         bottomMm: 12,
                     },
-                    overrides: {'1': createScanCleanupPageOverride({layoutOverride: 'spread'})},
+                    overrides: { '1': createScanCleanupPageOverride({ layoutOverride: 'spread' }) },
                 },
             }),
         );
@@ -1059,12 +1059,12 @@ describe('scan cleanup renderer preference store', () => {
     // Opening a second document while the first hydration is in flight must not
     // make the first read decide what the second document's entry migrated to.
     it("keeps another document's legacy entry when a hydration in flight did not adopt it", async () => {
-        const {store} = await createDurableSettingsStore();
+        const { store } = await createDurableSettingsStore();
         const otherSha256 = 'b'.repeat(64);
         await store.update({
             document: {
                 sourceSha256: otherSha256,
-                patch: {outputMode: 'grayscale'},
+                patch: { outputMode: 'grayscale' },
             },
         });
         localStorage.setItem(
@@ -1154,7 +1154,7 @@ describe('scan cleanup renderer preference store', () => {
                     await firstWrite;
                 }
                 const document = request.document;
-                const entry = durable.documentOverrides[document.sourceSha256] ?? {lastUsedAtMs: 0};
+                const entry = durable.documentOverrides[document.sourceSha256] ?? { lastUsedAtMs: 0 };
                 Object.assign(entry, document.patch);
                 durable.documentOverrides[document.sourceSha256] = entry;
             }
@@ -1163,7 +1163,7 @@ describe('scan cleanup renderer preference store', () => {
         getScanCleanupPreferencesStore();
         await whenScanCleanupPreferencesReady();
 
-        const firstWritePromise = saveScanCleanupDocumentPreferencesInStore(sourceSha256, legacyDocumentKey, {outputMode: 'color'});
+        const firstWritePromise = saveScanCleanupDocumentPreferencesInStore(sourceSha256, legacyDocumentKey, { outputMode: 'color' });
         await vi.waitFor(() => expect(capability.value.updateSettings).toHaveBeenCalledTimes(1));
         const closeFlush = flushScanCleanupDocumentPreferencesStore();
         const finalWritePromise = saveScanCleanupDocumentPreferencesInStore(sourceSha256, legacyDocumentKey, {
@@ -1200,7 +1200,7 @@ describe('scan cleanup renderer preference store', () => {
         await retryScanCleanupPreferences();
         expect(capability.value.updateSettings).toHaveBeenCalledTimes(2);
         expect(capability.value.updateSettings).toHaveBeenLastCalledWith({
-            settingsPatch: {readingOrder: 'rtl'},
+            settingsPatch: { readingOrder: 'rtl' },
             requestId: expect.any(String),
         });
     });
@@ -1502,12 +1502,12 @@ describe.each(['event-before-reply', 'reply-before-event'] as const)('ordered ow
         getScanCleanupPreferencesStore();
         await whenScanCleanupPreferencesReady();
 
-        scheduleScanCleanupDocumentPreferencesInStore(null, legacyDocumentKey, {outputMode: 'color'});
+        scheduleScanCleanupDocumentPreferencesInStore(null, legacyDocumentKey, { outputMode: 'color' });
         await discardScanCleanupDocumentState(legacyDocumentKey);
         await loadScanCleanupDocumentSettings(sourceSha256, legacyDocumentKey);
         await flushScanCleanupDocumentPreferencesStore();
 
-        expect(capability.value.updateSettings).not.toHaveBeenCalledWith(expect.objectContaining({document: expect.anything()}));
+        expect(capability.value.updateSettings).not.toHaveBeenCalledWith(expect.objectContaining({ document: expect.anything() }));
     });
 
     it('does not flush a debounced override patch after document discard', async () => {
@@ -1556,7 +1556,7 @@ describe.each(['event-before-reply', 'reply-before-event'] as const)('ordered ow
                 document: {
                     sourceSha256,
                     legacyDocumentKey: documentKey,
-                    patch: {resetOverrides: true},
+                    patch: { resetOverrides: true },
                 },
             },
         ]);
@@ -1569,17 +1569,17 @@ describe.each(['event-before-reply', 'reply-before-event'] as const)('ordered ow
         const durable = createDefaultScanCleanupSettingsFile();
         capability.value.updateSettings.mockRejectedValueOnce(new Error('temporary A failure')).mockImplementation(async (request) => {
             const document = request.document;
-            const entry = durable.documentOverrides[document.sourceSha256] ?? {lastUsedAtMs: 0};
+            const entry = durable.documentOverrides[document.sourceSha256] ?? { lastUsedAtMs: 0 };
             Object.assign(entry, document.patch);
             durable.documentOverrides[document.sourceSha256] = entry;
             return structuredClone(durable);
         });
         getScanCleanupPreferencesStore();
         await whenScanCleanupPreferencesReady();
-        await expect(saveScanCleanupDocumentPreferencesInStore(sourceA, '/a.pdf', {outputMode: 'color'})).rejects.toThrow(
+        await expect(saveScanCleanupDocumentPreferencesInStore(sourceA, '/a.pdf', { outputMode: 'color' })).rejects.toThrow(
             'temporary A failure',
         );
-        await saveScanCleanupDocumentPreferencesInStore(sourceB, '/b.pdf', {outputMode: 'grayscale'});
+        await saveScanCleanupDocumentPreferencesInStore(sourceB, '/b.pdf', { outputMode: 'grayscale' });
         await vi.advanceTimersByTimeAsync(1_000);
         await vi.waitFor(() => expect(capability.value.updateSettings).toHaveBeenCalledTimes(3));
 

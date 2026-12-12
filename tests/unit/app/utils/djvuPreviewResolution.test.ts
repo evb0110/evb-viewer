@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {DJVU_PREVIEW_MAX_OUTPUT_PIXELS} from '@contracts/djvuResourceLimits';
+import { describe, expect, it } from 'vitest';
+import { DJVU_PREVIEW_MAX_OUTPUT_PIXELS } from '@contracts/djvuResourceLimits';
 import {
     DJVU_PREVIEW_HEADROOM,
     resolveDjvuEffectivePreviewDimensions,
@@ -80,13 +80,13 @@ describe('resolveDjvuPreviewResolutionPlan', () => {
 
     it('resolves identical effective capped dimensions across consecutive high-zoom steps', () => {
         const areaClamped300 = resolveDjvuEffectivePreviewDimensions({
-            pageSize: {width: 3_600, height: 5_100},
+            pageSize: { width: 3_600, height: 5_100 },
             requestedWidthPx: 2_800,
             maxOutputPixels: PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER,
             maxDimension: PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED,
         });
         const areaClamped500 = resolveDjvuEffectivePreviewDimensions({
-            pageSize: {width: 3_600, height: 5_100},
+            pageSize: { width: 3_600, height: 5_100 },
             requestedWidthPx: 4_800,
             maxOutputPixels: PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER,
             maxDimension: PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED,
@@ -96,19 +96,19 @@ describe('resolveDjvuPreviewResolutionPlan', () => {
         expect(areaClamped300.wasClamped).toBe(true);
 
         const edgeClamped400 = resolveDjvuEffectivePreviewDimensions({
-            pageSize: {width: 1_500, height: 6_000},
+            pageSize: { width: 1_500, height: 6_000 },
             requestedWidthPx: 1_200,
             maxOutputPixels: PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER,
             maxDimension: PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED,
         });
         const edgeClamped800 = resolveDjvuEffectivePreviewDimensions({
-            pageSize: {width: 1_500, height: 6_000},
+            pageSize: { width: 1_500, height: 6_000 },
             requestedWidthPx: 2_400,
             maxOutputPixels: PDF_SETTLED_MAX_CANVAS_PIXELS_LOW_TIER,
             maxDimension: PDF_SETTLED_MAX_CANVAS_DIMENSION_CONSTRAINED,
         });
         expect(edgeClamped400).toEqual(edgeClamped800);
-        expect(edgeClamped400).toMatchObject({width: 1_024, height: 4_096, wasClamped: true});
+        expect(edgeClamped400).toMatchObject({ width: 1_024, height: 4_096, wasClamped: true });
     });
 
     it('tightens DjVu preview caps only for constrained, mobile, or verified software-GPU profiles', () => {

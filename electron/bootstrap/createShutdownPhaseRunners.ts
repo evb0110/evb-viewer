@@ -1,9 +1,9 @@
-import type {ILogger} from '@electron/utils/createLogger';
-import {withTimeout} from 'es-toolkit/promise';
-import {isTimeoutError} from '@contracts/isTimeoutError';
-import {getErrorMessage} from '@electron/utils/error';
-import {SHUTDOWN_CLEANUP_TIMEOUT_MS, SHUTDOWN_STEP_TIMEOUT_MS} from '@electron/bootstrap/shutdown';
-import type {IShutdownContext} from '@electron/bootstrap/shutdown';
+import type { ILogger } from '@electron/utils/createLogger';
+import { withTimeout } from 'es-toolkit/promise';
+import { isTimeoutError } from '@contracts/isTimeoutError';
+import { getErrorMessage } from '@electron/utils/error';
+import { SHUTDOWN_CLEANUP_TIMEOUT_MS, SHUTDOWN_STEP_TIMEOUT_MS } from '@electron/bootstrap/shutdown';
+import type { IShutdownContext } from '@electron/bootstrap/shutdown';
 
 interface IShutdownStep {
     label: string;
@@ -35,7 +35,7 @@ async function runStep(
     const stepPromise = Promise.resolve().then(() => step.run());
     try {
         await withTimeout(() => stepPromise, timeoutMs);
-        return {failed: false};
+        return { failed: false };
     } catch (error) {
         const timeout = isTimeoutError(error);
         step.onFailure?.();
@@ -48,7 +48,7 @@ async function runStep(
                 cause: error,
             },
         );
-        return {failed: true};
+        return { failed: true };
     } finally {
         // withTimeout cannot cancel the operation. Observe a late rejection so
         // a timed-out cleanup step cannot become an unhandled rejection.
@@ -77,7 +77,7 @@ async function runBoundedSteps(logger: ILogger, steps: IShutdownStep[], deadline
         const result = await runStep(logger, step, timeoutMs);
         failed ||= result.failed;
     }
-    return {failed};
+    return { failed };
 }
 
 /**
@@ -115,7 +115,7 @@ export function createShutdownPhaseRunners(logger: ILogger, options: IShutdownPh
                     });
                 }
             } finally {
-                logger.info('Shutdown preservation settled', {reason: context.reason, durationMs: Date.now() - startedAt});
+                logger.info('Shutdown preservation settled', { reason: context.reason, durationMs: Date.now() - startedAt });
             }
         },
         async runBestEffortCleanupSteps(context: IShutdownContext) {

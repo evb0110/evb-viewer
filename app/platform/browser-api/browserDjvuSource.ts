@@ -1,5 +1,5 @@
-import type {IDjvuPageSize} from '@contracts/electronApiDjvu';
-import type {IDjvuWorker} from '@app/platform/browser-api/browserDjvuWorkerClient';
+import type { IDjvuPageSize } from '@contracts/electronApiDjvu';
+import type { IDjvuWorker } from '@app/platform/browser-api/browserDjvuWorkerClient';
 import {
     isIndirectDjvuHeader,
     parseDjvuPageHead,
@@ -9,8 +9,8 @@ import {
     type TDjvuRangeReader,
 } from '@djvu-core/djvuSourceLayout';
 
-export {isIndirectDjvuHeader, parseDjvuPageHead, readDjvuSourceLayout as readBrowserDjvuSourceLayout};
-export type {IDjvuComponentFiles, IDjvuSourceLayout as IBrowserDjvuSourceLayout, TDjvuRangeReader};
+export { isIndirectDjvuHeader, parseDjvuPageHead, readDjvuSourceLayout as readBrowserDjvuSourceLayout };
+export type { IDjvuComponentFiles, IDjvuSourceLayout as IBrowserDjvuSourceLayout, TDjvuRangeReader };
 
 const workerPageTables = new WeakMap<IDjvuWorker, IDjvuPageSize[]>();
 

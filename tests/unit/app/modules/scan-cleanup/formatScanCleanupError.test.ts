@@ -1,5 +1,8 @@
-import {describe, expect, it} from 'vitest';
-import {formatScanCleanupErrorByCode, formatScanCleanupErrorMessage} from '@app/modules/scan-cleanup/runtime/formatScanCleanupErrorMessage';
+import { describe, expect, it } from 'vitest';
+import {
+    formatScanCleanupErrorByCode,
+    formatScanCleanupErrorMessage,
+} from '@app/modules/scan-cleanup/runtime/formatScanCleanupErrorMessage';
 
 describe('formatScanCleanupErrorMessage', () => {
     it('bounds opaque technical detail', () => {

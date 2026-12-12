@@ -1,6 +1,6 @@
-import {globSync, statSync} from 'node:fs';
-import {resolve, sep} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { globSync, statSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const unitAppDirectory = 'tests/unit/app';
 export const UNIT_APP_TEST_PATTERN = `${unitAppDirectory}/**/*.test.ts`;
@@ -81,9 +81,9 @@ export function expandUnitAppShardMatrix(unitAppSelected) {
 
 /** @param {string} [cwd] @returns {string[]} */
 export function listUnitAppTestFiles(cwd = repoRoot) {
-    return globSync(UNIT_APP_TEST_PATTERN, {cwd})
+    return globSync(UNIT_APP_TEST_PATTERN, { cwd })
         .map((file) => file.split(sep).join('/'))
-        .filter((file) => statSync(resolve(cwd, file), {throwIfNoEntry: false})?.isFile())
+        .filter((file) => statSync(resolve(cwd, file), { throwIfNoEntry: false })?.isFile())
         .sort();
 }
 
@@ -115,7 +115,7 @@ export function partitionUnitAppTestFiles(files = listUnitAppTestFiles()) {
     for (const file of [...normalized].sort()) {
         const extraWeight = HEAVY_APP_FILE_EXTRA_WEIGHTS.get(file);
         if (extraWeight !== undefined) {
-            heavyFiles.push({file, weight: DEFAULT_APP_FILE_WEIGHT + extraWeight});
+            heavyFiles.push({ file, weight: DEFAULT_APP_FILE_WEIGHT + extraWeight });
         } else {
             ordinaryFiles.push(file);
         }
@@ -124,7 +124,7 @@ export function partitionUnitAppTestFiles(files = listUnitAppTestFiles()) {
     // Phase 1: spread heavy files evenly across shards (LPT, heaviest first)
     // so the slowest suites never pile onto one shard.
     heavyFiles.sort((left, right) => right.weight - left.weight || left.file.localeCompare(right.file));
-    for (const {file, weight} of heavyFiles) {
+    for (const { file, weight } of heavyFiles) {
         const target = shards.reduce((lightest, candidate) => (candidate.appWeight < lightest.appWeight ? candidate : lightest));
         target.files.push(file);
         target.appWeight += weight;
@@ -138,9 +138,9 @@ export function partitionUnitAppTestFiles(files = listUnitAppTestFiles()) {
         shards[0].totalWeight += CORE_AND_POLICY_BASE_WEIGHT;
     }
     const scatteredOrdinary = ordinaryFiles
-        .map((file) => ({file, hash: fnv1a32(file)}))
+        .map((file) => ({ file, hash: fnv1a32(file) }))
         .sort((left, right) => left.hash - right.hash || left.file.localeCompare(right.file));
-    for (const {file} of scatteredOrdinary) {
+    for (const { file } of scatteredOrdinary) {
         const target = shards.reduce((lightest, candidate) => (candidate.totalWeight < lightest.totalWeight ? candidate : lightest));
         target.files.push(file);
         target.appWeight += DEFAULT_APP_FILE_WEIGHT;

@@ -1,6 +1,6 @@
 import * as v from 'valibot';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {SCAN_CLEANUP_INPUT_MAX_ID_BYTES} from '@contracts/scan-cleanup/inputLimits';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { SCAN_CLEANUP_INPUT_MAX_ID_BYTES } from '@contracts/scan-cleanup/inputLimits';
 
 /**
  * At most this many outputs are named, those that set the size first;

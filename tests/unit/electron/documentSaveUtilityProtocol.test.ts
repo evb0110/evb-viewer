@@ -1,23 +1,23 @@
-import {EventEmitter} from 'node:events';
-import {existsSync} from 'node:fs';
-import {mkdtemp, rename, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
-import type {IpcMainEvent, MessagePortMain, WebContents} from 'electron';
-import type {IPdfValidationResult} from '@contracts/pdfConformance';
-import {afterEach, beforeEach, vi, describe, expect, it} from 'vitest';
+import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import type { IpcMainEvent, MessagePortMain, WebContents } from 'electron';
+import type { IPdfValidationResult } from '@contracts/pdfConformance';
+import { afterEach, beforeEach, vi, describe, expect, it } from 'vitest';
 import {
     createChangedObjectRefsSha256,
     decodeDocumentSaveUtilityRequest,
     decodeDocumentSaveUtilityResult,
     getDocumentSaveUtilityReusePlan,
 } from '@electron/features/documents/main/documentSaveUtilityProtocol';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {createBrowserStoreFileIdentity} from '@contracts/stagedArtifacts';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireLeaseId} from '@contracts/shared';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { createBrowserStoreFileIdentity } from '@contracts/stagedArtifacts';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireLeaseId } from '@contracts/shared';
 
-function createStagedArtifact(overrides: {changedObjectRefsSha256?: string} = {}) {
+function createStagedArtifact(overrides: { changedObjectRefsSha256?: string } = {}) {
     return {
         receiptVersion: 1,
         artifactKind: 'pdf',
@@ -47,7 +47,7 @@ function createStagedArtifact(overrides: {changedObjectRefsSha256?: string} = {}
                 errors: [] as string[],
                 warnings: ['recoverable qpdf warning'] as string[],
             },
-            ...(overrides.changedObjectRefsSha256 === undefined ? {} : {changedObjectRefsSha256: overrides.changedObjectRefsSha256}),
+            ...(overrides.changedObjectRefsSha256 === undefined ? {} : { changedObjectRefsSha256: overrides.changedObjectRefsSha256 }),
         },
         leaseId: requireLeaseId('lease-1'),
         revision: null,
@@ -138,7 +138,7 @@ describe('document save utility protocol', () => {
             sourcePath: '/tmp/output.tmp',
             expectedBytes: 100,
             changedObjectRefs,
-            stagedArtifact: createStagedArtifact({changedObjectRefsSha256: createChangedObjectRefsSha256(changedObjectRefs)}),
+            stagedArtifact: createStagedArtifact({ changedObjectRefsSha256: createChangedObjectRefsSha256(changedObjectRefs) }),
         });
 
         expect(request?.type).toBe('validate');
@@ -170,7 +170,7 @@ describe('document save utility protocol', () => {
             sourcePath: '/tmp/output.tmp',
             expectedBytes: 100,
             changedObjectRefs: ['12 0 R'],
-            stagedArtifact: createStagedArtifact({changedObjectRefsSha256: createChangedObjectRefsSha256(['44 2 R'])}),
+            stagedArtifact: createStagedArtifact({ changedObjectRefsSha256: createChangedObjectRefsSha256(['44 2 R']) }),
         });
 
         if (!request || request.type !== 'validate') {
@@ -214,18 +214,18 @@ describe('document save utility protocol', () => {
 });
 
 let tempRoot = '';
-const mocks = vi.hoisted(() => ({validate: vi.fn()}));
+const mocks = vi.hoisted(() => ({ validate: vi.fn() }));
 vi.mock('electron', () => ({
-    app: {getPath: () => tempRoot},
-    webContents: {fromId: () => undefined},
+    app: { getPath: () => tempRoot },
+    webContents: { fromId: () => undefined },
 }));
-vi.mock('@electron/features/scan-cleanup/public/generatedOutputs', () => ({touchScanCleanupGeneratedOutput: async () => undefined}));
+vi.mock('@electron/features/scan-cleanup/public/generatedOutputs', () => ({ touchScanCleanupGeneratedOutput: async () => undefined }));
 // The injected native validator remains alive until its supplied signal aborts.
-vi.mock('@electron/features/documents/main/pdfConformance', () => ({validatePdfFile: mocks.validate}));
+vi.mock('@electron/features/documents/main/pdfConformance', () => ({ validatePdfFile: mocks.validate }));
 
 const store = await import('@electron/file-access/documentStore');
 const persistence = await import('@electron/features/documents/main/serializedPdfPersistence');
-const {resetMainOperationLifecycleForTests} = await import('@electron/operation-lifecycle/mainOperationLifecycle');
+const { resetMainOperationLifecycleForTests } = await import('@electron/operation-lifecycle/mainOperationLifecycle');
 
 class TestPort extends EventEmitter {
     start() {}
@@ -248,7 +248,7 @@ describe('serialized PDF persistence', () => {
         resetMainOperationLifecycleForTests();
         vi.useRealTimers();
         await store.setDocumentStoreRootForTests(null);
-        await rm(tempRoot, {recursive: true, force: true});
+        await rm(tempRoot, { recursive: true, force: true });
     });
 
     it('refuses to mint a receipt when a same-length file replaces the staged file after the writer closes it', async () => {
@@ -257,11 +257,11 @@ describe('serialized PDF persistence', () => {
         expect(replacement.byteLength).toBe(bytes.byteLength);
         const source = join(tempRoot, 'source.pdf');
         await writeFile(source, bytes);
-        const entry = await store.openDocumentFromFile(source, {ownerWebContentsId: 7});
-        const sender = Object.assign(new EventEmitter(), {id: 7, isDestroyed: () => false}) as WebContents;
+        const entry = await store.openDocumentFromFile(source, { ownerWebContentsId: 7 });
+        const sender = Object.assign(new EventEmitter(), { id: 7, isDestroyed: () => false }) as WebContents;
         const port = new TestPort();
-        const posted: Array<{type?: string; phase?: string; error?: string}> = [];
-        port.on('posted', (frame: {type?: string; phase?: string; error?: string}) => {
+        const posted: Array<{ type?: string; phase?: string; error?: string }> = [];
+        port.on('posted', (frame: { type?: string; phase?: string; error?: string }) => {
             posted.push(frame);
         });
         let stagedPath = '';
@@ -270,19 +270,24 @@ describe('serialized PDF persistence', () => {
             const replacementPath = join(dirname(validationPath), 'same-length-replacement.pdf');
             await writeFile(replacementPath, replacement);
             await rename(replacementPath, validationPath);
-            return {isValid: true, tool: 'qpdf', errors: [], warnings: []};
+            return { isValid: true, tool: 'qpdf', errors: [], warnings: [] };
         });
 
-        const session = await persistence.beginSerializedPdfSaveToWorkingCopy({sender, senderId: sender.id}, entry.ref, bytes.byteLength, {
-            workingCopyOnly: true,
-            expectedDocumentRevisionToken: store.documentRevisionToken(entry),
-        });
+        const session = await persistence.beginSerializedPdfSaveToWorkingCopy(
+            { sender, senderId: sender.id },
+            entry.ref,
+            bytes.byteLength,
+            {
+                workingCopyOnly: true,
+                expectedDocumentRevisionToken: store.documentRevisionToken(entry),
+            },
+        );
         const closed = persistence.attachSerializedPdfPersistencePort(
-            {sender, ports: [port as unknown as MessagePortMain]} as IpcMainEvent,
+            { sender, ports: [port as unknown as MessagePortMain] } as IpcMainEvent,
             session.sessionId,
         );
-        port.emit('message', {data: {type: 'chunk', seq: 0, bytes}});
-        port.emit('message', {data: {type: 'complete'}});
+        port.emit('message', { data: { type: 'chunk', seq: 0, bytes } });
+        port.emit('message', { data: { type: 'complete' } });
         await closed;
 
         expect(stagedPath).not.toBe('');

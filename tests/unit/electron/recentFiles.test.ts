@@ -10,9 +10,9 @@ import {
     utimesSync,
     writeFileSync,
 } from 'node:fs';
-import {join} from 'node:path';
-import {tmpdir} from 'node:os';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as FsPromises from 'node:fs/promises';
 
 // The first import transforms each module graph, which takes seconds on a loaded
@@ -25,8 +25,8 @@ await import('@electron/features/djvu/main/viewing');
 await import('@electron/features/djvu/main/djvuPageSourceInfoCache');
 
 const mocks = vi.hoisted(() => {
-    const app = {getPath: vi.fn()};
-    const settings = {rememberDocumentView: true};
+    const app = { getPath: vi.fn() };
+    const settings = { rememberDocumentView: true };
     const logger = {
         debug: vi.fn(),
         error: vi.fn(),
@@ -59,9 +59,9 @@ const mocks = vi.hoisted(() => {
     };
 });
 
-vi.mock('@electron/settings', () => ({loadSettings: async () => mocks.settings}));
-vi.mock('electron', () => ({app: mocks.app}));
-vi.mock('@electron/utils/createLogger', () => ({createLogger: () => mocks.logger}));
+vi.mock('@electron/settings', () => ({ loadSettings: async () => mocks.settings }));
+vi.mock('electron', () => ({ app: mocks.app }));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => mocks.logger }));
 vi.mock('fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof FsPromises>();
     mocks.setActualStat((...args: unknown[]) => actual.stat(...(args as Parameters<typeof actual.stat>)));
@@ -122,14 +122,14 @@ describe('recentFiles persistence', () => {
     async function openDocument(originalPath: string) {
         const store = await import('@electron/file-access/documentStore');
         await store.setDocumentStoreRootForTests(join(userDataDir, 'store'));
-        return (await store.openDocumentFromFile(originalPath, {ownerWebContentsId: 42})).ref;
+        return (await store.openDocumentFromFile(originalPath, { ownerWebContentsId: 42 })).ref;
     }
 
     /** The ref of a document opened and closed again: it maps to no file any more. */
     async function closedDocumentRef() {
         const store = await import('@electron/file-access/documentStore');
         await store.setDocumentStoreRootForTests(join(userDataDir, 'store'));
-        const entry = await store.openDocumentFromFile(writeFixture('closed.pdf', 'closed'), {ownerWebContentsId: 42});
+        const entry = await store.openDocumentFromFile(writeFixture('closed.pdf', 'closed'), { ownerWebContentsId: 42 });
         await store.discardOpenDocument(entry);
         return entry.ref;
     }
@@ -216,7 +216,7 @@ describe('recentFiles persistence', () => {
 
         it('does not bring back a removed or cleared entry', async () => {
             const originalPath = writeFixture('forgotten.pdf');
-            const {recentFiles, readingViews, workingCopyStore} = await load();
+            const { recentFiles, readingViews, workingCopyStore } = await load();
             const workingPath = await openWorkingCopy(originalPath, 'forgotten');
             await recentFiles.addRecentFile(workingPath, 42);
             await recentFiles.removeRecentFile(originalPath);
@@ -235,14 +235,14 @@ describe('recentFiles persistence', () => {
 
         it('binds a view left after a Save to the saved file, so it reopens where the reader left it', async () => {
             const originalPath = writeFixture('saved.pdf', 'saved bytes');
-            const {recentFiles, readingViews, workingCopyStore} = await load();
+            const { recentFiles, readingViews, workingCopyStore } = await load();
             const workingPath = await openWorkingCopy(originalPath, 'saved');
             await recentFiles.addRecentFile(workingPath, 42);
             const entry = workingCopyStore.requireOpenDocument(workingPath);
             const edited = writeFixture('edited.pdf', 'edited and longer bytes');
-            expect(await workingCopyStore.saveOpenDocument(entry, '1' as never, {commit: {kind: 'rewrite', source: edited}})).toMatchObject(
-                {status: 'saved'},
-            );
+            expect(
+                await workingCopyStore.saveOpenDocument(entry, '1' as never, { commit: { kind: 'rewrite', source: edited } }),
+            ).toMatchObject({ status: 'saved' });
             await readingViews.rememberRecentReadingView(workingPath, readingView, 42);
             await workingCopyStore.discardOpenDocument(entry);
 
@@ -250,7 +250,7 @@ describe('recentFiles persistence', () => {
             expect(
                 await readingViews.readRecentReadingViewOf({
                     originalPath,
-                    ...readingViews.readingViewSourceOf(statSync(originalPath, {bigint: true})),
+                    ...readingViews.readingViewSourceOf(statSync(originalPath, { bigint: true })),
                 }),
             ).toEqual(readingView);
             await workingCopyStore.setDocumentStoreRootForTests(join(userDataDir, 'store'));
@@ -320,7 +320,7 @@ describe('recentFiles persistence', () => {
             },
         ]);
         expect(JSON.parse(readFileSync(storagePath, 'utf-8'))).toEqual(persisted);
-        expect(mocks.logger.warn).toHaveBeenCalledWith('Dropped invalid recent file entry', {index: 1});
+        expect(mocks.logger.warn).toHaveBeenCalledWith('Dropped invalid recent file entry', { index: 1 });
     });
 
     it('does not reject a user document merely because its folder starts with pdf-work-', async () => {
@@ -387,10 +387,10 @@ describe('recentFiles persistence', () => {
         await recentFiles.initRecentFilesCache();
 
         expect(recentFiles.getRecentFilesSync()).toEqual([filePath]);
-        expect(await recentFiles.getRecentFiles()).toEqual([expect.objectContaining({originalPath: filePath})]);
+        expect(await recentFiles.getRecentFiles()).toEqual([expect.objectContaining({ originalPath: filePath })]);
         expect(JSON.parse(readFileSync(join(userDataDir, 'recentFiles.json'), 'utf-8'))).toEqual({
             version: 1,
-            files: [expect.objectContaining({originalPath: filePath})],
+            files: [expect.objectContaining({ originalPath: filePath })],
         });
         await recentFiles.removeRecentFile(filePath);
         expect(recentFiles.getRecentFilesSync()).toEqual([]);
@@ -436,7 +436,7 @@ describe('recentFiles persistence', () => {
 
         expect(recentFiles.getRecentFilesSync()).toEqual([missingPath, visibleB]);
         expect((await recentFiles.getRecentFiles()).map((file) => file.originalPath)).toEqual([missingPath, visibleB]);
-        const persisted = JSON.parse(readFileSync(storagePath, 'utf-8')) as {files: Array<{originalPath: string}>};
+        const persisted = JSON.parse(readFileSync(storagePath, 'utf-8')) as { files: Array<{ originalPath: string }> };
         expect(persisted.files.map((file) => file.originalPath)).toEqual([missingPath, visibleB]);
 
         // Removing an entry that is not there leaves the saved file untouched.
@@ -503,7 +503,7 @@ describe('recentFiles persistence', () => {
         );
         mocks.stat.mockImplementation((path: unknown) => {
             const code = path === paths[0] ? 'ENOTDIR' : path === paths[1] ? 'EIO' : path === paths[2] ? 'EACCES' : 'ENOENT';
-            return Promise.reject(Object.assign(new Error(code), {code}));
+            return Promise.reject(Object.assign(new Error(code), { code }));
         });
 
         const recentFiles = await loadRecentFilesModule();
@@ -516,7 +516,7 @@ describe('recentFiles persistence', () => {
 
     it('settles a pending Windows atomicReplace journal on ENOENT instead of returning an empty recent list', async () => {
         const originalPlatform = process.platform;
-        Object.defineProperty(process, 'platform', {configurable: true, value: 'win32'});
+        Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' });
         try {
             const pdfPath = writeFixture('recovered.pdf', 'pdf bytes');
             const storagePath = join(userDataDir, 'recentFiles.json');
@@ -537,8 +537,8 @@ describe('recentFiles persistence', () => {
                     ],
                 }),
             );
-            writeFileSync(stagedPath, JSON.stringify({version: 1, files: []}));
-            const {capturePathSaveWitness} = await import('@electron/file-access/originalPathSaveWitness');
+            writeFileSync(stagedPath, JSON.stringify({ version: 1, files: [] }));
+            const { capturePathSaveWitness } = await import('@electron/file-access/originalPathSaveWitness');
             const destinationSnapshot = (await capturePathSaveWitness(storagePath))!.getSnapshotForJournal();
             const sourceSnapshot = (await capturePathSaveWitness(stagedPath))!.getSnapshotForJournal();
             writeFileSync(
@@ -559,7 +559,7 @@ describe('recentFiles persistence', () => {
             expect(files.map((file) => file.originalPath)).toEqual([pdfPath]);
             expect(readdirSync(userDataDir)).not.toContain('recentFiles.json.evb-atomic-replace.json');
         } finally {
-            Object.defineProperty(process, 'platform', {configurable: true, value: originalPlatform});
+            Object.defineProperty(process, 'platform', { configurable: true, value: originalPlatform });
         }
     });
 
@@ -572,8 +572,8 @@ describe('recentFiles persistence', () => {
             JSON.stringify({
                 version: 1,
                 files: [
-                    {originalPath: fileA, fileName: 'cold-a.pdf', timestamp: 20, fileSize: 1},
-                    {originalPath: fileB, fileName: 'cold-b.pdf', timestamp: 10, fileSize: 1},
+                    { originalPath: fileA, fileName: 'cold-a.pdf', timestamp: 20, fileSize: 1 },
+                    { originalPath: fileB, fileName: 'cold-b.pdf', timestamp: 10, fileSize: 1 },
                 ],
             }),
         );
@@ -597,8 +597,8 @@ describe('recentFiles persistence', () => {
             JSON.stringify({
                 version: 1,
                 files: [
-                    {originalPath: fileA, fileName: 'meta-a.pdf', timestamp: 20, fileSize: 1},
-                    {originalPath: fileB, fileName: 'meta-b.pdf', timestamp: 10, fileSize: 1},
+                    { originalPath: fileA, fileName: 'meta-a.pdf', timestamp: 20, fileSize: 1 },
+                    { originalPath: fileB, fileName: 'meta-b.pdf', timestamp: 10, fileSize: 1 },
                 ],
             }),
         );
@@ -629,13 +629,13 @@ describe('recentFiles persistence', () => {
         expect(current.map((file) => file.originalPath)).toEqual([fileB]);
         expect(current[0]?.fileSize).toBe(Buffer.byteLength('updated-beta-bytes'));
         expect(typeof current[0]?.modifiedAt).toBe('number');
-        const persisted = JSON.parse(readFileSync(storagePath, 'utf-8')) as {files: Array<{originalPath: string; fileSize: number}>};
+        const persisted = JSON.parse(readFileSync(storagePath, 'utf-8')) as { files: Array<{ originalPath: string; fileSize: number }> };
         expect(persisted.files.map((file) => file.originalPath)).toEqual([fileB]);
         expect(persisted.files[0]?.fileSize).toBe(Buffer.byteLength('updated-beta-bytes'));
     });
 
     it('stops submitting additional background stat calls after a stat timeout so offline shares stay within concurrency limits', async () => {
-        const paths = Array.from({length: 12}, (_, index) => writeFixture(`offline-${index}.pdf`, `bytes-${index}`));
+        const paths = Array.from({ length: 12 }, (_, index) => writeFixture(`offline-${index}.pdf`, `bytes-${index}`));
         const storagePath = join(userDataDir, 'recentFiles.json');
         writeFileSync(
             storagePath,
@@ -659,7 +659,7 @@ describe('recentFiles persistence', () => {
 
         const recentFiles = await loadRecentFilesModule();
         await recentFiles.initRecentFilesCache();
-        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         try {
             const refreshing = recentFiles.refreshRecentFilesMetadata();
             await firstStatStarted.promise;
@@ -681,8 +681,8 @@ describe('recentFiles persistence', () => {
             JSON.stringify({
                 version: 1,
                 files: [
-                    {originalPath: fileA, fileName: 'race-a.pdf', timestamp: 20, fileSize: 1},
-                    {originalPath: fileB, fileName: 'race-b.pdf', timestamp: 10, fileSize: 1},
+                    { originalPath: fileA, fileName: 'race-a.pdf', timestamp: 20, fileSize: 1 },
+                    { originalPath: fileB, fileName: 'race-b.pdf', timestamp: 10, fileSize: 1 },
                 ],
             }),
         );
@@ -734,13 +734,13 @@ describe('recentFiles persistence', () => {
             storagePath,
             JSON.stringify({
                 version: 1,
-                files: [{originalPath: fileA, fileName: 'ttl-a.pdf', timestamp: 10, fileSize: 5}],
+                files: [{ originalPath: fileA, fileName: 'ttl-a.pdf', timestamp: 10, fileSize: 5 }],
             }),
         );
 
         let monotonicNowMs = 100;
         const performanceNowSpy = vi.spyOn(performance, 'now').mockImplementation(() => monotonicNowMs);
-        vi.useFakeTimers({toFake: ['Date']});
+        vi.useFakeTimers({ toFake: ['Date'] });
         try {
             const recentFiles = await loadRecentFilesModule();
             expect((await recentFiles.getRecentFiles()).map((file) => file.originalPath)).toEqual([fileA]);
@@ -750,7 +750,7 @@ describe('recentFiles persistence', () => {
                 storagePath,
                 JSON.stringify({
                     version: 1,
-                    files: [{originalPath: fileB, fileName: 'ttl-b.pdf', timestamp: 20, fileSize: 4}],
+                    files: [{ originalPath: fileB, fileName: 'ttl-b.pdf', timestamp: 20, fileSize: 4 }],
                 }),
             );
             monotonicNowMs += 2_000;

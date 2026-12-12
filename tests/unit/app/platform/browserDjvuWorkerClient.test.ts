@@ -1,9 +1,9 @@
-import {createHash} from 'node:crypto';
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {readFile} from 'node:fs/promises';
-import {resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { createHash } from 'node:crypto';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 class RecordingWorker {
     static instances: RecordingWorker[] = [];
@@ -23,12 +23,12 @@ class RecordingWorker {
         this.messages.push(message);
         if (typeof message.id === 'number') {
             const data = message.type === 'getOutline' ? [] : null;
-            this.listeners.get('message')?.({data: {id: message.id, ok: true, data}} as MessageEvent);
+            this.listeners.get('message')?.({ data: { id: message.id, ok: true, data } } as MessageEvent);
         }
     }
     terminate() {}
     report(message: unknown) {
-        this.listeners.get('message')?.({data: message} as MessageEvent);
+        this.listeners.get('message')?.({ data: message } as MessageEvent);
     }
 }
 
@@ -47,7 +47,7 @@ describe('DjVu compiled module handoff', () => {
             readFile(resolve('tests/fixtures/djvu/sources/huge-page.djvu')),
         ]);
         const module = await WebAssembly.compile(wasm);
-        const workerLocation = {href: 'https://djvu-preload.test/browserDjvuEngine.worker.js'};
+        const workerLocation = { href: 'https://djvu-preload.test/browserDjvuEngine.worker.js' };
         const worker = new EventTarget();
         let reply = Promise.withResolvers<unknown>();
         Object.assign(worker, {
@@ -83,42 +83,42 @@ describe('DjVu compiled module handoff', () => {
         );
         const request = (id: number, payload: Record<string, unknown>) => {
             reply = Promise.withResolvers<unknown>();
-            worker.dispatchEvent(new MessageEvent('message', {data: {id, ...payload}}));
+            worker.dispatchEvent(new MessageEvent('message', { data: { id, ...payload } }));
             return reply.promise;
         };
-        const first = await request(1, {type: 'open', initBytes: Uint8Array.from(document).buffer, hasComponents: false});
+        const first = await request(1, { type: 'open', initBytes: Uint8Array.from(document).buffer, hasComponents: false });
         expect(first).toEqual({
             id: 1,
             ok: true,
             data: null,
-            memory: expect.objectContaining({scope: 'djvu', generation: 1, retainedLinearBytes: expect.any(Number)}),
+            memory: expect.objectContaining({ scope: 'djvu', generation: 1, retainedLinearBytes: expect.any(Number) }),
         });
-        const small = first as {memory: {retainedLinearBytes: number}};
+        const small = first as { memory: { retainedLinearBytes: number } };
         expect(small.memory.retainedLinearBytes).toBeGreaterThan(0);
-        await expect(request(2, {type: 'clearCache'})).resolves.toMatchObject({
+        await expect(request(2, { type: 'clearCache' })).resolves.toMatchObject({
             id: 2,
             ok: true,
-            memory: {scope: 'djvu', generation: 1, retainedLinearBytes: small.memory.retainedLinearBytes},
+            memory: { scope: 'djvu', generation: 1, retainedLinearBytes: small.memory.retainedLinearBytes },
         });
 
         await expect(
-            request(3, {type: 'open', initBytes: Uint8Array.from(hugeDocument).buffer, hasComponents: false}),
+            request(3, { type: 'open', initBytes: Uint8Array.from(hugeDocument).buffer, hasComponents: false }),
         ).resolves.toMatchObject({
             id: 3,
             ok: true,
-            memory: {scope: 'djvu', generation: 1},
+            memory: { scope: 'djvu', generation: 1 },
         });
-        const render = await request(4, {type: 'renderPage', pageNumber: 1, options: {pixelFormat: 'rgb'}});
-        expect(render, JSON.stringify((render as {error?: string}).error)).toMatchObject({
+        const render = await request(4, { type: 'renderPage', pageNumber: 1, options: { pixelFormat: 'rgb' } });
+        expect(render, JSON.stringify((render as { error?: string }).error)).toMatchObject({
             id: 4,
             ok: true,
-            memory: {scope: 'djvu', generation: 1, retainedLinearBytes: 0},
+            memory: { scope: 'djvu', generation: 1, retainedLinearBytes: 0 },
         });
-        expect((render as {memory: {peakLinearBytes: number}}).memory.peakLinearBytes).toBeGreaterThan(256 * 1024 ** 2);
-        await expect(request(5, {type: 'getDocInfo'})).resolves.toMatchObject({
+        expect((render as { memory: { peakLinearBytes: number } }).memory.peakLinearBytes).toBeGreaterThan(256 * 1024 ** 2);
+        await expect(request(5, { type: 'getDocInfo' })).resolves.toMatchObject({
             id: 5,
             ok: true,
-            memory: {scope: 'djvu', generation: 2},
+            memory: { scope: 'djvu', generation: 2 },
         });
         expect(fetch).not.toHaveBeenCalled();
     });
@@ -133,25 +133,25 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
 
     it('delays worker creation until desktop lease grant, parks retained decoder, and reclaims cleanly', async () => {
         vi.stubGlobal('Worker', RecordingWorker);
-        const {BrowserHeavyWorkerAdmission} = await import('@app/platform/browser-api/browserWorkerAdmission');
-        const {RendererHeavyWorkClient} = await import('@app/platform/browser-api/rendererHeavyWork');
-        const {createBrowserDjvuWorker} = await import('@app/platform/browser-api/browserDjvuWorkerClient');
+        const { BrowserHeavyWorkerAdmission } = await import('@app/platform/browser-api/browserWorkerAdmission');
+        const { RendererHeavyWorkClient } = await import('@app/platform/browser-api/rendererHeavyWork');
+        const { createBrowserDjvuWorker } = await import('@app/platform/browser-api/browserDjvuWorkerClient');
 
         let generation = 0;
-        let pendingGrant: ((result: {cycleId: string; leaseId: string; generation: number}) => void) | null = null;
-        let reclaimCallback: ((event: {cycleId: string; leaseId: string; generation: number}) => void) | null = null;
-        const acquireCalls: Array<{cycleId: string; workload: string}> = [];
-        const releaseCalls: Array<{cycleId: string; leaseId?: string | undefined; retainDjvuDecoder: boolean}> = [];
+        let pendingGrant: ((result: { cycleId: string; leaseId: string; generation: number }) => void) | null = null;
+        let reclaimCallback: ((event: { cycleId: string; leaseId: string; generation: number }) => void) | null = null;
+        const acquireCalls: Array<{ cycleId: string; workload: string }> = [];
+        const releaseCalls: Array<{ cycleId: string; leaseId?: string | undefined; retainDjvuDecoder: boolean }> = [];
 
         const desktopLease = new RendererHeavyWorkClient(() => ({
             acquireRendererHeavyWork: vi.fn((request) => {
-                acquireCalls.push({cycleId: request.cycleId, workload: request.workload});
-                return new Promise<{cycleId: string; leaseId: string; generation: number}>((resolve) => {
+                acquireCalls.push({ cycleId: request.cycleId, workload: request.workload });
+                return new Promise<{ cycleId: string; leaseId: string; generation: number }>((resolve) => {
                     pendingGrant = resolve;
                 });
             }),
             releaseRendererHeavyWork: vi.fn(async (request) => {
-                releaseCalls.push({...request});
+                releaseCalls.push({ ...request });
                 return true;
             }),
             onRendererHeavyWorkReclaim: vi.fn((callback) => {
@@ -161,12 +161,12 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
                 };
             }),
         }));
-        const admission = new BrowserHeavyWorkerAdmission(() => 4, {desktopLease});
+        const admission = new BrowserHeavyWorkerAdmission(() => 4, { desktopLease });
         const onReclaimed = vi.fn();
 
         let djvu: ReturnType<typeof createBrowserDjvuWorker> | null = null;
         try {
-            djvu = createBrowserDjvuWorker(undefined, {admission, desktopLease, onReclaimed});
+            djvu = createBrowserDjvuWorker(undefined, { admission, desktopLease, onReclaimed });
             // Worker must not be created while not yet admitted.
             expect(RecordingWorker.instances).toHaveLength(0);
 
@@ -178,14 +178,14 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
 
             // Grant lease -> worker starts, runs open, and parks with retainDjvuDecoder: true.
             generation += 1;
-            const firstLease = {cycleId: acquireCalls[0]!.cycleId, leaseId: `lease-${generation}`, generation};
+            const firstLease = { cycleId: acquireCalls[0]!.cycleId, leaseId: `lease-${generation}`, generation };
             pendingGrant!(firstLease);
             pendingGrant = null;
             await openPromise;
             await Promise.resolve();
 
             expect(RecordingWorker.instances).toHaveLength(1);
-            expect(releaseCalls).toEqual([{cycleId: firstLease.cycleId, leaseId: firstLease.leaseId, retainDjvuDecoder: true}]);
+            expect(releaseCalls).toEqual([{ cycleId: firstLease.cycleId, leaseId: firstLease.leaseId, retainDjvuDecoder: true }]);
 
             // Memory pressure reclaim terminates the idle worker, fires onReclaimed, and sends retainDjvuDecoder: false.
             const terminateSpy = vi.spyOn(RecordingWorker.instances[0]!, 'terminate');
@@ -195,8 +195,8 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
             expect(terminateSpy).toHaveBeenCalledOnce();
             expect(onReclaimed).toHaveBeenCalledOnce();
             expect(releaseCalls).toEqual([
-                {cycleId: firstLease.cycleId, leaseId: firstLease.leaseId, retainDjvuDecoder: true},
-                {cycleId: firstLease.cycleId, leaseId: firstLease.leaseId, retainDjvuDecoder: false},
+                { cycleId: firstLease.cycleId, leaseId: firstLease.leaseId, retainDjvuDecoder: true },
+                { cycleId: firstLease.cycleId, leaseId: firstLease.leaseId, retainDjvuDecoder: false },
             ]);
         } finally {
             djvu?.terminate();
@@ -207,16 +207,16 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
     it('enrolls desktop browser-decoder preview source while leaving native renderPagePreview untouched', async () => {
         vi.resetModules();
         vi.stubGlobal('Worker', RecordingWorker);
-        const {requireDocumentRef} = await import('@contracts/documentRef');
-        const {createElectronPlatformApiFixture} = await import('@tests/helpers/createElectronPlatformApiFixture');
-        const {rendererHeavyWorkClient} = await import('@app/platform/browser-api/rendererHeavyWork');
+        const { requireDocumentRef } = await import('@contracts/documentRef');
+        const { createElectronPlatformApiFixture } = await import('@tests/helpers/createElectronPlatformApiFixture');
+        const { rendererHeavyWorkClient } = await import('@app/platform/browser-api/rendererHeavyWork');
 
-        const {DESKTOP_DJVUJS_PREVIEW_MAX_PAGES} = await import('@contracts/djvuResourceLimits');
+        const { DESKTOP_DJVUJS_PREVIEW_MAX_PAGES } = await import('@contracts/djvuResourceLimits');
         const fixtureBytes = await readFile(resolve('tests/fixtures/djvu/sources/photo-art.djvu'));
         let generation = 0;
-        const acquireCalls: Array<{cycleId: string; workload: string}> = [];
-        const releaseCalls: Array<{cycleId: string; leaseId?: string | undefined; retainDjvuDecoder: boolean}> = [];
-        let reclaimCallback: ((event: {cycleId: string; leaseId: string; generation: number}) => void) | null = null;
+        const acquireCalls: Array<{ cycleId: string; workload: string }> = [];
+        const releaseCalls: Array<{ cycleId: string; leaseId?: string | undefined; retainDjvuDecoder: boolean }> = [];
+        let reclaimCallback: ((event: { cycleId: string; leaseId: string; generation: number }) => void) | null = null;
         let currentPageCount = DESKTOP_DJVUJS_PREVIEW_MAX_PAGES + 1;
         let statCalls = 0;
 
@@ -224,7 +224,7 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
             documentFiles: {
                 statFile: vi.fn(async () => {
                     statCalls += 1;
-                    return {size: fixtureBytes.byteLength};
+                    return { size: fixtureBytes.byteLength };
                 }),
                 readFileRange: vi.fn(async (_path, offset, length) => Uint8Array.from(fixtureBytes.subarray(offset, offset + length))),
             },
@@ -239,12 +239,12 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
             },
             system: {
                 acquireRendererHeavyWork: vi.fn(async (request) => {
-                    acquireCalls.push({cycleId: request.cycleId, workload: request.workload});
+                    acquireCalls.push({ cycleId: request.cycleId, workload: request.workload });
                     generation += 1;
-                    return {cycleId: request.cycleId, leaseId: `lease-${generation}`, generation};
+                    return { cycleId: request.cycleId, leaseId: `lease-${generation}`, generation };
                 }),
                 releaseRendererHeavyWork: vi.fn(async (request) => {
-                    releaseCalls.push({...request});
+                    releaseCalls.push({ ...request });
                     return true;
                 }),
                 onRendererHeavyWorkReclaim: vi.fn((callback) => {
@@ -255,10 +255,10 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
                 }),
             },
         });
-        vi.stubGlobal('window', {electronAPI: electronApi});
+        vi.stubGlobal('window', { electronAPI: electronApi });
 
         try {
-            const {createDjvuPagePreviewSourceFromPath} = await import('@app/platform/browser-api/createDjvuWorkerFromPath');
+            const { createDjvuPagePreviewSourceFromPath } = await import('@app/platform/browser-api/createDjvuWorkerFromPath');
 
             // 1. Native desktop DjVu preview path (>500 pages) never acquires renderer heavy work lease.
             const nativeSource = await createDjvuPagePreviewSourceFromPath(requireDocumentRef('/tmp/large-native.djvu'));
@@ -306,16 +306,16 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
     it('reclaims oldest idle desktop DjVu lanes under local 512 MiB pressure instead of deadlocking and reopens lazily', async () => {
         vi.resetModules();
         vi.stubGlobal('Worker', RecordingWorker);
-        const {requireDocumentRef} = await import('@contracts/documentRef');
-        const {createElectronPlatformApiFixture} = await import('@tests/helpers/createElectronPlatformApiFixture');
-        const {browserHeavyWorkerAdmission} = await import('@app/platform/browser-api/browserWorkerAdmission');
-        const {rendererHeavyWorkClient} = await import('@app/platform/browser-api/rendererHeavyWork');
+        const { requireDocumentRef } = await import('@contracts/documentRef');
+        const { createElectronPlatformApiFixture } = await import('@tests/helpers/createElectronPlatformApiFixture');
+        const { browserHeavyWorkerAdmission } = await import('@app/platform/browser-api/browserWorkerAdmission');
+        const { rendererHeavyWorkClient } = await import('@app/platform/browser-api/rendererHeavyWork');
 
         const fixtureBytes = await readFile(resolve('tests/fixtures/djvu/sources/photo-art.djvu'));
         let generation = 0;
         const electronApi = createElectronPlatformApiFixture({
             documentFiles: {
-                statFile: vi.fn(async () => ({size: fixtureBytes.byteLength})),
+                statFile: vi.fn(async () => ({ size: fixtureBytes.byteLength })),
                 readFileRange: vi.fn(async (_path, offset, length) => Uint8Array.from(fixtureBytes.subarray(offset, offset + length))),
             },
             djvu: {
@@ -330,13 +330,13 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
             system: {
                 acquireRendererHeavyWork: vi.fn(async (request) => {
                     generation += 1;
-                    return {cycleId: request.cycleId, leaseId: `lease-${generation}`, generation};
+                    return { cycleId: request.cycleId, leaseId: `lease-${generation}`, generation };
                 }),
                 releaseRendererHeavyWork: vi.fn(async () => true),
                 onRendererHeavyWorkReclaim: vi.fn(() => () => undefined),
             },
         });
-        vi.stubGlobal('window', {electronAPI: electronApi});
+        vi.stubGlobal('window', { electronAPI: electronApi });
 
         const sources: Array<
             Awaited<
@@ -344,7 +344,7 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
             >
         > = [];
         try {
-            const {createDjvuPagePreviewSourceFromPath} = await import('@app/platform/browser-api/createDjvuWorkerFromPath');
+            const { createDjvuPagePreviewSourceFromPath } = await import('@app/platform/browser-api/createDjvuWorkerFromPath');
 
             // Open 7 desktop DjVu sources (~448+ MiB) so an 8th crosses the 512 MiB local envelope.
             for (let index = 1; index <= 7; index += 1) {
@@ -375,20 +375,20 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
     it('rejects and invalidates a reopened desktop DjVu preview source when the file changes on disk, while reusing pageSizes when unchanged', async () => {
         vi.resetModules();
         vi.stubGlobal('Worker', RecordingWorker);
-        const {requireDocumentRef} = await import('@contracts/documentRef');
-        const {createElectronPlatformApiFixture} = await import('@tests/helpers/createElectronPlatformApiFixture');
-        const {rendererHeavyWorkClient} = await import('@app/platform/browser-api/rendererHeavyWork');
+        const { requireDocumentRef } = await import('@contracts/documentRef');
+        const { createElectronPlatformApiFixture } = await import('@tests/helpers/createElectronPlatformApiFixture');
+        const { rendererHeavyWorkClient } = await import('@app/platform/browser-api/rendererHeavyWork');
 
         const originalBytes = await readFile(resolve('tests/fixtures/djvu/sources/photo-art.djvu'));
         let activeBytes = Uint8Array.from(originalBytes);
         let activeModifiedAt = 1_700_000_000_000;
         let generation = 0;
-        let reclaimCallback: ((event: {cycleId: string; leaseId: string; generation: number}) => void) | null = null;
-        const releaseCalls: Array<{cycleId: string; leaseId?: string | undefined; retainDjvuDecoder: boolean}> = [];
+        let reclaimCallback: ((event: { cycleId: string; leaseId: string; generation: number }) => void) | null = null;
+        const releaseCalls: Array<{ cycleId: string; leaseId?: string | undefined; retainDjvuDecoder: boolean }> = [];
 
         const electronApi = createElectronPlatformApiFixture({
             documentFiles: {
-                statFile: vi.fn(async () => ({size: activeBytes.byteLength, modifiedAt: activeModifiedAt as never})),
+                statFile: vi.fn(async () => ({ size: activeBytes.byteLength, modifiedAt: activeModifiedAt as never })),
                 readFileRange: vi.fn(async (_path, offset, length) => Uint8Array.from(activeBytes.subarray(offset, offset + length))),
             },
             djvu: {
@@ -403,10 +403,10 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
             system: {
                 acquireRendererHeavyWork: vi.fn(async (request) => {
                     generation += 1;
-                    return {cycleId: request.cycleId, leaseId: `lease-${generation}`, generation};
+                    return { cycleId: request.cycleId, leaseId: `lease-${generation}`, generation };
                 }),
                 releaseRendererHeavyWork: vi.fn(async (request) => {
-                    releaseCalls.push({...request});
+                    releaseCalls.push({ ...request });
                     return true;
                 }),
                 onRendererHeavyWorkReclaim: vi.fn((callback) => {
@@ -417,13 +417,13 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
                 }),
             },
         });
-        vi.stubGlobal('window', {electronAPI: electronApi});
+        vi.stubGlobal('window', { electronAPI: electronApi });
 
         let previewSource: Awaited<
             ReturnType<(typeof import('@app/platform/browser-api/createDjvuWorkerFromPath'))['createDjvuPagePreviewSourceFromPath']>
         > | null = null;
         try {
-            const {createDjvuPagePreviewSourceFromPath} = await import('@app/platform/browser-api/createDjvuWorkerFromPath');
+            const { createDjvuPagePreviewSourceFromPath } = await import('@app/platform/browser-api/createDjvuWorkerFromPath');
             previewSource = await createDjvuPagePreviewSourceFromPath(requireDocumentRef('/tmp/revision-checked.djvu'));
             const initialSizesPromise = previewSource.getPageSizes();
             const initialSizes = await initialSizesPromise;
@@ -464,9 +464,9 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
     it('cancels initial desktop DjVu preview open before broker grant when document-open signal aborts', async () => {
         vi.resetModules();
         vi.stubGlobal('Worker', RecordingWorker);
-        const {requireDocumentRef} = await import('@contracts/documentRef');
-        const {createElectronPlatformApiFixture} = await import('@tests/helpers/createElectronPlatformApiFixture');
-        const {rendererHeavyWorkClient} = await import('@app/platform/browser-api/rendererHeavyWork');
+        const { requireDocumentRef } = await import('@contracts/documentRef');
+        const { createElectronPlatformApiFixture } = await import('@tests/helpers/createElectronPlatformApiFixture');
+        const { rendererHeavyWorkClient } = await import('@app/platform/browser-api/rendererHeavyWork');
 
         const fixtureBytes = await readFile(resolve('tests/fixtures/djvu/sources/photo-art.djvu'));
         const acquireStarted = Promise.withResolvers<void>();
@@ -475,7 +475,7 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
 
         const electronApi = createElectronPlatformApiFixture({
             documentFiles: {
-                statFile: vi.fn(async () => ({size: fixtureBytes.byteLength})),
+                statFile: vi.fn(async () => ({ size: fixtureBytes.byteLength })),
                 readFileRange: vi.fn(async (_path, offset, length) => Uint8Array.from(fixtureBytes.subarray(offset, offset + length))),
             },
             djvu: {
@@ -490,9 +490,9 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
             system: {
                 acquireRendererHeavyWork: vi.fn((_request, options) => {
                     acquireStarted.resolve();
-                    return new Promise<{cycleId: string; leaseId: string; generation: number}>((_resolve, reject) => {
+                    return new Promise<{ cycleId: string; leaseId: string; generation: number }>((_resolve, reject) => {
                         // adaptElectronPlatformApi adapts AbortSignal into a preload abort-subscription function.
-                        const rawSignal = (options as {signal?: ((onAbort: () => void) => () => void) | AbortSignal} | undefined)?.signal;
+                        const rawSignal = (options as { signal?: ((onAbort: () => void) => () => void) | AbortSignal } | undefined)?.signal;
                         if (typeof rawSignal === 'function') {
                             rawSignal(() => {
                                 acquireAborted = true;
@@ -505,7 +505,7 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
                                     acquireAborted = true;
                                     reject(new DOMException('Aborted', 'AbortError'));
                                 },
-                                {once: true},
+                                { once: true },
                             );
                         }
                     });
@@ -517,10 +517,10 @@ describe('desktop DjVu browser-decoder lease lifecycle', () => {
                 onRendererHeavyWorkReclaim: vi.fn(() => () => undefined),
             },
         });
-        vi.stubGlobal('window', {electronAPI: electronApi});
+        vi.stubGlobal('window', { electronAPI: electronApi });
 
         try {
-            const {createDjvuPagePreviewSourceFromPath} = await import('@app/platform/browser-api/createDjvuWorkerFromPath');
+            const { createDjvuPagePreviewSourceFromPath } = await import('@app/platform/browser-api/createDjvuWorkerFromPath');
             const openAbort = new AbortController();
             const pendingOpen = createDjvuPagePreviewSourceFromPath(requireDocumentRef('/tmp/superseded-open.djvu'), {
                 signal: openAbort.signal,

@@ -1,10 +1,10 @@
-import type {Ref} from 'vue';
-import {useEventListener, useResizeObserver, whenever} from '@vueuse/core';
-import {pick} from 'es-toolkit/object';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IReaderToolbarBinding, IReaderToolbarState, IWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import {createDefaultWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import type {TPdfViewMode} from '@contracts/shared';
+import type { Ref } from 'vue';
+import { useEventListener, useResizeObserver, whenever } from '@vueuse/core';
+import { pick } from 'es-toolkit/object';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IReaderToolbarBinding, IReaderToolbarState, IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
+import { createDefaultWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
+import type { TPdfViewMode } from '@contracts/shared';
 import type {
     IWorkspaceDocumentController,
     IWorkspaceDocumentView,
@@ -117,7 +117,7 @@ export const useShellWorkspaceToolbar = (options: IUseShellWorkspaceToolbarOptio
     // the UI scale changes) or with the layout's threshold set, which can
     // switch without a resize when the assistant setting loads.
     useResizeObserver(options.readerToolbar, readCollapseTier);
-    watch(options.assistantToggleShown, readCollapseTier, {flush: 'post'});
+    watch(options.assistantToggleShown, readCollapseTier, { flush: 'post' });
 
     // Opening one window menu closes the other and the active view's popovers.
     function updateShellMenuOpen(menu: Ref<boolean>, open: boolean) {

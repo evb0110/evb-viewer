@@ -1,4 +1,4 @@
-import {PDF_LOSSLESS_OPTIMIZE_MIN_BYTES} from '@pdf-core/pdfConformanceHelpers';
+import { PDF_LOSSLESS_OPTIMIZE_MIN_BYTES } from '@pdf-core/pdfConformanceHelpers';
 function integer(raw: string | undefined, fallback: number, minimum: number, maximum?: number, clampMaximum = true) {
     if (!raw) {
         return fallback;

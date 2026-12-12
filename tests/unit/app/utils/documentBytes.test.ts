@@ -1,8 +1,8 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {readDocumentBytes} from '@app/utils/documentBytes';
-import {MAX_DOCUMENT_ALLOCATION_BYTES} from '@contracts/electronApiDocuments';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readDocumentBytes } from '@app/utils/documentBytes';
+import { MAX_DOCUMENT_ALLOCATION_BYTES } from '@contracts/electronApiDocuments';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
 const mockDocuments = {
     statFile: vi.fn(),
@@ -10,8 +10,8 @@ const mockDocuments = {
     readFileRange: vi.fn(),
 };
 
-const platformApi = createElectronPlatformApiFixture({documentFiles: mockDocuments});
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
+const platformApi = createElectronPlatformApiFixture({ documentFiles: mockDocuments });
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 
 describe('documentBytes', () => {
     beforeEach(() => {
@@ -30,10 +30,10 @@ describe('documentBytes', () => {
         expected.set(secondChunk, firstChunk.byteLength);
         expected.set(finalChunk, firstChunk.byteLength + secondChunk.byteLength);
 
-        mockDocuments.statFile.mockResolvedValue({size: expected.byteLength});
+        mockDocuments.statFile.mockResolvedValue({ size: expected.byteLength });
         mockDocuments.readFileRange.mockResolvedValueOnce(firstChunk).mockResolvedValueOnce(secondChunk).mockResolvedValueOnce(finalChunk);
 
-        await expect(readDocumentBytes(requireDocumentRef('/tmp/doc.pdf'), {chunkSize: 64 * 1024})).resolves.toEqual(expected);
+        await expect(readDocumentBytes(requireDocumentRef('/tmp/doc.pdf'), { chunkSize: 64 * 1024 })).resolves.toEqual(expected);
         expect(mockDocuments.readFile).not.toHaveBeenCalled();
         expect(mockDocuments.readFileRange).toHaveBeenNthCalledWith(1, '/tmp/doc.pdf', 0, 64 * 1024);
         expect(mockDocuments.readFileRange).toHaveBeenNthCalledWith(2, '/tmp/doc.pdf', 64 * 1024, 64 * 1024);
@@ -41,24 +41,24 @@ describe('documentBytes', () => {
     });
 
     it('rejects direct reads that no longer match the resolved size', async () => {
-        mockDocuments.statFile.mockResolvedValue({size: 4});
+        mockDocuments.statFile.mockResolvedValue({ size: 4 });
         mockDocuments.readFile.mockResolvedValue(Uint8Array.from([1, 2, 3]));
 
         await expect(readDocumentBytes(requireDocumentRef('/tmp/doc.pdf'))).rejects.toThrow('expected 4 bytes, read 3 bytes');
     });
 
     it('rejects range reads that return fewer bytes than requested', async () => {
-        mockDocuments.statFile.mockResolvedValue({size: 128 * 1024});
+        mockDocuments.statFile.mockResolvedValue({ size: 128 * 1024 });
         mockDocuments.readFileRange.mockResolvedValueOnce(new Uint8Array(64 * 1024));
         mockDocuments.readFileRange.mockResolvedValueOnce(new Uint8Array(1));
 
-        await expect(readDocumentBytes(requireDocumentRef('/tmp/doc.pdf'), {chunkSize: 64 * 1024})).rejects.toThrow(
+        await expect(readDocumentBytes(requireDocumentRef('/tmp/doc.pdf'), { chunkSize: 64 * 1024 })).rejects.toThrow(
             'expected 65536 bytes, read 1 bytes',
         );
     });
 
     it('rejects oversized allocation sizes before reading or allocating', async () => {
-        mockDocuments.statFile.mockResolvedValue({size: MAX_DOCUMENT_ALLOCATION_BYTES + 1});
+        mockDocuments.statFile.mockResolvedValue({ size: MAX_DOCUMENT_ALLOCATION_BYTES + 1 });
 
         await expect(readDocumentBytes(requireDocumentRef('/tmp/oversized.pdf'))).rejects.toThrow(
             `no greater than ${MAX_DOCUMENT_ALLOCATION_BYTES} bytes`,

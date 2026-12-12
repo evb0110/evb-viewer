@@ -1,25 +1,25 @@
-import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
+import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';
 
-import {randomUUID} from 'node:crypto';
-import type {FileHandle} from 'node:fs/promises';
-import {join} from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { FileHandle } from 'node:fs/promises';
+import { join } from 'node:path';
 import type {
     IScanCleanupDetectionRequest,
     IScanCleanupDetectionResult,
     TScanCleanupProgress,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {TNativeScanCleanupProgressV3} from '@contracts/scan-cleanup/nativeProtocolV3';
-import {decodeNativeScanCleanupPageMetadataJson} from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
-import {SCAN_CLEANUP_MAX_STAGED_INPUT_WINDOW} from '@contracts/scan-cleanup/stagedInputWindow';
-import {buildRunnableNativeScanCleanupManifest} from '@evb/scan-cleanup/core/policy/buildRunnableNativeScanCleanupManifest';
+import type { TNativeScanCleanupProgressV3 } from '@contracts/scan-cleanup/nativeProtocolV3';
+import { decodeNativeScanCleanupPageMetadataJson } from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import type { IScanCleanupRuntimePolicy } from '@contracts/resourcePolicies';
+import { SCAN_CLEANUP_MAX_STAGED_INPUT_WINDOW } from '@contracts/scan-cleanup/stagedInputWindow';
+import { buildRunnableNativeScanCleanupManifest } from '@evb/scan-cleanup/core/policy/buildRunnableNativeScanCleanupManifest';
 import {
     ScanCleanupContractError,
     ScanCleanupInsufficientScratchError,
     ScanCleanupNativeToolUnavailableError,
 } from '@evb/scan-cleanup/core/errors';
-import {preserveScanCleanupJsonEvidence} from '@evb/scan-cleanup/core/preserveScanCleanupJsonEvidence';
+import { preserveScanCleanupJsonEvidence } from '@evb/scan-cleanup/core/preserveScanCleanupJsonEvidence';
 import {
     SCAN_CLEANUP_BATCH_MAX_RETAINED_P6_BYTES,
     detectPageRasterFromPageSize,
@@ -35,10 +35,10 @@ import {
     type TScanCleanupRunQpdf,
     type TScanCleanupRunSidecar,
 } from '@evb/scan-cleanup/core/types';
-import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {type readAvailableScratchBytes, resolveStagedRasterWindow} from '@evb/scan-cleanup/core/resolveRasterHandoff';
-import {createStagedRasterWindow} from '@evb/scan-cleanup/core/createStagedRasterWindow';
-import {renderScanCleanupRasterToDisk as renderRasterToDisk} from '@evb/scan-cleanup/core/rasterValidation';
+import type { IPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { type readAvailableScratchBytes, resolveStagedRasterWindow } from '@evb/scan-cleanup/core/resolveRasterHandoff';
+import { createStagedRasterWindow } from '@evb/scan-cleanup/core/createStagedRasterWindow';
+import { renderScanCleanupRasterToDisk as renderRasterToDisk } from '@evb/scan-cleanup/core/rasterValidation';
 import {
     DETECTION_DPI,
     PREVIEW_DPI,
@@ -58,10 +58,10 @@ import {
     resolveScanCleanupPopplerPageRender,
     type IScanCleanupPopplerPixelSlice,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
-import {collectScanCleanupPageScopeBatch, SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@evb/scan-cleanup/core/pageBatches';
-import {resolveScanCleanupPageScopeLazy, type TScanCleanupPageScope} from '@evb/scan-cleanup/core/pageScope';
-import {createFileBackedScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/fileBackedResultStore';
-import {splitContiguousPageRuns} from '@evb/scan-cleanup/core/splitContiguousPageRuns';
+import { collectScanCleanupPageScopeBatch, SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@evb/scan-cleanup/core/pageBatches';
+import { resolveScanCleanupPageScopeLazy, type TScanCleanupPageScope } from '@evb/scan-cleanup/core/pageScope';
+import { createFileBackedScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/fileBackedResultStore';
+import { splitContiguousPageRuns } from '@evb/scan-cleanup/core/splitContiguousPageRuns';
 import {
     createScanCleanupDetectionRecorder,
     type IScanCleanupDetectionRecorder,
@@ -217,14 +217,14 @@ export interface IScanCleanupDetectionDependencies {
     finalizeRasterSession?: (() => Promise<void>) | undefined;
     fileSystem?: {
         copyFile: (source: string, destination: string) => Promise<void>;
-        mkdir: (path: string, options?: {recursive?: boolean}) => Promise<string | undefined>;
+        mkdir: (path: string, options?: { recursive?: boolean }) => Promise<string | undefined>;
         mkdtemp: (prefix: string) => Promise<string>;
         open: (path: string, flags: 'r' | 'w+') => Promise<FileHandle>;
         readFile: (path: string, encoding: 'utf8') => Promise<string>;
         rename: (source: string, destination: string) => Promise<void>;
         readdir: (
             path: string,
-            options: {withFileTypes: true},
+            options: { withFileTypes: true },
         ) => Promise<
             ReadonlyArray<{
                 isFile: () => boolean;
@@ -399,7 +399,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
 
     recorder.sealGeometry();
 
-    const serializeStages = (policy as TScanCleanupDetectionPolicy & {serializeStages?: boolean}).serializeStages === true;
+    const serializeStages = (policy as TScanCleanupDetectionPolicy & { serializeStages?: boolean }).serializeStages === true;
     // On a 1-process lease (`serializeStages === true`), cap each detection
     // batch to the staged-window maximum so every batch fits in pre-staging
     // and finishes all Poppler work before launching the sidecar.
@@ -409,7 +409,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
 
     let startOffset = 0;
     for (let batchIndex = 0; startOffset < pageScope.length; batchIndex += 1) {
-        const batch = {batchIndex, startOffset, endOffsetExclusive: Math.min(pageScope.length, startOffset + detectionBatchPages)};
+        const batch = { batchIndex, startOffset, endOffsetExclusive: Math.min(pageScope.length, startOffset + detectionBatchPages) };
         signal.throwIfAborted();
         const batchPageNumbers = collectScanCleanupPageScopeBatch(pageScope, batch);
         const batchPageSet = new Set(batchPageNumbers);
@@ -659,8 +659,8 @@ async function runBatchedScanCleanupDetection<TDocument>(
                     rendered.push(
                         ...(await batchRenderer({
                             dpi: runRender.popplerDpi,
-                            ...(runRender.renderBox === 'mediabox' ? {renderBox: 'mediabox' as const} : {}),
-                            ...(runRender.crop === undefined ? {} : {crop: runRender.crop}),
+                            ...(runRender.renderBox === 'mediabox' ? { renderBox: 'mediabox' as const } : {}),
+                            ...(runRender.crop === undefined ? {} : { crop: runRender.crop }),
                             log,
                             onPageRendered: (pageNumber) => {
                                 recordRasterizedPage(pageNumber);
@@ -706,7 +706,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
                 if (getUnprovenNativeTerminationDetail(error) === undefined) {
                     await Promise.allSettled(
                         pageNumbers.flatMap((pageNumber) => [
-                            fileSystem.rm(scratchPathByPage.get(pageNumber)!, {force: true}),
+                            fileSystem.rm(scratchPathByPage.get(pageNumber)!, { force: true }),
                             retention.releaseRaster(document, pageNumber, analysisDpi(pageNumber)),
                         ]),
                     );
@@ -768,7 +768,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
                         }
                     } catch (error) {
                         if (getUnprovenNativeTerminationDetail(error) === undefined) {
-                            await fileSystem.rm(scratchPath, {force: true}).catch((cleanupError: unknown) => {
+                            await fileSystem.rm(scratchPath, { force: true }).catch((cleanupError: unknown) => {
                                 log(
                                     'warn',
                                     `Scan cleanup could not drop the partial detection raster at ${scratchPath}: ${getErrorMessage(cleanupError)}`,
@@ -806,7 +806,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
                 dpi: analysisDpi(pageNumber),
                 sourceDpi: sourceDpi ?? analysisDpi(pageNumber),
                 sourceHasBilevelLayer: sourceRaster?.hasBilevelLayer ?? false,
-                ...(sourceBackgroundDpi === undefined ? {} : {sourceBackgroundDpi}),
+                ...(sourceBackgroundDpi === undefined ? {} : { sourceBackgroundDpi }),
                 facingPairGeometry: sourcePage !== undefined && recorder.isFacingPair(sourcePage),
             };
             const alternate = sourcePage === undefined ? undefined : describeScanCleanupAlternateView(sourcePage, facts);
@@ -888,11 +888,11 @@ async function runBatchedScanCleanupDetection<TDocument>(
             canvasScope: 'page',
             qualityPath: request.options.preserveOriginalQuality ? 'lossless' : 'raster',
             options: request.options,
-            ...(policy.rasterMaxPixels === undefined ? {} : {rasterMaxPixels: policy.rasterMaxPixels}),
-            ...(policy.totalRamBytes === undefined ? {} : {hostMemoryBytes: policy.totalRamBytes}),
+            ...(policy.rasterMaxPixels === undefined ? {} : { rasterMaxPixels: policy.rasterMaxPixels }),
+            ...(policy.totalRamBytes === undefined ? {} : { hostMemoryBytes: policy.totalRamBytes }),
             experimental: {
                 autoDewarp: request.options.autoDewarp ?? false,
-                ...(request.options.autoDewarpDepth === undefined ? {} : {autoDewarpDepth: request.options.autoDewarpDepth}),
+                ...(request.options.autoDewarpDepth === undefined ? {} : { autoDewarpDepth: request.options.autoDewarpDepth }),
             },
             pages: manifestPages,
             ...(rasterScope.length === 0
@@ -960,7 +960,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
                             }
                         } catch (error) {
                             if (getUnprovenNativeTerminationDetail(error) === undefined) {
-                                await fileSystem.rm(scratchPath, {force: true}).catch(() => undefined);
+                                await fileSystem.rm(scratchPath, { force: true }).catch(() => undefined);
                             }
                             throw error;
                         }
@@ -969,14 +969,14 @@ async function runBatchedScanCleanupDetection<TDocument>(
                     }
                 }
             } catch (error) {
-                await stagedWindow.dispose({retainStaged: getUnprovenNativeTerminationDetail(error) !== undefined});
+                await stagedWindow.dispose({ retainStaged: getUnprovenNativeTerminationDetail(error) !== undefined });
                 if (getUnprovenNativeTerminationDetail(error) === undefined) {
                     await releasePreStaged(new Set());
                 }
                 throw error;
             }
             recorder.markProgress();
-            log('debug', 'Scan cleanup pre-staged Poppler batch ' + JSON.stringify({pages: preStagePageNumbers.length}));
+            log('debug', 'Scan cleanup pre-staged Poppler batch ' + JSON.stringify({ pages: preStagePageNumbers.length }));
         }
         if (serializeStages) {
             // Also pre-stage any candidate MediaBox alternate views before
@@ -1050,7 +1050,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
                             });
                         } else if (nativeProgress.stage === 'page-input-released') {
                             preStagedAlternates.delete(alternatePage.alternateInputPath);
-                            await fileSystem.rm(alternatePage.alternateInputPath, {force: true});
+                            await fileSystem.rm(alternatePage.alternateInputPath, { force: true });
                         }
                         return;
                     }
@@ -1125,7 +1125,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
                             ? Math.max(
                                   1,
                                   Math.floor(
-                                      (policy as TScanCleanupDetectionPolicy & {cpuTokens?: number}).cpuTokens ??
+                                      (policy as TScanCleanupDetectionPolicy & { cpuTokens?: number }).cpuTokens ??
                                           policy.sidecarThreads ??
                                           policy.rasterConcurrency,
                                   ),
@@ -1135,7 +1135,7 @@ async function runBatchedScanCleanupDetection<TDocument>(
             );
             batchRecorder.end();
             for (const page of manifestPages) {
-                await fileSystem.rm(page.pageMetadataPath, {force: true});
+                await fileSystem.rm(page.pageMetadataPath, { force: true });
             }
             batchCompleted = true;
         } catch (error) {
@@ -1150,15 +1150,15 @@ async function runBatchedScanCleanupDetection<TDocument>(
             // in-memory raster residency bounded across the whole document.
             const unproven = getUnprovenNativeTerminationDetail(batchFailure) !== undefined;
             const retainPreStaged = unproven || (batchCompleted && batch.endOffsetExclusive >= pageScope.length);
-            await stagedWindow.dispose({retainStaged: retainPreStaged});
+            await stagedWindow.dispose({ retainStaged: retainPreStaged });
             const cachePreStagedPages = retainPreStaged
                 ? new Set(rasterScope.slice(-Math.max(1, admission.windowPages)))
                 : new Set<number>();
             if (!unproven) {
                 await releasePreStaged(cachePreStagedPages);
-                await Promise.allSettled([...preStagedAlternates].map((path) => fileSystem.rm(path, {force: true})));
+                await Promise.allSettled([...preStagedAlternates].map((path) => fileSystem.rm(path, { force: true })));
                 if (popplerSourcePdfPath !== request.sourcePdfPath) {
-                    await fileSystem.rm(popplerSourcePdfPath, {force: true}).catch(() => undefined);
+                    await fileSystem.rm(popplerSourcePdfPath, { force: true }).catch(() => undefined);
                 }
             }
         }
@@ -1188,7 +1188,7 @@ export async function runScanCleanupDetection<TDocument>(
     let failure: unknown;
     try {
         const scratch = join(dependencies.getTempDir(), `scan-cleanup-rasters-${randomUUID()}-${process.pid}`);
-        await fileSystem.mkdir(scratch, {recursive: true});
+        await fileSystem.mkdir(scratch, { recursive: true });
         scratchDir = scratch;
         const totalPages = await retention.pageCount(document, signal);
         const pageScope = resolveScanCleanupPageScopeLazy(undefined, totalPages);

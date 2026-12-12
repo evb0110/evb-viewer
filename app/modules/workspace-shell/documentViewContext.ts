@@ -1,43 +1,43 @@
-import type {InjectionKey, Ref} from 'vue';
-import {pdfDocumentAnnotationsKey, pdfDocumentSessionSlotKey, usePageContextMenu} from '@app/modules/pdf-viewer/public';
-import {usePageAnnotationActions} from '@app/modules/workspace-shell/composables/usePageAnnotationActions';
-import {useAnnotationContextMenu} from '@app/modules/workspace-shell/composables/useAnnotationContextMenu';
-import {useViewAnnotationTool} from '@app/modules/workspace-shell/composables/useViewAnnotationTool';
-import {useDocumentWorkspaceScanCleanupSurface} from '@app/modules/workspace-shell/composables/useDocumentWorkspaceScanCleanupSurface';
-import {scanCleanupSourceIdentityKey} from '@app/modules/scan-cleanup/public/sourceIdentity';
-import {useDjvuProjectionActions} from '@app/modules/workspace-shell/composables/useDjvuProjectionActions';
-import {useWorkspaceViewerShellState} from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
-import {useWorkspaceSearchSidebar} from '@app/modules/workspace-shell/composables/useWorkspaceSearchSidebar';
-import {usePageShortcuts} from '@app/modules/workspace-shell/composables/usePageShortcuts';
-import {useWorkspaceCrop} from '@app/modules/workspace-shell/composables/useWorkspaceCrop';
-import {useWorkspaceViewerDefaults} from '@app/modules/workspace-shell/composables/useWorkspaceViewerDefaults';
-import {resolveWorkspaceViewerViewMode} from '@app/modules/workspace-shell/viewers/workspaceViewerAdapters';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
-import {useWorkspaceViewState} from '@app/modules/workspace-shell/composables/useWorkspaceViewState';
-import {useViewNavigationHistory} from '@app/modules/workspace-shell/composables/useViewNavigationHistory';
+import type { InjectionKey, Ref } from 'vue';
+import { pdfDocumentAnnotationsKey, pdfDocumentSessionSlotKey, usePageContextMenu } from '@app/modules/pdf-viewer/public';
+import { usePageAnnotationActions } from '@app/modules/workspace-shell/composables/usePageAnnotationActions';
+import { useAnnotationContextMenu } from '@app/modules/workspace-shell/composables/useAnnotationContextMenu';
+import { useViewAnnotationTool } from '@app/modules/workspace-shell/composables/useViewAnnotationTool';
+import { useDocumentWorkspaceScanCleanupSurface } from '@app/modules/workspace-shell/composables/useDocumentWorkspaceScanCleanupSurface';
+import { scanCleanupSourceIdentityKey } from '@app/modules/scan-cleanup/public/sourceIdentity';
+import { useDjvuProjectionActions } from '@app/modules/workspace-shell/composables/useDjvuProjectionActions';
+import { useWorkspaceViewerShellState } from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
+import { useWorkspaceSearchSidebar } from '@app/modules/workspace-shell/composables/useWorkspaceSearchSidebar';
+import { usePageShortcuts } from '@app/modules/workspace-shell/composables/usePageShortcuts';
+import { useWorkspaceCrop } from '@app/modules/workspace-shell/composables/useWorkspaceCrop';
+import { useWorkspaceViewerDefaults } from '@app/modules/workspace-shell/composables/useWorkspaceViewerDefaults';
+import { resolveWorkspaceViewerViewMode } from '@app/modules/workspace-shell/viewers/workspaceViewerAdapters';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
+import { useWorkspaceViewState } from '@app/modules/workspace-shell/composables/useWorkspaceViewState';
+import { useViewNavigationHistory } from '@app/modules/workspace-shell/composables/useViewNavigationHistory';
 import type {
     IWorkspaceDocumentController,
     IWorkspaceOpenRequest,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {runDetached} from '@app/utils/asyncGuard';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {useWorkspaceDocumentDriverBinding} from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
+import { runDetached } from '@app/utils/asyncGuard';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { useWorkspaceDocumentDriverBinding } from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
 import {
     createDocumentPageSourceSearchBackend,
     useDocumentSidebarCapabilitySession,
     type IDocumentOpenSurfaceSession,
     type IDocumentSourceCapabilities,
 } from '@app/modules/document-viewer/public';
-import {useDocumentSearchSession} from '@app/modules/workspace-shell/composables/useDocumentSearchSession';
-import {usePageFileOperations} from '@app/modules/workspace-shell/composables/usePageFileOperations';
-import type {TDocumentOpenOutcome} from '@app/types/documentOpenOutcome';
-import type {IPdfPageMatches} from '@app/types/pdfUi';
-import {emitAutomationEvent} from '@app/modules/workspace-shell/automation/automationReadinessEvents';
-import {provideDocumentContext, useDocumentContextRegistry} from '@app/modules/workspace-shell/documentContext';
-import {createViewLayoutReceipt} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
-import {describeDocumentTarget} from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
+import { useDocumentSearchSession } from '@app/modules/workspace-shell/composables/useDocumentSearchSession';
+import { usePageFileOperations } from '@app/modules/workspace-shell/composables/usePageFileOperations';
+import type { TDocumentOpenOutcome } from '@app/types/documentOpenOutcome';
+import type { IPdfPageMatches } from '@app/types/pdfUi';
+import { emitAutomationEvent } from '@app/modules/workspace-shell/automation/automationReadinessEvents';
+import { provideDocumentContext, useDocumentContextRegistry } from '@app/modules/workspace-shell/documentContext';
+import { createViewLayoutReceipt } from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
+import { describeDocumentTarget } from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
 
 interface IDocumentViewContextDeps {
     tabId: string;
@@ -64,7 +64,7 @@ interface IDocumentViewBindingOptions {
  * the document a port and provides both contexts to the workspace.
  */
 export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
-    const {tabId, controller, isActive, openSurface} = deps;
+    const { tabId, controller, isActive, openSurface } = deps;
     const documentView = controller.getView(tabId);
     const hostedDocument = useDocumentContextRegistry().get(controller);
     if (!documentView || !hostedDocument) {
@@ -75,14 +75,14 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
     const initialViewState = documentView.viewState.value;
     const preserveInitialStateForFirstSource =
         documentView.restored || (controller.snapshot.value.phase === 'presented' && documentView.toolbarSnapshot.value.initialVisualReady);
-    const {file, annotations, metadata, saveService, save, failure, driver, print} = document;
-    const {workingCopyPath, documentRevisionToken, documentRevisionInfo, originalPath, pdfData, pdfSrc} = file;
+    const { file, annotations, metadata, saveService, save, failure, driver, print } = document;
+    const { workingCopyPath, documentRevisionToken, documentRevisionInfo, originalPath, pdfData, pdfSrc } = file;
     // What this view shows of the document: its page, zoom, panels and selection.
     // A source being replaced reports no pages before its successor counts them.
     const view = useWorkspaceViewerShellState(initialViewState, openSurface, (count, previous) =>
         !driver.activeDocumentDriver.value ? 0 : count === 0 && (pdfSrc.value ?? file.djvuSourcePath.value) ? previous : count,
     );
-    const {pdfViewerRef, documentViewerRef, currentPage, totalPages, pdfDocument} = view;
+    const { pdfViewerRef, documentViewerRef, currentPage, totalPages, pdfDocument } = view;
     const scanCleanup = useDocumentWorkspaceScanCleanupSurface({
         documentSession: document.controller,
         documentView,
@@ -105,7 +105,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         capabilities: computed(() => {
             const source = view.documentPageSource.value;
             return renderedSidebar.value === 'pdf'
-                ? {annotations: !file.isDjvuMode.value, bookmarks: true, pages: true, search: true}
+                ? { annotations: !file.isDjvuMode.value, bookmarks: true, pages: true, search: true }
                 : {
                       annotations: false,
                       bookmarks: Boolean(source?.outlineProvider),
@@ -131,7 +131,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         totalPages,
         initialSidebarWidth: initialViewState?.sidebarWidth,
     });
-    const {settings: appSettings} = useSettings();
+    const { settings: appSettings } = useSettings();
 
     watch(
         () => ({
@@ -144,7 +144,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
             }
             current.setCommandSink?.(metadata.workspaceCommandSink);
         },
-        {flush: 'post', immediate: true},
+        { flush: 'post', immediate: true },
     );
     const pageContextMenu = usePageContextMenu();
     // The document's page operations as this view starts them: on its
@@ -198,7 +198,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
                 totalPages: totalPages.value,
             });
         },
-        {flush: 'post'},
+        { flush: 'post' },
     );
     // This view's annotation context menu and annotation tool: one per view,
     // like its page context menu and selection.
@@ -212,7 +212,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         isMutationLocked: document.isMutationLocked,
         closeAnnotationContextMenu: annotationContextMenu.closeAnnotationContextMenu,
     });
-    const {annotationTool, handleAnnotationToolChange} = annotationToolState;
+    const { annotationTool, handleAnnotationToolChange } = annotationToolState;
     // Hiding this view's bookmarks ends the document's bookmark editing.
     watch(
         () => view.showSidebar.value && view.sidebarTab.value === 'bookmarks',
@@ -236,7 +236,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
     const sourceSearch = useDocumentSearchSession({
         backend: computed(() => createDocumentPageSourceSearchBackend(view.documentPageSource.value)),
         documentRevision: documentRevisionToken,
-        onNavigate: (match) => navigation.handleGoToPage(match.pageIndex + 1, {navigationSource: 'search'}),
+        onNavigate: (match) => navigation.handleGoToPage(match.pageIndex + 1, { navigationSource: 'search' }),
     });
     const annotationActions = usePageAnnotationActions({
         pdfViewerRef,
@@ -313,7 +313,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
                 );
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
 
     const imageCommandGuard = {
@@ -482,7 +482,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
                 },
             };
         });
-        return {...binding, activeViewerListeners};
+        return { ...binding, activeViewerListeners };
     }
 
     const detachDocumentView = inject(documentViewDetachKey, null);
@@ -498,7 +498,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         const target = controller.snapshot.value.activeTransaction?.target;
         const paths = handoffDjvuPaths ?? (target?.isDjvu && target.originalPath ? [target.originalPath] : undefined);
         void detachAndOpen(open, paths);
-        return Promise.resolve<TDocumentOpenOutcome>({status: 'cancelled'});
+        return Promise.resolve<TDocumentOpenOutcome>({ status: 'cancelled' });
     }
     const fileOps = usePageFileOperations({
         tabId,

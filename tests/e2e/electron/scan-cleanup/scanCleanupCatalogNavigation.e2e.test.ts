@@ -1,10 +1,10 @@
-import {randomUUID} from 'node:crypto';
-import {copyFileSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {describe, expect, it} from 'vitest';
-import {SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR} from '@contracts/scan-cleanup/toolbarSelectors';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
+import { randomUUID } from 'node:crypto';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR } from '@contracts/scan-cleanup/toolbarSelectors';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
 import {
     clickVisibleToolbarButton,
     goToPageViaToolbar,
@@ -13,15 +13,15 @@ import {
     waitForPdfLoaded,
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {readWorkspaceStateValues, type IWorkspaceExposeProbeWindow} from '@tests/e2e/electron/helpers/workspaceExpose';
+import { readWorkspaceStateValues, type IWorkspaceExposeProbeWindow } from '@tests/e2e/electron/helpers/workspaceExpose';
 
-const fixture = createElectronE2ESessionFixture({sessionName: () => `e2e-cleanup-navigation-${Date.now()}`});
+const fixture = createElectronE2ESessionFixture({ sessionName: () => `e2e-cleanup-navigation-${Date.now()}` });
 
 describe('compact cleanup catalog navigation', () => {
     it('keeps nested bookmarks, named destinations and labels on raster replacements', async () => {
         const page = fixture.getSession().page;
         const evidence = resolve(process.env.SCANLINKS6_PROOF_DIR ?? `.devkit/tmp/cleanup-navigation-${randomUUID()}`);
-        mkdirSync(evidence, {recursive: true});
+        mkdirSync(evidence, { recursive: true });
         const source = resolve(evidence, 'source.pdf');
         writeFileSync(
             source,
@@ -32,7 +32,7 @@ describe('compact cleanup catalog navigation', () => {
         await waitForViewerInteractive(page);
         await clickVisibleToolbarButton(page, 'Scan cleanup');
         await page.waitForSelector('.scan-cleanup-surface');
-        await page.waitForFunction(() => document.querySelectorAll('.scan-thumbnail-exclude-toggle').length === 3, {timeout: 90_000});
+        await page.waitForFunction(() => document.querySelectorAll('.scan-thumbnail-exclude-toggle').length === 3, { timeout: 90_000 });
         const exclusion = await page.$$('.scan-thumbnail-exclude-toggle');
         await clickAsUser(page, exclusion[1]!);
         await clickAsUser(page, '[data-settings-tab="document"]');
@@ -77,7 +77,7 @@ describe('compact cleanup catalog navigation', () => {
             page,
             () => [...document.querySelectorAll('[role=option]')].find((el) => el.textContent?.trim() === 'Auto — recommended per page'),
             undefined,
-            {description: 'Auto output'},
+            { description: 'Auto output' },
         );
         if (await page.$eval('.scan-cleanup-advanced-toggle', (el) => el.getAttribute('aria-expanded') !== 'true')) {
             await clickAsUser(page, '.scan-cleanup-advanced-toggle');
@@ -109,7 +109,7 @@ describe('compact cleanup catalog navigation', () => {
                 const button = document.querySelector<HTMLButtonElement>(selector);
                 return button && !button.disabled && button.textContent?.includes('Clean');
             },
-            {timeout: 90_000},
+            { timeout: 90_000 },
             SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR,
         );
         await clickAsUser(page, SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR);
@@ -120,7 +120,7 @@ describe('compact cleanup catalog navigation', () => {
                     typeof state?.originalPath === 'string' && state.originalPath !== source && state.originalPath.endsWith('— cleaned.pdf')
                 );
             },
-            {timeout: 180_000},
+            { timeout: 180_000 },
             source,
         );
         const state = await readWorkspaceStateValues(page, ['originalPath']);
@@ -146,7 +146,7 @@ describe('compact cleanup catalog navigation', () => {
                 left: el.getBoundingClientRect().left,
             })),
         );
-        await page.screenshot({path: resolve(evidence, 'reopened.png')});
+        await page.screenshot({ path: resolve(evidence, 'reopened.png') });
         expect(firstLabel).toBe('i');
         expect(secondLabel).toBe('1');
         expect(nesting.map((item) => item.title)).toEqual(['first', 'removed', 'Third named destination', 'Body chapter']);
@@ -156,7 +156,7 @@ describe('compact cleanup catalog navigation', () => {
         await page.waitForFunction(() => document.querySelector('.page-controls-current-primary')?.textContent?.trim() === '1', {
             timeout: 10_000,
         });
-        await page.screenshot({path: resolve(evidence, 'bookmark-target.png')});
+        await page.screenshot({ path: resolve(evidence, 'bookmark-target.png') });
         expect(await page.$eval('.page-controls-current-secondary', (el) => el.textContent?.trim())).toBe('(2)');
     });
 });

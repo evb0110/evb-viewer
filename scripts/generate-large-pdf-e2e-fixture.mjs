@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
-import {execFileSync} from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 
-import {mkdir, open, stat, writeFile} from 'node:fs/promises';
-import {dirname, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {PDFDocument, PDFName, PDFString, StandardFonts} from 'pdf-lib';
+import { mkdir, open, stat, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { PDFDocument, PDFName, PDFString, StandardFonts } from 'pdf-lib';
 
 export const DEFAULT_LARGE_PDF_FIXTURE_BYTES = 513 * 1024 * 1024;
 export const DEFAULT_LARGE_PDF_FIXTURE_PAGES = 431;
@@ -31,7 +31,7 @@ export async function generateLargePdfE2eFixture({
     pageCount = DEFAULT_LARGE_PDF_FIXTURE_PAGES,
     targetBytes = DEFAULT_LARGE_PDF_FIXTURE_BYTES,
 }) {
-    const pdf = await PDFDocument.create({updateMetadata: false});
+    const pdf = await PDFDocument.create({ updateMetadata: false });
     const font = await pdf.embedFont(StandardFonts.Helvetica);
 
     for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
@@ -78,12 +78,12 @@ export async function generateLargePdfE2eFixture({
     }
 
     const absoluteOutputPath = resolve(outputPath);
-    await mkdir(dirname(absoluteOutputPath), {recursive: true});
+    await mkdir(dirname(absoluteOutputPath), { recursive: true });
     await writeFile(absoluteOutputPath, basePdf);
     if (process.platform === 'win32') {
         // NTFS needs the sparse attribute before extending and writing the
         // distant trailer; otherwise Windows fills the entire hole on disk.
-        execFileSync('fsutil.exe', ['sparse', 'setflag', absoluteOutputPath], {stdio: 'pipe'});
+        execFileSync('fsutil.exe', ['sparse', 'setflag', absoluteOutputPath], { stdio: 'pipe' });
     }
     const handle = await open(absoluteOutputPath, 'r+');
     try {

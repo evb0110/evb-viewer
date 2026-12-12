@@ -1,11 +1,11 @@
-import {openBrowserPdfRevision, type TBrowserPdfRevision} from '@app/platform/browser-api/browserPdfRevision';
-import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import {loadBrowserPdfDocument} from '@app/platform/browser-api/loadBrowserPdfDocument';
-import {getPdfPageWithAbort} from '@app/platform/browser-api/pdfPageAbort';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
-import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
+import { openBrowserPdfRevision, type TBrowserPdfRevision } from '@app/platform/browser-api/browserPdfRevision';
+import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import { loadBrowserPdfDocument } from '@app/platform/browser-api/loadBrowserPdfDocument';
+import { getPdfPageWithAbort } from '@app/platform/browser-api/pdfPageAbort';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
+import { isBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import {
     MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES,
     MAX_DOCUMENT_TEXT_CATALOG_WINDOW_TOTAL_TEXT_LENGTH,
@@ -15,12 +15,12 @@ import {
     type IDocumentTextSnapshot,
     type IDocumentTextPageLayout,
 } from '@contracts/documentTextCatalog';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
-import {isPureEvbOcrVisibility, readPdfPageText, type IPdfPageTextEvbLayer, type IPdfPageTextSource} from '@pdf-core/pdfPageText';
-import {normalizeExtractedPageText} from '@pdf-core/pdfSearchAlgorithms';
-import {readOcrLayerLayout} from '@ocr-core/readOcrLayerLayout';
-import {range} from 'es-toolkit/math';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { IPdfOcrPageTextVisibility } from '@contracts/pdfOcrTextVisibility';
+import { isPureEvbOcrVisibility, readPdfPageText, type IPdfPageTextEvbLayer, type IPdfPageTextSource } from '@pdf-core/pdfPageText';
+import { normalizeExtractedPageText } from '@pdf-core/pdfSearchAlgorithms';
+import { readOcrLayerLayout } from '@ocr-core/readOcrLayerLayout';
+import { range } from 'es-toolkit/math';
 
 // The PDF text layer is the document's only text; OCR writes into it. These
 // pages follow desktop's catalog (electron/features/ocr/main/documentText.ts):
@@ -64,7 +64,7 @@ async function readWindowVisibility(
                         pages: pageNumbers,
                         withEvbOcrText: true,
                     },
-                    signal === undefined ? {} : {signal},
+                    signal === undefined ? {} : { signal },
                 ),
             signal,
         )
@@ -82,7 +82,7 @@ async function readWindowVisibility(
                 : undefined;
         entries.set(page.pageNumber, {
             visibility: page,
-            ...(evbLayer === undefined ? {} : {evbLayer}),
+            ...(evbLayer === undefined ? {} : { evbLayer }),
         });
     }
     return entries;
@@ -185,7 +185,7 @@ async function readTextPages(
                 pageNumber: requirePageNumber(pageNumber),
                 text,
                 source: 'pdf-native',
-                ...(layout === undefined ? {} : {layout}),
+                ...(layout === undefined ? {} : { layout }),
                 contentDigest: await digest([String(pageNumber), text]),
             });
         };
@@ -195,7 +195,7 @@ async function readTextPages(
             readSignal.throwIfAborted();
             const visibilityByPage = await readWindowVisibility(
                 revision,
-                Array.from({length: windowLast - windowFirst + 1}, (_, index) => windowFirst + index),
+                Array.from({ length: windowLast - windowFirst + 1 }, (_, index) => windowFirst + index),
                 signal,
             );
             readSignal.throwIfAborted();
@@ -229,7 +229,7 @@ async function readTextPages(
                     const result = await awaitWithAbort(
                         readPdfPageText(page as unknown as IPdfPageTextSource, {
                             purpose: 'catalog',
-                            ...(entry === undefined ? {} : {visibility: entry.visibility}),
+                            ...(entry === undefined ? {} : { visibility: entry.visibility }),
                             maxOutputBytes: maxPageOutputBytes,
                             signal: pageSignal,
                         }),

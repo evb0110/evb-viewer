@@ -1,11 +1,11 @@
-import {randomUUID} from 'node:crypto';
-import {appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
-import {execFileSync} from 'node:child_process';
-import type {Browser, Page, Target} from 'puppeteer-core';
-import {assertRecordingTools, inspectRecordingVideo, startRendererVideo} from '@scripts/electron-run/recordingVideo';
-import {isElectronAppPageUrl} from '@scripts/electron-run/appRendererUrl';
-import {recordingReviewHtml} from '@scripts/electron-run/recordingReviewHtml';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import type { Browser, Page, Target } from 'puppeteer-core';
+import { assertRecordingTools, inspectRecordingVideo, startRendererVideo } from '@scripts/electron-run/recordingVideo';
+import { isElectronAppPageUrl } from '@scripts/electron-run/appRendererUrl';
+import { recordingReviewHtml } from '@scripts/electron-run/recordingReviewHtml';
 
 interface IRecordingTrack {
     id: string;
@@ -84,7 +84,7 @@ function observeInput(binding: string) {
                               ...(/^(Enter|NumpadEnter|Tab|Escape|Backspace|Delete|Arrow(Up|Down|Left|Right)|Home|End|Page(Up|Down)|F[0-9]+|Shift(Left|Right)|Control(Left|Right)|Alt(Left|Right)|Meta(Left|Right))$/.test(
                                   keyboard.code,
                               )
-                                  ? {code: keyboard.code}
+                                  ? { code: keyboard.code }
                                   : {}),
                               ctrl: keyboard.ctrlKey,
                               alt: keyboard.altKey,
@@ -118,7 +118,7 @@ export async function startSessionRecording(
 ) {
     await assertRecordingTools();
     const directory = join(options.directory, `${Date.now()}-${randomUUID().slice(0, 8)}`);
-    mkdirSync(directory, {recursive: true});
+    mkdirSync(directory, { recursive: true });
     const actionsPath = join(directory, 'actions.jsonl');
     const manifestPath = join(directory, 'manifest.json');
     const startedAt = Date.now();
@@ -325,7 +325,7 @@ export async function startSessionRecording(
                 const id = randomUUID();
                 // Code and typed strings can contain secrets. Record the command and argument sizes instead.
                 const argumentsSummary = ['eval', 'run', 'type'].includes(command)
-                    ? args.map((value) => (typeof value === 'string' ? {characters: value.length} : typeof value))
+                    ? args.map((value) => (typeof value === 'string' ? { characters: value.length } : typeof value))
                     : args;
                 const method = ['click', 'type'].includes(command)
                     ? 'ui-input'

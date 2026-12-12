@@ -1,8 +1,8 @@
-import {copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {join, resolve} from 'node:path';
-import {tmpdir} from 'node:os';
-import {createCanvas, loadImage} from '@napi-rs/canvas';
-import type {Page} from 'puppeteer-core';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createCanvas, loadImage } from '@napi-rs/canvas';
+import type { Page } from 'puppeteer-core';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
     decodePDFRawStream,
@@ -17,12 +17,12 @@ import {
     PDFString,
     rgb,
 } from 'pdf-lib';
-import type {PDFObject} from 'pdf-lib';
-import {freeTextAppearanceFixture} from '@tests/helpers/freeTextAppearanceFixture';
-import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
-import {describe, expect, it, onTestFinished} from 'vitest';
-import {createBlankFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import type { PDFObject } from 'pdf-lib';
+import { freeTextAppearanceFixture } from '@tests/helpers/freeTextAppearanceFixture';
+import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { createBlankFixturePdf } from '@tests/e2e/electron/helpers/fixtures';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {
     clickAnnotationTool,
     clickVisibleAnnotationControl,
@@ -35,7 +35,7 @@ import {
     waitForPdfLoaded,
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {clickAsUser, revealForPointer} from '@tests/e2e/electron/helpers/userInput';
+import { clickAsUser, revealForPointer } from '@tests/e2e/electron/helpers/userInput';
 const STYLE_UPDATE_TIMEOUT_MS = 20_000;
 
 interface IPoint {
@@ -90,7 +90,7 @@ async function drawInkStroke(page: Page) {
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
     for (const point of points.slice(1)) {
-        await page.mouse.move(point.x, point.y, {steps: 8});
+        await page.mouse.move(point.x, point.y, { steps: 8 });
     }
     await page.mouse.up();
 }
@@ -106,7 +106,7 @@ describe('Electron E2E - annotation controls', () => {
         const evidence = mkdtempSync(join(tmpdir(), 'evb-core61-'));
         const saved = join(evidence, 'original.pdf');
         writeFileSync(saved, original);
-        let {page} = sessionFixture.getSession();
+        let { page } = sessionFixture.getSession();
         await openPdfInApp(page, saved);
         await waitForViewerInteractive(page);
         const selector = '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .pdf-annotation-editor-text-box';
@@ -170,8 +170,8 @@ describe('Electron E2E - annotation controls', () => {
                 let referenceBackend: Record<string, unknown>;
                 try {
                     const referencePage = await (await referenceTask.promise).getPage(1);
-                    scale = layout.page.width / referencePage.getViewport({scale: 1}).width;
-                    const viewport = referencePage.getViewport({scale: scale * layout.dpr});
+                    scale = layout.page.width / referencePage.getViewport({ scale: 1 }).width;
+                    const viewport = referencePage.getViewport({ scale: scale * layout.dpr });
                     const referenceCanvas = createCanvas(
                         Math.round(layout.page.width * layout.dpr),
                         Math.round(layout.page.height * layout.dpr),
@@ -359,13 +359,13 @@ describe('Electron E2E - annotation controls', () => {
             await page.keyboard.up(modifier);
         }
         await originalPaint('selected-copy');
-        await clickAsUser(page, selector, {count: 2});
+        await clickAsUser(page, selector, { count: 2 });
         await page.waitForSelector(`${selector}.is-editing [contenteditable="true"]`);
         await originalPaint('no-op-entry');
         await page.keyboard.press('Escape');
         await originalPaint('escaped');
         expect(readFileSync(saved), 'No-op input leaves original file bytes untouched').toEqual(original);
-        await clickAsUser(page, selector, {count: 2});
+        await clickAsUser(page, selector, { count: 2 });
         await page.waitForSelector(`${selector}.is-editing [contenteditable="true"]`);
         await page.keyboard.down(modifier);
         try {
@@ -382,7 +382,7 @@ describe('Electron E2E - annotation controls', () => {
             const point = await revealForPointer(page, handle!);
             await page.mouse.move(point.x, point.y);
             await page.mouse.down();
-            await page.mouse.move(point.x + 18, point.y + 8, {steps: 3});
+            await page.mouse.move(point.x + 18, point.y + 8, { steps: 3 });
             await page.keyboard.press('Escape');
             await page.mouse.up();
             await originalPaint(handleSelector.includes('resize') ? 'cancelled-resize' : 'cancelled-move');
@@ -397,7 +397,7 @@ describe('Electron E2E - annotation controls', () => {
         ).toEqual(untouched);
         await originalPaint('unrelated-ink-save');
         await clickAnnotationTool(page, 'Select');
-        await clickAsUser(page, selector, {count: 2});
+        await clickAsUser(page, selector, { count: 2 });
         await page.waitForSelector(`${selector}.is-editing [contenteditable="true"]`);
         await selectAllFocusedAnnotationText(page);
         await page.keyboard.type('Core61 edited text');
@@ -471,7 +471,7 @@ describe('Electron E2E - annotation controls', () => {
         const redoneAnnotation = redone.context.lookup(redone.getPage(0).node.Annots()!.get(0), PDFDict);
         expect(redoneAnnotation.lookup(PDFName.of('Contents'), PDFString, PDFHexString).decodeText()).toBe('Core61 edited text');
         await originalPaint('text-redo-after-save', readFileSync(saved));
-        const restarted = await sessionFixture.restart({hard: true});
+        const restarted = await sessionFixture.restart({ hard: true });
         page = restarted.page;
         await openPdfInApp(restarted.page, saved);
         await waitForViewerInteractive(restarted.page);
@@ -500,7 +500,7 @@ describe('Electron E2E - annotation controls', () => {
                     Type: 'XObject',
                     Subtype: 'Form',
                     BBox: [0, 0, 300, 40],
-                    ...(mode === 'malformed-decode' ? {Filter: 'FlateDecode'} : {}),
+                    ...(mode === 'malformed-decode' ? { Filter: 'FlateDecode' } : {}),
                 });
                 if (mode === 'malformed-decode') {
                     expect(
@@ -534,10 +534,10 @@ describe('Electron E2E - annotation controls', () => {
                 sheet.node.delete(PDFName.of('Annots'));
                 const black = mode === 'missing-appearance-black';
                 if (black) {
-                    sheet.drawRectangle({x: 100, y: 600, width: 300, height: 40, color: rgb(0, 0, 0)});
+                    sheet.drawRectangle({ x: 100, y: 600, width: 300, height: 40, color: rgb(0, 0, 0) });
                 } else {
                     // 2 pt frame, 0.3 em left padding, baseline 16 pt below the top.
-                    sheet.drawText('Fill probe', {x: 105.6, y: 624, size: 12});
+                    sheet.drawText('Fill probe', { x: 105.6, y: 624, size: 12 });
                 }
                 await originalPaint(mode, Buffer.from(await pdf.save()), black);
             } else {
@@ -564,7 +564,7 @@ describe('Electron E2E - annotation controls', () => {
                     Type: 'XObject',
                     Subtype: 'Form',
                     BBox: [0, 0, 180, 60],
-                    Resources: {ExtGState: {GS: {BM: mode === 'multiply-stamp-overlap' ? 'Multiply' : 'Normal'}}},
+                    Resources: { ExtGState: { GS: { BM: mode === 'multiply-stamp-overlap' ? 'Multiply' : 'Normal' } } },
                 }),
             );
             const square = pdf.context.register(
@@ -573,7 +573,7 @@ describe('Electron E2E - annotation controls', () => {
                     Subtype: 'Square',
                     Rect: [90, 590, 270, 650],
                     C: [0, 0, 1],
-                    AP: {N: squareAppearance},
+                    AP: { N: squareAppearance },
                     F: 4,
                 }),
             );
@@ -586,7 +586,7 @@ describe('Electron E2E - annotation controls', () => {
                     Type: 'XObject',
                     Subtype: 'Form',
                     BBox: [0, 0, 40, 40],
-                    Resources: {XObject: {Im0: stampImage.ref}},
+                    Resources: { XObject: { Im0: stampImage.ref } },
                 }),
             );
             const stamp = pdf.context.register(
@@ -594,7 +594,7 @@ describe('Electron E2E - annotation controls', () => {
                     Type: 'Annot',
                     Subtype: 'Stamp',
                     Rect: [140, 600, 180, 640],
-                    AP: {N: stampAppearance},
+                    AP: { N: stampAppearance },
                     F: 4,
                 }),
             );
@@ -618,7 +618,7 @@ describe('Electron E2E - annotation controls', () => {
             });
             try {
                 const referencePage = await (await referenceTask.promise).getPage(1);
-                const viewport = referencePage.getViewport({scale: (bounds.width / 600) * dpr});
+                const viewport = referencePage.getViewport({ scale: (bounds.width / 600) * dpr });
                 const reference = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
                 await Reflect.apply(referencePage.render, referencePage, [
                     {
@@ -632,7 +632,7 @@ describe('Electron E2E - annotation controls', () => {
                 screenshot.getContext('2d').drawImage(full, 0, 0);
 
                 const rawCanvas = await page.evaluate(
-                    ({positions, pageScale, pageBounds, dpr}) => {
+                    ({ positions, pageScale, pageBounds, dpr }) => {
                         const canvas = document.querySelector<HTMLCanvasElement>(
                             '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .page_container[data-page="1"] .page_canvas canvas',
                         );
@@ -781,9 +781,9 @@ describe('Electron E2E - annotation controls', () => {
 
     it('places one text box through sequential keyboard activation and reopens it', async () => {
         const session = sessionFixture.getSession();
-        const {page} = session;
+        const { page } = session;
         const fixturePath = await createBlankFixturePdf(`annotation-controls-${Date.now()}-keyboard-text.pdf`);
-        onTestFinished(() => rmSync(fixturePath, {force: true}));
+        onTestFinished(() => rmSync(fixturePath, { force: true }));
 
         await openPdfInApp(page, fixturePath);
         await waitForPdfLoaded(page);
@@ -806,7 +806,7 @@ describe('Electron E2E - annotation controls', () => {
         await page.keyboard.press('Enter');
         await page.waitForFunction(
             () => document.querySelector('.editor-pane.is-active .notes-panel .tool-button[data-tool="text"].is-active') !== null,
-            {timeout: STYLE_UPDATE_TIMEOUT_MS},
+            { timeout: STYLE_UPDATE_TIMEOUT_MS },
         );
 
         let layerFocused = false;
@@ -828,7 +828,7 @@ describe('Electron E2E - annotation controls', () => {
             visible: true,
             timeout: STYLE_UPDATE_TIMEOUT_MS,
         });
-        await page.keyboard.type('Keyboard text box', {delay: 4});
+        await page.keyboard.type('Keyboard text box', { delay: 4 });
         const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
         await page.keyboard.down(modifier);
         try {
@@ -838,7 +838,7 @@ describe('Electron E2E - annotation controls', () => {
         }
         await page.waitForFunction(
             () => document.querySelector('.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-kind="text-box"]') !== null,
-            {timeout: STYLE_UPDATE_TIMEOUT_MS},
+            { timeout: STYLE_UPDATE_TIMEOUT_MS },
         );
         await saveViaVisibleToolbar(page, 30_000);
 
@@ -851,7 +851,7 @@ describe('Electron E2E - annotation controls', () => {
             }),
         );
         copyFileSync(fixturePath, reopenPath);
-        const restarted = await sessionFixture.restart({hard: true});
+        const restarted = await sessionFixture.restart({ hard: true });
         await openPdfInApp(restarted.page, reopenPath);
         await waitForPdfLoaded(restarted.page);
         await waitForViewerInteractive(restarted.page);
@@ -863,7 +863,7 @@ describe('Electron E2E - annotation controls', () => {
                         '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-kind="text-box"]',
                     ),
                 ).some((element) => element.textContent?.replace(/[\u200B\uFEFF]/gu, '').trim() === 'Keyboard text box'),
-            {timeout: STYLE_UPDATE_TIMEOUT_MS},
+            { timeout: STYLE_UPDATE_TIMEOUT_MS },
         );
     });
 
@@ -878,13 +878,13 @@ describe('Electron E2E - annotation controls', () => {
         const saved = join(evidence, 'saved.pdf');
         copyFileSync(resolve('tests/fixtures/electron/semtext/asymmetric-frame.pdf'), saved);
         const box = '.editor-pane.is-active .pdf-annotation-editor-text-box';
-        const {page} = sessionFixture.getSession();
+        const { page } = sessionFixture.getSession();
         await openPdfInApp(page, saved);
         await waitForViewerInteractive(page);
         await openAnnotationsTab(page);
         await clickAnnotationTool(page, 'Select');
-        await clickAsUser(page, box, {count: 2});
-        await page.waitForSelector(`${box}.is-editing [contenteditable="true"]`, {visible: true});
+        await clickAsUser(page, box, { count: 2 });
+        await page.waitForSelector(`${box}.is-editing [contenteditable="true"]`, { visible: true });
         await selectAllFocusedAnnotationText(page);
         const cdp = await page.createCDPSession();
         try {
@@ -894,7 +894,7 @@ describe('Electron E2E - annotation controls', () => {
                 selectionStart: 4,
                 selectionEnd: 4,
             });
-            await cdp.send('Input.insertText', {text: 'café'});
+            await cdp.send('Input.insertText', { text: 'café' });
         } finally {
             await cdp.detach();
         }
@@ -917,7 +917,7 @@ describe('Electron E2E - annotation controls', () => {
             .map((ref) => pdf.context.lookup(ref, PDFDict))
             .find((value) => value.get(PDFName.of('Subtype'))?.toString() === '/FreeText')!;
         expect(annotation.lookup(PDFName.of('Contents'), PDFString, PDFHexString).decodeText()).toBe('café');
-        const restarted = await sessionFixture.restart({hard: true});
+        const restarted = await sessionFixture.restart({ hard: true });
         await openPdfInApp(restarted.page, saved);
         await waitForViewerInteractive(restarted.page);
         await expect.poll(() => restarted.page.$eval(box, (element) => element.getAttribute('aria-label'))).toBe('café');

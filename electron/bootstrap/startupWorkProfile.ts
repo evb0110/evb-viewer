@@ -4,7 +4,7 @@ import {
     type IHostResourceProfileSnapshot,
     type THostResourceTier,
 } from '@contracts/hostResourceProfile';
-import {tryGetHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
+import { tryGetHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
 
 export interface IStartupWorkProfile {
     /** Delay (ms) before speculative post-shell-interactive documents runtime prewarm. Zero on medium/high hosts. */
@@ -149,7 +149,7 @@ export function reserveStartupClaimForegroundSlot(context?: IForegroundOpenConte
     const release = beginForegroundDocumentOpenInternal(false);
     const remainingPaths = context?.paths && context.paths.length > 0 ? new Set(context.paths) : null;
     const lease: IStartupClaimLease = {
-        ...(context?.senderId === undefined ? {} : {senderId: context.senderId}),
+        ...(context?.senderId === undefined ? {} : { senderId: context.senderId }),
         remainingPaths,
         release: () => {
             startupClaimLeases.delete(lease);
@@ -214,7 +214,7 @@ export function waitForForegroundDocumentOpenIdle(signal?: AbortSignal): Promise
             resolve();
         };
         foregroundOpenIdleWaiters.add(onIdle);
-        signal?.addEventListener('abort', onAbort, {once: true});
+        signal?.addEventListener('abort', onAbort, { once: true });
     });
 }
 
@@ -232,7 +232,7 @@ export function waitForUnrefDelay(delayMs: number, signal?: AbortSignal): Promis
             resolve();
         }, delayMs);
         timer.unref();
-        signal?.addEventListener('abort', onAbort, {once: true});
+        signal?.addEventListener('abort', onAbort, { once: true });
     });
 }
 
@@ -243,9 +243,9 @@ export function waitForUnrefDelay(delayMs: number, signal?: AbortSignal): Promis
  */
 export async function waitForStartupBackgroundSlot(
     delayMs = 0,
-    options: {shouldStop?: () => boolean; signal?: AbortSignal} = {},
+    options: { shouldStop?: () => boolean; signal?: AbortSignal } = {},
 ): Promise<boolean> {
-    const {shouldStop, signal} = options;
+    const { shouldStop, signal } = options;
     const isStopped = () => signal?.aborted === true || shouldStop?.() === true;
     if (isStopped()) {
         return false;

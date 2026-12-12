@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 
-import {describe, expect, it, vi} from 'vitest';
-import type {IPdfPageMatches, IPdfSearchMatch} from '@app/types/pdfUi';
-import {markVisualMatchesWithCurrent, reconcileVisualMatches} from '@app/modules/pdf-viewer/engine/search/buildVisualMatchesWithCurrent';
-import {usePdfSearchHighlight} from '@app/modules/pdf-viewer/runtime/composables/usePdfSearchHighlight';
+import { describe, expect, it, vi } from 'vitest';
+import type { IPdfPageMatches, IPdfSearchMatch } from '@app/types/pdfUi';
+import { markVisualMatchesWithCurrent, reconcileVisualMatches } from '@app/modules/pdf-viewer/engine/search/buildVisualMatchesWithCurrent';
+import { usePdfSearchHighlight } from '@app/modules/pdf-viewer/runtime/composables/usePdfSearchHighlight';
 import {
     assembleTextLayerSearchText,
     clearTextLayerTextMapping,
@@ -13,13 +13,13 @@ import {
     highlightTextRun,
     registerTextLayerTextMapping,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import type {IAssembledSearchablePageText} from '@contracts/search';
-import {STORAGE_KEYS} from '@app/constants/storageKeys';
-import {assembleSearchablePageText, findPdfSearchMatches} from '@pdf-core';
-import {matchPdfSearchPageWindow} from '@pdf-core/pdfSearchCore';
-import {restorePdfRtlItemTexts} from '@pdf-core/pdfTextItems';
-import {matchBrowserSearchPageWindowInWorker} from '@app/platform/browser-api/public';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import type { IAssembledSearchablePageText } from '@contracts/search';
+import { STORAGE_KEYS } from '@app/constants/storageKeys';
+import { assembleSearchablePageText, findPdfSearchMatches } from '@pdf-core';
+import { matchPdfSearchPageWindow } from '@pdf-core/pdfSearchCore';
+import { restorePdfRtlItemTexts } from '@pdf-core/pdfTextItems';
+import { matchBrowserSearchPageWindowInWorker } from '@app/platform/browser-api/public';
 
 vi.mock('@app/platform/browser-api/public', () => ({
     matchBrowserSearchPageWindowInWorker: vi.fn(
@@ -90,7 +90,7 @@ describe('usePdfSearchHighlight', () => {
             pageIndex: requirePageIndex(0),
             pageText: '',
             searchQuery: 'alpha',
-            matches: Array.from({length: 500}, (_, index) => ({
+            matches: Array.from({ length: 500 }, (_, index) => ({
                 pageMatchIndex: index + 500,
                 matchIndex: index + 500,
                 start: 6 + (index + 500) * 6,
@@ -189,7 +189,7 @@ describe('usePdfSearchHighlight', () => {
             startOffset: 100,
             endOffset: 107,
         };
-        const assembledLayerText = assembleSearchablePageText([{text: 'prefix'}, {text: 'Lezgian'}]);
+        const assembledLayerText = assembleSearchablePageText([{ text: 'prefix' }, { text: 'Lezgian' }]);
 
         expect(await reconcileVisualMatchesWithCurrent(pageMatches, currentMatch, 'prefixLezgian', assembledLayerText)).toEqual([
             {
@@ -213,7 +213,7 @@ describe('usePdfSearchHighlight', () => {
                 },
             ],
         };
-        const assembledLayerText = assembleSearchablePageText([{text: 'prefix'}, {text: 'Lezgian'}]);
+        const assembledLayerText = assembleSearchablePageText([{ text: 'prefix' }, { text: 'Lezgian' }]);
 
         expect(await reconcileVisualMatchesWithCurrent(pageMatches, null, 'prefixLezgian', assembledLayerText)).toEqual([
             {
@@ -383,16 +383,16 @@ describe('pdfSearchHighlightDom text-layer mapping', () => {
         },
     ])(
         'moves CSS current paint for $text while keeping the other view',
-        ({text, normalized, query, offsets, steps, paintedText, paintedStarts}) => {
+        ({ text, normalized, query, offsets, steps, paintedText, paintedStarts }) => {
             const registry = new Map<string, Set<Range>>();
-            vi.stubGlobal('CSS', {highlights: registry});
+            vi.stubGlobal('CSS', { highlights: registry });
             vi.stubGlobal('Highlight', class extends Set<Range> {});
             window.localStorage.setItem(STORAGE_KEYS.HIGHLIGHT_MODE, 'css');
             const pageMatches: IPdfPageMatches = {
                 pageIndex: requirePageIndex(0),
                 pageText: normalized,
                 searchQuery: query,
-                searchOptions: {useRegex: true},
+                searchOptions: { useRegex: true },
                 matches: offsets.map((range, matchIndex) => ({
                     ...range,
                     matchIndex,
@@ -509,7 +509,7 @@ describe('pdfSearchHighlightDom text-layer mapping', () => {
         },
     ])(
         'preserves selectable text and current priority for overlapping ranges ($text, ordinal $currentOrdinal)',
-        async ({text, query, currentOrdinal, expected}) => {
+        async ({ text, query, currentOrdinal, expected }) => {
             const layer = document.createElement('div');
             const span = document.createElement('span');
             span.textContent = text;
@@ -950,8 +950,8 @@ describe('pdfSearchHighlightDom text-layer mapping', () => {
             textDivs: spans,
             textContentItemsStr: items,
         });
-        const pageText = assembleSearchablePageText(items.map((text) => ({text}))).text;
-        const [match] = findPdfSearchMatches(pageText, 'αγορα', {wholeWord: true});
+        const pageText = assembleSearchablePageText(items.map((text) => ({ text }))).text;
+        const [match] = findPdfSearchMatches(pageText, 'αγορα', { wholeWord: true });
         expect(match).toEqual({
             startOffset: 0,
             endOffset: 6,
@@ -1018,7 +1018,7 @@ describe('pdfSearchHighlightDom text-layer mapping', () => {
             pageIndex: requirePageIndex(0),
             pageText: 'foo bar foo',
             searchQuery: 'foo',
-            searchOptions: {wholeWord: true},
+            searchOptions: { wholeWord: true },
             matches: [
                 {
                     matchIndex: 0,
@@ -1037,7 +1037,7 @@ describe('pdfSearchHighlightDom text-layer mapping', () => {
         expect(
             createTextLayerRangeForSearchOccurrence(textLayer, {
                 text: 'foo',
-                searchOptions: {wholeWord: true},
+                searchOptions: { wholeWord: true },
                 pageMatchIndex: 1,
                 expectedPageMatchCount: 2,
             })?.toString(),

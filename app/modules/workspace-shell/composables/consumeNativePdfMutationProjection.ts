@@ -1,11 +1,11 @@
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IPdfNativeAnnotationIdentityBinding} from '@contracts/electronApiDocuments';
-import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
-import type {IPdfViewerSaveTransactionDescriptors, INativePdfMutationProjection} from '@app/modules/pdf-viewer/public';
-import {NativePdfSaveRequiredError} from '@app/modules/pdf-viewer/public';
-import {getDocumentFilesCapability} from '@app/utils/platformDocuments';
-import {toPdfDateString} from '@app/utils/pdfDate';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IPdfNativeAnnotationIdentityBinding } from '@contracts/electronApiDocuments';
+import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
+import type { IPdfViewerSaveTransactionDescriptors, INativePdfMutationProjection } from '@app/modules/pdf-viewer/public';
+import { NativePdfSaveRequiredError } from '@app/modules/pdf-viewer/public';
+import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
+import { toPdfDateString } from '@app/utils/pdfDate';
 
 export interface INativePdfSaveTransactionOptions extends IPdfViewerSaveTransactionDescriptors {
     forceWriterSave?: boolean;
@@ -53,7 +53,7 @@ export async function consumeNativePdfMutationProjection(
             options.workingPath,
             options.projection.mutations,
             toPdfDateString(),
-            {expectedDocumentRevisionToken: options.expectedDocumentRevisionToken},
+            { expectedDocumentRevisionToken: options.expectedDocumentRevisionToken },
         );
         if (!applied.applied || !applied.validation?.isValid) {
             throw new NativePdfSaveRequiredError({

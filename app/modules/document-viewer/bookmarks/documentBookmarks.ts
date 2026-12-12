@@ -1,4 +1,4 @@
-import type {IDocumentOutlineItem} from '@app/modules/document-viewer/source/documentPageSource';
+import type { IDocumentOutlineItem } from '@app/modules/document-viewer/source/documentPageSource';
 
 export type TDocumentBookmarkDisplayMode = 'top-level' | 'all-expanded' | 'current-expanded';
 export type TDocumentBookmarkPersistenceRefusal = 'depth';
@@ -75,7 +75,7 @@ export function getDocumentBookmarkActivePath(items: readonly IDocumentBookmarkT
         path: [item.id],
     }));
     while (stack.length > 0) {
-        const {item, path} = stack.pop() ?? {
+        const { item, path } = stack.pop() ?? {
             item: null,
             path: [],
         };
@@ -131,7 +131,7 @@ export function toggleDocumentBookmarkExpansion(
     id: string,
     display: IDocumentBookmarkDisplayState,
     branchIds: Iterable<string>,
-): {displayMode: 'top-level'; expandedIds: Set<string>} {
+): { displayMode: 'top-level'; expandedIds: Set<string> } {
     const expandedIds = new Set<string>();
     for (const branchId of branchIds) {
         if (isDocumentBookmarkExpanded(branchId, display)) {
@@ -162,7 +162,7 @@ export function getDocumentBookmarkVisibleRows(
         depth: 0,
     }));
     while (stack.length > 0) {
-        const {item, depth} = stack.pop() ?? {
+        const { item, depth } = stack.pop() ?? {
             item: null,
             depth: 0,
         };

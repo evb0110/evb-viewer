@@ -5,7 +5,7 @@ import type {
     TPageOpsPageSelection,
     TPageOpsRotationAngle,
 } from '@contracts/electronApiPageOps';
-import type {PAGE_OPS_PLATFORM_FEATURE, IPageOpsCapability} from '@contracts/pageOpsPlatformFeature';
+import type { PAGE_OPS_PLATFORM_FEATURE, IPageOpsCapability } from '@contracts/pageOpsPlatformFeature';
 import {
     buildPageMoveOrder,
     createPageMoveRange,
@@ -13,40 +13,40 @@ import {
     isPageMoveNoOp,
     isPageMoveRangesNoOp,
 } from '@pdf-core/pdfPageSelection';
-import type {IPageMoveRangeSegment} from '@pdf-core/pdfPageSelection';
-import type {TFeatureBrowserBindings} from '@contracts/platformFeature';
-import {PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA, type IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
+import type { IPageMoveRangeSegment } from '@pdf-core/pdfPageSelection';
+import type { TFeatureBrowserBindings } from '@contracts/platformFeature';
+import { PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA, type IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import * as v from 'valibot';
-import {readBrowserPdfCatalogPart} from '@contracts/browserPdfCatalog';
-import {createRequestId, type ICropMargins, type IPageGeometry, type TRequestId} from '@contracts/shared';
-import {isNativeLegacyDocumentRef} from '@contracts/documentRef';
-import type {IPdfNativeMutationSet} from '@contracts/electronApiDocuments';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {normalizeCropMargins} from '@contracts/shared';
+import { readBrowserPdfCatalogPart } from '@contracts/browserPdfCatalog';
+import { createRequestId, type ICropMargins, type IPageGeometry, type TRequestId } from '@contracts/shared';
+import { isNativeLegacyDocumentRef } from '@contracts/documentRef';
+import type { IPdfNativeMutationSet } from '@contracts/electronApiDocuments';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { normalizeCropMargins } from '@contracts/shared';
 import type * as BrowserPageOpsCoreModule from '@app/platform/browser-api/browserPageOpsCore';
-import {BROWSER_MAX_FULL_READ_BYTES, browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
-import {BrowserDocumentSourceChangedError} from '@app/platform/browser/browserDocumentRepository';
-import {appendPdfMutationsToStoreFile} from '@app/platform/browser/browserStorePort';
-import type {IPickedBrowserFile} from '@app/platform/browser-api/browserFilePickerAdapter';
-import {buildPdfSaveTypes} from '@app/platform/browser-api/browserFileAccepts';
-import type {IFilePickerAcceptType} from '@app/platform/browser-api/browserFileAccepts';
-import {ensurePdfExtension} from '@app/platform/browser-api/browserFileName';
+import { BROWSER_MAX_FULL_READ_BYTES, browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
+import { BrowserDocumentSourceChangedError } from '@app/platform/browser/browserDocumentRepository';
+import { appendPdfMutationsToStoreFile } from '@app/platform/browser/browserStorePort';
+import type { IPickedBrowserFile } from '@app/platform/browser-api/browserFilePickerAdapter';
+import { buildPdfSaveTypes } from '@app/platform/browser-api/browserFileAccepts';
+import type { IFilePickerAcceptType } from '@app/platform/browser-api/browserFileAccepts';
+import { ensurePdfExtension } from '@app/platform/browser-api/browserFileName';
 import {
     BrowserPageOpsWorkerUnavailableError,
     canUseBrowserPageOpsWorker,
     runBrowserPageOpsWorkerRequest,
 } from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import {browserScanCleanupRasterCache} from '@app/platform/browser-api/browserScanCleanupRasterCache';
-import type {IBrowserBatchOpenProgressOptions} from '@app/platform/browser-api/documentsMenuCapability';
-import type {ICombinedPdfDocument} from '@app/platform/browser-api/createCombinedPdfFromPaths';
-import type {TPageStructureEdit} from '@app/platform/browser/pdfPageEngine';
-import {isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
-import {yieldToBrowser} from '@app/utils/yieldToBrowser';
-import {PdfPageOpsCapabilityError} from '@contracts/pageOpsErrors';
-import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
-import {findSerializableErrorEnvelope, SerializableError} from '@contracts/serializableError';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
+import { browserScanCleanupRasterCache } from '@app/platform/browser-api/browserScanCleanupRasterCache';
+import type { IBrowserBatchOpenProgressOptions } from '@app/platform/browser-api/documentsMenuCapability';
+import type { ICombinedPdfDocument } from '@app/platform/browser-api/createCombinedPdfFromPaths';
+import type { TPageStructureEdit } from '@app/platform/browser/pdfPageEngine';
+import { isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
+import { yieldToBrowser } from '@app/utils/yieldToBrowser';
+import { PdfPageOpsCapabilityError } from '@contracts/pageOpsErrors';
+import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
+import { findSerializableErrorEnvelope, SerializableError } from '@contracts/serializableError';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
 
 interface ISaveBytesResult {
     canceled: boolean;
@@ -69,14 +69,14 @@ interface IStoredPageMutationResult {
 interface ICreateBrowserPageOpsOptions {
     clearSearchCaches: () => void | Promise<void>;
     openInputAccept: string;
-    pickFiles: (options: {accept: string; multiple?: boolean; pickerTypes?: IFilePickerAcceptType[]}) => Promise<IPickedBrowserFile[]>;
+    pickFiles: (options: { accept: string; multiple?: boolean; pickerTypes?: IFilePickerAcceptType[] }) => Promise<IPickedBrowserFile[]>;
     buildOpenPdfPickerTypes: () => IFilePickerAcceptType[];
     createCombinedPdfFromPaths: (
         paths: string[],
         progressOptions?: IBrowserBatchOpenProgressOptions,
         output?: ICombinedPdfDocument,
     ) => Promise<string>;
-    pickSaveTarget: (options: {suggestedName: string; pickerTypes: IFilePickerAcceptType[]}) => Promise<ISaveBytesResult>;
+    pickSaveTarget: (options: { suggestedName: string; pickerTypes: IFilePickerAcceptType[] }) => Promise<ISaveBytesResult>;
     saveBytesToPickerOrDownload: (
         bytes: Uint8Array | Blob,
         options: {
@@ -146,7 +146,7 @@ function createDeletePageIdentityDelta(previousPageCount: number, deletedPages: 
     const pages: TPageIdentityDeltaPage[] = [];
     for (let pageNumber = 1; pageNumber <= previousPageCount; pageNumber += 1) {
         if (!deleted.has(pageNumber)) {
-            pages.push({fromPageNumber: pageNumber});
+            pages.push({ fromPageNumber: pageNumber });
         }
     }
     return {
@@ -158,20 +158,20 @@ function createDeletePageIdentityDelta(previousPageCount: number, deletedPages: 
 function createReorderPageIdentityDelta(previousPageCount: number, newOrder: readonly number[]): IPageIdentityDelta {
     return {
         previousPageCount,
-        pages: newOrder.map((fromPageNumber) => ({fromPageNumber})),
+        pages: newOrder.map((fromPageNumber) => ({ fromPageNumber })),
     };
 }
 
 function createInsertPageIdentityDelta(previousPageCount: number, afterPage: number, insertedPageCount: number): IPageIdentityDelta {
     const pages: TPageIdentityDeltaPage[] = [];
     for (let pageNumber = 1; pageNumber <= afterPage; pageNumber += 1) {
-        pages.push({fromPageNumber: pageNumber});
+        pages.push({ fromPageNumber: pageNumber });
     }
     for (let index = 0; index < insertedPageCount; index += 1) {
-        pages.push({insertedId: globalThis.crypto.randomUUID()});
+        pages.push({ insertedId: globalThis.crypto.randomUUID() });
     }
     for (let pageNumber = afterPage + 1; pageNumber <= previousPageCount; pageNumber += 1) {
-        pages.push({fromPageNumber: pageNumber});
+        pages.push({ fromPageNumber: pageNumber });
     }
     return {
         previousPageCount,
@@ -203,10 +203,10 @@ function beginPageOperationCommit(operation: IActivePageOperation) {
 async function runPageStructure(edit: TPageStructureEdit, sources: Blob[], output: string | null, signal?: AbortSignal) {
     const result = await runBrowserPageOpsWorkerRequest(
         'pageStructure',
-        {edit, sources, output},
+        { edit, sources, output },
         {
             dedicated: true,
-            ...(signal ? {signal} : {}),
+            ...(signal ? { signal } : {}),
         },
     );
     if (result.status === 'storage-full') {
@@ -232,7 +232,7 @@ export async function writePageStructureDocument(ref: string, edit: TPageStructu
             pageCount = result.pageCount;
             return result.data;
         },
-        {imported: true},
+        { imported: true },
     );
     return pageCount;
 }
@@ -285,7 +285,7 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
         mutationOptions: IPageOpsMutationOptions | undefined,
         run: (mutationOptions: IPageOpsMutationOptions | undefined) => Promise<IStoredPageMutationResult>,
     ) {
-        const {workingCopyPath} = operation;
+        const { workingCopyPath } = operation;
         const previous = workingCopyMutationQueues.get(workingCopyPath) ?? Promise.resolve();
         const next = previous
             .catch(() => {})
@@ -318,7 +318,7 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
         } catch (error) {
             const {
                 workingCopyPath,
-                controller: {signal},
+                controller: { signal },
             } = operation;
             if (findSerializableErrorEnvelope(error, NATIVE_ERROR_ENVELOPE_SCHEMA)?.code !== 'corrupt-xref') {
                 throw error;
@@ -327,10 +327,10 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
             if (!(await options.repairWorkingCopy(workingCopyPath, signal).catch(() => false))) {
                 throw error;
             }
-            BrowserLogger.debug('page-ops', 'Repaired a revision the page engine could not read', {error: getErrorMessage(error)});
+            BrowserLogger.debug('page-ops', 'Repaired a revision the page engine could not read', { error: getErrorMessage(error) });
             const repaired = await browserDocumentStore.getDocumentRevision(workingCopyPath);
             try {
-                return await run({...mutationOptions, expectedDocumentRevisionToken: repaired.token});
+                return await run({ ...mutationOptions, expectedDocumentRevisionToken: repaired.token });
             } catch (retryError) {
                 // The viewer holds the objects of the revision it edited, so that revision stays current.
                 await browserDocumentStore.restoreRevision(workingCopyPath, refused.token, repaired.token);
@@ -346,7 +346,7 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
         }
         const [sourcePath] = sourcePaths;
         if (sourcePaths.length === 1 && sourcePath && /\.pdf$/iu.test(getBrowserDocumentFileName(sourcePath))) {
-            return {blob: await browserDocumentStore.readableBlob(sourcePath), release: async () => {}};
+            return { blob: await browserDocumentStore.readableBlob(sourcePath), release: async () => {} };
         }
         const combined = await options.createCombinedPdfFromPaths(sourcePaths, {
             operation: 'page-insert',
@@ -363,7 +363,7 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
         const [single] = pickedFiles;
         // One picked PDF is read where it is, as desktop reads its path.
         if (pickedFiles.length === 1 && single && /\.pdf$/iu.test(single.file.name)) {
-            return {blob: single.file as Blob, release: async () => {}};
+            return { blob: single.file as Blob, release: async () => {} };
         }
         const sourcePaths = await Promise.all(
             pickedFiles.map((picked) =>
@@ -422,7 +422,7 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
         const selectedPages = materializePageSelection(pages, totalPages, 'Deleting pages');
         return serializeWorkingCopyMutation(operation, mutationOptions, async (revision) => ({
             success: true,
-            pageCount: await rewriteWorkingCopy(operation, revision, {kind: 'delete', pages: selectedPages}),
+            pageCount: await rewriteWorkingCopy(operation, revision, { kind: 'delete', pages: selectedPages }),
             pageIdentityDelta: createDeletePageIdentityDelta(totalPages, selectedPages),
         }));
     }
@@ -430,7 +430,7 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
     async function reorderPages(operation: IActivePageOperation, newOrder: number[], mutationOptions: IPageOpsMutationOptions | undefined) {
         return serializeWorkingCopyMutation(operation, mutationOptions, async (revision) => ({
             success: true,
-            pageCount: await rewriteWorkingCopy(operation, revision, {kind: 'reorder', pages: newOrder}),
+            pageCount: await rewriteWorkingCopy(operation, revision, { kind: 'reorder', pages: newOrder }),
             pageIdentityDelta: createReorderPageIdentityDelta(newOrder.length, newOrder),
         }));
     }
@@ -440,13 +440,13 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
         operation: IActivePageOperation,
         totalPages: number,
         afterPage: number,
-        readPages: () => Promise<{blob: Blob; release: () => Promise<void>}>,
+        readPages: () => Promise<{ blob: Blob; release: () => Promise<void> }>,
         mutationOptions: IPageOpsMutationOptions | undefined,
     ) {
         return serializeWorkingCopyMutation(operation, mutationOptions, async (revision) => {
             const insertion = await readPages();
             try {
-                const pageCount = await rewriteWorkingCopy(operation, revision, {kind: 'insert', afterPage}, [insertion.blob]);
+                const pageCount = await rewriteWorkingCopy(operation, revision, { kind: 'insert', afterPage }, [insertion.blob]);
                 return {
                     success: true,
                     pageCount,
@@ -490,13 +490,13 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
                     appended = result;
                     return result.length;
                 },
-                {allowForeignBase: false},
+                { allowForeignBase: false },
             );
             if (lease === null || !appended) {
                 if (failure) {
                     throw new SerializableError(failure.error);
                 }
-                throw new PdfPageOpsCapabilityError('native-failure', `${operationName} was not applied`, {operation: operationName});
+                throw new PdfPageOpsCapabilityError('native-failure', `${operationName} was not applied`, { operation: operationName });
             }
             try {
                 if (expectedToken) {
@@ -570,7 +570,7 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
             try {
                 await writePageStructureDocument(
                     destPath,
-                    {kind: 'extract', pages: selectedPages},
+                    { kind: 'extract', pages: selectedPages },
                     [await browserDocumentStore.readableBlob(workingCopyPath)],
                     operation.controller.signal,
                 );
@@ -747,7 +747,7 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
                             bottom: normalizedMargins.bottom,
                             left: normalizedMargins.left,
                             right: normalizedMargins.right,
-                            ...(normalizedMargins.physical ? {physical: true} : {}),
+                            ...(normalizedMargins.physical ? { physical: true } : {}),
                         })),
                     },
                     'Cropping pages',
@@ -798,7 +798,7 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
                 throw new PdfPageOpsCapabilityError(
                     result.error.code === 'too-large' ? 'too-large' : 'native-unavailable',
                     result.error.message,
-                    {operation: 'text-box appearance'},
+                    { operation: 'text-box appearance' },
                 );
             }
             return result;
@@ -830,11 +830,11 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
                 throw new PdfPageOpsCapabilityError(
                     'too-large',
                     `Reading page geometry on a ${Math.round(source.size / (1024 * 1024))} MiB PDF requires a browser worker`,
-                    {operation: 'page geometry'},
+                    { operation: 'page geometry' },
                 );
             }
             return runDirectPdfOperation(async () => {
-                const {getPageGeometryFromPdfBytes} = await loadBrowserPageOpsCore();
+                const { getPageGeometryFromPdfBytes } = await loadBrowserPageOpsCore();
                 return getPageGeometryFromPdfBytes(source, pageNumber);
             });
         },

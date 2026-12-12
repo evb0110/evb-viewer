@@ -1,9 +1,9 @@
-import {snapLayoutDimension} from '@app/utils/snapLayoutDimension';
-import type {TPdfViewMode} from '@contracts/shared';
-import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageIndex} from '@contracts/pageNumbers';
+import { snapLayoutDimension } from '@app/utils/snapLayoutDimension';
+import type { TPdfViewMode } from '@contracts/shared';
+import { requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageIndex } from '@contracts/pageNumbers';
 
-import type {IPdfPageMetric} from '@app/types/pdfUi';
+import type { IPdfPageMetric } from '@app/types/pdfUi';
 import {
     collectSparseCandidateRowIndices,
     type IPdfPageLayoutBase,
@@ -11,10 +11,10 @@ import {
     type IPdfPerRowHeightPrefix,
     type TPdfLayoutRowScaleMode,
 } from '@app/modules/document-viewer/layout/pdfPageLayoutMetrics';
-import {ZOOM} from '@app/constants/pdfLayout';
-import {getPageNumbersForViewMode} from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
-import {resolveFitHeightRowScale} from '@app/modules/document-viewer/layout/resolveFitLayout';
-import {createLazyIndexedCollection} from '@app/modules/document-viewer/virtualization/pageVirtualization';
+import { ZOOM } from '@app/constants/pdfLayout';
+import { getPageNumbersForViewMode } from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
+import { resolveFitHeightRowScale } from '@app/modules/document-viewer/layout/resolveFitLayout';
+import { createLazyIndexedCollection } from '@app/modules/document-viewer/virtualization/pageVirtualization';
 import {
     getIndexedValue,
     getPageMetricMaximum,
@@ -31,7 +31,7 @@ function normalizeSpacing(value: number, fallback = 0) {
     return Number.isFinite(value) ? Math.max(0, value) : fallback;
 }
 
-function resolveSafeLayoutSpacing(options: {gap: number; paddingTop: number; paddingBottom?: number}) {
+function resolveSafeLayoutSpacing(options: { gap: number; paddingTop: number; paddingBottom?: number }) {
     const paddingTop = normalizeSpacing(options.paddingTop);
     return {
         gap: normalizeSpacing(options.gap),
@@ -363,7 +363,7 @@ function createChunkedPrefixSums(
     });
 }
 
-function buildDensePageLayoutBase(options: {pageMetrics: IPdfPageMetric[]; totalPages: number; viewMode: TPdfViewMode}) {
+function buildDensePageLayoutBase(options: { pageMetrics: IPdfPageMetric[]; totalPages: number; viewMode: TPdfViewMode }) {
     const pageWidths = new Array<number>(options.totalPages);
     const pageHeights = new Array<number>(options.totalPages);
     for (let index = 0; index < options.totalPages; index += 1) {
@@ -372,7 +372,7 @@ function buildDensePageLayoutBase(options: {pageMetrics: IPdfPageMetric[]; total
         pageHeights[index] = getMetricDimension(options.pageMetrics, pageIndex, 'height');
     }
 
-    const pageRowIndices = Array.from({length: options.totalPages}, () => 0);
+    const pageRowIndices = Array.from({ length: options.totalPages }, () => 0);
     const rowStartPages: number[] = [];
     const rowEndPages: number[] = [];
     const rowHeights: number[] = [];
@@ -648,7 +648,7 @@ function buildSparseProjectedRowHeightPrefix(
 function buildSnappedUniformRowHeightPrefix(base: IPdfPageLayoutBase, scale: number, dimensionRoundStep: number): IPdfPerRowHeightPrefix {
     const rowCount = base.rowHeights.length;
     if (rowCount === 0) {
-        return {sumBefore: () => 0};
+        return { sumBefore: () => 0 };
     }
 
     const minRowHeight = base.minRowHeight ?? 0;
@@ -692,7 +692,7 @@ function buildPerRowHeightPrefix(
 ): IPdfPerRowHeightPrefix {
     const rowCount = base.rowHeights.length;
     if (rowCount === 0) {
-        return {sumBefore: () => 0};
+        return { sumBefore: () => 0 };
     }
 
     const snappedTargetRowHeight = snapLayoutDimension(targetRowHeight, dimensionRoundStep);
@@ -740,7 +740,7 @@ function createMaxRenderedRowWidthResolver(options: {
     gap: number;
 }) {
     let cached: number | null = null;
-    const {base, scale, rowScaleMode, targetRowHeight, dimensionRoundStep, gap} = options;
+    const { base, scale, rowScaleMode, targetRowHeight, dimensionRoundStep, gap } = options;
     const resolveRowWidth = (rowIndex: number) => {
         const startPage = base.rowStartPages[rowIndex] ?? rowIndex + 1;
         const endPage = base.rowEndPages[rowIndex] ?? startPage;
@@ -824,10 +824,10 @@ export function buildPageLayoutMetrics(options: {
         viewMode: options.viewMode,
     });
 
-    const {gap, paddingTop, paddingBottom} = resolveSafeLayoutSpacing({
+    const { gap, paddingTop, paddingBottom } = resolveSafeLayoutSpacing({
         gap: options.gap,
         paddingTop: options.paddingTop,
-        ...(options.paddingBottom !== undefined ? {paddingBottom: options.paddingBottom} : {}),
+        ...(options.paddingBottom !== undefined ? { paddingBottom: options.paddingBottom } : {}),
     });
     const safeScale = Number.isFinite(options.scale) && options.scale > 0 ? options.scale : 1;
     const dimensionRoundStep =
@@ -869,7 +869,7 @@ export function buildPageLayoutMetrics(options: {
         scale: safeScale,
         rowScaleMode: 'fit-height',
         targetRowHeight,
-        ...(dimensionRoundStep === undefined ? {} : {dimensionRoundStep}),
+        ...(dimensionRoundStep === undefined ? {} : { dimensionRoundStep }),
         perRowHeightPrefix,
         resolveMaxRenderedRowWidth: createMaxRenderedRowWidthResolver({
             base,

@@ -2,19 +2,19 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, reactive} from 'vue';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {IAnnotationNotePosition} from '@app/types/annotationNoteWindow';
-import type {IAnnotationNoteWindowBounds} from '@app/modules/pdf-viewer/engine/annotationNoteWindowBounds';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, reactive } from 'vue';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { IAnnotationNotePosition } from '@app/types/annotationNoteWindow';
+import type { IAnnotationNoteWindowBounds } from '@app/modules/pdf-viewer/engine/annotationNoteWindowBounds';
 import PdfAnnotationNoteWindow from '@app/modules/pdf-viewer/components/annotations/PdfAnnotationNoteWindow.vue';
-import {cast} from '@tests/helpers/cast';
+import { cast } from '@tests/helpers/cast';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
         t: (key: string) => key,
-        locale: {value: 'en'},
+        locale: { value: 'en' },
     }),
 }));
 
@@ -61,7 +61,7 @@ function mountNoteWindow(position: IAnnotationNotePosition) {
                 }),
         }),
     );
-    app.component('UIcon', defineComponent({setup: () => () => h('span')}));
+    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
     app.mount(host);
     unmounts.push(() => {
         app.unmount();
@@ -121,11 +121,11 @@ describe('PdfAnnotationNoteWindow size', () => {
     });
 
     it('keeps the other axis requested size when resizing only one axis in a clamped pane (UI-56)', async () => {
-        const observers: Array<{callback: ResizeObserverCallback; targets: Set<Element>}> = [];
+        const observers: Array<{ callback: ResizeObserverCallback; targets: Set<Element> }> = [];
         class FakeResizeObserver {
-            private readonly record: {callback: ResizeObserverCallback; targets: Set<Element>};
+            private readonly record: { callback: ResizeObserverCallback; targets: Set<Element> };
             constructor(callback: ResizeObserverCallback) {
-                this.record = {callback, targets: new Set()};
+                this.record = { callback, targets: new Set() };
                 observers.push(this.record);
             }
             observe(target: Element) {
@@ -159,8 +159,8 @@ describe('PdfAnnotationNoteWindow size', () => {
 
             // Resize ONLY width to 460 while height remains at the clamped 284.
             Object.defineProperties(note.element, {
-                offsetWidth: {configurable: true, value: 460},
-                offsetHeight: {configurable: true, value: 284},
+                offsetWidth: { configurable: true, value: 460 },
+                offsetHeight: { configurable: true, value: 284 },
             });
             const noteObservers = observers.filter((record) => record.targets.has(note.element));
             expect(noteObservers.length).toBeGreaterThan(0);

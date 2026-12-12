@@ -1,5 +1,5 @@
-import {dirname} from 'path';
-import {compact} from 'es-toolkit/array';
+import { dirname } from 'path';
+import { compact } from 'es-toolkit/array';
 
 function hasDirectoryInPath(command: string) {
     return command.includes('/') || command.includes('\\');

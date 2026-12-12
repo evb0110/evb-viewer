@@ -1,23 +1,23 @@
-import {captureFailureForPresentation} from '@app/utils/failureReporter';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import type {ComputedRef, Ref} from 'vue';
-import {isEqual} from 'es-toolkit/predicate';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {parseTabId} from '@contracts/windowTabs';
-import type {IEditorPaneState, TPaneDirection} from '@contracts/editorPanes';
-import type {ITab} from '@app/types/tabs';
+import { captureFailureForPresentation } from '@app/utils/failureReporter';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import type { ComputedRef, Ref } from 'vue';
+import { isEqual } from 'es-toolkit/predicate';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { parseTabId } from '@contracts/windowTabs';
+import type { IEditorPaneState, TPaneDirection } from '@contracts/editorPanes';
+import type { ITab } from '@app/types/tabs';
 import type {
     ITabContextAvailability,
     TDirectionalCommandAvailability,
     TDirectionalTabContextCommand,
     TTabContextCommand,
 } from '@app/types/tabContextMenu';
-import {hasElectronAPI} from '@app/utils/platform';
-import {isBrowserDocumentRef} from '@app/utils/documentRef';
-import {getDocumentWindowCapability} from '@app/utils/platformDocuments';
-import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import type {TChangeWorkspaceLayout} from '@app/modules/workspace-shell/composables/workspaceLayoutChange';
+import { hasElectronAPI } from '@app/utils/platform';
+import { isBrowserDocumentRef } from '@app/utils/documentRef';
+import { getDocumentWindowCapability } from '@app/utils/platformDocuments';
+import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import type { TChangeWorkspaceLayout } from '@app/modules/workspace-shell/composables/workspaceLayoutChange';
 
 const DIRECTION_ORDER = ['left', 'right', 'up', 'down'] as const satisfies readonly TPaneDirection[];
 
@@ -31,7 +31,7 @@ interface IUseAppShellDirectionalTabsOptions {
     findDirectionalPane: (sourcePaneId: string, direction: TPaneDirection, wrap?: boolean) => IEditorPaneState | null;
     splitPane: (sourcePaneId: string, direction: TPaneDirection) => string | null;
     moveTabToPane: (tabId: string, targetPaneId: string, activate?: boolean, targetIndex?: number | null) => boolean;
-    createTab: (options: {paneId?: string | null; activate?: boolean}) => ITab;
+    createTab: (options: { paneId?: string | null; activate?: boolean }) => ITab;
     activatePane: (paneId: string) => void;
     activateTab: (paneId: string, tabId: string) => void;
     /** Shows the source tab's document in the target tab too; false when it cannot be linked. */
@@ -46,7 +46,7 @@ interface IUseAppShellDirectionalTabsOptions {
 }
 
 type TStaticTabContextCommand = Exclude<TTabContextCommand, TDirectionalTabContextCommand>;
-type TStaticTabContextCommandWithoutTargetWindow = Exclude<TStaticTabContextCommand, {kind: 'move-to-window'}>;
+type TStaticTabContextCommandWithoutTargetWindow = Exclude<TStaticTabContextCommand, { kind: 'move-to-window' }>;
 
 function createDirectionalAvailability(value: boolean): TDirectionalCommandAvailability {
     return {
@@ -81,8 +81,8 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
         handleCloseTab,
     } = options;
 
-    const {t} = useTypedI18n();
-    const {presentFailureToast} = useFailureToast();
+    const { t } = useTypedI18n();
+    const { presentFailureToast } = useFailureToast();
     const canTransferTabsAcrossWindows = computed(() => hasElectronAPI());
 
     function getDirectionalTargetPane(sourcePaneId: string, direction: TPaneDirection) {
@@ -100,7 +100,7 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
             move[direction] = canUseDirectionalPane;
         }
 
-        return {move};
+        return { move };
     }
 
     function buildTabContextAvailabilityForPane(pane: IEditorPaneState, transitionsBusy: boolean): ITabContextAvailability {
@@ -108,7 +108,7 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
         const hasActiveTab = Boolean(activeTabIdForPane);
         const startBusy = activeTabIdForPane ? options.isTabStartBusy?.(activeTabIdForPane) === true : false;
         const closeBlocked = activeTabIdForPane ? isSingletonPlaceholderCloseBlocked(pane.paneId, activeTabIdForPane) : false;
-        const {move} = buildDirectionalCommandAvailability(pane, hasActiveTab && !startBusy, transitionsBusy);
+        const { move } = buildDirectionalCommandAvailability(pane, hasActiveTab && !startBusy, transitionsBusy);
 
         return {
             split: createDirectionalAvailability(hasActiveTab && !transitionsBusy),
@@ -258,11 +258,11 @@ export const useAppShellDirectionalTabs = (options: IUseAppShellDirectionalTabsO
                 throw new Error('File manager did not reveal the file');
             }
         } catch (error) {
-            BrowserLogger.warn('workspace', 'Tab action failed', {action, error});
+            BrowserLogger.warn('workspace', 'Tab action failed', { action, error });
             presentFailureToast({
                 ...captureFailureForPresentation({
                     code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
-                    local: {source: 'workspace', message: `Tab ${action} failed`, cause: error},
+                    local: { source: 'workspace', message: `Tab ${action} failed`, cause: error },
                 }),
                 title: t(action === 'copy-path' ? 'assistant.copyFailed' : 'errors.workspace.revealInFolderFailed'),
             });

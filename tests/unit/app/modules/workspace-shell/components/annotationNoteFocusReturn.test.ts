@@ -2,13 +2,13 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, expect, it, vi} from 'vitest';
-import {computed, createApp, defineComponent, h, nextTick, reactive, ref} from 'vue';
+import { afterEach, expect, it, vi } from 'vitest';
+import { computed, createApp, defineComponent, h, nextTick, reactive, ref } from 'vue';
 import WorkspaceAnnotationOverlays from '@app/modules/workspace-shell/components/WorkspaceAnnotationOverlays.vue';
-import {provideDocumentContext, type TDocumentContext} from '@app/modules/workspace-shell/documentContext';
-import {provideDocumentViewContext, type TDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
-import {cast} from '@tests/helpers/cast';
-import type {IAnnotationNoteWindowEntry} from '@app/modules/workspace-shell/annotations/annotationNoteWindowEntry';
+import { provideDocumentContext, type TDocumentContext } from '@app/modules/workspace-shell/documentContext';
+import { provideDocumentViewContext, type TDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
+import { cast } from '@tests/helpers/cast';
+import type { IAnnotationNoteWindowEntry } from '@app/modules/workspace-shell/annotations/annotationNoteWindowEntry';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
@@ -48,7 +48,7 @@ function mountNotes(viewer: Record<string, unknown> = {}) {
             isMinimized: false,
         },
     ]);
-    const state = reactive({visible: true});
+    const state = reactive({ visible: true });
     const focusReturned = vi.fn(() => editor.focus());
     const overlayHost = document.createElement('div');
     host.append(overlayHost);
@@ -67,10 +67,10 @@ function mountNotes(viewer: Record<string, unknown> = {}) {
     };
     const context = {
         annotations,
-        file: {isDjvuMode: ref(false)},
+        file: { isDjvuMode: ref(false) },
     };
     const viewContext = {
-        pageOps: {isPageOperationInProgress: ref(false)},
+        pageOps: { isPageOperationInProgress: ref(false) },
         annotationActions: {},
         // Each view has its own annotation context menu.
         annotationContextMenu: {
@@ -119,17 +119,17 @@ function mountNotes(viewer: Record<string, unknown> = {}) {
             setup: () => {
                 provideDocumentContext(cast<TDocumentContext>(context));
                 provideDocumentViewContext(cast<TDocumentViewContext>(viewContext));
-                return () => h(WorkspaceAnnotationOverlays, {visible: state.visible});
+                return () => h(WorkspaceAnnotationOverlays, { visible: state.visible });
             },
         }),
     );
-    app.component('UIcon', defineComponent({setup: () => () => h('span')}));
+    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
     app.component(
         'AppTooltip',
         defineComponent({
             inheritAttrs: false,
             setup:
-                (_props, {slots}) =>
+                (_props, { slots }) =>
                 () =>
                     slots.default?.(),
         }),

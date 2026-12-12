@@ -1,9 +1,9 @@
-import {execFileSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, renameSync, writeFileSync} from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import {createRequire} from 'node:module';
-import {pathToFileURL} from 'node:url';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import {
     BUILD_PRESENCE_ENVIRONMENT_KEYS,
     BUILD_SECRET_ENVIRONMENT_KEYS,
@@ -13,7 +13,7 @@ import {
     nuxtOutputDirectory,
     readBuildEnvironment,
 } from '../lib/build-environment.mjs';
-import {getRequestedNativeRustTarget} from '../native-rust-targets.mjs';
+import { getRequestedNativeRustTarget } from '../native-rust-targets.mjs';
 
 const RECEIPT_SCHEMA_VERSION = 1;
 export const RELEASE_BUILD_RECEIPT_ENV_VAR = 'EVB_RELEASE_BUILD_RECEIPT';
@@ -23,7 +23,7 @@ export const RELEASE_BUILD_RECEIPT_ENV_VAR = 'EVB_RELEASE_BUILD_RECEIPT';
 
 /** @param {NodeJS.ProcessEnv} env @param {string} projectRoot */
 function getNativeBuildOutputs(env, projectRoot) {
-    const {platformArch} = getRequestedNativeRustTarget(env);
+    const { platformArch } = getRequestedNativeRustTarget(env);
     const nativeManifest = `.tmp/native-build-manifest/${platformArch}.json`;
     const manifest = /** @type {IBuildManifest} */ (JSON.parse(readFileSync(path.resolve(projectRoot, nativeManifest), 'utf8')));
     if (
@@ -83,7 +83,7 @@ function addPath(hash, projectRoot, filePath) {
 }
 
 /** @param {string} projectRoot @param {string[]} paths @param {{requireExisting?: boolean}} [options] */
-function fingerprintPaths(projectRoot, paths, {requireExisting = false} = {}) {
+function fingerprintPaths(projectRoot, paths, { requireExisting = false } = {}) {
     const hash = createHash('sha256');
     for (const filePath of paths.map((file) => path.resolve(projectRoot, file)).sort((left, right) => left.localeCompare(right, 'en'))) {
         if (requireExisting) {
@@ -107,8 +107,8 @@ function defaultRun(command, args, options = {}) {
 }
 
 /** @param {{projectRoot?: string, runCommand?: TCommandRunner}} [options] */
-export function getReleaseBuildInputFiles({projectRoot = process.cwd(), runCommand = defaultRun} = {}) {
-    const output = runCommand('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], {cwd: projectRoot});
+export function getReleaseBuildInputFiles({ projectRoot = process.cwd(), runCommand = defaultRun } = {}) {
+    const output = runCommand('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { cwd: projectRoot });
     return output.split('\0').filter(Boolean);
 }
 
@@ -118,7 +118,7 @@ export function getReleaseBuildInputFiles({projectRoot = process.cwd(), runComma
 /** @param {NodeJS.ProcessEnv} env @param {string} projectRoot @returns {NodeJS.ProcessEnv} */
 function nuxtBuildEnvironment(env, projectRoot) {
     const require = createRequire(import.meta.url);
-    const c12 = require.resolve('c12', {paths: [require.resolve('nuxt/package.json')]});
+    const c12 = require.resolve('c12', { paths: [require.resolve('nuxt/package.json')] });
     return JSON.parse(
         execFileSync(
             process.execPath,
@@ -228,7 +228,7 @@ export function computeReleaseBuildState({
                 '.tmp/generated-electron-builder-resources.yml',
                 ...getNativeBuildOutputs(env, projectRoot),
             ],
-            {requireExisting: true},
+            { requireExisting: true },
         ),
     };
 }
@@ -239,7 +239,7 @@ export function writeReleaseBuildReceipt(receiptPath, options = {}) {
         ...computeReleaseBuildState(options),
         schemaVersion: RECEIPT_SCHEMA_VERSION,
     };
-    mkdirSync(path.dirname(receiptPath), {recursive: true});
+    mkdirSync(path.dirname(receiptPath), { recursive: true });
     const temporaryPath = `${receiptPath}.${process.pid}.tmp`;
     writeFileSync(temporaryPath, `${JSON.stringify(receipt, null, 2)}\n`);
     renameSync(temporaryPath, receiptPath);

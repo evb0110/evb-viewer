@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     PDF_RASTER_MAX_OUTSTANDING_RANGE_REQUESTS,
     PDF_RASTER_MAX_RANGE_READ_BYTES,
@@ -40,7 +40,7 @@ describe('pdfRasterJob protocol contracts', () => {
                 revision: 'rev-1',
                 length: 1024,
                 engineIdentity: 'pdfjs-6.3.317',
-                limits: {...validLimits, maxTilePx: 2048},
+                limits: { ...validLimits, maxTilePx: 2048 },
             }),
         ).toBeNull();
 

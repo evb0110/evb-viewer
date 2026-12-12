@@ -79,7 +79,7 @@ const lineSchema = v.pipe(
         bbox: boxSchema,
         direction: directionSchema,
         /** hOCR's baseline: `y = slope * x + intercept` from the line box's bottom left corner. */
-        baseline: v.optional(v.strictObject({slope: finiteSchema, intercept: finiteSchema})),
+        baseline: v.optional(v.strictObject({ slope: finiteSchema, intercept: finiteSchema })),
         /** hOCR's `textangle`: degrees the line is turned counterclockwise. */
         textAngle: v.optional(v.pipe(v.number(), v.finite(), v.minValue(-360), v.maxValue(360))),
         /** True when this line starts a new paragraph inside the same block (e.g. hOCR `ocr_par`). */
@@ -179,8 +179,8 @@ export function decodeOcrStructuredPageLayer(bytes: Uint8Array): IOcrStructuredP
         return null;
     }
     try {
-        const text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
-        const parsed = v.safeParse(OCR_STRUCTURED_PAGE_LAYER_SCHEMA, JSON.parse(text), {abortEarly: true});
+        const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+        const parsed = v.safeParse(OCR_STRUCTURED_PAGE_LAYER_SCHEMA, JSON.parse(text), { abortEarly: true });
         return parsed.success ? parsed.output : null;
     } catch {
         return null;

@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {createApp, ref} from 'vue';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp, ref } from 'vue';
 
-const mocks = vi.hoisted(() => ({useEventListener: vi.fn()}));
+const mocks = vi.hoisted(() => ({ useEventListener: vi.fn() }));
 
-vi.mock('@vueuse/core', () => ({useEventListener: mocks.useEventListener}));
+vi.mock('@vueuse/core', () => ({ useEventListener: mocks.useEventListener }));
 
 function rect(left: number, top: number, width: number, height: number): DOMRect {
     return {
@@ -21,7 +21,7 @@ function rect(left: number, top: number, width: number, height: number): DOMRect
     };
 }
 
-function pointerEvent(init: Partial<PointerEvent> & {currentTarget?: EventTarget | null}): PointerEvent {
+function pointerEvent(init: Partial<PointerEvent> & { currentTarget?: EventTarget | null }): PointerEvent {
     return init as PointerEvent;
 }
 
@@ -58,7 +58,7 @@ describe('useTabDragReorder', () => {
 
         const onReorder = vi.fn();
         const onMoveToDirection = vi.fn();
-        const {useTabDragReorder} = await import('@app/modules/workspace-shell/composables/useTabDragReorder');
+        const { useTabDragReorder } = await import('@app/modules/workspace-shell/composables/useTabDragReorder');
         let drag!: ReturnType<typeof useTabDragReorder>;
         const appHost = document.createElement('div');
         document.body.append(appHost);
@@ -80,11 +80,11 @@ describe('useTabDragReorder', () => {
             0,
         );
 
-        handlers.get('pointermove')?.(pointerEvent({clientX: 230}));
+        handlers.get('pointermove')?.(pointerEvent({ clientX: 230 }));
 
         expect(secondTab.style.transform).toBe('translateX(-80px)');
 
-        handlers.get('pointerup')?.(pointerEvent({clientX: 230}));
+        handlers.get('pointerup')?.(pointerEvent({ clientX: 230 }));
 
         expect(onReorder).toHaveBeenCalledWith(0, 1);
         expect(onMoveToDirection).not.toHaveBeenCalled();
@@ -103,7 +103,7 @@ describe('useTabDragReorder', () => {
         document.body.append(container);
 
         const onReorder = vi.fn();
-        const {useTabDragReorder} = await import('@app/modules/workspace-shell/composables/useTabDragReorder');
+        const { useTabDragReorder } = await import('@app/modules/workspace-shell/composables/useTabDragReorder');
         let drag!: ReturnType<typeof useTabDragReorder>;
         const appHost = document.createElement('div');
         document.body.append(appHost);

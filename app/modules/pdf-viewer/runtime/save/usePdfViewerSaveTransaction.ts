@@ -1,10 +1,10 @@
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import type {ComputedRef, ShallowRef} from 'vue';
-import type {IShapeAnnotation} from '@app/types/annotations';
-import type {IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import type {TPdfSaveRouteDecision} from '@app/modules/pdf-viewer/runtime/save/nativeMutationProjection';
-import {buildNativePdfMutationProjection} from '@app/modules/pdf-viewer/runtime/save/nativeMutationProjection';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import type { ComputedRef, ShallowRef } from 'vue';
+import type { IShapeAnnotation } from '@app/types/annotations';
+import type { IPdfAnnotationParseResult } from '@contracts/pdfAnnotationParseTypes';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import type { TPdfSaveRouteDecision } from '@app/modules/pdf-viewer/runtime/save/nativeMutationProjection';
+import { buildNativePdfMutationProjection } from '@app/modules/pdf-viewer/runtime/save/nativeMutationProjection';
 import type {
     IPdfViewerNativeRequiredFailure,
     IPdfViewerNativeMaterializationRequest,
@@ -12,18 +12,18 @@ import type {
     TNativeSaveRouteRejection,
     TPdfViewerSaveTransactionMode,
 } from '@app/modules/pdf-viewer/runtime/save/pdfViewerSaveTransaction.types';
-import type {ISerializationPlan, ISerializationPlanInputs} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-import {buildSerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-import type {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import type { ISerializationPlan, ISerializationPlanInputs } from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
+import { buildSerializationPlan } from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
+import type { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
 import {
     mapPdfAnnotationParseEntity,
     mapPdfAnnotationParseForeign,
 } from '@app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity';
-import {measureOperationPhase} from '@contracts/measureOperationPhase';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IPdfNativeAnnotationIdentityBinding} from '@contracts/electronApiDocuments';
-import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import {collectNativeTextBoxMutationsForSave} from '@app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations';
+import { measureOperationPhase } from '@contracts/measureOperationPhase';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IPdfNativeAnnotationIdentityBinding } from '@contracts/electronApiDocuments';
+import { createStaleRevisionError } from '@contracts/documentMutationErrors';
+import { collectNativeTextBoxMutationsForSave } from '@app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations';
 import {
     readPdfDocumentOriginalAnnotations,
     readPdfDocumentOriginalAnnotationSource,
@@ -58,7 +58,7 @@ interface IUsePdfViewerSaveTransactionOptions {
 }
 
 function logSaveRouteDecision(request: IPdfViewerNativeMaterializationRequest, decision: TPdfSaveRouteDecision) {
-    const {canonical, annotationPlan} = decision;
+    const { canonical, annotationPlan } = decision;
     BrowserLogger.debug('workspace', 'Planned PDF annotation save route', {
         route: decision.route,
         annotationRoute: annotationPlan.route,
@@ -122,7 +122,7 @@ export const usePdfViewerSaveTransaction = (options: IUsePdfViewerSaveTransactio
             verifyPath: () => Promise.resolve(),
             // A Save writes the edits accepted when it took this frontier; a later edit stays unsaved for the next
             // Save and is no conflict. A snapshot, print or embed stands for the current annotations: a later edit voids it.
-            ...(mode === 'persist' ? {} : {assertCurrent: () => application.assertSaveCurrent(session, input.documentRevisionToken)}),
+            ...(mode === 'persist' ? {} : { assertCurrent: () => application.assertSaveCurrent(session, input.documentRevisionToken) }),
             commit: (identityBindings?: readonly IPdfNativeAnnotationIdentityBinding[], saved = true) => {
                 application.acknowledgeSave(session, input.documentRevisionToken, identityBindings, preserveSavedBaseline || !saved);
                 expectedUpserts = expectedUpserts.map((entity) => ({
@@ -172,7 +172,7 @@ export const usePdfViewerSaveTransaction = (options: IUsePdfViewerSaveTransactio
                 throw staleTargetError('Document revision changed after the save frontier was captured');
             }
         }
-        const request = {...initialRequest};
+        const request = { ...initialRequest };
         const measurePreparationStep = async <T>(phase: string, operation: () => Promise<T> | T) => {
             return measureOperationPhase(
                 async () => operation(),
@@ -205,7 +205,7 @@ export const usePdfViewerSaveTransaction = (options: IUsePdfViewerSaveTransactio
                 preserveLoadedSource: request.mode !== 'persist',
                 allowedBackends: request.forceRewrite ? ['native-append'] : AVAILABLE_SERIALIZATION_BACKENDS,
             },
-            postconditions: {expectedPageCount: request.documentStructure?.totalPages ?? null},
+            postconditions: { expectedPageCount: request.documentStructure?.totalPages ?? null },
         };
         const frontierPlan = canonicalSave?.plan;
         const globalSerializationPlan = frontierPlan
@@ -266,8 +266,8 @@ export const usePdfViewerSaveTransaction = (options: IUsePdfViewerSaveTransactio
                 }
                 assertSaveTargetCurrent();
             },
-            ...(canonicalSave?.replaceFromDocument ? {replaceFromDocument: canonicalSave.replaceFromDocument} : {}),
-            ...(canonicalSave?.affectedPageIndices ? {affectedPageIndices: canonicalSave.affectedPageIndices} : {}),
+            ...(canonicalSave?.replaceFromDocument ? { replaceFromDocument: canonicalSave.replaceFromDocument } : {}),
+            ...(canonicalSave?.affectedPageIndices ? { affectedPageIndices: canonicalSave.affectedPageIndices } : {}),
         };
         // Routing is decided exactly once, here; every projector below consumes the result.
         const decision: TPdfSaveRouteDecision = buildNativePdfMutationProjection(globalSerializationPlan, {
@@ -287,7 +287,7 @@ export const usePdfViewerSaveTransaction = (options: IUsePdfViewerSaveTransactio
             deletedEmbeddedShapeStableKeys: request.dirtyState?.shapeStateDirty
                 ? (options.getDeletedEmbeddedShapeStableKeys?.() ?? [])
                 : [],
-            ...(nativeTextBoxes !== undefined ? {nativeTextBoxes} : {}),
+            ...(nativeTextBoxes !== undefined ? { nativeTextBoxes } : {}),
         });
         const annotationSavePlan = decision.annotationPlan;
         logSaveRouteDecision(request, decision);

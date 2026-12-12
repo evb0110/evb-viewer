@@ -1,4 +1,4 @@
-import {sha256Utf8Hex} from '@evb/scan-cleanup/core/sha256Utf8Hex';
+import { sha256Utf8Hex } from '@evb/scan-cleanup/core/sha256Utf8Hex';
 
 export const SCAN_CLEANUP_OUTPUT_LEAF_MAX_BYTES = 255;
 const OUTPUT_NAME_HASH_HEX_LENGTH = 12;

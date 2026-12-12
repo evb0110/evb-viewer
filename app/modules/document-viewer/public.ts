@@ -6,7 +6,7 @@ export {
     type TDocumentNavigationReport,
     type TDocumentNavigationTarget,
 } from '@app/modules/document-viewer/navigation/documentNavigationRequest';
-export {default as DocumentViewportHost} from '@app/modules/document-viewer/runtime/DocumentViewportHost.vue';
+export { default as DocumentViewportHost } from '@app/modules/document-viewer/runtime/DocumentViewportHost.vue';
 export * from '@app/modules/document-viewer/thumbnails/documentThumbnailRenderMetrics';
 export {
     applyPageLabelRange,
@@ -36,7 +36,7 @@ export {
     resolveWheelDirection,
     resolveWheelTargetPage,
 } from '@app/modules/document-viewer/single-page-wheel/singlePageWheelNavigation';
-export {captureDocumentViewportResizeAnchor} from '@app/modules/document-viewer/runtime/captureDocumentViewportResizeAnchor';
+export { captureDocumentViewportResizeAnchor } from '@app/modules/document-viewer/runtime/captureDocumentViewportResizeAnchor';
 export {
     clampClientPointToRect,
     clampKeyboardSelection,
@@ -75,17 +75,17 @@ export {
     type TDocumentViewportVisualOwner,
     whenDocumentOpeningPlaced,
 } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
-export {createAnchorPageWindow} from '@app/modules/document-viewer/virtualization/pageVirtualization';
-export {createDocumentOpenGenerationErrorLatch} from '@app/modules/document-viewer/runtime/createDocumentOpenGenerationErrorLatch';
-export {createDocumentOpeningPageFrame} from '@app/modules/document-viewer/runtime/documentOpeningPageFrame';
-export {createDocumentPageSourceSearchBackend} from '@app/modules/document-viewer/search/createDocumentPageSourceSearchBackend';
+export { createAnchorPageWindow } from '@app/modules/document-viewer/virtualization/pageVirtualization';
+export { createDocumentOpenGenerationErrorLatch } from '@app/modules/document-viewer/runtime/createDocumentOpenGenerationErrorLatch';
+export { createDocumentOpeningPageFrame } from '@app/modules/document-viewer/runtime/documentOpeningPageFrame';
+export { createDocumentPageSourceSearchBackend } from '@app/modules/document-viewer/search/createDocumentPageSourceSearchBackend';
 export {
     createDocumentProjectionSession,
     ensurePdfProjection,
     type IDocumentProjectionSession,
     type TPdfProjectionReason,
 } from '@app/modules/document-viewer/session/documentProjectionSession';
-export {type IDocumentPageRange} from '@app/modules/document-viewer/documentPageRange';
+export { type IDocumentPageRange } from '@app/modules/document-viewer/documentPageRange';
 export {
     createDocumentTransitionChannel,
     type IDocumentTransition,
@@ -97,7 +97,7 @@ export {
     type IDocumentViewerRuntime,
     type TDocumentLivePagePaintMode,
 } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
-export type {IDocumentViewportFlingBackdrop} from '@app/modules/document-viewer/runtime/documentViewportFlingBackdrop';
+export type { IDocumentViewportFlingBackdrop } from '@app/modules/document-viewer/runtime/documentViewportFlingBackdrop';
 export {
     clearDocumentViewportPaneRelocationScrollFence,
     consumeDocumentViewportPaneRelocationScrollFence,
@@ -115,18 +115,18 @@ export {
     type IDocumentWheelInteraction,
     type IDocumentWheelSourceEvent,
 } from '@app/modules/document-viewer/input/documentWheelInteraction';
-export {createDocumentPageSlotRegistry} from '@app/modules/document-viewer/page-slots/createDocumentPageSlotRegistry';
-export {createPdfPageSource} from '@app/modules/document-viewer/source/createPdfPageSource';
-export {createWheelFlipGate} from '@app/modules/document-viewer/single-page-wheel/createWheelFlipGate';
+export { createDocumentPageSlotRegistry } from '@app/modules/document-viewer/page-slots/createDocumentPageSlotRegistry';
+export { createPdfPageSource } from '@app/modules/document-viewer/source/createPdfPageSource';
+export { createWheelFlipGate } from '@app/modules/document-viewer/single-page-wheel/createWheelFlipGate';
 export {
     DEFAULT_DOCUMENT_SEARCH_OPTIONS,
     getDocumentSearchQueryError,
     resolveDocumentSearchQuery,
     type IDocumentSearchMatch,
 } from '@app/modules/document-viewer/providers/documentSearch';
-export {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
-export {readScrollbarGutterThickness} from '@app/modules/document-viewer/layout/readScrollbarGutterThickness';
-export {formatDocumentSearchResultsSummary} from '@app/modules/document-viewer/providers/formatDocumentSearchResultsSummary';
+export { DOCUMENT_PAGE_GUTTER_PX } from '@app/modules/document-viewer/layout/documentPageGutterPx';
+export { readScrollbarGutterThickness } from '@app/modules/document-viewer/layout/readScrollbarGutterThickness';
+export { formatDocumentSearchResultsSummary } from '@app/modules/document-viewer/providers/formatDocumentSearchResultsSummary';
 export {
     getDocumentBookmarkVisibleRows,
     isDocumentBookmarkExpanded,
@@ -137,7 +137,7 @@ export {
     type TDocumentBookmarkPersistenceRefusal,
     type TDocumentBookmarkStatus,
 } from '@app/modules/document-viewer/bookmarks/documentBookmarks';
-export {type IPagePreviewOutlineItem, type IPagePreviewSource} from '@app/modules/document-viewer/pagePreviewSource';
+export { type IPagePreviewOutlineItem, type IPagePreviewSource } from '@app/modules/document-viewer/pagePreviewSource';
 export {
     PDF_SOURCE_CAPABILITIES,
     type IDocumentPageMetrics,
@@ -157,12 +157,12 @@ export {
     type IDocumentSearchSession,
     type TDocumentSearchDirection,
 } from '@app/modules/document-viewer/search/documentSearch';
-export {type IDocumentThumbnailListEmits} from '@app/modules/document-viewer/thumbnails/documentThumbnailListEmits';
+export { type IDocumentThumbnailListEmits } from '@app/modules/document-viewer/thumbnails/documentThumbnailListEmits';
 /** The page-source renderer stays its own async chunk; only the chassis mounts it. */
 export const loadDocumentPageSourceRenderer = () =>
     import('@app/modules/document-viewer/page-source-renderer/DocumentPageSourceFeaturePack.vue');
-export {type TMemoryPressureLevel} from '@app/utils/viewerResidencyPolicy';
-export {resolveWorkspaceMemoryBudget} from '@app/modules/document-viewer/runtime/workspaceMemoryBudget';
+export { type TMemoryPressureLevel } from '@app/utils/viewerResidencyPolicy';
+export { resolveWorkspaceMemoryBudget } from '@app/modules/document-viewer/runtime/workspaceMemoryBudget';
 export {
     RGBA_BYTES_PER_PIXEL,
     workspaceSurfaceBudgetController,
@@ -170,21 +170,21 @@ export {
     type IWorkspaceSurfaceLease,
     type IWorkspaceSurfaceBudgetSnapshot,
 } from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
-export {reconcileDocumentSidebarTab, type TDocumentSidebarTab} from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
+export { reconcileDocumentSidebarTab, type TDocumentSidebarTab } from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
 export {
     DEFAULT_MAX_RASTER_DIMENSION,
     resolveBoundedRasterDimensions,
     type IBoundedRasterDimensions,
 } from '@app/modules/document-viewer/resolveBoundedRasterDimensions';
-export {resolveDjvuPageSizeInPoints} from '@app/modules/document-viewer/source/resolveDjvuPageSizeInPoints';
+export { resolveDjvuPageSizeInPoints } from '@app/modules/document-viewer/source/resolveDjvuPageSizeInPoints';
 export {
     readArrivedViewportClientSize,
     resolveDocumentPageSourceOpeningFrame,
 } from '@app/modules/document-viewer/layout/resolveDocumentPageSourceOpeningFrame';
-export {resolveVirtualRowRevealScrollTop} from '@app/modules/document-viewer/virtualization/resolveVirtualRowRevealScrollTop';
-export {reportDocumentViewportPlacement} from '@app/modules/document-viewer/runtime/reportDocumentViewportPlacement';
-export {useDocumentBookmarkSession} from '@app/modules/document-viewer/bookmarks/useDocumentBookmarkSession';
-export {useDocumentSidebarCapabilitySession} from '@app/modules/document-viewer/sidebar/useDocumentSidebarCapabilitySession';
+export { resolveVirtualRowRevealScrollTop } from '@app/modules/document-viewer/virtualization/resolveVirtualRowRevealScrollTop';
+export { reportDocumentViewportPlacement } from '@app/modules/document-viewer/runtime/reportDocumentViewportPlacement';
+export { useDocumentBookmarkSession } from '@app/modules/document-viewer/bookmarks/useDocumentBookmarkSession';
+export { useDocumentSidebarCapabilitySession } from '@app/modules/document-viewer/sidebar/useDocumentSidebarCapabilitySession';
 export {
     placeDocumentThumbnailRailsWithin,
     useDocumentThumbnailController,
@@ -201,7 +201,7 @@ export {
     projectPdfPageMetricForView,
     type IPdfLazyIndexedCollection,
 } from '@app/modules/document-viewer/layout/normalizePageMetrics';
-export {buildPageLayoutMetrics} from '@app/modules/document-viewer/layout/buildPageLayoutMetrics';
+export { buildPageLayoutMetrics } from '@app/modules/document-viewer/layout/buildPageLayoutMetrics';
 export {
     PDF_VIEWER_SCROLL_SEGMENT_MAX_HEIGHT,
     createLayoutPhysicalScrollSession,
@@ -229,9 +229,12 @@ export {
     resolveWholePageRowFit,
     type IPdfFitHeightTrackOverflowSummary,
 } from '@app/modules/document-viewer/layout/resolveFitLayout';
-export {getPageRowBoundsForViewMode} from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
-export {resolveCurrentSpreadBaseWidth} from '@app/modules/document-viewer/layout/resolveCurrentSpreadBaseWidth';
-export {resolvePdfFitWidthDimensions, resolvePdfFitWidthRowWidths} from '@app/modules/document-viewer/layout/resolvePdfFitWidthDimensions';
+export { getPageRowBoundsForViewMode } from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
+export { resolveCurrentSpreadBaseWidth } from '@app/modules/document-viewer/layout/resolveCurrentSpreadBaseWidth';
+export {
+    resolvePdfFitWidthDimensions,
+    resolvePdfFitWidthRowWidths,
+} from '@app/modules/document-viewer/layout/resolvePdfFitWidthDimensions';
 export {
     createPdfViewportGeometryFromLayout,
     resolvePageIndicatorFromScroll,

@@ -10,7 +10,7 @@
         <button
             type="button"
             class="pdf-annotation-editor-entity pdf-annotation-editor-note"
-            :class="{'is-selected': selected}"
+            :class="{ 'is-selected': selected }"
             :style="noteStyle"
             :data-annotation-id="entity.identity.id"
             :data-stable-key="`ann:${entity.pageIndex}:${entity.identity.pdfRef ?? entity.identity.id}`"
@@ -31,11 +31,11 @@
 </template>
 
 <script setup lang="ts">
-import type {INoteEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { INoteEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
-const {entity, selected, displayRect} = defineProps<{
+const { entity, selected, displayRect } = defineProps<{
     entity: INoteEntity;
     selected: boolean;
     displayRect?: INoteEntity['position'] | undefined;

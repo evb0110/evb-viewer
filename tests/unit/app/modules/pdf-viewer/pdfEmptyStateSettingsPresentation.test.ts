@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
 
-import {createApp, defineComponent, h, nextTick, reactive, ref} from 'vue';
-import {afterAll, describe, expect, it, onTestFinished, vi} from 'vitest';
-import type {ISettingsPresentation, IStartPresentation, TStartSection} from '@app/types/startSection';
+import { createApp, defineComponent, h, nextTick, reactive, ref } from 'vue';
+import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { ISettingsPresentation, IStartPresentation, TStartSection } from '@app/types/startSection';
 import PdfEmptyState from '@app/modules/pdf-viewer/components/PdfEmptyState.vue';
 
 vi.mock('@app/modules/combine/public', async () => {
     const vue = await import('vue');
-    return {CombinePdfPage: vue.defineComponent({render: () => vue.h('div', 'Combine')})};
+    return { CombinePdfPage: vue.defineComponent({ render: () => vue.h('div', 'Combine') }) };
 });
 
 afterAll(() => vi.unstubAllGlobals());
@@ -16,10 +16,10 @@ describe('Start tab Settings presentation', () => {
     it('restores each tab’s scroll and shortcuts after leaving Settings and unmounts every hidden Settings page', async () => {
         vi.stubGlobal('useState', (_key: string, initial: () => unknown) => ref(initial()));
         vi.stubGlobal('useCookie', () => ref(null));
-        vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+        vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
         const host = document.createElement('div');
         document.body.append(host);
-        const tabs = reactive<IStartPresentation[]>([{section: 'recent'}, {section: 'recent'}]);
+        const tabs = reactive<IStartPresentation[]>([{ section: 'recent' }, { section: 'recent' }]);
         const visibleTab = ref(0);
         const app = createApp({
             render: () =>
@@ -42,7 +42,7 @@ describe('Start tab Settings presentation', () => {
         });
         const passthrough = defineComponent({
             setup:
-                (_, {slots}) =>
+                (_, { slots }) =>
                 () =>
                     h('div', slots.default?.()),
         });
@@ -61,17 +61,17 @@ describe('Start tab Settings presentation', () => {
         ]) {
             app.component(name, passthrough);
         }
-        app.component('UButton', defineComponent({props: {label: String}, setup: (props) => () => h('button', props.label)}));
+        app.component('UButton', defineComponent({ props: { label: String }, setup: (props) => () => h('button', props.label) }));
         app.component(
             'UCollapsible',
             defineComponent({
-                props: {open: Boolean},
+                props: { open: Boolean },
                 emits: ['update:open'],
                 setup:
-                    (props, {emit, slots}) =>
+                    (props, { emit, slots }) =>
                     () =>
                         h('div', [
-                            h('div', {onClick: () => emit('update:open', !props.open)}, slots.default?.({open: props.open})),
+                            h('div', { onClick: () => emit('update:open', !props.open) }, slots.default?.({ open: props.open })),
                             props.open ? slots.content?.() : null,
                         ]),
             }),
@@ -146,10 +146,10 @@ describe('Start tab Settings presentation', () => {
     it('preserves scroll and disclosure state when a Settings tab moves to an earlier pane before the old pane unmounts', async () => {
         vi.stubGlobal('useState', (_key: string, initial: () => unknown) => ref(initial()));
         vi.stubGlobal('useCookie', () => ref(null));
-        vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+        vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
         const host = document.createElement('div');
         document.body.append(host);
-        const tabState = reactive<IStartPresentation>({section: 'settings'});
+        const tabState = reactive<IStartPresentation>({ section: 'settings' });
         // Two panes rendered in order: moving from pane 1 (right) to pane 0 (left)
         // mounts the left pane's SettingsPage before the right pane's unmounts.
         const activePaneIndex = ref<0 | 1>(1);
@@ -158,7 +158,7 @@ describe('Start tab Settings presentation', () => {
                 [0, 1].map((paneIndex) =>
                     h(
                         'div',
-                        {key: paneIndex, 'data-pane': String(paneIndex)},
+                        { key: paneIndex, 'data-pane': String(paneIndex) },
                         activePaneIndex.value === paneIndex
                             ? [
                                   h(PdfEmptyState, {
@@ -181,7 +181,7 @@ describe('Start tab Settings presentation', () => {
         });
         const passthrough = defineComponent({
             setup:
-                (_, {slots}) =>
+                (_, { slots }) =>
                 () =>
                     h('div', slots.default?.()),
         });
@@ -200,17 +200,17 @@ describe('Start tab Settings presentation', () => {
         ]) {
             app.component(name, passthrough);
         }
-        app.component('UButton', defineComponent({props: {label: String}, setup: (props) => () => h('button', props.label)}));
+        app.component('UButton', defineComponent({ props: { label: String }, setup: (props) => () => h('button', props.label) }));
         app.component(
             'UCollapsible',
             defineComponent({
-                props: {open: Boolean},
+                props: { open: Boolean },
                 emits: ['update:open'],
                 setup:
-                    (props, {emit, slots}) =>
+                    (props, { emit, slots }) =>
                     () =>
                         h('div', [
-                            h('div', {onClick: () => emit('update:open', !props.open)}, slots.default?.({open: props.open})),
+                            h('div', { onClick: () => emit('update:open', !props.open) }, slots.default?.({ open: props.open })),
                             props.open ? slots.content?.() : null,
                         ]),
             }),
@@ -248,7 +248,7 @@ describe('Start tab Settings presentation', () => {
     it('unmounts Settings while keeping Combine mounted when Start becomes hidden', async () => {
         vi.stubGlobal('useState', (_key: string, initial: () => unknown) => ref(initial()));
         vi.stubGlobal('useCookie', () => ref(null));
-        vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+        vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
         const host = document.createElement('div');
         document.body.append(host);
         const isVisible = ref(true);
@@ -267,7 +267,7 @@ describe('Start tab Settings presentation', () => {
         });
         const passthrough = defineComponent({
             setup:
-                (_, {slots}) =>
+                (_, { slots }) =>
                 () =>
                     h('div', slots.default?.()),
         });
@@ -286,15 +286,15 @@ describe('Start tab Settings presentation', () => {
         ]) {
             app.component(name, passthrough);
         }
-        app.component('UButton', defineComponent({props: {label: String}, setup: (props) => () => h('button', props.label)}));
+        app.component('UButton', defineComponent({ props: { label: String }, setup: (props) => () => h('button', props.label) }));
         app.component(
             'UCollapsible',
             defineComponent({
-                props: {open: Boolean},
+                props: { open: Boolean },
                 setup:
-                    (props, {slots}) =>
+                    (props, { slots }) =>
                     () =>
-                        h('div', [slots.default?.({open: props.open}), props.open ? slots.content?.() : null]),
+                        h('div', [slots.default?.({ open: props.open }), props.open ? slots.content?.() : null]),
             }),
         );
         app.mount(host);

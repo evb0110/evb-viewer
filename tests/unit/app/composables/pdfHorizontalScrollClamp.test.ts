@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 
-import {describe, expect, it, vi} from 'vitest';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {getCurrentSpreadRenderedBoundsFromDom} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/getCurrentSpreadRenderedBoundsFromDom';
-import {resolveHorizontalScrollClampForActiveSpread} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/resolveHorizontalScrollClampForActiveSpread';
-import {resolvePageBoundedHorizontalScroll} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/resolvePageBoundedHorizontalScroll';
+import { describe, expect, it, vi } from 'vitest';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { getCurrentSpreadRenderedBoundsFromDom } from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/getCurrentSpreadRenderedBoundsFromDom';
+import { resolveHorizontalScrollClampForActiveSpread } from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/resolveHorizontalScrollClampForActiveSpread';
+import { resolvePageBoundedHorizontalScroll } from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/resolvePageBoundedHorizontalScroll';
 
 describe('resolvePageBoundedHorizontalScroll', () => {
     it('keeps panning inside a genuinely wide active page bounded by that page, not the document', () => {
@@ -27,9 +27,9 @@ describe('resolvePageBoundedHorizontalScroll', () => {
     it('subtracts container clientLeft from DOM spread bounds under classic both-edges scrollbar gutters', () => {
         const container = document.createElement('div');
         Object.defineProperties(container, {
-            clientLeft: {configurable: true, value: 15},
-            clientWidth: {configurable: true, value: 1410},
-            scrollLeft: {configurable: true, value: 0, writable: true},
+            clientLeft: { configurable: true, value: 15 },
+            clientWidth: { configurable: true, value: 1410 },
+            scrollLeft: { configurable: true, value: 0, writable: true },
         });
         vi.spyOn(container, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1440, 800));
 

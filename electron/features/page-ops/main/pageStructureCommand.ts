@@ -1,8 +1,8 @@
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import type {IJobBrokerRunContext} from '@electron/resources/jobBroker';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/main/resolveNativePageOpsPath';
-import {QPDF_TIMEOUT_MS} from '@electron/pdf/pdfPageCount';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import type { IJobBrokerRunContext } from '@electron/resources/jobBroker';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/main/resolveNativePageOpsPath';
+import { QPDF_TIMEOUT_MS } from '@electron/pdf/pdfPageCount';
 
 export interface IPageStructureOptions {
     signal?: AbortSignal;
@@ -30,8 +30,8 @@ export async function runPageStructureCommand(request: TPageStructureRequest, op
     await runDesktopPageOpsWasm(requirePageOpsBinary(), request, {
         timeoutMs: QPDF_TIMEOUT_MS,
         commandLabel: `pdf-page-ops(${request.kind})`,
-        ...(options.signal ? {signal: options.signal} : {}),
-        ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-        ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
+        ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
     });
 }

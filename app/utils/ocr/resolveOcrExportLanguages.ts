@@ -1,4 +1,4 @@
-import type {IOcrSettings} from '@app/utils/ocr/ocrTypes';
+import type { IOcrSettings } from '@app/utils/ocr/ocrTypes';
 
 export function resolveOcrExportLanguages(
     lastCompletedRunSettings: IOcrSettings | null | undefined,

@@ -221,12 +221,12 @@
 </template>
 
 <script setup lang="ts">
-import {useEventListener, useResizeObserver, whenever} from '@vueuse/core';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {hasNoShortcutModifiers} from '@app/utils/shortcutKey';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { useEventListener, useResizeObserver, whenever } from '@vueuse/core';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { hasNoShortcutModifiers } from '@app/utils/shortcutKey';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import type {
     IScanCleanupOptions,
     TScanCleanupOutputHalf,
@@ -234,12 +234,12 @@ import type {
     TScanCleanupPageLayoutOverride,
     TScanCleanupPageRotation,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {resolveScanCleanupEffectiveOutputMode} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { resolveScanCleanupEffectiveOutputMode } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {
     resetScanCleanupOptionsToDefaults,
     resolveScanCleanupNonDefaultSettings,
 } from '@app/modules/scan-cleanup/runtime/scanCleanupSettingsBadges';
-import {formatScanCleanupSettingsBadge} from '@app/modules/scan-cleanup/runtime/formatScanCleanupSettingsBadge';
+import { formatScanCleanupSettingsBadge } from '@app/modules/scan-cleanup/runtime/formatScanCleanupSettingsBadge';
 import {
     areScanCleanupMarginsMmEqual,
     createScanCleanupPageOverride,
@@ -251,15 +251,15 @@ import {
     resolveScanCleanupOutputPlacement,
     resolveScanCleanupPageLayout,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import type {IScanCleanupPdfPageBorrow} from '@app/utils/desktopScanCleanupPdfPageBorrow';
-import type {IDocumentPageSource} from '@app/modules/document-viewer/public';
-import type {IScanCleanupTabSessionState} from '@app/modules/workspace-shell/public';
+import type { IScanCleanupPdfPageBorrow } from '@app/utils/desktopScanCleanupPdfPageBorrow';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/public';
+import type { IScanCleanupTabSessionState } from '@app/modules/workspace-shell/public';
 import ScanCleanupPreviewPane from '@app/modules/scan-cleanup/components/preview/PreviewShell.vue';
 import ScanCleanupThumbnailRail from '@app/modules/scan-cleanup/components/ScanCleanupThumbnailRail.vue';
 import ScanCleanupToolbar from '@app/modules/scan-cleanup/components/ScanCleanupToolbar.vue';
 import ScanCleanupSettingsPanel from '@app/modules/scan-cleanup/components/settings/ScanCleanupSettingsPanel.vue';
 import AppResizeSash from '@app/components/AppResizeSash.vue';
-import {useResizablePanelWidth} from '@app/composables/useResizablePanelWidth';
+import { useResizablePanelWidth } from '@app/composables/useResizablePanelWidth';
 import {
     resolveScanCleanupPageListContainerWidth,
     SCAN_CLEANUP_PAGE_LIST_BOUNDS,
@@ -269,7 +269,7 @@ import {
     useScanCleanupPageListWidth,
     useScanCleanupSettingsWidth,
 } from '@app/modules/scan-cleanup/composables/useScanCleanupPanelWidths';
-import {useScanCleanupWorkspaceSession} from '@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession';
+import { useScanCleanupWorkspaceSession } from '@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession';
 import {
     resolveScanCleanupPageFindingEvidence,
     resolveScanCleanupSizeReviewJump,
@@ -281,7 +281,7 @@ import {
     updateScanCleanupPageOverrideRotation,
 } from '@app/modules/scan-cleanup/runtime/scanCleanupSelectionOverrides';
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 // The settings rail is docked at the window's end, so its sash stands on the
 // rail's start edge and a leftward drag widens it.
 const {
@@ -369,7 +369,7 @@ const previewPane = ref<{
     scheduleDetailRequest: () => void;
     focusContentBox: (half: TScanCleanupOutputHalf) => Promise<void>;
 } | null>(null);
-const thumbnailRail = ref<{showNeedsReview: () => void} | null>(null);
+const thumbnailRail = ref<{ showNeedsReview: () => void } | null>(null);
 const workspaceSession = useScanCleanupWorkspaceSession({
     // Losing the source ends the session: detection and preview cancel instead
     // of queueing IPC against a working copy the main process has already
@@ -401,7 +401,7 @@ const {
     values: settings,
     editDocumentSettings,
 } = workspaceSession.settings;
-const {presentFailureToast, presentNoticeToast} = useFailureToast();
+const { presentFailureToast, presentNoticeToast } = useFailureToast();
 let toldSettingsLoadFailure: typeof documentSettingsLoadFailure.value = null;
 // Settings that did not load are told once, with Retry, when this workspace
 // is the one on screen; the rail keeps its defaults meanwhile.
@@ -413,7 +413,7 @@ watch(
             presentFailureToast(failure);
         }
     },
-    {immediate: true},
+    { immediate: true },
 );
 const {
     applyLeaderOverrides,
@@ -465,7 +465,7 @@ const {
     layoutReviewByPage,
     textAxisByPage: detectedTextAxisByPage,
 } = workspaceSession.detection;
-const {acknowledgeSizeOutlier, sizeReviewByPage} = workspaceSession.review;
+const { acknowledgeSizeOutlier, sizeReviewByPage } = workspaceSession.review;
 const {
     clearDetail: clearPreviewDetail,
     error: previewError,
@@ -547,7 +547,7 @@ watch(
             description: message,
         });
     },
-    {immediate: true},
+    { immediate: true },
 );
 // A failed detail tile leaves the cleaned base on screen and usable, so it is
 // told once as a toast, not inside the preview. A newer demand, a rendered
@@ -598,7 +598,7 @@ watch(previewDetailError, (failure) => {
 });
 onBeforeUnmount(dismissDetailFailure);
 const marginBoundaryVisible = ref(false);
-const {activity, activityTimeline} = workspaceSession;
+const { activity, activityTimeline } = workspaceSession;
 const activePages = computed<ReadonlySet<number>>(() =>
     isRunning.value && !waitingForDetection.value ? runActivePages.value : detectionActivePages.value,
 );
@@ -881,7 +881,7 @@ const scopeRotationItems = computed(() => [
         : []),
     ...([0, 90, 180, 270] as const).map((value) => ({
         value: String(value),
-        label: t('scanCleanup.settings.rotationDegrees', {value}),
+        label: t('scanCleanup.settings.rotationDegrees', { value }),
     })),
 ]);
 // A single page names the mode it inherits, so "Follow document" says what it
@@ -1035,7 +1035,7 @@ function done() {
 }
 
 function updateDocumentSetting(key: keyof IScanCleanupOptions, value: IScanCleanupOptions[keyof IScanCleanupOptions]) {
-    editDocumentSettings([], () => Object.assign(settings, {[key]: value}));
+    editDocumentSettings([], () => Object.assign(settings, { [key]: value }));
 }
 
 // Original images and a raster mode are one choice in the rail, stored as
@@ -1113,7 +1113,7 @@ function resetScopeManualSkew() {
 function updateScopeManualSkew(value: number | undefined) {
     updateScopeOverrides((current) => ({
         ...current,
-        ...(value === undefined ? {manualSkewDegrees: undefined} : {manualSkewDegrees: value}),
+        ...(value === undefined ? { manualSkewDegrees: undefined } : { manualSkewDegrees: value }),
     }));
 }
 

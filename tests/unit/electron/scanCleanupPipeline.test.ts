@@ -1,25 +1,25 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {scanCleanupSourceGeometry} from '@tests/helpers/scanCleanupGeometryFixture';
-import {mkdtemp, readFile, rm, stat, unlink, writeFile} from 'fs/promises';
-import {createHash} from 'node:crypto';
-import {existsSync} from 'node:fs';
-import {decode as decodePng, encode as encodePng} from 'fast-png';
-import {tmpdir} from 'os';
-import {join, sep} from 'path';
-import {afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi} from 'vitest';
-import type {WebContents} from 'electron';
-import type {IScanCleanupOptions, TScanCleanupOutputMode, TScanCleanupProgress} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
-import type {INativeScanCleanupOptionsV3} from '@contracts/scan-cleanup/nativeProtocolV3';
-import {isScanCleanupCompactLayeredRaster, type IDetectedPageRaster} from '@evb/scan-cleanup/core/types';
-import {grantScanCleanupOutputAccess, materializeScanCleanupSourcePath} from '@electron/features/scan-cleanup/createScanCleanupService';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { scanCleanupSourceGeometry } from '@tests/helpers/scanCleanupGeometryFixture';
+import { mkdtemp, readFile, rm, stat, unlink, writeFile } from 'fs/promises';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { decode as decodePng, encode as encodePng } from 'fast-png';
+import { tmpdir } from 'os';
+import { join, sep } from 'path';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { WebContents } from 'electron';
+import type { IScanCleanupOptions, TScanCleanupOutputMode, TScanCleanupProgress } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { IScanCleanupRuntimePolicy } from '@contracts/resourcePolicies';
+import type { INativeScanCleanupOptionsV3 } from '@contracts/scan-cleanup/nativeProtocolV3';
+import { isScanCleanupCompactLayeredRaster, type IDetectedPageRaster } from '@evb/scan-cleanup/core/types';
+import { grantScanCleanupOutputAccess, materializeScanCleanupSourcePath } from '@electron/features/scan-cleanup/createScanCleanupService';
 import {
     classifyScanCleanupNativeError as classifyScanCleanupError,
     scanCleanupScratchShortfall,
 } from '@electron/features/scan-cleanup/scanCleanupNativeJobPolicy';
-import {commitDocumentMutation, openDocumentFromFile, setDocumentStoreRootForTests} from '@electron/file-access/documentStore';
-import {removeAllowedOpenPath, requireOpenPath} from '@electron/file-access/openPathCapabilities';
+import { commitDocumentMutation, openDocumentFromFile, setDocumentStoreRootForTests } from '@electron/file-access/documentStore';
+import { removeAllowedOpenPath, requireOpenPath } from '@electron/file-access/openPathCapabilities';
 import {
     runScanCleanupPipeline,
     type IRunScanCleanupPipelineDependencies,
@@ -29,10 +29,14 @@ import {
     preprocessBrowserOcrPage,
     renderBrowserScanCleanupPreview,
 } from '@app/platform/browser-api/browserScanCleanupWasm';
-import {createOcrScanCleanupOptions, readOcrScanCleanupGeometry, type TOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
-import {decodeNativeScanCleanupOutputMetadataJson} from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import {resolveCliNativeToolPath, runCliNativeToolCommand} from '@scripts/scanCleanupCliAdapters';
-import {runLosslessScanCleanup} from '@evb/scan-cleanup/core/runLosslessScanCleanup';
+import {
+    createOcrScanCleanupOptions,
+    readOcrScanCleanupGeometry,
+    type TOcrScanCleanupMode,
+} from '@contracts/scan-cleanup/ocrPreprocessing';
+import { decodeNativeScanCleanupOutputMetadataJson } from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import { resolveCliNativeToolPath, runCliNativeToolCommand } from '@scripts/scanCleanupCliAdapters';
+import { runLosslessScanCleanup } from '@evb/scan-cleanup/core/runLosslessScanCleanup';
 import {
     resolveReusablePagePlan,
     resolveReusablePagePlanResult,
@@ -40,15 +44,15 @@ import {
     SCAN_CLEANUP_COLOR_JPEG_QUALITY,
     SCAN_CLEANUP_GRAYSCALE_JPEG_QUALITY,
 } from '@evb/scan-cleanup/core/policy/effectiveOptions';
-import {createPagePlanResolver} from '@evb/scan-cleanup/core/createPagePlanResolver';
-import {assembleWithCompactSourcePages} from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
-import {resolveCompactSourcePreservation} from '@evb/scan-cleanup/core/scanCleanupOutputComposition';
-import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {formatScanCleanupWarningEvent} from '@evb/scan-cleanup/core/policy/scanCleanupWarningEvents';
-import {createScanCleanupRenderers} from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
-import {markUnprovenNativeTermination, getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {runScanCleanupEngineManifest} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
-import {NativeScanCleanupError} from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
+import { createPagePlanResolver } from '@evb/scan-cleanup/core/createPagePlanResolver';
+import { assembleWithCompactSourcePages } from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
+import { resolveCompactSourcePreservation } from '@evb/scan-cleanup/core/scanCleanupOutputComposition';
+import { createArrayBackedPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { formatScanCleanupWarningEvent } from '@evb/scan-cleanup/core/policy/scanCleanupWarningEvents';
+import { createScanCleanupRenderers } from '@evb/scan-cleanup/adapters/createScanCleanupRenderers';
+import { markUnprovenNativeTermination, getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { runScanCleanupEngineManifest } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
+import { NativeScanCleanupError } from '@electron/features/scan-cleanup/worker/runScanCleanupSidecar';
 import {
     assertScanCleanupCompactSourceBudget,
     resolveScanCleanupCompactSourceBudget,
@@ -56,12 +60,12 @@ import {
     SCAN_CLEANUP_COMPACT_SOURCE_MAX_BYTE_RATIO,
     shouldExtractTrustedMrcForeground,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
-import {ScanCleanupMissingOutputError, ScanCleanupPdfValidationError} from '@evb/scan-cleanup/core/errors';
-import type {ScanCleanupContractError} from '@evb/scan-cleanup/core/errors';
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import type {TQpdfCommand} from '@contracts/qpdfCommand';
-import {type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf} from '@tests/helpers/scanCleanupTestPorts';
-import {installScanCleanupTestLane} from '@tests/helpers/scanCleanupTestLane';
+import { ScanCleanupMissingOutputError, ScanCleanupPdfValidationError } from '@evb/scan-cleanup/core/errors';
+import type { ScanCleanupContractError } from '@evb/scan-cleanup/core/errors';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import type { TQpdfCommand } from '@contracts/qpdfCommand';
+import { type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf } from '@tests/helpers/scanCleanupTestPorts';
+import { installScanCleanupTestLane } from '@tests/helpers/scanCleanupTestLane';
 
 const dirs: string[] = [];
 const PNG = Uint8Array.from(
@@ -163,7 +167,7 @@ async function setup() {
 async function rasterSourceInspectionResult(request: TDesktopPageOpsRequest) {
     if (request.kind === 'overlayText') {
         await writeFile(request.outputPath, await readFile(request.inputPath));
-        return {written: true, report: {textOmittedSourcePages: []}} as never;
+        return { written: true, report: { textOmittedSourcePages: [] } } as never;
     }
     if (request.kind === 'annotationNameIndex' || request.kind === 'ocrTextVisibility') {
         return writingPageOps()('/page-ops', request);
@@ -188,7 +192,7 @@ function pageOpsAnswering(geometry: number | readonly object[] = 4, onRequest?: 
         if (request.kind === 'pageSizes') {
             const pages =
                 typeof geometry === 'number'
-                    ? Array.from({length: geometry}, (_, index) => ({
+                    ? Array.from({ length: geometry }, (_, index) => ({
                           pageNumber: requirePageNumber(index + 1),
                           xPoints: 0,
                           yPoints: 0,
@@ -197,8 +201,8 @@ function pageOpsAnswering(geometry: number | readonly object[] = 4, onRequest?: 
                           rotation: 0,
                       }))
                     : geometry;
-            await writeFile(request.outputPath, JSON.stringify({pages}));
-            return {written: true} as never;
+            await writeFile(request.outputPath, JSON.stringify({ pages }));
+            return { written: true } as never;
         }
         return writingPageOps()(wasmPath, request);
     });
@@ -222,7 +226,7 @@ function pipelinePaths(dir: string, includePageOps = true) {
         pdftoppmBinary: '/pdftoppm',
         scanCleanupBinary: '/cleanup',
         pdfImageCombineBinary: '/combine',
-        ...(includePageOps ? {pdfPageOpsBinary: '/page-ops'} : {}),
+        ...(includePageOps ? { pdfPageOpsBinary: '/page-ops' } : {}),
         provenanceStampSupport: false,
         tempDir: dir,
     };
@@ -244,10 +248,10 @@ function dependencies(
             const outputPath = join(pageSizeOptions.tempDir, 'test-page-sizes.json');
             await pipelineDependencies.runPageOps(
                 pageSizeOptions.pdfPageOpsBinary,
-                {kind: 'pageSizes', inputPath: _pdfPath, outputPath},
+                { kind: 'pageSizes', inputPath: _pdfPath, outputPath },
                 pageSizeOptions,
             );
-            const decoded = JSON.parse(await readFile(outputPath, 'utf8')) as {pages: ReturnType<typeof documentGeometry>};
+            const decoded = JSON.parse(await readFile(outputPath, 'utf8')) as { pages: ReturnType<typeof documentGeometry> };
             return createArrayBackedPdfPageSizeStore(decoded.pages);
         }),
         detectSourceDpi: vi.fn(async () =>
@@ -287,7 +291,7 @@ function dependencies(
                     await writeFile(
                         request.outputPath,
                         JSON.stringify({
-                            pages: Array.from({length: pageCount}, (_value, index) => index + 1).map((pageNumber) => ({
+                            pages: Array.from({ length: pageCount }, (_value, index) => index + 1).map((pageNumber) => ({
                                 pageNumber,
                                 xPoints: 0,
                                 yPoints: 0,
@@ -297,7 +301,7 @@ function dependencies(
                             })),
                         }),
                     );
-                    return {written: true} as never;
+                    return { written: true } as never;
                 }
                 return writingPageOps()(wasmPath, request);
             }),
@@ -366,8 +370,8 @@ async function writeCleanupOutput(
             skewApplied,
             bilevelWritten,
             layeredWritten,
-            ...(outputMode === undefined ? {} : {outputMode}),
-            ...(layeredWritten ? {layeredBackgroundDpi: Math.min(300, renderDpi)} : {}),
+            ...(outputMode === undefined ? {} : { outputMode }),
+            ...(layeredWritten ? { layeredBackgroundDpi: Math.min(300, renderDpi) } : {}),
             contentBox: {
                 xPx: 1,
                 yPx: 1,
@@ -383,7 +387,7 @@ async function writeCleanupOutput(
 afterEach(async () => {
     vi.unstubAllEnvs();
     await setDocumentStoreRootForTests(null);
-    const {rm} = await import('fs/promises');
+    const { rm } = await import('fs/promises');
     await Promise.all(
         dirs.splice(0).map((dir) =>
             rm(dir, {
@@ -396,7 +400,7 @@ afterEach(async () => {
 
 describe('scan cleanup pipeline', () => {
     it('checks only refused source pages and reports their original page number', async () => {
-        const {PDFDict, PDFDocument, PDFName, PDFString} = await import('pdf-lib');
+        const { PDFDict, PDFDocument, PDFName, PDFString } = await import('pdf-lib');
         const fixture = await setup();
         const source = await PDFDocument.create();
         for (let index = 0; index < 7; index += 1) {
@@ -414,7 +418,7 @@ describe('scan cleanup pipeline', () => {
                         source.context.obj({
                             Type: 'Annot',
                             Subtype: subtype,
-                            ...(name === null ? {} : {NM: PDFString.of(name)}),
+                            ...(name === null ? {} : { NM: PDFString.of(name) }),
                             Rect: [10, 10, 20, 20],
                             P: page.ref,
                         }),
@@ -427,7 +431,7 @@ describe('scan cleanup pipeline', () => {
         const staged = join(fixture.dir, 'staged.pdf');
         await writeFile(raster, 'unpublished raster');
         const inspectedPageCounts: number[] = [];
-        const inspectedAnnotations: Array<{pageIndex: number; name: string | null; subtype: string}> = [];
+        const inspectedAnnotations: Array<{ pageIndex: number; name: string | null; subtype: string }> = [];
         const deps = dependencies(vi.fn());
         deps.runQpdf = async (_qpdfBinary, command) => {
             const selection = command.command === 'assemble-pages' ? command.pages[0] : undefined;
@@ -442,7 +446,7 @@ describe('scan cleanup pipeline', () => {
                 subset.addPage(selectedPage);
             }
             await writeFile(command.outputPath, await subset.save());
-            return {exitCode: 0, stderr: '', stdout: ''};
+            return { exitCode: 0, stderr: '', stdout: '' };
         };
         deps.runPageOps = pageOpsPort(async (_wasmPath, request) => {
             if (request.kind !== 'annotationNameIndex') {
@@ -459,8 +463,8 @@ describe('scan cleanup pipeline', () => {
                 const annotation = annotations.lookup(0, PDFDict);
                 const name = annotation.lookupMaybe(PDFName.of('NM'), PDFString)?.decodeText() ?? null;
                 const subtype = annotation.lookup(PDFName.of('Subtype'), PDFName).decodeText();
-                inspectedAnnotations.push({pageIndex, name, subtype});
-                return [{pageIndex, objectNumber: 1, generationNumber: 0, subtype, name, popupRef: null, parentRef: null}];
+                inspectedAnnotations.push({ pageIndex, name, subtype });
+                return [{ pageIndex, objectNumber: 1, generationNumber: 0, subtype, name, popupRef: null, parentRef: null }];
             });
             await writeFile(
                 request.outputPath,
@@ -479,7 +483,7 @@ describe('scan cleanup pipeline', () => {
                     .map((value) => JSON.stringify(value))
                     .join('\n') + '\n',
             );
-            return {written: true} as never;
+            return { written: true } as never;
         });
         await expect(
             assembleWithCompactSourcePages(
@@ -501,21 +505,21 @@ describe('scan cleanup pipeline', () => {
             ),
         ).rejects.toThrow('Cannot preserve annotations on source page 6 without affine cleanup geometry');
         expect(inspectedPageCounts).toEqual([2]);
-        expect(inspectedAnnotations).toEqual([{pageIndex: 1, name: null, subtype: 'Link'}]);
-        await expect(stat(staged)).rejects.toMatchObject({code: 'ENOENT'});
+        expect(inspectedAnnotations).toEqual([{ pageIndex: 1, name: null, subtype: 'Link' }]);
+        await expect(stat(staged)).rejects.toMatchObject({ code: 'ENOENT' });
         expect(await readFile(raster, 'utf8')).toBe('unpublished raster');
     });
 
     it.each([
-        {format: 'evb-pdf-annotation-name-index'},
-        {schemaVersion: 2},
-        {pageCount: -1},
-        {pageCount: 1.5},
-        {pageCount: Number.MAX_SAFE_INTEGER + 1},
-        {chunkBytes: 63},
-        {chunkBytes: 4 * 1024 * 1024 + 1},
-        {chunkBytes: 64.5},
-        {unexpected: true},
+        { format: 'evb-pdf-annotation-name-index' },
+        { schemaVersion: 2 },
+        { pageCount: -1 },
+        { pageCount: 1.5 },
+        { pageCount: Number.MAX_SAFE_INTEGER + 1 },
+        { chunkBytes: 63 },
+        { chunkBytes: 4 * 1024 * 1024 + 1 },
+        { chunkBytes: 64.5 },
+        { unexpected: true },
         null,
     ])('validates the non-affine annotation index header before publication (%j)', async (override) => {
         const fixture = await setup();
@@ -545,7 +549,7 @@ describe('scan cleanup pipeline', () => {
             if (request.kind === 'annotationNameIndex') {
                 await writeFile(request.outputPath, `${JSON.stringify(header)}\n`);
             }
-            return {written: true} as never;
+            return { written: true } as never;
         });
         const assemble = assembleWithCompactSourcePages(
             [],
@@ -567,10 +571,10 @@ describe('scan cleanup pipeline', () => {
         if (override === null) {
             await expect(assemble).resolves.toBeUndefined();
             await expect(readFile(staged, 'utf8')).resolves.toBe('unpublished raster');
-            await expect(stat(raster)).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(stat(raster)).rejects.toMatchObject({ code: 'ENOENT' });
         } else {
             await expect(assemble).rejects.toThrow('Invalid source annotation header');
-            await expect(stat(staged)).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(stat(staged)).rejects.toMatchObject({ code: 'ENOENT' });
             await expect(readFile(raster, 'utf8')).resolves.toBe('unpublished raster');
         }
     });
@@ -731,7 +735,7 @@ describe('scan cleanup pipeline', () => {
             sourcePdfPath: '/source.pdf',
             outputPdfPath: '/output.pdf',
             options,
-            layoutByPage: {'1': 'single-uncut-page' as const},
+            layoutByPage: { '1': 'single-uncut-page' as const },
             pagePlanEvidenceByPage: {
                 '1': {
                     pageNumber: requirePageNumber(1),
@@ -758,10 +762,10 @@ describe('scan cleanup pipeline', () => {
         };
         expect(resolveReusablePagePlan(request.options, request.layoutByPage, request.pagePlanEvidenceByPage, 1)).toEqual({
             automaticSplit: request.pagePlanEvidenceByPage['1'].automaticSplit,
-            automaticContentBoxes: {full: request.pagePlanEvidenceByPage['1'].outputs.full.contentBox},
-            automaticSkewDegrees: {full: -0.2},
+            automaticContentBoxes: { full: request.pagePlanEvidenceByPage['1'].outputs.full.contentBox },
+            automaticSkewDegrees: { full: -0.2 },
         });
-        expect(resolveReusablePagePlan(request.options, {'1': 'two-page-spread'}, request.pagePlanEvidenceByPage, 1)).toEqual({});
+        expect(resolveReusablePagePlan(request.options, { '1': 'two-page-spread' }, request.pagePlanEvidenceByPage, 1)).toEqual({});
         expect(
             resolveReusablePagePlan(
                 {
@@ -780,7 +784,7 @@ describe('scan cleanup pipeline', () => {
                 1,
             ),
         ).toEqual({});
-        expect(resolveReusablePagePlanResult(request.options, {'1': 'two-page-spread'}, request.pagePlanEvidenceByPage, 1)).toEqual({
+        expect(resolveReusablePagePlanResult(request.options, { '1': 'two-page-spread' }, request.pagePlanEvidenceByPage, 1)).toEqual({
             plan: {},
             status: 'layout-mismatch',
         });
@@ -803,7 +807,7 @@ describe('scan cleanup pipeline', () => {
         const resolver = createPagePlanResolver(
             {
                 options,
-                layoutByPage: {'1': 'single-uncut-page'},
+                layoutByPage: { '1': 'single-uncut-page' },
                 pagePlanEvidenceByPage: evidence,
             },
             log,
@@ -817,7 +821,7 @@ describe('scan cleanup pipeline', () => {
         const stale = createPagePlanResolver(
             {
                 options,
-                layoutByPage: {'1': 'two-page-spread'},
+                layoutByPage: { '1': 'two-page-spread' },
                 pagePlanEvidenceByPage: evidence,
             },
             log,
@@ -848,11 +852,11 @@ describe('scan cleanup pipeline', () => {
             },
         };
         const pinnedPlan = {
-            automaticContentBoxes: {full: contentBox},
-            automaticSkewDegrees: {full: -0.2},
+            automaticContentBoxes: { full: contentBox },
+            automaticSkewDegrees: { full: -0.2 },
         };
-        const anchors = {full: {yNormalized: 0.2}};
-        const layoutByPage = {'1': 'single-uncut-page' as const};
+        const anchors = { full: { yNormalized: 0.2 } };
+        const layoutByPage = { '1': 'single-uncut-page' as const };
         const log = vi.fn();
 
         expect(
@@ -872,7 +876,7 @@ describe('scan cleanup pipeline', () => {
                     options,
                     layoutByPage,
                     pagePlanEvidenceByPage: evidence,
-                    placementAnchorsByPage: {'1': {}},
+                    placementAnchorsByPage: { '1': {} },
                 },
                 log,
                 'final',
@@ -883,7 +887,7 @@ describe('scan cleanup pipeline', () => {
                 options,
                 layoutByPage,
                 pagePlanEvidenceByPage: evidence,
-                placementAnchorsByPage: {'1': anchors},
+                placementAnchorsByPage: { '1': anchors },
             },
             log,
             'final',
@@ -908,7 +912,7 @@ describe('scan cleanup pipeline', () => {
                 pageNumber: requirePageNumber(20_001),
                 rotationDegrees: 0 as const,
                 layoutClassification: 'single-uncut-page' as const,
-                outputs: {full: {contentBox}},
+                outputs: { full: { contentBox } },
             },
         };
         const inkOptions = {
@@ -918,7 +922,7 @@ describe('scan cleanup pipeline', () => {
         const resolver = createPagePlanResolver(
             {
                 options: inkOptions,
-                layoutByPage: {'20001': 'single-uncut-page'},
+                layoutByPage: { '20001': 'single-uncut-page' },
                 pagePlanEvidenceByPage: evidence,
             },
             vi.fn(),
@@ -939,8 +943,8 @@ describe('scan cleanup pipeline', () => {
         await setDocumentStoreRootForTests(join(fixture.dir, 'store'));
         const edited = join(fixture.dir, 'edited.pdf');
         await writeFile(edited, 'EDITED');
-        const document = await openDocumentFromFile(fixture.sourcePdfPath, {ownerWebContentsId: 42});
-        await commitDocumentMutation(document, null, {kind: 'rewrite', source: edited}, 'write');
+        const document = await openDocumentFromFile(fixture.sourcePdfPath, { ownerWebContentsId: 42 });
+        await commitDocumentMutation(document, null, { kind: 'rewrite', source: edited }, 'write');
 
         const physicalPath = await materializeScanCleanupSourcePath(document.ref, 42);
 
@@ -1146,7 +1150,7 @@ describe('scan cleanup pipeline', () => {
             thickness: 0,
             despeckle: false,
             skipBlankPages: false,
-            experimental: {autoDewarp: false},
+            experimental: { autoDewarp: false },
         });
         expect(losslessUsesCanonicalPair).toBe(true);
         expect(
@@ -1540,7 +1544,7 @@ describe('scan cleanup pipeline', () => {
                 if (request.kind === 'splitPages') {
                     pageOpsInstructions = request.instructions;
                     await writeFile(request.outputPath, '%PDF-1.7\nPRESERVED\n%%EOF\n');
-                    return {written: true, report: {textOmittedSourcePages: []}} as never;
+                    return { written: true, report: { textOmittedSourcePages: [] } } as never;
                 }
                 // The text overlay is not under test here: it passes the staged PDF through.
                 return (await rasterSourceInspectionResult(request)) ?? writingPageOps()(wasmPath, request);
@@ -1566,7 +1570,7 @@ describe('scan cleanup pipeline', () => {
                     outputMode: 'auto',
                     matchPageSize: false,
                 },
-                outputModeRecommendations: {1: 'color'},
+                outputModeRecommendations: { 1: 'color' },
                 sourcePageMetadataByPage: {
                     1: {
                         pageNumber: requirePageNumber(1),
@@ -1615,13 +1619,13 @@ describe('scan cleanup pipeline', () => {
                 },
             ],
         });
-        expect(qpdfCommand).toMatchObject({command: 'assemble-pages', coalesceContents: true});
-        expect((qpdfCommand as {primaryInputPath?: string} | null)?.primaryInputPath?.endsWith(`${sep}preserved-source-pages.pdf`)).toBe(
+        expect(qpdfCommand).toMatchObject({ command: 'assemble-pages', coalesceContents: true });
+        expect((qpdfCommand as { primaryInputPath?: string } | null)?.primaryInputPath?.endsWith(`${sep}preserved-source-pages.pdf`)).toBe(
             true,
         );
         expect(await readFile(fixture.outputPdfPath, 'utf8')).toContain('HYBRID');
         expect(JSON.parse(await readFile(join(evidenceDir, 'scan-cleanup-representation-report.json'), 'utf8'))).toMatchObject({
-            compactSourceBudget: {compactLayeredPages: 1},
+            compactSourceBudget: { compactLayeredPages: 1 },
             pages: [
                 {
                     semanticMode: 'color',
@@ -1684,7 +1688,7 @@ describe('scan cleanup pipeline', () => {
                     outputMode: 'mixed',
                     trustedMrcBackgroundPreserved: true,
                     illuminationNormalized: true,
-                    textToneDiagnostics: {applied: true},
+                    textToneDiagnostics: { applied: true },
                     sourcePdfPlacement: {
                         cropRect: {
                             x: 0,
@@ -1732,7 +1736,7 @@ describe('scan cleanup pipeline', () => {
                 pages: Array<{
                     inputPath: string;
                     pageMetadataPath: string;
-                    options: {dpi: number};
+                    options: { dpi: number };
                     outputs: ICleanupOutput[];
                 }>;
             };
@@ -1937,7 +1941,7 @@ describe('scan cleanup pipeline', () => {
                 pages: Array<{
                     sourcePageIndex: number;
                     pageMetadataPath: string;
-                    options: {dpi: number};
+                    options: { dpi: number };
                     outputs: ICleanupOutput[];
                 }>;
             };
@@ -1969,7 +1973,7 @@ describe('scan cleanup pipeline', () => {
                 );
                 const output = page.outputs[0]!;
                 const intrinsic = intrinsicPoints(page.sourcePageIndex);
-                const {dpi} = page.options;
+                const { dpi } = page.options;
                 await writeFile(output.outputPath, 'PNG-CLEAN');
                 await writeFile(
                     output.metadataPath,
@@ -2002,7 +2006,7 @@ describe('scan cleanup pipeline', () => {
         pipelineDependencies.detectSourceDpi = vi.fn(async () =>
             dpiDetails(
                 300,
-                Array.from({length: pageCount}, (_value, index) => [index + 1, 300]),
+                Array.from({ length: pageCount }, (_value, index) => [index + 1, 300]),
             ),
         );
         pipelineDependencies.runPageOps = pageOpsAnswering();
@@ -2042,7 +2046,7 @@ describe('scan cleanup pipeline', () => {
             .trim()
             .split('\n')
             .map((line) => line.split('\t').slice(1, 3).join('x'));
-        expect(pageSizes).toEqual(Array.from({length: pageCount}, () => '270.000000x366.000000'));
+        expect(pageSizes).toEqual(Array.from({ length: pageCount }, () => '270.000000x366.000000'));
         expect(manifestPageCounts).toEqual([pageCount]);
     });
 
@@ -2053,7 +2057,7 @@ describe('scan cleanup pipeline', () => {
             const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
                 pages: Array<{
                     pageMetadataPath: string;
-                    options: {dpi: number};
+                    options: { dpi: number };
                     outputs: ICleanupOutput[];
                 }>;
             };
@@ -2114,7 +2118,7 @@ describe('scan cleanup pipeline', () => {
             const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
                 pages: Array<{
                     pageMetadataPath: string;
-                    options: {dpi: number};
+                    options: { dpi: number };
                     outputs: ICleanupOutput[];
                 }>;
             };
@@ -2159,7 +2163,7 @@ describe('scan cleanup pipeline', () => {
     it('fails the run with a typed source-page error when produced output metadata is missing', async () => {
         const fixture = await setup();
         const runSidecar: IRunScanCleanupPipelineDependencies['runSidecar'] = vi.fn(async (_binary, manifestPath) => {
-            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{pageMetadataPath: string}>};
+            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: Array<{ pageMetadataPath: string }> };
             for (const page of manifest.pages) {
                 await writeFile(
                     page.pageMetadataPath,
@@ -2209,7 +2213,7 @@ describe('scan cleanup pipeline', () => {
             const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
                 pages: Array<{
                     pageMetadataPath: string;
-                    options: {dpi: number};
+                    options: { dpi: number };
                     outputs: ICleanupOutput[];
                 }>;
             };
@@ -2268,11 +2272,11 @@ describe('scan cleanup pipeline', () => {
         });
         expect(stagedPdfPath).toBeDefined();
         expect((await readFile(stagedPdfPath!)).toString('utf8')).toContain('%PDF-1.7');
-        await expect(readFile(fixture.outputPdfPath)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(readFile(fixture.outputPdfPath)).rejects.toMatchObject({ code: 'ENOENT' });
         expect(pipelineDependencies.runQpdf).toHaveBeenCalledWith(
             '/qpdf',
-            {command: 'check', inputPath: stagedPdfPath},
-            expect.objectContaining({allowedExitCodes: [0, 3]}),
+            { command: 'check', inputPath: stagedPdfPath },
+            expect.objectContaining({ allowedExitCodes: [0, 3] }),
         );
     });
 
@@ -2283,7 +2287,7 @@ describe('scan cleanup pipeline', () => {
             const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
                 pages: Array<{
                     pageMetadataPath: string;
-                    options: {dpi: number};
+                    options: { dpi: number };
                     outputs: ICleanupOutput[];
                 }>;
             };
@@ -2493,7 +2497,7 @@ describe('scan cleanup pipeline', () => {
                     outputMode: 'auto',
                     matchPageSize: false,
                 },
-                outputModeRecommendations: {'1': 'mixed'},
+                outputModeRecommendations: { '1': 'mixed' },
                 sourcePageMetadataByPage: {
                     '1': {
                         pageNumber: requirePageNumber(1),
@@ -2538,14 +2542,14 @@ describe('scan cleanup pipeline', () => {
     });
 
     it.each([
-        ['unproven image placement', {allImagesPageAligned: false}, {}, {}, 0],
-        ['rotated source page', {rotation: 90}, {}, {}, 0],
-        ['shifted dominant image placement', {dominantImageWidthPoints: 200}, {}, {}, 0],
-        ['nonzero source page origin', {xPoints: 12}, {}, {}, 0],
-        ['mismatched MediaBox', {mediaWidthPoints: 250}, {}, {}, 0],
-        ['mismatched CropBox', {cropWidthPoints: 200}, {}, {}, 0],
-        ['mismatched detected raster dimensions', {}, {}, {width: 900}, 0],
-        ['mismatched extracted foreground dimensions', {}, {foregroundWidth: 1_900}, {}, 1],
+        ['unproven image placement', { allImagesPageAligned: false }, {}, {}, 0],
+        ['rotated source page', { rotation: 90 }, {}, {}, 0],
+        ['shifted dominant image placement', { dominantImageWidthPoints: 200 }, {}, {}, 0],
+        ['nonzero source page origin', { xPoints: 12 }, {}, {}, 0],
+        ['mismatched MediaBox', { mediaWidthPoints: 250 }, {}, {}, 0],
+        ['mismatched CropBox', { cropWidthPoints: 200 }, {}, {}, 0],
+        ['mismatched detected raster dimensions', {}, {}, { width: 900 }, 0],
+        ['mismatched extracted foreground dimensions', {}, { foregroundWidth: 1_900 }, {}, 1],
     ] as const)(
         'falls back to raster reconstruction when MRC geometry is not proven for %s',
         async (_label, pageChanges, layerChanges, detectedChanges, expectedExtractionCalls) => {
@@ -2633,7 +2637,7 @@ describe('scan cleanup pipeline', () => {
                         outputMode: 'auto',
                         matchPageSize: false,
                     },
-                    outputModeRecommendations: {'1': 'mixed'},
+                    outputModeRecommendations: { '1': 'mixed' },
                     sourcePageMetadataByPage: {
                         '1': {
                             pageNumber: requirePageNumber(1),
@@ -2676,7 +2680,7 @@ describe('scan cleanup pipeline', () => {
             const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
                 pages: Array<{
                     pageMetadataPath: string;
-                    options: {dpi: number};
+                    options: { dpi: number };
                     outputs: ICleanupOutput[];
                 }>;
             };
@@ -2760,7 +2764,7 @@ describe('scan cleanup pipeline', () => {
             const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
                 pages: Array<{
                     pageMetadataPath: string;
-                    options: {dpi: number};
+                    options: { dpi: number };
                     outputs: ICleanupOutput[];
                 }>;
             };
@@ -2774,7 +2778,7 @@ describe('scan cleanup pipeline', () => {
                     excluded: false,
                     blankOutputsSkipped: 0,
                     outputCount: 1,
-                    ...(owned ? {sourceCleanupGeometry: scanCleanupSourceGeometry()} : {}),
+                    ...(owned ? { sourceCleanupGeometry: scanCleanupSourceGeometry() } : {}),
                 }),
             );
             const output = page.outputs[0]!;
@@ -2807,7 +2811,7 @@ describe('scan cleanup pipeline', () => {
             const outputIndex = args.indexOf('--output');
             const outputPath = outputIndex >= 0 ? args[outputIndex + 1]! : args.at(-1)!;
             await writeFile(outputPath, '%PDF-1.7\n%%EOF\n');
-            return {exitCode: 0, stdout: '', stderr: ''};
+            return { exitCode: 0, stdout: '', stderr: '' };
         });
         const log = vi.fn();
 
@@ -3081,7 +3085,7 @@ describe('scan cleanup pipeline', () => {
                 const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
                     pages: Array<{
                         pageMetadataPath: string;
-                        options: {dpi: number};
+                        options: { dpi: number };
                         outputs: ICleanupOutput[];
                     }>;
                 };
@@ -3123,7 +3127,7 @@ describe('scan cleanup pipeline', () => {
                     outputMode: 'auto',
                 },
                 sourcePageNumbers: [3],
-                outputModeRecommendations: {'3': 'grayscale'},
+                outputModeRecommendations: { '3': 'grayscale' },
             },
             pipelinePaths(fixture.dir),
             new AbortController().signal,
@@ -3144,7 +3148,7 @@ describe('scan cleanup pipeline', () => {
         const entered = Promise.withResolvers<undefined>();
         const runSidecar: IRunScanCleanupPipelineDependencies['runSidecar'] = vi.fn(async (_binary, _manifest, signal) => {
             entered.resolve(undefined);
-            await new Promise<void>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), {once: true}));
+            await new Promise<void>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
         });
         const result = runScanCleanupPipeline(
             {
@@ -3162,7 +3166,7 @@ describe('scan cleanup pipeline', () => {
         await entered.promise;
         controller.abort(new DOMException('Canceled', 'AbortError'));
         await expect(result).rejects.toThrow('Canceled');
-        await expect(readFile(fixture.outputPdfPath)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(readFile(fixture.outputPdfPath)).rejects.toMatchObject({ code: 'ENOENT' });
         expect(await readFile(fixture.sourcePdfPath, 'utf8')).toBe('ORIGINAL');
     });
 
@@ -3198,7 +3202,7 @@ describe('scan cleanup pipeline', () => {
         };
         expect(classifyScanCleanupError(workerErrorFrame, false)).toBe('insufficient-scratch');
         expect(scanCleanupScratchShortfall(workerErrorFrame)).toEqual({
-            details: {scratchShortfall: workerErrorFrame.details.scratchShortfall},
+            details: { scratchShortfall: workerErrorFrame.details.scratchShortfall },
         });
         expect(
             scanCleanupScratchShortfall({
@@ -3212,7 +3216,7 @@ describe('scan cleanup pipeline', () => {
             }),
         ).toEqual({});
         expect(await readFile(fixture.sourcePdfPath, 'utf8')).toBe('ORIGINAL');
-        await expect(readFile(fixture.outputPdfPath)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(readFile(fixture.outputPdfPath)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     // Every raster mode now needs trusted page geometry before Poppler starts.
@@ -3325,7 +3329,7 @@ describe('scan cleanup pipeline', () => {
                 documentCanvas?: typeof manifestCanvas;
                 pages: Array<{
                     pageMetadataPath: string;
-                    options: {dpi: number};
+                    options: { dpi: number };
                     outputs: ICleanupOutput[];
                 }>;
             };
@@ -3414,7 +3418,7 @@ describe('scan cleanup pipeline', () => {
         // Each sheet carries two book pages, so the document's page is half of
         // it. Measuring the sheet would hand the sidecar a rectangle twice as
         // wide as the pages it produces and leave every half on an empty sheet.
-        expect((await measuredCanvas(sheets, {layoutMode: 'force-two-page'})).canvas).toMatchObject({
+        expect((await measuredCanvas(sheets, { layoutMode: 'force-two-page' })).canvas).toMatchObject({
             widthPoints: 200,
             heightPoints: 200,
         });
@@ -3458,7 +3462,7 @@ describe('scan cleanup pipeline', () => {
         const full = (await measuredCanvas(pages, {})).canvas;
         // The smaller page, cleaned on its own: a rectangle measured from the
         // selection would be that page's own 240 x 336.
-        const partial = (await measuredCanvas(pages, {}, {sourcePageNumbers: [1]})).canvas;
+        const partial = (await measuredCanvas(pages, {}, { sourcePageNumbers: [1] })).canvas;
 
         // Cleaning one page of a document has to produce a page that belongs
         // beside the others, so the rectangle is the document's, not the
@@ -3483,7 +3487,7 @@ describe('scan cleanup pipeline', () => {
         recommendations: Partial<Record<string, TScanCleanupOutputMode>>,
     ) {
         const variants = [
-            {outputModeRecommendations: recommendations},
+            { outputModeRecommendations: recommendations },
             {
                 sourcePageNumbers: [1],
                 outputModeRecommendations: recommendations,
@@ -3514,7 +3518,7 @@ describe('scan cleanup pipeline', () => {
         // budget, and neither must the run's scope.
         const [completeRun, selectedRun] = await canvasAcrossScopeAndRecommendations(
             letter,
-            {outputMode: 'auto'},
+            { outputMode: 'auto' },
             new Map([
                 [1, 1_200],
                 [2, 150],
@@ -3571,7 +3575,7 @@ describe('scan cleanup pipeline', () => {
                 }>;
             }>;
         } | null = null;
-        let renderedManifest: {documentCanvas?: unknown} | null = null;
+        let renderedManifest: { documentCanvas?: unknown } | null = null;
         const runSidecar: IRunScanCleanupPipelineDependencies['runSidecar'] = vi.fn(
             async (_binary, manifestPath, _signal, _log, onProgress) => {
                 const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
@@ -3895,7 +3899,7 @@ describe('scan cleanup pipeline', () => {
         expect(pipelineDependencies.renderPage).not.toHaveBeenCalled();
         expect(pipelineDependencies.renderPagePpm).not.toHaveBeenCalled();
         expect(pipelineDependencies.runSidecar).not.toHaveBeenCalled();
-        await expect(readFile(fixture.outputPdfPath)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(readFile(fixture.outputPdfPath)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it('rejects bridge-supplied page metadata whose records do not match their page keys', async () => {
@@ -3993,7 +3997,7 @@ describe('scan cleanup pipeline', () => {
                 vi.fn(),
                 highTierPolicy,
                 pipelineDependencies,
-                {documentCanvas: null},
+                { documentCanvas: null },
             );
             return {
                 run,
@@ -4003,7 +4007,7 @@ describe('scan cleanup pipeline', () => {
         }
 
         it('fails a lossless run whose native total covers more pages than it submitted', async () => {
-            const {run, classifying} = await runLosslessAnalysis(
+            const { run, classifying } = await runLosslessAnalysis(
                 vi.fn(async (_binary, _manifestPath, _signal, _log, onProgress) => {
                     // Self-consistent by the codec's rules — the page number is
                     // within the envelope's own total — but that total is the whole
@@ -4032,7 +4036,7 @@ describe('scan cleanup pipeline', () => {
         let cleanupManifest: {
             pages: Array<{
                 pageMetadataPath: string;
-                options: {dpi: number};
+                options: { dpi: number };
                 outputs: ICleanupOutput[];
             }>;
         } | null = null;
@@ -4274,7 +4278,7 @@ function renderReleasePpm(dir: string, dpi: number): Promise<IParityRaster> {
 
 async function runDesktopPage(dir: string, raster: IParityRaster, options: INativeScanCleanupOptionsV3, outputCount: number) {
     const inputPath = join(dir, `input${raster.bytes[0] === 0x50 ? '.ppm' : '.png'}`);
-    const outputs = Array.from({length: outputCount}, (_, index) => ({
+    const outputs = Array.from({ length: outputCount }, (_, index) => ({
         outputPath: join(dir, `output-${index}.png`),
         metadataPath: join(dir, `output-${index}.json`),
     }));
@@ -4309,7 +4313,7 @@ async function runDesktopPage(dir: string, raster: IParityRaster, options: INati
         },
     );
     return Promise.all(
-        outputs.map(async ({outputPath, metadataPath}) => ({
+        outputs.map(async ({ outputPath, metadataPath }) => ({
             png: new Uint8Array(await readFile(outputPath)),
             metadataJson: await readFile(metadataPath, 'utf8'),
         })),
@@ -4326,13 +4330,13 @@ function renderOptions(dpi: number, overrides: Partial<INativeScanCleanupOptions
 }
 
 function stubBrowserWasmGlobals(wasmBytes: Uint8Array) {
-    vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
     vi.stubGlobal(
         'fetch',
         vi.fn(async (url: string | URL) => {
             expect(String(url)).toBe(`https://viewer.test${browserWasmPath('evb-scan-cleanup.wasm')}`);
             return new Response(new Uint8Array(wasmBytes), {
-                headers: {'content-type': 'application/octet-stream'},
+                headers: { 'content-type': 'application/octet-stream' },
             });
         }),
     );
@@ -4372,8 +4376,8 @@ const PARITY_RENDER_CASES: Array<{
 }> = [
     ...[
         {},
-        {binarization: 'sauvola'},
-        {binarization: 'wolf'},
+        { binarization: 'sauvola' },
+        { binarization: 'wolf' },
         {
             outputMode: 'grayscale',
             layout: 'force-single',
@@ -4386,7 +4390,7 @@ const PARITY_RENDER_CASES: Array<{
             outputMode: 'mixed',
             layout: 'force-single',
         },
-        {outputMode: 'auto'},
+        { outputMode: 'auto' },
         {
             layout: 'force-single',
             manualSkewDegrees: 1.25,
@@ -4398,7 +4402,7 @@ const PARITY_RENDER_CASES: Array<{
     })),
     {
         read: readHalfSizeSpread,
-        options: {layout: 'force-two-page'},
+        options: { layout: 'force-two-page' },
         outputs: 2,
     },
 ];
@@ -4426,7 +4430,7 @@ describe.skipIf(missingParityTools.length > 0)(
             await uninstallScanCleanupLane?.();
             uninstallScanCleanupLane = null;
             if (sharedFixtureDir) {
-                await rm(sharedFixtureDir, {force: true, recursive: true});
+                await rm(sharedFixtureDir, { force: true, recursive: true });
                 sharedFixtureDir = '';
             }
         });
@@ -4492,7 +4496,7 @@ describe.skipIf(missingParityTools.length > 0)(
             it(`analyzes ${parityCase.label} to the page plan an analyze manifest writes`, async () => {
                 const dir = await createParityDir();
                 const raster = await parityCase.read(dir);
-                const options = renderOptions(raster.dpi, {outputMode: 'auto'});
+                const options = renderOptions(raster.dpi, { outputMode: 'auto' });
                 const input = join(dir, `analyze-input${raster.bytes[0] === 0x50 ? '.ppm' : '.png'}`);
                 const pageMetadataPath = join(dir, 'analyze-page.json');
                 const manifestPath = join(dir, 'analyze-manifest.json');

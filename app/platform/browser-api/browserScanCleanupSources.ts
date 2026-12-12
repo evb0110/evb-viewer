@@ -1,14 +1,14 @@
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { isBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
 import * as v from 'valibot';
-import {decodePdfPageSizeRecord, toPhysicalScanCleanupRasterRow} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
-import {reduceScanCleanupRasterRows, type IScanCleanupRasterRow} from '@evb/scan-cleanup/core/sourceRasterFacts';
-import type {IDetectedPageRaster, IPdfPageSize} from '@evb/scan-cleanup/core/types';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {BROWSER_DOCUMENT_FULL_READ_TOO_LARGE, BrowserDocumentReadError} from '@app/platform/browser/browserDocumentReadError';
-import {loadBrowserPdfDocument} from '@app/platform/browser-api/loadBrowserPdfDocument';
-import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import type {IBrowserScanCleanupSource} from '@app/platform/browser-api/browserScanCleanupJob';
+import { decodePdfPageSizeRecord, toPhysicalScanCleanupRasterRow } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import { reduceScanCleanupRasterRows, type IScanCleanupRasterRow } from '@evb/scan-cleanup/core/sourceRasterFacts';
+import type { IDetectedPageRaster, IPdfPageSize } from '@evb/scan-cleanup/core/types';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { BROWSER_DOCUMENT_FULL_READ_TOO_LARGE, BrowserDocumentReadError } from '@app/platform/browser/browserDocumentReadError';
+import { loadBrowserPdfDocument } from '@app/platform/browser-api/loadBrowserPdfDocument';
+import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import type { IBrowserScanCleanupSource } from '@app/platform/browser-api/browserScanCleanupJob';
 
 export const BROWSER_SCAN_CLEANUP_INSPECT_WINDOW_PAGES = 128;
 
@@ -65,7 +65,7 @@ export async function readBoundedRevisionBlobBytes(blob: Blob, maxBytes: number,
             BROWSER_DOCUMENT_FULL_READ_TOO_LARGE,
             `Browser document is too large to load fully into memory (${ref}: ` +
                 `${Math.floor(blob.size / (1024 * 1024))}MB > ${Math.round(maxBytes / (1024 * 1024))}MB limit)`,
-            {maxBytes},
+            { maxBytes },
         );
     }
     return new Uint8Array(await blob.arrayBuffer());
@@ -81,16 +81,16 @@ export async function readBoundedRevisionBlobBytes(blob: Blob, maxBytes: number,
  */
 async function openSource(ref: string, revision: string, signal: AbortSignal): Promise<IOpenedSource> {
     const token = requireDocumentRevisionToken(revision);
-    const {blob: initialSource, instance, byteRevision} = await browserDocumentStore.readableRevision(ref, {token});
+    const { blob: initialSource, instance, byteRevision } = await browserDocumentStore.readableRevision(ref, { token });
     let currentSource = initialSource;
     const assertCurrent = () =>
         browserDocumentStore.assertDocumentRevisionCurrent(ref, token, {
             strict: true,
             expectedInstance: instance,
-            ...(byteRevision === undefined ? {} : {expectedByteRevision: byteRevision}),
+            ...(byteRevision === undefined ? {} : { expectedByteRevision: byteRevision }),
         });
     const refreshSource = async () => {
-        const refreshed = await browserDocumentStore.readableRevision(ref, {token});
+        const refreshed = await browserDocumentStore.readableRevision(ref, { token });
         if (refreshed.instance !== instance || (byteRevision !== undefined && refreshed.byteRevision !== byteRevision)) {
             await assertCurrent();
         }
@@ -138,7 +138,7 @@ async function openSource(ref: string, revision: string, signal: AbortSignal): P
                     source: blob,
                     data: new Uint8Array(0),
                     pages: [],
-                    pageRange: {firstPage, lastPage},
+                    pageRange: { firstPage, lastPage },
                     sessionId,
                 },
                 {
@@ -285,7 +285,7 @@ export function borrowBrowserScanCleanupSource(ref: string, revision: string) {
     if (entry === undefined) {
         const controller = new AbortController();
         const opened = openSource(ref, revision, controller.signal);
-        const promise = opened.then(({source}) => source);
+        const promise = opened.then(({ source }) => source);
         const created: ISourceEntry = {
             borrowers: 0,
             controller,
@@ -321,7 +321,7 @@ export function borrowBrowserScanCleanupSource(ref: string, revision: string) {
             retire(key, borrowed);
             borrowed.controller.abort(new DOMException('Scan cleanup source was released.', 'AbortError'));
             void borrowed.opened
-                .then(({source, closeSession}) => Promise.all([closeSession(), source.pdf.loadingTask.destroy()]))
+                .then(({ source, closeSession }) => Promise.all([closeSession(), source.pdf.loadingTask.destroy()]))
                 .catch(() => undefined);
         },
     };

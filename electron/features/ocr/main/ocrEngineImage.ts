@@ -1,5 +1,5 @@
-import {readFile} from 'node:fs/promises';
-import type {TOcrEngineImageInput} from '@electron/features/ocr/main/ocrEngineHostProtocol';
+import { readFile } from 'node:fs/promises';
+import type { TOcrEngineImageInput } from '@electron/features/ocr/main/ocrEngineHostProtocol';
 
 /** A Desktop OCR page raster that is not the binary PBM, PGM or PPM Poppler and scan cleanup write. */
 export class OcrRasterFormatError extends Error {

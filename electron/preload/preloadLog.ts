@@ -1,5 +1,5 @@
-import type {IpcRenderer} from 'electron';
-import {CORE_IPC_SEND_CHANNELS} from '@electron/platform-ipc/coreContract';
+import type { IpcRenderer } from 'electron';
+import { CORE_IPC_SEND_CHANNELS } from '@electron/platform-ipc/coreContract';
 
 type TPreloadLogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -23,7 +23,7 @@ function stringifyDetails(details?: Record<string, unknown>) {
 }
 
 export function exposeStartupTraceFlag() {
-    (window as Window & {[STARTUP_TRACE_ENABLED_KEY]?: boolean})[STARTUP_TRACE_ENABLED_KEY] = STARTUP_TRACE_ENABLED;
+    (window as Window & { [STARTUP_TRACE_ENABLED_KEY]?: boolean })[STARTUP_TRACE_ENABLED_KEY] = STARTUP_TRACE_ENABLED;
 }
 
 export function tracePreload(stage: string, details?: Record<string, unknown>) {

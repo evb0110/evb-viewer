@@ -1,6 +1,6 @@
 import * as v from 'valibot';
-import {PDF_RASTER_LIMIT_PRESETS, PDF_RASTER_MAX_RANGE_READ_BYTES, type TPdfRasterQuarterRotation} from '@contracts/pdfRasterJob';
-import {SCAN_CLEANUP_INPUT_MAX_ID_BYTES, SCAN_CLEANUP_INPUT_MAX_PATH_BYTES} from '@contracts/scan-cleanup/inputLimits';
+import { PDF_RASTER_LIMIT_PRESETS, PDF_RASTER_MAX_RANGE_READ_BYTES, type TPdfRasterQuarterRotation } from '@contracts/pdfRasterJob';
+import { SCAN_CLEANUP_INPUT_MAX_ID_BYTES, SCAN_CLEANUP_INPUT_MAX_PATH_BYTES } from '@contracts/scan-cleanup/inputLimits';
 import {
     SCAN_CLEANUP_LAYOUT_BY_PAGE_SCHEMA,
     SCAN_CLEANUP_OPTIONS_SCHEMA,
@@ -13,7 +13,7 @@ import {
     type IScanCleanupPagePlanEvidence,
     type IScanCleanupSourcePageMetadata,
 } from '@contracts/scan-cleanup/ipcRequestCodecs';
-import type {TScanCleanupWarningEvent} from '@contracts/scan-cleanup/nativeProtocolV3';
+import type { TScanCleanupWarningEvent } from '@contracts/scan-cleanup/nativeProtocolV3';
 
 export const SCAN_CLEANUP_PREVIEW_MAX_PIXELS = PDF_RASTER_LIMIT_PRESETS.scanCleanupBasePreview.maxPixels;
 export const SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX = PDF_RASTER_LIMIT_PRESETS.scanCleanupBasePreview.maxDimensionPx;
@@ -201,8 +201,8 @@ export interface IScanCleanupSerializedCroppedCohort {
     count: number;
     widthPoints: number;
     heightPoints: number;
-    widths: Array<readonly [number, {count: number; max: number}]>;
-    heights: Array<readonly [number, {count: number; max: number}]>;
+    widths: Array<readonly [number, { count: number; max: number }]>;
+    heights: Array<readonly [number, { count: number; max: number }]>;
     widest: IScanCleanupSerializedCroppedOutput[];
     tallest: IScanCleanupSerializedCroppedOutput[];
 }
@@ -210,7 +210,7 @@ export interface IScanCleanupSerializedCroppedCohort {
 export interface IScanCleanupSerializedCanvasSummaryBucket {
     count: number;
     hasContinuousTone: boolean;
-    largestOutputRect: {widthPoints: number; heightPoints: number} | null;
+    largestOutputRect: { widthPoints: number; heightPoints: number } | null;
     paperCohorts: IScanCleanupSerializedPaperCohortTally;
     croppedPaperCohorts: IScanCleanupSerializedPaperCohortTally;
     croppedCohorts: Array<readonly [string, IScanCleanupSerializedCroppedCohort]>;

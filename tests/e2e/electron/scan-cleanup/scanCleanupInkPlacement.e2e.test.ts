@@ -6,26 +6,26 @@ import {
     isScanCleanupFacingPreviewReady,
     readScanCleanupFacingPreview,
 } from '@tests/helpers/createScanCleanupFacingFixture';
-import {execFileSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
-import {rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {encode} from 'fast-png';
-import {PDFDocument} from 'pdf-lib';
-import {describe, expect, it, onTestFinished} from 'vitest';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {openPdfInApp, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import {type IWorkspaceExposeProbeWindow, readWorkspaceStateValues} from '@tests/e2e/electron/helpers/workspaceExpose';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { encode } from 'fast-png';
+import { PDFDocument } from 'pdf-lib';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { openPdfInApp, waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import { type IWorkspaceExposeProbeWindow, readWorkspaceStateValues } from '@tests/e2e/electron/helpers/workspaceExpose';
 
 const FIXTURE_DPI = 150;
 const FIXTURE_WIDTH_PX = 825;
 const FIXTURE_HEIGHT_PX = 1_275;
 
-const sessionFixture = createElectronE2ESessionFixture({sessionName: () => `e2e-scan-cleanup-ink-placement-${Date.now()}`});
+const sessionFixture = createElectronE2ESessionFixture({ sessionName: () => `e2e-scan-cleanup-ink-placement-${Date.now()}` });
 
 /**
  * A scanned page: one leaf, or a spread of two leaves with a fold shadow
@@ -80,7 +80,7 @@ async function openInScanCleanup(pages: ReadonlyArray<readonly number[]> | 'faci
     const session = sessionFixture.getSession();
     await session.command('windowResize', [1280, 900]);
     const sourceDirectory = mkdtempSync(join(tmpdir(), 'evb-e2e-cleanup-ink-placement-'));
-    onTestFinished(() => rm(sourceDirectory, {recursive: true, force: true}));
+    onTestFinished(() => rm(sourceDirectory, { recursive: true, force: true }));
     const sourcePath = join(sourceDirectory, 'scanned-book.pdf');
     if (pages === 'facing') {
         writeFileSync(sourcePath, await createScanCleanupFacingFixture());
@@ -117,7 +117,7 @@ async function openInScanCleanup(pages: ReadonlyArray<readonly number[]> | 'faci
                     !/Building cleanup preview|Preview updating|Updating preview|Reading page images/i.test(document.body.innerText)
                 );
             },
-            {timeout: 120_000},
+            { timeout: 120_000 },
         );
     }
     return {
@@ -127,7 +127,7 @@ async function openInScanCleanup(pages: ReadonlyArray<readonly number[]> | 'faci
     };
 }
 
-async function runCleanup({session, sourcePath}: Awaited<ReturnType<typeof openInScanCleanup>>) {
+async function runCleanup({ session, sourcePath }: Awaited<ReturnType<typeof openInScanCleanup>>) {
     await clickAsUser(session.page, '.scan-cleanup-toolbar-primary-action');
     await waitForFunctionInPage(
         session.page,
@@ -137,10 +137,10 @@ async function runCleanup({session, sourcePath}: Awaited<ReturnType<typeof openI
                 typeof active?.originalPath === 'string' && active.originalPath !== source && active.originalPath.endsWith('— cleaned.pdf')
             );
         },
-        {timeout: 180_000},
+        { timeout: 180_000 },
         sourcePath,
     );
-    const {originalPath: outputPath} = await readWorkspaceStateValues(session.page, ['originalPath']);
+    const { originalPath: outputPath } = await readWorkspaceStateValues(session.page, ['originalPath']);
     expect(typeof outputPath).toBe('string');
     return outputPath as string;
 }
@@ -150,7 +150,7 @@ async function selectFacingPage(session: ReturnType<typeof sessionFixture.getSes
         session.page,
         `.scan-thumbnail-list [data-document-thumbnail-item]:has(.scan-thumbnail-overlay[data-page-number="${sourcePage}"])`,
     );
-    await waitForFunctionInPage(session.page, isScanCleanupFacingPreviewReady, {timeout: 60_000}, sourcePage);
+    await waitForFunctionInPage(session.page, isScanCleanupFacingPreviewReady, { timeout: 60_000 }, sourcePage);
 }
 
 function renderSavedInk(pdf: string, pageNumber: number, prefix: string, dpi: number) {
@@ -173,7 +173,7 @@ function renderSavedInk(pdf: string, pageNumber: number, prefix: string, dpi: nu
 describe('scan cleanup ink placement', () => {
     it('places the facing index in the preview and saved raster while removing the rail and preserving the plate border', async () => {
         const opened = await openInScanCleanup('facing', undefined, false);
-        const {page} = opened.session;
+        const { page } = opened.session;
         await clickAsUser(page, '[data-document-output]');
         await clickFoundAsUser(
             page,
@@ -182,20 +182,20 @@ describe('scan cleanup ink placement', () => {
                     (option) => option.textContent?.trim() === 'Black and white',
                 ),
             undefined,
-            {description: 'Black and white'},
+            { description: 'Black and white' },
         );
         await waitForFunctionInPage(
             page,
             () => document.querySelector('.scan-cleanup-surface')?.getAttribute('data-detection-status') === 'completed',
-            {timeout: 90_000},
+            { timeout: 90_000 },
         );
         await selectFacingPage(opened.session, FACING_FIXTURE_INDEX);
-        const previews = (await page.evaluate(readScanCleanupFacingPreview)).map(({half, png, dpi}) => ({
+        const previews = (await page.evaluate(readScanCleanupFacingPreview)).map(({ half, png, dpi }) => ({
             half,
             dpi,
             ink: facingInk(Buffer.from(png, 'base64'), dpi),
         }));
-        expect(previews.map(({half}) => half)).toEqual(['left', 'right']);
+        expect(previews.map(({ half }) => half)).toEqual(['left', 'right']);
         for (const landmark of ['bodyX', 'headX', 'headY'] as const) {
             expect(previews[0]!.ink[landmark]).not.toBeNull();
             expect(previews[1]!.ink[landmark]).not.toBeNull();
@@ -222,7 +222,7 @@ describe('scan cleanup ink placement', () => {
 
     it('keeps the Original images plate and clips source text outside its placed crop', async () => {
         const opened = await openInScanCleanup('facing', undefined, false);
-        const {page} = opened.session;
+        const { page } = opened.session;
         await clickAsUser(page, '[data-document-output]');
         await clickFoundAsUser(
             page,
@@ -231,12 +231,12 @@ describe('scan cleanup ink placement', () => {
                     (option) => option.textContent?.trim() === 'Original images',
                 ),
             undefined,
-            {description: 'Original images'},
+            { description: 'Original images' },
         );
         await waitForFunctionInPage(
             page,
             () => document.querySelector('.scan-cleanup-surface')?.getAttribute('data-detection-status') === 'completed',
-            {timeout: 90_000},
+            { timeout: 90_000 },
         );
         const output = await runCleanup(opened);
         const ordinal = String(FACING_FIXTURE_PLATE * 2);

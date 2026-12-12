@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {hasOtherAliveSessionUsingNuxt, selectStaleNuxtPortOwnerCleanupTargets} from '@scripts/electron-run/electronRunNuxtServer';
+import { describe, expect, it } from 'vitest';
+import { hasOtherAliveSessionUsingNuxt, selectStaleNuxtPortOwnerCleanupTargets } from '@scripts/electron-run/electronRunNuxtServer';
 
 describe('sessionManager automation launch args', () => {
     it('cleans only stale session-owned Nuxt port owners', () => {

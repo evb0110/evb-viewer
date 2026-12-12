@@ -1,6 +1,6 @@
-import {lstatSync, realpathSync} from 'fs';
-import {dirname, resolve} from 'path';
-import {isErrnoException} from '@contracts/runtimeGuards';
+import { lstatSync, realpathSync } from 'fs';
+import { dirname, resolve } from 'path';
+import { isErrnoException } from '@contracts/runtimeGuards';
 
 const ALLOWED_SYSTEM_SYMLINK_TARGETS = new Map([
     ['/tmp', '/private/tmp'],

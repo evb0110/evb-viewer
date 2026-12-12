@@ -3,25 +3,25 @@ import {
     mergeNativeAnnotationDeleteEffects,
     type TNativeAnnotationDeleteEffects,
 } from '@contracts/nativePdfSaveReport';
-import {withContentReadLease} from '@electron/features/documents/main/documentFileReadHandlers';
-import {stat} from 'fs/promises';
-import {performance} from 'perf_hooks';
+import { withContentReadLease } from '@electron/features/documents/main/documentFileReadHandlers';
+import { stat } from 'fs/promises';
+import { performance } from 'perf_hooks';
 import type {
     IDocumentMutationRevisionOptions,
     IPdfNativeMutationSet,
     IPdfNativeStagedCommitOptions,
     IPdfNativeNoteTextSaveResult,
 } from '@contracts/electronApiDocuments';
-import {collectExpectedNativeIdentityIds, splitPdfNativeMutationSetIntoBoundedChunks} from '@pdf-core/nativePdfMutationPolicy';
-import type {IPdfValidationResult} from '@contracts/pdfConformance';
-import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
-import {normalizePdfNativeModifiedAt, normalizePdfNativeAnnotationIdentityBindings} from '@pdf-core';
-import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import {SavePublicationError} from '@document-store/documentDirectory';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import type {TDesktopPageOpsMutations} from '@contracts/desktopPdfPageOps';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
-import {enqueueWorkingCopyMutation, type IWorkingCopyMutationOperation} from '@electron/file-access/workingCopyMutationQueue';
+import { collectExpectedNativeIdentityIds, splitPdfNativeMutationSetIntoBoundedChunks } from '@pdf-core/nativePdfMutationPolicy';
+import type { IPdfValidationResult } from '@contracts/pdfConformance';
+import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
+import { normalizePdfNativeModifiedAt, normalizePdfNativeAnnotationIdentityBindings } from '@pdf-core';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
+import { SavePublicationError } from '@document-store/documentDirectory';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import type { TDesktopPageOpsMutations } from '@contracts/desktopPdfPageOps';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public';
+import { enqueueWorkingCopyMutation, type IWorkingCopyMutationOperation } from '@electron/file-access/workingCopyMutationQueue';
 import {
     assertQueuedWorkingCopyMutationPreconditions,
     discardDocumentAppend,
@@ -33,19 +33,19 @@ import {
     saveOpenDocument,
     WorkingCopyMaterializationError,
 } from '@electron/file-access/documentStore';
-import {explainWriteRefusal} from '@electron/file-access/explainWriteRefusal';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {toDocumentSaveResult} from '@electron/features/documents/main/workingCopySave';
-import {createNativeIncrementalMutationSemanticScopeSha256} from '@electron/features/documents/main/documentSaveUtilityProtocol';
-import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
+import { explainWriteRefusal } from '@electron/file-access/explainWriteRefusal';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { toDocumentSaveResult } from '@electron/features/documents/main/workingCopySave';
+import { createNativeIncrementalMutationSemanticScopeSha256 } from '@electron/features/documents/main/documentSaveUtilityProtocol';
+import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
 import {
     createOpaqueNativePdfStagedArtifact,
     releaseManagedTempFileHandle,
     resolveManagedTempFileHandle,
     resolveTypedStagedArtifact,
 } from '@electron/features/documents/main/managedTempFileHandles';
-import {withLargePdfMutationAdmission} from '@electron/features/documents/main/withLargePdfMutationAdmission';
+import { withLargePdfMutationAdmission } from '@electron/features/documents/main/withLargePdfMutationAdmission';
 
 const PDF_NATIVE_MUTATION_TIMEOUT_MS = 2 * 60 * 1000;
 const log = createLogger('native-note-text-save');
@@ -98,7 +98,7 @@ async function enterQueuedNativeNoteCommand(
 
 async function materializeNativeBinarySidecars(
     context: IDocumentsSenderIdContext,
-    {originalAppearanceSource: _originalSource, placedImages, ...mutations}: IPdfNativeMutationSet,
+    { originalAppearanceSource: _originalSource, placedImages, ...mutations }: IPdfNativeMutationSet,
 ) {
     if (placedImages === undefined) {
         return mutations;
@@ -114,7 +114,7 @@ async function materializeNativeBinarySidecars(
                     throw new Error('Placed image source is missing');
                 }
                 const source = await resolveManagedTempFileHandle(context, image.source);
-                const {source: _source, ...metadata} = image;
+                const { source: _source, ...metadata } = image;
                 return {
                     ...metadata,
                     bytesPath: source.path,
@@ -139,8 +139,8 @@ function createNotAppliedResult(error?: unknown): IPdfNativeNoteTextSaveResult {
     return {
         applied: false,
         validation: null,
-        ...(sourceUnavailable ? {reason: 'source-unavailable' as const} : {}),
-        ...(errorEnvelope === undefined ? {} : {error: errorEnvelope}),
+        ...(sourceUnavailable ? { reason: 'source-unavailable' as const } : {}),
+        ...(errorEnvelope === undefined ? {} : { error: errorEnvelope }),
     };
 }
 
@@ -171,7 +171,7 @@ function normalizeWorkingPath(workingPath: unknown): string {
 
 function normalizeModifiedAt(modifiedAt: unknown): ReturnType<typeof normalizePdfNativeModifiedAt> {
     try {
-        return normalizePdfNativeModifiedAt(modifiedAt, 'modifiedAt', {errorKind: 'error'});
+        return normalizePdfNativeModifiedAt(modifiedAt, 'modifiedAt', { errorKind: 'error' });
     } catch {
         throw new Error('Invalid PDF modification timestamp');
     }
@@ -238,7 +238,7 @@ async function prepareNativeNoteMutation(options: {
                             outputPath: options.targetPath,
                             mutations: nativePayload,
                             modifiedAt: options.modifiedAt,
-                            ...(appearanceSourcePath === undefined ? {} : {appearanceSourcePath}),
+                            ...(appearanceSourcePath === undefined ? {} : { appearanceSourcePath }),
                             mode: 'in-place',
                         },
                         {
@@ -249,7 +249,7 @@ async function prepareNativeNoteMutation(options: {
                         },
                     );
                 const sourceRef = chunk.originalAppearanceSource;
-                const {report: rawReport} = await (sourceRef === undefined
+                const { report: rawReport } = await (sourceRef === undefined
                     ? run()
                     : withContentReadLease(sourceRef, () =>
                           runWithWorkingCopyReadBacking(sourceRef, (physicalPath) => run(physicalPath), {
@@ -270,12 +270,12 @@ async function prepareNativeNoteMutation(options: {
         }),
     );
     const normalizedIdentityBindings = needsBindings
-        ? normalizePdfNativeAnnotationIdentityBindings(identityBindings, 'native identity bindings', {errorKind: 'error'})
+        ? normalizePdfNativeAnnotationIdentityBindings(identityBindings, 'native identity bindings', { errorKind: 'error' })
         : undefined;
     return {
         validation: createNativeValidationResult(),
         annotationDeleteEffects: completeDeleteEffects ? mergeNativeAnnotationDeleteEffects(deleteEffects) : undefined,
-        ...(normalizedIdentityBindings === undefined ? {} : {identityBindings: normalizedIdentityBindings}),
+        ...(normalizedIdentityBindings === undefined ? {} : { identityBindings: normalizedIdentityBindings }),
     };
 }
 
@@ -290,12 +290,12 @@ async function runNativeWorkingCopyCommand(
     if (!execution) {
         return createNotAppliedResult();
     }
-    const {senderId, normalizedWorkingPath, modifiedAt, expectedDocumentRevisionToken, binaryPath} = execution;
+    const { senderId, normalizedWorkingPath, modifiedAt, expectedDocumentRevisionToken, binaryPath } = execution;
 
     return enqueueWorkingCopyMutation(
         normalizedWorkingPath,
         async (mutationOperation) => {
-            const {phaseTimings, operationStart, entry} = await enterQueuedNativeNoteCommand(
+            const { phaseTimings, operationStart, entry } = await enterQueuedNativeNoteCommand(
                 normalizedWorkingPath,
                 senderId,
                 expectedDocumentRevisionToken,
@@ -315,11 +315,11 @@ async function runNativeWorkingCopyCommand(
                         phaseTimings,
                         targetPath: appendTargetPath,
                     });
-                    const {validation, identityBindings, annotationDeleteEffects} = prepared;
+                    const { validation, identityBindings, annotationDeleteEffects } = prepared;
 
                     // The receipt names the document's own file, extended past its committed bytes: a commit
                     // `extend`s the document, and the receipt's end cuts what no commit claimed.
-                    const staged = await stat(appendTargetPath, {bigint: true});
+                    const staged = await stat(appendTargetPath, { bigint: true });
                     const stagedOutput = await createOpaqueNativePdfStagedArtifact(
                         context,
                         appendTargetPath,
@@ -330,7 +330,7 @@ async function runNativeWorkingCopyCommand(
                             semanticScopeSha256: createNativeIncrementalMutationSemanticScopeSha256(),
                             fsynced: true,
                         },
-                        {release: () => endDocumentAppend(entry, appendTargetPath, staged)},
+                        { release: () => endDocumentAppend(entry, appendTargetPath, staged) },
                     );
                     const totalMs = Math.round((performance.now() - operationStart) * 10) / 10;
                     const logTimings = totalMs >= 1_000 ? log.info.bind(log) : log.debug.bind(log);
@@ -346,8 +346,8 @@ async function runNativeWorkingCopyCommand(
                         validation,
                         nativeMutationPostconditionsVerified: true,
                         stagedOutput,
-                        ...(identityBindings === undefined ? {} : {identityBindings}),
-                        ...(annotationDeleteEffects === undefined ? {} : {annotationDeleteEffects}),
+                        ...(identityBindings === undefined ? {} : { identityBindings }),
+                        ...(annotationDeleteEffects === undefined ? {} : { annotationDeleteEffects }),
                     };
                 }
             } catch (error) {
@@ -396,7 +396,7 @@ export async function handleCommitStagedPdfNativeMutations(
                 const saved = toDocumentSaveResult(
                     entry,
                     await saveOpenDocument(entry, expectedDocumentRevisionToken, {
-                        commit: {kind: 'extend'},
+                        commit: { kind: 'extend' },
                     }),
                     createNativeValidationResult(),
                 );
@@ -404,15 +404,15 @@ export async function handleCommitStagedPdfNativeMutations(
                     return {
                         applied: true,
                         validation: createNativeValidationResult(),
-                        ...(saved.documentRevision ? {documentRevision: saved.documentRevision} : {}),
-                        ...(revisionOptions?.identityBindings === undefined ? {} : {identityBindings: revisionOptions.identityBindings}),
+                        ...(saved.documentRevision ? { documentRevision: saved.documentRevision } : {}),
+                        ...(revisionOptions?.identityBindings === undefined ? {} : { identityBindings: revisionOptions.identityBindings }),
                     };
                 }
                 return {
                     ...createNotAppliedResult(),
                     reason: 'original-changed',
-                    ...(saved.keptFilePath === undefined ? {} : {keptFilePath: saved.keptFilePath}),
-                    ...(saved.externalWriteCommitted === undefined ? {} : {externalWriteCommitted: saved.externalWriteCommitted}),
+                    ...(saved.keptFilePath === undefined ? {} : { keptFilePath: saved.keptFilePath }),
+                    ...(saved.externalWriteCommitted === undefined ? {} : { externalWriteCommitted: saved.externalWriteCommitted }),
                 };
             },
             {
@@ -436,7 +436,7 @@ export async function handleCommitStagedPdfNativeMutations(
         throw await explainWriteRefusal(error, entry.originalPath ?? '');
     } finally {
         releaseManagedTempFileHandle(context, stagedOutput.leaseId);
-        log.debug('Native staged mutation commit timings', {totalMs: Math.round((performance.now() - operationStart) * 10) / 10});
+        log.debug('Native staged mutation commit timings', { totalMs: Math.round((performance.now() - operationStart) * 10) / 10 });
     }
 }
 

@@ -1,14 +1,14 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
 import {
     resolvePdfNavigationAnchor,
     resolveTextAnchorRect,
     type IResolvedPdfNavigationTarget,
 } from '@app/modules/pdf-viewer/runtime/viewport/pdfNavigationRequestResolver';
-import type {IPdfSemanticAnchor, IPdfViewportGeometry} from '@app/modules/document-viewer/public';
-import type {IPdfViewportIntent} from '@app/modules/pdf-viewer/runtime/viewport/createViewportAuthority';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
+import type { IPdfSemanticAnchor, IPdfViewportGeometry } from '@app/modules/document-viewer/public';
+import type { IPdfViewportIntent } from '@app/modules/pdf-viewer/runtime/viewport/createViewportAuthority';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 
 interface IPdfViewportCommit {
     anchor: IPdfSemanticAnchor;

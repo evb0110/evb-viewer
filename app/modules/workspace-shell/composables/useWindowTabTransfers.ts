@@ -1,30 +1,30 @@
-import type {IDocumentOperationOwnership} from '@app/types/documentOperationKind';
-import type {Ref} from 'vue';
+import type { IDocumentOperationOwnership } from '@app/types/documentOperationKind';
+import type { Ref } from 'vue';
 import type {
     IWindowTabTransferSessionState,
     IWindowTabIncomingTransfer,
     TSplitPayload,
     TWindowTabTransferTarget,
 } from '@contracts/windowTabs';
-import type {TEditorLayoutNode} from '@contracts/editorPanes';
-import type {ITab} from '@app/types/tabs';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {collectMergeTabOrder} from '@app/modules/workspace-shell/window-tabs/collectMergeTabOrder';
-import {shouldCloseSourceWindowAfterTransfer} from '@app/modules/workspace-shell/window-tabs/shouldCloseSourceWindowAfterTransfer';
-import {cleanupSplitPayloadSnapshot} from '@app/modules/workspace-shell/splits/cleanupSplitPayloadSnapshot';
-import {getWindowTabsCapability} from '@app/utils/platformWindowTabs';
-import {getErrorMessage} from '@app/utils/error';
-import {withTimeout} from 'es-toolkit/promise';
-import {createDocumentSessionTransferState} from '@app/modules/workspace-shell/document-sessions/createDocumentSessionTransferState';
+import type { TEditorLayoutNode } from '@contracts/editorPanes';
+import type { ITab } from '@app/types/tabs';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { collectMergeTabOrder } from '@app/modules/workspace-shell/window-tabs/collectMergeTabOrder';
+import { shouldCloseSourceWindowAfterTransfer } from '@app/modules/workspace-shell/window-tabs/shouldCloseSourceWindowAfterTransfer';
+import { cleanupSplitPayloadSnapshot } from '@app/modules/workspace-shell/splits/cleanupSplitPayloadSnapshot';
+import { getWindowTabsCapability } from '@app/utils/platformWindowTabs';
+import { getErrorMessage } from '@app/utils/error';
+import { withTimeout } from 'es-toolkit/promise';
+import { createDocumentSessionTransferState } from '@app/modules/workspace-shell/document-sessions/createDocumentSessionTransferState';
 import {
     describeTabDocument,
     identityHasDocument,
     snapshotOccupiesTab,
     type IWorkspaceDocumentController,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import type {TWorkspaceCommandTarget} from '@app/modules/workspace-shell/document-sessions/workspaceCommandTarget';
-import type {TWorkspaceDocumentSessions} from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
-import {rememberReadingView} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
+import type { TWorkspaceCommandTarget } from '@app/modules/workspace-shell/document-sessions/workspaceCommandTarget';
+import type { TWorkspaceDocumentSessions } from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
+import { rememberReadingView } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 
 interface IPaneLike {
     paneId: string;
@@ -66,7 +66,7 @@ interface IUseWindowTabTransfersOptions {
     panes: Ref<IPaneLike[]>;
     tabs: Ref<ITab[]>;
     layout: Ref<TEditorLayoutNode | null>;
-    createTab: (options: {paneId?: string; activate?: boolean}) => ITab;
+    createTab: (options: { paneId?: string; activate?: boolean }) => ITab;
     getPaneById: (paneId: string | null | undefined) => IPaneLike | null;
     getTabById: (tabId: string | null | undefined) => ITab | null;
     getPaneByTabId: (tabId: string) => IPaneLike | null;
@@ -87,7 +87,7 @@ interface IUseWindowTabTransfersOptions {
 const DEFAULT_CAPTURE_TIMEOUT_MS = 4000;
 
 export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
 
     function getDocumentSession(tabId: string | null | undefined) {
         return options.documentSessions.getSession(tabId);
@@ -159,7 +159,7 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
         return getWindowTabsCapability().transferAck({
             transferId,
             success,
-            ...(error ? {error} : {}),
+            ...(error ? { error } : {}),
         });
     }
 
@@ -167,7 +167,7 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
         return options.getPaneById(options.activePaneId.value) ?? options.panes.value[0] ?? null;
     }
 
-    function removeCreatedTransferTab(targetTab: {tabId: string; created: boolean}) {
+    function removeCreatedTransferTab(targetTab: { tabId: string; created: boolean }) {
         if (targetTab.created) {
             options.removeTabFromState(targetTab.tabId);
         }
@@ -257,7 +257,7 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
             return;
         }
         if (closeRestoredWorkspace && tabHoldsDocument(target.tab.tabId)) {
-            await getDocumentSession(target.tab.tabId)?.close(ownership ? {ownership} : {});
+            await getDocumentSession(target.tab.tabId)?.close(ownership ? { ownership } : {});
         }
 
         if (target.tab.created) {
@@ -267,7 +267,7 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
                 await cleanupSplitPayloadSnapshot(payload, {
                     logSection: 'tabs',
                     context: 'rollback-created-incoming-transfer-tab',
-                    metadata: {tabId: target.tab.tabId},
+                    metadata: { tabId: target.tab.tabId },
                 });
             }
             return;
@@ -281,7 +281,7 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
             await cleanupSplitPayloadSnapshot(payload, {
                 logSection: 'tabs',
                 context: 'rollback-incoming-transfer-tab',
-                metadata: {tabId: target.tab.tabId},
+                metadata: { tabId: target.tab.tabId },
             });
         }
     }
@@ -327,7 +327,7 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
                 await cleanupSplitPayloadSnapshot(payload, {
                     logSection: 'tabs',
                     context: 'capture-workspace-payload-stale-session',
-                    metadata: {tabId},
+                    metadata: { tabId },
                 });
                 return null;
             }
@@ -366,7 +366,7 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
                         await cleanupSplitPayloadSnapshot(lateResult.payload, {
                             logSection: 'tabs',
                             context: 'capture-workspace-payload-late-result',
-                            metadata: {tabId},
+                            metadata: { tabId },
                         });
                     }
                 })
@@ -378,7 +378,7 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
                     tabId,
                     error,
                 },
-                {code: 'RENDERER_TAB_TRANSFER_OPERATION_FAILED'},
+                { code: 'RENDERER_TAB_TRANSFER_OPERATION_FAILED' },
             );
             return null;
         }
@@ -438,7 +438,7 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
                     payloadKind: payload.kind,
                     error,
                 },
-                {code: 'RENDERER_TAB_TRANSFER_OPERATION_FAILED'},
+                { code: 'RENDERER_TAB_TRANSFER_OPERATION_FAILED' },
             );
             return null;
         }
@@ -449,7 +449,7 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
             return null;
         }
         if (payload.kind === 'empty') {
-            BrowserLogger.warn('tabs', 'Rejected empty split payload for workspace restore', {tabId});
+            BrowserLogger.warn('tabs', 'Rejected empty split payload for workspace restore', { tabId });
             return null;
         }
 
@@ -463,7 +463,7 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
                 await cleanupSplitPayloadSnapshot(payload, {
                     logSection: 'tabs',
                     context: 'restore-workspace-payload',
-                    metadata: {tabId},
+                    metadata: { tabId },
                 });
             }
             options.workspaceRestoreTracker.finish(tabId);
@@ -512,7 +512,7 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
                             tabId,
                             error,
                         },
-                        {code: 'RENDERER_TAB_TRANSFER_OPERATION_FAILED'},
+                        { code: 'RENDERER_TAB_TRANSFER_OPERATION_FAILED' },
                     );
                     return 'failed';
                 }
@@ -529,7 +529,7 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
         ownership: IDocumentOperationOwnership,
         onSelectionHandoff: () => void,
     ): Promise<TSourceTransferOutcome> {
-        const {tabId, payload, commandTarget, mutationFrontier} = item;
+        const { tabId, payload, commandTarget, mutationFrontier } = item;
         const session = getDocumentSession(tabId);
         let sourcePane = options.getPaneByTabId(tabId);
         let transferId: string | null = null;
@@ -542,7 +542,7 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
                 target,
                 tab: describeTabDocument(session.snapshot.value),
                 payload,
-                ...(item.session === null ? {} : {session: item.session}),
+                ...(item.session === null ? {} : { session: item.session }),
             });
             if (!transfer.success) {
                 throw new Error(transfer.error ?? t('tabs.transferErrors.restoreFailed'));
@@ -617,7 +617,7 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
                 await cleanupSplitPayloadSnapshot(payload, {
                     logSection: 'tabs',
                     context: 'transfer-rolled-back',
-                    metadata: {tabId},
+                    metadata: { tabId },
                 });
             }
         }
@@ -679,7 +679,7 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
         if (!resolvedTabId) {
             return;
         }
-        await transferTabToTarget(resolvedTabId, {kind: 'new-window'});
+        await transferTabToTarget(resolvedTabId, { kind: 'new-window' });
     }
 
     async function moveTabToWindow(targetWindowId: number, tabId?: string) {
@@ -745,7 +745,7 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
                     transferId: transfer.transferId,
                     error,
                 },
-                {code: 'RENDERER_TAB_TRANSFER_OPERATION_FAILED'},
+                { code: 'RENDERER_TAB_TRANSFER_OPERATION_FAILED' },
             );
 
             if (transferCommitted) {

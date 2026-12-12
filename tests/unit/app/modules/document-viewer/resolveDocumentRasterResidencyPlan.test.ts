@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {resolveDocumentRasterResidencyPlan} from '@app/modules/document-viewer/rendering/resolveDocumentRasterResidencyPlan';
+import { describe, expect, it } from 'vitest';
+import { resolveDocumentRasterResidencyPlan } from '@app/modules/document-viewer/rendering/resolveDocumentRasterResidencyPlan';
 
 describe('document raster residency planning', () => {
     it('admits nearest mounted surfaces under one aggregate budget', () => {

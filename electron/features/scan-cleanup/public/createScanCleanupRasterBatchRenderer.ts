@@ -1,17 +1,17 @@
-import {dirname} from 'node:path';
-import {rm} from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { rm } from 'node:fs/promises';
 import {
     chainJobBrokerRunContext,
     mergeTerminationProofSinks,
     type IJobBrokerRunContext,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
-import {getErrorMessage} from '@electron/utils/error';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import type {TScanCleanupOpenFile} from '@evb/scan-cleanup/core/rasterLayerDimensions';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@evb/scan-cleanup/core/pageBatches';
-import {readAvailableScratchBytes} from '@evb/scan-cleanup/core/resolveRasterHandoff';
-import {ScanCleanupInsufficientScratchError} from '@evb/scan-cleanup/core/errors';
+import { getErrorMessage } from '@electron/utils/error';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import type { TScanCleanupOpenFile } from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@evb/scan-cleanup/core/pageBatches';
+import { readAvailableScratchBytes } from '@evb/scan-cleanup/core/resolveRasterHandoff';
+import { ScanCleanupInsufficientScratchError } from '@evb/scan-cleanup/core/errors';
 import {
     SCAN_CLEANUP_BATCH_MAX_RETAINED_P6_BYTES,
     normalizeScanCleanupUserUnit,
@@ -78,7 +78,7 @@ export interface IScanCleanupRasterBatchFileSystem {
     open: TScanCleanupOpenFile;
     readdir: (
         path: string,
-        options: {withFileTypes: true},
+        options: { withFileTypes: true },
     ) => Promise<
         ReadonlyArray<{
             isFile: () => boolean;
@@ -192,7 +192,7 @@ function unscaleBatchDpi(dpi: number, userUnit: number): number {
 export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCleanupHostRasterBatchOptions = {}) {
     const removeFile =
         options.fileSystem?.rm ??
-        ((path: string, opts: {force: boolean; recursive: boolean}) =>
+        ((path: string, opts: { force: boolean; recursive: boolean }) =>
             rm(path, {
                 force: opts.force,
                 recursive: opts.recursive,
@@ -259,13 +259,13 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
             input.targets.length > 1
         ) {
             const poolModule = await import('@electron/features/scan-cleanup/scanCleanupSharedHostJobPool');
-            ownedBatchHostPool = poolModule.createScanCleanupSharedHostJobPool({signal: input.signal});
+            ownedBatchHostPool = poolModule.createScanCleanupSharedHostJobPool({ signal: input.signal });
         }
 
         const rollbackPublished = () =>
             Promise.all(
                 publishedPaths.map((path) =>
-                    removeFile(path, {force: true, recursive: false}).catch((removeError: unknown) => {
+                    removeFile(path, { force: true, recursive: false }).catch((removeError: unknown) => {
                         input.log('warn', `Scan cleanup could not remove a raster of a failed batch: ${getErrorMessage(removeError)}`);
                     }),
                 ),
@@ -332,29 +332,29 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
                     rendered = await renderHostPage(
                         {
                             sourcePdfPath: input.sourcePdfPath,
-                            ...(effectiveSourceRevision === undefined ? {} : {sourceRevision: effectiveSourceRevision}),
-                            ...(effectiveSourceWitness === undefined ? {} : {sourceWitness: effectiveSourceWitness}),
+                            ...(effectiveSourceRevision === undefined ? {} : { sourceRevision: effectiveSourceRevision }),
+                            ...(effectiveSourceWitness === undefined ? {} : { sourceWitness: effectiveSourceWitness }),
                             pageNumber: target.pageNumber,
                             outputPath: target.outputPath,
                             format: targetFormat,
                             physicalDpi,
                             renderBox: effectiveRenderBox,
-                            ...(pageGeometry === undefined ? {} : {pageGeometry}),
-                            ...(input.crop !== undefined && !isDerivedMediaSliceFromDetection ? {roi: input.crop} : {}),
+                            ...(pageGeometry === undefined ? {} : { pageGeometry }),
+                            ...(input.crop !== undefined && !isDerivedMediaSliceFromDetection ? { roi: input.crop } : {}),
                             limits: target.limits,
-                            ...(input.limitPreset === undefined ? {} : {limitPreset: input.limitPreset}),
+                            ...(input.limitPreset === undefined ? {} : { limitPreset: input.limitPreset }),
                             whiteRgb: [255, 255, 255],
                             annotations: effectiveAnnotations,
                             deadlineMs: pageTimeoutMs,
                             signal: pageSignal,
                             log: input.log,
-                            ...(directProofSink === undefined ? {} : {onTerminationProof: directProofSink}),
+                            ...(directProofSink === undefined ? {} : { onTerminationProof: directProofSink }),
                         },
                         {
                             ...options.hostOptions,
-                            ...(ownedBatchHostPool === undefined ? {} : {openRasterJob: ownedBatchHostPool.openRasterJob}),
-                            ...(scopedBrokerRun === undefined ? {} : {brokerRun: scopedBrokerRun}),
-                            ...(directProofSink === undefined ? {} : {onTerminationProof: directProofSink}),
+                            ...(ownedBatchHostPool === undefined ? {} : { openRasterJob: ownedBatchHostPool.openRasterJob }),
+                            ...(scopedBrokerRun === undefined ? {} : { brokerRun: scopedBrokerRun }),
+                            ...(directProofSink === undefined ? {} : { onTerminationProof: directProofSink }),
                         },
                     );
                 } finally {
@@ -374,13 +374,13 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
                 options.onPageRenderedReceipt?.({
                     outputPath: target.outputPath,
                     sourcePdfPath: input.sourcePdfPath,
-                    ...(effectiveSourceRevision === undefined ? {} : {sourceRevision: effectiveSourceRevision}),
-                    ...(effectiveSourceWitness === undefined ? {} : {sourceWitness: effectiveSourceWitness}),
+                    ...(effectiveSourceRevision === undefined ? {} : { sourceRevision: effectiveSourceRevision }),
+                    ...(effectiveSourceWitness === undefined ? {} : { sourceWitness: effectiveSourceWitness }),
                     pageNumber: target.pageNumber,
                     backend: rendered.backend,
                     grid: rendered.grid,
                     box: rendered.box,
-                    ...(rendered.roi === undefined ? {} : {roi: rendered.roi}),
+                    ...(rendered.roi === undefined ? {} : { roi: rendered.roi }),
                     rotation: rendered.rotation,
                     userUnit: rendered.userUnit,
                     physicalDpi: rendered.physicalDpi,

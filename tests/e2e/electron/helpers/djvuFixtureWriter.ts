@@ -1,4 +1,4 @@
-import {readFileSync, writeFileSync} from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 interface IDjvuFixtureTextZone {
     type: 'page' | 'column' | 'region' | 'paragraph' | 'line' | 'word' | 'char';
@@ -59,7 +59,7 @@ interface IPreparedZone {
 function buildZoneTextAndOffsets(
     zone: IDjvuFixtureTextZone,
     utf8Chunks: Buffer[],
-    cursor: {bytes: number},
+    cursor: { bytes: number },
     trailingSeparator = '',
 ): IPreparedZone {
     const start = cursor.bytes;
@@ -140,7 +140,7 @@ function encodeZoneBinary(zone: IPreparedZone, parent: IPreparedZone | null, pre
 /** Encode a DjVu `TXTa` chunk (8-byte IFF header + uncompressed DjVuText payload, even-padded). */
 function encodeDjvuTxtaChunk(root: IDjvuFixtureTextZone): Buffer {
     const utf8Chunks: Buffer[] = [];
-    const cursor = {bytes: 0};
+    const cursor = { bytes: 0 };
     const prepared = buildZoneTextAndOffsets(root, utf8Chunks, cursor);
     const textBuf = Buffer.concat(utf8Chunks);
 

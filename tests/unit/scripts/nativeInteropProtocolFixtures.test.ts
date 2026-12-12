@@ -1,9 +1,9 @@
-import {readFile} from 'node:fs/promises';
-import {resolve} from 'node:path';
-import {describe, expect, it} from 'vitest';
-import {normalizePdfNativeMutationSet} from '@pdf-core';
-import {PDF_ANNOTATION_PARSE_MAX_ENTRIES, PDF_ANNOTATION_PARSE_MAX_LINE_BYTES} from '@contracts/pdfAnnotationParseTypes';
-import {PDF_ANNOTATION_PARSE_ENTRY_SCHEMA, PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA} from '@contracts/pdfAnnotationParseSchemas';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { normalizePdfNativeMutationSet } from '@pdf-core';
+import { PDF_ANNOTATION_PARSE_MAX_ENTRIES, PDF_ANNOTATION_PARSE_MAX_LINE_BYTES } from '@contracts/pdfAnnotationParseTypes';
+import { PDF_ANNOTATION_PARSE_ENTRY_SCHEMA, PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA } from '@contracts/pdfAnnotationParseSchemas';
 import * as v from 'valibot';
 
 // The fixture is the sidecar's header line merged with its first chunk.
@@ -50,7 +50,7 @@ describe('native interop golden protocol fixtures', () => {
         const normalized = normalizePdfNativeMutationSet(
             {
                 ...sidecarFixture,
-                placedImages: sidecarFixture.placedImages.map(({bytesPath: _bytesPath, ...image}) => ({
+                placedImages: sidecarFixture.placedImages.map(({ bytesPath: _bytesPath, ...image }) => ({
                     ...image,
                     source: {
                         path: String(_bytesPath),
@@ -62,7 +62,7 @@ describe('native interop golden protocol fixtures', () => {
                 })),
             },
             'golden fixture',
-            {errorKind: 'error'},
+            { errorKind: 'error' },
         );
 
         expect(normalized.placedImages).toHaveLength(1);
@@ -76,7 +76,7 @@ describe('native interop golden protocol fixtures', () => {
     it('keeps the TS parse guards aligned with the Rust sidecar fixture', async () => {
         const fixturePath = resolve(process.cwd(), 'native/protocol-fixtures/pdf-page-ops-parse-annotations.json');
         const source = await readFile(fixturePath, 'utf8');
-        const fixture = v.parse(annotationParseFixtureSchema, JSON.parse(source) as unknown, {abortEarly: true});
+        const fixture = v.parse(annotationParseFixtureSchema, JSON.parse(source) as unknown, { abortEarly: true });
 
         expect(fixture.format).toBe('evb-pdf-annotation-parse');
         expect(fixture.schemaVersion).toBe(1);
@@ -141,11 +141,11 @@ describe('native interop golden protocol fixtures', () => {
 
         const withUnknownField = JSON.parse(source) as Record<string, unknown>;
         withUnknownField.unexpected = true;
-        expect(() => v.parse(annotationParseFixtureSchema, withUnknownField, {abortEarly: true})).toThrow(/unsupported field/iu);
+        expect(() => v.parse(annotationParseFixtureSchema, withUnknownField, { abortEarly: true })).toThrow(/unsupported field/iu);
 
         const oversizedChunk = JSON.parse(source) as Record<string, unknown>;
         oversizedChunk.chunkBytes = PDF_ANNOTATION_PARSE_MAX_LINE_BYTES + 1;
-        const oversized = v.safeParse(annotationParseFixtureSchema, oversizedChunk, {abortEarly: true});
+        const oversized = v.safeParse(annotationParseFixtureSchema, oversizedChunk, { abortEarly: true });
         expect(oversized.success ? 'accepted' : v.summarize(oversized.issues)).toMatch(/chunkBytes/u);
     });
 });

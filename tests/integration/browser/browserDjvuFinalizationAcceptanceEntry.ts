@@ -1,14 +1,14 @@
 // fallow-ignore-file unused-file -- bundled by browserDjvuFinalizationAcceptance.test.ts for Chromium.
 
-import {PDFDocument, rgb} from 'pdf-lib';
-import {browserDjvuCapability} from '@app/platform/browser-api/browserDjvuCapability';
-import {browserDurableDjvuJobs} from '@app/platform/browser-api/browserDurableDjvuJobs';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import type {IDjvuConvertResult, IDjvuOpenResult} from '@contracts/electronApiDjvu';
-import {requireRequestId} from '@contracts/shared';
-import {runBrowserDjvuConversion} from '@app/platform/browser-api/browserDjvuConversionPipeline';
-import {createBrowserImageExportCapability} from '@app/platform/browser-api/createBrowserImageExportCapability';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { PDFDocument, rgb } from 'pdf-lib';
+import { browserDjvuCapability } from '@app/platform/browser-api/browserDjvuCapability';
+import { browserDurableDjvuJobs } from '@app/platform/browser-api/browserDurableDjvuJobs';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import type { IDjvuConvertResult, IDjvuOpenResult } from '@contracts/electronApiDjvu';
+import { requireRequestId } from '@contracts/shared';
+import { runBrowserDjvuConversion } from '@app/platform/browser-api/browserDjvuConversionPipeline';
+import { createBrowserImageExportCapability } from '@app/platform/browser-api/createBrowserImageExportCapability';
+import { requirePageNumber } from '@contracts/pageNumbers';
 
 async function runBrowserDjvuFinalizationAcceptance() {
     const fixtureResponse = await fetch('/fixtures/bitonal-faint-pencil.djvu');
@@ -132,16 +132,16 @@ async function installDirectDjvuJpegAcceptance() {
                 const result = await runBrowserDjvuConversion(
                     source,
                     output,
-                    {pdfStrategy: 'direct', preserveBookmarks: false, subsample: 2},
+                    { pdfStrategy: 'direct', preserveBookmarks: false, subsample: 2 },
                     [2, 1],
                 );
                 if (!result.success || !result.pdfPath) {
                     throw new Error(result.error ?? 'Direct DjVu export did not produce a PDF');
                 }
                 const bytes = await browserDocumentStore.read(result.pdfPath);
-                Reflect.set(globalThis, '__evbDirectDjvuJpegResult', {pdf: encodeBase64(bytes)});
+                Reflect.set(globalThis, '__evbDirectDjvuJpegResult', { pdf: encodeBase64(bytes) });
             } catch (error) {
-                Reflect.set(globalThis, '__evbDirectDjvuJpegResult', {error: String(error)});
+                Reflect.set(globalThis, '__evbDirectDjvuJpegResult', { error: String(error) });
             } finally {
                 await browserDocumentStore.remove(output);
                 await browserDocumentStore.remove(source);
@@ -208,7 +208,7 @@ async function readDirectoryImages(directory: FileSystemDirectoryHandle) {
 async function installFolderFailureAcceptance(mode: string) {
     const source = await stagePdfFixture(2);
     const root = await navigator.storage.getDirectory();
-    const directory = await root.getDirectoryHandle(`failed-${crypto.randomUUID()}`, {create: true});
+    const directory = await root.getDirectoryHandle(`failed-${crypto.randomUUID()}`, { create: true });
     Reflect.set(window, 'showDirectoryPicker', async () => directory);
     const failedImages = Promise.withResolvers<Awaited<ReturnType<typeof readDirectoryImages>>>();
     Reflect.set(globalThis, '__evbReadFailedFolderImages', () => failedImages.promise);
@@ -237,7 +237,7 @@ async function installFolderFailureAcceptance(mode: string) {
         // it inside abort() can race Chromium releasing the writer's lock.
         if (mode === 'replaced') {
             await directory.removeEntry(this.name);
-            const replacement = await directory.getFileHandle(this.name, {create: true});
+            const replacement = await directory.getFileHandle(this.name, { create: true });
             const out = await createWritable.call(replacement);
             await out.write('external revision');
             await out.close();
@@ -280,7 +280,7 @@ async function installFolderFailureAcceptance(mode: string) {
         FileSystemFileHandle.prototype.getFile = async function () {
             const file = await getFile.call(this);
             if (this.name === 'document-pages-002.jpg' && ++reads > 1) {
-                return new File([], file.name, {lastModified: file.lastModified + 1});
+                return new File([], file.name, { lastModified: file.lastModified + 1 });
             }
             return file;
         };
@@ -339,7 +339,7 @@ async function installFolderFailureAcceptance(mode: string) {
             document.querySelector('#folder-failure-result')!.textContent = JSON.stringify(result);
             await browserDocumentStore.remove(source);
         },
-        {once: true},
+        { once: true },
     );
 }
 Reflect.set(globalThis, '__evbInstallFolderFailureAcceptance', installFolderFailureAcceptance);
@@ -350,11 +350,11 @@ Reflect.set(globalThis, '__evbInstallFolderFailureAcceptance', installFolderFail
 async function installConcurrentFolderAcceptance() {
     const source = await stagePdfFixture(2);
     const working = await browserDocumentStore.cloneAsWorkingCopy(source);
-    const {createBrowserDocumentsFileCapability} = await import('@app/platform/browser-api/createBrowserDocumentsFileCapability');
+    const { createBrowserDocumentsFileCapability } = await import('@app/platform/browser-api/createBrowserDocumentsFileCapability');
     const root = await navigator.storage.getDirectory();
-    const saveHandle = await root.getFileHandle(`concurrent-save-${crypto.randomUUID()}.pdf`, {create: true});
+    const saveHandle = await root.getFileHandle(`concurrent-save-${crypto.randomUUID()}.pdf`, { create: true });
     Reflect.set(window, 'showSaveFilePicker', async () => saveHandle);
-    const directory = await root.getDirectoryHandle(`concurrent-${crypto.randomUUID()}`, {create: true});
+    const directory = await root.getDirectoryHandle(`concurrent-${crypto.randomUUID()}`, { create: true });
     Reflect.set(window, 'showDirectoryPicker', async () => directory);
     const vacancyReached = Promise.withResolvers<undefined>();
     const vacanciesReleased = Promise.withResolvers<undefined>();
@@ -428,7 +428,7 @@ async function installConcurrentFolderAcceptance() {
                 const first = capability.exportPdfToImages(source, pages, requireRequestId('concurrent-first'), 'pdf');
                 await vacancyReached.promise;
                 const revision = await browserDocumentStore.getDocumentRevision(working);
-                await createBrowserDocumentsFileCapability({clearSearchCaches: () => {}}).savePdfAs(working, undefined, {
+                await createBrowserDocumentsFileCapability({ clearSearchCaches: () => {} }).savePdfAs(working, undefined, {
                     expectedDocumentRevisionToken: revision.token,
                 });
                 const savedPages = (await PDFDocument.load(await (await saveHandle.getFile()).arrayBuffer())).getPageCount();
@@ -450,7 +450,7 @@ async function installConcurrentFolderAcceptance() {
                 await root.removeEntry(saveHandle.name);
             }
         },
-        {once: true},
+        { once: true },
     );
 }
 Reflect.set(globalThis, '__evbInstallConcurrentFolderAcceptance', installConcurrentFolderAcceptance);

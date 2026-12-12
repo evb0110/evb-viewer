@@ -2,19 +2,19 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, createApp, defineComponent, h, nextTick, ref} from 'vue';
-import type {IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate} from '@app/types/pdfImagePlacement';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, createApp, defineComponent, h, nextTick, ref } from 'vue';
+import type { IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate } from '@app/types/pdfImagePlacement';
 import PdfImagePlacementOverlay from '@app/modules/pdf-viewer/components/PdfImagePlacementOverlay.vue';
 import {
     annotationEditorSurfaceKey,
     type IAnnotationEditorSurface,
 } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import {cast} from '@tests/helpers/cast';
+import { cast } from '@tests/helpers/cast';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 const placement: IPdfImagePlacementDraft = {
@@ -76,7 +76,7 @@ function mountOverlay(busy = false, echoRectangleUpdates = false, active?: boole
         }),
     );
     if (active !== undefined) {
-        app.provide(annotationEditorSurfaceKey, cast<IAnnotationEditorSurface>({isActive: computed(() => active)}));
+        app.provide(annotationEditorSurfaceKey, cast<IAnnotationEditorSurface>({ isActive: computed(() => active) }));
     }
     app.mount(host);
 
@@ -213,7 +213,7 @@ describe('PdfImagePlacementOverlay', () => {
     });
 
     it('continues a drag when the parent echoes each rectangle update through props', async () => {
-        const {host, updates, currentPlacement} = mountOverlay(false, true);
+        const { host, updates, currentPlacement } = mountOverlay(false, true);
         const frame = host.querySelector<HTMLElement>('.pdf-image-placement')!;
         vi.spyOn(frame.parentElement!, 'getBoundingClientRect').mockReturnValue({
             left: 0,
@@ -271,11 +271,11 @@ describe('PdfImagePlacementOverlay', () => {
             document.body.append(viewer);
             try {
                 Object.defineProperties(viewer, {
-                    clientWidth: {value: 800},
-                    clientHeight: {value: 600},
+                    clientWidth: { value: 800 },
+                    clientHeight: { value: 600 },
                 });
                 stubRect(viewer, 0, 0, 815, 600);
-                const {host} = mountOverlay(false, false, undefined, viewer);
+                const { host } = mountOverlay(false, false, undefined, viewer);
                 await nextTick();
                 const frame = host.querySelector<HTMLElement>('.pdf-image-placement')!;
                 // The theme's 0.6rem gap, resolved here because this DOM loads no stylesheet.
@@ -285,8 +285,8 @@ describe('PdfImagePlacementOverlay', () => {
                 stubRect(host.querySelector('.pdf-image-placement__rotate-handle')!, 731, 473, 18, 18);
                 const controls = host.querySelector<HTMLElement>('.pdf-image-placement__controls')!;
                 Object.defineProperties(controls, {
-                    offsetWidth: {value: 220},
-                    offsetHeight: {value: 34},
+                    offsetWidth: { value: 220 },
+                    offsetHeight: { value: 34 },
                 });
 
                 viewer.dispatchEvent(new Event('scroll'));
@@ -354,11 +354,11 @@ describe('PdfImagePlacementOverlay', () => {
     });
 
     it('repositions the Apply bar when page zoom resizes the placement frame without changing viewer size or scroll (UI-20)', async () => {
-        const observers: Array<{callback: ResizeObserverCallback; targets: Set<Element>}> = [];
+        const observers: Array<{ callback: ResizeObserverCallback; targets: Set<Element> }> = [];
         class FakeResizeObserver {
-            private readonly record: {callback: ResizeObserverCallback; targets: Set<Element>};
+            private readonly record: { callback: ResizeObserverCallback; targets: Set<Element> };
             constructor(callback: ResizeObserverCallback) {
-                this.record = {callback, targets: new Set()};
+                this.record = { callback, targets: new Set() };
                 observers.push(this.record);
             }
             observe(target: Element) {
@@ -381,10 +381,10 @@ describe('PdfImagePlacementOverlay', () => {
             const viewerRect = new DOMRect(0, 0, 500, 400);
             vi.spyOn(viewer, 'getBoundingClientRect').mockReturnValue(viewerRect);
             Object.defineProperties(viewer, {
-                clientLeft: {configurable: true, value: 0},
-                clientTop: {configurable: true, value: 0},
-                clientWidth: {configurable: true, value: 500},
-                clientHeight: {configurable: true, value: 400},
+                clientLeft: { configurable: true, value: 0 },
+                clientTop: { configurable: true, value: 0 },
+                clientWidth: { configurable: true, value: 500 },
+                clientHeight: { configurable: true, value: 400 },
             });
 
             const overlay = mountOverlay(false, false, true, viewer);
@@ -399,8 +399,8 @@ describe('PdfImagePlacementOverlay', () => {
                 () => new DOMRect(frameRect.left + frameRect.width / 2 - 8, frameRect.top - 24, 16, 16),
             );
             Object.defineProperties(controls, {
-                offsetWidth: {configurable: true, value: 160},
-                offsetHeight: {configurable: true, value: 36},
+                offsetWidth: { configurable: true, value: 160 },
+                offsetHeight: { configurable: true, value: 36 },
             });
 
             await nextTick();

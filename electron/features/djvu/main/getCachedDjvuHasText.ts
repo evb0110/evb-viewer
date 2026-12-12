@@ -1,9 +1,9 @@
-import {stat} from 'node:fs/promises';
-import {resolve} from 'node:path';
+import { stat } from 'node:fs/promises';
+import { resolve } from 'node:path';
 
-import {detectDjvuHasText} from '@electron/features/djvu/main/textSearch';
-import type {TTerminationProofSink} from '@electron/resources/jobBroker';
-import {abortErrorFromSignal, createAbortError} from '@electron/utils/abort';
+import { detectDjvuHasText } from '@electron/features/djvu/main/textSearch';
+import type { TTerminationProofSink } from '@electron/resources/jobBroker';
+import { abortErrorFromSignal, createAbortError } from '@electron/utils/abort';
 
 interface ITextCapabilityCacheEntry {
     fingerprint: string;
@@ -25,7 +25,7 @@ const cachedCapabilitiesByPath = new Map<string, ITextCapabilityCacheEntry>();
 const inFlightTasksByFingerprint = new Map<string, ITextCapabilityTask>();
 
 async function getFileFingerprint(filePath: string) {
-    const fileStat = await stat(filePath, {bigint: true});
+    const fileStat = await stat(filePath, { bigint: true });
     return [fileStat.dev, fileStat.ino, fileStat.size, fileStat.mtimeNs, fileStat.ctimeNs].join(':');
 }
 
@@ -77,12 +77,12 @@ function addTerminationProofSink(task: ITextCapabilityTask, sink: TTerminationPr
 
 function reportTerminationProof(task: ITextCapabilityTask, proof: Promise<boolean>) {
     task.proofs.push(proof);
-    let failure: {error: unknown} | undefined;
+    let failure: { error: unknown } | undefined;
     for (const sink of task.proofSinks) {
         try {
             sink(proof);
         } catch (error) {
-            failure ??= {error};
+            failure ??= { error };
         }
     }
     if (failure !== undefined) {
@@ -94,7 +94,7 @@ function createTextCapabilityTask(
     normalizedPath: string,
     fingerprint: string,
     taskKey: string,
-    options: {memoryAdmissionTimeoutMs: number | null},
+    options: { memoryAdmissionTimeoutMs: number | null },
 ) {
     const abortController = new AbortController();
     const task: ITextCapabilityTask = {
@@ -150,7 +150,7 @@ async function consumeTextCapabilityTask(task: ITextCapabilityTask, signal?: Abo
     const abortPromise = signal
         ? new Promise<never>((_resolve, reject) => {
               handleAbort = () => reject(abortErrorFromSignal(signal));
-              signal.addEventListener('abort', handleAbort, {once: true});
+              signal.addEventListener('abort', handleAbort, { once: true });
           })
         : null;
     try {
@@ -176,7 +176,7 @@ export async function getCachedDjvuHasText(
     filePath: string,
     signal: AbortSignal | undefined,
     onTerminationProof: TTerminationProofSink | undefined,
-    options: {memoryAdmissionTimeoutMs: number | null},
+    options: { memoryAdmissionTimeoutMs: number | null },
 ) {
     if (signal?.aborted) {
         throw abortErrorFromSignal(signal);

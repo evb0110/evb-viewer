@@ -3,11 +3,11 @@
 </template>
 
 <script setup lang="ts">
-import {Lexer, type Token, type Tokens} from 'marked';
-import {decodeHTMLStrict} from 'entities';
-import type {VNodeChild} from 'vue';
+import { Lexer, type Token, type Tokens } from 'marked';
+import { decodeHTMLStrict } from 'entities';
+import type { VNodeChild } from 'vue';
 import AssistantHighlightedCode from '@app/modules/agent-panel/components/AssistantHighlightedCode.vue';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
 
 // Code blocks copy under `${copyScope}:code-N`; `copiedId` is the panel's last copied ID.
 const {
@@ -19,8 +19,8 @@ const {
     copyScope: string;
     copiedId?: string | null;
 }>();
-const emit = defineEmits<{copy: [id: string, text: string]}>();
-const {t} = useTypedI18n();
+const emit = defineEmits<{ copy: [id: string, text: string] }>();
+const { t } = useTypedI18n();
 const UButton = resolveComponent('UButton');
 // GFM tokens rendered as Vue nodes: no HTML string ever reaches the DOM, raw HTML stays
 // literal text, links keep only safe schemes and images show their alt text instead of
@@ -89,7 +89,7 @@ function renderInline(list: Token[] | undefined): VNodeChild[] {
     });
 }
 
-function renderBlocks(list: Token[], code: {count: number}): VNodeChild[] {
+function renderBlocks(list: Token[], code: { count: number }): VNodeChild[] {
     return list.map((token) => {
         switch (token.type) {
             case 'space':
@@ -108,8 +108,10 @@ function renderBlocks(list: Token[], code: {count: number}): VNodeChild[] {
             case 'list':
                 return h(
                     token.ordered ? 'ol' : 'ul',
-                    {start: token.ordered && token.start !== 1 ? token.start : undefined},
-                    (token as Tokens.List).items.map((item) => h('li', {class: {'is-task': item.task}}, renderBlocks(item.tokens, code))),
+                    { start: token.ordered && token.start !== 1 ? token.start : undefined },
+                    (token as Tokens.List).items.map((item) =>
+                        h('li', { class: { 'is-task': item.task } }, renderBlocks(item.tokens, code)),
+                    ),
                 );
             case 'table':
                 return renderTable(token as Tokens.Table);
@@ -117,8 +119,8 @@ function renderBlocks(list: Token[], code: {count: number}): VNodeChild[] {
                 const id = `${copyScope}:code-${code.count++}`;
                 const copied = copiedId === id;
                 const language = token.lang?.split(/\s/u)[0] || null;
-                return h('div', {class: 'markdown-code'}, [
-                    h('div', {class: 'markdown-code-header'}, [
+                return h('div', { class: 'markdown-code' }, [
+                    h('div', { class: 'markdown-code-header' }, [
                         h('span', language ?? ''),
                         // One button whose icon and name swap, so the header never reflows.
                         h(UButton, {
@@ -132,7 +134,7 @@ function renderBlocks(list: Token[], code: {count: number}): VNodeChild[] {
                     ]),
                     h(
                         'pre',
-                        {class: 'app-scrollbar'},
+                        { class: 'app-scrollbar' },
                         h(AssistantHighlightedCode, {
                             code: token.text,
                             language,
@@ -148,10 +150,10 @@ function renderBlocks(list: Token[], code: {count: number}): VNodeChild[] {
 
 function renderTable(token: Tokens.Table) {
     const cell = (tag: 'th' | 'td', value: Tokens.TableCell) =>
-        h(tag, {style: value.align ? {textAlign: value.align} : undefined}, renderInline(value.tokens));
+        h(tag, { style: value.align ? { textAlign: value.align } : undefined }, renderInline(value.tokens));
     return h(
         'div',
-        {class: 'markdown-table app-scrollbar'},
+        { class: 'markdown-table app-scrollbar' },
         h('table', [
             h(
                 'thead',
@@ -173,7 +175,7 @@ function renderTable(token: Tokens.Table) {
     );
 }
 
-const RenderedMarkdown = () => renderBlocks(tokens.value, {count: 0});
+const RenderedMarkdown = () => renderBlocks(tokens.value, { count: 0 });
 </script>
 
 <style scoped>

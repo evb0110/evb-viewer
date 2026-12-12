@@ -1,5 +1,5 @@
 import packageJson from '@root-package';
-import {runtimeConfig} from '@electron/runtimeConfig';
+import { runtimeConfig } from '@electron/runtimeConfig';
 
 const bundledApplicationVersion = packageJson.version.trim();
 const embeddedBuildGitSha = normalizeGitSha(runtimeConfig.buildGitSha);

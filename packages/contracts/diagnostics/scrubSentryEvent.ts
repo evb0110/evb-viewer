@@ -72,10 +72,10 @@ const KEPT_EVENT_FIELDS: Record<string, TFieldCheck> = {
     environment: matches(/^[a-z][a-z0-9_-]{0,31}$/u),
 };
 const KEPT_CONTEXT_FIELDS: Record<string, Record<string, TFieldCheck>> = {
-    app: {app_version: isAppVersion},
-    browser: {name: isBrowserName, version: isSystemVersion},
-    os: {name: isOsName, version: isSystemVersion},
-    runtime: {name: isRuntimeName, version: isSystemVersion},
+    app: { app_version: isAppVersion },
+    browser: { name: isBrowserName, version: isSystemVersion },
+    os: { name: isOsName, version: isSystemVersion },
+    runtime: { name: isRuntimeName, version: isSystemVersion },
 };
 /**
  * A JavaScript function name as V8 and the SDK print it: dotted identifiers,
@@ -198,7 +198,7 @@ function scrubException(value: unknown) {
     }
     const frames = isRecord(value.stacktrace) ? value.stacktrace.frames : undefined;
     if (Array.isArray(frames)) {
-        result.stacktrace = {frames: frames.map(scrubFrame)};
+        result.stacktrace = { frames: frames.map(scrubFrame) };
     }
     return result;
 }
@@ -237,7 +237,7 @@ function scrubSdk(sdk: TRecord) {
     if (Array.isArray(sdk.packages)) {
         result.packages = sdk.packages
             .filter(isRecord)
-            .map((entry) => pick(entry, {name: SDK_PACKAGE_NAME, version: isPackageVersion}))
+            .map((entry) => pick(entry, { name: SDK_PACKAGE_NAME, version: isPackageVersion }))
             .filter((entry) => entry.name !== undefined && entry.version !== undefined)
             .slice(0, MAX_SDK_ENTRIES);
     }
@@ -271,19 +271,19 @@ export function scrubSentryEvent<T extends object>(event: T): T {
         result.message = 'Application error';
     }
     if (isRecord(source.exception) && Array.isArray(source.exception.values)) {
-        result.exception = {values: source.exception.values.map(scrubException)};
+        result.exception = { values: source.exception.values.map(scrubException) };
     }
     if (isRecord(source.contexts)) {
         result.contexts = scrubContexts(source.contexts);
     }
     if (isRecord(source.debug_meta) && Array.isArray(source.debug_meta.images)) {
-        result.debug_meta = {images: source.debug_meta.images.map(scrubDebugImage)};
+        result.debug_meta = { images: source.debug_meta.images.map(scrubDebugImage) };
     }
     return result as T;
 }
 
 /** `beforeSend` for every Sentry client. Attachments such as minidumps carry process memory, so they never leave. */
-export function beforeSendSentryEvent<T extends object>(event: T, hint: {attachments?: unknown[]}) {
+export function beforeSendSentryEvent<T extends object>(event: T, hint: { attachments?: unknown[] }) {
     hint.attachments = [];
     return scrubSentryEvent(event);
 }

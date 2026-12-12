@@ -11,8 +11,8 @@ import type {
     TOcrBlockRole,
     TOcrHeadingLevel,
 } from '@contracts/ocrStructuredPageLayer';
-import {strongTextDirection} from '@ocr-core/readOcrLayerLayout';
-import type {IHocrPage, IHocrTextWord, THocrBox} from '@ocr-core/hocrReading';
+import { strongTextDirection } from '@ocr-core/readOcrLayerLayout';
+import type { IHocrPage, IHocrTextWord, THocrBox } from '@ocr-core/hocrReading';
 
 /**
  * Option B layout-guided post-OCR structuring:
@@ -233,7 +233,7 @@ export function filterFigureNoiseHocrPages(
                                     }
                                     return false;
                                 });
-                                return {...line, words: keptWords};
+                                return { ...line, words: keptWords };
                             })
                             .filter((line) => line.words.length > 0),
                     }))
@@ -253,7 +253,7 @@ export function filterFigureNoiseHocrPagesWithEdits(
     analysis: IOcrPageLayoutAnalysis,
     rasterW: number,
     rasterH: number,
-): {pages: IHocrPage[]; edits: ReadonlyMap<number, string>} {
+): { pages: IHocrPage[]; edits: ReadonlyMap<number, string> } {
     if (edits.size === 0) {
         return {
             pages: filterFigureNoiseHocrPages(pages, analysis, rasterW, rasterH),
@@ -262,7 +262,7 @@ export function filterFigureNoiseHocrPagesWithEdits(
     }
     const grid = decodeOcrLayoutRoleGrid(analysis);
     if (!grid || analysis.figureBoxes.length === 0) {
-        return {pages: [...pages], edits};
+        return { pages: [...pages], edits };
     }
     let oldOrdinal = 0;
     let newOrdinal = 0;
@@ -323,7 +323,7 @@ export function filterFigureNoiseHocrPagesWithEdits(
                                         keptWords.push(word);
                                     }
                                 }
-                                return {...line, words: keptWords};
+                                return { ...line, words: keptWords };
                             })
                             .filter((line) => line.words.length > 0),
                     }))
@@ -331,7 +331,7 @@ export function filterFigureNoiseHocrPagesWithEdits(
             }))
             .filter((block) => block.paragraphs.length > 0),
     }));
-    return {pages: filteredPages, edits: remappedEdits};
+    return { pages: filteredPages, edits: remappedEdits };
 }
 
 function translateBox(box: THocrBox, dx: number, dy: number): THocrBox {
@@ -493,26 +493,26 @@ function classifyBlockRole(
     scores: IRoleScores,
     bodyHeight: number,
     rasterH: number,
-): {role: TOcrBlockRole; headingLevel?: TOcrHeadingLevel} {
+): { role: TOcrBlockRole; headingLevel?: TOcrHeadingLevel } {
     // Respect explicit tableCell metadata if already assigned by TableGridNet.
     if (block.role === 'table' && block.tableCell !== undefined) {
-        return {role: 'table'};
+        return { role: 'table' };
     }
     const centerY = (0.5 * (bbox[1] + bbox[3])) / Math.max(1, rasterH);
     const medH = blockMedianLineHeight(block.lines);
     const sizeRatio = bodyHeight > 0 ? medH / bodyHeight : 1.0;
 
     if (scores.table >= 0.45 && scores.table >= scores.body * 0.85) {
-        return {role: 'table'};
+        return { role: 'table' };
     }
     if (scores.headerFooter >= 0.45 && (centerY <= 0.14 || centerY >= 0.86) && block.lines.length <= 2) {
-        return {role: centerY <= 0.5 ? 'header' : 'footer'};
+        return { role: centerY <= 0.5 ? 'header' : 'footer' };
     }
     if (scores.caption >= 0.42 && scores.caption >= scores.body * 0.75 && block.lines.length <= 4) {
-        return {role: 'caption'};
+        return { role: 'caption' };
     }
     if (scores.note >= 0.42 && centerY >= 0.45 && scores.note >= scores.body * 0.75) {
-        return {role: 'note'};
+        return { role: 'note' };
     }
     if (
         (scores.heading >= 0.42 && block.lines.length <= 3) ||
@@ -520,18 +520,18 @@ function classifyBlockRole(
         (block.role === 'heading' && block.lines.length <= 3)
     ) {
         const headingLevel: TOcrHeadingLevel = sizeRatio >= 1.55 ? 1 : sizeRatio >= 1.22 ? 2 : 3;
-        return {role: 'heading', headingLevel};
+        return { role: 'heading', headingLevel };
     }
     if (scores.aside >= 0.45 && scores.aside >= scores.body * 0.8) {
-        return {role: 'aside'};
+        return { role: 'aside' };
     }
     if (block.role !== undefined) {
         return {
             role: block.role,
-            ...(block.headingLevel === undefined ? {} : {headingLevel: block.headingLevel}),
+            ...(block.headingLevel === undefined ? {} : { headingLevel: block.headingLevel }),
         };
     }
-    return {role: 'body'};
+    return { role: 'body' };
 }
 
 /**
@@ -551,7 +551,7 @@ export function applyPageLayoutToStructuredLayer(
     if (!grid || layer.blocks.length === 0) {
         return layer;
     }
-    const {rasterWidthPx: rasterW, rasterHeightPx: rasterH} = layer;
+    const { rasterWidthPx: rasterW, rasterHeightPx: rasterH } = layer;
 
     // Estimate page body median line height from multi-line blocks.
     const multiLineHeights = layer.blocks
@@ -569,11 +569,11 @@ export function applyPageLayoutToStructuredLayer(
             block: {
                 ...block,
                 role: classified.role,
-                ...(classified.headingLevel === undefined ? {} : {headingLevel: classified.headingLevel}),
+                ...(classified.headingLevel === undefined ? {} : { headingLevel: classified.headingLevel }),
             },
             bbox,
             role: classified.role,
-            ...(classified.headingLevel === undefined ? {} : {headingLevel: classified.headingLevel}),
+            ...(classified.headingLevel === undefined ? {} : { headingLevel: classified.headingLevel }),
             scores,
             direction: dir,
             originalIndex,

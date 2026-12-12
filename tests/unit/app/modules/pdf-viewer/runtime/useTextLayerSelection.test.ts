@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     setupTextLayer,
     syncTextLayerSelectionHost,
@@ -33,7 +33,7 @@ interface IPageSelectionHarness {
     sentinel: HTMLElement;
     spans: HTMLSpanElement[];
     texts: Text[];
-    setOverlayRect: (rect: {left: number; top: number; width: number; height: number}) => void;
+    setOverlayRect: (rect: { left: number; top: number; width: number; height: number }) => void;
 }
 
 interface IMockResizeObserverInstance {
@@ -45,10 +45,10 @@ interface IMockResizeObserverInstance {
 }
 
 const cleanups: Array<() => void> = [];
-let queuedFrames: Array<{id: number; cb: FrameRequestCallback}> = [];
+let queuedFrames: Array<{ id: number; cb: FrameRequestCallback }> = [];
 let nextFrameId = 1;
 const mockResizeObservers: IMockResizeObserverInstance[] = [];
-const textNodeRects = new WeakMap<Text, {left: number; top: number; width: number; height: number}>();
+const textNodeRects = new WeakMap<Text, { left: number; top: number; width: number; height: number }>();
 
 function createDomRect(left: number, top: number, width: number, height: number): DOMRect {
     return {
@@ -101,7 +101,7 @@ function createTextLayer(content: string): ITextLayerHarness {
 function createPageSelectionHarness(
     spanSpecs: readonly IPageSelectionSpanSpec[],
     options: {
-        overlayRect?: {left: number; top: number; width: number; height: number};
+        overlayRect?: { left: number; top: number; width: number; height: number };
         mainRotation?: number;
     } = {},
 ): IPageSelectionHarness {
@@ -172,7 +172,7 @@ function createPageSelectionHarness(
     };
 }
 
-function mockSelection(startNode: Node, startOffset: number, endNode: Node, endOffset: number, options: {backwards?: boolean} = {}) {
+function mockSelection(startNode: Node, startOffset: number, endNode: Node, endOffset: number, options: { backwards?: boolean } = {}) {
     const range = document.createRange();
     range.setStart(startNode, startOffset);
     range.setEnd(endNode, endOffset);
@@ -389,7 +389,7 @@ describe('useTextLayerSelection', () => {
     });
 
     it('leaves an unselected character between disjoint ranges in the same word', () => {
-        const page = createPageSelectionHarness([{text: 'ABCDE', rect: {left: 100, top: 100, width: 40, height: 20}}]);
+        const page = createPageSelectionHarness([{ text: 'ABCDE', rect: { left: 100, top: 100, width: 40, height: 20 } }]);
         const node = page.texts[0]!;
         const ranges = [0, 3].map((start) => {
             const range = document.createRange();
@@ -433,7 +433,7 @@ describe('useTextLayerSelection', () => {
         ]);
 
         // Select "llo" (offset 2..5 => x 120..150) + "Wo" (offset 0..2 => x 154..174) backwards
-        mockSelection(page.texts[0]!, 2, page.texts[1]!, 2, {backwards: true});
+        mockSelection(page.texts[0]!, 2, page.texts[1]!, 2, { backwards: true });
         flushAnimationFrames();
 
         const path = page.selectionLayer.querySelector('path.page_selection_layer__path');
@@ -463,7 +463,7 @@ describe('useTextLayerSelection', () => {
                     },
                 },
             ],
-            {mainRotation: 90},
+            { mainRotation: 90 },
         );
 
         mockSelection(page.texts[0]!, 0, page.texts[1]!, page.texts[1]!.length);
@@ -591,7 +591,7 @@ describe('useTextLayerSelection', () => {
             height: 32,
         });
 
-        observer.callback([{target: page.selectionLayer} as unknown as ResizeObserverEntry], observer as unknown as ResizeObserver);
+        observer.callback([{ target: page.selectionLayer } as unknown as ResizeObserverEntry], observer as unknown as ResizeObserver);
         flushAnimationFrames();
 
         expect(page.selectionLayer.querySelector('path')?.getAttribute('d')).toBe('M0.1 0.1 h0.15 v0.016 h-0.15 Z');
@@ -639,7 +639,7 @@ describe('useTextLayerSelection', () => {
     });
 
     it('binds staged text layers once swapped into a mounted page container via syncTextLayerSelectionHost', () => {
-        const page = createPageSelectionHarness([{text: 'Initial', rect: {left: 50, top: 100, width: 100, height: 16}}]);
+        const page = createPageSelectionHarness([{ text: 'Initial', rect: { left: 50, top: 100, width: 100, height: 16 } }]);
         const stagedContainer = page.pageContainer.cloneNode(false) as HTMLDivElement;
         const incomingTextLayer = document.createElement('div');
         incomingTextLayer.className = 'text-layer textLayer';
@@ -648,7 +648,7 @@ describe('useTextLayerSelection', () => {
         span.appendChild(textNode);
         incomingTextLayer.appendChild(span);
         stagedContainer.appendChild(incomingTextLayer);
-        textNodeRects.set(textNode, {left: 60, top: 120, width: 140, height: 16});
+        textNodeRects.set(textNode, { left: 60, top: 120, width: 140, height: 16 });
 
         // Initial setup occurs while staged inside a shallow clone without .page_selection_layer.
         setupTextLayer(incomingTextLayer);
@@ -670,8 +670,8 @@ describe('useTextLayerSelection', () => {
 
     it('falls back to native selection paint for diagonal oblique runs and restores overlay mode afterward', () => {
         const page = createPageSelectionHarness([
-            {text: 'Horizontal', rect: {left: 50, top: 100, width: 100, height: 16}},
-            {text: 'CONFIDENTIAL', rect: {left: 100, top: 200, width: 400, height: 400}, rotate: '-45deg'},
+            { text: 'Horizontal', rect: { left: 50, top: 100, width: 100, height: 16 } },
+            { text: 'CONFIDENTIAL', rect: { left: 100, top: 200, width: 400, height: 400 }, rotate: '-45deg' },
         ]);
         expect(page.textLayer.classList.contains('selection-rendering')).toBe(true);
 

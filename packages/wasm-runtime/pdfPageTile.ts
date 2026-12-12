@@ -1,6 +1,6 @@
-import {BYTES_HEADER, RESPONSE_VIEWER_SLICE} from '@contracts/browserPageOpsWasm.generated';
-import {PDF_PAGE_IMAGE_MAX_PIXELS, PDF_VIEWER_SLICE_MAX_BYTES, type TPdfPageTileRequest} from '@contracts/pdfPageImage';
-import {callNativeWasmToolWithWriter, instantiateNativeWasmTool, type INativeWasmTool} from './nativeWasmTool';
+import { BYTES_HEADER, RESPONSE_VIEWER_SLICE } from '@contracts/browserPageOpsWasm.generated';
+import { PDF_PAGE_IMAGE_MAX_PIXELS, PDF_VIEWER_SLICE_MAX_BYTES, type TPdfPageTileRequest } from '@contracts/pdfPageImage';
+import { callNativeWasmToolWithWriter, instantiateNativeWasmTool, type INativeWasmTool } from './nativeWasmTool';
 
 const HEADER = 12;
 const RENDER_SIZE = 72;
@@ -15,7 +15,7 @@ const CLOSE = 3;
  * full width always fits, so no grid with more columns than that first
  * candidate's tile count can improve the result. */
 function chooseSubtileGrid(width: number, height: number) {
-    let best = {innerWidth: width, innerHeight: height, total: Infinity, seamPixels: Infinity};
+    let best = { innerWidth: width, innerHeight: height, total: Infinity, seamPixels: Infinity };
     for (let cols = 1; cols <= Math.min(width, best.total); cols += 1) {
         const innerWidth = Math.ceil(width / cols);
         const subWidth = Math.min(width, innerWidth + (cols > 1 ? 2 * GUTTER : 0));
@@ -24,7 +24,7 @@ function chooseSubtileGrid(width: number, height: number) {
         const total = cols * rows;
         const seamPixels = (cols - 1) * height + (rows - 1) * width;
         if (total < best.total || (total === best.total && seamPixels < best.seamPixels)) {
-            best = {innerWidth, innerHeight: Math.ceil(height / rows), total, seamPixels};
+            best = { innerWidth, innerHeight: Math.ceil(height / rows), total, seamPixels };
         }
     }
     return best;
@@ -50,7 +50,7 @@ export function encodePdfViewerSliceOptions({
     edits,
 }: TPdfPageTileRequest) {
     return new TextEncoder().encode(
-        JSON.stringify({intent, box, layerPolicy, layerIntent, hiddenAnnotationIds, annotationId, stamp, edits}),
+        JSON.stringify({ intent, box, layerPolicy, layerIntent, hiddenAnnotationIds, annotationId, stamp, edits }),
     );
 }
 
@@ -75,7 +75,7 @@ function invoke(
 ) {
     const result = callNativeWasmToolWithWriter(
         tool,
-        {label: 'PDF tile', maxRequestBytes: PDF_VIEWER_SLICE_MAX_BYTES + HEADER, maxOutputBytes: expected},
+        { label: 'PDF tile', maxRequestBytes: PDF_VIEWER_SLICE_MAX_BYTES + HEADER, maxOutputBytes: expected },
         size,
         (bytes) => {
             bytes.set([69, 86, 80, 84]); // EVPT
@@ -114,7 +114,7 @@ function renderSubtile(
     });
 }
 
-function renderFromTool(tool: INativeWasmTool, {width, height, opaque, matrix}: TPdfPageTileRenderRequest): Uint8Array<ArrayBuffer> {
+function renderFromTool(tool: INativeWasmTool, { width, height, opaque, matrix }: TPdfPageTileRenderRequest): Uint8Array<ArrayBuffer> {
     if (
         !Number.isSafeInteger(width) ||
         !Number.isSafeInteger(height) ||
@@ -135,7 +135,7 @@ function renderFromTool(tool: INativeWasmTool, {width, height, opaque, matrix}: 
     }
 
     // Preserve antialiasing at internal edges by cropping a small overlap.
-    const {innerWidth, innerHeight} = chooseSubtileGrid(width, height);
+    const { innerWidth, innerHeight } = chooseSubtileGrid(width, height);
     const pixels = new Uint8Array(width * height * 4);
     for (let y = 0; y < height; y += innerHeight) {
         const top = Math.max(0, y - GUTTER);
@@ -168,7 +168,7 @@ function renderFromTool(tool: INativeWasmTool, {width, height, opaque, matrix}: 
  * The renderer releases scratch buffers between tiles on large scans.
  */
 export function openPdfPageTileSession(module: WebAssembly.Module, slice: Uint8Array): IPdfPageTileSession {
-    const instance = instantiateNativeWasmTool(module, {prefix: 'evb_pdf_tile', runExport: 'run'});
+    const instance = instantiateNativeWasmTool(module, { prefix: 'evb_pdf_tile', runExport: 'run' });
     if (!instance) {
         throw new Error('Incompatible PDF tile renderer');
     }

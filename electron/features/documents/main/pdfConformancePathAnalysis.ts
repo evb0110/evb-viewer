@@ -1,19 +1,19 @@
-import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
-import {join} from 'node:path';
-import {createPdfConformanceProfile} from '@pdf-core/pdfConformanceHelpers';
-import type {IPdfConformanceProfile} from '@contracts/pdfConformance';
-import type {IPdfConformanceFactsWire} from '@contracts/pdfPageOpsWire.generated';
-import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
-import {QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {getErrorMessage} from '@electron/utils/error';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import type {IJobBrokerRunContext, TTerminationProofSink} from '@electron/resources/jobBroker';
+import { isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
+import { join } from 'node:path';
+import { createPdfConformanceProfile } from '@pdf-core/pdfConformanceHelpers';
+import type { IPdfConformanceProfile } from '@contracts/pdfConformance';
+import type { IPdfConformanceFactsWire } from '@contracts/pdfPageOpsWire.generated';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
+import { QPDF_SUCCESS_EXIT_CODES } from '@pdf-core/qpdfCommands';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
+import { getErrorMessage } from '@electron/utils/error';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import type { IJobBrokerRunContext, TTerminationProofSink } from '@electron/resources/jobBroker';
 import {
     PdfConformanceCapabilityError,
     type TPdfConformanceCapabilityErrorCode,
@@ -46,7 +46,7 @@ function capabilityError(code: TPdfConformanceCapabilityErrorCode, message: stri
         throw cause;
     }
     return new PdfConformanceCapabilityError(code, message, {
-        ...(cause === undefined ? {} : {cause}),
+        ...(cause === undefined ? {} : { cause }),
         operation: 'pdf-conformance-path-analysis',
     });
 }
@@ -65,15 +65,15 @@ async function readPdfConformanceFactsFromPath(
     const runConformanceCommand = (targetPath: string) =>
         runDesktopPageOpsWasm(
             nativePath,
-            {kind: 'conformance', inputPath: targetPath, ...(options.strict ? {strict: true} : {})},
+            { kind: 'conformance', inputPath: targetPath, ...(options.strict ? { strict: true } : {}) },
             {
                 timeoutMs: options.timeoutMs ?? PDF_CONFORMANCE_STRUCTURAL_TIMEOUT_MS,
                 maxResponseBytes: PDF_CONFORMANCE_FACTS_MAX_BYTES,
                 commandLabel: PDF_CONFORMANCE_NATIVE_COMMAND_LABEL,
-                ...(options.signal ? {signal: options.signal} : {}),
-                ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-                ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
-                ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+                ...(options.signal ? { signal: options.signal } : {}),
+                ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
+                ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
+                ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
             },
         );
 
@@ -91,17 +91,17 @@ async function readPdfConformanceFactsFromPath(
             facts = await usingManagedScratchScope('pdf-page-ops-', getAppTempDir(), async (scratchDir) => {
                 const repairedPath = join(scratchDir, 'repaired.pdf');
                 await runDesktopQpdfWasm(
-                    {command: 'conformance-repair', inputPath: filePath, outputPath: repairedPath},
+                    { command: 'conformance-repair', inputPath: filePath, outputPath: repairedPath },
                     {
                         timeoutMs: options.timeoutMs ?? PDF_CONFORMANCE_STRUCTURAL_TIMEOUT_MS,
                         maxStdoutBytes: PDF_CONFORMANCE_FACTS_MAX_BYTES,
                         maxStderrBytes: PDF_CONFORMANCE_STRUCTURAL_DIAGNOSTIC_MAX_BYTES,
                         allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
                         commandLabel: 'qpdf(conformance-repair)',
-                        ...(options.signal ? {signal: options.signal} : {}),
-                        ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-                        ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
-                        ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+                        ...(options.signal ? { signal: options.signal } : {}),
+                        ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
+                        ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
+                        ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
                     },
                 );
                 return runConformanceCommand(repairedPath);

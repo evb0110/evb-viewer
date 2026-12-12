@@ -1,8 +1,8 @@
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {PDFDocument, PDFArray, PDFName, PDFString, PDFHexString, rgb} from 'pdf-lib';
-import {describe, expect, it} from 'vitest';
-import {LOCALE_MESSAGES} from '@i18n-app';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { PDFDocument, PDFArray, PDFName, PDFString, PDFHexString, rgb } from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
+import { LOCALE_MESSAGES } from '@i18n-app';
 import {
     lifecycle,
     waitForOpenFileReady,
@@ -13,7 +13,7 @@ import {
 
 describe('browser document lifecycle UI', () => {
     it('paints both sides of a print transfer boundary on a poster at its original size', async () => {
-        const page = await lifecycle.browser.newPage({viewport: {width: 1280, height: 800}});
+        const page = await lifecycle.browser.newPage({ viewport: { width: 1280, height: 800 } });
         const problems = collectConsoleProblems(page);
         try {
             await page.addInitScript(() => {
@@ -36,16 +36,16 @@ describe('browser document lifecycle UI', () => {
             // 16 MP transfer boundary and the blue band is in the final strip.
             const pdf = await PDFDocument.create();
             const poster = pdf.addPage([984, 1104]);
-            poster.drawRectangle({x: 0, y: 0, width: 984, height: 1104, color: rgb(1, 0, 0)});
-            poster.drawRectangle({x: 0, y: 0, width: 984, height: 48, color: rgb(0, 0, 1)});
-            await openPdfFromChooser(page, {name: 'poster.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save())});
-            await page.locator('.page_container--rendered canvas').first().waitFor({timeout: 30_000});
-            await page.getByRole('button', {name: 'Menu', exact: true}).click();
-            await page.getByRole('menuitem', {name: /^Print Current Page/u}).click();
+            poster.drawRectangle({ x: 0, y: 0, width: 984, height: 1104, color: rgb(1, 0, 0) });
+            poster.drawRectangle({ x: 0, y: 0, width: 984, height: 48, color: rgb(0, 0, 1) });
+            await openPdfFromChooser(page, { name: 'poster.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+            await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30_000 });
+            await page.getByRole('button', { name: 'Menu', exact: true }).click();
+            await page.getByRole('menuitem', { name: /^Print Current Page/u }).click();
             const red = [255, 0, 0, 255];
             const blue = [0, 0, 255, 255];
             await expect
-                .poll(() => page.evaluate(() => Reflect.get(window, '__poster')), {timeout: 20_000})
+                .poll(() => page.evaluate(() => Reflect.get(window, '__poster')), { timeout: 20_000 })
                 .toEqual({
                     size: [4100, 4600],
                     colors: [red, red, red, blue, blue],
@@ -60,7 +60,7 @@ describe('browser document lifecycle UI', () => {
     // the appearance. Explicit /AP remains authoritative (ADR 0003).
     it('prints existing FreeText without AP and preserves explicit appearances', async () => {
         const evidence = resolve(process.cwd(), `.devkit/1037/browser-${process.pid}`);
-        mkdirSync(evidence, {recursive: true});
+        mkdirSync(evidence, { recursive: true });
         const page = await lifecycle.browser.newPage({
             viewport: {
                 width: 1_280,
@@ -101,7 +101,7 @@ describe('browser document lifecycle UI', () => {
                     });
                 };
             });
-            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
             await waitForOpenFileReady(page);
             keepFileChooserInterceptionEnabled(page);
             const pdf = await PDFDocument.load(readFileSync(resolve(process.cwd(), 'tests/fixtures/electron/generated-text.pdf')));
@@ -136,7 +136,7 @@ describe('browser document lifecycle UI', () => {
                         Rect: [400, 550, 480, 630],
                         Contents: PDFString.of('Explicit AP overrides this red text'),
                         DA: PDFString.of('/Helvetica 18 Tf 1 0 0 rg'),
-                        AP: {N: appearance},
+                        AP: { N: appearance },
                     }),
                 ),
             );
@@ -157,8 +157,8 @@ describe('browser document lifecycle UI', () => {
                 mimeType: 'application/pdf',
                 buffer: input,
             });
-            await page.locator('.page_container--rendered canvas').first().waitFor({timeout: 30_000});
-            await page.screenshot({path: resolve(evidence, 'opened.png')});
+            await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30_000 });
+            await page.screenshot({ path: resolve(evidence, 'opened.png') });
             printStartedAt = Date.now();
             await page
                 .getByRole('button', {
@@ -170,14 +170,14 @@ describe('browser document lifecycle UI', () => {
             // button slots, for every shipped translation and an unbroken word.
             for (const [locale, messages] of Object.entries(LOCALE_MESSAGES)) {
                 await page.evaluate(
-                    async ({locale, messages}) => {
+                    async ({ locale, messages }) => {
                         const app = Reflect.get(document.querySelector('#__nuxt')!, '__vue_app__');
                         const i18n = app.$nuxt.$i18n;
                         i18n.setLocaleMessage(locale, messages);
                         await i18n.setLocale(locale);
                         await document.fonts.ready;
                     },
-                    {locale, messages},
+                    { locale, messages },
                 );
                 const labels = [
                     messages.print.layoutSingle,
@@ -231,14 +231,14 @@ describe('browser document lifecycle UI', () => {
                 if (locale === 'de') {
                     const compound = 'Doppelseitenmitersterseiteeinzelndargestelltundnummeriert';
                     await page.evaluate(
-                        ({locale, messages, compound}) => {
+                        ({ locale, messages, compound }) => {
                             const app = Reflect.get(document.querySelector('#__nuxt')!, '__vue_app__');
                             app.$nuxt.$i18n.setLocaleMessage(locale, {
                                 ...messages,
-                                print: {...messages.print, layoutFacingFirstSingle: compound},
+                                print: { ...messages.print, layoutFacingFirstSingle: compound },
                             });
                         },
-                        {locale, messages, compound},
+                        { locale, messages, compound },
                     );
                     await expect
                         .poll(() =>
@@ -265,7 +265,7 @@ describe('browser document lifecycle UI', () => {
                     exact: true,
                 })
                 .click();
-            await expect.poll(() => page.evaluate(() => Boolean(Reflect.get(window, '__freeTextPrint'))), {timeout: 15_000}).toBe(true);
+            await expect.poll(() => page.evaluate(() => Boolean(Reflect.get(window, '__freeTextPrint'))), { timeout: 15_000 }).toBe(true);
             const output = await page.evaluate(
                 () =>
                     Reflect.get(window, '__freeTextPrint') as {
@@ -293,14 +293,14 @@ describe('browser document lifecycle UI', () => {
             expect(problems).toEqual([]);
         } finally {
             writeFileSync(resolve(evidence, 'console.json'), JSON.stringify(problems));
-            await page.screenshot({path: resolve(evidence, 'final.png')});
+            await page.screenshot({ path: resolve(evidence, 'final.png') });
             await Promise.all(lifecycle.browser.contexts().map((context) => context.close()));
         }
 
         // RC-only FreeText without /AP prints on Current Page, Selected, and Custom 1 at original 360x240 geometry while preserving explicit /AP.
         {
             const evidence = resolve(process.cwd(), `.devkit/print-rc-current-page/browser-${process.pid}`);
-            mkdirSync(evidence, {recursive: true});
+            mkdirSync(evidence, { recursive: true });
             const page = await lifecycle.browser.newPage({
                 viewport: {
                     width: 1_280,
@@ -402,7 +402,7 @@ describe('browser document lifecycle UI', () => {
                                 Rect: [10, 10, 50, 50],
                                 Contents: PDFString.of('Explicit AP overrides text'),
                                 DA: PDFString.of('/Helv 12 Tf 1 0 0 rg'),
-                                AP: {N: explicitAp},
+                                AP: { N: explicitAp },
                             }),
                         ),
                         pdf.context.register(
@@ -417,13 +417,13 @@ describe('browser document lifecycle UI', () => {
                         ),
                     ]),
                 );
-                const bytes = Buffer.from(await pdf.save({useObjectStreams: false}));
+                const bytes = Buffer.from(await pdf.save({ useObjectStreams: false }));
                 await openPdfFromChooser(page, {
                     name: 'rc-only-current-page.pdf',
                     mimeType: 'application/pdf',
                     buffer: bytes,
                 });
-                await page.locator('.page_container--rendered canvas').first().waitFor({timeout: 30_000});
+                await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30_000 });
 
                 type TRcSheet = {
                     width: number;
@@ -436,7 +436,7 @@ describe('browser document lifecycle UI', () => {
                 };
                 const readSheets = async () => {
                     await expect
-                        .poll(() => page.evaluate(() => Boolean(Reflect.get(window, '__rcPrintSheets'))), {timeout: 20_000})
+                        .poll(() => page.evaluate(() => Boolean(Reflect.get(window, '__rcPrintSheets'))), { timeout: 20_000 })
                         .toBe(true);
                     return page.evaluate(() => {
                         const sheets = Reflect.get(window, '__rcPrintSheets') as TRcSheet[];
@@ -457,29 +457,29 @@ describe('browser document lifecycle UI', () => {
                     }
                 };
                 const submitPrintDialog = async (chooseScope: () => Promise<void>) => {
-                    await page.getByRole('button', {name: 'Print', exact: true}).click();
+                    await page.getByRole('button', { name: 'Print', exact: true }).click();
                     await chooseScope();
-                    await page.getByRole('button', {name: 'Print...', exact: true}).click();
+                    await page.getByRole('button', { name: 'Print...', exact: true }).click();
                     return readSheets();
                 };
 
                 // 1. Menu Print Current Page -> original 360x240 geometry with RC ink
-                await page.getByRole('button', {name: 'Menu', exact: true}).click();
-                await page.getByRole('menuitem', {name: /^Print Current Page/u}).click();
+                await page.getByRole('button', { name: 'Menu', exact: true }).click();
+                await page.getByRole('menuitem', { name: /^Print Current Page/u }).click();
                 const menuCurrent = await readSheets();
                 expect(menuCurrent).toHaveLength(1);
                 assertPage1Printed(menuCurrent[0]!, 'raw');
 
                 // 2. Dialog Current page -> original 360x240 geometry with RC ink
                 const dialogCurrent = await submitPrintDialog(async () => {
-                    await page.getByRole('radio', {name: /^Current page/u}).click();
+                    await page.getByRole('radio', { name: /^Current page/u }).click();
                 });
                 expect(dialogCurrent).toHaveLength(1);
                 assertPage1Printed(dialogCurrent[0]!, 'raw');
 
                 // 3. Custom "1" -> original 360x240 geometry with RC ink
                 const custom1 = await submitPrintDialog(async () => {
-                    await page.getByRole('radio', {name: 'Page range', exact: true}).click();
+                    await page.getByRole('radio', { name: 'Page range', exact: true }).click();
                     await page.getByRole('dialog').getByRole('textbox').fill('1');
                 });
                 expect(custom1).toHaveLength(1);
@@ -487,7 +487,7 @@ describe('browser document lifecycle UI', () => {
 
                 // 4. Custom "2" -> 1 blank sheet at original 360x240 geometry
                 const custom2 = await submitPrintDialog(async () => {
-                    await page.getByRole('radio', {name: 'Page range', exact: true}).click();
+                    await page.getByRole('radio', { name: 'Page range', exact: true }).click();
                     await page.getByRole('dialog').getByRole('textbox').fill('2');
                 });
                 expect(custom2).toHaveLength(1);
@@ -497,7 +497,7 @@ describe('browser document lifecycle UI', () => {
 
                 // 5. All -> 2 A4-composed sheets, ink only on page 1
                 const allPages = await submitPrintDialog(async () => {
-                    await page.getByRole('radio', {name: /^All pages/u}).click();
+                    await page.getByRole('radio', { name: /^All pages/u }).click();
                 });
                 expect(allPages).toHaveLength(2);
                 assertPage1Printed(allPages[0]!, 'a4');
@@ -505,7 +505,7 @@ describe('browser document lifecycle UI', () => {
 
                 // 6. Custom "1-2" -> 2 A4-composed sheets, ink only on page 1
                 const custom12 = await submitPrintDialog(async () => {
-                    await page.getByRole('radio', {name: 'Page range', exact: true}).click();
+                    await page.getByRole('radio', { name: 'Page range', exact: true }).click();
                     await page.getByRole('dialog').getByRole('textbox').fill('1-2');
                 });
                 expect(custom12).toHaveLength(2);
@@ -514,7 +514,7 @@ describe('browser document lifecycle UI', () => {
 
                 // 7. Selected thumbnail 1 -> 1 sheet at original 360x240 geometry with RC ink
                 if (!(await page.locator('[data-thumbnail-page="1"]').first().isVisible())) {
-                    await page.getByRole('button', {name: 'Toggle Sidebar', exact: true}).click();
+                    await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
                 }
                 const selectFirst = page.locator(
                     '.workspace-host[data-workspace-active="true"] [data-thumbnail-page="1"] .pdf-thumbnail-selection-toggle',
@@ -522,7 +522,7 @@ describe('browser document lifecycle UI', () => {
                 await selectFirst.click();
                 await expect.poll(() => selectFirst.getAttribute('aria-pressed')).toBe('true');
                 const selected1 = await submitPrintDialog(async () => {
-                    await page.getByRole('radio', {name: /^Selected pages/u}).click();
+                    await page.getByRole('radio', { name: /^Selected pages/u }).click();
                 });
                 expect(selected1).toHaveLength(1);
                 assertPage1Printed(selected1[0]!, 'raw');

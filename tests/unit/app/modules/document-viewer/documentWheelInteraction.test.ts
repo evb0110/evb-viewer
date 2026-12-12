@@ -1,6 +1,6 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import type {IZoomStateAccess, TPdfZoomState} from '@contracts/shared';
-import {ZOOM} from '@app/constants/pdfLayout';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IZoomStateAccess, TPdfZoomState } from '@contracts/shared';
+import { ZOOM } from '@app/constants/pdfLayout';
 import {
     consumeDocumentWheelZoomInteraction,
     createDocumentWheelZoomHandler,
@@ -29,7 +29,7 @@ function readScale(state: TPdfZoomState | undefined) {
 }
 
 function createZoomOwner(scale = 1) {
-    const requested = {value: {kind: 'custom', scale} as TPdfZoomState};
+    const requested = { value: { kind: 'custom', scale } as TPdfZoomState };
     const set = vi.fn((state: TPdfZoomState) => {
         requested.value = state;
     });
@@ -42,10 +42,10 @@ function createZoomOwner(scale = 1) {
         },
         set,
     };
-    return {access, requested, set};
+    return { access, requested, set };
 }
 
-const viewport = {clientHeight: 800} as HTMLElement;
+const viewport = { clientHeight: 800 } as HTMLElement;
 
 describe('document wheel interaction policy', () => {
     afterEach(() => {
@@ -73,7 +73,7 @@ describe('document wheel interaction policy', () => {
             key: 'Escape',
             repeat: false,
         },
-    ])('classifies $key repeat=$repeat as a wheel-session boundary: $expected', ({expected, key, repeat}) => {
+    ])('classifies $key repeat=$repeat as a wheel-session boundary: $expected', ({ expected, key, repeat }) => {
         expect(
             isDocumentWheelZoomSessionBoundaryKey({
                 key,
@@ -83,7 +83,7 @@ describe('document wheel interaction policy', () => {
     });
 
     it('allows only the interaction-active viewer to reset a wheel session', () => {
-        const pointerdown = {type: 'pointerdown'};
+        const pointerdown = { type: 'pointerdown' };
         const modifierKeydown = {
             key: 'Meta',
             repeat: false,
@@ -110,17 +110,17 @@ describe('document wheel interaction policy', () => {
         },
         {
             expected: 'platform-scroll',
-            event: createWheelEvent({ctrlKey: true}),
+            event: createWheelEvent({ ctrlKey: true }),
             isMac: true,
             label: 'macOS Control-wheel',
         },
         {
             expected: 'zoom',
-            event: createWheelEvent({metaKey: true}),
+            event: createWheelEvent({ metaKey: true }),
             isMac: true,
             label: 'macOS Command-wheel',
         },
-    ])('resolves $label as $expected', ({event, expected, isMac}) => {
+    ])('resolves $label as $expected', ({ event, expected, isMac }) => {
         expect(resolveDocumentWheelIntent(event, isMac)).toBe(expected);
     });
 
@@ -198,7 +198,7 @@ describe('document wheel interaction policy', () => {
         expect(zoomEvent.preventDefault).toHaveBeenCalledOnce();
         expect(emitZoom).toHaveBeenCalledWith(expect.any(Number));
 
-        const scrollEvent = createWheelEvent({ctrlKey: true});
+        const scrollEvent = createWheelEvent({ ctrlKey: true });
         const scrollInteraction = resolveDocumentWheelInteraction(scrollEvent, viewport, true);
         expect(
             consumeDocumentWheelZoomInteraction(scrollInteraction, {
@@ -224,7 +224,7 @@ describe('document wheel interaction policy', () => {
                     effectiveZoom: 1,
                     emitZoom: () => calls.push('zoom'),
                 },
-                {beforeZoom: () => calls.push('anchor')},
+                { beforeZoom: () => calls.push('anchor') },
             ),
         ).toBe(true);
         expect(calls).toEqual(['anchor', 'zoom']);
@@ -232,10 +232,10 @@ describe('document wheel interaction policy', () => {
 
     it('continues after the renderer shows a delayed intermediate wheel scale', () => {
         vi.spyOn(performance, 'now').mockReturnValueOnce(100).mockReturnValueOnce(120).mockReturnValueOnce(140);
-        const effectiveZoom = {value: 1};
-        const {access, set: emit} = createZoomOwner();
+        const effectiveZoom = { value: 1 };
+        const { access, set: emit } = createZoomOwner();
         const beforeZoom = vi.fn();
-        const handler = createDocumentWheelZoomHandler(effectiveZoom, () => access, {beforeZoom});
+        const handler = createDocumentWheelZoomHandler(effectiveZoom, () => access, { beforeZoom });
         const interaction = () =>
             resolveDocumentWheelInteraction(
                 createWheelEvent({
@@ -259,10 +259,10 @@ describe('document wheel interaction policy', () => {
 
     it('resets its session and notifies the lifecycle on non-zoom input', () => {
         vi.spyOn(performance, 'now').mockReturnValueOnce(100).mockReturnValueOnce(150);
-        const {access, requested, set: emit} = createZoomOwner();
+        const { access, requested, set: emit } = createZoomOwner();
         const onNonZoom = vi.fn();
-        const effectiveZoom = {value: 1};
-        const handler = createDocumentWheelZoomHandler(effectiveZoom, () => access, {onNonZoom});
+        const effectiveZoom = { value: 1 };
+        const handler = createDocumentWheelZoomHandler(effectiveZoom, () => access, { onNonZoom });
         handler(
             resolveDocumentWheelInteraction(
                 createWheelEvent({
@@ -274,7 +274,7 @@ describe('document wheel interaction policy', () => {
             ),
         );
         expect(handler(resolveDocumentWheelInteraction(createWheelEvent(), viewport, true))).toBe(false);
-        requested.value = {kind: 'custom', scale: 2};
+        requested.value = { kind: 'custom', scale: 2 };
         handler(
             resolveDocumentWheelInteraction(
                 createWheelEvent({
@@ -306,7 +306,7 @@ describe('document wheel interaction policy', () => {
                     effectiveZoom: ZOOM.MAX,
                     emitZoom,
                 },
-                {beforeZoom},
+                { beforeZoom },
             ),
         ).toBe(true);
         expect(beforeZoom).not.toHaveBeenCalled();

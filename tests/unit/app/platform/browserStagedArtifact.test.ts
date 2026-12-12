@@ -1,8 +1,8 @@
-import {createHash} from 'node:crypto';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {BrowserDocumentStore} from '@app/platform/browserDocumentStore';
-import {createBrowserStoreStagedArtifact, readBrowserStoreStagedArtifact} from '@app/platform/browser/browserStagedArtifact';
-import {MemoryStorage} from '@tests/unit/app/platform/browserPlatformTestDoubles';
+import { createHash } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BrowserDocumentStore } from '@app/platform/browserDocumentStore';
+import { createBrowserStoreStagedArtifact, readBrowserStoreStagedArtifact } from '@app/platform/browser/browserStagedArtifact';
+import { MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
 
 const PDF_OPTIONS = {
     mimeType: 'application/pdf',
@@ -31,8 +31,8 @@ function stagedValidations() {
 describe('browser staged artifact receipt', () => {
     beforeEach(() => {
         vi.unstubAllGlobals();
-        vi.stubGlobal('window', {localStorage: new MemoryStorage()});
-        vi.stubGlobal('document', {cookie: ''});
+        vi.stubGlobal('window', { localStorage: new MemoryStorage() });
+        vi.stubGlobal('document', { cookie: '' });
     });
 
     afterEach(() => {
@@ -53,7 +53,9 @@ describe('browser staged artifact receipt', () => {
             validations: stagedValidations(),
         });
 
-        await expect(readBrowserStoreStagedArtifact(store, artifact, {sha256: sha256OfBlob})).rejects.toThrow('does not match its receipt');
+        await expect(readBrowserStoreStagedArtifact(store, artifact, { sha256: sha256OfBlob })).rejects.toThrow(
+            'does not match its receipt',
+        );
     });
 
     it('rejects staged bytes after their browser-store revision changes', async () => {
@@ -73,7 +75,7 @@ describe('browser staged artifact receipt', () => {
             expectedDocumentRevisionToken: (await store.getDocumentRevision(stagedRef)).token,
         });
 
-        await expect(readBrowserStoreStagedArtifact(store, stagedArtifact, {sha256: sha256OfBlob})).rejects.toThrow(
+        await expect(readBrowserStoreStagedArtifact(store, stagedArtifact, { sha256: sha256OfBlob })).rejects.toThrow(
             'changed after staging',
         );
     });

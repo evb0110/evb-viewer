@@ -5,15 +5,15 @@ import {
     extractBrowserPreviewMrcLayers,
     planBrowserMrcLayerExtraction,
 } from '@app/platform/browser-api/browserScanCleanupMrcLayers';
-import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import {
     runBrowserScanCleanupWorkerRequest,
     type TBrowserScanCleanupEngineRole,
 } from '@app/platform/browser-api/browserScanCleanupWorkerClient';
-import type {IBrowserScanCleanupSource} from '@app/platform/browser-api/browserScanCleanupJob';
-import type {TScanCleanupWasmOutcome} from '@contracts/scan-cleanup/browserScanCleanupWorker';
-import {resolveScanCleanupInkCalibration} from '@contracts/scan-cleanup/scanCleanupInkCalibration';
-import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
+import type { IBrowserScanCleanupSource } from '@app/platform/browser-api/browserScanCleanupJob';
+import type { TScanCleanupWasmOutcome } from '@contracts/scan-cleanup/browserScanCleanupWorker';
+import { resolveScanCleanupInkCalibration } from '@contracts/scan-cleanup/scanCleanupInkCalibration';
+import type { IPdfPageSize } from '@evb/scan-cleanup/core/types';
 
 /*
  * Browser Scan Cleanup's compact MRC reads and ink calibration through the
@@ -50,7 +50,7 @@ function alignedPageSize(pageNumber: number): IPdfPageSize {
 }
 
 async function run(pageCount: number) {
-    const blob = new Blob([await (await fetch('/fixture.pdf')).arrayBuffer()], {type: 'application/pdf'});
+    const blob = new Blob([await (await fetch('/fixture.pdf')).arrayBuffer()], { type: 'application/pdf' });
     const source = {
         ref: '/fixture.pdf',
         revision: 'rev-acceptance',
@@ -58,12 +58,12 @@ async function run(pageCount: number) {
         sessionId: SESSION_ID,
     } as unknown as IBrowserScanCleanupSource;
     const signal = new AbortController().signal;
-    const pageNumbers = Array.from({length: pageCount}, (_, index) => index + 1);
-    const plans = await planBrowserMrcLayerExtraction(source, pageNumbers, {signal, admissionPriority: 'batch'});
+    const pageNumbers = Array.from({ length: pageCount }, (_, index) => index + 1);
+    const plans = await planBrowserMrcLayerExtraction(source, pageNumbers, { signal, admissionPriority: 'batch' });
     const layers = new Map<number, NonNullable<Awaited<ReturnType<typeof extractBrowserBatchMrcLayers>>>>();
-    const digests: Record<string, {selection: string; background: string; foreground: string}> = {};
+    const digests: Record<string, { selection: string; background: string; foreground: string }> = {};
     for (const plan of plans.values()) {
-        const read = await extractBrowserBatchMrcLayers(source, plan, {signal, admissionPriority: 'batch'});
+        const read = await extractBrowserBatchMrcLayers(source, plan, { signal, admissionPriority: 'batch' });
         if (read !== null) {
             layers.set(plan.pageNumber, read);
             digests[String(plan.pageNumber)] = {
@@ -75,10 +75,10 @@ async function run(pageCount: number) {
     }
     const preview = await extractBrowserPreviewMrcLayers(source, alignedPageSize(1), signal);
 
-    const identities: Array<{sha256: string; role: TBrowserScanCleanupEngineRole}> = [];
-    const onIdentity = (engineSha256: string, role: TBrowserScanCleanupEngineRole) => identities.push({sha256: engineSha256, role});
+    const identities: Array<{ sha256: string; role: TBrowserScanCleanupEngineRole }> = [];
+    const onIdentity = (engineSha256: string, role: TBrowserScanCleanupEngineRole) => identities.push({ sha256: engineSha256, role });
     const accepted = [...layers.keys()].sort((left, right) => left - right);
-    const limits = {maxPixels: 160_000_000, maxDimensionPx: 40_000};
+    const limits = { maxPixels: 160_000_000, maxDimensionPx: 40_000 };
     const trustedMrcOf = (pageNumber: number) => ({
         selectionKey: `${String(pageNumber)}:selection`,
         backgroundKey: `${String(pageNumber)}:background`,
@@ -101,7 +101,7 @@ async function run(pageCount: number) {
             ...limits,
             trustedMrc: trustedMrcOf(pageNumber),
         })),
-        inkCalibrationPages: accepted.map((pageNumber) => ({sourcePageIndex: pageNumber - 1, ...limits, ...trustedMrcOf(pageNumber)})),
+        inkCalibrationPages: accepted.map((pageNumber) => ({ sourcePageIndex: pageNumber - 1, ...limits, ...trustedMrcOf(pageNumber) })),
         engine: {
             sampleInk: async (request, laneSignal) =>
                 unwrap(await runBrowserScanCleanupWorkerRequest('sample-ink', request, laneSignal ?? signal, onIdentity, 2)).sample,
@@ -115,8 +115,8 @@ async function run(pageCount: number) {
     const calibrationMs = Math.round(performance.now() - startedAt);
     await runBrowserPageOpsWorkerRequest(
         'inspectScanCleanupPdf',
-        {data: new Uint8Array(0), pages: [], closeSession: SESSION_ID},
-        {dedicated: true, requireWorker: true},
+        { data: new Uint8Array(0), pages: [], closeSession: SESSION_ID },
+        { dedicated: true, requireWorker: true },
     );
     return {
         crossOriginIsolated: globalThis.crossOriginIsolated === true,

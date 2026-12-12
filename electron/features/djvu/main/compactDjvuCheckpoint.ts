@@ -1,10 +1,10 @@
-import {getErrorMessage} from '@electron/utils/error';
-import {createHash} from 'node:crypto';
-import {createReadStream} from 'node:fs';
-import {readFile, stat, writeFile} from 'node:fs/promises';
-import type {TDjvuCompactFidelityPreset} from '@contracts/djvuConversionPolicy';
-import {isAbsolute, relative, resolve} from 'node:path';
-import {type IDjvuSourceIdentity, openDjvuArtifactJob, type IDjvuArtifactJob} from '@electron/features/djvu/main/djvuArtifactManifest';
+import { getErrorMessage } from '@electron/utils/error';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { readFile, stat, writeFile } from 'node:fs/promises';
+import type { TDjvuCompactFidelityPreset } from '@contracts/djvuConversionPolicy';
+import { isAbsolute, relative, resolve } from 'node:path';
+import { type IDjvuSourceIdentity, openDjvuArtifactJob, type IDjvuArtifactJob } from '@electron/features/djvu/main/djvuArtifactManifest';
 import * as v from 'valibot';
 
 const compactPageSpecSchema = v.pipe(
@@ -26,7 +26,7 @@ const compactPageSpecSchema = v.pipe(
         kind: value.kind,
         reason: value.reason,
         effectivePpi: value.effectivePpi,
-        ...(value.jpegQuality === undefined ? {} : {jpegQuality: value.jpegQuality}),
+        ...(value.jpegQuality === undefined ? {} : { jpegQuality: value.jpegQuality }),
     })),
 );
 export type ICheckpointedCompactPageSpec = v.InferOutput<typeof compactPageSpecSchema>;
@@ -64,8 +64,8 @@ export function openCompactDjvuCheckpointJob(
             qualityPreset: preset ?? 'balanced',
             outputExtension: '.json',
             consumer: true,
-            ...(signal ? {signal} : {}),
-            ...(sourceIdentity ? {sourceIdentity} : {}),
+            ...(signal ? { signal } : {}),
+            ...(sourceIdentity ? { sourceIdentity } : {}),
         },
     );
 }
@@ -164,12 +164,12 @@ export async function loadOrBuildCompactDjvuPage(job: IDjvuArtifactJob, index: n
     if (checkpoint.status === 'verified') {
         const saved = await readFile(checkpoint.outputPath, 'utf8')
             .then((value) => {
-                const parsed = v.safeParse(compactCheckpointSchema, JSON.parse(value), {abortEarly: true});
+                const parsed = v.safeParse(compactCheckpointSchema, JSON.parse(value), { abortEarly: true });
                 return parsed.success ? parsed.output : null;
             })
             .catch(() => null);
         if (saved && (await validateEnvelope(saved, checkpoint.startPage, artifactDirectory))) {
-            await job.updateRange(index, {status: 'verified'}, {additionalArtifacts: saved.artifacts});
+            await job.updateRange(index, { status: 'verified' }, { additionalArtifacts: saved.artifacts });
             return saved.spec;
         }
     }
@@ -194,7 +194,7 @@ export async function loadOrBuildCompactDjvuPage(job: IDjvuArtifactJob, index: n
                 status: 'verified',
                 error: undefined,
             },
-            {additionalArtifacts: envelope.artifacts},
+            { additionalArtifacts: envelope.artifacts },
         );
         return spec;
     } catch (error) {

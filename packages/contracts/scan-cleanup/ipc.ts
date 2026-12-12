@@ -1,7 +1,7 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { requirePageNumber } from '@contracts/pageNumbers';
 
-import {NATIVE_ERROR_CODES, type TNativeErrorCode} from '@contracts/nativeErrors';
-import {SERIALIZABLE_ERROR_ENVELOPE_SCHEMA} from '@contracts/serializableError';
+import { NATIVE_ERROR_CODES, type TNativeErrorCode } from '@contracts/nativeErrors';
+import { SERIALIZABLE_ERROR_ENVELOPE_SCHEMA } from '@contracts/serializableError';
 import type {
     IScanCleanupCohortConflict,
     IScanCleanupKeepHalfSuggestion,
@@ -13,7 +13,7 @@ import type {
     TScanCleanupOutputMode,
     TScanCleanupOutputModeRecommendationReason,
 } from '@contracts/scan-cleanup/domain';
-import {SCAN_CLEANUP_WARNING_EVENT_SCHEMA} from '@contracts/scan-cleanup/nativeProtocolV3';
+import { SCAN_CLEANUP_WARNING_EVENT_SCHEMA } from '@contracts/scan-cleanup/nativeProtocolV3';
 import type {
     BinarizationDiagnostics,
     CleanupMetadata,
@@ -27,13 +27,13 @@ import type {
     TextAxisHint,
     TextToneDiagnostics,
 } from '@contracts/scan-cleanup/nativeWire.generated';
-import type {TScanCleanupProgress} from '@contracts/scan-cleanup/progress';
-import type {IScanCleanupPageReviewEvidence} from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
-import type {IScanCleanupMatchedSizeReview} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
-import type {TJobId, TRequestId} from '@contracts/shared';
-import type {TEpochMs} from '@contracts/timestamps';
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
+import type { TScanCleanupProgress } from '@contracts/scan-cleanup/progress';
+import type { IScanCleanupPageReviewEvidence } from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
+import type { IScanCleanupMatchedSizeReview } from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
+import type { TJobId, TRequestId } from '@contracts/shared';
+import type { TEpochMs } from '@contracts/timestamps';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import * as v from 'valibot';
 import type {
     SCAN_CLEANUP_OWNER_CONTEXT_SCHEMA,
@@ -46,8 +46,8 @@ import type {
     SCAN_CLEANUP_PAGE_PLAN_EVIDENCE_SCHEMA,
     SCAN_CLEANUP_START_REQUEST_SCHEMA,
 } from '@contracts/scan-cleanup/ipcRequestCodecs';
-import type {SCAN_CLEANUP_PLACEMENT_ANCHOR_SUMMARY_SCHEMA} from '@contracts/scan-cleanup/decodeScanCleanupPlacementAnchorSummary';
-export type {TScanCleanupCanvasPolicy, TScanCleanupContentTrimSide} from '@contracts/scan-cleanup/domain';
+import type { SCAN_CLEANUP_PLACEMENT_ANCHOR_SUMMARY_SCHEMA } from '@contracts/scan-cleanup/decodeScanCleanupPlacementAnchorSummary';
+export type { TScanCleanupCanvasPolicy, TScanCleanupContentTrimSide } from '@contracts/scan-cleanup/domain';
 
 export type IScanCleanupOwnerContext = v.InferOutput<typeof SCAN_CLEANUP_OWNER_CONTEXT_SCHEMA>;
 
@@ -82,7 +82,7 @@ export const SCAN_CLEANUP_SCRATCH_SHORTFALL_SCHEMA = v.message(
 );
 export type IScanCleanupScratchShortfall = v.InferOutput<typeof SCAN_CLEANUP_SCRATCH_SHORTFALL_SCHEMA>;
 
-export const SCAN_CLEANUP_ERROR_DETAILS_SCHEMA = v.object({scratchShortfall: v.optional(SCAN_CLEANUP_SCRATCH_SHORTFALL_SCHEMA)});
+export const SCAN_CLEANUP_ERROR_DETAILS_SCHEMA = v.object({ scratchShortfall: v.optional(SCAN_CLEANUP_SCRATCH_SHORTFALL_SCHEMA) });
 export type TScanCleanupErrorDetails = v.InferOutput<typeof SCAN_CLEANUP_ERROR_DETAILS_SCHEMA>;
 
 export const SCAN_CLEANUP_ERROR_ENVELOPE_SCHEMA = v.object({
@@ -93,7 +93,7 @@ export const SCAN_CLEANUP_ERROR_ENVELOPE_SCHEMA = v.object({
 export type IScanCleanupErrorEnvelope = v.InferOutput<typeof SCAN_CLEANUP_ERROR_ENVELOPE_SCHEMA>;
 
 export function isScanCleanupErrorEnvelope(value: unknown): value is IScanCleanupErrorEnvelope {
-    return v.safeParse(SCAN_CLEANUP_ERROR_ENVELOPE_SCHEMA, value, {abortEarly: true}).success;
+    return v.safeParse(SCAN_CLEANUP_ERROR_ENVELOPE_SCHEMA, value, { abortEarly: true }).success;
 }
 
 export type IScanCleanupPreviewRequest = v.InferOutput<typeof SCAN_CLEANUP_PREVIEW_REQUEST_SCHEMA>;
@@ -275,8 +275,8 @@ interface IScanCleanupPreviewWire {
     matchedSizeReview?: IScanCleanupMatchedSizeReview;
 }
 /** `staleBase`: the host no longer holds the base a detail request named. */
-export type TScanCleanupPreviewWireResult = {canceled: true; staleBase?: true} | IScanCleanupPreviewWire;
-export type IScanCleanupPreviewResult = Omit<IScanCleanupPreviewWire, 'rawImageData'> & {rawImageData: Uint8Array};
+export type TScanCleanupPreviewWireResult = { canceled: true; staleBase?: true } | IScanCleanupPreviewWire;
+export type IScanCleanupPreviewResult = Omit<IScanCleanupPreviewWire, 'rawImageData'> & { rawImageData: Uint8Array };
 
 export type IScanCleanupDetectionRequest = v.InferOutput<typeof SCAN_CLEANUP_DETECTION_REQUEST_SCHEMA>;
 
@@ -372,18 +372,19 @@ export type TScanCleanupDetectionJobState = {
     placementAnchorSummary?: IScanCleanupPlacementAnchorSummary;
     results: IScanCleanupDetectionResult[];
     updatedAtMs: TEpochMs;
-} & ({status: 'queued' | 'running' | 'canceling' | 'completed' | 'canceled'} | ({status: 'failed'} & IScanCleanupJobFailure));
+} & ({ status: 'queued' | 'running' | 'canceling' | 'completed' | 'canceled' } | ({ status: 'failed' } & IScanCleanupJobFailure));
 /**
  * The last event of a job's stream: its owner no longer holds the record
  * (`retired`) or the subscriber's transport ended (`disconnected`). A
  * subscribe or reconnect reply of `null` means retired; a rejected one means
  * disconnected.
  */
-export type TScanCleanupJobClosure = {jobId: TJobId; status: 'retired' | 'disconnected'};
-export function isScanCleanupJobClosure(event: {status: string}): event is TScanCleanupJobClosure {
+export type TScanCleanupJobClosure = { jobId: TJobId; status: 'retired' | 'disconnected' };
+export function isScanCleanupJobClosure(event: { status: string }): event is TScanCleanupJobClosure {
     return event.status === 'retired' || event.status === 'disconnected';
 }
-export type TScanCleanupDetectionStartResult = {started: true; jobId: TJobId} | ({started: false; jobId: TJobId} & IScanCleanupJobFailure);
+export type TScanCleanupDetectionStartResult =
+    { started: true; jobId: TJobId } | ({ started: false; jobId: TJobId } & IScanCleanupJobFailure);
 
 export type IScanCleanupStartRequest = v.InferOutput<typeof SCAN_CLEANUP_START_REQUEST_SCHEMA>;
 
@@ -469,7 +470,7 @@ export type TScanCleanupJobState = {
     progress: TScanCleanupProgress;
     updatedAtMs: TEpochMs;
 } & (
-    | {status: 'queued' | 'running' | 'canceling' | 'handoff' | 'committing' | 'canceled'}
+    | { status: 'queued' | 'running' | 'canceling' | 'handoff' | 'committing' | 'canceled' }
     | {
           status: 'completed';
           outputPdfPath: string;
@@ -482,4 +483,4 @@ export type TScanCleanupJobState = {
       } & IScanCleanupJobFailure)
 );
 export type TScanCleanupStartResult =
-    {started: true; jobId: TJobId; outputPdfPath: string} | ({started: false; jobId: TJobId} & IScanCleanupJobFailure);
+    { started: true; jobId: TJobId; outputPdfPath: string } | ({ started: false; jobId: TJobId } & IScanCleanupJobFailure);

@@ -1,4 +1,4 @@
-import {sumBy} from 'es-toolkit/math';
+import { sumBy } from 'es-toolkit/math';
 
 export interface ITiffImageDescriptor {
     width: number;
@@ -118,7 +118,7 @@ function resolveClassicIfdEntries(ifd: TClassicTiffIfd): IClassicIfdEntry[] {
         }
         if (type === TIFF_FIELD_TYPE_ASCII) {
             const ascii = textEncoder.encode(`${String(values[0] ?? '')}\0`);
-            return {tag, type, count: ascii.byteLength, byteLength: ascii.byteLength, numbers: [], ascii};
+            return { tag, type, count: ascii.byteLength, byteLength: ascii.byteLength, numbers: [], ascii };
         }
         const numbers = values.map((value) => {
             if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
@@ -126,7 +126,7 @@ function resolveClassicIfdEntries(ifd: TClassicTiffIfd): IClassicIfdEntry[] {
             }
             return value;
         });
-        return {tag, type, count: numbers.length, byteLength: TIFF_TYPE_BYTES[type]! * numbers.length, numbers, ascii: null};
+        return { tag, type, count: numbers.length, byteLength: TIFF_TYPE_BYTES[type]! * numbers.length, numbers, ascii: null };
     });
     // TIFF 6.0 requires entries in ascending tag order.
     return entries.sort((left, right) => left.tag - right.tag);
@@ -631,7 +631,7 @@ export function rewriteTiffResolutionDpi(tiffBytes: Uint8Array, dpi: number): Ui
 }
 
 /** Reads the first IFD's DPI density from a classic TIFF buffer, or null when absent. */
-export function readTiffResolutionDpi(tiffBytes: Uint8Array): {xDpi: number; yDpi: number} | null {
+export function readTiffResolutionDpi(tiffBytes: Uint8Array): { xDpi: number; yDpi: number } | null {
     const littleEndian = readTiffByteOrder(tiffBytes);
     if (littleEndian === null) {
         return null;
@@ -676,5 +676,5 @@ export function readTiffResolutionDpi(tiffBytes: Uint8Array): {xDpi: number; yDp
         return null;
     }
     const multiplier = unit === 3 ? 2.54 : unit === 2 ? 1 : 0;
-    return multiplier > 0 ? {xDpi: xRaw * multiplier, yDpi: yRaw * multiplier} : null;
+    return multiplier > 0 ? { xDpi: xRaw * multiplier, yDpi: yRaw * multiplier } : null;
 }

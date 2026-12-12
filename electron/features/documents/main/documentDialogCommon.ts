@@ -1,13 +1,13 @@
-import {getErrorMessage} from '@electron/utils/error';
-import {stringifyJson} from '@contracts/stringifyJson';
-import {dialog} from 'electron';
-import type {BrowserWindow} from 'electron';
-import {basename, extname} from 'path';
-import {te} from '@electron/te';
-import {IPC_FILENAME_MAX_LENGTH, truncateForIpc} from '@electron/utils/ipcLimits';
-import {getAutomationSaveDialogPath, getDocumentsDialogDefaultPath} from '@electron/utils/dialogDefaultPaths';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import type {IDocumentsDialogContext} from '@electron/features/documents/documentsContexts';
+import { getErrorMessage } from '@electron/utils/error';
+import { stringifyJson } from '@contracts/stringifyJson';
+import { dialog } from 'electron';
+import type { BrowserWindow } from 'electron';
+import { basename, extname } from 'path';
+import { te } from '@electron/te';
+import { IPC_FILENAME_MAX_LENGTH, truncateForIpc } from '@electron/utils/ipcLimits';
+import { getAutomationSaveDialogPath, getDocumentsDialogDefaultPath } from '@electron/utils/dialogDefaultPaths';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import type { IDocumentsDialogContext } from '@electron/features/documents/documentsContexts';
 
 interface IOpenDocumentDialogOptions {
     title: string;
@@ -42,7 +42,7 @@ export function errorWithDetails(fallbackMessage: string, details: unknown): Err
         }
     }
     const message = detailText ? `${fallbackMessage}: ${detailText}` : fallbackMessage;
-    return details instanceof Error ? new Error(message, {cause: details}) : new Error(message);
+    return details instanceof Error ? new Error(message, { cause: details }) : new Error(message);
 }
 
 async function withSingleActiveDialogForSender<T>(senderId: number, callback: () => Promise<T>) {

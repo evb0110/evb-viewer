@@ -20,8 +20,8 @@ export interface ITransferFile {
 
 export interface ITransferAttestation {
     verificationResult: {
-        signature: {certificate: {runInvocationURI: string; sourceRepositoryRef?: string; sourceRepositoryDigest: string}};
-        statement: {subject: {digest: {sha256: string}}[]};
+        signature: { certificate: { runInvocationURI: string; sourceRepositoryRef?: string; sourceRepositoryDigest: string } };
+        statement: { subject: { digest: { sha256: string } }[] };
     };
 }
 
@@ -49,8 +49,8 @@ export const TRANSFER_REPOSITORY: string;
 export const BROWSER_WASM_ARCHIVE: string;
 export const RELEASE_SHARED_ARCHIVE: string;
 export const VERIFIED_WASM_RECEIPT: string;
-export function checkoutIdentity(root: string, ref?: string): {commit: string; tree: string};
+export function checkoutIdentity(root: string, ref?: string): { commit: string; tree: string };
 export function assertTransferredWasm(root: string): void;
 export function assertTransferredWasmOutput(sourceRoot: string, outputRoot: string): void;
 export function packWasmTransfer(root: string, archive: string, kind: TTransferKind, tag?: string | null): Promise<void>;
-export function restoreWasmTransfer(options: IRestoreTransferOptions): Promise<{producer: ITransferProducer}>;
+export function restoreWasmTransfer(options: IRestoreTransferOptions): Promise<{ producer: ITransferProducer }>;

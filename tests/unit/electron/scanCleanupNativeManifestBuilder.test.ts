@@ -1,8 +1,8 @@
-import {scanCleanupSourceGeometry} from '@tests/helpers/scanCleanupGeometryFixture';
-import {mkdir, mkdtemp, rm, symlink, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {existsSync, realpathSync} from 'node:fs';
+import { scanCleanupSourceGeometry } from '@tests/helpers/scanCleanupGeometryFixture';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
 import type * as nodeFs from 'fs';
 import type {
     INativeScanCleanupOutputV3,
@@ -22,16 +22,16 @@ import {
     canonicalizeScanCleanupAllowedRoot,
     createScanCleanupPathResolutionCache,
 } from '@evb/scan-cleanup/core/assertScanCleanupPathWithinRoot';
-import {resolveEffectiveScanCleanupOptions} from '@evb/scan-cleanup/core/policy/effectiveOptions';
-import {resolveScanCleanupManifestPageOptions} from '@evb/scan-cleanup/core/policy/scanCleanupManifestPagePolicy';
-import {createScanCleanupFacingPairGeometry} from '@evb/scan-cleanup/core/policy/createScanCleanupFacingPairGeometry';
-import {ScanCleanupContractError} from '@evb/scan-cleanup/core/errors';
-import {afterAll, beforeAll, describe, expect, it, vi} from 'vitest';
+import { resolveEffectiveScanCleanupOptions } from '@evb/scan-cleanup/core/policy/effectiveOptions';
+import { resolveScanCleanupManifestPageOptions } from '@evb/scan-cleanup/core/policy/scanCleanupManifestPagePolicy';
+import { createScanCleanupFacingPairGeometry } from '@evb/scan-cleanup/core/policy/createScanCleanupFacingPairGeometry';
+import { ScanCleanupContractError } from '@evb/scan-cleanup/core/errors';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const buildGeometryOnlyNativeScanCleanupManifest = (input: IBuildNativeScanCleanupManifestInput) =>
     buildShapeOnlyNativeScanCleanupManifest(input);
 
-const {realpathSyncCalls} = vi.hoisted(() => ({realpathSyncCalls: [] as string[]}));
+const { realpathSyncCalls } = vi.hoisted(() => ({ realpathSyncCalls: [] as string[] }));
 
 // The builder resolves paths through `fs`, and a spy cannot be installed on an
 // ESM namespace. Recording the real implementation's arguments is what makes
@@ -48,7 +48,7 @@ vi.mock('fs', async (importOriginal) => {
     };
     return {
         ...actual,
-        realpathSync: Object.assign(realpathSync, actual.realpathSync, {native: nativeRealpathSync}),
+        realpathSync: Object.assign(realpathSync, actual.realpathSync, { native: nativeRealpathSync }),
     };
 });
 
@@ -204,27 +204,27 @@ describe('native scan-cleanup manifest builder', () => {
 
     it('replays sealed source geometry only in the render manifest', () => {
         const sourceCleanupGeometry = scanCleanupSourceGeometry({
-            leafBoundaries: {leftEndXNormalized: 0.485, rightStartXNormalized: 0.505, certification: 'kept'},
+            leafBoundaries: { leftEndXNormalized: 0.485, rightStartXNormalized: 0.505, certification: 'kept' },
         });
         const placementAnchors = {
             left: {
                 yNormalized: 0.02,
                 x: {
-                    source: {xNormalized: 0.12, yNormalized: 0.3},
+                    source: { xNormalized: 0.12, yNormalized: 0.3 },
                     targetOffsetPoints: -85,
                     landmark: 'body-left' as const,
                 },
             },
         };
-        const automaticSplit = {xNormalized: 0.5, rotationDegrees: 0 as const};
+        const automaticSplit = { xNormalized: 0.5, rotationDegrees: 0 as const };
         const documentPrior = {
             dominantLayout: 'two-page-spread' as const,
             cutterRatioMedian: 0.5,
-            clusterDims: {widthPx: 1_600, heightPx: 1_250},
+            clusterDims: { widthPx: 1_600, heightPx: 1_250 },
             agreementStrength: 0.8,
             strokeWidthMedianPx: 2.5,
             xHeightMedianPx: 13,
-            cutterCorridor: {lowRatio: 0.49, highRatio: 0.52, expectedRatio: 0.5, anchorCount: 3, consideredCount: 4},
+            cutterCorridor: { lowRatio: 0.49, highRatio: 0.52, expectedRatio: 0.5, anchorCount: 3, consideredCount: 4 },
         };
         const page: IScanCleanupManifestPageInput = {
             pageNumber: 1,
@@ -241,7 +241,7 @@ describe('native scan-cleanup manifest builder', () => {
             renderMode: 'preview',
             canvasScope: 'document',
             qualityPath: 'raster',
-            options: {...options, pageAlignment: 'ink'},
+            options: { ...options, pageAlignment: 'ink' },
         } as const;
         const pagePlan = buildGeometryOnlyNativeScanCleanupManifest({
             ...input,
@@ -255,14 +255,14 @@ describe('native scan-cleanup manifest builder', () => {
             pages: [
                 {
                     ...page,
-                    outputs: [{outputPath: '/fixtures/output/page-1.png', metadataPath: '/fixtures/output/page-1-output.json'}],
+                    outputs: [{ outputPath: '/fixtures/output/page-1.png', metadataPath: '/fixtures/output/page-1-output.json' }],
                 },
             ],
         });
 
         expect(pagePlan.pages[0]?.options).not.toHaveProperty('sourceCleanupGeometry');
         expect(render.pages[0]?.options.sourceCleanupGeometry).toStrictEqual(sourceCleanupGeometry);
-        expect(render.pages[0]?.options).toMatchObject({placementAnchors, automaticSplit});
+        expect(render.pages[0]?.options).toMatchObject({ placementAnchors, automaticSplit });
         expect(render.pages[0]?.documentPrior).toStrictEqual(documentPrior);
     });
 
@@ -329,7 +329,7 @@ describe('native scan-cleanup manifest builder', () => {
                         pageNumber: 1,
                         dpi: 300,
                         pageMetadataPath: '/fixtures/output/page-1.json',
-                        resolvedOptions: {maxPixels: Number.NaN},
+                        resolvedOptions: { maxPixels: Number.NaN },
                     },
                 ],
             }),
@@ -337,11 +337,11 @@ describe('native scan-cleanup manifest builder', () => {
     });
 
     it.each([
-        {label: 'oversized replay', maxPixels: 160_000_000, maxDimensionPx: 99_999},
-        {label: 'at both limits', maxPixels: 80_000_000, maxDimensionPx: 40_000},
-        {label: 'one pixel over the area limit', maxPixels: 80_000_001, maxDimensionPx: 40_000},
-        {label: 'one pixel over the dimension limit', maxPixels: 80_000_000, maxDimensionPx: 40_001},
-    ])('clamps trusted Color render limits ($label)', ({maxPixels, maxDimensionPx}) => {
+        { label: 'oversized replay', maxPixels: 160_000_000, maxDimensionPx: 99_999 },
+        { label: 'at both limits', maxPixels: 80_000_000, maxDimensionPx: 40_000 },
+        { label: 'one pixel over the area limit', maxPixels: 80_000_001, maxDimensionPx: 40_000 },
+        { label: 'one pixel over the dimension limit', maxPixels: 80_000_000, maxDimensionPx: 40_001 },
+    ])('clamps trusted Color render limits ($label)', ({ maxPixels, maxDimensionPx }) => {
         const manifest = buildGeometryOnlyNativeScanCleanupManifest({
             operation: 'render',
             renderMode: 'final',
@@ -355,7 +355,7 @@ describe('native scan-cleanup manifest builder', () => {
                     pageNumber: 1,
                     dpi: 300,
                     pageMetadataPath: '/fixtures/output/page-1.json',
-                    resolvedOptions: {outputMode: 'color', maxPixels, maxDimensionPx},
+                    resolvedOptions: { outputMode: 'color', maxPixels, maxDimensionPx },
                 },
             ],
         });
@@ -413,7 +413,7 @@ describe('native scan-cleanup manifest builder', () => {
             rotationDegrees: 0,
         };
         const manualZones = {
-            picture: kind === 'picture' ? [{polygon, layer: 'painter2' as const}] : [],
+            picture: kind === 'picture' ? [{ polygon, layer: 'painter2' as const }] : [],
             fill: kind === 'fill' ? [polygon] : [],
         };
         const effective = resolveEffectiveScanCleanupOptions({
@@ -466,8 +466,8 @@ describe('native scan-cleanup manifest builder', () => {
                 canvasScope: 'page',
                 qualityPath: 'raster',
                 options,
-                ...(stagedInputWindow === undefined ? {} : {stagedInputWindow}),
-                ...(stagedInputPeakPixels === undefined ? {} : {stagedInputPeakPixels}),
+                ...(stagedInputWindow === undefined ? {} : { stagedInputWindow }),
+                ...(stagedInputPeakPixels === undefined ? {} : { stagedInputPeakPixels }),
                 pages: [
                     {
                         inputPath: '/fixtures/input/page-1.png',
@@ -718,7 +718,7 @@ describe('runnable native scan-cleanup manifest path containment', () => {
         // A slot the builder does not know about still reaches the wire,
         // because outputs are copied verbatim from caller input. It must not
         // pass unjudged just because no descriptor names it.
-        const outputWithFutureSlot: INativeScanCleanupOutputV3 & {futureOutputPath: string} = {
+        const outputWithFutureSlot: INativeScanCleanupOutputV3 & { futureOutputPath: string } = {
             ...page.outputs![0]!,
             futureOutputPath: join(root, 'nested/future.png'),
         };
@@ -744,7 +744,7 @@ describe('runnable native scan-cleanup manifest path containment', () => {
         // The very string a descriptor cleared for `outputPath`. Coverage is
         // owned per emitted field trail, so an unknown slot cannot inherit the
         // verdict a judged slot earned for the same value.
-        const outputWithFutureSlot: INativeScanCleanupOutputV3 & {futureOutputPath: string} = {
+        const outputWithFutureSlot: INativeScanCleanupOutputV3 & { futureOutputPath: string } = {
             ...page.outputs![0]!,
             futureOutputPath: page.outputs![0]!.outputPath,
         };

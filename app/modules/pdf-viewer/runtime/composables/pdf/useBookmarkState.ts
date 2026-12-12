@@ -1,7 +1,7 @@
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {isEqual} from 'es-toolkit/predicate';
-import type {IPdfBookmarkChangePayload} from '@app/types/pdfUi';
-import type {IWorkspaceMetadataRecovery} from '@contracts/workspaceCheckpoint';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { isEqual } from 'es-toolkit/predicate';
+import type { IPdfBookmarkChangePayload } from '@app/types/pdfUi';
+import type { IWorkspaceMetadataRecovery } from '@contracts/workspaceCheckpoint';
 
 export const useBookmarkState = (deps: {
     markDirty: () => void;
@@ -10,7 +10,7 @@ export const useBookmarkState = (deps: {
     onBookmarksDirty?: () => void;
     onBookmarksSaved?: (written?: IPdfBookmarkEntry[]) => void;
 }) => {
-    const {onBookmarksSynchronized, onBookmarksDirty, onBookmarksSaved} = deps;
+    const { onBookmarksSynchronized, onBookmarksDirty, onBookmarksSaved } = deps;
 
     // Replaced wholesale, never mutated in place, and posted to the
     // serialization worker: deep reactivity would hand out a Proxy that

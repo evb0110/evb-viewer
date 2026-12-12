@@ -2,9 +2,9 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {createApp, defineComponent, h, nextTick, ref} from 'vue';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import type {TStartSection} from '@app/types/startSection';
+import { createApp, defineComponent, h, nextTick, ref } from 'vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { TStartSection } from '@app/types/startSection';
 import PdfEmptyState from '@app/modules/pdf-viewer/components/PdfEmptyState.vue';
 
 const combinePage = vi.hoisted(() => ({
@@ -14,7 +14,7 @@ const combinePage = vi.hoisted(() => ({
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 // The Combine page reports whether its run is under way; the stub lets the test
@@ -24,14 +24,14 @@ vi.mock('@app/modules/combine/public', async () => {
     return {
         CombinePdfPage: vue.defineComponent({
             emits: ['running-change'],
-            setup(_, {emit}) {
+            setup(_, { emit }) {
                 combinePage.reportRunning = (running) => emit('running-change', running);
                 // As the real page does: an unmount cancels the run and reports it.
                 vue.onBeforeUnmount(() => {
                     combinePage.unmounts += 1;
                     emit('running-change', false);
                 });
-                return () => vue.h('div', {'data-testid': 'combine-page'});
+                return () => vue.h('div', { 'data-testid': 'combine-page' });
             },
         }),
     };
@@ -39,7 +39,7 @@ vi.mock('@app/modules/combine/public', async () => {
 
 vi.mock('@app/components/settings/SettingsPage.vue', async () => {
     const vue = await import('vue');
-    return {default: vue.defineComponent({setup: () => () => vue.h('div', {'data-testid': 'settings-page'})})};
+    return { default: vue.defineComponent({ setup: () => () => vue.h('div', { 'data-testid': 'settings-page' }) }) };
 });
 
 const mounted: Array<() => void> = [];
@@ -80,18 +80,18 @@ async function mountStart(initialSection: TStartSection) {
                 }),
         }),
     );
-    app.component('UIcon', defineComponent({setup: () => () => h('span')}));
-    app.component('UButton', defineComponent({props: {label: String}, setup: (props) => () => h('button', props.label)}));
-    app.component('UInput', defineComponent({setup: () => () => h('input')}));
-    app.component('UModal', defineComponent({setup: () => () => null}));
+    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
+    app.component('UButton', defineComponent({ props: { label: String }, setup: (props) => () => h('button', props.label) }));
+    app.component('UInput', defineComponent({ setup: () => () => h('input') }));
+    app.component('UModal', defineComponent({ setup: () => () => null }));
     app.component(
         'AppTooltip',
         defineComponent({
-            props: {text: String, disabled: Boolean},
+            props: { text: String, disabled: Boolean },
             setup:
-                (props, {slots}) =>
+                (props, { slots }) =>
                 () =>
-                    h('span', {'data-tooltip': props.disabled ? undefined : props.text}, slots.default?.()),
+                    h('span', { 'data-tooltip': props.disabled ? undefined : props.text }, slots.default?.()),
         }),
     );
     app.mount(host);
@@ -105,7 +105,7 @@ async function mountStart(initialSection: TStartSection) {
 
     const railItem = (label: string) =>
         Array.from(host.querySelectorAll<HTMLButtonElement>('.rail-item')).find((button) => button.textContent?.includes(label))!;
-    return {busyReports, host, section, railItem};
+    return { busyReports, host, section, railItem };
 }
 
 describe('PdfEmptyState rail while a combine runs', () => {

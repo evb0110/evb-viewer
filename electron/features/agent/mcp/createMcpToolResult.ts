@@ -1,5 +1,5 @@
-import {isRecord} from '@contracts/runtimeGuards';
-import {getErrorMessage} from '@electron/utils/error';
+import { isRecord } from '@contracts/runtimeGuards';
+import { getErrorMessage } from '@electron/utils/error';
 
 interface IMcpToolTextContent {
     type: 'text';
@@ -19,7 +19,7 @@ function getMcpImagePayload(data: unknown) {
         return null;
     }
 
-    const {image} = data;
+    const { image } = data;
     return typeof image.data === 'string' &&
         image.data.trim().length > 0 &&
         typeof image.mimeType === 'string' &&

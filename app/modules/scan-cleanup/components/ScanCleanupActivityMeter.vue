@@ -1,7 +1,7 @@
 <template>
     <div
         class="scan-cleanup-activity"
-        :class="{[SCAN_CLEANUP_RUN_METER_CLASS]: activity.run}"
+        :class="{ [SCAN_CLEANUP_RUN_METER_CLASS]: activity.run }"
         :data-phase="activity.phase"
         :data-step="activity.step"
     >
@@ -14,20 +14,20 @@
         <UPopover
             v-model:open="detailsOpen"
             portal="body"
-            :content="{side: 'bottom', align: 'center', sideOffset: 6}"
+            :content="{ side: 'bottom', align: 'center', sideOffset: 6 }"
         >
             <button
                 type="button"
                 class="scan-cleanup-activity-trigger"
-                :aria-label="t('scanCleanup.activity.showDetails', {status: statusSentence})"
+                :aria-label="t('scanCleanup.activity.showDetails', { status: statusSentence })"
             >
                 <span
                     class="scan-cleanup-activity-line"
-                    :class="{'is-beside-notice': notice}"
+                    :class="{ 'is-beside-notice': notice }"
                 >
                     <span
                         class="scan-cleanup-activity-detail"
-                        :class="{'is-notice': notice}"
+                        :class="{ 'is-notice': notice }"
                         >{{ notice || detailText }}</span
                     >
                     <!-- The dot travels with what it introduces, so a part that
@@ -45,7 +45,7 @@
                              holds the reserved widest count. -->
                         <ScanCleanupStableWidthText
                             class="scan-cleanup-activity-count"
-                            :class="{[SCAN_CLEANUP_TOOLBAR_COUNT_CLASS]: !activity.run}"
+                            :class="{ [SCAN_CLEANUP_TOOLBAR_COUNT_CLASS]: !activity.run }"
                             align="start"
                             :aria-label="countText"
                             :text="countText"
@@ -73,7 +73,7 @@
                 <UIcon
                     name="i-ph-caret-down"
                     class="scan-cleanup-activity-caret"
-                    :class="{'is-open': detailsOpen}"
+                    :class="{ 'is-open': detailsOpen }"
                     aria-hidden="true"
                 />
             </button>
@@ -104,7 +104,7 @@
                             <UIcon
                                 :name="STEP_ICONS[step.state]"
                                 class="scan-cleanup-activity-step-icon"
-                                :class="{'is-spinning': step.state === 'active'}"
+                                :class="{ 'is-spinning': step.state === 'active' }"
                                 :aria-label="t(`scanCleanup.activity.stepState.${step.state}`)"
                             />
                             <span class="scan-cleanup-activity-step-label">{{ t(`scanCleanup.activity.step.${step.id}`) }}</span>
@@ -127,17 +127,17 @@
         >
             <span
                 class="scan-cleanup-activity-fill"
-                :class="{'is-indeterminate': activity.fraction === null}"
-                :style="activity.fraction === null ? undefined : {width: fillWidth}"
+                :class="{ 'is-indeterminate': activity.fraction === null }"
+                :style="activity.fraction === null ? undefined : { width: fillWidth }"
             />
         </span>
     </div>
 </template>
 
 <script setup lang="ts">
-import {useIntervalFn, useNow} from '@vueuse/core';
+import { useIntervalFn, useNow } from '@vueuse/core';
 import ScanCleanupStableWidthText from '@app/modules/scan-cleanup/components/ScanCleanupStableWidthText.vue';
-import type {IScanCleanupActivityTimeline} from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
+import type { IScanCleanupActivityTimeline } from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
 import {
     formatScanCleanupActivityCount,
     formatScanCleanupActivityStatus,
@@ -145,8 +145,8 @@ import {
     formatScanCleanupEta,
     resolveScanCleanupTimeWidestText,
 } from '@app/modules/scan-cleanup/runtime/formatScanCleanupProgress';
-import type {IScanCleanupActivity, TScanCleanupActivityStepState} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
-import {SCAN_CLEANUP_RUN_METER_CLASS, SCAN_CLEANUP_TOOLBAR_COUNT_CLASS} from '@contracts/scan-cleanup/toolbarSelectors';
+import type { IScanCleanupActivity, TScanCleanupActivityStepState } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
+import { SCAN_CLEANUP_RUN_METER_CLASS, SCAN_CLEANUP_TOOLBAR_COUNT_CLASS } from '@contracts/scan-cleanup/toolbarSelectors';
 
 const {
     activity,
@@ -158,9 +158,9 @@ const {
     /** Replaces the activity sentence, such as a refused cancellation. */
     notice?: string;
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const detailsOpen = ref(false);
-const now = useNow({scheduler: (callback) => useIntervalFn(callback, 1000)});
+const now = useNow({ scheduler: (callback) => useIntervalFn(callback, 1000) });
 
 const STEP_ICONS: Record<TScanCleanupActivityStepState, string> = {
     done: 'i-ph-check-circle',
@@ -186,7 +186,7 @@ const countWidestText = computed(() => {
             t,
         );
     }
-    return count.bound === undefined ? countText.value : formatScanCleanupActivityCount({completed: count.bound}, t);
+    return count.bound === undefined ? countText.value : formatScanCleanupActivityCount({ completed: count.bound }, t);
 });
 const fillWidth = computed(() => `${String(Math.round((activity.fraction ?? 0) * 1000) / 10)}%`);
 function elapsedSince(startedAtMs: number | undefined, endedAtMs?: number) {
@@ -201,7 +201,7 @@ const timeText = computed(() => {
         const eta = formatScanCleanupEta(activity.etaSeconds, t);
         return elapsed === '' ? eta : `${elapsed} · ${eta}`;
     }
-    return elapsed === '' ? '' : t('scanCleanup.activity.elapsed', {time: elapsed});
+    return elapsed === '' ? '' : t('scanCleanup.activity.elapsed', { time: elapsed });
 });
 const timeWidestText = computed(() => resolveScanCleanupTimeWidestText(t));
 // What assistive tech announces: the step, its count and a queued cleanup. The
@@ -214,7 +214,7 @@ const announcedSentence = computed(() =>
 );
 const statusSentence = computed(() => [announcedSentence.value, timeText.value].filter(Boolean).join('. '));
 const totalElapsedText = computed(() =>
-    timeline === null ? '' : t('scanCleanup.activity.totalElapsed', {time: elapsedSince(timeline.startedAtMs)}),
+    timeline === null ? '' : t('scanCleanup.activity.totalElapsed', { time: elapsedSince(timeline.startedAtMs) }),
 );
 
 const steps = computed(() =>

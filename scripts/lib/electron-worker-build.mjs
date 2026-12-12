@@ -1,4 +1,4 @@
-import {join} from 'node:path';
+import { join } from 'node:path';
 
 /** @satisfies {import('esbuild').BuildOptions} */
 export const electronNodeBundleOptions = {

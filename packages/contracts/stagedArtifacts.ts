@@ -1,7 +1,7 @@
-import {isBrowserLegacyDocumentRef, parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import {PDF_VALIDATION_RESULT_SCHEMA} from '@contracts/pdfConformance';
-import {parseLeaseId, type TLeaseId} from '@contracts/shared';
+import { isBrowserLegacyDocumentRef, parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { parseDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
+import { PDF_VALIDATION_RESULT_SCHEMA } from '@contracts/pdfConformance';
+import { parseLeaseId, type TLeaseId } from '@contracts/shared';
 import * as v from 'valibot';
 
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
@@ -117,7 +117,7 @@ const opaqueNativeStagedArtifactSchema = v.pipe(
         fileIdentity: nativeFileIdentitySchema,
         revision: v.nullable(documentRevisionTokenSchema),
     }),
-    v.transform(({sha256: _sha256, ...artifact}) => artifact),
+    v.transform(({ sha256: _sha256, ...artifact }) => artifact),
 );
 
 export const TYPED_STAGED_ARTIFACT_SCHEMA = v.union([contentFingerprintStagedArtifactSchema, opaqueNativeStagedArtifactSchema]);
@@ -143,7 +143,7 @@ export function createBrowserStoreFileIdentity(
             documentRef,
             revisionToken,
         },
-        {abortEarly: true},
+        { abortEarly: true },
     );
     if (!identity.success) {
         throw new TypeError('Browser staged artifact identity requires a browser document ref and revision token');

@@ -1,6 +1,6 @@
 import type * as TViMockOriginalModule from '@electron/utils/error';
 
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 interface IHostZenEscapeTestBounds {
     x: number;
@@ -166,7 +166,7 @@ vi.mock('electron', () => {
         },
         screen: {
             // A 1x primary display left of a 2x one at x = 1920.
-            getDisplayMatching: vi.fn((rectangle: {x: number}) => {
+            getDisplayMatching: vi.fn((rectangle: { x: number }) => {
                 return {
                     scaleFactor: rectangle.x >= 1920 ? 2 : 1,
                     workArea: {
@@ -181,14 +181,14 @@ vi.mock('electron', () => {
                     },
                 };
             }),
-            getDisplayNearestPoint: vi.fn(() => ({scaleFactor: 1})),
-            getPrimaryDisplay: vi.fn(() => ({scaleFactor: 1})),
+            getDisplayNearestPoint: vi.fn(() => ({ scaleFactor: 1 })),
+            getPrimaryDisplay: vi.fn(() => ({ scaleFactor: 1 })),
             on: vi.fn(),
         },
     };
 });
 
-vi.mock('@electron/utils/createLogger', () => ({createLogger: () => ({warn: vi.fn()})}));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 vi.mock('@electron/utils/error', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     getErrorMessage: (error: unknown) => String(error),
@@ -197,7 +197,7 @@ vi.mock('@electron/utils/error', async (importOriginal) => ({
 // Linux and Windows fullscreen is the path whose native leave event restores placement.
 async function withEventEmittingFullScreen(run: () => Promise<void>) {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-    Object.defineProperty(process, 'platform', {value: 'linux'});
+    Object.defineProperty(process, 'platform', { value: 'linux' });
     try {
         await run();
     } finally {
@@ -221,7 +221,7 @@ describe('host environment zen Escape handling', () => {
     });
 
     it('exits only the focused zen window through window-scoped Escape handling', async () => {
-        const {attachHostEnvironmentToWindow, setHostZenModeForWindow} = await import('@electron/hostEnvironment');
+        const { attachHostEnvironmentToWindow, setHostZenModeForWindow } = await import('@electron/hostEnvironment');
         const firstWindow = mocks.createWindow(1);
         const secondWindow = mocks.createWindow(2);
 
@@ -237,7 +237,7 @@ describe('host environment zen Escape handling', () => {
         const secondBeforeInput = getBeforeInputHandler(secondWindow);
         expect(secondBeforeInput).toBeTypeOf('function');
 
-        const unfocusedEscapeEvent = {preventDefault: vi.fn()};
+        const unfocusedEscapeEvent = { preventDefault: vi.fn() };
         mocks.focusedWindow = null;
         secondBeforeInput?.(unfocusedEscapeEvent, {
             type: 'keyDown',
@@ -247,7 +247,7 @@ describe('host environment zen Escape handling', () => {
 
         expect(unfocusedEscapeEvent.preventDefault).not.toHaveBeenCalled();
 
-        const keyUpEscapeEvent = {preventDefault: vi.fn()};
+        const keyUpEscapeEvent = { preventDefault: vi.fn() };
         mocks.focusedWindow = secondWindow;
         secondBeforeInput?.(keyUpEscapeEvent, {
             type: 'keyUp',
@@ -257,8 +257,8 @@ describe('host environment zen Escape handling', () => {
 
         expect(keyUpEscapeEvent.preventDefault).not.toHaveBeenCalled();
 
-        for (const modifiers of [{shift: true}, {alt: true}, {control: true}, {meta: true}]) {
-            const modifiedEscapeEvent = {preventDefault: vi.fn()};
+        for (const modifiers of [{ shift: true }, { alt: true }, { control: true }, { meta: true }]) {
+            const modifiedEscapeEvent = { preventDefault: vi.fn() };
             secondBeforeInput?.(modifiedEscapeEvent, {
                 type: 'keyDown',
                 key: 'Escape',
@@ -274,7 +274,7 @@ describe('host environment zen Escape handling', () => {
             expect(secondWindow.setFullScreen).not.toHaveBeenCalledWith(false);
         }
 
-        const focusedEscapeEvent = {preventDefault: vi.fn()};
+        const focusedEscapeEvent = { preventDefault: vi.fn() };
         secondBeforeInput?.(focusedEscapeEvent, {
             type: 'keyDown',
             key: 'Escape',
@@ -296,9 +296,9 @@ describe('host environment zen Escape handling', () => {
 
 describe('host environment startup argument', () => {
     it('describes the display the window bounds fall on, not the primary one', async () => {
-        const {encodeHostEnvironmentArgument} = await import('@electron/hostEnvironment');
-        const {readHostEnvironmentArgument} = await import('@electron/preload/startupArguments');
-        const readStartupScaleFactor = (bounds: {x: number}) =>
+        const { encodeHostEnvironmentArgument } = await import('@electron/hostEnvironment');
+        const { readHostEnvironmentArgument } = await import('@electron/preload/startupArguments');
+        const readStartupScaleFactor = (bounds: { x: number }) =>
             readHostEnvironmentArgument([
                 encodeHostEnvironmentArgument({
                     ...bounds,
@@ -308,12 +308,12 @@ describe('host environment startup argument', () => {
                 }),
             ])?.osScaleFactor;
 
-        expect(readStartupScaleFactor({x: 2400})).toBe(2);
-        expect(readStartupScaleFactor({x: 100})).toBe(1);
+        expect(readStartupScaleFactor({ x: 2400 })).toBe(2);
+        expect(readStartupScaleFactor({ x: 100 })).toBe(1);
     });
 
     it('leaves maximized before answering, and reports a window that stays maximized', async () => {
-        const {restoreHostNormalWindowForWindow} = await import('@electron/hostEnvironment');
+        const { restoreHostNormalWindowForWindow } = await import('@electron/hostEnvironment');
         const window = mocks.createWindow(4);
         window.maximized = true;
 
@@ -370,7 +370,7 @@ describe('host environment startup argument', () => {
 
     it('leaves zen for the normal window without restoring or focusing its pre-zen placement', async () => {
         await withEventEmittingFullScreen(async () => {
-            const {attachHostEnvironmentToWindow, restoreHostNormalWindowForWindow, setHostZenModeForWindow} =
+            const { attachHostEnvironmentToWindow, restoreHostNormalWindowForWindow, setHostZenModeForWindow } =
                 await import('@electron/hostEnvironment');
             const window = mocks.createWindow(6);
             attachHostEnvironmentToWindow(window as never);
@@ -422,13 +422,13 @@ describe('host per-window raster budget broadcasts', () => {
     });
 
     it('pushes updated per-window shares as windows register and unregister, and pushes initial share on load', async () => {
-        const {initializeHostResourceProfile} = await import('@electron/resources/hostResourceProfile');
-        const {registerAppWindow, unregisterAppWindow} = await import('@electron/window/registry');
-        const {attachHostEnvironmentToWindow, hostMainBindings, installHostEnvironmentDisplayWatcher} =
+        const { initializeHostResourceProfile } = await import('@electron/resources/hostResourceProfile');
+        const { registerAppWindow, unregisterAppWindow } = await import('@electron/window/registry');
+        const { attachHostEnvironmentToWindow, hostMainBindings, installHostEnvironmentDisplayWatcher } =
             await import('@electron/hostEnvironment');
 
         initializeHostResourceProfile({
-            app: {getGPUFeatureStatus: () => ({}) as never},
+            app: { getGPUFeatureStatus: () => ({}) as never },
             performanceMode: 'auto',
             availableParallelism: () => 8,
             totalmem: () => 32 * GIB,
@@ -437,14 +437,14 @@ describe('host per-window raster budget broadcasts', () => {
 
         const firstWindow = mocks.createWindow(101);
         attachHostEnvironmentToWindow(firstWindow as never);
-        registerAppWindow(firstWindow as never, {setAsMain: true});
+        registerAppWindow(firstWindow as never, { setAsMain: true });
 
         expect(firstWindow.webContents.send).toHaveBeenCalledWith('host:rasterBudgetChanged', {
             maxRasterSurfaceBytes: 1536 * MIB,
             hostPoolBytes: 1536 * MIB,
             windowCount: 1,
         });
-        expect(hostMainBindings.snapshotHostRasterBudgetForWindow({sender: firstWindow.webContents} as never)).toEqual({
+        expect(hostMainBindings.snapshotHostRasterBudgetForWindow({ sender: firstWindow.webContents } as never)).toEqual({
             maxRasterSurfaceBytes: 1536 * MIB,
             hostPoolBytes: 1536 * MIB,
             windowCount: 1,
@@ -462,7 +462,7 @@ describe('host per-window raster budget broadcasts', () => {
         };
         expect(firstWindow.webContents.send).toHaveBeenLastCalledWith('host:rasterBudgetChanged', twoWindowShare);
         expect(secondWindow.webContents.send).toHaveBeenLastCalledWith('host:rasterBudgetChanged', twoWindowShare);
-        expect(hostMainBindings.snapshotHostRasterBudgetForWindow({sender: secondWindow.webContents} as never)).toEqual(twoWindowShare);
+        expect(hostMainBindings.snapshotHostRasterBudgetForWindow({ sender: secondWindow.webContents } as never)).toEqual(twoWindowShare);
 
         // did-finish-load delivers the share even after an earlier broadcast (e.g. reload or late preload attach).
         const secondLoadHandler = secondWindow.webContents.on.mock.calls.find((call) => call[0] === 'did-finish-load')?.[1] as
@@ -487,12 +487,12 @@ describe('host per-window raster budget broadcasts', () => {
     });
 
     it('notifies listeners and restores the surviving share when a destroyed window is pruned without unregisterAppWindow', async () => {
-        const {initializeHostResourceProfile} = await import('@electron/resources/hostResourceProfile');
-        const {getAllRegisteredAppWindows, getWindowByIdFromRegistry, registerAppWindow} = await import('@electron/window/registry');
-        const {attachHostEnvironmentToWindow, installHostEnvironmentDisplayWatcher} = await import('@electron/hostEnvironment');
+        const { initializeHostResourceProfile } = await import('@electron/resources/hostResourceProfile');
+        const { getAllRegisteredAppWindows, getWindowByIdFromRegistry, registerAppWindow } = await import('@electron/window/registry');
+        const { attachHostEnvironmentToWindow, installHostEnvironmentDisplayWatcher } = await import('@electron/hostEnvironment');
 
         initializeHostResourceProfile({
-            app: {getGPUFeatureStatus: () => ({}) as never},
+            app: { getGPUFeatureStatus: () => ({}) as never },
             performanceMode: 'auto',
             availableParallelism: () => 8,
             totalmem: () => 32 * GIB,
@@ -508,7 +508,7 @@ describe('host per-window raster budget broadcasts', () => {
         attachHostEnvironmentToWindow(secondWindow as never);
         attachHostEnvironmentToWindow(thirdWindow as never);
         attachHostEnvironmentToWindow(auxiliaryWindow as never);
-        registerAppWindow(firstWindow as never, {setAsMain: true});
+        registerAppWindow(firstWindow as never, { setAsMain: true });
         registerAppWindow(secondWindow as never);
         registerAppWindow(thirdWindow as never);
 

@@ -1,7 +1,7 @@
-import type {TBrand} from '@contracts/brand';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {isOneOf, isRecord} from '@contracts/runtimeGuards';
-import {isEpochMs, type TEpochMs} from '@contracts/timestamps';
+import type { TBrand } from '@contracts/brand';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { isOneOf, isRecord } from '@contracts/runtimeGuards';
+import { isEpochMs, type TEpochMs } from '@contracts/timestamps';
 
 export type TDocumentRevisionToken = TBrand<string, 'DocumentRevisionToken'>;
 /** Receives a revision the operation itself committed. */
@@ -108,6 +108,6 @@ export function decodeDocumentRevisionChangedEvent(value: unknown): IDocumentRev
         contentRevision: candidate.contentRevision,
         mintedAt: candidate.mintedAt,
         reason: candidate.reason,
-        ...(previousToken === undefined ? {} : {previousToken}),
+        ...(previousToken === undefined ? {} : { previousToken }),
     };
 }

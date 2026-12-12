@@ -1,5 +1,5 @@
-import type {InjectionKey} from 'vue';
-import type {TWorkspaceUndoSource} from '@app/types/workspaceUndoSource';
+import type { InjectionKey } from 'vue';
+import type { TWorkspaceUndoSource } from '@app/types/workspaceUndoSource';
 
 export interface IWorkspaceCommandRegistration {
     source: TWorkspaceUndoSource;

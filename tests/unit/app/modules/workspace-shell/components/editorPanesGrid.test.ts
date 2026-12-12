@@ -1,25 +1,25 @@
 // @vitest-environment happy-dom
 
-import {createApp, h, nextTick} from 'vue';
-import {expect, it, onTestFinished, vi} from 'vitest';
+import { createApp, h, nextTick } from 'vue';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import EditorPanesGrid from '@app/modules/workspace-shell/components/EditorPanesGrid.vue';
-import {requirePaneId, type IEditorLayoutSplitNode} from '@contracts/editorPanes';
+import { requirePaneId, type IEditorLayoutSplitNode } from '@contracts/editorPanes';
 
 it.each([
-    {orientation: 'horizontal', direction: 'ltr', delta: 99.4},
-    {orientation: 'horizontal', direction: 'rtl', delta: -99.4},
-    {orientation: 'vertical', direction: 'ltr', delta: 99.4},
+    { orientation: 'horizontal', direction: 'ltr', delta: 99.4 },
+    { orientation: 'horizontal', direction: 'rtl', delta: -99.4 },
+    { orientation: 'vertical', direction: 'ltr', delta: 99.4 },
 ] as const)(
     'keeps a stationary $orientation $direction sash and uses the pane space for a drag',
-    async ({orientation, direction, delta}) => {
+    async ({ orientation, direction, delta }) => {
         const ratios: number[] = [];
         const node: IEditorLayoutSplitNode = {
             type: 'split',
             id: 'split',
             orientation,
             ratio: 0.5,
-            first: {type: 'leaf', paneId: requirePaneId('one')},
-            second: {type: 'leaf', paneId: requirePaneId('two')},
+            first: { type: 'leaf', paneId: requirePaneId('one') },
+            second: { type: 'leaf', paneId: requirePaneId('two') },
         };
         const host = document.createElement('div');
         document.body.append(host);
@@ -48,7 +48,7 @@ it.each([
         sash.setPointerCapture = vi.fn();
 
         function dispatch(target: EventTarget, type: string, position: number) {
-            target.dispatchEvent(new PointerEvent(type, {clientX: position, clientY: position, pointerId: 1, bubbles: true}));
+            target.dispatchEvent(new PointerEvent(type, { clientX: position, clientY: position, pointerId: 1, bubbles: true }));
         }
 
         dispatch(sash, 'pointerdown', 502);

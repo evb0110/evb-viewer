@@ -1,8 +1,8 @@
-import {describe, expect, it} from 'vitest';
-import {computeInitialImagePlacementDimensions} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/computeInitialImagePlacementDimensions';
-import {rotateImagePlacementRect} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/rotateImagePlacementRect';
-import {moveImagePlacementRect} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/moveImagePlacementRect';
-import {resizeImagePlacementRect} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/resizeImagePlacementRect';
+import { describe, expect, it } from 'vitest';
+import { computeInitialImagePlacementDimensions } from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/computeInitialImagePlacementDimensions';
+import { rotateImagePlacementRect } from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/rotateImagePlacementRect';
+import { moveImagePlacementRect } from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/moveImagePlacementRect';
+import { resizeImagePlacementRect } from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/resizeImagePlacementRect';
 
 function toRadians(degrees: number) {
     return (degrees * Math.PI) / 180;

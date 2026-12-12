@@ -1,7 +1,7 @@
-import type {TLocale, TTranslateFn} from '@i18n-app';
-import {beforeEach, vi} from 'vitest';
-import {setBrowserPlatformApi} from '@app/utils/platform';
-import {createPlatformApiFixture} from '@tests/helpers/createPlatformApiFixture';
+import type { TLocale, TTranslateFn } from '@i18n-app';
+import { beforeEach, vi } from 'vitest';
+import { setBrowserPlatformApi } from '@app/utils/platform';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 
 const EN_TRANSLATION_KEYS_SYMBOL = Symbol.for('evb.test.enTranslationKeys');
 
@@ -10,7 +10,7 @@ async function loadEnTranslationKeys(): Promise<ReadonlySet<string>> {
     if (cached instanceof Set) {
         return cached as ReadonlySet<string>;
     }
-    const [{default: EN_MESSAGE_SCHEMA}, {flattenObject}] = await Promise.all([
+    const [{ default: EN_MESSAGE_SCHEMA }, { flattenObject }] = await Promise.all([
         import('@i18n-app/messages/en'),
         import('es-toolkit/object'),
     ]);
@@ -24,7 +24,7 @@ async function loadEnTranslationKeys(): Promise<ReadonlySet<string>> {
 }
 
 vi.mock('vue-i18n', async () => {
-    const [{ref}, enTranslationKeys] = await Promise.all([import('vue'), loadEnTranslationKeys()]);
+    const [{ ref }, enTranslationKeys] = await Promise.all([import('vue'), loadEnTranslationKeys()]);
     const translate: TTranslateFn = (key, ...args) => {
         if (!enTranslationKeys.has(key)) {
             throw new Error(`Unknown i18n key in test: "${key}"`);
@@ -44,7 +44,7 @@ vi.mock('vue-i18n', async () => {
         setLocale: async (_locale: TLocale) => {},
         loadLocaleMessages: async (_locale: TLocale) => {},
     };
-    return {useI18n: () => i18nComposer};
+    return { useI18n: () => i18nComposer };
 });
 
 vi.stubGlobal('useRuntimeConfig', () => ({
@@ -55,12 +55,12 @@ vi.stubGlobal('useRuntimeConfig', () => ({
     },
 }));
 
-vi.stubGlobal('useRoute', () => ({path: '/'}));
+vi.stubGlobal('useRoute', () => ({ path: '/' }));
 
 // The hosted app installs its platform implementation before any page mounts;
 // component tests start from an inert browser fixture the same way.
 beforeEach(() => {
-    setBrowserPlatformApi(createPlatformApiFixture({backend: 'browser'}));
+    setBrowserPlatformApi(createPlatformApiFixture({ backend: 'browser' }));
     // useSettings applies the committed theme through @nuxtjs/color-mode. Stubbed
     // per test because some tests clear every global with vi.unstubAllGlobals().
     vi.stubGlobal('useColorMode', () => ({

@@ -1,17 +1,17 @@
-import {getErrorMessage} from '@app/utils/error';
-import type {ComponentPublicInstance} from 'vue';
-import type {TLocale} from '@i18n-app';
-import {isLocaleMessageSource} from '@i18n-core';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {installConsoleErrorObserver} from '@app/utils/installConsoleErrorObserver';
-import {createPluginTranslate} from '@app/utils/createPluginTranslate';
-import {captureFailureForPresentation, withSuppressedCapture} from '@app/utils/failureReporter';
+import { getErrorMessage } from '@app/utils/error';
+import type { ComponentPublicInstance } from 'vue';
+import type { TLocale } from '@i18n-app';
+import { isLocaleMessageSource } from '@i18n-core';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { installConsoleErrorObserver } from '@app/utils/installConsoleErrorObserver';
+import { createPluginTranslate } from '@app/utils/createPluginTranslate';
+import { captureFailureForPresentation, withSuppressedCapture } from '@app/utils/failureReporter';
 import {
     notifyRendererDiagnosticNotice,
     redactRendererDiagnosticSignature,
     type TRendererDiagnosticSource,
 } from '@app/utils/rendererDiagnosticNotices';
-import {getIgnorableRuntimeErrorMessage} from '@app/utils/runtimeErrorFilter';
+import { getIgnorableRuntimeErrorMessage } from '@app/utils/runtimeErrorFilter';
 
 const MAX_SERIALIZED_ERROR_LENGTH = 12_000;
 
@@ -19,7 +19,7 @@ interface IRendererErrorGuardState {
     cleanup: () => void;
 }
 
-type TRendererErrorGuardWindow = Window & {__evbRendererErrorGuardState?: IRendererErrorGuardState};
+type TRendererErrorGuardWindow = Window & { __evbRendererErrorGuardState?: IRendererErrorGuardState };
 
 function truncateSerializedError(value: string) {
     return value.length > MAX_SERIALIZED_ERROR_LENGTH ? `${value.slice(0, MAX_SERIALIZED_ERROR_LENGTH)}...` : value;
@@ -92,7 +92,7 @@ function serializeError(error: unknown) {
         };
     }
 
-    return {message: truncateSerializedError(stringifyErrorValue(error))};
+    return { message: truncateSerializedError(stringifyErrorValue(error)) };
 }
 
 function getTrimmedName(name: unknown) {
@@ -121,7 +121,7 @@ export default defineNuxtPlugin((nuxtApp) => {
         return;
     }
 
-    const {reportRuntimeError} = useRuntimeErrorReports();
+    const { reportRuntimeError } = useRuntimeErrorReports();
     const localeCookie = useCookie<TLocale>('i18n_redirected');
     const t = createPluginTranslate(
         (locale) => {
@@ -236,7 +236,7 @@ export default defineNuxtPlugin((nuxtApp) => {
             return;
         }
 
-        report('unhandled-rejection', 'Unhandled promise rejection', event.reason, {reason: serializeError(event.reason)});
+        report('unhandled-rejection', 'Unhandled promise rejection', event.reason, { reason: serializeError(event.reason) });
     };
 
     const originalUnmount = nuxtApp.vueApp.unmount.bind(nuxtApp.vueApp);
@@ -269,7 +269,7 @@ export default defineNuxtPlugin((nuxtApp) => {
         originalUnmount();
     }
 
-    windowWithState.__evbRendererErrorGuardState = {cleanup};
+    windowWithState.__evbRendererErrorGuardState = { cleanup };
     window.addEventListener('error', onWindowError);
     window.addEventListener('unhandledrejection', onUnhandledRejection);
     nuxtApp.vueApp.unmount = guardedUnmount;

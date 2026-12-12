@@ -1,22 +1,22 @@
-import {isAbortError} from '@contracts/isAbortError';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import { isAbortError } from '@contracts/isAbortError';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import type {IPdfDocument, IPdfPage, IPdfRenderTask, IPdfDocumentPageLease, TPdfDocumentPageLeaseRetention} from '@app/types/pdfDocument';
+import type { IPdfDocument, IPdfPage, IPdfRenderTask, IPdfDocumentPageLease, TPdfDocumentPageLeaseRetention } from '@app/types/pdfDocument';
 import {
     runCoordinatedPdfPageRender,
     type TPdfPageOperationSettlementCapture,
 } from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
-import type {TPdfRenderContinuationPriority} from '@app/modules/pdf-viewer/engine/pdf-render-continuation-scheduler/pdfRenderContinuationScheduler';
+import type { TPdfRenderContinuationPriority } from '@app/modules/pdf-viewer/engine/pdf-render-continuation-scheduler/pdfRenderContinuationScheduler';
 import {
     createPdfRenderSupervisor,
     type IPdfRenderSupervisor,
 } from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
-import type {IWorkspaceSurfaceBudgetController, IWorkspaceSurfaceLease} from '@app/modules/document-viewer/public';
-import {RGBA_BYTES_PER_PIXEL, workspaceSurfaceBudgetController} from '@app/modules/document-viewer/public';
-import {resolvePdfPageRenderTimeoutMs} from '@app/constants/timeouts';
-import {getErrorMessage} from '@app/utils/error';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
-import type {IPageRenderStallPayload} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/pdfPageRenderTimeoutTypes';
+import type { IWorkspaceSurfaceBudgetController, IWorkspaceSurfaceLease } from '@app/modules/document-viewer/public';
+import { RGBA_BYTES_PER_PIXEL, workspaceSurfaceBudgetController } from '@app/modules/document-viewer/public';
+import { resolvePdfPageRenderTimeoutMs } from '@app/constants/timeouts';
+import { getErrorMessage } from '@app/utils/error';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
+import type { IPageRenderStallPayload } from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/pdfPageRenderTimeoutTypes';
 
 export type TPdfRasterLane =
     | 'navigation-target'
@@ -146,7 +146,7 @@ export interface IPdfPageRasterScheduler {
         target: IPdfRasterRenderTarget<TPrepared>;
     }): Promise<TPdfRasterOutcome>;
     invalidate(scope: IPdfRasterInvalidation): void;
-    cancelSource(sourceId: string, options?: {demoteResidents?: boolean}): Promise<void>;
+    cancelSource(sourceId: string, options?: { demoteResidents?: boolean }): Promise<void>;
     releaseSource(sourceId: string): Promise<void>;
     availableSurfaceBytes?(): number;
     subscribeHeadroomChange?(listener: () => void): () => void;
@@ -557,7 +557,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
             work.reservation = isRequired ? surfaceBudget.reserve(reservationRequest) : surfaceBudget.tryReserve(reservationRequest);
             // A speculative raster that does not fit waits until it is needed.
             if (!work.reservation) {
-                settleUncommitted(work, {status: 'discarded', demand: work.demand});
+                settleUncommitted(work, { status: 'discarded', demand: work.demand });
                 return;
             }
             work.stage = 'preparing';
@@ -600,10 +600,10 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
                 replacementGrantBytes === null
                     ? undefined
                     : {
-                          ...(maxGrantedPixels === undefined ? {} : {maxGrantedPixels, budgetDowngraded: true}),
+                          ...(maxGrantedPixels === undefined ? {} : { maxGrantedPixels, budgetDowngraded: true }),
                           replacementGrantBytes,
                           readReplacementGrantBytes: () => replacementGrantBytes!,
-                          ...(availableBytesBeforeRender === undefined ? {} : {availableBytesBeforeRender}),
+                          ...(availableBytesBeforeRender === undefined ? {} : { availableBytesBeforeRender }),
                       };
             work.prepared = await work.target.prepare(
                 work.demand,
@@ -615,7 +615,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
             );
             if (!work.prepared) {
                 releaseReservation(work);
-                settleUncommitted(work, {status: 'discarded', demand: work.demand});
+                settleUncommitted(work, { status: 'discarded', demand: work.demand });
                 return;
             }
             if (!isDemandCurrent(work)) {
@@ -684,7 +684,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
                 if (!committed && (!accepted || !commitRaster())) {
                     discardPrepared(work);
                     releaseReservation(work);
-                    settleUncommitted(work, {status: 'discarded', demand: work.demand});
+                    settleUncommitted(work, { status: 'discarded', demand: work.demand });
                 }
             } finally {
                 committingCount -= 1;
@@ -701,7 +701,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
                 work.stage = 'queued';
                 requeue = true;
             } else {
-                settleUncommitted(work, {status: 'failed', demand: work.demand, error});
+                settleUncommitted(work, { status: 'failed', demand: work.demand, error });
             }
         } finally {
             if (work.coordinatedOperationSettlements.size > 0) {
@@ -852,7 +852,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
         schedulePump();
     }
 
-    function request<TPrepared>(requestOptions: {sourceId: string; demand: IPdfRasterDemand; target: IPdfRasterRenderTarget<TPrepared>}) {
+    function request<TPrepared>(requestOptions: { sourceId: string; demand: IPdfRasterDemand; target: IPdfRasterRenderTarget<TPrepared> }) {
         if (!accepting || !isSameDocumentFence(requestOptions.demand.documentFence, options.documentFence)) {
             return Promise.resolve({
                 status: 'cancelled',
@@ -910,7 +910,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
     // screen until the next demand replaces or releases them. Callers pass
     // `demoteResidents: true` only when the source is becoming inactive so an
     // active view's visible pages stay protected across interrupted work.
-    async function cancelSource(sourceId: string, cancelOptions?: {demoteResidents?: boolean}) {
+    async function cancelSource(sourceId: string, cancelOptions?: { demoteResidents?: boolean }) {
         const cancelled = [...new Set([...queued.values(), ...inFlight.values()])].filter((work) => work.sourceId === sourceId);
         const workSettlements = cancelled
             .map((work) => work.execution)

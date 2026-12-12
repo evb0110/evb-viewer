@@ -1,4 +1,4 @@
-import {plural} from '@i18n-core';
+import { plural } from '@i18n-core';
 
 export default {
     scanCleanup: {

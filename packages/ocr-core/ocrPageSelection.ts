@@ -1,5 +1,5 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {IOcrSearchablePdfPage, IOcrSearchablePdfPageRange, TOcrSearchablePdfPages} from '@contracts/electronApiOcr';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { IOcrSearchablePdfPage, IOcrSearchablePdfPageRange, TOcrSearchablePdfPages } from '@contracts/electronApiOcr';
 
 const MAX_BATCH_PAGES = 5_000;
 const OCR_PAGE_REQUEST_BATCH_SIZE = MAX_BATCH_PAGES;

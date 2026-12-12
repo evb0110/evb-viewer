@@ -1,6 +1,6 @@
-import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
-import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
+import type { IPdfPageSize } from '@evb/scan-cleanup/core/types';
+import type { IPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
 
 /**
  * Page geometry already held as records: the browser source's inspected

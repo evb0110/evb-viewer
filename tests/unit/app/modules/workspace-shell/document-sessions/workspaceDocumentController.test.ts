@@ -1,27 +1,27 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken, type IDocumentRevisionChangedEvent} from '@contracts/documentRevision';
-import {requireEpochMs} from '@contracts/timestamps';
-import type {ITab} from '@app/types/tabs';
-import {didFinishOpen, type TWorkspaceOpenFinish} from '@app/types/documentOpenOutcome';
-import {createDefaultWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import {createTabViewSessionState} from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken, type IDocumentRevisionChangedEvent } from '@contracts/documentRevision';
+import { requireEpochMs } from '@contracts/timestamps';
+import type { ITab } from '@app/types/tabs';
+import { didFinishOpen, type TWorkspaceOpenFinish } from '@app/types/documentOpenOutcome';
+import { createDefaultWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
+import { createTabViewSessionState } from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
 import {
     createWorkspaceDocumentController,
     describeTabDocument,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {useWorkspaceDocumentSessions} from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
-import {describeDocumentTarget} from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
-import {useAppShellWorkspaceRouting} from '@app/modules/workspace-shell/composables/useAppShellWorkspaceRouting';
-import {createWorkspaceExposeFixture} from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {readToastDescription} from '@tests/helpers/toastDescription';
+import { useWorkspaceDocumentSessions } from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
+import { describeDocumentTarget } from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
+import { useAppShellWorkspaceRouting } from '@app/modules/workspace-shell/composables/useAppShellWorkspaceRouting';
+import { createWorkspaceExposeFixture } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { readToastDescription } from '@tests/helpers/toastDescription';
 
 describe('workspace document controller views', () => {
     it('ends an open as failed and gives the tab back when its presentation rejects', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-1'});
+        const controller = createWorkspaceDocumentController({ tabId: 'tab-1' });
         const opened = controller.runOpen(
             {
                 kind: 'open',
@@ -30,7 +30,7 @@ describe('workspace document controller views', () => {
                     originalPath: requireDocumentRef('/docs/broken.pdf'),
                 },
             },
-            async () => ({presentation: Promise.reject(new Error('The renderer receipt failed.'))}),
+            async () => ({ presentation: Promise.reject(new Error('The renderer receipt failed.')) }),
         );
 
         await expect(opened.finished).resolves.toEqual({
@@ -42,7 +42,7 @@ describe('workspace document controller views', () => {
     });
 
     it('refuses a superseded claim even when a newer open has the same source', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-1'});
+        const controller = createWorkspaceDocumentController({ tabId: 'tab-1' });
         const target = {
             fileName: 'same.pdf',
             originalPath: requireDocumentRef('/docs/same.pdf'),
@@ -62,7 +62,7 @@ describe('workspace document controller views', () => {
                     isDjvu: false,
                     revisionInfo: null,
                 });
-                return {presentation: Promise.resolve({status: 'presented'})};
+                return { presentation: Promise.resolve({ status: 'presented' }) };
             },
         );
         await newer.finished;
@@ -80,17 +80,17 @@ describe('workspace document controller views', () => {
                         isDjvu: false,
                         revisionInfo: null,
                     });
-                    return {presentation: Promise.resolve({status: 'presented'})};
+                    return { presentation: Promise.resolve({ status: 'presented' }) };
                 },
             ).finished,
-        ).resolves.toEqual({status: 'superseded'});
+        ).resolves.toEqual({ status: 'superseded' });
         expect(controller.snapshot.value.identity.fileName).toBe('same.pdf');
         expect(controller.snapshot.value.identity.documentInstanceId).toBe(instance);
         expect(controller.snapshot.value.phase).toBe('presented');
     });
 
     it.each(['save-as', 'conversion'])('keeps the admitted lifetime when %s adopts a new path and revision', (operation) => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-1'});
+        const controller = createWorkspaceDocumentController({ tabId: 'tab-1' });
         controller.assign({
             fileName: operation === 'conversion' ? 'source.djvu' : 'source.pdf',
             originalPath: requireDocumentRef(operation === 'conversion' ? '/docs/source.djvu' : '/docs/source.pdf'),
@@ -118,14 +118,14 @@ describe('workspace document controller views', () => {
             originalPath: savedPath,
             workingCopyPath: workingPath,
             isDjvu: false,
-            revisionInfo: {token: 'saved-revision-2'},
+            revisionInfo: { token: 'saved-revision-2' },
         });
     });
 
     it.each(['/docs/source.pdf', '/docs/replacement.pdf'])(
         'rejects the old target when a fresh open adopts %s before presentation',
         async (path) => {
-            const controller = createWorkspaceDocumentController({tabId: 'tab-1'});
+            const controller = createWorkspaceDocumentController({ tabId: 'tab-1' });
             controller.assign({
                 fileName: 'source.pdf',
                 originalPath: requireDocumentRef('/docs/source.pdf'),
@@ -138,7 +138,7 @@ describe('workspace document controller views', () => {
                 originalPath: requireDocumentRef(path),
                 fileName: 'opened.pdf',
             };
-            const presented = Promise.withResolvers<{status: 'presented'}>();
+            const presented = Promise.withResolvers<{ status: 'presented' }>();
             const transactionId = controller.claimOpen({
                 kind: 'open',
                 target,
@@ -149,7 +149,7 @@ describe('workspace document controller views', () => {
                     target,
                     transactionId,
                 },
-                async () => ({presentation: presented.promise}),
+                async () => ({ presentation: presented.promise }),
             );
             expect(controller.validateCommandTarget(oldTarget).ok).toBe(false);
             // The old document's own Save, answering the open's dirty prompt, stays that document.
@@ -180,7 +180,7 @@ describe('workspace document controller views', () => {
             expect(controller.snapshot.value.identity.documentInstanceId).not.toBe(admitted.documentInstanceId);
             expect(controller.snapshot.value.activeTransaction?.kind).toBe('open');
             expect(controller.validateCommandTarget(oldTarget).ok).toBe(false);
-            presented.resolve({status: 'presented'});
+            presented.resolve({ status: 'presented' });
             await opened.finished;
             expect(controller.snapshot.value.phase).toBe('presented');
             expect(controller.validateCommandTarget(oldTarget).ok).toBe(false);
@@ -188,7 +188,7 @@ describe('workspace document controller views', () => {
     );
 
     it('resumes the retained checkpoint lifetime through working-copy restore and presentation', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-1'});
+        const controller = createWorkspaceDocumentController({ tabId: 'tab-1' });
         const sourcePath = requireDocumentRef('/docs/source.pdf');
         const workingPath = requireDocumentRef('/working/recovered.pdf');
         controller.assign({
@@ -199,13 +199,13 @@ describe('workspace document controller views', () => {
             isDjvu: false,
         });
         const admitted = controller.snapshot.value.identity;
-        const presented = Promise.withResolvers<{status: 'presented'}>();
+        const presented = Promise.withResolvers<{ status: 'presented' }>();
         const restored = controller.runOpen(
             {
                 kind: 'restore',
-                target: {originalPath: sourcePath},
+                target: { originalPath: sourcePath },
             },
-            async () => ({presentation: presented.promise}),
+            async () => ({ presentation: presented.promise }),
         );
         controller.commitFile({
             originalPath: sourcePath,
@@ -221,7 +221,7 @@ describe('workspace document controller views', () => {
         });
         expect(controller.snapshot.value.identity.documentSessionKey).toBe(admitted.documentSessionKey);
         expect(controller.snapshot.value.identity.documentInstanceId).toBe(admitted.documentInstanceId);
-        presented.resolve({status: 'presented'});
+        presented.resolve({ status: 'presented' });
         await restored.finished;
         expect(controller.snapshot.value.identity.documentSessionKey).toBe(admitted.documentSessionKey);
         expect(controller.snapshot.value.identity.documentInstanceId).toBe(admitted.documentInstanceId);
@@ -231,7 +231,7 @@ describe('workspace document controller views', () => {
 });
 
 const toastAdd = vi.fn();
-vi.stubGlobal('useToast', () => ({add: toastAdd}));
+vi.stubGlobal('useToast', () => ({ add: toastAdd }));
 
 afterEach(() => {
     toastAdd.mockClear();
@@ -245,7 +245,7 @@ const receipt = {
 } as FailureReceipt;
 
 function createSessions() {
-    const tabs = ref<ITab[]>([{id: 'tab-1'}]);
+    const tabs = ref<ITab[]>([{ id: 'tab-1' }]);
     const sessions = useWorkspaceDocumentSessions({
         activeTabId: ref('tab-1'),
         tabs,
@@ -257,7 +257,7 @@ function createSessions() {
 }
 
 function openThatFails(failure: FailureReceipt | null) {
-    const {session, tabs} = createSessions();
+    const { session, tabs } = createSessions();
     const opened = session.runOpen(
         {
             kind: 'open',
@@ -282,7 +282,7 @@ function openThatFails(failure: FailureReceipt | null) {
 
 describe('a tab whose open fails', () => {
     it('tells why once, naming the file, even when the tab is then removed', async () => {
-        const {opened, tabs} = openThatFails(receipt);
+        const { opened, tabs } = openThatFails(receipt);
         await expect(opened).resolves.toBe(false);
         tabs.value = [];
 
@@ -300,7 +300,7 @@ describe('a tab whose open fails', () => {
 // The shell's tabs and the real document controllers, with a New Tab that is
 // active and whose workspace chunk has not arrived yet.
 function createRoutingToNewTab() {
-    const tabs = ref<ITab[]>([{id: 'tab-start'}, {id: 'tab-new'}]);
+    const tabs = ref<ITab[]>([{ id: 'tab-start' }, { id: 'tab-new' }]);
     const activeTabId = ref<string | null>('tab-new');
     const documentSessions = useWorkspaceDocumentSessions({
         activeTabId,
@@ -312,9 +312,9 @@ function createRoutingToNewTab() {
         activeTabId,
         documentSessions,
         tabLifecycleById: ref({}),
-        createTab: ({activate}) => {
+        createTab: ({ activate }) => {
             created += 1;
-            const tab = {id: `tab-opened-${created}`};
+            const tab = { id: `tab-opened-${created}` };
             tabs.value = [...tabs.value, tab];
             if (activate) {
                 activeTabId.value = tab.id;
@@ -333,7 +333,7 @@ function createRoutingToNewTab() {
     });
     // The tab's workspace mounts and opens the file the way a real one does:
     // its open claims the tab, records the file, then presents it.
-    function mountWorkspace(tabId: string, presentation: Promise<TWorkspaceOpenFinish> = Promise.resolve({status: 'presented'})) {
+    function mountWorkspace(tabId: string, presentation: Promise<TWorkspaceOpenFinish> = Promise.resolve({ status: 'presented' })) {
         const session = documentSessions.getSession(tabId)!;
         session.attachWorkspace(
             tabId,
@@ -345,8 +345,8 @@ function createRoutingToNewTab() {
                             target: describeDocumentTarget(path),
                         },
                         async () => {
-                            session.commitFile({originalPath: path});
-                            return {presentation};
+                            session.commitFile({ originalPath: path });
+                            return { presentation };
                         },
                     );
                     return didFinishOpen(opened);
@@ -368,7 +368,7 @@ function createRoutingToNewTab() {
 
 describe('routing a document while the tab it picked is still mounting', () => {
     it('gives a second open its own tab, and both documents stay open', async () => {
-        const {describeTabs, mountWorkspace, routing, tabs} = createRoutingToNewTab();
+        const { describeTabs, mountWorkspace, routing, tabs } = createRoutingToNewTab();
 
         const first = routing.openPathInAppropriateTab(requireDocumentRef('/docs/alpha.pdf'));
         const second = routing.openPathInAppropriateTab(requireDocumentRef('/docs/beta.pdf'));
@@ -384,7 +384,7 @@ describe('routing a document while the tab it picked is still mounting', () => {
 
 describe('a document assigned to a hidden tab', () => {
     it("opens as the reader's open when the reader chose it, and as a restore when the session held it", async () => {
-        const tabs = ref<ITab[]>([{id: 'tab-restored'}]);
+        const tabs = ref<ITab[]>([{ id: 'tab-restored' }]);
         const activeTabId = ref<string | null>('tab-restored');
         const documentSessions = useWorkspaceDocumentSessions({
             activeTabId,
@@ -403,7 +403,7 @@ describe('a document assigned to a hidden tab', () => {
                 },
             }),
             createTab: () => {
-                const tab = {id: 'tab-background'};
+                const tab = { id: 'tab-background' };
                 tabs.value = [...tabs.value, tab];
                 return tab;
             },
@@ -425,7 +425,7 @@ describe('a document assigned to a hidden tab', () => {
         });
 
         const chosenPath = requireDocumentRef('/docs/chosen.pdf');
-        await expect(routing.handleOpenInNewTab(chosenPath, undefined, {activate: false})).resolves.toBe(true);
+        await expect(routing.handleOpenInNewTab(chosenPath, undefined, { activate: false })).resolves.toBe(true);
 
         const chosen = documentSessions.getSession('tab-background')!;
         expect(chosen.snapshot.value.identity.originalPath).toBe(chosenPath);
@@ -442,17 +442,17 @@ describe('a document assigned to a hidden tab', () => {
     it('cleans up browser DjVu sources on close, cold close, replacement, and failed open without breaking inactive tabs', async () => {
         const cleanupFile = vi.fn().mockResolvedValue(undefined);
         const electronApi = createElectronPlatformApiFixture({
-            documentWorkingCopy: {cleanupFile},
+            documentWorkingCopy: { cleanupFile },
         });
-        const previousWindow = (globalThis as {window?: unknown}).window;
-        vi.stubGlobal('window', {electronAPI: electronApi});
+        const previousWindow = (globalThis as { window?: unknown }).window;
+        vi.stubGlobal('window', { electronAPI: electronApi });
 
         try {
             const djvuA = requireDocumentRef('browser://documents/book-a.djvu');
             const djvuB = requireDocumentRef('browser://documents/book-b.djvu');
             const pdfNext = requireDocumentRef('browser://documents/next.pdf');
             const desktopDjvu = requireDocumentRef('/docs/desktop.djvu');
-            const tabs = ref<ITab[]>([{id: 'tab-1'}, {id: 'tab-2'}]);
+            const tabs = ref<ITab[]>([{ id: 'tab-1' }, { id: 'tab-2' }]);
             const sessions = useWorkspaceDocumentSessions({
                 activeTabId: ref('tab-1'),
                 tabs,
@@ -463,12 +463,12 @@ describe('a document assigned to a hidden tab', () => {
             // Mount tab-1 with browser DjVu A, then detach its workspace (Aggressive tab policy): source stays alive.
             const workspace1 = createWorkspaceExposeFixture();
             session1.attachWorkspace('tab-1', workspace1);
-            session1.assign({fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true});
+            session1.assign({ fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true });
             session1.detachWorkspace('tab-1', workspace1);
             expect(cleanupFile).not.toHaveBeenCalled();
 
             // A second tab holds the same DjVu A while cold; closing tab-1 must keep DjVu A alive.
-            session2.assign({fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true});
+            session2.assign({ fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true });
             await expect(session1.close({})).resolves.toBe(true);
             expect(cleanupFile).not.toHaveBeenCalled();
 
@@ -479,8 +479,8 @@ describe('a document assigned to a hidden tab', () => {
             cleanupFile.mockClear();
 
             // Replacing DjVu B with a PDF in the same tab cleans up DjVu B.
-            session1.assign({fileName: 'book-b.djvu', originalPath: djvuB, isDirty: false, isDjvu: true});
-            session1.commitFile({originalPath: pdfNext, isDjvu: false});
+            session1.assign({ fileName: 'book-b.djvu', originalPath: djvuB, isDirty: false, isDjvu: true });
+            session1.commitFile({ originalPath: pdfNext, isDjvu: false });
             expect(cleanupFile).toHaveBeenCalledTimes(1);
             expect(cleanupFile).toHaveBeenCalledWith(djvuB);
             cleanupFile.mockClear();
@@ -498,57 +498,57 @@ describe('a document assigned to a hidden tab', () => {
                 },
             });
             session1.attachWorkspace('tab-1', mountedWorkspace);
-            session1.assign({fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true});
+            session1.assign({ fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true });
             await expect(session1.close({})).resolves.toBe(true);
             expect(order).toEqual(['close-file-done', 'cleanup']);
             cleanupFile.mockClear();
 
             // Transfer close (ownership set) does not delete the browser DjVu source.
-            session1.assign({fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true});
+            session1.assign({ fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true });
             await session1.operationLease.runExclusive('tab-transfer', async (ownership) => {
-                await expect(session1.close({ownership})).resolves.toBe(true);
+                await expect(session1.close({ ownership })).resolves.toBe(true);
             });
             expect(cleanupFile).not.toHaveBeenCalled();
 
             // Failed open of an unheld browser DjVu cleans it up, while desktop DjVu paths are untouched.
             const failedTx = session1.claimOpen({
                 kind: 'open',
-                target: {fileName: 'broken.djvu', originalPath: djvuB, isDjvu: true},
+                target: { fileName: 'broken.djvu', originalPath: djvuB, isDjvu: true },
             });
             expect(failedTx).toBeTruthy();
-            session1.markFailed({message: 'Invalid DjVu', failure: null});
+            session1.markFailed({ message: 'Invalid DjVu', failure: null });
             expect(cleanupFile).toHaveBeenCalledTimes(1);
             expect(cleanupFile).toHaveBeenCalledWith(djvuB);
             cleanupFile.mockClear();
 
-            session1.assign({fileName: 'desktop.djvu', originalPath: desktopDjvu, isDirty: false, isDjvu: true});
+            session1.assign({ fileName: 'desktop.djvu', originalPath: desktopDjvu, isDirty: false, isDjvu: true });
             await expect(session1.close({})).resolves.toBe(true);
             expect(cleanupFile).not.toHaveBeenCalled();
 
             // Direct tab disposal without close() also releases an unheld browser DjVu source.
-            session2.assign({fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true});
-            tabs.value = [{id: 'tab-1'}];
+            session2.assign({ fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true });
+            tabs.value = [{ id: 'tab-1' }];
             expect(cleanupFile).toHaveBeenCalledTimes(1);
             expect(cleanupFile).toHaveBeenCalledWith(djvuA);
             cleanupFile.mockClear();
 
             // Linked-view detach handoff keeps a browser DjVu source alive while the shared controller
             // cancels its transaction, keeps it when the detached session claims it, and cleans up if abandoned.
-            tabs.value = [{id: 'tab-1'}, {id: 'tab-2'}];
+            tabs.value = [{ id: 'tab-1' }, { id: 'tab-2' }];
             const sharedSession = sessions.getSession('tab-1')!;
-            sharedSession.assign({fileName: 'shared.pdf', originalPath: pdfNext, isDirty: false, isDjvu: false});
+            sharedSession.assign({ fileName: 'shared.pdf', originalPath: pdfNext, isDirty: false, isDjvu: false });
             expect(sessions.linkView('tab-1', 'tab-2')).toBe(true);
 
             const releaseSuccessHandoff = sessions.retainDjvuSource(djvuA);
             sharedSession.claimOpen({
                 kind: 'open',
-                target: {fileName: 'book-a.djvu', originalPath: djvuA, isDjvu: true},
+                target: { fileName: 'book-a.djvu', originalPath: djvuA, isDjvu: true },
             });
             sharedSession.markFailed(null);
             expect(cleanupFile).not.toHaveBeenCalled();
 
             expect(sessions.detachView('tab-2')).toBe(true);
-            sessions.getSession('tab-2')!.assign({fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true});
+            sessions.getSession('tab-2')!.assign({ fileName: 'book-a.djvu', originalPath: djvuA, isDirty: false, isDjvu: true });
             releaseSuccessHandoff();
             expect(cleanupFile).not.toHaveBeenCalled();
 
@@ -556,7 +556,7 @@ describe('a document assigned to a hidden tab', () => {
             const releaseFailedHandoff = sessions.retainDjvuSource(djvuB);
             sharedSession.claimOpen({
                 kind: 'open',
-                target: {fileName: 'book-b.djvu', originalPath: djvuB, isDjvu: true},
+                target: { fileName: 'book-b.djvu', originalPath: djvuB, isDjvu: true },
             });
             sharedSession.markFailed(null);
             expect(cleanupFile).not.toHaveBeenCalled();
@@ -593,7 +593,7 @@ describe('linked views of one document', () => {
     });
 
     function createLinkedDocument() {
-        const controller = createWorkspaceDocumentController({tabId: 'left'});
+        const controller = createWorkspaceDocumentController({ tabId: 'left' });
         const restoredToolbar = {
             ...createDefaultWorkspaceToolbarSnapshot(),
             canSave: true,
@@ -622,14 +622,14 @@ describe('linked views of one document', () => {
             close: async () => {},
         });
         const views = ['left', 'right'].map((tabId) => controller.getView(tabId)!);
-        return {controller, authored, edit, views};
+        return { controller, authored, edit, views };
     }
 
     it('shows every view the edit state of the loaded document, mounted or not', () => {
-        const {controller, authored, edit, views} = createLinkedDocument();
+        const { controller, authored, edit, views } = createLinkedDocument();
         const [left, right] = views;
         // Until the document loads, the restored view keeps the toolbar its checkpoint held.
-        expect(right!.toolbarSnapshot.value).toMatchObject({canSave: true, canUndo: true});
+        expect(right!.toolbarSnapshot.value).toMatchObject({ canSave: true, canUndo: true });
 
         controller.commitFile({
             originalPath: requireDocumentRef('/docs/linked.pdf'),
@@ -640,13 +640,13 @@ describe('linked views of one document', () => {
 
         controller.attachWorkspace('left', createWorkspaceExposeFixture());
         authored.value = 'edited';
-        edit.value = {...edit.value, canSave: true, canUndo: true};
+        edit.value = { ...edit.value, canSave: true, canUndo: true };
         expect(controller.snapshot.value.dirty).toBe(true);
-        expect(left!.toolbarSnapshot.value).toMatchObject({canSave: true, canUndo: true});
+        expect(left!.toolbarSnapshot.value).toMatchObject({ canSave: true, canUndo: true });
         expect(right!.mountedWorkspace.value).toBeNull();
-        expect(right!.toolbarSnapshot.value).toMatchObject({canSave: true, canUndo: true});
+        expect(right!.toolbarSnapshot.value).toMatchObject({ canSave: true, canUndo: true });
 
-        edit.value = {...edit.value, isAnySaving: true, isHistoryBusy: true};
+        edit.value = { ...edit.value, isAnySaving: true, isHistoryBusy: true };
         expect(views.map((view) => [view.toolbarSnapshot.value.isAnySaving, view.toolbarSnapshot.value.isHistoryBusy])).toEqual([
             [true, true],
             [true, true],
@@ -654,7 +654,7 @@ describe('linked views of one document', () => {
     });
 
     it('holds one revision: a page result and its change event move the frontier once', async () => {
-        const {controller, authored} = createLinkedDocument();
+        const { controller, authored } = createLinkedDocument();
         controller.commitFile({
             originalPath: requireDocumentRef('/docs/linked.pdf'),
             workingCopyPath: working,
@@ -665,11 +665,11 @@ describe('linked views of one document', () => {
         const frontier = controller.readMutationFrontier();
 
         // The page operation adopts the revision its result names.
-        controller.commitFile({revisionInfo: revision('r2', 2)});
+        controller.commitFile({ revisionInfo: revision('r2', 2) });
         const afterPageOperation = controller.snapshot.value.sessionRevision;
         const rightTarget = controller.createCommandTarget('right');
-        expect(controller.validateCommandTarget(leftTarget)).toEqual({ok: false, reason: 'document-revision-token-mismatch'});
-        expect(rightTarget).toMatchObject({documentRevisionToken: 'r2', sessionRevision: afterPageOperation});
+        expect(controller.validateCommandTarget(leftTarget)).toEqual({ ok: false, reason: 'document-revision-token-mismatch' });
+        expect(rightTarget).toMatchObject({ documentRevisionToken: 'r2', sessionRevision: afterPageOperation });
         expect(controller.file.value.sourceSha256).toBeNull();
         const pageFrontier = controller.readMutationFrontier();
         expect(pageFrontier).not.toBe(frontier);
@@ -680,10 +680,10 @@ describe('linked views of one document', () => {
             previousToken: requireDocumentRevisionToken('r1'),
             reason: 'page-ops',
         };
-        controller.commitFile({revisionInfo: changeEvent});
+        controller.commitFile({ revisionInfo: changeEvent });
         expect(controller.snapshot.value.sessionRevision).toBe(afterPageOperation);
-        expect(controller.validateCommandTarget(rightTarget)).toEqual({ok: true});
-        expect(controller.validateCommandTarget(controller.createCommandTarget('left'))).toEqual({ok: true});
+        expect(controller.validateCommandTarget(rightTarget)).toEqual({ ok: true });
+        expect(controller.validateCommandTarget(controller.createCommandTarget('left'))).toEqual({ ok: true });
         expect(controller.readMutationFrontier()).toBe(pageFrontier);
 
         // Authored edits and running operations move the frontier without a new revision.
@@ -699,7 +699,7 @@ describe('linked views of one document', () => {
     });
 
     it('routes fallback toolbar open to a fresh tab when the active Start tab becomes busy while awaiting mount', async () => {
-        const tabs = ref<ITab[]>([{id: 'tab-combine'}]);
+        const tabs = ref<ITab[]>([{ id: 'tab-combine' }]);
         const activeTabId = ref<string | null>('tab-combine');
         const busyTabs = new Set<string>();
         const documentSessions = useWorkspaceDocumentSessions({
@@ -708,16 +708,16 @@ describe('linked views of one document', () => {
         });
         const activeOpenFile = vi.fn(async () => true);
         const fallbackOpenFile = vi.fn(async () => true);
-        const activeWorkspace = createWorkspaceExposeFixture({handleOpenFileFromUi: activeOpenFile});
-        const fallbackWorkspace = createWorkspaceExposeFixture({handleOpenFileFromUi: fallbackOpenFile});
+        const activeWorkspace = createWorkspaceExposeFixture({ handleOpenFileFromUi: activeOpenFile });
+        const fallbackWorkspace = createWorkspaceExposeFixture({ handleOpenFileFromUi: fallbackOpenFile });
 
         const routing = useAppShellWorkspaceRouting({
             activePaneId: ref('pane-1'),
             activeTabId,
             documentSessions,
             tabLifecycleById: ref({}),
-            createTab: ({activate}) => {
-                const tab = {id: 'tab-fresh'};
+            createTab: ({ activate }) => {
+                const tab = { id: 'tab-fresh' };
                 tabs.value = [...tabs.value, tab];
                 if (activate) {
                     activeTabId.value = tab.id;

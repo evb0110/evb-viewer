@@ -1,8 +1,8 @@
-import {useStorage} from '@vueuse/core';
-import {clamp} from 'es-toolkit/math';
-import type {IResizablePanelBounds} from '@app/composables/useResizablePanelWidth';
-import {STORAGE_KEYS} from '@app/constants/storageKeys';
-import {getLocalStorageForVueUse} from '@app/utils/localStorage';
+import { useStorage } from '@vueuse/core';
+import { clamp } from 'es-toolkit/math';
+import type { IResizablePanelBounds } from '@app/composables/useResizablePanelWidth';
+import { STORAGE_KEYS } from '@app/constants/storageKeys';
+import { getLocalStorageForVueUse } from '@app/utils/localStorage';
 
 interface IScanCleanupPanelWidthLimits {
     DEFAULT_WIDTH: number;
@@ -97,12 +97,12 @@ export function useScanCleanupPageListWidth() {
  * against the container, so the loaded rail replaces the skeleton in place.
  */
 export function resolveScanCleanupSettingsColumnCss(preferredWidth: number) {
-    const {minWidth, minNeighborWidth} = SCAN_CLEANUP_SETTINGS_BOUNDS;
+    const { minWidth, minNeighborWidth } = SCAN_CLEANUP_SETTINGS_BOUNDS;
     return `max(${String(minWidth)}px, min(${String(normalizeScanCleanupSettingsWidth(preferredWidth))}px, 100cqw - ${String(minNeighborWidth)}px))`;
 }
 
 /** The page list column of the loading skeleton, beside its settings column. */
 export function resolveScanCleanupPageListColumnCss(preferredWidth: number, settingsColumnCss: string) {
-    const {minWidth, minNeighborWidth} = SCAN_CLEANUP_PAGE_LIST_BOUNDS;
+    const { minWidth, minNeighborWidth } = SCAN_CLEANUP_PAGE_LIST_BOUNDS;
     return `max(${String(minWidth)}px, min(${String(normalizeScanCleanupPageListWidth(preferredWidth))}px, 100cqw - ${settingsColumnCss} - ${String(SASH_WIDTH + minNeighborWidth)}px))`;
 }

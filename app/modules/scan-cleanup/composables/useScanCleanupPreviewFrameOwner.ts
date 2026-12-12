@@ -3,8 +3,8 @@ import type {
     IScanCleanupPreviewResult,
     TScanCleanupOutputHalf,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {useTimeoutFn} from '@vueuse/core';
-import type {MaybeRefOrGetter} from 'vue';
+import { useTimeoutFn } from '@vueuse/core';
+import type { MaybeRefOrGetter } from 'vue';
 
 export interface IScanCleanupPreviewPresentationPin {
     settledResultState: 'open' | 'loading' | 'committed';
@@ -168,7 +168,7 @@ function pngUrl(bytes: Uint8Array) {
     // shares them.
     const view =
         bytes.buffer instanceof ArrayBuffer ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : new Uint8Array(bytes);
-    return URL.createObjectURL(new Blob([view], {type: 'image/png'}));
+    return URL.createObjectURL(new Blob([view], { type: 'image/png' }));
 }
 
 /**
@@ -212,7 +212,7 @@ export interface IUseScanCleanupPreviewFrameOwnerOptions<TPresentation> {
 export const useScanCleanupPreviewFrameOwner = <TPresentation = undefined>(
     options: IUseScanCleanupPreviewFrameOwnerOptions<TPresentation>,
 ) => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const result = options.result;
     const rawResult = options.rawResult ?? options.result;
     const detailResult = options.detailResult ?? (() => null);
@@ -230,7 +230,7 @@ export const useScanCleanupPreviewFrameOwner = <TPresentation = undefined>(
         return liveResult !== null && presentedFrame.value?.result === liveResult;
     });
     const incomingPixels = computed(() =>
-        (Object.entries(incomingFrame.value?.urls ?? {}) as Array<[TScanCleanupOutputHalf, string]>).map(([half, url]) => ({half, url})),
+        (Object.entries(incomingFrame.value?.urls ?? {}) as Array<[TScanCleanupOutputHalf, string]>).map(([half, url]) => ({ half, url })),
     );
     const cleanedFrameError = ref('');
     const detailPixelUrls = reactive<Partial<Record<TScanCleanupOutputHalf, string>>>({});
@@ -325,10 +325,10 @@ export const useScanCleanupPreviewFrameOwner = <TPresentation = undefined>(
 
     function receiveFrame(frame: Omit<IScanCleanupIncomingFrame<TPresentation>, 'loaded' | 'urls'>) {
         if (presentedFrame.value === null) {
-            present({...frame, loaded: new Set(), urls: createFrameUrls(frame.result)});
+            present({ ...frame, loaded: new Set(), urls: createFrameUrls(frame.result) });
             return;
         }
-        incomingFrame.value = {...frame, loaded: new Set(), urls: createFrameUrls(frame.result)};
+        incomingFrame.value = { ...frame, loaded: new Set(), urls: createFrameUrls(frame.result) };
         commitIncomingFrame();
     }
 
@@ -440,7 +440,7 @@ export const useScanCleanupPreviewFrameOwner = <TPresentation = undefined>(
             waiter = {
                 resolve,
                 result: latestResult,
-                ...(signal === undefined ? {} : {signal}),
+                ...(signal === undefined ? {} : { signal }),
             };
             waiter.abort = () => {
                 const index = displayedFrameWaiters.indexOf(waiter);
@@ -454,7 +454,7 @@ export const useScanCleanupPreviewFrameOwner = <TPresentation = undefined>(
                 resolve('dropped');
             };
             displayedFrameWaiters.push(waiter);
-            signal?.addEventListener('abort', waiter.abort, {once: true});
+            signal?.addEventListener('abort', waiter.abort, { once: true });
         });
         receiveFrame({
             kind: 'forced',
@@ -485,7 +485,7 @@ export const useScanCleanupPreviewFrameOwner = <TPresentation = undefined>(
             }
             rawPixelSwap.value = queuePreviewImageSwap(rawPixelSwap.value, pngUrl(nextResult.rawImageData), revokeBlobUrl);
         },
-        {immediate: true},
+        { immediate: true },
     );
 
     watch(
@@ -500,7 +500,7 @@ export const useScanCleanupPreviewFrameOwner = <TPresentation = undefined>(
             }
             queueCleanedFrame(nextResult, scopedTransitionKey ?? `unscoped:${String(++unscopedFrameGeneration)}`);
         },
-        {immediate: true},
+        { immediate: true },
     );
 
     watch(
@@ -511,7 +511,7 @@ export const useScanCleanupPreviewFrameOwner = <TPresentation = undefined>(
                 detailPixelUrls[output.metadata.half] = pngUrl(output.imageData);
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
 
     onBeforeUnmount(() => {

@@ -1,7 +1,7 @@
-import {admitNativeWasmTool, type INativeWasmStandardExports, type INativeWasmToolAbi} from '@contracts/admitNativeWasmTool';
-import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
-import {NATIVE_ERROR_ENVELOPE_SCHEMA, type INativeErrorEnvelope} from '@contracts/nativeErrors';
-import {decodeSerializableErrorEnvelope} from '@contracts/serializableError';
+import { admitNativeWasmTool, type INativeWasmStandardExports, type INativeWasmToolAbi } from '@contracts/admitNativeWasmTool';
+import { getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
+import { NATIVE_ERROR_ENVELOPE_SCHEMA, type INativeErrorEnvelope } from '@contracts/nativeErrors';
+import { decodeSerializableErrorEnvelope } from '@contracts/serializableError';
 
 /**
  * The bounded request ABI an EVB native WASM tool exports under its own
@@ -15,7 +15,7 @@ export interface INativeWasmTool extends INativeWasmStandardExports {
     readFault?: () => Promise<string | null>;
 }
 
-export type {INativeWasmToolAbi};
+export type { INativeWasmToolAbi };
 
 /** Names the tool in failure messages and bounds what one call may pass in and out. */
 export interface INativeWasmCallLimits {
@@ -120,14 +120,14 @@ function readError(tool: INativeWasmTool, label: string, resultCode: number): IN
     const encoded =
         length === 0 ? null : new TextDecoder().decode(getCheckedWasmMemoryView(tool.memory, tool.errorPtr(), length, label).slice());
     return (
-        decodeSerializableErrorEnvelope(encoded, NATIVE_ERROR_ENVELOPE_SCHEMA, {allowBareJsonString: true}) ?? {
+        decodeSerializableErrorEnvelope(encoded, NATIVE_ERROR_ENVELOPE_SCHEMA, { allowBareJsonString: true }) ?? {
             code: 'native-failure',
             message: encoded ?? `${label} failed with result code ${resultCode}`,
         }
     );
 }
 
-function readResult(tool: INativeWasmTool, {label, maxOutputBytes}: INativeWasmCallLimits, resultCode: number): TNativeWasmCallResult {
+function readResult(tool: INativeWasmTool, { label, maxOutputBytes }: INativeWasmCallLimits, resultCode: number): TNativeWasmCallResult {
     if (resultCode !== 0) {
         return {
             status: 'failed',
@@ -137,7 +137,7 @@ function readResult(tool: INativeWasmTool, {label, maxOutputBytes}: INativeWasmC
     const outputLength = tool.outputLen();
     // Stateful commands such as open and close acknowledge success with no payload.
     if (outputLength === 0 && maxOutputBytes === 0) {
-        return {status: 'succeeded', output: new Uint8Array(0)};
+        return { status: 'succeeded', output: new Uint8Array(0) };
     }
     if (outputLength === 0 || outputLength > maxOutputBytes) {
         return failure(outputLength > maxOutputBytes ? 'too-large' : 'invalid-request', `${label} returned an invalid output envelope`);
@@ -174,8 +174,8 @@ function invokeNativeWasmTool(
     options: ICallNativeWasmToolOptions | undefined,
     recovery?: INativeWasmCallRecovery,
 ): TNativeWasmCallResult {
-    const {label} = descriptor;
-    const {byteLength} = payload;
+    const { label } = descriptor;
+    const { byteLength } = payload;
     const scrub = options?.scrubRange;
     const scrubRequest = () => {
         if (scrub && scrub.length > 0) {
@@ -269,7 +269,7 @@ export function callNativeWasmToolWithWriter(
     writeInto: TNativeWasmRequestWriter,
     options?: ICallNativeWasmToolOptions,
 ): TNativeWasmCallResult {
-    return invokeNativeWasmTool(tool, descriptor, {byteLength, writeInto}, options);
+    return invokeNativeWasmTool(tool, descriptor, { byteLength, writeInto }, options);
 }
 
 /**

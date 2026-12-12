@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 
-import {execFile} from 'node:child_process';
-import {mapAsync} from 'es-toolkit/array';
-import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
-import {availableParallelism} from 'node:os';
-import {promisify} from 'node:util';
-import {basename, join, resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {isExternalPdfOracleTool, resolveExternalPdfOracle} from './externalPdfOracle.mjs';
-import {checkQpdf, inspectPdf, validateCorpus} from './verify-interop-corpus.mjs';
+import { execFile } from 'node:child_process';
+import { mapAsync } from 'es-toolkit/array';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
+import { promisify } from 'node:util';
+import { basename, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { isExternalPdfOracleTool, resolveExternalPdfOracle } from './externalPdfOracle.mjs';
+import { checkQpdf, inspectPdf, validateCorpus } from './verify-interop-corpus.mjs';
 
 const execFileAsync = promisify(execFile);
 const RENDER_DPI = 144;
@@ -26,14 +26,14 @@ function fail(message) {
 }
 
 async function runCommand(command, args, options = {}) {
-    const resolvedCommand = isExternalPdfOracleTool(command) ? resolveExternalPdfOracle(command, {env: options.env}) : command;
+    const resolvedCommand = isExternalPdfOracleTool(command) ? resolveExternalPdfOracle(command, { env: options.env }) : command;
     try {
         return await execFileAsync(resolvedCommand, args, {
             maxBuffer: 1024 * 1024,
             ...options,
         });
     } catch (caught) {
-        throw new Error(`${resolvedCommand} ${args.join(' ')} failed: ${caught.message}`, {cause: caught});
+        throw new Error(`${resolvedCommand} ${args.join(' ')} failed: ${caught.message}`, { cause: caught });
     }
 }
 
@@ -230,11 +230,11 @@ function argumentValues(name) {
     return values;
 }
 
-export async function verifyInteropRendering({artifactDirectory, corpusDirectory, inputPaths}) {
+export async function verifyInteropRendering({ artifactDirectory, corpusDirectory, inputPaths }) {
     resolveExternalPdfOracle('pdftoppm');
     resolveExternalPdfOracle('pdfinfo');
     const outputDirectory = artifactDirectory ? resolve(artifactDirectory) : await mkdtemp('/tmp/evb-interop-render-');
-    await mkdir(outputDirectory, {recursive: true});
+    await mkdir(outputDirectory, { recursive: true });
     let expectedEntries = new Map();
     let paths = inputPaths ?? [];
     if (paths.length === 0) {
@@ -257,10 +257,10 @@ export async function verifyInteropRendering({artifactDirectory, corpusDirectory
             const entry = expectedEntries.get(resolvedPath);
             // Inputs run concurrently; same-named files from different directories must not share PNG paths.
             const fileDirectory = join(outputDirectory, String(index));
-            await mkdir(fileDirectory, {recursive: true});
+            await mkdir(fileDirectory, { recursive: true });
             return validateFile(resolvedPath, fileDirectory, entry?.qpdfWarningBaseline ?? null);
         },
-        {concurrency: availableParallelism()},
+        { concurrency: availableParallelism() },
     );
     const result = {
         artifactDirectory: outputDirectory,

@@ -1,7 +1,7 @@
-import {describe, expect, it} from 'vitest';
-import {browserWasmCohorts} from '@scripts/stage-browser-wasm.mjs';
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {batches, isPublishedToMirror, mirrorWasmKeys, publicVerificationAssets, publishBuild} from '../../../scripts/deployYandex';
+import { describe, expect, it } from 'vitest';
+import { browserWasmCohorts } from '@scripts/stage-browser-wasm.mjs';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { batches, isPublishedToMirror, mirrorWasmKeys, publicVerificationAssets, publishBuild } from '../../../scripts/deployYandex';
 
 const ENGINE_MODULE = browserWasmPath('evb-tesseract.mjs').slice(1);
 const ENGINE_BINARY = browserWasmPath('evb-tesseract.wasm').slice(1);
@@ -23,7 +23,7 @@ describe('Yandex mirror public verification', () => {
             'ocr-models/eng.traineddata',
         ];
 
-        const verified = publicVerificationAssets(keys.map((key) => ({key}))).map((asset) => asset.key);
+        const verified = publicVerificationAssets(keys.map((key) => ({ key }))).map((asset) => asset.key);
 
         expect(new Set(verified)).toEqual(
             new Set([
@@ -56,27 +56,27 @@ describe('Yandex mirror public verification', () => {
     it('changes both qpdf paths when only its glue changes', () => {
         const before = browserWasmCohorts(() => 'a'.repeat(64));
         const after = browserWasmCohorts((source) => (source.endsWith('evb-qpdf.mjs') ? 'b' : 'a').repeat(64));
-        const original = before.find(({id}) => id === 'qpdf')!.members;
-        const updated = after.find(({id}) => id === 'qpdf')!.members;
+        const original = before.find(({ id }) => id === 'qpdf')!.members;
+        const updated = after.find(({ id }) => id === 'qpdf')!.members;
         for (const [index, member] of updated.entries()) {
             expect(member.key).not.toBe(original[index]!.key);
         }
-        expect(new Set(updated.map(({key}) => key.slice(0, key.lastIndexOf('/')))).size).toBe(1);
-        expect(after.find(({id}) => id === 'tesseract')).toEqual(before.find(({id}) => id === 'tesseract'));
+        expect(new Set(updated.map(({ key }) => key.slice(0, key.lastIndexOf('/')))).size).toBe(1);
+        expect(after.find(({ id }) => id === 'tesseract')).toEqual(before.find(({ id }) => id === 'tesseract'));
     });
 
     it('publishes the home page only after the public host serves the revisioned engine pair', async () => {
         const events: string[] = [];
         await publishBuild(
-            ['index.html', '_nuxt/entry.abc123.js', ENGINE_MODULE, ENGINE_BINARY].map((key) => ({key})),
+            ['index.html', '_nuxt/entry.abc123.js', ENGINE_MODULE, ENGINE_BINARY].map((key) => ({ key })),
             {
-                upload: async ({key}) => {
+                upload: async ({ key }) => {
                     events.push(`upload ${key}`);
                 },
-                verify: async ({key}) => {
+                verify: async ({ key }) => {
                     events.push(`verify ${key}`);
                 },
-                publishIndex: async ({key}) => {
+                publishIndex: async ({ key }) => {
                     events.push(`publish ${key}`);
                 },
             },
@@ -96,15 +96,15 @@ describe('Yandex mirror public verification', () => {
         const published: string[] = [];
         await expect(
             publishBuild(
-                ['index.html', ENGINE_MODULE, ENGINE_BINARY].map((key) => ({key})),
+                ['index.html', ENGINE_MODULE, ENGINE_BINARY].map((key) => ({ key })),
                 {
                     upload: async () => {},
-                    verify: async ({key}) => {
+                    verify: async ({ key }) => {
                         if (key === ENGINE_MODULE) {
                             throw new Error(`Public asset mismatch: ${key}`);
                         }
                     },
-                    publishIndex: async ({key}) => {
+                    publishIndex: async ({ key }) => {
                         published.push(key);
                     },
                 },
@@ -114,7 +114,7 @@ describe('Yandex mirror public verification', () => {
     });
 
     it('runs sliding concurrency without chunk barriers, preserves output order, and stops dispatching after an error', async () => {
-        const gates = Array.from({length: 4}, () => Promise.withResolvers<number>());
+        const gates = Array.from({ length: 4 }, () => Promise.withResolvers<number>());
         const started: number[] = [];
         let active = 0;
         let maxActive = 0;

@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it} from 'vitest';
-import {createApp, defineComponent, h, ref} from 'vue';
-import {useResizablePanelWidth, type IResizablePanelBounds, type TResizablePanelEdge} from '@app/composables/useResizablePanelWidth';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createApp, defineComponent, h, ref } from 'vue';
+import { useResizablePanelWidth, type IResizablePanelBounds, type TResizablePanelEdge } from '@app/composables/useResizablePanelWidth';
 
 const BOUNDS: IResizablePanelBounds = {
     minWidth: 240,
@@ -20,7 +20,7 @@ function mountPanelWidth(edge: TResizablePanelEdge, preferredWidth = 320) {
     const app = createApp(
         defineComponent({
             setup: () => {
-                api = useResizablePanelWidth({width, bounds: BOUNDS, edge});
+                api = useResizablePanelWidth({ width, bounds: BOUNDS, edge });
                 return () => h('div');
             },
         }),
@@ -31,11 +31,11 @@ function mountPanelWidth(edge: TResizablePanelEdge, preferredWidth = 320) {
         host.remove();
         unmountHost = null;
     };
-    return {api: api!, width};
+    return { api: api!, width };
 }
 
 function pointerEvent(type: string, clientX: number) {
-    return new PointerEvent(type, {clientX});
+    return new PointerEvent(type, { clientX });
 }
 
 function drag(api: ReturnType<typeof useResizablePanelWidth>, fromX: number, toX: number) {
@@ -49,7 +49,7 @@ afterEach(() => {
 
 describe('useResizablePanelWidth', () => {
     it('widens a panel docked at the end when its start sash moves left, and narrows it moving right', () => {
-        const {api, width} = mountPanelWidth('start');
+        const { api, width } = mountPanelWidth('start');
 
         drag(api, 1000, 940);
         expect(api.presentedWidth.value).toBe(380);
@@ -61,7 +61,7 @@ describe('useResizablePanelWidth', () => {
     });
 
     it('stops a drag at the minimum and at the width the neighbouring content leaves', () => {
-        const {api, width} = mountPanelWidth('start');
+        const { api, width } = mountPanelWidth('start');
         api.setContainerWidth(900);
         expect(api.effectiveMaxWidth.value).toBe(900 - BOUNDS.minNeighborWidth);
 
@@ -74,7 +74,7 @@ describe('useResizablePanelWidth', () => {
     });
 
     it('presents a narrow container within its limit without rewriting the preference', () => {
-        const {api, width} = mountPanelWidth('start', 460);
+        const { api, width } = mountPanelWidth('start', 460);
 
         api.setContainerWidth(800);
         expect(api.presentedWidth.value).toBe(800 - BOUNDS.minNeighborWidth);
@@ -87,31 +87,31 @@ describe('useResizablePanelWidth', () => {
         expect(api.presentedWidth.value).toBe(460);
     });
     it('ignores pointermove and pointerup from a second pointer during an active drag', () => {
-        const {api, width} = mountPanelWidth('start');
+        const { api, width } = mountPanelWidth('start');
 
-        api.startDrag(new PointerEvent('pointerdown', {clientX: 1000, pointerId: 1}));
+        api.startDrag(new PointerEvent('pointerdown', { clientX: 1000, pointerId: 1 }));
         expect(api.isDragging.value).toBe(true);
 
-        window.dispatchEvent(new PointerEvent('pointermove', {clientX: 600, pointerId: 2}));
-        window.dispatchEvent(new PointerEvent('pointerup', {clientX: 600, pointerId: 2}));
+        window.dispatchEvent(new PointerEvent('pointermove', { clientX: 600, pointerId: 2 }));
+        window.dispatchEvent(new PointerEvent('pointerup', { clientX: 600, pointerId: 2 }));
         expect(api.isDragging.value).toBe(true);
         expect(width.value).toBe(320);
 
-        window.dispatchEvent(new PointerEvent('pointerup', {clientX: 960, pointerId: 1}));
+        window.dispatchEvent(new PointerEvent('pointerup', { clientX: 960, pointerId: 1 }));
         expect(api.isDragging.value).toBe(false);
         expect(width.value).toBe(360);
     });
 
     it('preserves stored preference when the container grows during a drag without pointer movement', () => {
-        const {api, width} = mountPanelWidth('start', 460);
+        const { api, width } = mountPanelWidth('start', 460);
         api.setContainerWidth(852);
         expect(api.presentedWidth.value).toBe(300);
 
-        api.startDrag(new PointerEvent('pointerdown', {clientX: 500, pointerId: 1}));
+        api.startDrag(new PointerEvent('pointerdown', { clientX: 500, pointerId: 1 }));
         api.setContainerWidth(1200);
         expect(api.presentedWidth.value).toBe(460);
 
-        window.dispatchEvent(new PointerEvent('pointerup', {clientX: 500, pointerId: 1}));
+        window.dispatchEvent(new PointerEvent('pointerup', { clientX: 500, pointerId: 1 }));
         expect(width.value).toBe(460);
         expect(api.presentedWidth.value).toBe(460);
     });

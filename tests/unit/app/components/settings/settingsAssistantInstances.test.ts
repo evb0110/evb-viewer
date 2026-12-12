@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick} from 'vue';
-import type {IAssistantEvent, IAssistantInstanceConfig} from '@contracts/assistant';
-import {createAssistantInstance, createAssistantState} from '@tests/helpers/createAgentAssistantStatus';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick } from 'vue';
+import type { IAssistantEvent, IAssistantInstanceConfig } from '@contracts/assistant';
+import { createAssistantInstance, createAssistantState } from '@tests/helpers/createAgentAssistantStatus';
 import SettingsAgentPanel from '@app/components/settings/SettingsAgentPanel.vue';
 
 const api = vi.hoisted(() => ({
@@ -11,9 +11,9 @@ const api = vi.hoisted(() => ({
     saveAssistantInstances: vi.fn(),
     onAssistantEvent: vi.fn(),
 }));
-vi.mock('@app/utils/getAgentCapability', () => ({getAgentCapability: () => api}));
+vi.mock('@app/utils/getAgentCapability', () => ({ getAgentCapability: () => api }));
 vi.mock('@app/composables/useTypedI18n', () => ({
-    useTypedI18n: () => ({t: (key: string, params?: Record<string, string | number>) => key + (params ? JSON.stringify(params) : '')}),
+    useTypedI18n: () => ({ t: (key: string, params?: Record<string, string | number>) => key + (params ? JSON.stringify(params) : '') }),
 }));
 vi.stubGlobal('useTypedI18n', () => ({
     t: (key: string, params?: Record<string, string | number>) => key + (params ? JSON.stringify(params) : ''),
@@ -61,7 +61,7 @@ const Button = defineComponent({
         icon: String,
     },
     setup:
-        (props, {attrs, slots}) =>
+        (props, { attrs, slots }) =>
         () =>
             h(
                 'button',
@@ -76,10 +76,10 @@ const Button = defineComponent({
 });
 const Input = defineComponent({
     inheritAttrs: false,
-    props: {modelValue: String},
+    props: { modelValue: String },
     emits: ['update:modelValue'],
     setup:
-        (props, {attrs, emit}) =>
+        (props, { attrs, emit }) =>
         () =>
             h('input', {
                 ...attrs,
@@ -96,7 +96,7 @@ const Switch = defineComponent({
     },
     emits: ['update:modelValue'],
     setup:
-        (props, {attrs, emit}) =>
+        (props, { attrs, emit }) =>
         () =>
             h(
                 'button',
@@ -118,7 +118,7 @@ const Field = defineComponent({
         error: [String, Boolean],
     },
     setup:
-        (props, {slots}) =>
+        (props, { slots }) =>
         () =>
             h('label', [h('span', props.label), slots.default?.(), h('span', typeof props.error === 'string' ? props.error : props.hint)]),
 });
@@ -129,18 +129,18 @@ const Modal = defineComponent({
     },
     emits: ['update:open'],
     setup:
-        (props, {slots, emit}) =>
+        (props, { slots, emit }) =>
         () =>
             props.open
-                ? h('div', {role: 'dialog', 'aria-label': props.title}, [
+                ? h('div', { role: 'dialog', 'aria-label': props.title }, [
                       slots.body?.(),
-                      slots.footer?.({close: () => emit('update:open', false)}),
+                      slots.footer?.({ close: () => emit('update:open', false) }),
                   ])
                 : null,
 });
 const PassThrough = defineComponent({
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
             h('div', [slots.default?.(), slots.content?.()]),
 });
@@ -157,7 +157,7 @@ function mount() {
     app.component('UInput', Input);
     app.component('USwitch', Switch);
     app.component('UFormField', Field);
-    app.component('UIcon', defineComponent({setup: () => () => h('span')}));
+    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
     app.component('UModal', Modal);
     app.component('UPopover', PassThrough);
     app.component('AppTooltip', PassThrough);
@@ -208,13 +208,13 @@ beforeEach(() => {
     );
     api.saveAssistantInstances.mockImplementation(async (explicit: IAssistantInstanceConfig[]) => {
         const next: IAssistantInstanceConfig[] = [
-            ...explicit.map((item) => ({...item, customized: true})),
+            ...explicit.map((item) => ({ ...item, customized: true })),
             ...(explicit.some((item) => item.id === 'codex')
                 ? []
-                : [{id: 'codex', driver: 'codex' as const, displayName: 'Codex', enabled: true, customized: false}]),
+                : [{ id: 'codex', driver: 'codex' as const, displayName: 'Codex', enabled: true, customized: false }]),
             ...(explicit.some((item) => item.id === 'claude')
                 ? []
-                : [{id: 'claude', driver: 'claude' as const, displayName: 'Claude', enabled: true, customized: false}]),
+                : [{ id: 'claude', driver: 'claude' as const, displayName: 'Claude', enabled: true, customized: false }]),
         ];
         storedConfigs = structuredClone(next);
         return {
@@ -242,7 +242,7 @@ describe('provider instance settings', () => {
         // Commit a display-name edit; secret fields remain empty and untouched default slots stay omitted.
         const nameInput = host.querySelector<HTMLInputElement>('input[aria-label="assistant.displayName"]')!;
         nameInput.value = 'Work updated';
-        nameInput.dispatchEvent(new Event('input', {bubbles: true}));
+        nameInput.dispatchEvent(new Event('input', { bubbles: true }));
         nameInput.dispatchEvent(new Event('blur'));
         await settle();
 
@@ -324,13 +324,13 @@ describe('provider instance settings', () => {
         });
         const nameInput = host.querySelector<HTMLInputElement>('input[aria-label="assistant.displayName"]')!;
         nameInput.value = 'Renamed Work';
-        nameInput.dispatchEvent(new Event('input', {bubbles: true}));
+        nameInput.dispatchEvent(new Event('input', { bubbles: true }));
         nameInput.dispatchEvent(new Event('blur'));
         await settle();
         expect(api.saveAssistantInstances).toHaveBeenLastCalledWith(
             expect.arrayContaining([
-                expect.objectContaining({id: 'codex', displayName: 'Renamed Work'}),
-                expect.objectContaining({id: 'codex_other', displayName: 'Other Window'}),
+                expect.objectContaining({ id: 'codex', displayName: 'Renamed Work' }),
+                expect.objectContaining({ id: 'codex_other', displayName: 'Other Window' }),
             ]),
         );
     });
@@ -343,8 +343,8 @@ describe('provider instance settings', () => {
         const rows = [...host.querySelectorAll<HTMLElement>('.environment-row')];
         const newNameInput = rows[1]!.querySelector<HTMLInputElement>('input[aria-label="assistant.environmentName"]')!;
         newNameInput.value = 'INVALID-NAME';
-        newNameInput.dispatchEvent(new Event('input', {bubbles: true}));
-        newNameInput.dispatchEvent(new FocusEvent('focusout', {bubbles: true}));
+        newNameInput.dispatchEvent(new Event('input', { bubbles: true }));
+        newNameInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
         await settle();
         expect(host.querySelector('[role="alert"]')?.textContent).toContain('assistant.invalidEnvironmentName');
         expect(api.saveAssistantInstances).not.toHaveBeenCalled();
@@ -357,21 +357,21 @@ describe('provider instance settings', () => {
         // Editing Display name saves acknowledged API_KEY without stripping it or saving INVALID-NAME.
         const nameInput = host.querySelector<HTMLInputElement>('input[aria-label="assistant.displayName"]')!;
         nameInput.value = 'Work Renamed';
-        nameInput.dispatchEvent(new Event('input', {bubbles: true}));
+        nameInput.dispatchEvent(new Event('input', { bubbles: true }));
         nameInput.dispatchEvent(new Event('blur'));
         await settle();
         expect(api.saveAssistantInstances).toHaveBeenLastCalledWith([
             expect.objectContaining({
                 id: 'codex',
                 displayName: 'Work Renamed',
-                environment: [expect.objectContaining({name: 'API_KEY', secret: true, configured: true})],
+                environment: [expect.objectContaining({ name: 'API_KEY', secret: true, configured: true })],
             }),
         ]);
 
         // Duplicate name is also rejected without saving.
         newNameInput.value = 'API_KEY';
-        newNameInput.dispatchEvent(new Event('input', {bubbles: true}));
-        newNameInput.dispatchEvent(new FocusEvent('focusout', {bubbles: true}));
+        newNameInput.dispatchEvent(new Event('input', { bubbles: true }));
+        newNameInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
         await settle();
         expect(host.querySelector('[role="alert"]')?.textContent).toContain('assistant.duplicateEnvironmentName');
         expect(api.saveAssistantInstances).toHaveBeenCalledTimes(1);
@@ -392,17 +392,17 @@ describe('provider instance settings', () => {
         const radios = [...radioGroup.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
         expect(radios[0]!.tabIndex).toBe(0);
         expect(radios[1]!.tabIndex).toBe(-1);
-        radioGroup.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}));
+        radioGroup.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
         await settle();
         expect(radios[1]!.getAttribute('aria-checked')).toBe('true');
         expect(radios[1]!.tabIndex).toBe(0);
 
         const inputs = [...dialog.querySelectorAll<HTMLInputElement>('input')];
         inputs[0]!.value = 'Secret Claude';
-        inputs[0]!.dispatchEvent(new Event('input', {bubbles: true}));
+        inputs[0]!.dispatchEvent(new Event('input', { bubbles: true }));
         const argsInput = inputs[inputs.length - 1]!;
         argsInput.value = '--token=synthetic';
-        argsInput.dispatchEvent(new Event('input', {bubbles: true}));
+        argsInput.dispatchEvent(new Event('input', { bubbles: true }));
         click(dialog, 'assistant.secret');
         await settle();
         click(dialog, 'assistant.addProvider');
@@ -434,7 +434,7 @@ describe('provider instance settings', () => {
 
         const argsInput = host.querySelector<HTMLInputElement>('input[aria-label="assistant.launchArgs"]')!;
         argsInput.value = '--draft-before-lock';
-        argsInput.dispatchEvent(new Event('input', {bubbles: true}));
+        argsInput.dispatchEvent(new Event('input', { bubbles: true }));
         await settle();
 
         event({

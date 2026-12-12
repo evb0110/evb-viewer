@@ -438,9 +438,9 @@
 </template>
 
 <script setup lang="ts">
-import {CHROME_WEB_STORE_URL} from '~/constants/chromeWebStoreUrl';
+import { CHROME_WEB_STORE_URL } from '~/constants/chromeWebStoreUrl';
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const localePath = useLocalePath();
 const pageDescription = computed(() => t('docs.seo.ogDescription'));
 

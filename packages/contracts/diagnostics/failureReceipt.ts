@@ -1,4 +1,4 @@
-import {isEpochMs, type TEpochMs} from '@contracts/timestamps';
+import { isEpochMs, type TEpochMs } from '@contracts/timestamps';
 
 export type FailureSeverity = 'error' | 'fatal';
 

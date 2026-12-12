@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     createPdfAnnotationPreviewTextResolver,
     resolvePdfAnnotationPreviewTextFromMarkerRects,
@@ -110,7 +110,7 @@ describe('page preview text derivation', () => {
             },
         ];
         const items = [
-            {str: 'marked content'},
+            { str: 'marked content' },
             {
                 ...lineTextItem,
                 str: '   ',

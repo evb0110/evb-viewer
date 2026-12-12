@@ -1,7 +1,7 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {EventEmitter} from 'node:events';
-import type {App, BrowserWindow, IpcMainEvent} from 'electron';
-import {DEFAULT_SETTINGS} from '@contracts/settings';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import type { App, BrowserWindow, IpcMainEvent } from 'electron';
+import { DEFAULT_SETTINGS } from '@contracts/settings';
 import {
     abortStartupBackgroundWork,
     beginForegroundDocumentOpen,
@@ -14,12 +14,12 @@ import {
     waitForStartupBackgroundSlot,
     withForegroundDocumentOpen,
 } from '@electron/bootstrap/startupWorkProfile';
-import {createExternalOpenManager} from '@electron/bootstrap/externalOpen';
-import {runInitSequence, type IRunInitSequenceOptions} from '@electron/bootstrap/runInitSequence';
-import {shouldResetRendererReadyOnNavigation} from '@electron/bootstrap/rendererReady';
-import {getAllRegisteredAppWindows, getRegisteredMainWindow, registerAppWindow} from '@electron/window/registry';
-import {publishWindowStartupPhase} from '@electron/window/rendererReady';
-import {createTestEventSender} from '@tests/helpers/electronEventEmitterHarness';
+import { createExternalOpenManager } from '@electron/bootstrap/externalOpen';
+import { runInitSequence, type IRunInitSequenceOptions } from '@electron/bootstrap/runInitSequence';
+import { shouldResetRendererReadyOnNavigation } from '@electron/bootstrap/rendererReady';
+import { getAllRegisteredAppWindows, getRegisteredMainWindow, registerAppWindow } from '@electron/window/registry';
+import { publishWindowStartupPhase } from '@electron/window/rendererReady';
+import { createTestEventSender } from '@tests/helpers/electronEventEmitterHarness';
 
 function createLogger() {
     return {
@@ -128,12 +128,12 @@ describe('startupWorkProfile and foreground-open yielding', () => {
         const controller = new AbortController();
         const releaseOpen = beginForegroundDocumentOpen();
 
-        const slotPromise = waitForStartupBackgroundSlot(1_500, {signal: controller.signal});
+        const slotPromise = waitForStartupBackgroundSlot(1_500, { signal: controller.signal });
         controller.abort();
         await expect(slotPromise).resolves.toBe(false);
 
         let shuttingDown = false;
-        const shutdownSlotPromise = waitForStartupBackgroundSlot(0, {shouldStop: () => shuttingDown});
+        const shutdownSlotPromise = waitForStartupBackgroundSlot(0, { shouldStop: () => shuttingDown });
         shuttingDown = true;
         releaseOpen();
         await expect(shutdownSlotPromise).resolves.toBe(false);
@@ -153,7 +153,7 @@ describe('startupWorkProfile and foreground-open yielding', () => {
 
         // Shutdown abort must wake a parked foreground-idle waiter even while a foreground open lease remains held.
         const held = beginForegroundDocumentOpen();
-        const waiter = waitForStartupBackgroundSlot(0, {signal: getStartupBackgroundAbortSignal()});
+        const waiter = waitForStartupBackgroundSlot(0, { signal: getStartupBackgroundAbortSignal() });
         abortStartupBackgroundWork();
         await expect(waiter).resolves.toBe(false);
         held();
@@ -171,21 +171,21 @@ describe('startupWorkProfile and foreground-open yielding', () => {
         releaseReopen();
         expect(hasActiveForegroundDocumentOpen()).toBe(true);
 
-        const releaseOtherSender = beginForegroundDocumentOpen({senderId: 20, paths: ['/docs/launch-a.pdf']});
+        const releaseOtherSender = beginForegroundDocumentOpen({ senderId: 20, paths: ['/docs/launch-a.pdf'] });
         releaseOtherSender();
         expect(hasActiveForegroundDocumentOpen()).toBe(true);
 
-        const releaseOtherFile = beginForegroundDocumentOpen({senderId: 10, paths: ['/docs/unrelated.pdf']});
+        const releaseOtherFile = beginForegroundDocumentOpen({ senderId: 10, paths: ['/docs/unrelated.pdf'] });
         releaseOtherFile();
         expect(hasActiveForegroundDocumentOpen()).toBe(true);
 
         // Opening the first claimed path keeps the reservation active until the second claimed path also begins opening.
-        const releaseFirst = beginForegroundDocumentOpen({senderId: 10, paths: ['/docs/launch-a.pdf']});
+        const releaseFirst = beginForegroundDocumentOpen({ senderId: 10, paths: ['/docs/launch-a.pdf'] });
         releaseFirst();
         expect(hasActiveForegroundDocumentOpen()).toBe(true);
 
         // Opening the final claimed path hands off the reservation so releasing it (e.g. password prompt) frees the slot.
-        const releaseSecond = beginForegroundDocumentOpen({senderId: 10, paths: ['/docs/launch-b.pdf']});
+        const releaseSecond = beginForegroundDocumentOpen({ senderId: 10, paths: ['/docs/launch-b.pdf'] });
         expect(hasActiveForegroundDocumentOpen()).toBe(true);
         releaseSecond();
         expect(hasActiveForegroundDocumentOpen()).toBe(false);
@@ -257,7 +257,7 @@ describe('startupWorkProfile and foreground-open yielding', () => {
             broadcastUpdateStatus: noop,
             cleanupStaleWorkingCopyDirectories: async () => {
                 stepOrder.push('working-copies');
-                return {removedDirectories: 0};
+                return { removedDirectories: 0 };
             },
             createWindow: async () => {
                 const created = createWindow(101);
@@ -269,7 +269,7 @@ describe('startupWorkProfile and foreground-open yielding', () => {
             externalOpenManager,
             focusMainWindow: noop,
             getMainWindow: getRegisteredMainWindow,
-            getMaintenanceWorkProfile: () => ({maintenanceStartDelayMs: 0, maintenanceStepPauseMs: 0}),
+            getMaintenanceWorkProfile: () => ({ maintenanceStartDelayMs: 0, maintenanceStepPauseMs: 0 }),
             getWindowFromWebContents: (sender) => getAllRegisteredAppWindows().find((window) => window.webContents === sender) ?? null,
             hasWindows,
             initRecentFilesCache: noopAsync,
@@ -309,7 +309,7 @@ describe('startupWorkProfile and foreground-open yielding', () => {
         const main = await mainWindow.promise;
         try {
             const releaseInitialOpen = beginForegroundDocumentOpen();
-            ipcHandlers.onRendererReady!({sender: main.window.webContents} as IpcMainEvent, {phase: 'shell-interactive'});
+            ipcHandlers.onRendererReady!({ sender: main.window.webContents } as IpcMainEvent, { phase: 'shell-interactive' });
             await new Promise<void>((resolve) => setImmediate(resolve));
             await flushMicrotasks();
 

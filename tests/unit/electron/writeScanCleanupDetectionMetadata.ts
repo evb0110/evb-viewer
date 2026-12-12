@@ -1,6 +1,6 @@
-import {readFile, writeFile} from 'fs/promises';
+import { readFile, writeFile } from 'fs/promises';
 
-import type {INativeScanCleanupPageMetadataV3} from '@contracts/scan-cleanup/nativeProtocolV3';
+import type { INativeScanCleanupPageMetadataV3 } from '@contracts/scan-cleanup/nativeProtocolV3';
 
 export async function writeScanCleanupDetectionMetadata(
     manifestPath: string,

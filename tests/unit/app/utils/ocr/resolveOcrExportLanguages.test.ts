@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import type {IOcrSettings} from '@app/utils/ocr/ocrTypes';
-import {resolveOcrExportLanguages} from '@app/utils/ocr/resolveOcrExportLanguages';
+import { describe, expect, it } from 'vitest';
+import type { IOcrSettings } from '@app/utils/ocr/ocrTypes';
+import { resolveOcrExportLanguages } from '@app/utils/ocr/resolveOcrExportLanguages';
 
 function settings(selectedLanguages: string[]): IOcrSettings {
     return {

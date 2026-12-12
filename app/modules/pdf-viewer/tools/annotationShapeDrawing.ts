@@ -1,14 +1,14 @@
-import type {TPageIndex} from '@contracts/pageNumbers';
-import {createEpochMs} from '@contracts/timestamps';
+import type { TPageIndex } from '@contracts/pageNumbers';
+import { createEpochMs } from '@contracts/timestamps';
 
-import type {IAnnotationSettings, IShapeAnnotation, IShapePoint, TDrawableShapeType} from '@app/types/annotations';
-import type {IShapeAnnotationConstructionOptions} from '@app/types/shapeAnnotationConstructionOptions';
-import {getPointMinMaxBounds} from '@app/modules/pdf-viewer/engine/pdf-shape-resize/getPointMinMaxBounds';
-import type {IShapeBounds} from '@app/modules/pdf-viewer/engine/pdf-shape-resize/shapeBounds';
-import {toShapeRect} from '@app/modules/pdf-viewer/engine/pdf-shape-resize/toShapeRect';
-import {getAllShapePoints} from '@app/modules/pdf-viewer/engine/pdf-shape-strokes/getAllShapePoints';
-import {getShapeStrokePointSets} from '@app/modules/pdf-viewer/engine/pdf-shape-strokes/getShapeStrokePointSets';
-import {createBrowserSafeId} from '@app/utils/browserSafe';
+import type { IAnnotationSettings, IShapeAnnotation, IShapePoint, TDrawableShapeType } from '@app/types/annotations';
+import type { IShapeAnnotationConstructionOptions } from '@app/types/shapeAnnotationConstructionOptions';
+import { getPointMinMaxBounds } from '@app/modules/pdf-viewer/engine/pdf-shape-resize/getPointMinMaxBounds';
+import type { IShapeBounds } from '@app/modules/pdf-viewer/engine/pdf-shape-resize/shapeBounds';
+import { toShapeRect } from '@app/modules/pdf-viewer/engine/pdf-shape-resize/toShapeRect';
+import { getAllShapePoints } from '@app/modules/pdf-viewer/engine/pdf-shape-strokes/getAllShapePoints';
+import { getShapeStrokePointSets } from '@app/modules/pdf-viewer/engine/pdf-shape-strokes/getShapeStrokePointSets';
+import { createBrowserSafeId } from '@app/utils/browserSafe';
 
 const MIN_DRAWN_SHAPE_SIZE = 0.005;
 
@@ -59,7 +59,7 @@ interface IInkStrokeBuffer {
 
 function pushInkPoint(buffer: IInkStrokeBuffer, stroke: IShapePoint[], point: IShapePoint) {
     stroke.push(point);
-    const {bounds} = buffer;
+    const { bounds } = buffer;
     bounds.minX = Math.min(bounds.minX, point.x);
     bounds.minY = Math.min(bounds.minY, point.y);
     bounds.maxX = Math.max(bounds.maxX, point.x);
@@ -353,7 +353,7 @@ function createArrowDrawingGeometry(tool: TDrawableShapeType) {
         return {};
     }
 
-    return {lineEndStyle: 'closedArrow' as const};
+    return { lineEndStyle: 'closedArrow' as const };
 }
 
 export function createDrawingShape(

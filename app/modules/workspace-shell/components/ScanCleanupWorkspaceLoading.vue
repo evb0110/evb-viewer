@@ -74,7 +74,7 @@ defineProps<{
     toolbarActive: boolean;
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const settingsWidth = useScanCleanupSettingsWidth();
 const pageListWidth = useScanCleanupPageListWidth();
 const settingsColumnWidth = computed(() => resolveScanCleanupSettingsColumnCss(settingsWidth.value));

@@ -1,15 +1,15 @@
 // @vitest-environment happy-dom
 
-import type {IPdfBookmarkAction, IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
+import type { IPdfBookmarkAction, IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import type {IDocumentBookmarkTreeItem} from '@app/modules/document-viewer/bookmarks/documentBookmarks';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import type {PropType} from 'vue';
-import {createApp, defineComponent, h, nextTick} from 'vue';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import type { IDocumentBookmarkTreeItem } from '@app/modules/document-viewer/bookmarks/documentBookmarks';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PropType } from 'vue';
+import { createApp, defineComponent, h, nextTick } from 'vue';
 import PdfOutline from '@app/modules/pdf-viewer/components/PdfOutline.vue';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {cast} from '@tests/helpers/cast';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { cast } from '@tests/helpers/cast';
 
 const mocks = vi.hoisted(() => ({
     openExternal: vi.fn(async (_url: string) => undefined),
@@ -49,12 +49,12 @@ vi.mock('@app/components/document-viewer/DocumentBookmarkTree.vue', async () => 
                 },
             },
             emits: ['activate'],
-            setup: (props, {emit}) => {
+            setup: (props, { emit }) => {
                 vue.watchEffect(() => {
                     treeStub.items = props.items;
                 });
                 treeStub.activate = (id: string, event?: MouseEvent | KeyboardEvent) => emit('activate', id, event);
-                return () => vue.h('div', {'data-tree-stub': ''});
+                return () => vue.h('div', { 'data-tree-stub': '' });
             },
         }),
     };
@@ -63,13 +63,13 @@ vi.mock('@app/components/document-viewer/DocumentBookmarkTree.vue', async () => 
 function stubComponent(marker: string) {
     const component = defineComponent({
         inheritAttrs: false,
-        setup: () => () => h('div', {[marker]: ''}),
+        setup: () => () => h('div', { [marker]: '' }),
     });
-    return {default: component};
+    return { default: component };
 }
 
 let documentOutline: IPdfBookmarkEntry[] = [];
-vi.mock('@app/utils/platformDocuments', () => ({getPageOpsCapability: () => ({readOutline: async () => documentOutline})}));
+vi.mock('@app/utils/platformDocuments', () => ({ getPageOpsCapability: () => ({ readOutline: async () => documentOutline }) }));
 vi.mock('@app/components/document-viewer/DocumentBookmarkToolbar.vue', () => stubComponent('data-toolbar-stub'));
 vi.mock('@app/components/document-viewer/DocumentPanelEmptyState.vue', () => stubComponent('data-empty-stub'));
 vi.mock('@app/components/AppSpinner.vue', () => stubComponent('data-spinner-stub'));
@@ -111,7 +111,7 @@ async function mountOutline(entries: IPdfBookmarkEntry[]) {
     document.body.append(container);
     const pdfDocument = cast<IPdfDocument>({
         numPages: 1,
-        loadingTask: {destroy: vi.fn(async () => undefined)},
+        loadingTask: { destroy: vi.fn(async () => undefined) },
         getPage: vi.fn(),
         getPageLabels: vi.fn(async () => null),
         getDestination: vi.fn(async () => null),
@@ -142,47 +142,47 @@ async function mountOutline(entries: IPdfBookmarkEntry[]) {
         await nextTick();
         await Promise.resolve();
     }
-    return {goToPage};
+    return { goToPage };
 }
 
 describe('PdfOutline external bookmark actions', () => {
     it('exposes destination tooltips and opens allowed URI actions on click or keyboard activation', async () => {
-        const {goToPage} = await mountOutline([
+        const { goToPage } = await mountOutline([
             createActionBookmark('HTTPS Link', {
                 dict: [
-                    ['S', {name: 'URI'}],
-                    ['URI', {literal: asciiBytes('https://example.org/reference')}],
+                    ['S', { name: 'URI' }],
+                    ['URI', { literal: asciiBytes('https://example.org/reference') }],
                 ],
             }),
             createActionBookmark('Mail Link', {
                 dict: [
-                    ['S', {name: 'URI'}],
-                    ['URI', {literal: asciiBytes('mailto:reader@example.org')}],
+                    ['S', { name: 'URI' }],
+                    ['URI', { literal: asciiBytes('mailto:reader@example.org') }],
                 ],
             }),
             createActionBookmark('Remote PDF', {
                 dict: [
-                    ['S', {name: 'GoToR'}],
-                    ['F', {literal: asciiBytes('sibling.pdf')}],
-                    ['D', [1, {name: 'Fit'}]],
+                    ['S', { name: 'GoToR' }],
+                    ['F', { literal: asciiBytes('sibling.pdf') }],
+                    ['D', [1, { name: 'Fit' }]],
                 ],
             }),
             createActionBookmark('Launch App', {
                 dict: [
-                    ['S', {name: 'Launch'}],
-                    ['F', {literal: asciiBytes('tool.exe')}],
+                    ['S', { name: 'Launch' }],
+                    ['F', { literal: asciiBytes('tool.exe') }],
                 ],
             }),
             createActionBookmark('Script Link', {
                 dict: [
-                    ['S', {name: 'URI'}],
-                    ['URI', {literal: asciiBytes('javascript:alert(1)')}],
+                    ['S', { name: 'URI' }],
+                    ['URI', { literal: asciiBytes('javascript:alert(1)') }],
                 ],
             }),
             createActionBookmark('File Link', {
                 dict: [
-                    ['S', {name: 'URI'}],
-                    ['URI', {literal: asciiBytes('file:///etc/passwd')}],
+                    ['S', { name: 'URI' }],
+                    ['URI', { literal: asciiBytes('file:///etc/passwd') }],
                 ],
             }),
         ]);
@@ -201,18 +201,18 @@ describe('PdfOutline external bookmark actions', () => {
         expect(mocks.openExternal).not.toHaveBeenCalled();
 
         // Primary click opens normalized HTTPS URL once.
-        treeStub.activate(httpsId, new MouseEvent('click', {button: 0}));
+        treeStub.activate(httpsId, new MouseEvent('click', { button: 0 }));
         expect(mocks.openExternal).toHaveBeenCalledTimes(1);
         expect(mocks.openExternal).toHaveBeenLastCalledWith('https://example.org/reference');
 
         // Enter key opens mailto URL.
-        treeStub.activate(byTitle.get('Mail Link')!.id, new KeyboardEvent('keydown', {key: 'Enter'}));
+        treeStub.activate(byTitle.get('Mail Link')!.id, new KeyboardEvent('keydown', { key: 'Enter' }));
         expect(mocks.openExternal).toHaveBeenCalledTimes(2);
         expect(mocks.openExternal).toHaveBeenLastCalledWith('mailto:reader@example.org');
 
         // GoToR, Launch, javascript:, and file: stay inert on click.
         for (const inertTitle of ['Remote PDF', 'Launch App', 'Script Link', 'File Link']) {
-            treeStub.activate(byTitle.get(inertTitle)!.id, new MouseEvent('click', {button: 0}));
+            treeStub.activate(byTitle.get(inertTitle)!.id, new MouseEvent('click', { button: 0 }));
         }
         expect(mocks.openExternal).toHaveBeenCalledTimes(2);
         expect(goToPage).not.toHaveBeenCalled();

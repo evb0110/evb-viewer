@@ -1,6 +1,6 @@
-import {BrowserWindow, type IpcMainInvokeEvent} from 'electron';
-import {AGENT_PLATFORM_FEATURE, type IAgentEventMap} from '@contracts/agentPlatformFeature';
-import type {TFeatureMainBindings} from '@contracts/platformFeature';
+import { BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import { AGENT_PLATFORM_FEATURE, type IAgentEventMap } from '@contracts/agentPlatformFeature';
+import type { TFeatureMainBindings } from '@contracts/platformFeature';
 import {
     disposeAgentAssistantTabIfLoaded,
     getAgentAssistantState,
@@ -9,15 +9,15 @@ import {
     sendAgentAssistantMessage,
     shutdownAgentAssistantIfLoaded,
 } from '@electron/features/agent/lazyAgentAssistant';
-import {getAgentMcpIntegrationStatus, setAgentMcpIntegrationEnabled} from '@electron/features/agent/codexMcpIntegration';
-import {getAssistantInstanceConfigs, saveAssistantInstanceConfigs} from '@electron/features/agent/assistantInstances';
-import {submitAgentCommandResponse, submitAgentWorkspaceSnapshotResponse} from '@electron/features/agent/workspaceBridge';
+import { getAgentMcpIntegrationStatus, setAgentMcpIntegrationEnabled } from '@electron/features/agent/codexMcpIntegration';
+import { getAssistantInstanceConfigs, saveAssistantInstanceConfigs } from '@electron/features/agent/assistantInstances';
+import { submitAgentCommandResponse, submitAgentWorkspaceSnapshotResponse } from '@electron/features/agent/workspaceBridge';
 
-import {getAllRegisteredAppWindows} from '@electron/window/registry';
-import {sendPlatformEvent} from '@electron/utils/sendPlatformEvent';
-import {createLogger} from '@electron/utils/createLogger';
-import {createKeyedSerialQueue} from '@electron/utils/createKeyedSerialQueue';
-import type {IAgentMcpIntegrationStatus} from '@contracts/agent';
+import { getAllRegisteredAppWindows } from '@electron/window/registry';
+import { sendPlatformEvent } from '@electron/utils/sendPlatformEvent';
+import { createLogger } from '@electron/utils/createLogger';
+import { createKeyedSerialQueue } from '@electron/utils/createKeyedSerialQueue';
+import type { IAgentMcpIntegrationStatus } from '@contracts/agent';
 
 export function createAgentService() {
     const runMcpLifecycle = createKeyedSerialQueue();
@@ -27,7 +27,7 @@ export function createAgentService() {
                 window,
                 AGENT_PLATFORM_FEATURE.eventChannels.onMcpIntegrationChanged,
                 status,
-                (error) => createLogger('agent').warn('Failed to send MCP runtime status', {error: String(error)}),
+                (error) => createLogger('agent').warn('Failed to send MCP runtime status', { error: String(error) }),
             );
         }
     }
@@ -45,15 +45,15 @@ export function createAgentService() {
                 return result;
             }),
         getAssistantState: (context, request) =>
-            getAgentAssistantState(request, {windowId: BrowserWindow.fromWebContents(context.sender)?.id ?? null}),
+            getAgentAssistantState(request, { windowId: BrowserWindow.fromWebContents(context.sender)?.id ?? null }),
         sendAssistantMessage: (context, request) =>
-            sendAgentAssistantMessage(request, {windowId: BrowserWindow.fromWebContents(context.sender)?.id ?? null}),
+            sendAgentAssistantMessage(request, { windowId: BrowserWindow.fromWebContents(context.sender)?.id ?? null }),
         interruptAssistant: (context, request) =>
-            interruptAgentAssistant(request, {windowId: BrowserWindow.fromWebContents(context.sender)?.id ?? null}),
+            interruptAgentAssistant(request, { windowId: BrowserWindow.fromWebContents(context.sender)?.id ?? null }),
         resetAssistantChat: (context, request) =>
-            resetAgentAssistantChat(request, {windowId: BrowserWindow.fromWebContents(context.sender)?.id ?? null}),
+            resetAgentAssistantChat(request, { windowId: BrowserWindow.fromWebContents(context.sender)?.id ?? null }),
         disposeAssistantTab: (context, request) =>
-            disposeAgentAssistantTabIfLoaded(request, {windowId: BrowserWindow.fromWebContents(context.sender)?.id ?? null}),
+            disposeAgentAssistantTabIfLoaded(request, { windowId: BrowserWindow.fromWebContents(context.sender)?.id ?? null }),
         getAssistantInstances: async () => ({
             ok: true,
             instances: await getAssistantInstanceConfigs(),
@@ -62,7 +62,7 @@ export function createAgentService() {
         submitWorkspaceSnapshot: (context, response) => Promise.resolve(submitAgentWorkspaceSnapshotResponse(context, response)),
         submitCommandResponse: (context, response) => Promise.resolve(submitAgentCommandResponse(context, response)),
         shutdownAssistant: () => shutdownAgentAssistantIfLoaded(),
-    } satisfies TFeatureMainBindings<typeof AGENT_PLATFORM_FEATURE, IpcMainInvokeEvent> & {shutdownAssistant: () => Promise<void>};
+    } satisfies TFeatureMainBindings<typeof AGENT_PLATFORM_FEATURE, IpcMainInvokeEvent> & { shutdownAssistant: () => Promise<void> };
 }
 
 export type TAgentService = ReturnType<typeof createAgentService>;

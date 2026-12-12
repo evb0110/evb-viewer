@@ -1,7 +1,7 @@
-import {randomUUID} from 'node:crypto';
-import {mkdir} from 'node:fs/promises';
-import {join} from 'node:path';
-import {chromium, type Browser, type BrowserContext, type Download, type Page, type Video} from 'playwright';
+import { randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chromium, type Browser, type BrowserContext, type Download, type Page, type Video } from 'playwright';
 
 const BROWSER_INTEGRATION_WS_ENDPOINT_ENV = 'EVB_BROWSER_INTEGRATION_WS_ENDPOINT';
 const BROWSER_INTEGRATION_PER_WORKER_CHROMIUM_ENV = 'EVB_BROWSER_INTEGRATION_PER_WORKER_CHROMIUM';
@@ -49,7 +49,7 @@ function attachRemoteVideoExport(context: BrowserContext, videoDir: string): voi
             exported = true;
             if (videos.size > 0) {
                 try {
-                    await mkdir(videoDir, {recursive: true});
+                    await mkdir(videoDir, { recursive: true });
                     const results = await Promise.allSettled(
                         [...videos].map((video) => video.saveAs(join(videoDir, `${randomUUID()}.webm`))),
                     );
@@ -115,7 +115,7 @@ export async function connectOrLaunchChromium(): Promise<Browser> {
     if (wsEndpoint) {
         return wrapConnectedBrowserForVideoExport(await chromium.connect(wsEndpoint));
     }
-    return chromium.launch({headless: true});
+    return chromium.launch({ headless: true });
 }
 
 export async function closeChromiumBrowser(browser: Browser | undefined): Promise<void> {

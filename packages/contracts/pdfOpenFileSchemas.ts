@@ -1,6 +1,6 @@
-import {parseDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {isRecord} from '@contracts/runtimeGuards';
+import { parseDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { isRecord } from '@contracts/runtimeGuards';
 import * as v from 'valibot';
 
 const documentRefSchema = v.custom<TDocumentRef>((value) => parseDocumentRef(value) !== null);
@@ -37,7 +37,7 @@ const openFileResultDataSchema = v.nullable(
 export const OPEN_FILE_RESULT_SCHEMA = v.pipe(
     v.unknown(),
     v.transform((value) => {
-        const result = v.safeParse(openFileResultDataSchema, value, {abortEarly: true});
+        const result = v.safeParse(openFileResultDataSchema, value, { abortEarly: true });
         if (result.success) {
             return result.output;
         }
@@ -55,8 +55,8 @@ export const OPEN_FILE_RESULT_SCHEMA = v.pipe(
 );
 
 export type TOpenFileResult = NonNullable<v.InferOutput<typeof OPEN_FILE_RESULT_SCHEMA>>;
-export type IOpenPdfResult = Extract<TOpenFileResult, {kind: 'pdf'}>;
-export type IOpenDjvuResult = Extract<TOpenFileResult, {kind: 'djvu'}>;
-export type IPdfNeedsPasswordResult = Extract<TOpenFileResult, {kind: 'pdf-needs-password'}>;
-export type IPdfUnsupportedEncryptionResult = Extract<TOpenFileResult, {kind: 'pdf-unsupported-encryption'}>;
+export type IOpenPdfResult = Extract<TOpenFileResult, { kind: 'pdf' }>;
+export type IOpenDjvuResult = Extract<TOpenFileResult, { kind: 'djvu' }>;
+export type IPdfNeedsPasswordResult = Extract<TOpenFileResult, { kind: 'pdf-needs-password' }>;
+export type IPdfUnsupportedEncryptionResult = Extract<TOpenFileResult, { kind: 'pdf-unsupported-encryption' }>;
 export type TPdfOpenFileFailureResult = IPdfNeedsPasswordResult | IPdfUnsupportedEncryptionResult;

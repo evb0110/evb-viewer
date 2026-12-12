@@ -1,16 +1,19 @@
-import type {Ref} from 'vue';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import {parseDocumentInstanceId} from '@contracts/documentInstanceId';
-import type {IWorkspaceCheckpoint, IWorkspaceCheckpointTab} from '@contracts/workspaceCheckpoint';
-import type {IWorkspaceExpose, IWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import type {IWorkspaceDocumentViewSeed} from '@app/modules/workspace-shell/document-sessions/createWorkspaceDocumentView';
-import {createTabViewSessionState} from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
-import {reportStartupFirstView} from '@app/modules/workspace-shell/composables/useWorkspaceStartupReadiness';
-import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import type {TWorkspaceDocumentSessions} from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
-import {getWorkspaceViewerAdapterForDocumentType} from '@app/modules/workspace-shell/viewers/workspaceViewerAdapters';
-import type {TWorkspaceViewerDocumentType, IWorkspaceViewerAdapter} from '@app/modules/workspace-shell/viewers/workspaceViewerAdapterTypes';
+import type { Ref } from 'vue';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import { parseDocumentInstanceId } from '@contracts/documentInstanceId';
+import type { IWorkspaceCheckpoint, IWorkspaceCheckpointTab } from '@contracts/workspaceCheckpoint';
+import type { IWorkspaceExpose, IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
+import type { IWorkspaceDocumentViewSeed } from '@app/modules/workspace-shell/document-sessions/createWorkspaceDocumentView';
+import { createTabViewSessionState } from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
+import { reportStartupFirstView } from '@app/modules/workspace-shell/composables/useWorkspaceStartupReadiness';
+import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import type { TWorkspaceDocumentSessions } from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
+import { getWorkspaceViewerAdapterForDocumentType } from '@app/modules/workspace-shell/viewers/workspaceViewerAdapters';
+import type {
+    TWorkspaceViewerDocumentType,
+    IWorkspaceViewerAdapter,
+} from '@app/modules/workspace-shell/viewers/workspaceViewerAdapterTypes';
 
 interface IRestoreWorkspaceCheckpointOptions {
     activeTabId: Readonly<Ref<string | null>>;
@@ -51,8 +54,8 @@ function getRecoveryTarget(tab: IWorkspaceCheckpointTab): TOpenFileResult | null
               workingPath: tab.workingCopyRef,
               originalPath: tab.sourceRef,
               recoveryDirtyBaseline: true,
-              ...(tab.requiresSaveAsOnFirstSave ? {requiresSaveAsOnFirstSave: true as const} : {}),
-              ...(tab.keptOriginalPath ? {keptOriginalPath: tab.keptOriginalPath} : {}),
+              ...(tab.requiresSaveAsOnFirstSave ? { requiresSaveAsOnFirstSave: true as const } : {}),
+              ...(tab.keptOriginalPath ? { keptOriginalPath: tab.keptOriginalPath } : {}),
           }
         : null;
 }
@@ -88,7 +91,7 @@ async function applyAnnotationRecovery(
 }
 
 function matchesCheckpointDocument(tab: IWorkspaceCheckpointTab, session: IWorkspaceDocumentController): boolean {
-    const {identity} = session.snapshot.value;
+    const { identity } = session.snapshot.value;
     if (identity.isDjvu !== tab.isDjvu) {
         return false;
     }
@@ -150,12 +153,12 @@ function createCheckpointViewSeed(
 ): IWorkspaceDocumentViewSeed {
     const toolbarSnapshot: IWorkspaceToolbarSnapshot = {
         ...documentToolbar,
-        ...(checkpointTab.currentPage !== null ? {currentPage: checkpointTab.currentPage} : {}),
-        ...(checkpointTab.zoomMode !== null ? {zoomMode: checkpointTab.zoomMode} : {}),
-        ...(checkpointTab.zoom !== null ? {zoom: checkpointTab.zoom} : {}),
-        ...(checkpointTab.continuousScroll != null ? {continuousScroll: checkpointTab.continuousScroll} : {}),
-        ...(checkpointTab.viewMode != null ? {viewMode: checkpointTab.viewMode} : {}),
-        ...(checkpointTab.viewRotation != null ? {viewRotation: checkpointTab.viewRotation} : {}),
+        ...(checkpointTab.currentPage !== null ? { currentPage: checkpointTab.currentPage } : {}),
+        ...(checkpointTab.zoomMode !== null ? { zoomMode: checkpointTab.zoomMode } : {}),
+        ...(checkpointTab.zoom !== null ? { zoom: checkpointTab.zoom } : {}),
+        ...(checkpointTab.continuousScroll != null ? { continuousScroll: checkpointTab.continuousScroll } : {}),
+        ...(checkpointTab.viewMode != null ? { viewMode: checkpointTab.viewMode } : {}),
+        ...(checkpointTab.viewRotation != null ? { viewRotation: checkpointTab.viewRotation } : {}),
     };
     return {
         toolbarSnapshot,
@@ -218,7 +221,7 @@ export async function restoreWorkspaceCheckpoint(checkpoint: IWorkspaceCheckpoin
             isDirty: tab.isDirty,
             documentInstanceId: parseDocumentInstanceId(tab.annotationRecovery?.documentInstanceId),
             recoveryWorkingCopyPath: tab.isDirty ? tab.workingCopyRef : null,
-            ...(options.sequential ? {deferAutoRestore: true} : {}),
+            ...(options.sequential ? { deferAutoRestore: true } : {}),
         });
     }
     const graphActiveTabId = options.activeTabId.value;

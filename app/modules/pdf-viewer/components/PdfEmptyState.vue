@@ -20,7 +20,7 @@
                         <button
                             type="button"
                             class="rail-item"
-                            :class="{'is-active': activeSection === 'recent'}"
+                            :class="{ 'is-active': activeSection === 'recent' }"
                             :aria-current="activeSection === 'recent' ? 'page' : undefined"
                             :aria-disabled="isCombineRunning || undefined"
                             @click="selectSection('recent')"
@@ -47,7 +47,7 @@
                         v-if="canCombineFiles"
                         type="button"
                         class="rail-item"
-                        :class="{'is-active': activeSection === 'combine'}"
+                        :class="{ 'is-active': activeSection === 'combine' }"
                         :aria-current="activeSection === 'combine' ? 'page' : undefined"
                         :disabled="openInProgress"
                         @click="selectSection('combine')"
@@ -72,7 +72,7 @@
                         <button
                             type="button"
                             class="rail-item"
-                            :class="{'is-active': activeSection === 'settings'}"
+                            :class="{ 'is-active': activeSection === 'settings' }"
                             :aria-current="activeSection === 'settings' ? 'page' : undefined"
                             :aria-disabled="isCombineRunning || undefined"
                             @click="selectSection('settings')"
@@ -199,7 +199,7 @@
 </template>
 
 <script lang="ts">
-import {ref, shallowRef} from 'vue';
+import { ref, shallowRef } from 'vue';
 
 type TSettingsPageComponent = typeof import('@app/components/settings/SettingsPage.vue').default;
 
@@ -213,7 +213,7 @@ let settingsLoadPromise: Promise<void> | null = null;
 const failedSettingsStylesheets = new Set<string>();
 
 function readStylesheetPreloadErrorUrl(event: Event): string | null {
-    const payload = (event as Event & {payload?: unknown}).payload;
+    const payload = (event as Event & { payload?: unknown }).payload;
     if (!(payload instanceof Error)) {
         return null;
     }
@@ -239,14 +239,14 @@ function reloadFailedStylesheet(href: string): Promise<void> {
         link.setAttribute('nonce', nonce);
     }
     return new Promise<void>((resolve, reject) => {
-        link.addEventListener('load', () => resolve(), {once: true});
+        link.addEventListener('load', () => resolve(), { once: true });
         link.addEventListener(
             'error',
             () => {
                 link.remove();
                 reject(new Error(`Unable to reload CSS for ${href}`));
             },
-            {once: true},
+            { once: true },
         );
         link.href = href;
         document.head.appendChild(link);
@@ -341,10 +341,10 @@ function loadSettingsPage() {
 </script>
 
 <script setup lang="ts">
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import type {IRecentFile} from '@contracts/shared';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { IRecentFile } from '@contracts/shared';
 import FileTypeIcon from '@app/components/icons/FileTypeIcon.vue';
-import type {ISettingsPresentation, TStartSection} from '@app/types/startSection';
+import type { ISettingsPresentation, TStartSection } from '@app/types/startSection';
 import StartRecentFiles from '@app/modules/pdf-viewer/components/StartRecentFiles.vue';
 
 // User-initiated surfaces: stay out of the startup chunk and load on first open,
@@ -387,7 +387,7 @@ const emit = defineEmits<{
     'clear-recent': [];
     'retry-recent': [];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const openPanelButtonId = useId();
 const startScroll = useTemplateRef<HTMLElement>('startScroll');
 // The shell owns the chosen section per tab; this view reads and requests it.
@@ -434,7 +434,7 @@ watch(
             void loadSettingsPage();
         }
     },
-    {immediate: true},
+    { immediate: true },
 );
 
 function openFile() {

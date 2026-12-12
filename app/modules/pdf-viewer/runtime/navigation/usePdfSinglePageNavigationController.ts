@@ -1,13 +1,13 @@
-import {isAbortError} from '@contracts/isAbortError';
-import {parsePageNumber, requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
-import {queuePostFlushCb} from 'vue';
-import {tryOnScopeDispose} from '@vueuse/core';
-import {clamp} from 'es-toolkit/math';
-import type {IUsePdfSinglePageScrollOptions} from '@app/modules/pdf-viewer/runtime/navigation/pdfSinglePageScrollTypes';
-import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/scrollToPageOptions';
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import {createPdfPageNavigationRequest} from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/createPdfPageNavigationRequest';
+import { isAbortError } from '@contracts/isAbortError';
+import { parsePageNumber, requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import { queuePostFlushCb } from 'vue';
+import { tryOnScopeDispose } from '@vueuse/core';
+import { clamp } from 'es-toolkit/math';
+import type { IUsePdfSinglePageScrollOptions } from '@app/modules/pdf-viewer/runtime/navigation/pdfSinglePageScrollTypes';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/scrollToPageOptions';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import { createPdfPageNavigationRequest } from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/createPdfPageNavigationRequest';
 import {
     createPdfViewportGeometryFromLayout,
     readArrivedViewportClientSize,
@@ -40,18 +40,18 @@ import {
     resolvePdfNavigationTarget,
     type IResolvedPdfNavigationTarget,
 } from '@app/modules/pdf-viewer/runtime/viewport/pdfNavigationRequestResolver';
-import {getPageScrollBounds} from '@app/modules/pdf-viewer/runtime/navigation/singlePageScrollGeometry';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {runGuardedTask} from '@app/utils/asyncGuard';
-import {getRequestAnchor, getRequestPage} from '@app/modules/pdf-viewer/runtime/navigation/pdfNavigationRequestAnchors';
+import { getPageScrollBounds } from '@app/modules/pdf-viewer/runtime/navigation/singlePageScrollGeometry';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { runGuardedTask } from '@app/utils/asyncGuard';
+import { getRequestAnchor, getRequestPage } from '@app/modules/pdf-viewer/runtime/navigation/pdfNavigationRequestAnchors';
 import {
     hasMeasurableMountedPage,
     resolvePagedAnchorFromViewport,
     resolvePagedScrollForAnchor,
 } from '@app/modules/pdf-viewer/runtime/navigation/pdfMountedPageViewportGeometry';
-import {createPdfNavigationCommitRefiner} from '@app/modules/pdf-viewer/runtime/navigation/createPdfNavigationCommitRefiner';
-import {resolvePdfProtectedVisibleRange} from '@app/modules/pdf-viewer/engine/pdf-visible-render-range-policy/isPdfVisibleRenderRangeCurrent';
+import { createPdfNavigationCommitRefiner } from '@app/modules/pdf-viewer/runtime/navigation/createPdfNavigationCommitRefiner';
+import { resolvePdfProtectedVisibleRange } from '@app/modules/pdf-viewer/engine/pdf-visible-render-range-policy/isPdfVisibleRenderRangeCurrent';
 
 interface IUsePdfSinglePageNavigationControllerOptions extends IUsePdfSinglePageScrollOptions {
     /** Retained for source compatibility; projected page changes are not commands. */
@@ -148,7 +148,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
     // A load token alone is insufficient: cleanup retires the PDF proxy before
     // the next load begins. Every continuation belongs to this exact document.
     function captureIntentDocument(
-        intent: Omit<IPdfViewportIntent, 'interactionEpoch'> & {interactionEpoch?: number},
+        intent: Omit<IPdfViewportIntent, 'interactionEpoch'> & { interactionEpoch?: number },
         ticket?: IDocumentNavigationTicket,
     ) {
         const document = options.pdfDocument.value;
@@ -159,7 +159,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
             document,
             revision: options.getDocumentRevision(),
             page: null,
-            ...(ticket ? {navigationTicket: ticket} : {}),
+            ...(ticket ? { navigationTicket: ticket } : {}),
         };
         intent.documentContext = captured;
         return captured;
@@ -451,7 +451,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
                 options.onPageVisualReady?.(page);
                 return;
             }
-            if (!Array.from({length: range.end - range.start + 1}, (_, index) => range.start + index).every(isReady)) {
+            if (!Array.from({ length: range.end - range.start + 1 }, (_, index) => range.start + index).every(isReady)) {
                 // One mandatory demand owns all destination-visible rows, including
                 // cold neighbours of a cached target. Recompute after scale/layout
                 // changes; a failed neighbour settles with its own error feedback.
@@ -461,7 +461,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
                         preserveRenderedPages: true,
                         retainOnlyCurrentResidentRaster: true,
                         suppressResidentRasterDemand: false,
-                        ...(readiness === 'text-layer' ? {prioritizeTextLayer: true} : {}),
+                        ...(readiness === 'text-layer' ? { prioritizeTextLayer: true } : {}),
                     });
                     requireIntentDocument(intent, signal);
                     const currentRange = getRange();
@@ -694,7 +694,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
      * The anchor the last relayout placed is reused while the viewport has not
      * moved since, so a burst of zoom steps cannot drift.
      */
-    function captureRelayoutAnchor(point?: {x: number; y: number}): IPdfSemanticAnchor | null {
+    function captureRelayoutAnchor(point?: { x: number; y: number }): IPdfSemanticAnchor | null {
         const container = options.viewerContainer.value;
         if (!container) {
             return null;
@@ -743,11 +743,11 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         // The reader's input since a pending change began owns that change's
         // point; this change starts afresh from what the reader now sees (R2).
         if (pendingRelayout && pendingRelayout.interactionEpoch !== interactionEpoch) {
-            pendingRelayout.settle({outcome: 'superseded'});
+            pendingRelayout.settle({ outcome: 'superseded' });
             pendingRelayout = null;
         }
         if (!pendingRelayout && isNavigationRuntimeReady()) {
-            const {promise, resolve} = Promise.withResolvers<TPdfRelayoutReceipt>();
+            const { promise, resolve } = Promise.withResolvers<TPdfRelayoutReceipt>();
             pendingRelayout = {
                 anchor:
                     currentNavigationTicket() !== null || viewportAuthority.activeIntent.value !== null
@@ -766,7 +766,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         const pending = pendingRelayout;
         if (!pending) {
             change?.();
-            return Promise.resolve({outcome: 'cancelled'});
+            return Promise.resolve({ outcome: 'cancelled' });
         }
         // Compose transforms, including several rotations before Vue flushes,
         // on the pending point, or on the point the reader sees while a
@@ -787,7 +787,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
                 return;
             }
             pendingRelayout = null;
-            let receipt: TPdfRelayoutReceipt = {outcome: 'cancelled'};
+            let receipt: TPdfRelayoutReceipt = { outcome: 'cancelled' };
             try {
                 receipt = placePendingRelayout(pending);
             } finally {
@@ -830,12 +830,12 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
 
     function placePendingRelayout(pending: IPdfPendingRelayout): TPdfRelayoutReceipt {
         if (!isNavigationRuntimeReady() || options.getDocumentRevision() !== pending.documentRevision) {
-            return {outcome: 'cancelled'};
+            return { outcome: 'cancelled' };
         }
         // The reader's input since the change was asked for owns the view (R2),
         // as does an admitted reload that has not placed its mapped point.
         if (options.viewportWritePort.getInteractionEpoch() !== pending.interactionEpoch || viewportAuthority.isWorkPlacementPending()) {
-            return {outcome: 'superseded'};
+            return { outcome: 'superseded' };
         }
         const refined = viewportAuthority.refineLayout(resolvePlacementForLayout, pending.transform);
         if (refined) {
@@ -843,7 +843,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         }
         if (!pending.anchor) {
             // The navigation this change belonged to ended before the flush.
-            return {outcome: 'superseded'};
+            return { outcome: 'superseded' };
         }
         const commit = placeAnchor(pending.anchor, 'relayout');
         return commit
@@ -851,7 +851,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
                   outcome: 'placed',
                   commit,
               }
-            : {outcome: 'cancelled'};
+            : { outcome: 'cancelled' };
     }
 
     /** Writes the anchor's scroll for the current layout and projects the visible range. */
@@ -891,12 +891,12 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
             return null;
         }
         // A point carried through a page edit can name a deleted final page.
-        const anchor = {...point, page: toBoundedPageNumber(point.page)};
+        const anchor = { ...point, page: toBoundedPageNumber(point.page) };
         const written = writeAnchor(anchor, kind, kind === 'navigate');
         if (!written) {
             return null;
         }
-        const {container, snapshot} = written;
+        const { container, snapshot } = written;
         let committed: IPdfSemanticAnchor = anchor;
         if (kind === 'relayout') {
             heldRelayoutAnchor = {
@@ -959,12 +959,12 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         return viewportAuthority.currentPage.value;
     }
 
-    function captureCurrentSemanticAnchor(viewportPoint?: {x: number; y: number}) {
+    function captureCurrentSemanticAnchor(viewportPoint?: { x: number; y: number }) {
         const container = options.viewerContainer.value;
         // A zoom ref can already contain the next scale while Vue still
         // paints the previous page track. Sample the mounted reading point,
         // rather than interpreting its scroll offset with next-scale metrics.
-        const mounted = container ? captureDocumentViewportResizeAnchor(container, viewportPoint ? {viewportPoint} : undefined) : null;
+        const mounted = container ? captureDocumentViewportResizeAnchor(container, viewportPoint ? { viewportPoint } : undefined) : null;
         // A point in a paged spread's gutter is on neither page; it stays on
         // the current page instead of the half that rounds nearer.
         const offPage =
@@ -1014,7 +1014,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
     function cancelProgrammaticNavigation(
         reason = 'explicit-cancel',
         anchorOverride?: IPdfSemanticAnchor,
-        {observeWritePort = true}: {observeWritePort?: boolean} = {},
+        { observeWritePort = true }: { observeWritePort?: boolean } = {},
     ) {
         wheelFlipGate.reset();
         logPdfRenderTrace('navigation-retained-anchor-cleared', () => ({
@@ -1132,7 +1132,7 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
 
     tryOnScopeDispose(() => {
         // A closed view places nothing; a pending layout change still answers.
-        pendingRelayout?.settle({outcome: 'cancelled'});
+        pendingRelayout?.settle({ outcome: 'cancelled' });
         pendingRelayout = null;
         viewportAuthority.dispose();
     });

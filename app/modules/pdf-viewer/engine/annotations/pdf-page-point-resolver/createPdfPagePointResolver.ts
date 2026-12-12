@@ -1,6 +1,6 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {Ref} from 'vue';
-import {clamp01} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { Ref } from 'vue';
+import { clamp01 } from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
 
 interface IPagePointTarget {
     pageContainer: HTMLElement;
@@ -52,7 +52,7 @@ function findPageContainerAtPoint(container: HTMLElement, clientX: number, clien
 }
 
 export function createPdfPagePointResolver(options: IPdfPagePointResolverOptions) {
-    const {viewerContainer, currentPage} = options;
+    const { viewerContainer, currentPage } = options;
 
     function resolvePagePointTarget(clientX: number, clientY: number): IPagePointTarget | null {
         const container = viewerContainer.value;

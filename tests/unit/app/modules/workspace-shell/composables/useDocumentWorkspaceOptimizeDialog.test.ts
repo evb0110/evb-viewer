@@ -2,15 +2,15 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {computed, createApp, defineComponent, nextTick, ref} from 'vue';
-import {LOCALE_MESSAGES} from '@i18n-app';
-import {formatTranslationLeaf, getNestedTranslationLeaf} from '@i18n-core';
-import type {IPdfOptimizeInspection, IPdfOptimizeResult} from '@contracts/electronApiDocuments';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import type {TPdfOptimizeDraftOptions} from '@app/types/pdfOptimizeDraft';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { computed, createApp, defineComponent, nextTick, ref } from 'vue';
+import { LOCALE_MESSAGES } from '@i18n-app';
+import { formatTranslationLeaf, getNestedTranslationLeaf } from '@i18n-core';
+import type { IPdfOptimizeInspection, IPdfOptimizeResult } from '@contracts/electronApiDocuments';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { createStaleRevisionError } from '@contracts/documentMutationErrors';
+import type { TPdfOptimizeDraftOptions } from '@app/types/pdfOptimizeDraft';
 import {
     formatPdfOptimizeReduction,
     useDocumentWorkspaceOptimizeDialog,
@@ -20,10 +20,10 @@ import type {
     TOptimizedPdfCandidatePrepareOutcome,
     TOptimizedPdfCandidateSaveOutcome,
 } from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
-import {createDeferred} from '@tests/unit/app/modules/workspace-shell/composables/file-operations/workspaceSaveServiceFixture';
+import { createDeferred } from '@tests/unit/app/modules/workspace-shell/composables/file-operations/workspaceSaveServiceFixture';
 
 const toastAdd = vi.fn();
-vi.stubGlobal('useToast', () => ({add: toastAdd}));
+vi.stubGlobal('useToast', () => ({ add: toastAdd }));
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
@@ -41,7 +41,7 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
 
 const showItemInFolder = vi.fn(async () => true);
 vi.mock('@app/utils/platformDocuments', () => ({
-    getDocumentMenuCapability: () => ({onPdfOptimizeProgress: () => () => undefined}),
+    getDocumentMenuCapability: () => ({ onPdfOptimizeProgress: () => () => undefined }),
     getDocumentWindowCapability: () => ({
         setWindowTitle: async () => undefined,
         showItemInFolder,
@@ -53,9 +53,9 @@ vi.mock('@app/modules/workspace-shell/composables/pdfOptimizeDraftEncoder', () =
     createPdfOptimizeDraftEncoder: () => encoder,
 }));
 
-const SAMPLE = {pageNumber: 1, width: 200, height: 300, dpi: 96, png: new Uint8Array([1])};
+const SAMPLE = { pageNumber: 1, width: 200, height: 300, dpi: 96, png: new Uint8Array([1]) };
 function quality(jpegQuality: number): TPdfOptimizeDraftOptions {
-    return {jpegQuality, imageScale: 1, maxDpi: null, colorMode: 'original'};
+    return { jpegQuality, imageScale: 1, maxDpi: null, colorMode: 'original' };
 }
 
 const INSPECTION: IPdfOptimizeInspection = {
@@ -152,7 +152,7 @@ function createSaveService() {
             cancelPdfOptimize: vi.fn<TOptimizeSaveService['cancelPdfOptimize']>(),
             discardOptimizedPdfCandidate: vi.fn<TOptimizeSaveService['discardOptimizedPdfCandidate']>(),
             renderOptimizedPdfPreviewPair: vi.fn<TOptimizeSaveService['renderOptimizedPdfPreviewPair']>(async () => null),
-            saveOptimizedPdfCandidate: vi.fn<TOptimizeSaveService['saveOptimizedPdfCandidate']>(async () => ({outcome: 'cancelled'})),
+            saveOptimizedPdfCandidate: vi.fn<TOptimizeSaveService['saveOptimizedPdfCandidate']>(async () => ({ outcome: 'cancelled' })),
         } satisfies TOptimizeSaveService,
     };
 }
@@ -176,7 +176,7 @@ function mountDialogState(service: ReturnType<typeof createSaveService>['service
         activeUnmounts.delete(unmount);
     };
     activeUnmounts.add(unmount);
-    return {state, unmount};
+    return { state, unmount };
 }
 
 async function flush() {
@@ -189,7 +189,7 @@ async function flush() {
 beforeEach(() => {
     toastAdd.mockReset();
     showItemInFolder.mockReset().mockResolvedValue(true);
-    encoder.mockReset().mockImplementation(async ({jpegQuality}) => new Uint8Array([jpegQuality]));
+    encoder.mockReset().mockImplementation(async ({ jpegQuality }) => new Uint8Array([jpegQuality]));
 });
 
 afterEach(() => {
@@ -210,29 +210,29 @@ describe('formatPdfOptimizeReduction', () => {
 
 describe('useDocumentWorkspaceOptimizeDialog', () => {
     it('marks a document Optimize refuses as ineligible', async () => {
-        const {service} = createSaveService();
+        const { service } = createSaveService();
         service.inspectPdfForOptimization.mockRejectedValueOnce(
             new Error('Optimize PDF does not rewrite a signed PDF: it would no longer be one.'),
         );
-        const {state} = mountDialogState(service);
+        const { state } = mountDialogState(service);
 
         state.openOptimizeDialog();
         await flush();
 
         expect(state.optimizeInspection.value.status).toBe('ineligible');
         expect(state.optimizeInspection.value.ineligibleReason).toBe('signed');
-        await state.handleOptimizeDialogSubmit({preset: 'lossless'});
+        await state.handleOptimizeDialogSubmit({ preset: 'lossless' });
         expect(service.prepareOptimizedPdfCandidate).not.toHaveBeenCalled();
     });
 
     it('holds a ready candidate and discards it when the dialog closes', async () => {
-        const {service} = createSaveService();
-        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({status: 'ready', session: readySession()});
-        const {state} = mountDialogState(service);
+        const { service } = createSaveService();
+        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({ status: 'ready', session: readySession() });
+        const { state } = mountDialogState(service);
         state.openOptimizeDialog();
         await flush();
 
-        await state.handleOptimizeDialogSubmit({preset: 'highQuality'});
+        await state.handleOptimizeDialogSubmit({ preset: 'highQuality' });
         expect(state.optimizeCandidate.value?.candidate.candidateId).toBe('candidate-1');
         expect(state.optimizeReadySizes.value).toStrictEqual({
             original: '2.86 MB',
@@ -247,12 +247,12 @@ describe('useDocumentWorkspaceOptimizeDialog', () => {
     });
 
     it('drops the candidate when the document changes under it', async () => {
-        const {service, current} = createSaveService();
-        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({status: 'ready', session: readySession()});
-        const {state} = mountDialogState(service);
+        const { service, current } = createSaveService();
+        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({ status: 'ready', session: readySession() });
+        const { state } = mountDialogState(service);
         state.openOptimizeDialog();
         await flush();
-        await state.handleOptimizeDialogSubmit({preset: 'highQuality'});
+        await state.handleOptimizeDialogSubmit({ preset: 'highQuality' });
 
         current.value = false;
         await flush();
@@ -263,34 +263,34 @@ describe('useDocumentWorkspaceOptimizeDialog', () => {
     });
 
     it('cancels the running preparation by its request', async () => {
-        const {service} = createSaveService();
+        const { service } = createSaveService();
         const pending = createDeferred<TOptimizedPdfCandidatePrepareOutcome>();
         service.prepareOptimizedPdfCandidate.mockReturnValueOnce(pending.promise);
-        const {state} = mountDialogState(service);
+        const { state } = mountDialogState(service);
         state.openOptimizeDialog();
         await flush();
 
-        const run = state.handleOptimizeDialogSubmit({preset: 'balancedScanned'});
+        const run = state.handleOptimizeDialogSubmit({ preset: 'balancedScanned' });
         expect(state.isOptimizeDialogRunning.value).toBe(true);
         const requestId = service.prepareOptimizedPdfCandidate.mock.calls[0]?.[1];
         state.handleCancelOptimize();
         expect(service.cancelPdfOptimize).toHaveBeenCalledExactlyOnceWith(requestId);
         expect(state.isOptimizeDialogCancelling.value).toBe(true);
 
-        pending.resolve({status: 'cancelled'});
+        pending.resolve({ status: 'cancelled' });
         await run;
         expect(state.isOptimizeDialogRunning.value).toBe(false);
         expect(state.optimizeNotice.value).toBeNull();
     });
 
     it('closes with a success toast once the copy is saved and opened', async () => {
-        const {service} = createSaveService();
-        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({status: 'ready', session: readySession()});
-        service.saveOptimizedPdfCandidate.mockResolvedValueOnce({outcome: 'saved', result: savedResult(), adoptionFailed: false});
-        const {state} = mountDialogState(service);
+        const { service } = createSaveService();
+        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({ status: 'ready', session: readySession() });
+        service.saveOptimizedPdfCandidate.mockResolvedValueOnce({ outcome: 'saved', result: savedResult(), adoptionFailed: false });
+        const { state } = mountDialogState(service);
         state.openOptimizeDialog();
         await flush();
-        await state.handleOptimizeDialogSubmit({preset: 'highQuality'});
+        await state.handleOptimizeDialogSubmit({ preset: 'highQuality' });
 
         state.handleSaveOptimizedCopy();
         await flush();
@@ -306,18 +306,18 @@ describe('useDocumentWorkspaceOptimizeDialog', () => {
     });
 
     it('adds a Reveal in Folder action on desktop when an optimized copy is saved or adoption fails', async () => {
-        const {service} = createSaveService();
+        const { service } = createSaveService();
         const desktopPath = requireDocumentRef('/Users/tester/Documents/scan-optimized.pdf');
-        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({status: 'ready', session: readySession()});
+        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({ status: 'ready', session: readySession() });
         service.saveOptimizedPdfCandidate.mockResolvedValueOnce({
             outcome: 'saved',
-            result: {...savedResult(), path: desktopPath},
+            result: { ...savedResult(), path: desktopPath },
             adoptionFailed: true,
         });
-        const {state} = mountDialogState(service);
+        const { state } = mountDialogState(service);
         state.openOptimizeDialog();
         await flush();
-        await state.handleOptimizeDialogSubmit({preset: 'highQuality'});
+        await state.handleOptimizeDialogSubmit({ preset: 'highQuality' });
 
         state.handleSaveOptimizedCopy();
         await flush();
@@ -326,7 +326,7 @@ describe('useDocumentWorkspaceOptimizeDialog', () => {
         const payload = toastAdd.mock.calls[0]![0] as {
             color: string;
             duration?: number;
-            actions?: Array<{label: string; icon?: string; onClick: () => void}>;
+            actions?: Array<{ label: string; icon?: string; onClick: () => void }>;
         };
         expect(payload.color).toBe('warning');
         expect(payload.duration).toBe(8_000);
@@ -343,14 +343,14 @@ describe('useDocumentWorkspaceOptimizeDialog', () => {
     });
 
     it('cannot be closed while the copy is being written', async () => {
-        const {service} = createSaveService();
+        const { service } = createSaveService();
         const pending = createDeferred<TOptimizedPdfCandidateSaveOutcome>();
-        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({status: 'ready', session: readySession()});
+        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({ status: 'ready', session: readySession() });
         service.saveOptimizedPdfCandidate.mockReturnValueOnce(pending.promise);
-        const {state} = mountDialogState(service);
+        const { state } = mountDialogState(service);
         state.openOptimizeDialog();
         await flush();
-        await state.handleOptimizeDialogSubmit({preset: 'highQuality'});
+        await state.handleOptimizeDialogSubmit({ preset: 'highQuality' });
 
         state.handleSaveOptimizedCopy();
         state.handleSaveOptimizedCopy();
@@ -358,21 +358,21 @@ describe('useDocumentWorkspaceOptimizeDialog', () => {
 
         expect(service.saveOptimizedPdfCandidate).toHaveBeenCalledOnce();
         expect(state.optimizeDialogOpen.value).toBe(true);
-        pending.resolve({outcome: 'cancelled'});
+        pending.resolve({ outcome: 'cancelled' });
         await flush();
     });
 });
 
 describe('Optimize hide and reveal', () => {
     it('hides on Esc during a run without cancelling it, and reveals the same run', async () => {
-        const {service} = createSaveService();
+        const { service } = createSaveService();
         const pending = createDeferred<TOptimizedPdfCandidatePrepareOutcome>();
         service.prepareOptimizedPdfCandidate.mockReturnValueOnce(pending.promise);
-        const {state} = mountDialogState(service);
+        const { state } = mountDialogState(service);
         state.openOptimizeDialog();
         await flush();
         const session = state.optimizeSession.value;
-        const run = state.handleOptimizeDialogSubmit({preset: 'balancedScanned'});
+        const run = state.handleOptimizeDialogSubmit({ preset: 'balancedScanned' });
         const requestId = service.prepareOptimizedPdfCandidate.mock.calls[0]?.[1];
 
         state.handleOptimizeDialogOpenChange(false);
@@ -389,22 +389,22 @@ describe('Optimize hide and reveal', () => {
         // The explicit Cancel is the only way to end the run.
         state.handleCancelOptimize();
         expect(service.cancelPdfOptimize).toHaveBeenCalledExactlyOnceWith(requestId);
-        pending.resolve({status: 'cancelled'});
+        pending.resolve({ status: 'cancelled' });
         await run;
     });
 
     it('keeps a candidate that finished behind the hidden dialog and reveals it without starting over', async () => {
-        const {service} = createSaveService();
+        const { service } = createSaveService();
         const pending = createDeferred<TOptimizedPdfCandidatePrepareOutcome>();
         service.prepareOptimizedPdfCandidate.mockReturnValueOnce(pending.promise);
-        const {state} = mountDialogState(service);
+        const { state } = mountDialogState(service);
         state.openOptimizeDialog();
         await flush();
         const session = state.optimizeSession.value;
-        const run = state.handleOptimizeDialogSubmit({preset: 'highQuality'});
+        const run = state.handleOptimizeDialogSubmit({ preset: 'highQuality' });
         state.handleOptimizeDialogOpenChange(false);
 
-        pending.resolve({status: 'ready', session: readySession()});
+        pending.resolve({ status: 'ready', session: readySession() });
         await run;
         expect(state.optimizeDialogOpen.value).toBe(false);
         expect(state.optimizeCandidate.value?.candidate.candidateId).toBe('candidate-1');
@@ -424,12 +424,12 @@ describe('Optimize hide and reveal', () => {
     });
 
     it('opening again while the dialog shows a candidate keeps that candidate', async () => {
-        const {service} = createSaveService();
-        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({status: 'ready', session: readySession()});
-        const {state} = mountDialogState(service);
+        const { service } = createSaveService();
+        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({ status: 'ready', session: readySession() });
+        const { state } = mountDialogState(service);
         state.openOptimizeDialog();
         await flush();
-        await state.handleOptimizeDialogSubmit({preset: 'highQuality'});
+        await state.handleOptimizeDialogSubmit({ preset: 'highQuality' });
 
         state.openOptimizeDialog();
         expect(state.optimizeCandidate.value?.candidate.candidateId).toBe('candidate-1');
@@ -437,17 +437,17 @@ describe('Optimize hide and reveal', () => {
     });
 
     it('starts a fresh session once a hidden run ends with nothing to show', async () => {
-        const {service} = createSaveService();
+        const { service } = createSaveService();
         const pending = createDeferred<TOptimizedPdfCandidatePrepareOutcome>();
         service.prepareOptimizedPdfCandidate.mockReturnValueOnce(pending.promise);
-        const {state} = mountDialogState(service);
+        const { state } = mountDialogState(service);
         state.openOptimizeDialog();
         await flush();
         const session = state.optimizeSession.value;
-        const run = state.handleOptimizeDialogSubmit({preset: 'highQuality'});
+        const run = state.handleOptimizeDialogSubmit({ preset: 'highQuality' });
         state.handleOptimizeDialogOpenChange(false);
         state.handleCancelOptimize();
-        pending.resolve({status: 'cancelled'});
+        pending.resolve({ status: 'cancelled' });
         await run;
 
         state.openOptimizeDialog();
@@ -459,8 +459,8 @@ describe('Optimize hide and reveal', () => {
 
 describe('live Optimize draft', () => {
     it.each(['reply', 'error'])('drops an obsolete encode %s and encodes only the latest queued quality', async (completion) => {
-        const {service} = createSaveService();
-        const {state} = mountDialogState(service);
+        const { service } = createSaveService();
+        const { state } = mountDialogState(service);
         const sample = createDeferred<typeof SAMPLE>();
         const first = createDeferred<Uint8Array>();
         service.capturePdfOptimizeDraftSample.mockReturnValueOnce(sample.promise);
@@ -486,17 +486,17 @@ describe('live Optimize draft', () => {
         }
         await flush();
         expect(encoder.mock.calls).toEqual([[quality(80)], [quality(65)]]);
-        expect(state.optimizeDraft.value).toMatchObject({status: 'ready', frame: {jpeg: new Uint8Array([65])}});
+        expect(state.optimizeDraft.value).toMatchObject({ status: 'ready', frame: { jpeg: new Uint8Array([65]) } });
         // The page's last frame stays under the loading indicator until the new quality replaces it.
         state.handleOptimizeDraftOptions(quality(55));
-        expect(state.optimizeDraft.value).toMatchObject({status: 'loading', frame: {jpeg: new Uint8Array([65])}});
+        expect(state.optimizeDraft.value).toMatchObject({ status: 'loading', frame: { jpeg: new Uint8Array([65]) } });
         await flush();
         expect(state.optimizeDraft.value?.frame?.jpeg).toEqual(new Uint8Array([55]));
     });
 
     it.each(['revision', 'edit', 'close and reopen', 'Ready'])('invalidates an in-flight draft on %s', async (event) => {
-        const {service, source, editGeneration} = createSaveService();
-        const {state} = mountDialogState(service);
+        const { service, source, editGeneration } = createSaveService();
+        const { state } = mountDialogState(service);
         const first = createDeferred<Uint8Array>();
         encoder.mockReturnValueOnce(first.promise);
         state.openOptimizeDialog();
@@ -506,7 +506,7 @@ describe('live Optimize draft', () => {
         const [, , signal] = service.capturePdfOptimizeDraftSample.mock.calls[0]!;
 
         if (event === 'revision') {
-            source.value = {...source.value, revisionToken: requireDocumentRevisionToken('rev-2')};
+            source.value = { ...source.value, revisionToken: requireDocumentRevisionToken('rev-2') };
         } else if (event === 'edit') {
             editGeneration.value += 1;
         } else if (event === 'close and reopen') {
@@ -517,8 +517,8 @@ describe('live Optimize draft', () => {
             await flush();
         } else {
             const session = readySession('staged-copy');
-            service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({status: 'ready', session});
-            await state.handleOptimizeDialogSubmit({preset: 'highQuality'});
+            service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({ status: 'ready', session });
+            await state.handleOptimizeDialogSubmit({ preset: 'highQuality' });
             state.handleSaveOptimizedCopy();
             expect(service.saveOptimizedPdfCandidate).toHaveBeenCalledExactlyOnceWith(session);
         }
@@ -537,8 +537,8 @@ describe('live Optimize draft', () => {
     });
 
     it('reports a stale platform revision as document changed', async () => {
-        const {service} = createSaveService();
-        const {state} = mountDialogState(service);
+        const { service } = createSaveService();
+        const { state } = mountDialogState(service);
         service.capturePdfOptimizeDraftSample.mockRejectedValueOnce(createStaleRevisionError({}));
         state.openOptimizeDialog();
         await flush();
@@ -549,12 +549,12 @@ describe('live Optimize draft', () => {
     });
 
     it('preserves a candidate that settles concurrently with an explicit Hide click', async () => {
-        const {service} = createSaveService();
-        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({status: 'ready', session: readySession('race-candidate')});
-        const {state} = mountDialogState(service);
+        const { service } = createSaveService();
+        service.prepareOptimizedPdfCandidate.mockResolvedValueOnce({ status: 'ready', session: readySession('race-candidate') });
+        const { state } = mountDialogState(service);
         state.openOptimizeDialog();
         await flush();
-        await state.handleOptimizeDialogSubmit({preset: 'highQuality'});
+        await state.handleOptimizeDialogSubmit({ preset: 'highQuality' });
         expect(state.optimizeCandidate.value?.candidate.candidateId).toBe('race-candidate');
 
         state.handleHideOptimizeDialog();

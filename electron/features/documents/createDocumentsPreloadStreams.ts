@@ -1,16 +1,16 @@
-import type {IpcRenderer} from 'electron';
-import type {IPdfValidationResult} from '@contracts/pdfConformance';
-import type {IPdfSerializedCommitCallbacks, IPdfCommittedSaveAsResult, IPdfSerializedSaveOptions} from '@contracts/electronApiDocuments';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IIpcInvokeSpec} from '@contracts/ipcMain';
-import {requireSessionId, type TSessionId} from '@contracts/shared';
+import type { IpcRenderer } from 'electron';
+import type { IPdfValidationResult } from '@contracts/pdfConformance';
+import type { IPdfSerializedCommitCallbacks, IPdfCommittedSaveAsResult, IPdfSerializedSaveOptions } from '@contracts/electronApiDocuments';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IIpcInvokeSpec } from '@contracts/ipcMain';
+import { requireSessionId, type TSessionId } from '@contracts/shared';
 import {
     DOCX_EXPORT_STREAM_CHANNELS,
     DOCX_EXPORT_STREAM_MAX_CHUNK_BYTES,
     type IDocxExportFileCapability,
     type IDocxExportStreamBeginResult,
 } from '@contracts/docxExport';
-import {isRecord} from '@contracts/runtimeGuards';
+import { isRecord } from '@contracts/runtimeGuards';
 import {
     PDF_PERSISTENCE_DEFAULT_ACK_TIMEOUT_MS,
     PDF_PERSISTENCE_DEFAULT_CHUNK_BYTES,
@@ -26,12 +26,12 @@ import {
     parsePdfPersistenceMainToPreloadFrame,
     type IPdfPersistenceErrorFrame,
 } from '@contracts/documentPersistenceFrames';
-import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
-import {DOCUMENTS_CHANNELS} from '@electron/features/documents/contract';
-import type {IBeginSerializedPdfPersistenceResult} from '@contracts/documentPersistenceFrames';
-import {createIpcInvoker} from '@electron/preload/ipcClient';
+import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
+import { DOCUMENTS_CHANNELS } from '@electron/features/documents/contract';
+import type { IBeginSerializedPdfPersistenceResult } from '@contracts/documentPersistenceFrames';
+import { createIpcInvoker } from '@electron/preload/ipcClient';
 import assertPdfSerializedSaveOptions from '@electron/features/documents/assertPdfSerializedSaveOptions';
-import {assertAbsolutePath} from '@contracts/ipcAssertions';
+import { assertAbsolutePath } from '@contracts/ipcAssertions';
 
 export interface IRendererFileOpenRequest {
     filePath: string;
@@ -132,9 +132,9 @@ function assertPdfSerializedCommitCallbacks(value: unknown, label: string): IPdf
     const verifyPathBeforeCommit = value.verifyPathBeforeCommit;
     const assertBeforeCommit = value.assertBeforeCommit;
     return {
-        ...(isVerifyBytesBeforeCommit(verifyBytesBeforeCommit) ? {verifyBytesBeforeCommit} : {}),
-        ...(isVerifyPathBeforeCommit(verifyPathBeforeCommit) ? {verifyPathBeforeCommit} : {}),
-        ...(isAssertBeforeCommit(assertBeforeCommit) ? {assertBeforeCommit} : {}),
+        ...(isVerifyBytesBeforeCommit(verifyBytesBeforeCommit) ? { verifyBytesBeforeCommit } : {}),
+        ...(isVerifyPathBeforeCommit(verifyPathBeforeCommit) ? { verifyPathBeforeCommit } : {}),
+        ...(isAssertBeforeCommit(assertBeforeCommit) ? { assertBeforeCommit } : {}),
     };
 }
 
@@ -415,7 +415,7 @@ function tryPostPdfPersistenceCancel(port: MessagePort) {
 
 async function streamPdfBytesToPersistencePort(
     ipcRenderer: Pick<IpcRenderer, 'postMessage'>,
-    beginResult: {sessionId: string},
+    beginResult: { sessionId: string },
     chunks: Iterable<Uint8Array>,
     expectedTotalBytes: number,
 ) {
@@ -484,7 +484,7 @@ async function streamPdfBytesToPersistencePort(
 
 export function createDocumentsPreloadStreams(ipcRenderer: Pick<IpcRenderer, 'invoke' | 'postMessage' | 'send'>) {
     const invoke = createIpcInvoker<IDocumentsDirectInvokeMap>(ipcRenderer, {
-        invokeTimeoutMsByChannel: {[DOCUMENTS_CHANNELS.fileCommitStagedSerializedPdf]: LONG_NATIVE_IPC_TIMEOUT_MS},
+        invokeTimeoutMsByChannel: { [DOCUMENTS_CHANNELS.fileCommitStagedSerializedPdf]: LONG_NATIVE_IPC_TIMEOUT_MS },
     });
     const commitStagedPersistence = async (
         result: ISerializedPdfPersistencePortResult,

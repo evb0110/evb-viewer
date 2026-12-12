@@ -1,5 +1,5 @@
-import {uniq} from 'es-toolkit/array';
-import {range} from 'es-toolkit/math';
+import { uniq } from 'es-toolkit/array';
+import { range } from 'es-toolkit/math';
 
 export const PDF_POINTS_PER_INCH = 72;
 const DEFAULT_EXPORT_RENDER_DPI = 300;

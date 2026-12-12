@@ -1,4 +1,4 @@
-import {beforeAll, describe, expect, it} from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import type {
     clampListDragDeltaToDropSlots as importedClampListDragDeltaToDropSlots,
     IListDragSlot,
@@ -7,7 +7,7 @@ import type {
 let clampListDragDeltaToDropSlots: typeof importedClampListDragDeltaToDropSlots;
 
 beforeAll(async () => {
-    ({clampListDragDeltaToDropSlots} = await import('@app/composables/useListDragReorder'));
+    ({ clampListDragDeltaToDropSlots } = await import('@app/composables/useListDragReorder'));
 });
 
 function createSlot(top: number, height = 40): IListDragSlot {

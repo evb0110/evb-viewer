@@ -1,6 +1,6 @@
-import {describe, expect, it, vi} from 'vitest';
-import type {IAnnotationTextSelectionSnapshot} from '@app/modules/pdf-viewer/runtime/annotations/useAnnotationTextSelectionCache';
-import {createAnnotationSelectionLifecycle} from '@app/modules/pdf-viewer/runtime/annotations/createAnnotationSelectionLifecycle';
+import { describe, expect, it, vi } from 'vitest';
+import type { IAnnotationTextSelectionSnapshot } from '@app/modules/pdf-viewer/runtime/annotations/useAnnotationTextSelectionCache';
+import { createAnnotationSelectionLifecycle } from '@app/modules/pdf-viewer/runtime/annotations/createAnnotationSelectionLifecycle';
 
 function selection(revision: number): IAnnotationTextSelectionSnapshot {
     return {
@@ -49,7 +49,7 @@ describe('createAnnotationSelectionLifecycle', () => {
             status: 'created',
             annotationId: 'annotation-1',
         });
-        await expect(activation).resolves.toMatchObject({status: 'created'});
+        await expect(activation).resolves.toMatchObject({ status: 'created' });
         expect(consumeSelection).toHaveBeenCalledExactlyOnceWith(request.selection);
     });
 
@@ -63,7 +63,7 @@ describe('createAnnotationSelectionLifecycle', () => {
                       status: 'created' as const,
                       annotationId: 'too-late',
                   }
-                : {status: 'cancelled' as const};
+                : { status: 'cancelled' as const };
         });
         const consumeSelection = vi.fn();
         const lifecycle = createAnnotationSelectionLifecycle({
@@ -82,7 +82,7 @@ describe('createAnnotationSelectionLifecycle', () => {
         activeTool = 'select';
         deferred.resolve(undefined);
 
-        await expect(pending).resolves.toEqual({status: 'cancelled'});
+        await expect(pending).resolves.toEqual({ status: 'cancelled' });
         expect(consumeSelection).not.toHaveBeenCalled();
     });
 
@@ -95,7 +95,7 @@ describe('createAnnotationSelectionLifecycle', () => {
             create: async (request, isRequestCurrent) => {
                 await geometry.promise;
                 if (!isRequestCurrent()) {
-                    return {status: 'cancelled' as const};
+                    return { status: 'cancelled' as const };
                 }
                 commits.push(`${request.subtype}:${request.style.color}`);
                 return {
@@ -177,8 +177,8 @@ describe('createAnnotationSelectionLifecycle', () => {
             status: 'created',
             annotationId: 'newer',
         });
-        await expect(older).resolves.toMatchObject({annotationId: 'older'});
-        await expect(newer).resolves.toMatchObject({annotationId: 'newer'});
+        await expect(older).resolves.toMatchObject({ annotationId: 'older' });
+        await expect(newer).resolves.toMatchObject({ annotationId: 'newer' });
         expect(create).toHaveBeenCalledTimes(2);
         expect(consumeSelection).toHaveBeenNthCalledWith(1, selection(4));
         expect(consumeSelection).toHaveBeenNthCalledWith(2, selection(5));

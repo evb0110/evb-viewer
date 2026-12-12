@@ -71,10 +71,10 @@ export function resolvePreviewCutterStyle({
             : [];
     const renderedGapCenter = renderedBoxes.length === renderedCanvases.length ? resolvePreviewSpreadCutterCenter(renderedBoxes) : null;
     if (renderedGapCenter !== null) {
-        return {insetInlineStart: `${renderedGapCenter}px`};
+        return { insetInlineStart: `${renderedGapCenter}px` };
     }
     const visualRatio = readingOrder === 'rtl' ? 1 - sourceRatio : sourceRatio;
-    return {insetInlineStart: `${visualRatio * 100}%`};
+    return { insetInlineStart: `${visualRatio * 100}%` };
 }
 
 export function resolvePreviewFitPlacement(

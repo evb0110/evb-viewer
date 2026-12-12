@@ -1,5 +1,5 @@
-import {readonly, ref, shallowRef} from 'vue';
-import type {IPdfViewportWrite, IPdfViewportWritePort} from '@app/modules/pdf-viewer/runtime/viewport/pdfViewportWritePort';
+import { readonly, ref, shallowRef } from 'vue';
+import type { IPdfViewportWrite, IPdfViewportWritePort } from '@app/modules/pdf-viewer/runtime/viewport/pdfViewportWritePort';
 
 export function createTestPdfViewportWritePort() {
     const writes: IPdfViewportWrite[] = [];

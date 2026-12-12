@@ -1,18 +1,23 @@
-import {afterEach, describe, expect, it, onTestFinished} from 'vitest';
-import {decodeManifest} from '@document-store/documentDirectory';
-import {existsSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {dirname, join} from 'node:path';
-import {delay} from 'es-toolkit/promise';
-import {PDFDocument} from 'pdf-lib';
-import type {Page} from 'puppeteer-core';
-import {createLargeScannedFixturePdf, cleanupRunFixtures, readPdfAnnotationSummary} from '@tests/e2e/electron/helpers/fixtures';
-import {openAnnotationsTab, saveViaWindowHandle, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import {createFreeTextAnnotationWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {startElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import type {IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {getLatestAutomationEventId, readWorkspaceStateValues, waitForAutomationEvent} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {readToolbarPageIndicator} from '@tests/e2e/electron/helpers/toolbarPageIndicator';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
+import { decodeManifest } from '@document-store/documentDirectory';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { delay } from 'es-toolkit/promise';
+import { PDFDocument } from 'pdf-lib';
+import type { Page } from 'puppeteer-core';
+import { createLargeScannedFixturePdf, cleanupRunFixtures, readPdfAnnotationSummary } from '@tests/e2e/electron/helpers/fixtures';
+import {
+    openAnnotationsTab,
+    saveViaWindowHandle,
+    waitForPdfLoaded,
+    waitForViewerInteractive,
+} from '@tests/e2e/electron/helpers/viewerCore';
+import { createFreeTextAnnotationWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { startElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import type { IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { getLatestAutomationEventId, readWorkspaceStateValues, waitForAutomationEvent } from '@tests/e2e/electron/helpers/workspaceExpose';
+import { readToolbarPageIndicator } from '@tests/e2e/electron/helpers/toolbarPageIndicator';
 
 const BLOCKING_SMOKE_TIMEOUT_MS = 120_000;
 const SAVE_TIMEOUT_MS = 45_000;
@@ -41,7 +46,7 @@ async function interceptCombinedOpenHandoffs(page: Page) {
         match: RegExpExecArray;
     } | null = null;
     for (const scriptId of scriptIds) {
-        const {scriptSource} = await client.send('Debugger.getScriptSource', {scriptId});
+        const { scriptSource } = await client.send('Debugger.getScriptSource', { scriptId });
         const match = scriptSource.includes('ERR_COMBINE_RESULT_OPEN_FAILED') ? /[\w$]+\.openResult\(([\w$]+)\)/u.exec(scriptSource) : null;
         if (match) {
             handoffCall = {
@@ -58,7 +63,7 @@ async function interceptCombinedOpenHandoffs(page: Page) {
     const before = handoffCall.source.slice(0, handoffCall.match.index);
     const lineNumber = before.split('\n').length - 1;
     const columnNumber = before.length - before.lastIndexOf('\n') - 1;
-    const {locations} = await client.send('Debugger.getPossibleBreakpoints', {
+    const { locations } = await client.send('Debugger.getPossibleBreakpoints', {
         start: {
             scriptId: handoffCall.scriptId,
             lineNumber,
@@ -73,7 +78,7 @@ async function interceptCombinedOpenHandoffs(page: Page) {
     if (!locations[0]) {
         throw new Error('No breakpoint location at the Combine open handoff');
     }
-    await client.send('Debugger.setBreakpoint', {location: locations[0]});
+    await client.send('Debugger.setBreakpoint', { location: locations[0] });
     const resultExpression = `${handoffCall.match[1]}.workingPath`;
     const handoffs: ICombinedOpenHandoff[] = [];
     let failuresRequested = 0;
@@ -146,7 +151,7 @@ async function waitForCombineRetry(page: Page) {
             Array.from(document.querySelectorAll<HTMLButtonElement>('footer.combine-actions button')).some(
                 (button) => button.textContent?.trim() === 'Retry' && !button.disabled,
             ),
-        {timeout: 60_000},
+        { timeout: 60_000 },
     );
 }
 
@@ -182,7 +187,7 @@ describe('Electron E2E - Blocking PDF Save Smoke', () => {
         'saves a combined PDF whose open failed, and Retry opens the kept file',
         async () => {
             const savedPath = join(process.cwd(), '.devkit', `blocking-combine-save-as-${process.pid}-${Date.now()}.pdf`);
-            onTestFinished(() => rmSync(savedPath, {force: true}));
+            onTestFinished(() => rmSync(savedPath, { force: true }));
             session = await startElectronE2ESession(`e2e-blocking-combine-save-as-${Date.now()}`, {
                 clean: true,
                 extraEnv: {
@@ -190,14 +195,14 @@ describe('Electron E2E - Blocking PDF Save Smoke', () => {
                     EVB_PDF_NATIVE_ASSEMBLER_ENABLE: '1',
                 },
             });
-            const {page} = session;
+            const { page } = session;
 
-            await page.waitForSelector('nav[aria-label="File"] button.rail-item', {visible: true});
+            await page.waitForSelector('nav[aria-label="File"] button.rail-item', { visible: true });
             await page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, {
                 timeout: BLOCKING_SMOKE_TIMEOUT_MS / 2,
             });
             await clickAsUser(page, 'nav[aria-label="File"] button.rail-item');
-            await page.waitForSelector('[data-combine-page]', {visible: true});
+            await page.waitForSelector('[data-combine-page]', { visible: true });
             const handoffs = await interceptCombinedOpenHandoffs(page);
             onTestFinished(() => handoffs.dispose());
             const fileInput = await page.$('input[type="file"]');
@@ -206,14 +211,14 @@ describe('Electron E2E - Blocking PDF Save Smoke', () => {
                 join(process.cwd(), 'tests/fixtures/electron/document-ops-cleanup-two.pdf'),
                 join(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'),
             );
-            await page.waitForFunction(() => document.querySelectorAll('[data-combine-row]').length === 2, {timeout: 30_000});
+            await page.waitForFunction(() => document.querySelectorAll('[data-combine-row]').length === 2, { timeout: 30_000 });
 
             // The open fails; Save As keeps the combined file elsewhere.
             handoffs.failNextOpen();
             await clickAsUser(page, 'footer.combine-actions button');
             await waitForCombineRetry(page);
             const failed = handoffs.restoreFailedOpen();
-            await clickFoundAsUser(page, findCombinePageButton, 'Save As...', {description: 'Combine Save As'});
+            await clickFoundAsUser(page, findCombinePageButton, 'Save As...', { description: 'Combine Save As' });
             expect(await waitForSaveAsOutcome(page, savedPath)).toBe('saved');
             const saved = readFileSync(savedPath);
             expect((await PDFDocument.load(saved)).getPageCount()).toBe(3);
@@ -223,7 +228,7 @@ describe('Electron E2E - Blocking PDF Save Smoke', () => {
                     !Array.from(document.querySelectorAll('[data-combine-page] button')).some(
                         (button) => button.textContent?.trim() === 'Save As...',
                     ),
-                {timeout: 10_000},
+                { timeout: 10_000 },
             );
 
             // The open fails again; Retry opens the same kept file.
@@ -231,9 +236,9 @@ describe('Electron E2E - Blocking PDF Save Smoke', () => {
             await clickAsUser(page, 'footer.combine-actions button');
             await waitForCombineRetry(page);
             const retained = handoffs.restoreFailedOpen();
-            await clickFoundAsUser(page, findCombinePageButton, 'Retry', {description: 'Combine Retry'});
+            await clickFoundAsUser(page, findCombinePageButton, 'Retry', { description: 'Combine Retry' });
             await waitForPdfLoaded(page, 60_000);
-            await expect.poll(async () => (await readToolbarPageIndicator(page)).totalPagesText, {timeout: 20_000}).toBe('3');
+            await expect.poll(async () => (await readToolbarPageIndicator(page)).totalPagesText, { timeout: 20_000 }).toBe('3');
             const retried = handoffs.handoffs.at(-1);
             expect(retried?.workingPath).toBe(retained.workingPath);
             expect(retried?.bytes.equals(retained.bytes)).toBe(true);
@@ -243,7 +248,7 @@ describe('Electron E2E - Blocking PDF Save Smoke', () => {
 
     it('saves one bounded pressure annotation and reopens it in a fresh Electron process', async () => {
         const runOwner = `blocking-pressure-save-${Date.now()}`;
-        const pdfPath = await createLargeScannedFixturePdf('blocking-pressure-annotation.pdf', 3, 28 * 1024 * 1024, 1, {runOwner});
+        const pdfPath = await createLargeScannedFixturePdf('blocking-pressure-annotation.pdf', 3, 28 * 1024 * 1024, 1, { runOwner });
         onTestFinished(() => cleanupRunFixtures(runOwner));
         const annotationText = `blocking pressure annotation ${Date.now()}`;
 
@@ -273,9 +278,9 @@ describe('Electron E2E - Blocking PDF Save Smoke', () => {
         await expect
             .poll(
                 async () =>
-                    (await readWorkspaceStateValues<{dirtyState?: {hasAnnotationChanges?: boolean}}>(session!.page, ['dirtyState']))
+                    (await readWorkspaceStateValues<{ dirtyState?: { hasAnnotationChanges?: boolean } }>(session!.page, ['dirtyState']))
                         .dirtyState?.hasAnnotationChanges ?? false,
-                {timeout: 20_000},
+                { timeout: 20_000 },
             )
             .toBe(true);
 
@@ -297,7 +302,7 @@ describe('Electron E2E - Blocking PDF Save Smoke', () => {
                             };
                         }>(session!.page, ['dirtyState'])
                     ).dirtyState,
-                {timeout: 20_000},
+                { timeout: 20_000 },
             )
             .toMatchObject({
                 fileDirty: false,

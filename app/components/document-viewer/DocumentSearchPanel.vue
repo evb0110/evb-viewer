@@ -29,8 +29,8 @@
 </template>
 
 <script setup lang="ts">
-import type {IResolvedSearchMatchOptions} from '@contracts/search';
-import type {IDocumentSearchSession, TDocumentPageLabelLookup} from '@app/modules/document-viewer/public';
+import type { IResolvedSearchMatchOptions } from '@contracts/search';
+import type { IDocumentSearchSession, TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
 import DocumentSearchBar from '@app/components/document-viewer/DocumentSearchBar.vue';
 import DocumentSearchResults from '@app/components/document-viewer/DocumentSearchResults.vue';
 
@@ -46,7 +46,7 @@ const {
     pageLabels?: TDocumentPageLabelLookup;
 }>();
 
-const searchBarRef = ref<{focus: () => void} | null>(null);
+const searchBarRef = ref<{ focus: () => void } | null>(null);
 const searchQuery = computed({
     get: () => session.query.value,
     set: session.setQuery,
@@ -84,10 +84,10 @@ watch(
         await nextTick();
         focus();
     },
-    {immediate: true},
+    { immediate: true },
 );
 
-defineExpose({focus});
+defineExpose({ focus });
 </script>
 
 <style scoped>

@@ -1,6 +1,6 @@
-import {isConstrainedHostMemory, resolveConstrainedIdleStatefulLaneTtlMs} from '@contracts/hostResourceProfile';
-import {isAbortError} from '@contracts/isAbortError';
-import {getConfiguredHostTotalRamBytes} from '@electron/resources/hostMemoryPressureMonitor';
+import { isConstrainedHostMemory, resolveConstrainedIdleStatefulLaneTtlMs } from '@contracts/hostResourceProfile';
+import { isAbortError } from '@contracts/isAbortError';
+import { getConfiguredHostTotalRamBytes } from '@electron/resources/hostMemoryPressureMonitor';
 import {
     getActiveJobBrokerLease,
     getConfiguredMainJobBroker,
@@ -18,7 +18,7 @@ import {
     registerCommandCancelHandler,
     trackCommandExitProof,
 } from '@electron/native-tools/commandCancellationScope';
-import {createAbortError} from '@electron/utils/abort';
+import { createAbortError } from '@electron/utils/abort';
 import {
     notifyDesktopEngineFamilyLaneIdle,
     openDesktopEngineLane,
@@ -30,8 +30,8 @@ import {
     isDesktopEngineHostError,
     type IDesktopEngineLaneStartDescriptor,
 } from '@electron/utils/desktopEngineHostProtocol';
-import {attachUnprovenTerminationMarker, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
+import { attachUnprovenTerminationMarker, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { WasmJob } from '@wasm-runtime/wasmJobTelemetry';
 
 const MAX_LANES = 2;
 const LANE_IDLE_TTL_MS = 30_000;
@@ -59,7 +59,7 @@ export interface IDesktopWasmLaneHandle {
     readonly failure?: Error | undefined;
     readonly exited?: boolean | undefined;
     readonly exitProof?: Promise<number> | undefined;
-    postMessage(message: unknown, options?: {requestId?: number | undefined}): void;
+    postMessage(message: unknown, options?: { requestId?: number | undefined }): void;
     terminate(): Promise<unknown>;
     on(event: 'message', listener: (message: unknown) => void): unknown;
     on(event: 'error', listener: (error: Error) => void): unknown;
@@ -128,7 +128,7 @@ class DesktopWasmLaneMemory {
             laneId: this.id,
             coveredBudgetBytes: budget,
             bytes,
-            ...(this.token === undefined ? {} : {parked: this.token}),
+            ...(this.token === undefined ? {} : { parked: this.token }),
         });
         return this.parked.overBudget;
     }
@@ -220,7 +220,7 @@ export interface IDesktopWasmDispatch<TResult> {
 /** One request's engine protocol on one lane. */
 export interface IDesktopWasmExchange<TResult> {
     post(requestId: number): void;
-    onReply(reply: {id: number}, dispatch: IDesktopWasmDispatch<TResult>): void;
+    onReply(reply: { id: number }, dispatch: IDesktopWasmDispatch<TResult>): void;
     /** Undoes partial writes of a failed or canceled request, once its lane is proven gone. */
     rollback(): Promise<void>;
     /** Removes staged output of a reply that will not be published. */
@@ -511,7 +511,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         );
     }
 
-    function chooseLane(task: TTask): IDesktopWasmLane | 'cold' | 'wait' | 'gone' | {deadSession: Error} {
+    function chooseLane(task: TTask): IDesktopWasmLane | 'cold' | 'wait' | 'gone' | { deadSession: Error } {
         const target = task.targetLane;
         if (target !== undefined) {
             if (target.closed || !lanes.has(target)) {
@@ -521,7 +521,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         }
         const deadError = getDeadSessionError(task);
         if (deadError !== undefined) {
-            return {deadSession: deadError};
+            return { deadSession: deadError };
         }
         const broker = resolveLaneBroker(task.brokerRun);
         const idle = [...lanes].filter((lane) => !lane.busy && !lane.closed);
@@ -611,7 +611,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                     memoryAdmissionTimeoutMs: null,
                     resources: engine.resources(task),
                     signal: admission.signal,
-                    ...(resumeParked === undefined ? {} : {resumeParked}),
+                    ...(resumeParked === undefined ? {} : { resumeParked }),
                 },
                 (context) => {
                     admitted = true;
@@ -654,7 +654,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
             clearIdleTimer(warm);
         }
         const broker = resolveLaneBroker(task.brokerRun);
-        const {resolve: finishResolve, reject: finishReject} = task;
+        const { resolve: finishResolve, reject: finishReject } = task;
         const pending = admit(
             task,
             (context) => {
@@ -792,7 +792,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
     }
 
     async function startLane(task: TTask, releaseSlot: () => void, retiringWarm?: Promise<boolean>) {
-        const {job} = task;
+        const { job } = task;
         job.end('queueMs');
         let done = false;
         let openingLane: IDesktopWasmLane | undefined;
@@ -906,7 +906,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         lane.detachedForCommit = false;
         lane.worker.ref?.();
         clearIdleTimer(lane);
-        const {job} = task;
+        const { job } = task;
         job.end('queueMs');
         job.setIfUnset('compileReadyMs', 0);
         let requestId = 0;
@@ -996,11 +996,11 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                     // A reply settles the command; only the retirement proof can fail it now, and cancellation can still block publication.
                     const exit = retireLane(lane);
                     job.releaseAfter(exit);
-                    let stopped: {reason: unknown} | undefined;
+                    let stopped: { reason: unknown } | undefined;
                     proof = exit.then(async (terminated) => {
                         const reason = terminated ? pendingReason(task) : undefined;
                         if (reason !== undefined) {
-                            stopped = {reason};
+                            stopped = { reason };
                             await exchange.discard();
                         }
                         return terminated;
@@ -1035,7 +1035,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
         };
 
         const onMessage = (rawReply: unknown) => {
-            const reply = rawReply as {id: number} | null;
+            const reply = rawReply as { id: number } | null;
             if (lane.closed || !reply || typeof reply !== 'object' || reply.id !== requestId) {
                 return;
             }
@@ -1172,7 +1172,7 @@ export function createDesktopWasmWorkerPool<TTask extends IDesktopWasmTask<TResu
                 );
                 deadlineTimer.unref();
             }
-            task.signal?.addEventListener('abort', onAbort, {once: true});
+            task.signal?.addEventListener('abort', onAbort, { once: true });
             queue.push(task);
             enterPhase(task, (reason) => {
                 const index = queue.indexOf(task);

@@ -1,17 +1,17 @@
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
-import {randomUUID} from 'node:crypto';
-import {copyFile, stat} from 'fs/promises';
-import {join} from 'path';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import type {IJobBrokerRunContext} from '@electron/resources/jobBroker';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {PdfCombineCapabilityError, isPdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
-import {isAbortError} from '@electron/utils/abort';
-import {getErrorMessage} from '@electron/utils/error';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
+import { randomUUID } from 'node:crypto';
+import { copyFile, stat } from 'fs/promises';
+import { join } from 'path';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import type { IJobBrokerRunContext } from '@electron/resources/jobBroker';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { PdfCombineCapabilityError, isPdfCombineCapabilityError } from '@contracts/pdfCombineErrors';
+import { isAbortError } from '@electron/utils/abort';
+import { getErrorMessage } from '@electron/utils/error';
 
 const NATIVE_DJVU_BOOKMARK_TIMEOUT_MS = 2 * 60 * 1000;
 const QPDF_DJVU_BOOKMARK_PAGE_COUNT_TIMEOUT_MS = 2 * 60 * 1000;
@@ -35,14 +35,14 @@ function createNativeBookmarkMutation(totalPages: number, bookmarks: IPdfBookmar
         untitledLabel: 'Untitled',
         items: bookmarks,
     };
-    return {bookmarks: bookmarkMutation};
+    return { bookmarks: bookmarkMutation };
 }
 
 function createNativeCommandCancellationOptions(options: IBookmarkNativeCommandOptions) {
     return {
-        ...(options.signal ? {signal: options.signal} : {}),
-        ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-        ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
+        ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
     };
 }
 
@@ -66,14 +66,14 @@ function createNativeModifiedAt() {
 
 async function getBookmarkInputPdfPageCount(inputPdfPath: string, options: IBookmarkNativeCommandOptions = {}) {
     const result = await runDesktopQpdfWasm(
-        {command: 'page-count', inputPath: inputPdfPath},
+        { command: 'page-count', inputPath: inputPdfPath },
         {
             timeoutMs: QPDF_DJVU_BOOKMARK_PAGE_COUNT_TIMEOUT_MS,
             allowedExitCodes: QPDF_OUTPUT_SUCCESS_EXIT_CODES,
             commandLabel: 'qpdf(djvu-bookmark-page-count)',
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-            ...(options.brokerRun ? {onTerminationProof: options.brokerRun.onTerminationProof} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
+            ...(options.brokerRun ? { onTerminationProof: options.brokerRun.onTerminationProof } : {}),
         },
     );
     const pageCount = Number.parseInt(result.stdout.trim(), 10);
@@ -158,7 +158,7 @@ async function tryEmbedBookmarksWithNativePageOps(
 
 function createDjvuBookmarkCapabilityError(code: 'native-unavailable' | 'native-failure', message: string, cause?: unknown) {
     return new PdfCombineCapabilityError(code, message, {
-        ...(cause === undefined ? {} : {cause}),
+        ...(cause === undefined ? {} : { cause }),
         operation: 'djvu-bookmarks',
     });
 }

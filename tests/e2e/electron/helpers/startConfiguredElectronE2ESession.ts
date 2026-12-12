@@ -1,7 +1,7 @@
-import type {TPerformanceMode} from '@contracts/hostResourceProfile';
-import {DEFAULT_SETTINGS} from '@contracts/settings';
-import {BROWSER_SETTINGS_COOKIE_KEY, serializeBrowserSettingsPayload} from '@app/utils/browserSettingsPersistence';
-import {startElectronE2ESession, waitForRendererReady} from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import type { TPerformanceMode } from '@contracts/hostResourceProfile';
+import { DEFAULT_SETTINGS } from '@contracts/settings';
+import { BROWSER_SETTINGS_COOKIE_KEY, serializeBrowserSettingsPayload } from '@app/utils/browserSettingsPersistence';
+import { startElectronE2ESession, waitForRendererReady } from '@tests/e2e/electron/helpers/startElectronE2ESession';
 
 // The emulation lives on the page's own session so it survives the reload
 // below; one set on a separate CDP session ends when that session detaches.
@@ -31,7 +31,7 @@ export async function startConfiguredElectronE2ESession(
         },
     });
     await session.page.evaluate(
-        (payload: {cookieKey: string; settingsPayload: string}) => {
+        (payload: { cookieKey: string; settingsPayload: string }) => {
             document.cookie = `${payload.cookieKey}=${encodeURIComponent(payload.settingsPayload)}; path=/`;
         },
         {
@@ -47,7 +47,7 @@ export async function startConfiguredElectronE2ESession(
     // changing the emulation after reload leaves the initial root class stale
     // on runners whose host preferences request reduced motion.
     await setReducedMotionPreference(session.page);
-    await session.page.reload({waitUntil: 'domcontentloaded'});
+    await session.page.reload({ waitUntil: 'domcontentloaded' });
     await waitForRendererReady(session.page);
     return session;
 }

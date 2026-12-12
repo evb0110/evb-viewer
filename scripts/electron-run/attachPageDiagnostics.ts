@@ -1,7 +1,7 @@
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import type {ConsoleMessage, JSHandle, Page} from 'puppeteer-core';
-import type {ISessionState} from '@scripts/electron-run/electronRunSessionTypes';
-import {formatLogRecordLine} from '@contracts/logRecord';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import type { ConsoleMessage, JSHandle, Page } from 'puppeteer-core';
+import type { ISessionState } from '@scripts/electron-run/electronRunSessionTypes';
+import { formatLogRecordLine } from '@contracts/logRecord';
 import {
     consoleMessageToLogRecord,
     createLogRecord,
@@ -69,7 +69,7 @@ export function attachPageDiagnostics(page: Page) {
             const record = await toConsoleRecord(msg);
             pushConsoleMessage({
                 type: msg.type(),
-                text: formatLogRecordLine(record, {time: 'none'}),
+                text: formatLogRecordLine(record, { time: 'none' }),
                 timestamp: Date.now(),
             });
             printTerminalLogRecord(record, terminalLevel);
@@ -120,7 +120,7 @@ export function attachPageDiagnostics(page: Page) {
             timestamp: entry.timestamp,
             text: entry.text,
         });
-        printTerminalLogRecord(createLogRecord('error', 'renderer', 'page', 'Page error', {error}), terminalLevel);
+        printTerminalLogRecord(createLogRecord('error', 'renderer', 'page', 'Page error', { error }), terminalLevel);
     });
     page.on('pageerror', (error) => {
         const message = getErrorMessage(error);
@@ -135,7 +135,7 @@ export function attachPageDiagnostics(page: Page) {
             timestamp: entry.timestamp,
             text: message,
         });
-        printTerminalLogRecord(createLogRecord('error', 'renderer', 'page', 'Uncaught page exception', {error}), terminalLevel);
+        printTerminalLogRecord(createLogRecord('error', 'renderer', 'page', 'Uncaught page exception', { error }), terminalLevel);
     });
 
     return {

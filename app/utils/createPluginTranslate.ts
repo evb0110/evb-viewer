@@ -1,5 +1,5 @@
-import type {TLocale, TTranslateFn} from '@i18n-app';
-import {DEFAULT_LOCALE, formatTranslationLeaf, getNestedTranslationLeaf, normalizeTranslationParams} from '@i18n-core';
+import type { TLocale, TTranslateFn } from '@i18n-app';
+import { DEFAULT_LOCALE, formatTranslationLeaf, getNestedTranslationLeaf, normalizeTranslationParams } from '@i18n-core';
 
 export function createPluginTranslate(
     getLocaleMessages: (locale: TLocale) => Record<string, unknown>,

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
-import {readdirSync} from 'node:fs';
+import { readdirSync } from 'node:fs';
 import path from 'node:path';
-import {extractFile} from '@electron/asar';
+import { extractFile } from '@electron/asar';
 
 const releaseDir = path.resolve(process.argv[2] ?? 'release');
 const expectedVersion = process.argv[3];
@@ -13,7 +13,7 @@ if (!expectedVersion) {
 const archives = [];
 /** @param {string} directory */
 function visit(directory) {
-    for (const entry of readdirSync(directory, {withFileTypes: true})) {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
         const file = path.join(directory, entry.name);
         if (entry.isDirectory()) {
             visit(file);

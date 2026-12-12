@@ -3,7 +3,7 @@ export default {
         title: 'EVB Viewer',
         description:
             'Offline tools to clean raw scans and DjVu files, run OCR, add annotations, and export PDFs on macOS, Windows, and Linux. Free and MIT licensed.',
-        seo: {titleTemplate: '{title} · EVB Viewer'},
+        seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
         nav: {

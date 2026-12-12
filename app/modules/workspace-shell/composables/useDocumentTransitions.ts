@@ -1,9 +1,9 @@
-import type {Ref} from 'vue';
-import type {IAnnotationCommentSummary, IAnnotationEditorState} from '@app/types/annotations';
-import type {TPdfSource} from '@app/types/pdfUi';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
-import {annotationIdForSummary} from '@app/modules/pdf-viewer/public';
+import type { Ref } from 'vue';
+import type { IAnnotationCommentSummary, IAnnotationEditorState } from '@app/types/annotations';
+import type { TPdfSource } from '@app/types/pdfUi';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
+import { annotationIdForSummary } from '@app/modules/pdf-viewer/public';
 
 export interface IDocumentTransitionDeps {
     pdfSrc: Ref<TPdfSource | null>;
@@ -24,7 +24,7 @@ export interface IDocumentTransitionDeps {
     resetSearchCache: () => void;
     closeSearch: () => void;
     closeContextMenus: () => void;
-    closeAllAnnotationNotes: (opts?: {saveIfDirty?: boolean}) => Promise<boolean>;
+    closeAllAnnotationNotes: (opts?: { saveIfDirty?: boolean }) => Promise<boolean>;
     consumePreservedSourceReloadMetadata?: (() => boolean) | undefined;
 }
 
@@ -65,7 +65,7 @@ export const useDocumentTransitions = (deps: IDocumentTransitionDeps) => {
         bookmarksDirty.value = false;
         bookmarkEditMode.value = false;
         closeContextMenus();
-        void closeAllAnnotationNotes({saveIfDirty: false});
+        void closeAllAnnotationNotes({ saveIfDirty: false });
         resetAnnotationTracking();
         annotationEditorState.value = {
             isEditing: false,
@@ -84,7 +84,7 @@ export const useDocumentTransitions = (deps: IDocumentTransitionDeps) => {
         const workingCopyChanged = nextPath !== previousPath;
         if (sourceChanged) {
             const isReload = Boolean(oldSrc);
-            logPdfRenderTrace('workspace-document-transition-source-changed', {isReload});
+            logPdfRenderTrace('workspace-document-transition-source-changed', { isReload });
             resetAnnotationTracking();
             const didPreserveMetadata = isReload && consumePreservedSourceReloadMetadata?.() === true;
             if (!didPreserveMetadata) {
@@ -95,7 +95,7 @@ export const useDocumentTransitions = (deps: IDocumentTransitionDeps) => {
         }
         if (workingCopyChanged) {
             annotationActiveCommentStableKey.value = null;
-            void closeAllAnnotationNotes({saveIfDirty: false});
+            void closeAllAnnotationNotes({ saveIfDirty: false });
         }
         if (sourceChanged || workingCopyChanged) {
             closeContextMenus();
@@ -111,5 +111,5 @@ export const useDocumentTransitions = (deps: IDocumentTransitionDeps) => {
         }
     });
 
-    return {resetDocumentPresentation};
+    return { resetDocumentPresentation };
 };

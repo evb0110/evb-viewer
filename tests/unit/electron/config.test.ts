@@ -1,9 +1,9 @@
-import {afterAll, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ElectronConfigModule from '@electron/config';
 
-const mocks = vi.hoisted(() => ({app: {isPackaged: false}}));
+const mocks = vi.hoisted(() => ({ app: { isPackaged: false } }));
 
-vi.mock('electron', () => ({app: mocks.app}));
+vi.mock('electron', () => ({ app: mocks.app }));
 
 const originalResourcesPath = process.resourcesPath;
 
@@ -27,7 +27,7 @@ describe('electron config runtime mode', () => {
     });
 
     it('rejects non-loopback runtime server hosts', async () => {
-        const {config}: typeof ElectronConfigModule = await import('@electron/config');
+        const { config }: typeof ElectronConfigModule = await import('@electron/config');
 
         config.server.setHost('example.com');
 

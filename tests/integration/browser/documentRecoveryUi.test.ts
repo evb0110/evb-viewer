@@ -1,8 +1,8 @@
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString, StandardFonts} from 'pdf-lib';
-import {describe, expect, it} from 'vitest';
-import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString, StandardFonts } from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
+import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
 import {
     readRecoveries,
     lifecycle,
@@ -26,7 +26,7 @@ describe('browser document lifecycle UI', () => {
         });
         const bytes = Buffer.from(await pdf.save());
         const evidenceDir = resolve(process.cwd(), `.devkit/lane-a-1108/app-${process.pid}`);
-        mkdirSync(evidenceDir, {recursive: true});
+        mkdirSync(evidenceDir, { recursive: true });
         writeFileSync(resolve(evidenceDir, 'source.pdf'), bytes);
         const observations: unknown[] = [];
         try {
@@ -48,7 +48,7 @@ describe('browser document lifecycle UI', () => {
                         Reflect.set(window, 'showSaveFilePicker', undefined);
                         sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
                     });
-                    await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+                    await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
                     await waitForOpenFileReady(page);
                     await page.evaluate(() => Reflect.set(window, '__evbAutomationNoteUpdateFailureMessage', null));
                     keepFileChooserInterceptionEnabled(page);
@@ -67,7 +67,7 @@ describe('browser document lifecycle UI', () => {
                         mimeType: 'application/pdf',
                         buffer: bytes,
                     });
-                    await page.locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
+                    await page.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
                     await page
                         .getByRole('button', {
                             name: 'Place a sticky note on the page.',
@@ -109,7 +109,7 @@ describe('browser document lifecycle UI', () => {
                                     }
                                     return false;
                                 },
-                                {timeout: 15_000},
+                                { timeout: 15_000 },
                             )
                             .toBe(true);
                         await page
@@ -127,7 +127,7 @@ describe('browser document lifecycle UI', () => {
                     await page.waitForFunction(() =>
                         document.querySelector('.app-toast-failure')?.textContent?.includes('1108 sustained note update rejection'),
                     );
-                    await page.screenshot({path: resolve(evidenceDir, `failure-${String(retained)}.png`)});
+                    await page.screenshot({ path: resolve(evidenceDir, `failure-${String(retained)}.png`) });
                     await expect
                         .poll(
                             async () => {
@@ -145,17 +145,17 @@ describe('browser document lifecycle UI', () => {
                                     ),
                                 );
                             },
-                            {timeout: 15_000},
+                            { timeout: 15_000 },
                         )
                         .toBe(true);
-                    await page.screenshot({path: resolve(evidenceDir, `protected-${String(retained)}.png`)});
+                    await page.screenshot({ path: resolve(evidenceDir, `protected-${String(retained)}.png`) });
                     // Renderer restart retains the durable browser owner and database.
                     // The fault remains active in the restarted renderer.
-                    await page.reload({waitUntil: 'domcontentloaded'});
+                    await page.reload({ waitUntil: 'domcontentloaded' });
                     await waitForOpenFileReady(page);
-                    await page.locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
+                    await page.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
                     await expect.poll(() => input.inputValue()).toBe(draft);
-                    await page.screenshot({path: resolve(evidenceDir, `restored-${String(retained)}.png`)});
+                    await page.screenshot({ path: resolve(evidenceDir, `restored-${String(retained)}.png`) });
                     await page.evaluate(() => Reflect.set(window, '__evbAutomationNoteUpdateFailureMessage', null));
                     await page
                         .getByRole('button', {
@@ -170,7 +170,7 @@ describe('browser document lifecycle UI', () => {
                             exact: true,
                         })
                         .click();
-                    await page.getByRole('menuitem', {name: /^Save As/u}).click();
+                    await page.getByRole('menuitem', { name: /^Save As/u }).click();
                     const savedPath = resolve(evidenceDir, `restored-${String(retained)}.pdf`);
                     await (await download).saveAs(savedPath);
                     const saved = await PDFDocument.load(readFileSync(savedPath));
@@ -250,7 +250,7 @@ describe('browser document lifecycle UI', () => {
                     });
                 };
             });
-            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
             await waitForOpenFileReady(page);
             keepFileChooserInterceptionEnabled(page);
             const chooser = page.waitForEvent('filechooser');
@@ -278,7 +278,7 @@ describe('browser document lifecycle UI', () => {
                 mimeType: 'application/pdf',
                 buffer: Buffer.from(await pdf.save()),
             });
-            await page.locator('.page_container--rendered canvas').first().waitFor({timeout: 30_000});
+            await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30_000 });
             await page
                 .getByRole('button', {
                     name: 'Place a sticky note on the page.',
@@ -336,12 +336,12 @@ describe('browser document lifecycle UI', () => {
                 })
                 .click();
             await expect
-                .poll(() => page.evaluate(() => Reflect.get(window, '__printedNote')?.yellowPixels ?? 0), {timeout: 15_000})
+                .poll(() => page.evaluate(() => Reflect.get(window, '__printedNote')?.yellowPixels ?? 0), { timeout: 15_000 })
                 .toBeGreaterThan(50);
             expect(await page.evaluate(() => Reflect.get(window, '__printedNote').pages)).toBeGreaterThan(0);
             // The note is in the window's recovery, and the original file's stored bytes are as they were.
             await expect
-                .poll(async () => (await readRecoveries(page)).some((record) => record.notes.has(text)), {timeout: 15_000})
+                .poll(async () => (await readRecoveries(page)).some((record) => record.notes.has(text)), { timeout: 15_000 })
                 .toBe(true);
             const sourceRef = await page.evaluate(
                 () =>

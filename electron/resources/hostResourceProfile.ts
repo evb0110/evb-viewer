@@ -117,12 +117,12 @@ function createHostResourceProfileSnapshot(
     const detectedTier = resolveDetectedHostResourceTier(options);
     const gpuStatus = options.gpuStatus === undefined
         ? undefined
-        : Object.freeze({...options.gpuStatus});
+        : Object.freeze({ ...options.gpuStatus });
     return Object.freeze({
         logicalCpus: options.logicalCpus,
         totalRamBytes: options.totalRamBytes,
         safeMode: options.safeMode,
-        ...(gpuStatus === undefined ? {} : {gpuStatus}),
+        ...(gpuStatus === undefined ? {} : { gpuStatus }),
         detectedTier,
         performanceMode: options.performanceMode,
         tier: resolveEffectiveHostResourceTier(
@@ -147,7 +147,7 @@ export function initializeHostResourceProfile(
         logicalCpus,
         totalRamBytes,
         safeMode,
-        ...(gpuStatus === undefined ? {} : {gpuStatus}),
+        ...(gpuStatus === undefined ? {} : { gpuStatus }),
         performanceMode: options.performanceMode,
     });
     setConfiguredHostTotalRamBytes(hostResourceProfileSnapshot.totalRamBytes);
@@ -197,7 +197,7 @@ export async function awaitInitialHostGpuStatus(
         if (!hostResourceProfileSnapshot) {
             return undefined;
         }
-        const nextGpuStatus = readGpuStatus({app, performanceMode: hostResourceProfileSnapshot.performanceMode});
+        const nextGpuStatus = readGpuStatus({ app, performanceMode: hostResourceProfileSnapshot.performanceMode });
         if (nextGpuStatus !== undefined && !areGpuStatusSnapshotsEqual(hostResourceProfileSnapshot.gpuStatus, nextGpuStatus)) {
             hostResourceProfileSnapshot = createHostResourceProfileSnapshot({
                 logicalCpus: hostResourceProfileSnapshot.logicalCpus,

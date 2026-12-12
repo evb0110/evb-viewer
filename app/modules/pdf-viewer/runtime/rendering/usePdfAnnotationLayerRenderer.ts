@@ -1,14 +1,14 @@
-import type {IPdfAnnotation, IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
-import type {MaybeRefOrGetter, Ref} from 'vue';
-import {normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
-import type {IPdfLinkService} from '@app/types/pdfLinkService';
-import {renderPdfAnnotationLayer, type IPdfAnnotationLayer} from '@app/modules/pdf-viewer/runtime/rendering/createPdfAnnotationLayer';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {ensureTouchContextMenuTracking, isTouchContextMenuEvent} from '@app/utils/touchContextMenu';
-import {runCoordinatedPdfPageOperation} from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
-import {getShellCapability} from '@app/utils/getShellCapability';
-import {normalizeAllowedExternalUrl} from '@contracts/externalUrl';
-import {resolveLinkCaption, type IRenderablePdfAnnotation} from './pdf-annotation-layer/annotationTypes';
+import type { IPdfAnnotation, IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
+import type { MaybeRefOrGetter, Ref } from 'vue';
+import { normalizePdfAnnotationId } from '@app/utils/pdfAnnotationRefs';
+import type { IPdfLinkService } from '@app/types/pdfLinkService';
+import { renderPdfAnnotationLayer, type IPdfAnnotationLayer } from '@app/modules/pdf-viewer/runtime/rendering/createPdfAnnotationLayer';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { ensureTouchContextMenuTracking, isTouchContextMenuEvent } from '@app/utils/touchContextMenu';
+import { runCoordinatedPdfPageOperation } from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
+import { getShellCapability } from '@app/utils/getShellCapability';
+import { normalizeAllowedExternalUrl } from '@contracts/externalUrl';
+import { resolveLinkCaption, type IRenderablePdfAnnotation } from './pdf-annotation-layer/annotationTypes';
 
 interface IAnnotationLayerRenderOptions {
     shouldContinue?: () => boolean;
@@ -28,7 +28,7 @@ interface ICaretPoint {
 
 function resolveTextLayerCaretAt(viewer: HTMLElement, x: number, y: number): ICaretPoint | null {
     const doc = document as Document & {
-        caretPositionFromPoint?: (x: number, y: number) => {offsetNode: Node; offset: number} | null;
+        caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
         caretRangeFromPoint?: (x: number, y: number) => Range | null;
     };
     let candidate: ICaretPoint | null = null;
@@ -276,7 +276,7 @@ function bindNativeLinkInteractions(anchor: HTMLAnchorElement, onExternalActivat
                 event.stopImmediatePropagation();
             }
         },
-        {capture: true},
+        { capture: true },
     );
 
     anchor.addEventListener('auxclick', (event) => {
@@ -347,7 +347,7 @@ export const usePdfAnnotationLayerRenderer = (deps: {
     navigateToDestination: (dest: string | unknown[]) => void | Promise<void>;
     scrollToPage?: (pageNumber: number) => void;
 }) => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
 
     // The caller's signal and continuation are the page's one layer owner;
     // a newer render of the page aborts this one through them.
@@ -388,9 +388,9 @@ export const usePdfAnnotationLayerRenderer = (deps: {
             if (blockedLabel) {
                 anchor.setAttribute('role', 'link');
                 anchor.tabIndex = 0;
-                anchor.setAttribute('aria-label', t('annotations.externalLink', {url: blockedLabel}));
+                anchor.setAttribute('aria-label', t('annotations.externalLink', { url: blockedLabel }));
                 bindNativeLinkInteractions(anchor, () => {
-                    BrowserLogger.warn('pdf-annotation-layer', 'Blocked unsupported annotation link', {pageNumber, url: blockedLabel});
+                    BrowserLogger.warn('pdf-annotation-layer', 'Blocked unsupported annotation link', { pageNumber, url: blockedLabel });
                 });
                 continue;
             }
@@ -407,7 +407,7 @@ export const usePdfAnnotationLayerRenderer = (deps: {
                     normalizeAccessibleText(annotation.contentsObj?.str) ??
                     normalizeAccessibleText(anchor.getAttribute('title')) ??
                     resolveLinkCaption(annotation) ??
-                    (url ? t('annotations.externalLink', {url}) : t('annotations.internalLink'));
+                    (url ? t('annotations.externalLink', { url }) : t('annotations.internalLink'));
                 anchor.setAttribute('aria-label', label);
             }
         }
@@ -463,7 +463,7 @@ export const usePdfAnnotationLayerRenderer = (deps: {
                 const openLink = () => {
                     const normalizedUrl = normalizeAllowedExternalUrl(url);
                     if (!normalizedUrl) {
-                        BrowserLogger.warn('pdf-annotation-layer', 'Blocked unsupported annotation link', {pageNumber, url});
+                        BrowserLogger.warn('pdf-annotation-layer', 'Blocked unsupported annotation link', { pageNumber, url });
                         return;
                     }
                     void getShellCapability()
@@ -514,5 +514,5 @@ export const usePdfAnnotationLayerRenderer = (deps: {
         return annotationLayer;
     }
 
-    return {renderAnnotationLayer};
+    return { renderAnnotationLayer };
 };

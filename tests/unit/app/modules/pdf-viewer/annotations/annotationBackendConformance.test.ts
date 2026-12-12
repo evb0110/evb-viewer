@@ -1,8 +1,8 @@
-import {describe, expect, it} from 'vitest';
-import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import {buildSerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { buildSerializationPlan } from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
+import { requirePageIndex } from '@contracts/pageNumbers';
 import {
     ANNOTATION_PERSISTENCE_BACKENDS,
     assertAnnotationBackendSemanticConformance,
@@ -69,7 +69,7 @@ describe('annotation persistence backend conformance', () => {
         expect(plan.changedObjectRefs).toEqual(['12 0 R']);
 
         const programs = ANNOTATION_PERSISTENCE_BACKENDS.map((backend) => projectAnnotationBackendMutations(plan, backend));
-        const semantics = programs.map((program) => program.map(({backend: _backend, ...mutation}) => mutation));
+        const semantics = programs.map((program) => program.map(({ backend: _backend, ...mutation }) => mutation));
 
         const expectedSemantics = semantics[0]!;
         expect(assertAnnotationBackendSemanticConformance(plan)).toEqual(expectedSemantics);

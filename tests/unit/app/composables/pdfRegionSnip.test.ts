@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import {buildCanvasCapturePlan} from '@app/modules/pdf-viewer/engine/pdf-region-capture/buildCanvasCapturePlan';
-import {normalizeClientRect} from '@app/modules/document-viewer/regionGeometry';
+import { describe, expect, it } from 'vitest';
+import { buildCanvasCapturePlan } from '@app/modules/pdf-viewer/engine/pdf-region-capture/buildCanvasCapturePlan';
+import { normalizeClientRect } from '@app/modules/document-viewer/regionGeometry';
 
 describe('pdfRegionSnip geometry', () => {
     it('computes intersections and auto-trims to page pixel bounds', () => {

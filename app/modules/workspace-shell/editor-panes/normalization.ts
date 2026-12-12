@@ -1,9 +1,9 @@
-import type {ITab} from '@app/types/tabs';
-import {uniq, uniqBy} from 'es-toolkit/array';
-import type {IEditorPaneState, TPaneId, TEditorLayoutNode} from '@contracts/editorPanes';
-import {parsePaneId} from '@contracts/editorPanes';
-import {parseTabId, type TTabId} from '@contracts/windowTabs';
-import {appendPaneToLayout, collectLayoutPaneIds, pruneLayoutToExistingPanes} from '@app/modules/workspace-shell/editor-panes/layoutTree';
+import type { ITab } from '@app/types/tabs';
+import { uniq, uniqBy } from 'es-toolkit/array';
+import type { IEditorPaneState, TPaneId, TEditorLayoutNode } from '@contracts/editorPanes';
+import { parsePaneId } from '@contracts/editorPanes';
+import { parseTabId, type TTabId } from '@contracts/windowTabs';
+import { appendPaneToLayout, collectLayoutPaneIds, pruneLayoutToExistingPanes } from '@app/modules/workspace-shell/editor-panes/layoutTree';
 
 interface IEditorPanesStateSnapshot {
     panes: IEditorPaneState[];
@@ -18,7 +18,7 @@ interface INormalizeEditorPanesStateParams extends IEditorPanesStateSnapshot {
 }
 
 function readPaneId(pane: IEditorPaneState): TPaneId | null {
-    const rawPane = pane as IEditorPaneState & {id?: unknown};
+    const rawPane = pane as IEditorPaneState & { id?: unknown };
     return parsePaneId(rawPane.paneId) ?? parsePaneId(rawPane.id);
 }
 

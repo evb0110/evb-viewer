@@ -1,17 +1,17 @@
-import {describe, it, expect, afterEach, vi} from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import {
     claimRetainedAnalysisRasterFromRetention,
     getRetainedRasterProducerReceipt,
     retainScanCleanupRasterWithReceipt,
     scanCleanupRasterRetention,
 } from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
-import {readFileIdentity} from '@electron/utils/fileIdentity';
-import {SCAN_CLEANUP_RASTER_RETENTION_NAMESPACE} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
-import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {readFile, rm, writeFile} from 'fs/promises';
-import {existsSync} from 'fs';
-import {join} from 'path';
-import type {IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
+import { readFileIdentity } from '@electron/utils/fileIdentity';
+import { SCAN_CLEANUP_RASTER_RETENTION_NAMESPACE } from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
+import { createArrayBackedPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { readFile, rm, writeFile } from 'fs/promises';
+import { existsSync } from 'fs';
+import { join } from 'path';
+import type { IPdfPageSizeStore } from '@electron/pdf/pdfPageSizes';
 import {
     createScanCleanupDetectionTestContext,
     createScanCleanupPageRasterSource,
@@ -20,7 +20,7 @@ import {
 } from '@tests/unit/electron/scanCleanupDetectionTestHarness';
 
 const dirs: string[] = [];
-const dependenciesOverride = {resolveRasterAdmissionPolicy: () => ({rasterConcurrency: 2})};
+const dependenciesOverride = { resolveRasterAdmissionPolicy: () => ({ rasterConcurrency: 2 }) };
 
 async function retentionDependencies() {
     return createScanCleanupDetectionTestContext(dirs, dependenciesOverride);
@@ -38,7 +38,7 @@ afterEach(async () => {
 });
 
 export async function scenarioRejectsRasterFactReadsWhenTheNativeProbeFails(): Promise<void> {
-    const {dir, deps} = await retentionDependencies();
+    const { dir, deps } = await retentionDependencies();
     const page = {
         ...DOCUMENT_PAGE_SIZES[0]!,
         pageNumber: 1,
@@ -71,13 +71,13 @@ export async function scenarioRejectsRasterFactReadsWhenTheNativeProbeFails(): P
     const rasterSource = await retention.rasterPageSource(document, new AbortController().signal);
 
     await expect(Promise.resolve(rasterSource.getPageRaster(1))).rejects.toThrow('document closed during the raster probe');
-    await expect(Promise.resolve(rasterSource.getPageRaster(1))).resolves.toMatchObject({dpi: 300});
+    await expect(Promise.resolve(rasterSource.getPageRaster(1))).resolves.toMatchObject({ dpi: 300 });
     expect(deps.detectRasterPages).toHaveBeenCalledTimes(2);
     await retention.dispose();
 }
 
 export async function scenarioKeepsMeasuredRasterFactsWhenTheStructureProbeFails(): Promise<void> {
-    const {dir, deps} = await retentionDependencies();
+    const { dir, deps } = await retentionDependencies();
     const page = {
         ...DOCUMENT_PAGE_SIZES[0]!,
         pageNumber: 1,
@@ -120,7 +120,7 @@ export async function scenarioKeepsMeasuredRasterFactsWhenTheStructureProbeFails
 }
 
 export async function scenarioKeepsConcurrentRasterPageWindowsIsolatedForACursorOnlyPageSizeStore(): Promise<void> {
-    const {dir, deps} = await retentionDependencies();
+    const { dir, deps } = await retentionDependencies();
     const pageSizes = [1, 2, 3, 4].map((pageNumber) => ({
         ...DOCUMENT_PAGE_SIZES[0]!,
         pageNumber,
@@ -175,7 +175,7 @@ export async function scenarioKeepsConcurrentRasterPageWindowsIsolatedForACursor
 }
 
 export async function scenarioProtectsPageReleaseAcrossOwnerClaims(): Promise<void> {
-    const {dir, deps} = await retentionDependencies();
+    const { dir, deps } = await retentionDependencies();
     const retention = scanCleanupRasterRetention(deps);
     const document = await retention.openDocument(
         {
@@ -221,7 +221,7 @@ export async function scenarioProtectsPageReleaseAcrossOwnerClaims(): Promise<vo
 }
 
 export async function scenarioPreservesAnotherOwnersRasterWhenPublicationIsCanceled(): Promise<void> {
-    const {dir, deps} = await retentionDependencies();
+    const { dir, deps } = await retentionDependencies();
     const originalPublish = deps.publishRaster;
     const publicationWritten = Promise.withResolvers<undefined>();
     const publicationContinue = Promise.withResolvers<undefined>();
@@ -274,7 +274,7 @@ export async function scenarioPreservesAnotherOwnersRasterWhenPublicationIsCance
     await publicationWritten.promise;
     retention.invalidate(sourcePdfPath, 'revision-1', 'owner-1');
     publicationContinue.resolve(undefined);
-    await expect(ownerOnePublication).rejects.toMatchObject({name: 'AbortError'});
+    await expect(ownerOnePublication).rejects.toMatchObject({ name: 'AbortError' });
 
     const recycledOwnerOne = await retention.openDocument(documentRequest, 'owner-1');
     expect(retention.claimRaster(recycledOwnerOne, 1, 150, 'owner-1')).toBe(true);
@@ -295,8 +295,8 @@ export async function scenarioPreservesAnotherOwnersRasterWhenPublicationIsCance
 
 describe('scanCleanupRasterRetentionTest', () => {
     it('settles every pending raster read when an evicted page is requested again before the batch flush', async () => {
-        const {dir, deps} = await retentionDependencies();
-        const pages = Array.from({length: 96}, (_, index) => ({
+        const { dir, deps } = await retentionDependencies();
+        const pages = Array.from({ length: 96 }, (_, index) => ({
             ...DOCUMENT_PAGE_SIZES[0]!,
             pageNumber: index + 1,
         }));
@@ -326,10 +326,10 @@ describe('scanCleanupRasterRetentionTest', () => {
     });
 
     it('invalidates retained rasters on paint policy change with unchanged source bytes under scan-cleanup-raster-v2', async () => {
-        const {computeScanCleanupRasterRecipeDigest} = await import('@evb/scan-cleanup/core/conversionCheckpoint');
+        const { computeScanCleanupRasterRecipeDigest } = await import('@evb/scan-cleanup/core/conversionCheckpoint');
         expect(SCAN_CLEANUP_RASTER_RETENTION_NAMESPACE).toBe('scan-cleanup-raster-v2');
 
-        const {dir, deps} = await retentionDependencies();
+        const { dir, deps } = await retentionDependencies();
         const sourcePdfPath = join(dir, 'source.pdf');
         await writeFile(sourcePdfPath, '%PDF-1.7\n');
 
@@ -355,7 +355,7 @@ describe('scanCleanupRasterRetentionTest', () => {
 
         const retention = scanCleanupRasterRetention(deps);
         try {
-            const docA = await retention.openDocument({sourcePdfPath, documentRevision: 'rev-1'}, 'owner-a');
+            const docA = await retention.openDocument({ sourcePdfPath, documentRevision: 'rev-1' }, 'owner-a');
             const scratchA = await retention.rasterScratchPath(docA, 1, 150);
             await writeFile(scratchA, PNG);
             await retention.retain(
@@ -372,8 +372,8 @@ describe('scanCleanupRasterRetentionTest', () => {
             );
             expect((await retention.retainedPaths(docA, [1], 150)).size).toBe(1);
 
-            activePolicy = {...activePolicy, annotations: 'enable' as unknown as 'disable'};
-            const docB = await retention.openDocument({sourcePdfPath, documentRevision: 'rev-1'}, 'owner-b');
+            activePolicy = { ...activePolicy, annotations: 'enable' as unknown as 'disable' };
+            const docB = await retention.openDocument({ sourcePdfPath, documentRevision: 'rev-1' }, 'owner-b');
             expect(docB.rasterRecipeDigest).not.toBe(docA.rasterRecipeDigest);
             expect((await retention.retainedPaths(docB, [1], 150)).size).toBe(0);
 
@@ -394,7 +394,7 @@ describe('scanCleanupRasterRetentionTest', () => {
             expect((await retention.retainedPaths(docB, [1], 150)).size).toBe(1);
 
             tileWasmSha256 = 'f'.repeat(64);
-            const docTileChanged = await retention.openDocument({sourcePdfPath, documentRevision: 'rev-1'}, 'owner-tile');
+            const docTileChanged = await retention.openDocument({ sourcePdfPath, documentRevision: 'rev-1' }, 'owner-tile');
             expect(docTileChanged.rasterRecipeDigest).not.toBe(docB.rasterRecipeDigest);
             expect((await retention.retainedPaths(docTileChanged, [1], 150)).size).toBe(0);
             await retention.release(docTileChanged, 'owner-tile');
@@ -415,7 +415,7 @@ describe('scanCleanupRasterRetentionTest', () => {
     });
 
     it('claims matching retained analysis rasters via hard-link, detects P6 magic bytes despite .png filename, rejects mismatches, and releases claims idempotently', async () => {
-        const {dir, deps} = await retentionDependencies();
+        const { dir, deps } = await retentionDependencies();
         const sourcePdfPath = join(dir, 'receipt-source.pdf');
         await writeFile(sourcePdfPath, '%PDF-1.7-receipt-source');
         const witness = (await readFileIdentity(sourcePdfPath))!;
@@ -437,7 +437,7 @@ describe('scanCleanupRasterRetentionTest', () => {
 
         const retention = scanCleanupRasterRetention(deps);
         try {
-            const doc = await retention.openDocument({sourcePdfPath, documentRevision: 'rev-1'}, 'detect-owner');
+            const doc = await retention.openDocument({ sourcePdfPath, documentRevision: 'rev-1' }, 'detect-owner');
             const scratchPath = await retention.rasterScratchPath(doc, 1, 150);
             await writeFile(scratchPath, ppmPayload);
             const retained = await retainScanCleanupRasterWithReceipt(
@@ -459,7 +459,7 @@ describe('scanCleanupRasterRetentionTest', () => {
                     backend: 'exact-scan',
                     pageNumber: 1,
                     grid: 'cropbox',
-                    box: {xPoints: 0, yPoints: 0, widthPoints: 72, heightPoints: 72},
+                    box: { xPoints: 0, yPoints: 0, widthPoints: 72, heightPoints: 72 },
                     rotation: 0,
                     userUnit: 1,
                     physicalDpi: 150,
@@ -515,7 +515,7 @@ describe('scanCleanupRasterRetentionTest', () => {
             });
             expect(doc.pinned).toBe(1);
             expect(await readFile(linkedTarget)).toEqual(ppmPayload);
-            await rm(linkedTarget, {force: true});
+            await rm(linkedTarget, { force: true });
             expect(existsSync(linkedTarget)).toBe(false);
             expect(existsSync(retained.path)).toBe(true);
             expect(await readFile(retained.path)).toEqual(ppmPayload);
@@ -534,7 +534,7 @@ describe('scanCleanupRasterRetentionTest', () => {
 
             const mismatchedWitness = await claimRetainedAnalysisRasterFromRetention(retention, {
                 ...baseClaim,
-                sourceWitness: {...witness, ino: `${witness.ino}9`},
+                sourceWitness: { ...witness, ino: `${witness.ino}9` },
                 targetPath: join(dir, 'miss-witness.ppm'),
             });
             expect(mismatchedWitness).toBeNull();
@@ -573,7 +573,7 @@ describe('scanCleanupRasterRetentionTest', () => {
                 },
                 {
                     link: async () => {
-                        throw Object.assign(new Error('cross-device link'), {code: 'EXDEV'});
+                        throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' });
                     },
                 },
             );
@@ -581,7 +581,7 @@ describe('scanCleanupRasterRetentionTest', () => {
             expect(doc.pinned).toBe(0);
 
             // (c) Plain retain without receipt clears any prior receipt and counts as a miss.
-            const reDoc = await retention.openDocument({sourcePdfPath, documentRevision: 'rev-1'}, 'preview-owner');
+            const reDoc = await retention.openDocument({ sourcePdfPath, documentRevision: 'rev-1' }, 'preview-owner');
             const previewScratch = await retention.rasterScratchPath(reDoc, 1, 150);
             await writeFile(previewScratch, ppmPayload);
             await retention.retain(

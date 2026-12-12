@@ -1,7 +1,7 @@
-import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as TViHostWasmRunner from '@node-runtime/pdfImageCombineHostWasmRunner';
 
 const hostWasmMocks = vi.hoisted(() => ({
@@ -22,10 +22,10 @@ vi.mock('@node-runtime/pdfImageCombineHostWasmRunner', async (importOriginal) =>
         runPdfImageCombineHostInWorker: hostWasmMocks.runPdfImageCombineHostInWorker,
     };
 });
-import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
-import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {requireRequestId} from '@contracts/shared';
+import type { IHostResourceProfileSnapshot } from '@contracts/hostResourceProfile';
+import type { IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { requireRequestId } from '@contracts/shared';
 import {
     JobBroker,
     JobBrokerLowMemoryAdmissionError,
@@ -39,15 +39,15 @@ import {
     type IJobBrokerRunContext,
 } from '@electron/resources/jobBroker';
 import * as systemMemory from '@electron/resources/systemMemoryInfo';
-import {classifyScanCleanupNativeError} from '@electron/features/scan-cleanup/scanCleanupNativeJobPolicy';
-import {estimatePdfRasterPageResources, resolvePdfRasterOpenLimits} from '@electron/pdf/pdfRasterHost';
-import {PDF_RASTER_LIMIT_PRESETS} from '@contracts/pdfRasterJob';
-import {resolveScanCleanupConversionPlan} from '@electron/features/scan-cleanup/engine/scanCleanupEngineBudget';
+import { classifyScanCleanupNativeError } from '@electron/features/scan-cleanup/scanCleanupNativeJobPolicy';
+import { estimatePdfRasterPageResources, resolvePdfRasterOpenLimits } from '@electron/pdf/pdfRasterHost';
+import { PDF_RASTER_LIMIT_PRESETS } from '@contracts/pdfRasterJob';
+import { resolveScanCleanupConversionPlan } from '@electron/features/scan-cleanup/engine/scanCleanupEngineBudget';
 import {
     createScanCleanupDetectionService,
     defaultScanCleanupDetectionDependencies,
 } from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
-import {resolvePdfImageCombineLeaseResources, resolvePdfImageCombineThreads} from '@electron/native-tools/pdfImageCombineBudget';
+import { resolvePdfImageCombineLeaseResources, resolvePdfImageCombineThreads } from '@electron/native-tools/pdfImageCombineBudget';
 import {
     resolveScanCleanupDetectionAdmissionPlan,
     resolveScanCleanupHostLeaseResidentBytes,
@@ -56,18 +56,18 @@ import {
     resolveScanCleanupRasterAdmissionPolicy,
     resolveScanCleanupRasterSlotResidentBytes,
 } from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
-import {RENDERER_HEAVY_WORK_RESOURCES, RendererHeavyWorkController} from '@electron/resources/rendererHeavyWork';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@contracts/nativeErrors';
-import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
+import { RENDERER_HEAVY_WORK_RESOURCES, RendererHeavyWorkController } from '@electron/resources/rendererHeavyWork';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@contracts/nativeErrors';
+import { runBoundedRasterProducerConsumer } from '@evb/scan-cleanup/core/streamingRasterHandoff';
 import {
     resolveScanCleanupCombineLeaseResources,
     runScanCleanupPipeline,
     runWithScanCleanupConversionPhaseBroker,
 } from '@electron/features/scan-cleanup/worker/runScanCleanupPipeline';
-import {createScanCleanupPageInputsService} from '@electron/features/scan-cleanup/scanCleanupPageInputs';
-import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {runScanCleanupConversion, type IRunScanCleanupPipelineDependencies} from '@evb/scan-cleanup/core/runScanCleanupConversion';
-import {pageOpsPort, type TPageOpsTestDouble, writingPageOps, writingQpdf} from '@tests/helpers/scanCleanupTestPorts';
+import { createScanCleanupPageInputsService } from '@electron/features/scan-cleanup/scanCleanupPageInputs';
+import { createArrayBackedPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { runScanCleanupConversion, type IRunScanCleanupPipelineDependencies } from '@evb/scan-cleanup/core/runScanCleanupConversion';
+import { pageOpsPort, type TPageOpsTestDouble, writingPageOps, writingQpdf } from '@tests/helpers/scanCleanupTestPorts';
 import {
     createScanCleanupDetectionTestContext,
     detectionRequest,
@@ -136,7 +136,7 @@ async function createConversionHarness(input: {
     const outputPdfPath = join(dir, 'cleaned.pdf');
     await writeFile(sourcePdfPath, Buffer.from('%PDF-1.4\n%test\n%%EOF\n'));
 
-    const pageSizes = Array.from({length: input.pageCount}, (_, index) => ({
+    const pageSizes = Array.from({ length: input.pageCount }, (_, index) => ({
         pageNumber: index + 1,
         xPoints: 0,
         yPoints: 0,
@@ -146,24 +146,24 @@ async function createConversionHarness(input: {
     }));
 
     const qpdfChecks: string[] = [];
-    const combineCalls: Array<{args: string[]; command: string}> = [];
+    const combineCalls: Array<{ args: string[]; command: string }> = [];
     const sidecarMaxThreadsCalls: Array<number | undefined> = [];
 
     const runCommand: IRunScanCleanupPipelineDependencies['runCommand'] = vi.fn(async (command, args) => {
         if (command === '/combine') {
-            combineCalls.push({command, args: [...args]});
+            combineCalls.push({ command, args: [...args] });
             const outputIndex = args.indexOf('--output');
             if (outputIndex >= 0 && args[outputIndex + 1]) {
                 await writeFile(args[outputIndex + 1]!, Buffer.from('%PDF-1.4\n%combined\n%%EOF\n'));
             }
-            return {exitCode: 0, stdout: '', stderr: ''};
+            return { exitCode: 0, stdout: '', stderr: '' };
         }
-        return {exitCode: 0, stdout: '', stderr: ''};
+        return { exitCode: 0, stdout: '', stderr: '' };
     });
     const runQpdf: IRunScanCleanupPipelineDependencies['runQpdf'] = vi.fn(async (qpdfBinary, command) => {
         if (qpdfBinary === '/qpdf' && command.command === 'check') {
             qpdfChecks.push(command.inputPath);
-            return {exitCode: 0, stdout: '', stderr: ''};
+            return { exitCode: 0, stdout: '', stderr: '' };
         }
         return writingQpdf(qpdfBinary, command);
     });
@@ -178,9 +178,9 @@ async function createConversionHarness(input: {
                     chunkBytes: 65536,
                 })}\n`,
             );
-            return {written: true} as never;
+            return { written: true } as never;
         }
-        return writingPageOps({accessibilityTagsRemoved: false})(wasmPath, request, options);
+        return writingPageOps({ accessibilityTagsRemoved: false })(wasmPath, request, options);
     });
 
     const dependencies: IRunScanCleanupPipelineDependencies = {
@@ -189,7 +189,7 @@ async function createConversionHarness(input: {
         detectSourceDpi: vi.fn(async () => ({
             detected: true,
             documentDpi: 300,
-            getPageRaster: () => ({dpi: 300, width: 2550, height: 3300}),
+            getPageRaster: () => ({ dpi: 300, width: 2550, height: 3300 }),
         })),
         renderPage: vi.fn(async (_paths, _log, _page, _source, outputPath) => {
             await writeFile(outputPath, PNG);
@@ -204,7 +204,7 @@ async function createConversionHarness(input: {
                 pages: Array<{
                     sourcePageIndex: number;
                     pageMetadataPath: string;
-                    outputs: Array<{outputPath: string; metadataPath: string}>;
+                    outputs: Array<{ outputPath: string; metadataPath: string }>;
                 }>;
             };
             for (const page of manifest.pages) {
@@ -224,13 +224,13 @@ async function createConversionHarness(input: {
                             outputs: [
                                 {
                                     half: 'full',
-                                    sourceRegion: {xPx: 0, yPx: 0, widthPx: 100, heightPx: 100},
-                                    cropRect: {xPx: 0, yPx: 0, widthPx: 100, heightPx: 100},
-                                    contentBox: {xPx: 0, yPx: 0, widthPx: 100, heightPx: 100},
+                                    sourceRegion: { xPx: 0, yPx: 0, widthPx: 100, heightPx: 100 },
+                                    cropRect: { xPx: 0, yPx: 0, widthPx: 100, heightPx: 100 },
+                                    contentBox: { xPx: 0, yPx: 0, widthPx: 100, heightPx: 100 },
                                     inputWidthPx: 100,
                                     inputHeightPx: 100,
                                     pdfPlacement: {
-                                        cropRect: {x: 0, y: 0, width: 612, height: 792},
+                                        cropRect: { x: 0, y: 0, width: 612, height: 792 },
                                         contentScaled: false,
                                     },
                                 },
@@ -265,9 +265,9 @@ async function createConversionHarness(input: {
                         detectedSkewDegrees: 0,
                         skewConfidence: 0,
                         skewApplied: true,
-                        sourceRegion: {xPx: 0, yPx: 0, widthPx: 1, heightPx: 1},
-                        contentBox: {xPx: 0, yPx: 0, widthPx: 1, heightPx: 1},
-                        appliedMargins: {leftPx: 0, topPx: 0, rightPx: 0, bottomPx: 0},
+                        sourceRegion: { xPx: 0, yPx: 0, widthPx: 1, heightPx: 1 },
+                        contentBox: { xPx: 0, yPx: 0, widthPx: 1, heightPx: 1 },
+                        appliedMargins: { leftPx: 0, topPx: 0, rightPx: 0, bottomPx: 0 },
                         outputWidthPx: 1,
                         outputHeightPx: 1,
                         canvasWidthPx: 1,
@@ -311,7 +311,7 @@ async function createConversionHarness(input: {
         runQpdf,
         getAvailableScratchBytes: vi.fn(async () => 16 * GIB),
         hashNativeBinary: vi.fn(async () => 'deadbeef'),
-        ...(input.runWithCombineLease === undefined ? {} : {runWithCombineLease: input.runWithCombineLease}),
+        ...(input.runWithCombineLease === undefined ? {} : { runWithCombineLease: input.runWithCombineLease }),
     };
 
     return {
@@ -345,13 +345,13 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
         try {
             Object.defineProperty(process, 'getSystemMemoryInfo', {
                 configurable: true,
-                value: () => ({total: (8 * GIB) / 1024, free: (400 * MIB) / 1024}),
+                value: () => ({ total: (8 * GIB) / 1024, free: (400 * MIB) / 1024 }),
             });
             const work = vi.fn(async () => true);
             const outcome = defaultScanCleanupDetectionDependencies.runWithDetectionLease!(
                 'starved-detection',
                 controller.signal,
-                {rasterConcurrency: 1},
+                { rasterConcurrency: 1 },
                 baseCleanupOptions,
                 work,
             ).catch((error: unknown) => error);
@@ -373,7 +373,7 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
     });
 
     it('resizes conversion after memory drops during combine', async () => {
-        const profile = createHostProfile({logicalCpus: 16, totalRamBytes: 16 * GIB});
+        const profile = createHostProfile({ logicalCpus: 16, totalRamBytes: 16 * GIB });
         const capacity = resolveMainJobBrokerCapacity(profile);
         const broker = new JobBroker(capacity);
         const signal = new AbortController().signal;
@@ -412,7 +412,7 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
     });
 
     it('releases the conversion lease before acquiring a multi-thread combine lease without nesting', async () => {
-        const profile = createHostProfile({logicalCpus: 16, totalRamBytes: 32 * GIB});
+        const profile = createHostProfile({ logicalCpus: 16, totalRamBytes: 32 * GIB });
         const capacity = resolveMainJobBrokerCapacity(profile);
         const broker = new JobBroker(capacity);
         const controller = new AbortController();
@@ -477,18 +477,18 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
 
         expect(broker.getSnapshot().active).toBe(0);
         expect(observed).toEqual([
-            {phase: 'conversion-before-combine', activeCount: 1, usedCpuTokens: 12},
-            {phase: 'combine', activeCount: 1, usedCpuTokens: 4, combineThreads: 4, conversionLeaseStillActive: false},
-            {phase: 'conversion-after-combine', activeCount: 1, usedCpuTokens: 12},
+            { phase: 'conversion-before-combine', activeCount: 1, usedCpuTokens: 12 },
+            { phase: 'combine', activeCount: 1, usedCpuTokens: 4, combineThreads: 4, conversionLeaseStillActive: false },
+            { phase: 'conversion-after-combine', activeCount: 1, usedCpuTokens: 12 },
         ]);
     });
 
     it('uses combineCompactManifest, stamps host-wasm-pdf-image-combine, and isolates checkpoints from legacy CLI', async () => {
-        const harness = await createConversionHarness({pageCount: 2});
+        const harness = await createConversionHarness({ pageCount: 2 });
         const checkpointDir = join(harness.paths.tempDir, 'checkpoints');
-        await mkdir(checkpointDir, {recursive: true});
+        await mkdir(checkpointDir, { recursive: true });
         const evidenceDir = join(harness.paths.tempDir, 'evidence-host-wasm');
-        const hostCombineCalls: Array<{wasmPath: string; outputPath: string; outputPageCount: number}> = [];
+        const hostCombineCalls: Array<{ wasmPath: string; outputPath: string; outputPageCount: number }> = [];
         const wasmCombinePath = '/wasm/evb-pdf-image-combine-host.wasm';
 
         // 1. Run once with legacy CLI binary path and defer checkpoint cleanup to record its witness directory.
@@ -506,7 +506,7 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
             },
             new AbortController().signal,
             () => undefined,
-            {rasterConcurrency: 2, logicalCpus: 8, totalRamBytes: 16 * GIB},
+            { rasterConcurrency: 2, logicalCpus: 8, totalRamBytes: 16 * GIB },
             () => undefined,
             {
                 ...harness.dependencies,
@@ -538,7 +538,7 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
             },
             new AbortController().signal,
             () => undefined,
-            {rasterConcurrency: 2, logicalCpus: 8, totalRamBytes: 16 * GIB},
+            { rasterConcurrency: 2, logicalCpus: 8, totalRamBytes: 16 * GIB },
             () => undefined,
             {
                 ...harness.dependencies,
@@ -547,8 +547,8 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
                 onCheckpointReadyForCleanup: (entryDir) => {
                     wasmCheckpointEntryDir = entryDir;
                 },
-                combineCompactManifest: async ({wasmPath, outputPath, outputPageCount, onProgress}) => {
-                    hostCombineCalls.push({wasmPath, outputPath, outputPageCount});
+                combineCompactManifest: async ({ wasmPath, outputPath, outputPageCount, onProgress }) => {
+                    hostCombineCalls.push({ wasmPath, outputPath, outputPageCount });
                     await writeFile(outputPath, '%PDF-1.7\n%%EOF\n');
                     onProgress(outputPageCount, outputPageCount);
                 },
@@ -561,7 +561,7 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
         expect(harness.combineCalls).toHaveLength(cliCallsBefore);
 
         const stamp = JSON.parse(await readFile(join(evidenceDir, 'scan-cleanup-provenance-stamp.json'), 'utf8')) as {
-            buildIds: {assemblerBackend: string; nativeBinarySha256s: Record<string, string>};
+            buildIds: { assemblerBackend: string; nativeBinarySha256s: Record<string, string> };
         };
         expect(stamp.buildIds.assemblerBackend).toBe('host-wasm-pdf-image-combine');
         expect(stamp.buildIds.nativeBinarySha256s.pdfImageCombine).toBe('b'.repeat(64));
@@ -573,7 +573,7 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
     });
 
     it('releases cleanly without leaking leases when aborted during phase transition or combine', async () => {
-        const profile = createHostProfile({logicalCpus: 8, totalRamBytes: 16 * GIB});
+        const profile = createHostProfile({ logicalCpus: 8, totalRamBytes: 16 * GIB });
         const capacity = resolveMainJobBrokerCapacity(profile);
         const broker = new JobBroker(capacity);
 
@@ -617,7 +617,7 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
                 await pendingCombine;
             },
         );
-        await expect(runPromise).rejects.toMatchObject({name: 'AbortError', message: 'Canceled during transition'});
+        await expect(runPromise).rejects.toMatchObject({ name: 'AbortError', message: 'Canceled during transition' });
         blocker.release();
         expect(broker.getSnapshot().active).toBe(0);
         expect(broker.getSnapshot().queued).toBe(0);
@@ -654,15 +654,15 @@ describe('O-3: phase-boundary lease transition for multi-page evb-pdf-image-comb
 describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf --check skip', () => {
     it('preserves immediate visible preview, OCR raster, and save headroom across CPU, processes, memory, and I/O on every host profile in conversion, detection, and combine phases', async () => {
         const profiles = [
-            createHostProfile({logicalCpus: 2, totalRamBytes: 4 * GIB}),
-            createHostProfile({logicalCpus: 8, totalRamBytes: 8 * GIB}),
-            createHostProfile({logicalCpus: 8, totalRamBytes: 16 * GIB, tier: 'medium', detectedTier: 'medium'}),
-            createHostProfile({logicalCpus: 11, totalRamBytes: 36 * GIB, tier: 'high', detectedTier: 'high'}),
-            createHostProfile({logicalCpus: 16, totalRamBytes: 8 * GIB}),
-            createHostProfile({logicalCpus: 16, totalRamBytes: 12 * GIB, tier: 'medium', detectedTier: 'medium'}),
-            createHostProfile({logicalCpus: 16, totalRamBytes: 32 * GIB, performanceMode: 'low', tier: 'low'}),
-            createHostProfile({logicalCpus: 16, totalRamBytes: 32 * GIB}),
-            createHostProfile({logicalCpus: 32, totalRamBytes: 10 * GIB, tier: 'high', detectedTier: 'high'}),
+            createHostProfile({ logicalCpus: 2, totalRamBytes: 4 * GIB }),
+            createHostProfile({ logicalCpus: 8, totalRamBytes: 8 * GIB }),
+            createHostProfile({ logicalCpus: 8, totalRamBytes: 16 * GIB, tier: 'medium', detectedTier: 'medium' }),
+            createHostProfile({ logicalCpus: 11, totalRamBytes: 36 * GIB, tier: 'high', detectedTier: 'high' }),
+            createHostProfile({ logicalCpus: 16, totalRamBytes: 8 * GIB }),
+            createHostProfile({ logicalCpus: 16, totalRamBytes: 12 * GIB, tier: 'medium', detectedTier: 'medium' }),
+            createHostProfile({ logicalCpus: 16, totalRamBytes: 32 * GIB, performanceMode: 'low', tier: 'low' }),
+            createHostProfile({ logicalCpus: 16, totalRamBytes: 32 * GIB }),
+            createHostProfile({ logicalCpus: 32, totalRamBytes: 10 * GIB, tier: 'high', detectedTier: 'high' }),
         ];
         const ocrRasterResources = estimatePdfRasterPageResources(resolvePdfRasterOpenLimits(PDF_RASTER_LIMIT_PRESETS.ocr));
         const saveVerifyResources = {
@@ -708,7 +708,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                         workload: 'scan-cleanup-preview',
                         cycleId,
                     },
-                    {signal: previewAbort.signal},
+                    { signal: previewAbort.signal },
                 );
                 // If the preview queued behind the phase lease, abort it immediately
                 // so the test reports the failing phase instead of hanging.
@@ -814,7 +814,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                     profile.logicalCpus,
                     profile.totalRamBytes,
                 );
-                const {estimatedResidentBytes: detectionResidentBytes, rasterPolicy: detectionPolicy} =
+                const { estimatedResidentBytes: detectionResidentBytes, rasterPolicy: detectionPolicy } =
                     resolveScanCleanupDetectionAdmissionPlan({
                         capacity,
                         rasterPolicy: requestedPolicy,
@@ -848,7 +848,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
     });
 
     it('gates 2c/4GiB renderer preview heavy-work leases on live OS memory headroom during conversion and combine and flips Detect All yield state', async () => {
-        const twoCoreProfile = createHostProfile({logicalCpus: 2, totalRamBytes: 4 * GIB});
+        const twoCoreProfile = createHostProfile({ logicalCpus: 2, totalRamBytes: 4 * GIB });
         const capacity = resolveMainJobBrokerCapacity(twoCoreProfile);
         const policy = resolveScanCleanupRasterAdmissionPolicy(capacity, baseCleanupOptions, twoCoreProfile.logicalCpus, {
             overlapSidecarProcess: true,
@@ -897,7 +897,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                             workload: 'scan-cleanup-preview',
                             cycleId: 'oom-conversion',
                         },
-                        {signal: oomConversionAbort.signal},
+                        { signal: oomConversionAbort.signal },
                     );
                     expect(broker.getSnapshot().queued).toBe(1);
                     expect(heavyWork.hasActiveWork('scan-cleanup-preview')).toBe(true);
@@ -931,7 +931,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                                 workload: 'scan-cleanup-preview',
                                 cycleId: 'oom-combine',
                             },
-                            {signal: oomCombineAbort.signal},
+                            { signal: oomCombineAbort.signal },
                         );
                         expect(broker.getSnapshot().queued).toBe(1);
                         oomCombineAbort.abort(new Error('expected visible preview to queue under low live RAM during combine'));
@@ -983,7 +983,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                 await Promise.resolve();
                 await Promise.resolve();
                 activeProduce -= 1;
-                return {staged: item, actualBytes: 1024};
+                return { staged: item, actualBytes: 1024 };
             },
             consumeChunk: async (chunk) => {
                 activeConsume += 1;
@@ -1009,7 +1009,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
             nativeProcesses: 8,
             ioWeight: 8,
         });
-        const harness = await createConversionHarness({pageCount: 2});
+        const harness = await createConversionHarness({ pageCount: 2 });
         const unprovenError = markUnprovenNativeTermination(
             new Error('pdfimages timed out without termination proof'),
             'pdfimages process tree (pid=9001) was not proven dead',
@@ -1057,7 +1057,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
             nativeProcesses: 8,
             ioWeight: 8,
         });
-        const mrcHarness = await createConversionHarness({pageCount: 2});
+        const mrcHarness = await createConversionHarness({ pageCount: 2 });
         mrcHarness.dependencies.getPageSizeStore = vi.fn(async () =>
             createArrayBackedPdfPageSizeStore(
                 [1, 2].map((pageNumber) => ({
@@ -1086,7 +1086,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
         mrcHarness.dependencies.detectSourceDpi = vi.fn(async () => ({
             detected: true,
             documentDpi: 300,
-            getPageRaster: () => ({dpi: 300, width: 2550, height: 3300, hasBilevelLayer: true, backgroundDpi: 150}),
+            getPageRaster: () => ({ dpi: 300, width: 2550, height: 3300, hasBilevelLayer: true, backgroundDpi: 150 }),
         }));
         mrcHarness.dependencies.extractMrcLayersBatch = vi.fn(async () => {
             throw unprovenError;
@@ -1110,15 +1110,15 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                         {
                             sourcePdfPath: mrcHarness.sourcePdfPath,
                             outputPdfPath: mrcHarness.outputPdfPath,
-                            options: {...mrcHarness.options, outputMode: 'bw'},
+                            options: { ...mrcHarness.options, outputMode: 'bw' },
                         },
                         mrcHarness.paths,
                         new AbortController().signal,
                         () => undefined,
-                        {rasterConcurrency: 2, logicalCpus: 8, totalRamBytes: 16 * GIB},
+                        { rasterConcurrency: 2, logicalCpus: 8, totalRamBytes: 16 * GIB },
                         () => undefined,
                         mrcHarness.dependencies,
-                        {phaseBroker},
+                        { phaseBroker },
                     ),
             ),
         ).rejects.toBe(unprovenError);
@@ -1128,7 +1128,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
 
     it('preserves the finer dominant bilevel mask DPI in preview page facts without running a duplicate detectSourceDpi probe', async () => {
         const dirs: string[] = [];
-        const {deps} = await createScanCleanupDetectionTestContext(dirs);
+        const { deps } = await createScanCleanupDetectionTestContext(dirs);
         tempDirs.push(...dirs);
         // Geometry reports a 150-DPI full-page background image, while the batched
         // structure probe discovers a 300-DPI dominant 1-bit soft mask.
@@ -1188,7 +1188,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
         const windowSender = lifecycleSender(1);
         try {
             const facts = await pageInputs.getPreviewPageFacts(
-                {sender: windowSender, senderId: windowSender.id},
+                { sender: windowSender, senderId: windowSender.id },
                 {
                     sourcePdfPath,
                     ownerId: detectionRequest.ownerId,
@@ -1202,7 +1202,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                         outputMode: 'bw',
                         matchPageSize: false,
                     },
-                    layoutByPage: {'1': 'single-uncut-page'},
+                    layoutByPage: { '1': 'single-uncut-page' },
                     layoutDetectionComplete: true,
                 },
             );
@@ -1221,21 +1221,49 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
     });
 
     it('OPT-09: caps desktop conversion producers at 2 on 6+ CPU hosts while preserving serialized, low-core, and overlapping-sidecar admission', () => {
-        const twoCore = createHostProfile({logicalCpus: 2, totalRamBytes: 4 * GIB});
+        const twoCore = createHostProfile({ logicalCpus: 2, totalRamBytes: 4 * GIB });
         const twoCorePolicy = resolveScanCleanupRasterAdmissionPolicy(
             resolveMainJobBrokerCapacity(twoCore),
             baseCleanupOptions,
             twoCore.logicalCpus,
-            {overlapSidecarProcess: false, preferComputeLanes: true},
+            { overlapSidecarProcess: false, preferComputeLanes: true },
         );
         expect(twoCorePolicy.serializeStages).toBe(true);
         expect(twoCorePolicy.rasterConcurrency).toBe(1);
 
         const cases = [
-            {logicalCpus: 8, totalRamBytes: 16 * GIB, tier: 'medium' as const, expectedCpuTokens: 5, expectedProducers: 2, expectedWasm: 3},
-            {logicalCpus: 10, totalRamBytes: 16 * GIB, tier: 'high' as const, expectedCpuTokens: 6, expectedProducers: 2, expectedWasm: 4},
-            {logicalCpus: 11, totalRamBytes: 36 * GIB, tier: 'high' as const, expectedCpuTokens: 7, expectedProducers: 2, expectedWasm: 5},
-            {logicalCpus: 16, totalRamBytes: 32 * GIB, tier: 'high' as const, expectedCpuTokens: 11, expectedProducers: 2, expectedWasm: 9},
+            {
+                logicalCpus: 8,
+                totalRamBytes: 16 * GIB,
+                tier: 'medium' as const,
+                expectedCpuTokens: 5,
+                expectedProducers: 2,
+                expectedWasm: 3,
+            },
+            {
+                logicalCpus: 10,
+                totalRamBytes: 16 * GIB,
+                tier: 'high' as const,
+                expectedCpuTokens: 6,
+                expectedProducers: 2,
+                expectedWasm: 4,
+            },
+            {
+                logicalCpus: 11,
+                totalRamBytes: 36 * GIB,
+                tier: 'high' as const,
+                expectedCpuTokens: 7,
+                expectedProducers: 2,
+                expectedWasm: 5,
+            },
+            {
+                logicalCpus: 16,
+                totalRamBytes: 32 * GIB,
+                tier: 'high' as const,
+                expectedCpuTokens: 11,
+                expectedProducers: 2,
+                expectedWasm: 9,
+            },
         ];
         for (const testCase of cases) {
             const profile = createHostProfile({
@@ -1260,7 +1288,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
         }
 
         // Overlapping sidecar policy (detection) must keep its existing uncapped producer partition.
-        const mac11 = createHostProfile({logicalCpus: 11, totalRamBytes: 36 * GIB, tier: 'high', detectedTier: 'high'});
+        const mac11 = createHostProfile({ logicalCpus: 11, totalRamBytes: 36 * GIB, tier: 'high', detectedTier: 'high' });
         const mac11Capacity = resolveMainJobBrokerCapacity(mac11);
         const overlapPolicy = resolveScanCleanupRasterAdmissionPolicy(mac11Capacity, baseCleanupOptions, mac11.logicalCpus, {
             overlapSidecarProcess: true,
@@ -1276,7 +1304,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
         // still cover a worst-case 45 MP PDF.js fallback page (S1) and survive live OS
         // memory jitter between sizing and broker admission (S2).
         const worstCaseDetectionPageBytes = estimatePdfRasterPageResources(
-            resolvePdfRasterOpenLimits({maxPixels: 45_000_000, maxDimensionPx: 20_000}),
+            resolvePdfRasterOpenLimits({ maxPixels: 45_000_000, maxDimensionPx: 20_000 }),
             {
                 pagePixels: 45_000_000,
                 hasTransparencyGroup: true,
@@ -1287,19 +1315,19 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
         const hostScenarios = [
             {
                 label: '8c/8GiB with 2.0 GiB available RAM',
-                profile: createHostProfile({logicalCpus: 8, totalRamBytes: 8 * GIB}),
+                profile: createHostProfile({ logicalCpus: 8, totalRamBytes: 8 * GIB }),
                 availableBytes: 2 * GIB,
                 dropBeforeAcquireBytes: 32 * MIB,
             },
             {
                 label: '16c/16GiB with 3.0 GiB available RAM',
-                profile: createHostProfile({logicalCpus: 16, totalRamBytes: 16 * GIB, tier: 'high', detectedTier: 'high'}),
+                profile: createHostProfile({ logicalCpus: 16, totalRamBytes: 16 * GIB, tier: 'high', detectedTier: 'high' }),
                 availableBytes: 3 * GIB,
                 dropBeforeAcquireBytes: 64 * MIB,
             },
             {
                 label: '8c/8GiB under heavy load (1.0 GiB available; zero bulk headroom, fits idle)',
-                profile: createHostProfile({logicalCpus: 8, totalRamBytes: 8 * GIB}),
+                profile: createHostProfile({ logicalCpus: 8, totalRamBytes: 8 * GIB }),
                 availableBytes: 1 * GIB,
                 dropBeforeAcquireBytes: 32 * MIB,
             },
@@ -1332,7 +1360,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                           rasterConcurrency: Math.min(2, basePolicy.rasterConcurrency),
                           sidecarThreads: Math.max(basePolicy.sidecarThreads ?? 1, totalCpuTokens - 1),
                       };
-            const {estimatedResidentBytes: detectionBytes, rasterPolicy: detectionPolicy} = resolveScanCleanupDetectionAdmissionPlan({
+            const { estimatedResidentBytes: detectionBytes, rasterPolicy: detectionPolicy } = resolveScanCleanupDetectionAdmissionPlan({
                 capacity,
                 rasterPolicy: requestedPolicy,
                 options: baseCleanupOptions,
@@ -1373,7 +1401,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
         // S1: Even when live RAM is severely constrained (800 MiB or 400 MiB available on 8 GiB),
         // detection preserves the single-page host-raster estimate instead of admitting an
         // under-budgeted lease that `pdfRasterHost` would reject with `COMPLEXITY_BUDGET_EXCEEDED`.
-        const constrainedProfile = createHostProfile({logicalCpus: 8, totalRamBytes: 8 * GIB});
+        const constrainedProfile = createHostProfile({ logicalCpus: 8, totalRamBytes: 8 * GIB });
         const constrainedCapacity = resolveMainJobBrokerCapacity(constrainedProfile);
         const constrainedPolicy = resolveScanCleanupHostRasterAdmissionPolicy(
             constrainedCapacity,
@@ -1393,7 +1421,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
                     capacity: constrainedCapacity,
                     rasterPolicy: constrainedPolicy,
                     options: baseCleanupOptions,
-                    liveMemoryInfo: {totalBytes: 8 * GIB, availableBytes, freeBytes: availableBytes},
+                    liveMemoryInfo: { totalBytes: 8 * GIB, availableBytes, freeBytes: availableBytes },
                 }).estimatedResidentBytes,
             ).toBe(expectedDetectionSlotBytes);
         }
@@ -1403,7 +1431,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
         // host-raster estimate so PDF.js fallback (~462.2 MiB, up to 654 MiB) does not fail with
         // `COMPLEXITY_BUDGET_EXCEEDED`, while still fitting in the idle broker (768 MiB).
         const highCapacity = resolveMainJobBrokerCapacity(
-            createHostProfile({logicalCpus: 16, totalRamBytes: 16 * GIB, tier: 'high', detectedTier: 'high'}),
+            createHostProfile({ logicalCpus: 16, totalRamBytes: 16 * GIB, tier: 'high', detectedTier: 'high' }),
         );
         const letter300Pixels = 2550 * 3300;
         const letter300HostSlotBytes = resolveScanCleanupHostLeaseResidentBytes({
@@ -1412,7 +1440,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
             rasterMaxPixels: letter300Pixels,
         });
         const letterSoftMaskPdfjsBytes = estimatePdfRasterPageResources(
-            resolvePdfRasterOpenLimits({maxPixels: letter300Pixels, maxDimensionPx: 20_000}),
+            resolvePdfRasterOpenLimits({ maxPixels: letter300Pixels, maxDimensionPx: 20_000 }),
             {
                 pagePixels: letter300Pixels,
                 hasTransparencyGroup: true,
@@ -1452,7 +1480,7 @@ describe('O-10: preview PPM retention, sourceDpiCandidate reuse, and no-op qpdf 
             serializeStages: false,
             overlappingProducerResidentBytes: 2 * letter300HostSlotBytes,
         });
-        expect(constrainedPlan).toMatchObject({rasterConcurrency: 1, serializeStages: true, overlappingProducerResidentBytes: 0});
+        expect(constrainedPlan).toMatchObject({ rasterConcurrency: 1, serializeStages: true, overlappingProducerResidentBytes: 0 });
         const zeroHeadroomConversionBytes = constrainedPlan.estimatedResidentBytes;
         expect(zeroHeadroomConversionBytes).toBeLessThan(staticPlan.estimatedResidentBytes);
         expect(zeroHeadroomConversionBytes).toBeGreaterThanOrEqual(letterSoftMaskPdfjsBytes);

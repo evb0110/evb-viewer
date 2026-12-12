@@ -3,7 +3,7 @@
         ref="pageContainer"
         class="page_container"
         role="group"
-        :aria-label="t('pageOps.pageTarget', {page})"
+        :aria-label="t('pageOps.pageTarget', { page })"
         :aria-busy="showSkeleton && !rendered && !renderFailed ? 'true' : undefined"
         :class="{
             'page_container--spread-single': spreadSingle,
@@ -20,11 +20,11 @@
     >
         <div
             class="page_canvas"
-            :class="{'page_canvas--shell-owned': paintMode === 'shell-owned'}"
+            :class="{ 'page_canvas--shell-owned': paintMode === 'shell-owned' }"
         >
             <div
                 class="page_canvas__render-layer canvasWrapper"
-                :class="{'document-page-visual--committed': raster !== null}"
+                :class="{ 'document-page-visual--committed': raster !== null }"
             ></div>
             <div class="page_canvas__detail-layer"></div>
             <div
@@ -66,14 +66,14 @@
 import DocumentPageSkeleton from '@app/components/document-viewer/DocumentPageSkeleton.vue';
 import PdfAnnotationEditorLayer from '@app/modules/pdf-viewer/components/PdfAnnotationEditorLayer.vue';
 import PdfImagePlacementOverlay from '@app/modules/pdf-viewer/components/PdfImagePlacementOverlay.vue';
-import {clearPdfSelectionForLayerTeardown} from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
-import {shouldClearPdfPageSelection} from '@app/modules/pdf-viewer/engine/annotations/shouldClearPdfPageSelection';
-import {usePdfSkeletonContext} from '@app/modules/pdf-viewer/runtime/skeleton/usePdfSkeletonInsets';
-import type {IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate} from '@app/types/pdfImagePlacement';
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {TDocumentLivePagePaintMode} from '@app/modules/document-viewer/public';
-import {buildPdfPageScaleStyle, type IPdfPageScale} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
-import {annotationEditorSurfaceKey} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
+import { clearPdfSelectionForLayerTeardown } from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
+import { shouldClearPdfPageSelection } from '@app/modules/pdf-viewer/engine/annotations/shouldClearPdfPageSelection';
+import { usePdfSkeletonContext } from '@app/modules/pdf-viewer/runtime/skeleton/usePdfSkeletonInsets';
+import type { IPdfImagePlacementDraft, IPdfImagePlacementRectUpdate } from '@app/types/pdfImagePlacement';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { TDocumentLivePagePaintMode } from '@app/modules/document-viewer/public';
+import { buildPdfPageScaleStyle, type IPdfPageScale } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
+import { annotationEditorSurfaceKey } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
 
 interface IProps {
     page: TPageNumber;
@@ -114,7 +114,7 @@ const {
     placedImageBusy = false,
     equalizePageWidths = false,
 } = defineProps<IProps>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const emit = defineEmits<{
     'page-container-mounted': [page: TPageNumber];
     'page-container-unmounted': [page: TPageNumber];
@@ -133,7 +133,7 @@ const pageScaleStyle = computed(() => {
     return resolved ? buildPdfPageScaleStyle(resolved) : undefined;
 });
 
-const {scaledSkeletonPadding, scaledPageHeight, resolvePageSkeletonMetrics} = usePdfSkeletonContext();
+const { scaledSkeletonPadding, scaledPageHeight, resolvePageSkeletonMetrics } = usePdfSkeletonContext();
 const pageSkeletonMetrics = computed(() => resolvePageSkeletonMetrics(page));
 const pageSkeletonPadding = computed(() => pageSkeletonMetrics.value?.padding ?? scaledSkeletonPadding.value ?? undefined);
 const pageSkeletonContentHeight = computed(() => pageSkeletonMetrics.value?.height ?? scaledPageHeight.value ?? 760);
@@ -151,7 +151,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-    clearPdfSelectionForLayerTeardown({target: pageContainer.value});
+    clearPdfSelectionForLayerTeardown({ target: pageContainer.value });
     emit('page-container-unmounted', page);
 });
 </script>

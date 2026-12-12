@@ -1,6 +1,6 @@
 import * as v from 'valibot';
-import {ASSISTANT_SELECTION_SCHEMA, type IAssistantInstanceStatus, type IAssistantSelection} from '@contracts/assistant';
-import {STORAGE_KEYS} from '@app/constants/storageKeys';
+import { ASSISTANT_SELECTION_SCHEMA, type IAssistantInstanceStatus, type IAssistantSelection } from '@contracts/assistant';
+import { STORAGE_KEYS } from '@app/constants/storageKeys';
 
 export function readAssistantSelectionPreference(storage: Storage | undefined): IAssistantSelection | null {
     if (!storage) {
@@ -45,7 +45,7 @@ export function persistAssistantSelection(storage: Storage | undefined, selectio
     try {
         storage?.setItem(STORAGE_KEYS.ASSISTANT_SELECTION, JSON.stringify(selection));
     } catch (error) {
-        return {error};
+        return { error };
     }
     return undefined;
 }

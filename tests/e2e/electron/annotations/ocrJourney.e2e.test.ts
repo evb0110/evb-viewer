@@ -1,17 +1,17 @@
-import {existsSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {inflateRawSync} from 'node:zlib';
-import {GlobalFonts, createCanvas, loadImage} from '@napi-rs/canvas';
-import {PDFDocument, PDFDict, PDFArray, PDFString, PDFName, StandardFonts} from 'pdf-lib';
-import type {ElementHandle, Page} from 'puppeteer-core';
-import {describe, expect, it} from 'vitest';
-import {readHybridScannedFolioWordCounts, writeHybridScannedFolioFixturePdf} from '@tests/helpers/ocrOutputFixtures';
-import {decodeWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
-import {readAnnotationRecoveryDraft, readWorkspaceRecoveryRecords} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {activateMenuItemAsUser, clickAsUser} from '@tests/e2e/electron/helpers/userInput';
+import { existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { inflateRawSync } from 'node:zlib';
+import { GlobalFonts, createCanvas, loadImage } from '@napi-rs/canvas';
+import { PDFDocument, PDFDict, PDFArray, PDFString, PDFName, StandardFonts } from 'pdf-lib';
+import type { ElementHandle, Page } from 'puppeteer-core';
+import { describe, expect, it } from 'vitest';
+import { readHybridScannedFolioWordCounts, writeHybridScannedFolioFixturePdf } from '@tests/helpers/ocrOutputFixtures';
+import { decodeWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
+import { readAnnotationRecoveryDraft, readWorkspaceRecoveryRecords } from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { activateMenuItemAsUser, clickAsUser } from '@tests/e2e/electron/helpers/userInput';
 import {
     createFixturePath,
     createScannedTextFixturePdf,
@@ -19,9 +19,9 @@ import {
     readPdfMetadataWithQpdf,
     readPdfTextAnnotationRecords,
 } from '@tests/e2e/electron/helpers/fixtures';
-import {getActiveWorkspaceWorkingCopyPath, readDocumentBytes} from '@tests/e2e/electron/helpers/electronApiHelpers';
-import {createStickyNoteWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {extractPdfDocumentText} from '@electron/features/search/pdfTextExtraction';
+import { getActiveWorkspaceWorkingCopyPath, readDocumentBytes } from '@tests/e2e/electron/helpers/electronApiHelpers';
+import { createStickyNoteWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { extractPdfDocumentText } from '@electron/features/search/pdfTextExtraction';
 import {
     openDocumentSidebarTab,
     openPdfInApp,
@@ -29,9 +29,9 @@ import {
     waitForViewerInteractive,
     waitForWorkspaceHistorySettled,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {readToolbarPageIndicator} from '@tests/e2e/electron/helpers/toolbarPageIndicator';
-import {callWorkspaceCommand} from '@tests/e2e/electron/helpers/workspaceExpose';
+import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { readToolbarPageIndicator } from '@tests/e2e/electron/helpers/toolbarPageIndicator';
+import { callWorkspaceCommand } from '@tests/e2e/electron/helpers/workspaceExpose';
 
 GlobalFonts.registerFromPath(join(process.cwd(), 'scripts/fixtures/ocr-language-fonts/NotoSans-Regular.ttf'), 'EvbOcrJourneySans');
 GlobalFonts.registerFromPath(join(process.cwd(), 'scripts/fixtures/ocr-language-fonts/NotoSerif-Regular.ttf'), 'EvbOcrJourneySerif');
@@ -46,7 +46,7 @@ async function readCurrentDocumentText(page: Page) {
     try {
         return await extractPdfDocumentText(path);
     } finally {
-        await rm(path, {force: true});
+        await rm(path, { force: true });
     }
 }
 
@@ -79,7 +79,7 @@ async function clickVisibleButton(page: Page, scope: string, name: string | read
                     !button.disabled &&
                     button.checkVisibility(),
             ),
-        {timeout: timeoutMs},
+        { timeout: timeoutMs },
         scope,
         expectedNames,
     );
@@ -93,7 +93,7 @@ async function waitForBookmarkRow(page: Page, title: string) {
             Array.from(document.querySelectorAll<HTMLElement>('.pdf-bookmark-item-row, .document-bookmark-item__row')).some(
                 (row) => row.checkVisibility() && row.textContent?.trim() === expected,
             ),
-        {timeout: 30_000},
+        { timeout: 30_000 },
         title,
     );
 }
@@ -102,7 +102,7 @@ async function acceptBookmarkAndPageLabel(page: Page) {
     await openDocumentSidebarTab(page, 'Bookmarks');
     await clickAsUser(page, `${ACTIVE_HOST} .document-bookmarks-toolbar__actions button`);
     await clickVisibleButton(page, ACTIVE_HOST, 'Add first bookmark');
-    await page.waitForSelector('.pdf-bookmark-item-input', {visible: true});
+    await page.waitForSelector('.pdf-bookmark-item-input', { visible: true });
     await page.keyboard.type(ACCEPTED_BOOKMARK);
     await page.keyboard.press('Enter');
     await waitForBookmarkRow(page, ACCEPTED_BOOKMARK);
@@ -115,7 +115,9 @@ async function acceptBookmarkAndPageLabel(page: Page) {
     await clickAsUser(page, '#page-label-prefix-input');
     await page.keyboard.type(ACCEPTED_LABEL_PREFIX);
     await clickAsUser(page, `${ACTIVE_HOST} .pdf-sidebar-pages-primary-button`);
-    await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText, {timeout: 15_000}).toBe(`${ACCEPTED_LABEL_PREFIX}1`);
+    await expect
+        .poll(async () => (await readToolbarPageIndicator(page)).primaryText, { timeout: 15_000 })
+        .toBe(`${ACCEPTED_LABEL_PREFIX}1`);
 }
 
 async function startOcrAndWaitForComplete(page: Page, startLabels: string | string[] = 'Start OCR') {
@@ -126,7 +128,7 @@ async function startOcrAndWaitForComplete(page: Page, startLabels: string | stri
             ).length,
     );
     await clickVisibleButton(page, '[role="dialog"]', startLabels);
-    await page.waitForSelector('[role="dialog"]', {hidden: true});
+    await page.waitForSelector('[role="dialog"]', { hidden: true });
     await waitForFunctionInPage(
         page,
         (minToasts: number) => {
@@ -139,7 +141,7 @@ async function startOcrAndWaitForComplete(page: Page, startLabels: string | stri
             );
             return toasts.length > minToasts || document.body.innerText.includes('OCR complete - PDF is now searchable');
         },
-        {timeout: OCR_TIMEOUT_MS},
+        { timeout: OCR_TIMEOUT_MS },
         priorToastCount,
     );
     await waitForViewerInteractive(page, 90_000);
@@ -156,10 +158,10 @@ async function completeOcrFromMenu(page: Page) {
                     item.getAttribute('aria-disabled') !== 'true' &&
                     item.checkVisibility(),
             ),
-        {timeout: 30_000},
+        { timeout: 30_000 },
     );
     await clickAsUser(page, ocrItem.asElement() as ElementHandle<HTMLElement>);
-    await page.waitForSelector('[role="dialog"]', {visible: true});
+    await page.waitForSelector('[role="dialog"]', { visible: true });
     await startOcrAndWaitForComplete(page);
 }
 
@@ -171,7 +173,7 @@ async function waitForTextLayerWord(page: Page) {
                 .querySelector(`${host} .page_container[data-page="1"] .text-layer[data-pdf-text-layer-ready="true"]`)
                 ?.textContent?.toLocaleLowerCase()
                 .includes(word) === true,
-        {timeout: 30_000},
+        { timeout: 30_000 },
         ACTIVE_HOST,
         SEARCHED_WORD,
     );
@@ -270,7 +272,7 @@ async function toggleOcrLanguageChip(page: Page, code: string, expectedChecked: 
                 ?.querySelector<HTMLButtonElement>('[role="checkbox"]');
             return checkbox && !checkbox.disabled ? checkbox : null;
         },
-        {timeout: 30_000},
+        { timeout: 30_000 },
         code,
     );
     await clickAsUser(page, toggle.asElement() as ElementHandle<HTMLButtonElement>);
@@ -282,7 +284,7 @@ async function toggleOcrLanguageChip(page: Page, code: string, expectedChecked: 
                     item.querySelector('.chip-code')?.textContent?.trim() === languageCode &&
                     item.querySelector('[role="checkbox"]')?.getAttribute('aria-checked') === checked,
             ),
-        {timeout: 10_000},
+        { timeout: 10_000 },
         code,
         expectedChecked ? 'true' : 'false',
     );
@@ -295,7 +297,7 @@ async function promoteOcrLanguageChip(page: Page, code: string) {
             document
                 .querySelector<HTMLElement>(`[role="dialog"] [data-language-code="${languageCode}"]`)
                 ?.querySelector<HTMLButtonElement>('.chip-promote-button'),
-        {timeout: 10_000},
+        { timeout: 10_000 },
         code,
     );
     await clickAsUser(page, promoteButton.asElement() as ElementHandle<HTMLButtonElement>);
@@ -303,7 +305,7 @@ async function promoteOcrLanguageChip(page: Page, code: string) {
         page,
         (languageCode: string) =>
             document.querySelector(`[role="dialog"] [data-language-code="${languageCode}"]`)?.getAttribute('data-primary') === 'true',
-        {timeout: 10_000},
+        { timeout: 10_000 },
         code,
     );
 }
@@ -319,7 +321,7 @@ async function expectFocusedOcrLanguageChip(page: Page, code: string) {
                     );
                     return expected !== null && document.activeElement === expected;
                 }, code),
-            {timeout: 5_000},
+            { timeout: 5_000 },
         )
         .toBe(true);
 }
@@ -474,7 +476,7 @@ describe('Electron E2E - OCR journey', () => {
     it('preserves an accepted note through OCR cancel, crash recovery, resumed OCR and Save', async () => {
         let session = sessionFixture.getSession();
         const evidence = join(process.cwd(), '.devkit', session.name, 'ocr-note-recovery');
-        await mkdir(evidence, {recursive: true});
+        await mkdir(evidence, { recursive: true });
         const sourcePath = await createScannedPagesFixturePdf('ocr-note-recovery.pdf', 6);
         const originalBytes = await readFile(sourcePath);
         await copyFile(sourcePath, join(evidence, 'input.pdf'));
@@ -490,7 +492,7 @@ describe('Electron E2E - OCR journey', () => {
                 y: 0.1,
             },
             1,
-            {allowClearPointSearch: true},
+            { allowClearPointSearch: true },
         );
         const workingPath = await getActiveWorkspaceWorkingCopyPath(session.page);
         await writeFile(join(evidence, 'before-ocr.pdf'), await readDocumentBytes(session.page, workingPath));
@@ -502,14 +504,14 @@ describe('Electron E2E - OCR journey', () => {
                     Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] label')).find(
                         (label) => label.textContent?.trim() === 'All pages (6)' && label.checkVisibility(),
                     ),
-                {timeout: 30_000},
+                { timeout: 30_000 },
             );
             await clickAsUser(page, allPages.asElement() as ElementHandle<HTMLElement>);
             await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
         }
 
         await startAllPagesOcr(session.page);
-        await session.page.waitForSelector('[role="dialog"]', {hidden: true});
+        await session.page.waitForSelector('[role="dialog"]', { hidden: true });
         await session.page.waitForSelector('.document-activity-row[data-activity-kind="ocr"] .document-activity-cancel', {
             visible: true,
             timeout: 30_000,
@@ -532,7 +534,7 @@ describe('Electron E2E - OCR journey', () => {
                         return false;
                     }
                     const payload = JSON.parse(readAnnotationRecoveryDraft(session.name, recovery.artifactId) ?? '{}') as {
-                        payload?: {entities?: Array<{contents?: string}>};
+                        payload?: { entities?: Array<{ contents?: string }> };
                     };
                     const notePresent = payload.payload?.entities?.some((entity) => entity.contents === marker) ?? false;
                     if (notePresent) {
@@ -541,7 +543,7 @@ describe('Electron E2E - OCR journey', () => {
                     }
                     return notePresent;
                 },
-                {timeout: 30_000},
+                { timeout: 30_000 },
             )
             .toBe(true);
 
@@ -556,29 +558,29 @@ describe('Electron E2E - OCR journey', () => {
         await session.page.waitForFunction(
             (text: string) =>
                 Array.from(document.querySelectorAll('.notes-panel .note-item')).some((item) => item.textContent?.includes(text)),
-            {timeout: 30_000},
+            { timeout: 30_000 },
             marker,
         );
         await writeFile(join(evidence, 'after-recovery.pdf'), await readDocumentBytes(session.page, workingPath));
-        await session.page.screenshot({path: join(evidence, 'recovered-note.png')});
+        await session.page.screenshot({ path: join(evidence, 'recovered-note.png') });
 
         await startAllPagesOcr(session.page);
-        await session.page.waitForSelector('[role="dialog"]', {hidden: true});
+        await session.page.waitForSelector('[role="dialog"]', { hidden: true });
         await waitForFunctionInPage(
             session.page,
             () =>
                 document.querySelector('.document-activity-row[data-activity-kind="ocr"]') === null &&
                 document.body.innerText.includes('OCR complete - PDF is now searchable'),
-            {timeout: OCR_TIMEOUT_MS},
+            { timeout: OCR_TIMEOUT_MS },
         );
         await waitForViewerInteractive(session.page, 90_000);
         await writeFile(join(evidence, 'after-resumed-ocr.pdf'), await readDocumentBytes(session.page, workingPath));
-        await session.page.screenshot({path: join(evidence, 'after-resumed-ocr.png')});
+        await session.page.screenshot({ path: join(evidence, 'after-resumed-ocr.png') });
         await saveViaVisibleToolbar(session.page, 90_000);
         await copyFile(sourcePath, join(evidence, 'saved.pdf'));
         const records = await readPdfTextAnnotationRecords(sourcePath);
         await writeFile(join(evidence, 'saved-annotations.json'), JSON.stringify(records, null, 2));
-        expect(records).toEqual(expect.arrayContaining([expect.objectContaining({contents: marker})]));
+        expect(records).toEqual(expect.arrayContaining([expect.objectContaining({ contents: marker })]));
         const pages = await extractPdfDocumentText(sourcePath);
         expect(pages).toHaveLength(6);
         for (const page of pages) {
@@ -592,7 +594,7 @@ describe('Electron E2E - OCR journey', () => {
     // OCR output: they stay on screen after the run and are written by Save.
     it('keeps accepted bookmark and page-label edits through OCR, on screen and in the saved file', async () => {
         const session = await sessionFixture.resetForE2E();
-        const {page} = session;
+        const { page } = session;
         const sourcePath = await createScannedTextFixturePdf('ocr-metadata-scan.pdf', SCANNED_TEXT, '60px EvbOcrJourneySans');
         await openPdfInApp(page, sourcePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
@@ -610,11 +612,11 @@ describe('Electron E2E - OCR journey', () => {
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
         const catalog = await readPdfCatalogWithPdfjs(sourcePath);
         expect(catalog.pageLabels?.[0]).toBe(`${ACCEPTED_LABEL_PREFIX}1`);
-        const {outlines} = await readPdfMetadataWithQpdf(sourcePath);
+        const { outlines } = await readPdfMetadataWithQpdf(sourcePath);
         expect(outlines.map((item) => item.title)).toEqual([ACCEPTED_BOOKMARK]);
         expect((await extractPdfDocumentText(sourcePath))[0]?.text).toContain(SEARCHED_WORD);
         await clickVisibleButton(page, 'body', 'Close Tab');
-        await page.waitForSelector(`${ACTIVE_HOST} .page_container`, {hidden: true});
+        await page.waitForSelector(`${ACTIVE_HOST} .page_container`, { hidden: true });
         await openPdfInApp(page, sourcePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
         expect((await readToolbarPageIndicator(page)).primaryText).toBe(`${ACCEPTED_LABEL_PREFIX}1`);
@@ -624,7 +626,7 @@ describe('Electron E2E - OCR journey', () => {
 
     it('selects OCR text on its scanned ink and saves the text layer', async () => {
         const session = await sessionFixture.resetForE2E();
-        const {page} = session;
+        const { page } = session;
         const sourcePath = await createScannedTextFixturePdf('ocr-word-geometry-scan.pdf', SCANNED_TEXT, '60px EvbOcrJourneySans');
         await openPdfInApp(page, sourcePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
@@ -636,10 +638,10 @@ describe('Electron E2E - OCR journey', () => {
         const word = scan.measureText(SEARCHED_WORD);
         const inkX = 60 + scan.measureText('Harbor ').width + (word.actualBoundingBoxRight - word.actualBoundingBoxLeft) / 2;
         const inkY = 270 + (word.actualBoundingBoxDescent - word.actualBoundingBoxAscent) / 2;
-        const canvas = await page.waitForSelector(`${ACTIVE_HOST} .page_container[data-page="1"] .page_canvas canvas`, {visible: true});
+        const canvas = await page.waitForSelector(`${ACTIVE_HOST} .page_container[data-page="1"] .page_canvas canvas`, { visible: true });
         const bounds = await canvas!.boundingBox();
         expect(bounds).not.toBeNull();
-        await page.mouse.click(bounds!.x + (inkX / 1200) * bounds!.width, bounds!.y + (inkY / 500) * bounds!.height, {count: 2});
+        await page.mouse.click(bounds!.x + (inkX / 1200) * bounds!.width, bounds!.y + (inkY / 500) * bounds!.height, { count: 2 });
         expect(await page.evaluate(() => document.getSelection()?.toString())).toBe(SEARCHED_WORD);
 
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
@@ -647,10 +649,10 @@ describe('Electron E2E - OCR journey', () => {
     });
 
     it('retains untouched remote, launch and named outline intent through OCR and Save', async () => {
-        const {page} = await sessionFixture.resetForE2E();
+        const { page } = await sessionFixture.resetForE2E();
         const sourcePath = await createScannedTextFixturePdf('ocr-source-intent.pdf', SCANNED_TEXT, '60px EvbOcrJourneySans');
         const pdf = await PDFDocument.load(await readFile(sourcePath));
-        const outlines = pdf.context.obj({Type: PDFName.of('Outlines')});
+        const outlines = pdf.context.obj({ Type: PDFName.of('Outlines') });
         const outlinesRef = pdf.context.register(outlines);
         const definitions = [
             {
@@ -684,7 +686,7 @@ describe('Electron E2E - OCR journey', () => {
                 ref: pdf.context.register(node),
             };
         });
-        nodes.forEach(({node}, index) => {
+        nodes.forEach(({ node }, index) => {
             if (index > 0) {
                 node.set(PDFName.of('Prev'), nodes[index - 1]!.ref);
             }
@@ -696,12 +698,12 @@ describe('Electron E2E - OCR journey', () => {
         outlines.set(PDFName.of('Last'), nodes.at(-1)!.ref);
         outlines.set(PDFName.of('Count'), pdf.context.obj(3));
         pdf.catalog.set(PDFName.of('Outlines'), outlinesRef);
-        pdf.catalog.set(PDFName.of('Dests'), pdf.context.obj({chapter: [pdf.getPages()[0]!.ref, PDFName.of('FitH'), null]}));
+        pdf.catalog.set(PDFName.of('Dests'), pdf.context.obj({ chapter: [pdf.getPages()[0]!.ref, PDFName.of('FitH'), null] }));
         await writeFile(sourcePath, await pdf.save());
         const readIntent = async () => {
             const document = await PDFDocument.load(await readFile(sourcePath));
             let node = document.catalog.lookup(PDFName.of('Outlines'), PDFDict).lookup(PDFName.of('First'), PDFDict);
-            return Array.from({length: 3}, (_, index) => {
+            return Array.from({ length: 3 }, (_, index) => {
                 const intent = {
                     action: node.get(PDFName.of('A'))?.toString(),
                     dest: node.get(PDFName.of('Dest'))?.toString(),
@@ -726,7 +728,7 @@ describe('Electron E2E - OCR journey', () => {
             ),
         );
         await clickAsUser(page, item.asElement() as ElementHandle<HTMLElement>);
-        await page.waitForSelector('[role="dialog"]', {visible: true});
+        await page.waitForSelector('[role="dialog"]', { visible: true });
         await startOcrAndWaitForComplete(page);
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
         expect(await readIntent()).toEqual(expected);
@@ -734,7 +736,7 @@ describe('Electron E2E - OCR journey', () => {
         const destination = saved.catalog.lookup(PDFName.of('Dests'), PDFDict).lookup(PDFName.of('chapter'), PDFArray).asArray();
         expect(destination.slice(1).map((value) => value.toString())).toEqual(['/FitH', 'null']);
         await clickVisibleButton(page, 'body', 'Close Tab');
-        await page.waitForSelector(`${ACTIVE_HOST} .page_container`, {hidden: true});
+        await page.waitForSelector(`${ACTIVE_HOST} .page_container`, { hidden: true });
         await openPdfInApp(page, sourcePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
         await openDocumentSidebarTab(page, 'Bookmarks');
@@ -742,14 +744,14 @@ describe('Electron E2E - OCR journey', () => {
             await waitForBookmarkRow(page, title);
         }
         const evidence = join(process.cwd(), '.devkit/core3-r3/media/ocr-source-intent');
-        await mkdir(evidence, {recursive: true});
+        await mkdir(evidence, { recursive: true });
         await copyFile(sourcePath, join(evidence, 'saved.pdf'));
-        await page.screenshot({path: join(evidence, 'reopened.png')});
+        await page.screenshot({ path: join(evidence, 'reopened.png') });
     });
 
     it('review-b6zk preserves a label accepted during background OCR', async () => {
         const session = await sessionFixture.resetForE2E();
-        const {page} = session;
+        const { page } = session;
         const sourcePath = await createScannedPagesFixturePdf('ocr-live-metadata.pdf', 1);
         await openPdfInApp(page, sourcePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
@@ -771,7 +773,7 @@ describe('Electron E2E - OCR journey', () => {
                 result.resolve();
             };
         });
-        const running = callWorkspaceCommand<{ok: boolean}>(page, 'runAgentAction', [
+        const running = callWorkspaceCommand<{ ok: boolean }>(page, 'runAgentAction', [
             'ocr.start',
             {
                 pageRange: 'all',
@@ -781,15 +783,15 @@ describe('Electron E2E - OCR journey', () => {
         ]);
         const settled = running.then(
             (value) => value,
-            (error) => ({error: String(error)}),
+            (error) => ({ error: String(error) }),
         );
         try {
-            await page.waitForSelector('html[data-ocr-result-ready="true"]', {timeout: OCR_TIMEOUT_MS});
+            await page.waitForSelector('html[data-ocr-result-ready="true"]', { timeout: OCR_TIMEOUT_MS });
             expect(
                 await page.$$eval('[role="dialog"]', (dialogs) => dialogs.some((dialog) => (dialog as HTMLElement).checkVisibility())),
             ).toBe(false);
             await clickAsUser(page, '#page-label-prefix-input');
-            await activateMenuItemAsUser(page, {accelerator: 'CmdOrCtrl+A'});
+            await activateMenuItemAsUser(page, { accelerator: 'CmdOrCtrl+A' });
             // Menu activation acknowledges the request before selection reaches the field.
             await waitForFunctionInPage(page, () => {
                 const input = document.activeElement;
@@ -802,19 +804,19 @@ describe('Electron E2E - OCR journey', () => {
             });
             await page.keyboard.type('Late-');
             await clickAsUser(page, `${ACTIVE_HOST} .pdf-sidebar-pages-primary-button`);
-            await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText, {timeout: 15_000}).toBe('Late-1');
+            await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText, { timeout: 15_000 }).toBe('Late-1');
         } finally {
             await release.evaluate((resume) => resume());
             await release.dispose();
         }
-        expect(await settled).toMatchObject({called: true, value: {ok: true}});
+        expect(await settled).toMatchObject({ called: true, value: { ok: true } });
         await waitForViewerInteractive(page, 90_000);
         await waitForTextLayerWord(page);
         const displayed = (await readToolbarPageIndicator(page)).primaryText;
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
         const labels = (await readPdfCatalogWithPdfjs(sourcePath)).pageLabels;
         await clickVisibleButton(page, 'body', 'Close Tab');
-        await page.waitForSelector(`${ACTIVE_HOST} .page_container`, {hidden: true});
+        await page.waitForSelector(`${ACTIVE_HOST} .page_container`, { hidden: true });
         await openPdfInApp(page, sourcePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
         expect(displayed, 'OCR must retain an edit accepted before the result was applied').toBe('Late-1');
@@ -824,7 +826,7 @@ describe('Electron E2E - OCR journey', () => {
 
     it('review-b6yh preserves accepted metadata after OCR Save Undo Save', async () => {
         const session = await sessionFixture.resetForE2E();
-        const {page} = session;
+        const { page } = session;
         const sourcePath = await createScannedTextFixturePdf('ocr-save-undo-metadata-scan.pdf', SCANNED_TEXT, '60px EvbOcrJourneySans');
         await openPdfInApp(page, sourcePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
@@ -840,13 +842,13 @@ describe('Electron E2E - OCR journey', () => {
         await waitForBookmarkRow(page, ACCEPTED_BOOKMARK);
 
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
-        await activateMenuItemAsUser(page, {accelerator: 'CmdOrCtrl+Z'});
+        await activateMenuItemAsUser(page, { accelerator: 'CmdOrCtrl+Z' });
         await expect
             .poll(
                 async () => {
                     return (await readCurrentDocumentText(page))[0]?.text.includes(SEARCHED_WORD) ?? false;
                 },
-                {timeout: 60_000},
+                { timeout: 60_000 },
             )
             .toBe(false);
         await waitForWorkspaceHistorySettled(page);
@@ -859,7 +861,7 @@ describe('Electron E2E - OCR journey', () => {
         expect(rows).toContain(ACCEPTED_BOOKMARK);
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
         const saved = await readPdfCatalogWithPdfjs(sourcePath);
-        const {outlines} = await readPdfMetadataWithQpdf(sourcePath);
+        const { outlines } = await readPdfMetadataWithQpdf(sourcePath);
         expect(saved.pageLabels?.[0], 'Save after Undo OCR must persist the retained accepted label').toBe(`${ACCEPTED_LABEL_PREFIX}1`);
         expect(outlines.map((item) => item.title)).toEqual([ACCEPTED_BOOKMARK]);
     });
@@ -868,14 +870,14 @@ describe('Electron E2E - OCR journey', () => {
     // only hidden, read the way a PDF reader paints them.
     it('by default recognizes every scanned page, replaces its hidden OCR and keeps born-digital text', async () => {
         const session = await sessionFixture.resetForE2E();
-        const {page} = session;
+        const { page } = session;
         const sourcePath = await createExistingTextVisibilityFixturePdf('ocr-existing-text-visibility.pdf');
         await openPdfInApp(page, sourcePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
         await session.command('windowResize', [1440, 900]);
 
         await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
-        await page.waitForSelector('[role="dialog"]', {visible: true});
+        await page.waitForSelector('[role="dialog"]', { visible: true });
         // The user changes nothing: the whole document and a fresh recognition are the defaults.
         // Each checked option by its accessible name: card options carry it as
         // aria-label, list options in their label.
@@ -913,20 +915,20 @@ describe('Electron E2E - OCR journey', () => {
 
     it('recognizes scanned pages that carry a painted page number or sparse vector overlay without duplicating painted text', async () => {
         const session = await sessionFixture.resetForE2E();
-        const {page} = session;
+        const { page } = session;
         const sourcePath = await writeHybridScannedFolioFixturePdf(createFixturePath('ocr-hybrid-scanned-folio.pdf'));
         await openPdfInApp(page, sourcePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
         await session.command('windowResize', [1440, 900]);
 
         await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
-        await page.waitForSelector('[role="dialog"]', {visible: true});
+        await page.waitForSelector('[role="dialog"]', { visible: true });
         await startOcrAndWaitForComplete(page);
         await saveViaVisibleToolbar(page, 90_000, sourcePath);
 
         // desktopOcrOutputContract repeats recognition on the saved bytes.
         // Here check the complete output of the default UI selection and Save.
-        const {counts, pages} = await readHybridScannedFolioWordCounts(sourcePath);
+        const { counts, pages } = await readHybridScannedFolioWordCounts(sourcePath);
         expect(counts, JSON.stringify(pages)).toEqual({
             nativePageKeptOnce: 1,
             folioScanBodyRecognized: 1,
@@ -939,21 +941,21 @@ describe('Electron E2E - OCR journey', () => {
 
     it('keeps the hidden text of a page OCR reads without words and tells the user why nothing changed', async () => {
         const session = await sessionFixture.resetForE2E();
-        const {page} = session;
+        const { page } = session;
         const sourcePath = await createBlankScanUnderHiddenTextFixturePdf('ocr-blank-scan-hidden-text.pdf');
         await openPdfInApp(page, sourcePath, 90_000);
         await waitForViewerInteractive(page, 90_000);
         await session.command('windowResize', [1440, 900]);
 
         await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
-        await page.waitForSelector('[role="dialog"]', {visible: true});
+        await page.waitForSelector('[role="dialog"]', { visible: true });
         // The default replaces every hidden reading, another app's included.
         const checkedOptions = await page.$$eval('[role="dialog"] [role="radio"][aria-checked="true"]', (radios) =>
             radios.map((radio) => radio.getAttribute('aria-label') ?? ''),
         );
         expect(checkedOptions).toContain('Recognize scanned text again');
         await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
-        await page.waitForSelector('[role="dialog"]', {hidden: true});
+        await page.waitForSelector('[role="dialog"]', { hidden: true });
         // A blank scan settles to a warning activity row; clicking Details opens the exact diagnostic.
         await page.waitForSelector('.document-activity-row[data-activity-kind="ocr"] .document-activity-outcome-warning', {
             visible: true,
@@ -965,7 +967,7 @@ describe('Electron E2E - OCR journey', () => {
                 const text = document.querySelector<HTMLElement>('[role="dialog"] .error-text');
                 return text?.checkVisibility() ? text.textContent?.trim() : undefined;
             },
-            {timeout: 30_000},
+            { timeout: 30_000 },
         );
         expect(await notice.jsonValue()).toBe('Page 1: no text was recognized; the page was left unchanged.');
 
@@ -976,7 +978,7 @@ describe('Electron E2E - OCR journey', () => {
     // #969: closing the last document while OCR runs leaves an empty, usable New Tab.
     it('leaves no OCR dialog over New Tab when the final document closes during OCR', async () => {
         const session = await sessionFixture.resetForE2E();
-        const {page} = session;
+        const { page } = session;
         const sourcePath = createFixturePath('ocr-close-final-tab-scan.pdf');
         await copyFile(join(process.cwd(), 'tests/fixtures/release/scan-cleanup-four-page-grayscale.pdf'), sourcePath);
         await openPdfInApp(page, sourcePath, 90_000);
@@ -984,17 +986,17 @@ describe('Electron E2E - OCR journey', () => {
         await session.command('windowResize', [1440, 900]);
 
         await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
-        await page.waitForSelector('[role="dialog"]', {visible: true});
+        await page.waitForSelector('[role="dialog"]', { visible: true });
         const allPagesOption = await page.waitForFunction(
             () =>
                 Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] label')).find(
                     (label) => label.textContent?.trim() === 'All pages (4)' && label.checkVisibility(),
                 ),
-            {timeout: 30_000},
+            { timeout: 30_000 },
         );
         await clickAsUser(page, allPagesOption.asElement() as ElementHandle<HTMLElement>);
         await clickVisibleButton(page, '[role="dialog"]', 'Start OCR');
-        await page.waitForSelector('[role="dialog"]', {hidden: true});
+        await page.waitForSelector('[role="dialog"]', { hidden: true });
         await page.waitForSelector('.document-activity-row[data-activity-kind="ocr"] .document-activity-cancel', {
             visible: true,
             timeout: 30_000,
@@ -1008,7 +1010,7 @@ describe('Electron E2E - OCR journey', () => {
                         ?.textContent?.trim() ?? '';
                 return /^\d+\/4$/u.test(text);
             },
-            {timeout: OCR_TIMEOUT_MS},
+            { timeout: OCR_TIMEOUT_MS },
         );
 
         // Once the tab shows no document, no frame until the run ends, or after, may show a dialog.
@@ -1037,7 +1039,7 @@ describe('Electron E2E - OCR journey', () => {
             sample();
         }, ACTIVE_HOST);
         try {
-            await activateMenuItemAsUser(page, {accelerator: 'CmdOrCtrl+W'});
+            await activateMenuItemAsUser(page, { accelerator: 'CmdOrCtrl+W' });
             await page.waitForSelector(`${ACTIVE_HOST} .page_container`, {
                 hidden: true,
                 timeout: 30_000,
@@ -1057,7 +1059,7 @@ describe('Electron E2E - OCR journey', () => {
 
         // New Tab takes real input.
         await clickAsUser(page, `${ACTIVE_HOST} .empty-state .rail-item`);
-        await page.waitForSelector(`${ACTIVE_HOST} .empty-state .rail-item.is-active`, {visible: true});
+        await page.waitForSelector(`${ACTIVE_HOST} .empty-state .rail-item.is-active`, { visible: true });
 
         // A good document opens untouched by the cancelled run.
         const goodPath = await createScannedTextFixturePdf('ocr-close-final-tab-next.pdf', SCANNED_TEXT, '60px EvbOcrJourneySans');
@@ -1067,7 +1069,9 @@ describe('Electron E2E - OCR journey', () => {
             false,
         );
         await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
-        await page.waitForSelector('xpath///*[@role="dialog"]//button[normalize-space()="Start OCR" and not(@disabled)]', {visible: true});
+        await page.waitForSelector('xpath///*[@role="dialog"]//button[normalize-space()="Start OCR" and not(@disabled)]', {
+            visible: true,
+        });
         expect(await page.$eval('[role="dialog"]', (dialog) => dialog.textContent ?? '')).not.toContain('OCR complete');
     });
 
@@ -1078,18 +1082,18 @@ describe('Electron E2E - OCR journey', () => {
             clean: true,
             hard: true,
             sessionName: () => `e2e-ocr-multilingual-ux-${Date.now()}`,
-            extraEnv: {EVB_E2E_SAVE_DIALOG_PATH: docxPath},
+            extraEnv: { EVB_E2E_SAVE_DIALOG_PATH: docxPath },
         });
         try {
-            const {page} = session;
+            const { page } = session;
             const sourcePath = await createMultilingualAcademicFixturePdf('ocr-multilingual-academic.pdf');
             await openPdfInApp(page, sourcePath, 90_000);
             await waitForViewerInteractive(page, 90_000);
             await session.command('windowResize', [1440, 900]);
 
             await clickVisibleButton(page, '#editor-global-toolbar-host', 'OCR');
-            await page.waitForSelector('[role="dialog"]', {visible: true});
-            await page.waitForSelector('[role="dialog"] [data-language-code="eng"]', {visible: true, timeout: 30_000});
+            await page.waitForSelector('[role="dialog"]', { visible: true });
+            await page.waitForSelector('[role="dialog"] [data-language-code="eng"]', { visible: true, timeout: 30_000 });
 
             // Initially 1 language (English) is selected as Primary and the multi-language note is hidden.
             expect(
@@ -1097,7 +1101,7 @@ describe('Electron E2E - OCR journey', () => {
                     primary: chip.getAttribute('data-primary'),
                     badge: chip.querySelector('.chip-primary-badge')?.textContent?.trim() ?? null,
                 })),
-            ).toEqual({primary: 'true', badge: 'Primary'});
+            ).toEqual({ primary: 'true', badge: 'Primary' });
             expect(await page.$('[role="dialog"] .language-multilingual-note')).toBeNull();
 
             // Select Hebrew, Ancient Greek, and Russian (4 languages total) and verify real DOM focus follows selection.
@@ -1108,7 +1112,7 @@ describe('Electron E2E - OCR journey', () => {
             await expectFocusedOcrLanguageChip(page, 'rus');
 
             // Non-blocking note appears, counter reads 4 of 4, and a 5th unselected chip is disabled.
-            await page.waitForSelector('[role="dialog"] .language-multilingual-note[role="note"]', {visible: true});
+            await page.waitForSelector('[role="dialog"] .language-multilingual-note[role="note"]', { visible: true });
             const pickerStateAtCap = await page.$eval('[role="dialog"]', (dialog) => ({
                 count: dialog.querySelector('.language-selection-count')?.textContent?.trim() ?? '',
                 note: dialog.querySelector('.language-multilingual-note')?.textContent?.trim() ?? '',
@@ -1135,10 +1139,10 @@ describe('Electron E2E - OCR journey', () => {
                     })),
                 ),
             ).toEqual([
-                {code: 'heb', primary: true},
-                {code: 'eng', primary: false},
-                {code: 'grc', primary: false},
-                {code: 'rus', primary: false},
+                { code: 'heb', primary: true },
+                { code: 'eng', primary: false },
+                { code: 'grc', primary: false },
+                { code: 'rus', primary: false },
             ]);
             await expectOcrLanguageChipsWithinBounds(page);
             await promoteOcrLanguageChip(page, 'eng');
@@ -1157,7 +1161,7 @@ describe('Electron E2E - OCR journey', () => {
                 (host: string) =>
                     (document.querySelector(`${host} .page_container[data-page="1"] .text-layer[data-pdf-text-layer-ready="true"]`)
                         ?.textContent?.length ?? 0) > 40,
-                {timeout: 30_000},
+                { timeout: 30_000 },
                 ACTIVE_HOST,
             );
             const textLayerContent = await page.$eval(
@@ -1181,11 +1185,11 @@ describe('Electron E2E - OCR journey', () => {
             await openDocumentSidebarTab(page, 'Search');
             const searchInputSelector = `${ACTIVE_HOST} .document-search-bar input`;
             const searchChecks = [
-                {query: 'והטהרה', expectedMarkedForm: 'וְהַטְהֶרֶה'},
-                {query: 'λογος', expectedMarkedForm: 'λόγος'},
-                {query: 'Москва', expectedMarkedForm: 'Москва'},
+                { query: 'והטהרה', expectedMarkedForm: 'וְהַטְהֶרֶה' },
+                { query: 'λογος', expectedMarkedForm: 'λόγος' },
+                { query: 'Москва', expectedMarkedForm: 'Москва' },
             ] as const;
-            for (const {query, expectedMarkedForm} of searchChecks) {
+            for (const { query, expectedMarkedForm } of searchChecks) {
                 await clickAsUser(page, searchInputSelector);
                 await page.$eval(searchInputSelector, (input) => {
                     (input as HTMLInputElement).select();
@@ -1216,7 +1220,7 @@ describe('Electron E2E - OCR journey', () => {
                                     .toLocaleLowerCase() === expectedNormalized,
                         );
                     },
-                    {timeout: 30_000},
+                    { timeout: 30_000 },
                     ACTIVE_HOST,
                     query,
                     normalizedQuery,
@@ -1242,7 +1246,7 @@ describe('Electron E2E - OCR journey', () => {
                         const pageHighlight = document.querySelector<HTMLElement>(`${host} .pdf-search-highlight--current`);
                         return normalizedActive === expectedNormalized && pageHighlight !== null && pageHighlight.checkVisibility();
                     },
-                    {timeout: 15_000},
+                    { timeout: 15_000 },
                     ACTIVE_HOST,
                     normalizedQuery,
                 );
@@ -1265,10 +1269,10 @@ describe('Electron E2E - OCR journey', () => {
                     ).__evbTestApi?.getActiveToolbarSnapshot?.();
                     return toolbar?.canExportDocx === true && !toolbar.isAnySaving && !toolbar.isHistoryBusy;
                 },
-                {timeout: 60_000},
+                { timeout: 60_000 },
             );
-            await activateMenuItemAsUser(page, {accelerator: 'CmdOrCtrl+Shift+E'});
-            await waitForFunctionInPage(page, () => document.body.innerText.includes('DOCX saved'), {timeout: 60_000});
+            await activateMenuItemAsUser(page, { accelerator: 'CmdOrCtrl+Shift+E' });
+            await waitForFunctionInPage(page, () => document.body.innerText.includes('DOCX saved'), { timeout: 60_000 });
             expect(existsSync(docxPath)).toBe(true);
 
             const docxText = stripMarks(extractDocxPlainText(await readDocxDocumentXml(docxPath)));
@@ -1277,7 +1281,7 @@ describe('Electron E2E - OCR journey', () => {
             expect(docxText).toContain('λογος');
             expect(docxText).toContain('Москва');
         } finally {
-            await rm(scratch, {recursive: true, force: true});
+            await rm(scratch, { recursive: true, force: true });
         }
     });
 });

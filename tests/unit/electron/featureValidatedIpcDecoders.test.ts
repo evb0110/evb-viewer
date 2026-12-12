@@ -1,8 +1,8 @@
-import {describe, expect, it, vi} from 'vitest';
-import {PLATFORM_FEATURE_REGISTRY} from '@contracts/platformApiDescriptor';
-import {SYSTEM_PLATFORM_FEATURE} from '@contracts/systemPlatformFeature';
-import type {TAnyDefinedPlatformFeature} from '@contracts/platformFeature';
-import {registerPlatformFeatureHandlers} from '@electron/platform-ipc/validatedIpcRegistrar';
+import { describe, expect, it, vi } from 'vitest';
+import { PLATFORM_FEATURE_REGISTRY } from '@contracts/platformApiDescriptor';
+import { SYSTEM_PLATFORM_FEATURE } from '@contracts/systemPlatformFeature';
+import type { TAnyDefinedPlatformFeature } from '@contracts/platformFeature';
+import { registerPlatformFeatureHandlers } from '@electron/platform-ipc/validatedIpcRegistrar';
 import {
     assertValidatedRegistrarCases,
     createFeatureRegistrarCases,
@@ -10,15 +10,15 @@ import {
     createValidatedRegistrarHarness,
 } from '@tests/unit/electron/helpers/validatedIpcRegistrarHarness';
 
-const mocks = vi.hoisted(() => ({isTrustedIpcInvokeSender: vi.fn(() => true)}));
+const mocks = vi.hoisted(() => ({ isTrustedIpcInvokeSender: vi.fn(() => true) }));
 
 vi.mock('electron', () => ({
     app: {
         isPackaged: false,
         on: vi.fn(),
     },
-    BrowserWindow: {fromWebContents: vi.fn(() => null)},
-    ipcMain: {handle: vi.fn()},
+    BrowserWindow: { fromWebContents: vi.fn(() => null) },
+    ipcMain: { handle: vi.fn() },
 }));
 vi.mock('@electron/platform-ipc/trustedIpcSender', () => mocks);
 
@@ -73,7 +73,7 @@ describe('feature validated IPC decoders', () => {
                 const event = createHarnessEvent(19);
                 await handler(event, ...matchingCase.validArgs);
                 expect(methodSpy).toHaveBeenCalledOnce();
-                const receivedContext = methodSpy.mock.calls[0]?.[0] as {sender: unknown; senderId: number; senderFrame?: unknown};
+                const receivedContext = methodSpy.mock.calls[0]?.[0] as { sender: unknown; senderId: number; senderFrame?: unknown };
                 expect(receivedContext.sender).toBe(event.sender);
                 expect(receivedContext.senderId).toBe(19);
                 expect(receivedContext.senderFrame).toBe(event.senderFrame);
@@ -84,13 +84,13 @@ describe('feature validated IPC decoders', () => {
     it('accepts optional leaseId on system:rendererHeavyWork:release while rejecting malformed ids', () => {
         const decodeArgs = SYSTEM_PLATFORM_FEATURE.ipcCodecs['system:rendererHeavyWork:release'].decodeArgs;
 
-        expect(decodeArgs([{cycleId: 'cycle-abort-1', retainDjvuDecoder: false}])).toEqual([
-            {cycleId: 'cycle-abort-1', retainDjvuDecoder: false},
+        expect(decodeArgs([{ cycleId: 'cycle-abort-1', retainDjvuDecoder: false }])).toEqual([
+            { cycleId: 'cycle-abort-1', retainDjvuDecoder: false },
         ]);
-        expect(decodeArgs([{cycleId: 'cycle-abort-1', leaseId: 'rhw-1-1', retainDjvuDecoder: true}])).toEqual([
-            {cycleId: 'cycle-abort-1', leaseId: 'rhw-1-1', retainDjvuDecoder: true},
+        expect(decodeArgs([{ cycleId: 'cycle-abort-1', leaseId: 'rhw-1-1', retainDjvuDecoder: true }])).toEqual([
+            { cycleId: 'cycle-abort-1', leaseId: 'rhw-1-1', retainDjvuDecoder: true },
         ]);
-        expect(() => decodeArgs([{cycleId: 'cycle-abort-1', leaseId: '', retainDjvuDecoder: false}])).toThrow();
-        expect(() => decodeArgs([{cycleId: '', retainDjvuDecoder: false}])).toThrow();
+        expect(() => decodeArgs([{ cycleId: 'cycle-abort-1', leaseId: '', retainDjvuDecoder: false }])).toThrow();
+        expect(() => decodeArgs([{ cycleId: '', retainDjvuDecoder: false }])).toThrow();
     });
 });

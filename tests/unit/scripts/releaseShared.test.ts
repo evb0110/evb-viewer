@@ -1,11 +1,11 @@
-import {describe, expect, it} from 'vitest';
-import {execFileSync} from 'node:child_process';
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {pathToFileURL} from 'node:url';
-import {join, resolve} from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { join, resolve } from 'node:path';
 
-const {assertVersionNotBehindAncestorRelease, getReleaseMainUpstream, parsePinnedNodeMajor} = await import(
+const { assertVersionNotBehindAncestorRelease, getReleaseMainUpstream, parsePinnedNodeMajor } = await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/release/shared.mjs')).href
 );
 
@@ -17,7 +17,7 @@ describe('release shared helpers', () => {
                 cwd: root,
                 encoding: 'utf8',
             }).trim();
-        const writeVersion = (version: string) => writeFileSync(join(root, 'package.json'), `${JSON.stringify({version})}\n`);
+        const writeVersion = (version: string) => writeFileSync(join(root, 'package.json'), `${JSON.stringify({ version })}\n`);
 
         try {
             git(['init', '-b', 'main']);
@@ -64,10 +64,10 @@ describe('release shared helpers', () => {
                     ...options,
                 }).trim();
             };
-            expect(() => assertVersionNotBehindAncestorRelease('0.1.452', candidateSha, {runCommand})).toThrow(
+            expect(() => assertVersionNotBehindAncestorRelease('0.1.452', candidateSha, { runCommand })).toThrow(
                 new RegExp(`candidate ${candidateSha}.*0\\.1\\.452.*v0\\.1\\.453`, 'u'),
             );
-            expect(() => assertVersionNotBehindAncestorRelease('0.1.453', candidateSha, {runCommand})).not.toThrow();
+            expect(() => assertVersionNotBehindAncestorRelease('0.1.453', candidateSha, { runCommand })).not.toThrow();
         } finally {
             rmSync(root, {
                 force: true,

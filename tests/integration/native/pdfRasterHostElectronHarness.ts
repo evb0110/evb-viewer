@@ -1,9 +1,9 @@
-import {createHash} from 'node:crypto';
-import {existsSync} from 'node:fs';
-import {copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {app, BrowserWindow} from 'electron';
-import {createPdfDerivedView} from '@electron/pdf/pdfDerivedView';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { app, BrowserWindow } from 'electron';
+import { createPdfDerivedView } from '@electron/pdf/pdfDerivedView';
 import {
     estimatePdfRasterPageResources,
     getPdfRasterHostFlightSnapshot,
@@ -15,11 +15,11 @@ import {
     type IPdfRasterPageRequest,
     type TPdfRasterLimitPresetName,
 } from '@electron/pdf/pdfRasterHost';
-import {JobBroker} from '@electron/resources/jobBroker';
-import {countWorkingJobLeases} from '@tests/helpers/countWorkingJobLeases';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {isRecordedProcessRunning, OWN_PROFILE} from '@electron/utils/processIdentity';
-import {parsePnmHeader} from '@ocr-core/ppmRaster';
+import { JobBroker } from '@electron/resources/jobBroker';
+import { countWorkingJobLeases } from '@tests/helpers/countWorkingJobLeases';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { isRecordedProcessRunning, OWN_PROFILE } from '@electron/utils/processIdentity';
+import { parsePnmHeader } from '@ocr-core/ppmRaster';
 
 interface IHarnessRenderSpec {
     id: string;
@@ -92,14 +92,14 @@ async function runHarness() {
         throw new Error('Missing EVB_W05_RASTER_HARNESS_INPUT or EVB_W05_RASTER_HARNESS_OUTPUT');
     }
     const input = JSON.parse(await readFile(inputPath, 'utf8')) as IHarnessInput;
-    await mkdir(input.outputDir, {recursive: true});
+    await mkdir(input.outputDir, { recursive: true });
 
     // Keep an unrelated hidden sibling "viewer" window open on defaultSession throughout
     // to prove the raster host NEVER shares a renderer OS PID with the viewer.
     const siblingWindow = new BrowserWindow({
         show: false,
         focusable: false,
-        webPreferences: {sandbox: true, contextIsolation: true, nodeIntegration: false},
+        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
     });
     await siblingWindow.loadURL('data:text/html,<!doctype html><title>sibling-viewer</title>');
     const siblingPid = siblingWindow.webContents.getOSProcessId();
@@ -119,11 +119,11 @@ async function runHarness() {
             scratchRoot: input.scratchRoot,
             broker,
             ownerId: `harness:${spec.id}`,
-            ...(spec.limitPreset === undefined ? {} : {limitPreset: spec.limitPreset}),
-            ...(spec.complexity === undefined ? {} : {complexity: spec.complexity}),
+            ...(spec.limitPreset === undefined ? {} : { limitPreset: spec.limitPreset }),
+            ...(spec.complexity === undefined ? {} : { complexity: spec.complexity }),
             limits: {
-                ...(spec.maxTilePx === undefined ? {} : {maxTilePx: spec.maxTilePx}),
-                ...(spec.maxRangeReadBytes === undefined ? {} : {maxRangeReadBytes: spec.maxRangeReadBytes}),
+                ...(spec.maxTilePx === undefined ? {} : { maxTilePx: spec.maxTilePx }),
+                ...(spec.maxRangeReadBytes === undefined ? {} : { maxRangeReadBytes: spec.maxRangeReadBytes }),
             },
             pages: spec.pages,
         });
@@ -162,7 +162,7 @@ async function runHarness() {
                     bytes: page.bytes,
                     headerBytes: page.headerBytes,
                     sha256,
-                    ...(savedPath === undefined ? {} : {savedPath}),
+                    ...(savedPath === undefined ? {} : { savedPath }),
                     renderDurationMs: page.renderDurationMs,
                     downloadDurationMs: page.downloadDurationMs,
                     verifyDurationMs: page.verifyDurationMs,
@@ -190,7 +190,7 @@ async function runHarness() {
         if (mode === 'ocg-and-probe') {
             // Run OCG matrix 2-way concurrently against the 2-slot broker to keep the slice well under 10s.
             const pending = [...input.renders];
-            const workers = Array.from({length: Math.min(2, pending.length)}, async () => {
+            const workers = Array.from({ length: Math.min(2, pending.length) }, async () => {
                 while (pending.length > 0) {
                     const next = pending.shift();
                     if (!next) {
@@ -217,11 +217,11 @@ async function runHarness() {
                 scratchRoot: input.scratchRoot,
                 broker,
                 ownerId: 'harness:large-range',
-                limits: {maxRangeReadBytes: 256 * 1024},
+                limits: { maxRangeReadBytes: 256 * 1024 },
                 pages: [
                     {
                         page: 1,
-                        box: {xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 100},
+                        box: { xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 100 },
                         rotation: 0,
                         userUnit: 1,
                         dpi: 72,
@@ -264,7 +264,7 @@ async function runHarness() {
                     broker,
                     ownerId: 'harness:cancel-open',
                     signal: controller.signal,
-                    onRendererReady: ({rendererPid, rendererStartTime}) => {
+                    onRendererReady: ({ rendererPid, rendererStartTime }) => {
                         capturedPid = rendererPid;
                         capturedStartTime = rendererStartTime;
                         controller.abort(new DOMException('Cancel during open', 'AbortError'));
@@ -273,7 +273,7 @@ async function runHarness() {
             } catch (error) {
                 rejectedCode =
                     error instanceof Error && 'code' in error
-                        ? String((error as {code?: unknown}).code)
+                        ? String((error as { code?: unknown }).code)
                         : error instanceof Error
                           ? error.name
                           : 'UNKNOWN';
@@ -296,11 +296,11 @@ async function runHarness() {
                 scratchRoot: input.scratchRoot,
                 broker,
                 ownerId: 'harness:cancel-render',
-                limits: {maxTilePx: 64},
+                limits: { maxTilePx: 64 },
             });
             const renderPromise = job.renderPage({
                 page: 1,
-                box: {xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792},
+                box: { xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792 },
                 rotation: 0,
                 userUnit: 1,
                 dpi: 200,
@@ -320,7 +320,7 @@ async function runHarness() {
             const terminationProvenBeforeClose = job.getMetrics().terminationProven === true;
             const stillAliveBeforeClose = await isRecordedProcessRunning(job.rendererPid, job.rendererStartTime, OWN_PROFILE);
             const brokerActiveBeforeClose = countWorkingJobLeases(broker.getSnapshot());
-            const closeResult = await job.close({keepStagedOutputs: false, reason: 'Cancel during render test'});
+            const closeResult = await job.close({ keepStagedOutputs: false, reason: 'Cancel during render test' });
             const stillAlive = await isRecordedProcessRunning(job.rendererPid, job.rendererStartTime, OWN_PROFILE);
             lifecycle.cancelDuringRender = {
                 rejectedName,
@@ -342,7 +342,7 @@ async function runHarness() {
                 scratchRoot: input.scratchRoot,
                 broker,
                 ownerId: 'harness:cancel-download',
-                limits: {maxTilePx: 256},
+                limits: { maxTilePx: 256 },
                 onPageTileWritten: () => {
                     if (!willDownloadObserved) {
                         willDownloadObserved = true;
@@ -354,7 +354,7 @@ async function runHarness() {
             try {
                 await job.renderPage({
                     page: 1,
-                    box: {xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792},
+                    box: { xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792 },
                     rotation: 0,
                     userUnit: 1,
                     dpi: 150,
@@ -366,7 +366,7 @@ async function runHarness() {
             } catch (error) {
                 rejectedName = error instanceof Error ? error.name : String(error);
             }
-            const closeResult = await job.close({keepStagedOutputs: false, reason: 'Cancel during download test'});
+            const closeResult = await job.close({ keepStagedOutputs: false, reason: 'Cancel during download test' });
             const stillAlive = await isRecordedProcessRunning(job.rendererPid, job.rendererStartTime, OWN_PROFILE);
             lifecycle.cancelDuringDownload = {
                 willDownloadObserved,
@@ -385,14 +385,14 @@ async function runHarness() {
                 scratchRoot: input.scratchRoot,
                 broker,
                 ownerId: 'harness:crash',
-                limits: {maxTilePx: 64},
-                onRendererReady: ({webContents}) => {
+                limits: { maxTilePx: 64 },
+                onRendererReady: ({ webContents }) => {
                     targetWebContents = webContents;
                 },
             });
             const renderPromise = job.renderPage({
                 page: 1,
-                box: {xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792},
+                box: { xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792 },
                 rotation: 0,
                 userUnit: 1,
                 dpi: 200,
@@ -410,9 +410,9 @@ async function runHarness() {
                 await renderPromise;
             } catch (error) {
                 rejectedCode =
-                    error instanceof Error && 'code' in error ? String((error as {code?: unknown}).code) : String(error);
+                    error instanceof Error && 'code' in error ? String((error as { code?: unknown }).code) : String(error);
             }
-            const closeResult = await job.close({keepStagedOutputs: false, reason: 'Crash cleanup'});
+            const closeResult = await job.close({ keepStagedOutputs: false, reason: 'Crash cleanup' });
             const stillAlive = await isRecordedProcessRunning(job.rendererPid, job.rendererStartTime, OWN_PROFILE);
             lifecycle.rendererCrash = {
                 rejectedCode,
@@ -440,7 +440,7 @@ async function runHarness() {
             try {
                 await job.renderPage({
                     page: 1,
-                    box: {xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792},
+                    box: { xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792 },
                     rotation: 0,
                     userUnit: 1,
                     dpi: 72,
@@ -450,11 +450,11 @@ async function runHarness() {
                 });
             } catch (error) {
                 rejectedCode =
-                    error instanceof Error && 'code' in error ? String((error as {code?: unknown}).code) : String(error);
+                    error instanceof Error && 'code' in error ? String((error as { code?: unknown }).code) : String(error);
             }
-            const closeResult = await job.close({keepStagedOutputs: false, reason: 'Source replaced cleanup'});
+            const closeResult = await job.close({ keepStagedOutputs: false, reason: 'Source replaced cleanup' });
             const stillAlive = await isRecordedProcessRunning(job.rendererPid, job.rendererStartTime, OWN_PROFILE);
-            await rm(swapDir, {recursive: true, force: true});
+            await rm(swapDir, { recursive: true, force: true });
             lifecycle.sourceReplacement = {
                 rejectedCode,
                 terminationProven: closeResult.terminationProven,
@@ -488,14 +488,14 @@ async function runHarness() {
             const stagedDirBeforeClose = job.stagedDir;
             let unprovenDetail: string | undefined;
             try {
-                await job.close({keepStagedOutputs: false, reason: 'Unproven test'});
+                await job.close({ keepStagedOutputs: false, reason: 'Unproven test' });
             } catch (error) {
                 unprovenDetail = getUnprovenNativeTerminationDetail(error);
             }
             const scratchKept = existsSync(stagedDirBeforeClose);
             const brokerActiveRetained = unprovenBroker.getSnapshot().active;
             // Clean up retained test scratch dir manually after assertion.
-            await rm(join(stagedDirBeforeClose, '..'), {recursive: true, force: true}).catch(() => undefined);
+            await rm(join(stagedDirBeforeClose, '..'), { recursive: true, force: true }).catch(() => undefined);
             lifecycle.unprovenTermination = {
                 hasUnprovenDetail: typeof unprovenDetail === 'string' && unprovenDetail.length > 0,
                 scratchKept,
@@ -534,7 +534,7 @@ async function runHarness() {
                         pages: [
                             {
                                 page: 1,
-                                box: {xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792},
+                                box: { xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792 },
                                 rotation: 0,
                                 userUnit: 1,
                                 dpi: 72,
@@ -568,7 +568,7 @@ async function runHarness() {
             try {
                 await job.renderPage({
                     page: 4,
-                    box: {xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 80},
+                    box: { xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 80 },
                     rotation: 0,
                     userUnit: 1,
                     dpi: 72,
@@ -578,9 +578,9 @@ async function runHarness() {
                 });
             } catch (error) {
                 rejectedCode =
-                    error instanceof Error && 'code' in error ? String((error as {code?: unknown}).code) : String(error);
+                    error instanceof Error && 'code' in error ? String((error as { code?: unknown }).code) : String(error);
             }
-            const closeResult = await job.close({keepStagedOutputs: false, reason: 'UserUnit mismatch cleanup'});
+            const closeResult = await job.close({ keepStagedOutputs: false, reason: 'UserUnit mismatch cleanup' });
             const stillAlive = await isRecordedProcessRunning(job.rendererPid, job.rendererStartTime, OWN_PROFILE);
             lifecycle.userUnitMismatch = {
                 rejectedCode,
@@ -605,16 +605,16 @@ async function runHarness() {
             try {
                 const probed = [];
                 for (const page of [1, 2, 3, 4]) {
-                    probed.push(await job.probePage!({page}));
+                    probed.push(await job.probePage!({ page }));
                 }
-                const closeResult = await job.close({keepStagedOutputs: false, reason: 'Probe complete'});
+                const closeResult = await job.close({ keepStagedOutputs: false, reason: 'Probe complete' });
                 p205.probeGeometry = {
                     pages: probed,
                     terminationProven: closeResult.terminationProven,
                     stillAlive: await isRecordedProcessRunning(job.rendererPid, job.rendererStartTime, OWN_PROFILE),
                 };
             } finally {
-                await job.close({keepStagedOutputs: false}).catch(() => undefined);
+                await job.close({ keepStagedOutputs: false }).catch(() => undefined);
             }
         }
 
@@ -631,15 +631,15 @@ async function runHarness() {
                 try {
                     await job.renderPage({
                         page: 1,
-                        box: {xPoints: 0, yPoints: 0, widthPoints, heightPoints},
+                        box: { xPoints: 0, yPoints: 0, widthPoints, heightPoints },
                         rotation: 0,
                         userUnit: 1,
                         dpi: 72,
                     });
                 } catch (error) {
-                    code = error instanceof Error && 'code' in error ? String((error as {code?: unknown}).code) : String(error);
+                    code = error instanceof Error && 'code' in error ? String((error as { code?: unknown }).code) : String(error);
                 } finally {
-                    await job.close({keepStagedOutputs: false});
+                    await job.close({ keepStagedOutputs: false });
                 }
                 return code;
             };
@@ -651,7 +651,7 @@ async function runHarness() {
 
         // 10c. complex49.pdf (JPX 2048x2048 + luminosity soft-mask group 7,000^2): estimate >= 460 MiB, admitted alone, working set continuously sampled < estimate, proven exit!
         if (mode === 'complex49') {
-            const complexLimits = resolvePdfRasterOpenLimits({maxPixels: 80_000_000, maxDimensionPx: 40_000});
+            const complexLimits = resolvePdfRasterOpenLimits({ maxPixels: 80_000_000, maxDimensionPx: 40_000 });
             const complexMeta: IPdfRasterPageComplexity = {
                 pagePixels: 7000 * 7000,
                 hasTransparencyGroup: true,
@@ -694,7 +694,7 @@ async function runHarness() {
                 const complexRenderPromise = complexJob
                     .renderPage({
                         page: 1,
-                        box: {xPoints: 0, yPoints: 0, widthPoints: 7000, heightPoints: 7000},
+                        box: { xPoints: 0, yPoints: 0, widthPoints: 7000, heightPoints: 7000 },
                         rotation: 0,
                         userUnit: 1,
                         dpi: 72,
@@ -721,7 +721,7 @@ async function runHarness() {
                 const siblingRenderPromise = siblingJob
                     .renderPage({
                         page: 1,
-                        box: {xPoints: 0, yPoints: 0, widthPoints: 10, heightPoints: 10},
+                        box: { xPoints: 0, yPoints: 0, widthPoints: 10, heightPoints: 10 },
                         rotation: 0,
                         userUnit: 1,
                         dpi: 72,
@@ -736,8 +736,8 @@ async function runHarness() {
                     });
 
                 const [page] = await Promise.all([complexRenderPromise, siblingRenderPromise]);
-                const complexClose = await complexJob.close({keepStagedOutputs: false, reason: 'complex49 complete'});
-                await siblingJob.close({keepStagedOutputs: false, reason: 'sibling complete'});
+                const complexClose = await complexJob.close({ keepStagedOutputs: false, reason: 'complex49 complete' });
+                await siblingJob.close({ keepStagedOutputs: false, reason: 'sibling complete' });
                 const complexMetrics = complexJob.getMetrics();
                 const workingSetSamples = complexMetrics.rendererWorkingSetSamples ?? 0;
                 const peakKb = complexMetrics.peakRendererWorkingSetKb;
@@ -763,8 +763,8 @@ async function runHarness() {
                     brokerActiveAfter: countWorkingJobLeases(complexBroker.getSnapshot()),
                 };
             } finally {
-                await complexJob.close({keepStagedOutputs: false}).catch(() => undefined);
-                await siblingJob.close({keepStagedOutputs: false}).catch(() => undefined);
+                await complexJob.close({ keepStagedOutputs: false }).catch(() => undefined);
+                await siblingJob.close({ keepStagedOutputs: false }).catch(() => undefined);
             }
         }
 
@@ -794,7 +794,7 @@ async function runHarness() {
                     pages: [
                         {
                             page: 1,
-                            box: {xPoints: 0, yPoints: 0, widthPoints: 96, heightPoints: 80},
+                            box: { xPoints: 0, yPoints: 0, widthPoints: 96, heightPoints: 80 },
                             rotation: 0,
                             userUnit: 1,
                             dpi: 72,
@@ -804,11 +804,11 @@ async function runHarness() {
                         },
                         {
                             page: 1,
-                            box: {xPoints: 0, yPoints: 0, widthPoints: 96, heightPoints: 80},
+                            box: { xPoints: 0, yPoints: 0, widthPoints: 96, heightPoints: 80 },
                             rotation: 0,
                             userUnit: 1,
                             dpi: 72,
-                            region: {x: 2, y: 4, width: 30, height: 40},
+                            region: { x: 2, y: 4, width: 30, height: 40 },
                             intent: 'display',
                             annotations: 'disable',
                             channels: 3,
@@ -848,7 +848,7 @@ async function runHarness() {
                     pages: [
                         {
                             page: 1,
-                            box: {xPoints: 0, yPoints: 0, widthPoints: 96, heightPoints: 80},
+                            box: { xPoints: 0, yPoints: 0, widthPoints: 96, heightPoints: 80 },
                             rotation: 0,
                             userUnit: 1,
                             dpi: 72,
@@ -890,20 +890,20 @@ async function runHarness() {
                     await rename(replacementCrop, mutableCrop);
                     await job.renderPage({
                         page: 1,
-                        box: {xPoints: 0, yPoints: 0, widthPoints: 96, heightPoints: 80},
+                        box: { xPoints: 0, yPoints: 0, widthPoints: 96, heightPoints: 80 },
                         rotation: 0,
                         userUnit: 1,
                         dpi: 72,
                     });
                 } catch (error) {
                     sourceReplacedCode =
-                        error instanceof Error && 'code' in error ? String((error as {code?: unknown}).code) : String(error);
+                        error instanceof Error && 'code' in error ? String((error as { code?: unknown }).code) : String(error);
                 } finally {
-                    await job.close({keepStagedOutputs: false});
+                    await job.close({ keepStagedOutputs: false });
                 }
             } finally {
                 await swapView.dispose();
-                await rm(swapDir, {recursive: true, force: true});
+                await rm(swapDir, { recursive: true, force: true });
             }
 
             // Cancel mid-render on derived view (PROVEN exit, standalone openPdfRasterJob({derivedView})) -> stage is deleted!
@@ -924,12 +924,12 @@ async function runHarness() {
                     scratchRoot: input.scratchRoot,
                     broker,
                     ownerId: 'harness:p205-cancel-proven',
-                    limits: {maxTilePx: 64},
+                    limits: { maxTilePx: 64 },
                 });
                 try {
                     const renderPromise = job.renderPage({
                         page: 1,
-                        box: {xPoints: 0, yPoints: 0, widthPoints: 96, heightPoints: 80},
+                        box: { xPoints: 0, yPoints: 0, widthPoints: 96, heightPoints: 80 },
                         rotation: 0,
                         userUnit: 1,
                         dpi: 600,
@@ -937,7 +937,7 @@ async function runHarness() {
                     });
                     setTimeout(() => controller.abort(new DOMException('Cancel derived render', 'AbortError')), 15);
                     await renderPromise.catch(() => undefined);
-                    await job.close({keepStagedOutputs: false}).catch(() => undefined);
+                    await job.close({ keepStagedOutputs: false }).catch(() => undefined);
                     cancelMidRenderProvenStillAlive = await isRecordedProcessRunning(
                         job.rendererPid,
                         job.rendererStartTime,
@@ -974,7 +974,7 @@ async function runHarness() {
                         scratchRoot: input.scratchRoot,
                         broker: unprovenBroker,
                         ownerId: 'harness:p205-cancel-unproven',
-                        limits: {maxTilePx: 64},
+                        limits: { maxTilePx: 64 },
                         graceExitMs: 20,
                         sigtermWaitMs: 20,
                         sigkillWaitMs: 20,
@@ -985,7 +985,7 @@ async function runHarness() {
                     });
                     const renderPromise = job.renderPage({
                         page: 1,
-                        box: {xPoints: 0, yPoints: 0, widthPoints: 96, heightPoints: 80},
+                        box: { xPoints: 0, yPoints: 0, widthPoints: 96, heightPoints: 80 },
                         rotation: 0,
                         userUnit: 1,
                         dpi: 600,
@@ -993,7 +993,7 @@ async function runHarness() {
                     });
                     setTimeout(() => controller.abort(new DOMException('Cancel derived unproven', 'AbortError')), 15);
                     await renderPromise.catch(() => undefined);
-                    await job.close({keepStagedOutputs: false}).catch(() => undefined);
+                    await job.close({ keepStagedOutputs: false }).catch(() => undefined);
                 } finally {
                     try {
                         await unprovenView.dispose();
@@ -1003,7 +1003,7 @@ async function runHarness() {
                 }
                 cancelMidRenderUnprovenKept = existsSync(unprovenView.stageDir);
                 // Clean up test scratch manually after assertion.
-                await rm(unprovenView.stageDir, {recursive: true, force: true}).catch(() => undefined);
+                await rm(unprovenView.stageDir, { recursive: true, force: true }).catch(() => undefined);
             }
 
             p205.derivedViewCrop = {

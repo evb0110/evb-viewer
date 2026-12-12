@@ -1,20 +1,20 @@
-import type {TTranslateFn} from '@i18n-app';
+import type { TTranslateFn } from '@i18n-app';
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     createDocumentPageSourcePresentation,
     type IDocumentPageSourceVisualState,
 } from '@app/modules/document-viewer/page-source-renderer/documentPageSourcePresentation';
-import type {IDocumentPageSource, IDocumentRenderLease} from '@app/modules/document-viewer/public';
+import type { IDocumentPageSource, IDocumentRenderLease } from '@app/modules/document-viewer/public';
 import type {
     IDocumentPageRenderAttempt,
     IDocumentViewerRenderSession,
 } from '@app/modules/document-viewer/runtime/createDocumentViewerRenderCoordinator';
-import {SerializableError} from '@contracts/serializableError';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {createDocumentPageSlotRegistry} from '@app/modules/document-viewer/page-slots/createDocumentPageSlotRegistry';
-import {createDocumentPageSourceOpenJob} from '@app/modules/document-viewer/page-source-renderer/documentPageSourceFeaturePackState';
+import { SerializableError } from '@contracts/serializableError';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { createDocumentPageSlotRegistry } from '@app/modules/document-viewer/page-slots/createDocumentPageSlotRegistry';
+import { createDocumentPageSourceOpenJob } from '@app/modules/document-viewer/page-source-renderer/documentPageSourceFeaturePackState';
 
 function createCurrentTargetEvent(target: EventTarget): Event {
     const event = new Event('load');
@@ -29,8 +29,8 @@ function createPresentationHarness() {
     const documentRef = requireDocumentRef('/documents/scan.djvu');
     const viewport = document.createElement('div');
     Object.defineProperties(viewport, {
-        clientHeight: {value: 600},
-        clientWidth: {value: 800},
+        clientHeight: { value: 600 },
+        clientWidth: { value: 800 },
     });
     const page = document.createElement('section');
     page.dataset.testid = 'document-page-source-page';
@@ -41,8 +41,8 @@ function createPresentationHarness() {
     image.dataset.openSurfaceGeneration = '';
     image.dataset.pageRenderGeneration = '1';
     Object.defineProperties(image, {
-        complete: {value: true},
-        naturalWidth: {value: 100},
+        complete: { value: true },
+        naturalWidth: { value: 100 },
     });
     page.append(image);
     viewport.append(page);
@@ -335,9 +335,9 @@ describe('document page-source presentation lifecycle', () => {
         const harness = createPresentationHarness();
         harness.presentation.beginSourceGeneration();
         vi.mocked(harness.source.renderPage).mockImplementation(
-            ({signal}) =>
+            ({ signal }) =>
                 new Promise((_resolve, reject) => {
-                    signal.addEventListener('abort', () => reject(new Error('DjVu conversion canceled')), {once: true});
+                    signal.addEventListener('abort', () => reject(new Error('DjVu conversion canceled')), { once: true });
                 }),
         );
 

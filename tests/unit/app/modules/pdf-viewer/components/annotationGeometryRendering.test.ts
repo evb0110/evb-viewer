@@ -1,25 +1,25 @@
 // @vitest-environment happy-dom
-import {describe, expect, it, onTestFinished, vi} from 'vitest';
-import {computed, createApp as createVueApp, effectScope, defineComponent, h, nextTick, provide, ref, shallowRef} from 'vue';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { computed, createApp as createVueApp, effectScope, defineComponent, h, nextTick, provide, ref, shallowRef } from 'vue';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
 import {
     annotationEditorSurfaceKey,
     usePdfAnnotationEditorSurface,
 } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import {useAnnotationStoreSnapshot} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
+import { useAnnotationStoreSnapshot } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
 import PdfAnnotationEditorLayer from '@app/modules/pdf-viewer/components/PdfAnnotationEditorLayer.vue';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import type {TAnnotationTool} from '@app/types/annotations';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import type { TAnnotationTool } from '@app/types/annotations';
 
 function createApp(...args: Parameters<typeof createVueApp>) {
     const app = createVueApp(...args);
-    app.component('UIcon', {render: () => h('span')});
+    app.component('UIcon', { render: () => h('span') });
     app.component(
         'AppTooltip',
         defineComponent({
             inheritAttrs: false,
             setup:
-                (_props, {slots}) =>
+                (_props, { slots }) =>
                 () =>
                     slots.default?.(),
         }),
@@ -49,7 +49,7 @@ async function mountLayer(tool: TAnnotationTool = 'select', viewRotation: 0 | 90
     const app = createApp({
         setup() {
             provide(annotationEditorSurfaceKey, surface);
-            return () => h(PdfAnnotationEditorLayer, {pageIndex: 0});
+            return () => h(PdfAnnotationEditorLayer, { pageIndex: 0 });
         },
     });
     app.mount(host);
@@ -90,7 +90,7 @@ describe('annotation geometry rendering', () => {
         harness.pointer(harness.layer, 'pointermove', 450, 300);
         harness.pointer(harness.layer, 'pointerup', 450, 300);
         const entity = harness.surface.getEntitiesForPage(0)[0];
-        expect(entity).toMatchObject({kind: 'shape'});
+        expect(entity).toMatchObject({ kind: 'shape' });
         if (entity?.kind !== 'shape') {
             throw new Error('shape missing');
         }
@@ -111,7 +111,7 @@ describe('annotation geometry rendering', () => {
                 width: 0.1,
                 height: 0.1,
             },
-            {text: 'one'},
+            { text: 'one' },
         );
         const last = harness.surface.createTextBoxAt(
             0,
@@ -121,7 +121,7 @@ describe('annotation geometry rendering', () => {
                 width: 0.1,
                 height: 0.1,
             },
-            {text: 'two'},
+            { text: 'two' },
         );
         harness.surface.select([first.identity.id, last.identity.id]);
         await nextTick();

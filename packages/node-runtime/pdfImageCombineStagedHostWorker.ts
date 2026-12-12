@@ -1,5 +1,5 @@
 import * as fs from 'node:fs';
-import {parentPort, workerData} from 'node:worker_threads';
+import { parentPort, workerData } from 'node:worker_threads';
 import {
     canonicalPathBestEffort,
     fileHostInputs,
@@ -11,9 +11,9 @@ import {
     PdfImageCombineHostNativeError,
     readHostErrorEnvelope,
 } from './pdfImageCombineHostBindings';
-import type {IStagedHostWorkerData, TStagedHostWorkerMessage} from './pdfImageCombineWorkerProtocol';
-import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
-import {createImageCombineHostBinder} from '@contracts/pdfImageCombineHostImports';
+import type { IStagedHostWorkerData, TStagedHostWorkerMessage } from './pdfImageCombineWorkerProtocol';
+import { getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
+import { createImageCombineHostBinder } from '@contracts/pdfImageCombineHostImports';
 
 const port = parentPort;
 if (!port) {
@@ -60,7 +60,7 @@ try {
             inspectOutputIdentityNonBlocking(outputPath);
         }
         stagedFd = fs.openSync(stagedOutputPath, fs.constants.O_RDWR);
-        const stStaged = fs.fstatSync(stagedFd, {bigint: true});
+        const stStaged = fs.fstatSync(stagedFd, { bigint: true });
         if (!stStaged.isFile()) {
             throw new PdfImageCombineHostNativeError('native-failure', 'Staged output is not a regular file: ' + stagedOutputPath);
         }
@@ -75,7 +75,7 @@ try {
         if (!matchesParent) {
             throw new PdfImageCombineHostNativeError('native-failure', 'Staged output identity changed before write: ' + stagedOutputPath);
         }
-        stagedIdentity = {dev: stStaged.dev, ino: stStaged.ino, canon: actualCanon};
+        stagedIdentity = { dev: stStaged.dev, ino: stStaged.ino, canon: actualCanon };
     }
 
     const ex = instantiateImageCombineHost(wasmModule, host.imports);
@@ -90,10 +90,10 @@ try {
     const sink = stagedFd === null ? undefined : fileHostSink(stagedFd);
     try {
         getCheckedWasmMemoryView(memory, ptr, reqBytes.byteLength, 'image-combine host allocation').set(reqBytes);
-        const {value: rc} = host.run(
+        const { value: rc } = host.run(
             memory,
             {
-                inputs: fileHostInputs({sourcePaths, maxOpenInputFds, preflightMaxInputBytes, outputPath, stagedIdentity}),
+                inputs: fileHostInputs({ sourcePaths, maxOpenInputFds, preflightMaxInputBytes, outputPath, stagedIdentity }),
                 sink,
                 isCancelled,
                 observe: checkMemory,
@@ -112,11 +112,11 @@ try {
         );
         checkMemory();
         if (rc !== 0) {
-            terminalMessage = {type: 'error', envelope: readHostErrorEnvelope(ex, rc), cancelled: isCancelled()};
+            terminalMessage = { type: 'error', envelope: readHostErrorEnvelope(ex, rc), cancelled: isCancelled() };
         } else if (isCancelled()) {
             terminalMessage = {
                 type: 'error',
-                envelope: {code: 'io', message: 'PDF image combine was cancelled'},
+                envelope: { code: 'io', message: 'PDF image combine was cancelled' },
                 cancelled: true,
             };
         } else {

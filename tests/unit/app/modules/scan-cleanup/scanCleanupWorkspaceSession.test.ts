@@ -1,27 +1,27 @@
 // @vitest-environment happy-dom
-import {projectScanCleanupDetectionStateForRenderer} from '@contracts/scan-cleanup/projectScanCleanupDetectionStateForRenderer';
+import { projectScanCleanupDetectionStateForRenderer } from '@contracts/scan-cleanup/projectScanCleanupDetectionStateForRenderer';
 
-import {FULL_SCAN_CLEANUP_SUPPORT} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import { FULL_SCAN_CLEANUP_SUPPORT } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, beforeEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref} from 'vue';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {TJobId} from '@contracts/shared';
-import {requireJobId} from '@contracts/shared';
-import {requireEpochMs} from '@contracts/timestamps';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, ref } from 'vue';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { TJobId } from '@contracts/shared';
+import { requireJobId } from '@contracts/shared';
+import { requireEpochMs } from '@contracts/timestamps';
 import * as platform from '@app/utils/platform';
-import {createDefaultScanCleanupSettingsFile} from '@contracts/scan-cleanup/scanCleanupSettings';
-import {createScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { createDefaultScanCleanupSettingsFile } from '@contracts/scan-cleanup/scanCleanupSettings';
+import { createScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {
     createScanCleanupDetectionSignature,
     createScanCleanupMatchedSizeSignature,
     createScanCleanupPlacementAnchorCalibrationSignature,
 } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
-import {toPlainScanCleanupOptions} from '@contracts/scan-cleanup/scanCleanupSettings';
-import type {IScanCleanupMatchedSizeReview} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { toPlainScanCleanupOptions } from '@contracts/scan-cleanup/scanCleanupSettings';
+import type { IScanCleanupMatchedSizeReview } from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import type {
     IScanCleanupCapability,
     IScanCleanupOptions,
@@ -34,8 +34,8 @@ import type {
     TScanCleanupJobState,
     TScanCleanupPageOutputMapping,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {useScanCleanupWorkspaceSession} from '@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession';
-import {createScanCleanupPreviewCacheKey} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewSession';
+import { useScanCleanupWorkspaceSession } from '@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession';
+import { createScanCleanupPreviewCacheKey } from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewSession';
 import {
     scanCleanupAutoDetectionCanceledDocuments,
     scanCleanupDetectionSessionCache,
@@ -50,15 +50,15 @@ import {
     scanCleanupRun,
     setScanCleanupRunError,
 } from '@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator';
-import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';
-import type {TScanCleanupJobClosure} from '@contracts/scan-cleanup/ipc';
+import { encodeSerializableErrorEnvelope } from '@contracts/serializableError';
+import type { TScanCleanupJobClosure } from '@contracts/scan-cleanup/ipc';
 
-const capability = vi.hoisted(() => ({value: null as IScanCleanupCapability | null}));
-vi.mock('@app/utils/getScanCleanupCapability', () => ({getScanCleanupCapability: () => capability.value}));
+const capability = vi.hoisted(() => ({ value: null as IScanCleanupCapability | null }));
+vi.mock('@app/utils/getScanCleanupCapability', () => ({ getScanCleanupCapability: () => capability.value }));
 vi.mock('@app/composables/useTypedI18n', async (importOriginal_1) => ({
     ...(await importOriginal_1<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
-        locale: {value: 'en'},
+        locale: { value: 'en' },
         t: (key: string, values?: Record<string, unknown>) => {
             if (key === 'scanCleanup.detectAll.preAnalyzing') {
                 return 'Pre-analyzing pages';
@@ -146,7 +146,7 @@ function detectionState(jobId: string, status: 'queued' | 'completed' | 'cancele
     const results =
         status === 'queued'
             ? []
-            : Array.from({length: totalPages}, (_, index) => ({
+            : Array.from({ length: totalPages }, (_, index) => ({
                   pageNumber: requirePageNumber(index + 1),
                   classification: 'single-uncut-page' as const,
                   confidence: 0.9,
@@ -216,7 +216,7 @@ function placementAnchorCalibration(
 ): IScanCleanupPlacementAnchorCalibration {
     return {
         summary: placementAnchorSummary(anchorY, options),
-        placementAnchors: {full: {yNormalized: anchorY}},
+        placementAnchors: { full: { yNormalized: anchorY } },
     };
 }
 
@@ -314,12 +314,12 @@ function mountSession(
                     active: overrides.active ?? (() => true),
                     sourcePath: overrides.sourcePath ?? (() => requireDocumentRef(`/docs/${documentKey}.pdf`)),
                     documentKey: overrides.documentKey ?? (() => documentKey),
-                    ...(overrides.documentRevision === undefined ? {} : {documentRevision: overrides.documentRevision}),
-                    ...(overrides.sourceSha256 === undefined ? {} : {sourceSha256: overrides.sourceSha256}),
+                    ...(overrides.documentRevision === undefined ? {} : { documentRevision: overrides.documentRevision }),
+                    ...(overrides.sourceSha256 === undefined ? {} : { sourceSha256: overrides.sourceSha256 }),
                     currentPage: overrides.currentPage ?? (() => 1),
                     totalPages: overrides.totalPages ?? (() => 3),
-                    ...(overrides.initialPreviewPage === undefined ? {} : {initialPreviewPage: overrides.initialPreviewPage}),
-                    ...(overrides.pageMapping === undefined ? {} : {pageMapping: overrides.pageMapping}),
+                    ...(overrides.initialPreviewPage === undefined ? {} : { initialPreviewPage: overrides.initialPreviewPage }),
+                    ...(overrides.pageMapping === undefined ? {} : { pageMapping: overrides.pageMapping }),
                 });
                 return () => h('div');
             },
@@ -450,7 +450,7 @@ describe('scan cleanup workspace session detection guidance', () => {
             updateSettings: vi.fn(async () => stored),
         };
         vi.mocked(harness.value.preview).mockImplementation(async (request) => previewResult(request.pageNumber, 'single-uncut-page'));
-        const mounted = mountSession('coherent-settings', {sourceSha256: () => sourceSha256});
+        const mounted = mountSession('coherent-settings', { sourceSha256: () => sourceSha256 });
         onTestFinished(() => mounted.unmount());
         mounted.session.settings.setMarginsLinked(false);
         mounted.session.settings.updateMargin('topMm', 18);
@@ -514,7 +514,7 @@ describe('scan cleanup workspace session detection guidance', () => {
             getSettings: vi.fn(() => read.promise),
             updateSettings: vi.fn(async () => stored),
         };
-        const mounted = mountSession('wait-for-saved-settings', {sourceSha256: () => sourceSha256});
+        const mounted = mountSession('wait-for-saved-settings', { sourceSha256: () => sourceSha256 });
         onTestFinished(() => mounted.unmount());
 
         await nextTick();
@@ -600,7 +600,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         await vi.waitFor(() => expect(mounted.session.detection.terminalStatus.value).toBe('completed'));
         expect(scanCleanupDetectionSessionCache.size).toBe(0);
 
-        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         try {
             active.value = false;
             await nextTick();
@@ -618,7 +618,7 @@ describe('scan cleanup workspace session detection guidance', () => {
     it('refreshes stale xlarge evidence once and retries cleanup with the new store', async () => {
         const harness = capabilityHarness();
         capability.value = harness.value;
-        const mounted = mountSession(`refresh-detection-store-${Date.now()}`, {totalPages: () => 20_001});
+        const mounted = mountSession(`refresh-detection-store-${Date.now()}`, { totalPages: () => 20_001 });
         onTestFinished(() => mounted.unmount());
         mounted.session.settings.values.pageAlignment = 'top-center';
         await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
@@ -680,15 +680,21 @@ describe('scan cleanup workspace session detection guidance', () => {
 
         expect(harness.value.detectAll).toHaveBeenCalledTimes(2);
         expect(harness.value.start).toHaveBeenCalledTimes(2);
-        expect(harness.value.start).toHaveBeenNthCalledWith(1, expect.objectContaining({detectionResultStoreId: 'stale-detection-store'}));
-        expect(harness.value.start).toHaveBeenNthCalledWith(2, expect.objectContaining({detectionResultStoreId: 'fresh-detection-store'}));
+        expect(harness.value.start).toHaveBeenNthCalledWith(
+            1,
+            expect.objectContaining({ detectionResultStoreId: 'stale-detection-store' }),
+        );
+        expect(harness.value.start).toHaveBeenNthCalledWith(
+            2,
+            expect.objectContaining({ detectionResultStoreId: 'fresh-detection-store' }),
+        );
         expect(mounted.session.run.error.value).toBe('');
     });
 
     it('bounds xlarge page evidence and refuses full-document ink placement above the IPC capacity', async () => {
         const harness = capabilityHarness();
         capability.value = harness.value;
-        const mounted = mountSession(`ink-capacity-${Date.now()}`, {totalPages: () => 20_001});
+        const mounted = mountSession(`ink-capacity-${Date.now()}`, { totalPages: () => 20_001 });
         mounted.session.settings.values.pageAlignment = 'ink';
         await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
 
@@ -697,7 +703,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         state.progress.completedUnits = 20_001;
         state.resultCount = 20_001;
         state.detectionResultStoreId = 'store-1';
-        state.results = Array.from({length: 300}, (_, index) => ({
+        state.results = Array.from({ length: 300 }, (_, index) => ({
             ...state.results[0]!,
             pageNumber: requirePageNumber(index + 1),
             pagePlanEvidence: {
@@ -785,7 +791,7 @@ describe('scan cleanup workspace session detection guidance', () => {
                 layoutOverride: 'auto',
                 excluded: false,
                 manualSplit: null,
-                placementOverrides: {full: 'top-center'},
+                placementOverrides: { full: 'top-center' },
             },
             0.1,
         );
@@ -891,7 +897,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         const totalPages = ref(0);
         let mounted: ReturnType<typeof mountSession> | null = null;
         try {
-            const mountedSession = mountSession(`unknown-page-count-${Date.now()}`, {totalPages: () => totalPages.value});
+            const mountedSession = mountSession(`unknown-page-count-${Date.now()}`, { totalPages: () => totalPages.value });
             mounted = mountedSession;
             await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
 
@@ -971,7 +977,7 @@ describe('scan cleanup workspace session detection guidance', () => {
             harness.value,
             vi.fn(async () => ({
                 summary: placementAnchorSummary,
-                placementAnchors: {full: {yNormalized: 0}},
+                placementAnchors: { full: { yNormalized: 0 } },
             })),
         );
         const state = detectionState('detect-1', 'completed');
@@ -1057,7 +1063,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         state.results = state.results.map((result) => {
             const pageNumber = result.pageNumber;
             const tall = pageNumber >= 4;
-            const {pagePlanEvidence, ...withoutEvidence} = result;
+            const { pagePlanEvidence, ...withoutEvidence } = result;
             return {
                 ...(pageNumber <= 4
                     ? {
@@ -1143,7 +1149,7 @@ describe('scan cleanup workspace session detection guidance', () => {
             layoutOverride: 'keep-right',
             excluded: false,
             manualSplit: null,
-            manualContentBoxes: {left: box(0.118)},
+            manualContentBoxes: { left: box(0.118) },
         });
         mounted.session.selection.setSettingsTab('pages');
         await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledTimes(2));
@@ -1152,15 +1158,15 @@ describe('scan cleanup workspace session detection guidance', () => {
         state.results = state.results.map((result) => ({
             ...result,
             recommendedOutputMode: 'bw' as const,
-            ...(result.pageNumber === 1 ? {classification: 'page-with-offcut' as const} : {}),
+            ...(result.pageNumber === 1 ? { classification: 'page-with-offcut' as const } : {}),
             pagePlanEvidence: {
                 ...result.pagePlanEvidence!,
                 ...(result.pageNumber === 1
                     ? {
                           layoutClassification: 'page-with-offcut' as const,
-                          outputs: {right: {contentBox: box(0.121)}},
+                          outputs: { right: { contentBox: box(0.121) } },
                       }
-                    : {outputs: {full: {contentBox: box(0.1)}}}),
+                    : { outputs: { full: { contentBox: box(0.1) } } }),
             },
             sourcePageMetadata: {
                 pageNumber: result.pageNumber,
@@ -1186,7 +1192,7 @@ describe('scan cleanup workspace session detection guidance', () => {
 
         expect(harness.value.start).toHaveBeenCalledOnce();
         expect(vi.mocked(harness.value.start).mock.calls[0]?.[0].placementAnchorsByPage?.['1']).toEqual({
-            right: expect.objectContaining({yNormalized: expect.any(Number)}),
+            right: expect.objectContaining({ yNormalized: expect.any(Number) }),
         });
         mounted.unmount();
     });
@@ -1316,15 +1322,15 @@ describe('scan cleanup workspace session detection guidance', () => {
 
         pages.value = 0;
         await nextTick();
-        const whileLoading = {leader: mounted.session.selection.leader.value, scope: mounted.session.selection.settingsTab.value};
+        const whileLoading = { leader: mounted.session.selection.leader.value, scope: mounted.session.selection.settingsTab.value };
         pages.value = 4;
         await nextTick();
         expect({
             whileLoading,
-            loaded: {leader: mounted.session.selection.leader.value, scope: mounted.session.selection.settingsTab.value},
+            loaded: { leader: mounted.session.selection.leader.value, scope: mounted.session.selection.settingsTab.value },
         }).toEqual({
-            whileLoading: {leader: 3, scope: 'pages'},
-            loaded: {leader: 3, scope: 'pages'},
+            whileLoading: { leader: 3, scope: 'pages' },
+            loaded: { leader: 3, scope: 'pages' },
         });
         mounted.unmount();
     });
@@ -1368,7 +1374,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         const revision = ref<string | null>('revision-1');
         const sourcePath = ref<TDocumentRef | null>(requireDocumentRef('/docs/old.pdf'));
         const totalPages = ref(6);
-        const pageMapping: TScanCleanupPageOutputMapping = {'5': [2]};
+        const pageMapping: TScanCleanupPageOutputMapping = { '5': [2] };
         const mounted = mountSession(`replacement-with-mapping-${Date.now()}`, {
             currentPage: () => 1,
             documentRevision: () => revision.value,
@@ -1494,7 +1500,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         let nextId = 0;
         vi.mocked(harness.value.preview).mockImplementation(async (request) => {
             if (request.detail) {
-                return {canceled: true, staleBase: true};
+                return { canceled: true, staleBase: true };
             }
             return {
                 ...previewResult(request.pageNumber, 'single-uncut-page'),
@@ -1510,7 +1516,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         const page1BaseCalls = () =>
             vi.mocked(harness.value.preview).mock.calls.filter(([request]) => request?.pageNumber === 1 && !request.detail).length;
         const viewport = {
-            full: {xNormalized: 0, yNormalized: 0, widthNormalized: 1, heightNormalized: 1, rotationDegrees: 0 as const},
+            full: { xNormalized: 0, yNormalized: 0, widthNormalized: 1, heightNormalized: 1, rotationDegrees: 0 as const },
         };
         const initialCalls = page1BaseCalls();
 
@@ -1580,7 +1586,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         expect(first.session.settings.values.readingOrder).toBe('rtl');
 
         await vi.waitFor(() =>
-            expect(JSON.parse(localStorage.getItem('evb.scanCleanup.settings.v1') ?? '{}')).toMatchObject({readingOrder: 'rtl'}),
+            expect(JSON.parse(localStorage.getItem('evb.scanCleanup.settings.v1') ?? '{}')).toMatchObject({ readingOrder: 'rtl' }),
         );
         expect(JSON.parse(localStorage.getItem('evb.scanCleanup.settings.v1') ?? '{}')).not.toHaveProperty('outputMode');
         await vi.waitFor(() =>
@@ -1635,7 +1641,7 @@ describe('scan cleanup workspace session detection guidance', () => {
     it("keeps another view's newer page edit when this view edits a different page", async () => {
         const harness = capabilityHarness();
         capability.value = harness.value;
-        const identity = {sourceSha256: () => 'e'.repeat(64)};
+        const identity = { sourceSha256: () => 'e'.repeat(64) };
         const first = mountSession('shared-source-later-edit', identity);
         const second = mountSession('shared-source-later-edit', identity);
         onTestFinished(() => {
@@ -1644,15 +1650,15 @@ describe('scan cleanup workspace session detection guidance', () => {
         });
         await expect.poll(() => first.session.settings.documentSettingsReady.value).toBe(true);
         await expect.poll(() => second.session.settings.documentSettingsReady.value).toBe(true);
-        first.session.selection.updatePageOverride(1, createScanCleanupPageOverride({rotationDegrees: 90}));
+        first.session.selection.updatePageOverride(1, createScanCleanupPageOverride({ rotationDegrees: 90 }));
         await nextTick();
         await flushScanCleanupDocumentPreferencesStore();
 
         // The second view changes page 1 and the first view edits page 2
         // before it has read that change back.
-        second.session.selection.updatePageOverride(1, createScanCleanupPageOverride({rotationDegrees: 270}));
+        second.session.selection.updatePageOverride(1, createScanCleanupPageOverride({ rotationDegrees: 270 }));
         await nextTick();
-        first.session.selection.updatePageOverride(2, createScanCleanupPageOverride({rotationDegrees: 180}));
+        first.session.selection.updatePageOverride(2, createScanCleanupPageOverride({ rotationDegrees: 180 }));
         await nextTick();
         await flushScanCleanupDocumentPreferencesStore();
 
@@ -1660,8 +1666,8 @@ describe('scan cleanup workspace session detection guidance', () => {
         onTestFinished(() => reopened.unmount());
         await expect.poll(() => reopened.session.settings.documentSettingsReady.value).toBe(true);
         expect(reopened.session.settings.values.pageOverrides).toMatchObject({
-            '1': {rotationDegrees: 270},
-            '2': {rotationDegrees: 180},
+            '1': { rotationDegrees: 270 },
+            '2': { rotationDegrees: 180 },
         });
     });
 
@@ -1682,9 +1688,9 @@ describe('scan cleanup workspace session detection guidance', () => {
         vi.mocked(harness.value.getDetectionJobState).mockRejectedValue(new Error('Direct detection-state read unavailable'));
         vi.mocked(harness.value.subscribeDetectionJob).mockImplementation(async (jobId) => (retained?.jobId === jobId ? retained : null));
         capability.value = harness.value;
-        const mounted = mountSession('detection-finished-before-subscribe', {active: () => false});
+        const mounted = mountSession('detection-finished-before-subscribe', { active: () => false });
         await vi.waitFor(() => expect(mounted.session.settings.documentSettingsReady.value).toBe(true));
-        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'Date']});
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
         try {
             await mounted.session.detection.detectAllPages();
 
@@ -1703,9 +1709,9 @@ describe('scan cleanup workspace session detection guidance', () => {
         vi.mocked(harness.value.subscribeDetectionJob).mockResolvedValue(null);
         vi.mocked(harness.value.getDetectionJobState).mockRejectedValue(new Error('Direct detection-state read unavailable'));
         capability.value = harness.value;
-        const mounted = mountSession('detection-retired-before-subscribe', {active: () => false});
+        const mounted = mountSession('detection-retired-before-subscribe', { active: () => false });
         await vi.waitFor(() => expect(mounted.session.settings.documentSettingsReady.value).toBe(true));
-        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'Date']});
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
         try {
             await mounted.session.detection.detectAllPages();
 
@@ -1735,10 +1741,10 @@ describe('scan cleanup workspace session detection guidance', () => {
             return true;
         });
         capability.value = harness.value;
-        const mounted = mountSession('detection-completed-during-subscribe', {active: () => false});
+        const mounted = mountSession('detection-completed-during-subscribe', { active: () => false });
         onTestFinished(() => mounted.unmount());
         await vi.waitFor(() => expect(mounted.session.settings.documentSettingsReady.value).toBe(true));
-        const {detection} = mounted.session;
+        const { detection } = mounted.session;
 
         const started = detection.detectAllPages();
         await subscribing.promise;
@@ -1754,22 +1760,22 @@ describe('scan cleanup workspace session detection guidance', () => {
     it.each(['retired', 'disconnected'] as const)('ends pending detection only when its own channel reports %s', async (status) => {
         const harness = capabilityHarness();
         capability.value = harness.value;
-        const mounted = mountSession(`detection-closure-${status}`, {active: () => false});
+        const mounted = mountSession(`detection-closure-${status}`, { active: () => false });
         try {
             await vi.waitFor(() => expect(mounted.session.settings.documentSettingsReady.value).toBe(true));
-            const {detection} = mounted.session;
+            const { detection } = mounted.session;
             await detection.detectAllPages();
             harness.emitDetection(detectionState('detect-1', 'completed'));
             expect(detection.terminalStatus.value).toBe('completed');
             await detection.detectAllPages();
             expect(detection.pending.value).toBe(true);
 
-            harness.emitDetection({jobId: requireJobId('detect-1'), status});
+            harness.emitDetection({ jobId: requireJobId('detect-1'), status });
 
             expect(detection.pending.value).toBe(true);
             expect(detection.error.value).toBe('');
 
-            harness.emitDetection({jobId: requireJobId('detect-2'), status});
+            harness.emitDetection({ jobId: requireJobId('detect-2'), status });
 
             expect(detection.pending.value).toBe(false);
             expect(detection.error.value).toBe('scanCleanup.errors.detectionSubscriptionFailed');
@@ -1988,7 +1994,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         const active = ref(true);
         const documentKey = `hidden-run-detection-${Date.now()}`;
         capability.value = harness.value;
-        const mounted = mountSession(documentKey, {active: () => active.value});
+        const mounted = mountSession(documentKey, { active: () => active.value });
         await vi.waitFor(() => expect(isDetectionActive(mounted.session.detection)).toBe(true));
         mounted.session.settings.values.outputMode = 'grayscale';
         await nextTick();
@@ -2155,7 +2161,7 @@ describe('scan cleanup workspace session detection guidance', () => {
             sourcePath: () => sourcePath.value,
         });
         onTestFinished(() => mounted.unmount());
-        const {detection} = mounted.session;
+        const { detection } = mounted.session;
         const first = {
             ...detectionState('detect-1', 'completed'),
             detectionResultStoreId: 'first-store',
@@ -2178,7 +2184,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         }));
 
         await vi.waitFor(() => expect(isDetectionActive(detection)).toBe(true));
-        harness.emitDetection({...first, updatedAtMs: requireEpochMs(Date.now())});
+        harness.emitDetection({ ...first, updatedAtMs: requireEpochMs(Date.now()) });
         expect(detection.terminalStatus.value).toBe('completed');
         expect(detection.recommendedOutputModeByPage.value.get(1)).toBe('grayscale');
         expect(detection.getPreviewPageEvidence(1)?.pagePlanEvidence).toEqual(first.results[0]!.pagePlanEvidence);
@@ -2232,7 +2238,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         expect(harness.value.start).not.toHaveBeenCalled();
 
         await vi.waitFor(() => expect(isDetectionActive(detection)).toBe(true));
-        harness.emitDetection({...first, updatedAtMs: requireEpochMs(Date.now())});
+        harness.emitDetection({ ...first, updatedAtMs: requireEpochMs(Date.now()) });
         // Drain the run continuations that the stale event could have woken.
         await new Promise<void>((resolve) => setImmediate(resolve));
         expect(mounted.session.run.waitingForDetection.value).toBe(true);
@@ -2241,7 +2247,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         expect(detection.detectionResultStoreId.value).toBeNull();
         expect(harness.value.start).not.toHaveBeenCalled();
 
-        harness.emitDetection({...second, updatedAtMs: requireEpochMs(Date.now())});
+        harness.emitDetection({ ...second, updatedAtMs: requireEpochMs(Date.now()) });
         await run;
 
         expect(detection.terminalStatus.value).toBe('completed');
@@ -2331,7 +2337,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         const harness = capabilityHarness();
         const revision = ref('revision-1');
         capability.value = harness.value;
-        const mounted = mountSession(`revision-during-cancel-${Date.now()}`, {documentRevision: () => revision.value});
+        const mounted = mountSession(`revision-during-cancel-${Date.now()}`, { documentRevision: () => revision.value });
         await vi.waitFor(() => expect(isDetectionActive(mounted.session.detection)).toBe(true));
         mounted.session.settings.values.outputMode = 'grayscale';
         await nextTick();
@@ -2373,7 +2379,7 @@ describe('scan cleanup workspace session detection guidance', () => {
             });
         capability.value = harness.value;
         const documentKey = `revision-during-detect-all-${Date.now()}`;
-        const mounted = mountSession(documentKey, {documentRevision: () => revision.value});
+        const mounted = mountSession(documentKey, { documentRevision: () => revision.value });
 
         await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
         revision.value = 'revision-2';
@@ -2390,7 +2396,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         });
         expect(harness.value.subscribeDetectionJob).not.toHaveBeenCalledWith('detect-revision-1', expect.anything());
         expect(scanCleanupDetectionSessionCache.size).toBe(0);
-        expect(harness.value.detectAll).toHaveBeenLastCalledWith(expect.objectContaining({documentRevision: 'revision-2'}));
+        expect(harness.value.detectAll).toHaveBeenLastCalledWith(expect.objectContaining({ documentRevision: 'revision-2' }));
         await nextTick();
         await Promise.resolve();
         expect(harness.value.detectAll).toHaveBeenCalledTimes(2);
@@ -2403,12 +2409,12 @@ describe('scan cleanup workspace session detection guidance', () => {
         const documentKey = `persisted-run-error-${Date.now()}`;
         const sourcePath = requireDocumentRef(`/docs/${documentKey}.pdf`);
         capability.value = harness.value;
-        const first = mountSession(documentKey, {documentRevision: () => revision.value});
+        const first = mountSession(documentKey, { documentRevision: () => revision.value });
         await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
         setScanCleanupRunError(first.session.run.ownerId, 'Native cleanup failed', 'internal', sourcePath, revision.value);
         first.unmount();
 
-        const second = mountSession(documentKey, {documentRevision: () => revision.value});
+        const second = mountSession(documentKey, { documentRevision: () => revision.value });
         expect(second.session.run.error.value).toBe('Native cleanup failed');
         expect(second.session.run.errorCode.value).toBe('internal');
         expect(second.session.run.ownerId).not.toBe(first.session.run.ownerId);
@@ -2469,7 +2475,7 @@ describe('scan cleanup workspace session detection guidance', () => {
                 options: expect.objectContaining({
                     outputMode: 'mixed',
                     thickness: 2,
-                    marginsMm: expect.objectContaining({leftMm: 5}),
+                    marginsMm: expect.objectContaining({ leftMm: 5 }),
                 }),
             }),
         );
@@ -2518,11 +2524,11 @@ describe('scan cleanup workspace session detection guidance', () => {
 
     it('retains review evidence outside the renderer result window', () => {
         const state = detectionState('detect-large', 'completed', 1025);
-        state.reviewEvidence = [{pageNumber: requirePageNumber(1), confidence: 0.2}];
+        state.reviewEvidence = [{ pageNumber: requirePageNumber(1), confidence: 0.2 }];
         const projected = projectScanCleanupDetectionStateForRenderer(state);
         expect(projected.results).toHaveLength(256);
         expect(projected.results.some((result) => result.pageNumber === 1)).toBe(false);
-        expect(projected.reviewEvidence).toEqual([{pageNumber: 1, confidence: 0.2}]);
+        expect(projected.reviewEvidence).toEqual([{ pageNumber: 1, confidence: 0.2 }]);
     });
 
     it('restores layout and sideways review evidence when rotation is undone during replacement detection', async () => {
@@ -2535,20 +2541,20 @@ describe('scan cleanup workspace session detection guidance', () => {
         completed.results[0] = {
             ...completed.results[0]!,
             confidence: 0.2,
-            textAxis: {sideways: true, confidence: 0.98},
+            textAxis: { sideways: true, confidence: 0.98 },
         };
         harness.emitDetection(completed);
         await vi.waitFor(() => expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)?.textAxis?.sideways).toBe(true));
 
-        mounted.session.selection.updatePageOverride(1, createScanCleanupPageOverride({rotationDegrees: 90}));
+        mounted.session.selection.updatePageOverride(1, createScanCleanupPageOverride({ rotationDegrees: 90 }));
         await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledTimes(2));
         expect(isDetectionActive(mounted.session.detection)).toBe(true);
 
-        mounted.session.selection.updatePageOverride(1, createScanCleanupPageOverride({rotationDegrees: 0}));
+        mounted.session.selection.updatePageOverride(1, createScanCleanupPageOverride({ rotationDegrees: 0 }));
         await nextTick();
         expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)).toMatchObject({
             confidence: 0.2,
-            textAxis: {sideways: true, confidence: 0.98},
+            textAxis: { sideways: true, confidence: 0.98 },
         });
         mounted.unmount();
     });
@@ -2646,9 +2652,9 @@ describe('scan cleanup workspace session detection guidance', () => {
         expect(harness.value.start).toHaveBeenCalledWith(
             expect.objectContaining({
                 pagePlanEvidenceByPage: {
-                    '1': expect.objectContaining({pageNumber: 1}),
-                    '2': expect.objectContaining({pageNumber: 2}),
-                    '3': expect.objectContaining({pageNumber: 3}),
+                    '1': expect.objectContaining({ pageNumber: 1 }),
+                    '2': expect.objectContaining({ pageNumber: 2 }),
+                    '3': expect.objectContaining({ pageNumber: 3 }),
                 },
             }),
         );
@@ -2942,8 +2948,8 @@ describe('scan cleanup workspace session detection guidance', () => {
         expect(mounted.session.detection.pending.value).toBe(false);
         expect(mounted.session.detection.authoritativeLayoutByPage.value.get(1)).toBe('two-page-spread');
         expect(mounted.session.detection.getPreviewPageEvidence(1)?.pagePlanEvidence).toBe(retainedEvidence);
-        expect(mounted.session.settings.values.pageOverrides['1']?.manualContentBoxes).toEqual({right: manualRight});
-        expect(visiblePageOneRequests().at(-1)?.options.pageOverrides['1']?.manualContentBoxes).toEqual({right: manualRight});
+        expect(mounted.session.settings.values.pageOverrides['1']?.manualContentBoxes).toEqual({ right: manualRight });
+        expect(visiblePageOneRequests().at(-1)?.options.pageOverrides['1']?.manualContentBoxes).toEqual({ right: manualRight });
 
         await mounted.session.detection.detectAllPages();
         expect(harness.value.detectAll).toHaveBeenCalledTimes(2);
@@ -2951,9 +2957,9 @@ describe('scan cleanup workspace session detection guidance', () => {
 
         await vi.waitFor(() => expect(mounted.session.detection.pending.value).toBe(false));
         expect(mounted.session.detection.getPreviewPageEvidence(1)?.pagePlanEvidence).toEqual(automaticRight(0.54));
-        expect(mounted.session.settings.values.pageOverrides['1']?.manualContentBoxes).toEqual({right: manualRight});
+        expect(mounted.session.settings.values.pageOverrides['1']?.manualContentBoxes).toEqual({ right: manualRight });
         await vi.waitFor(() =>
-            expect(visiblePageOneRequests().at(-1)?.options.pageOverrides['1']?.manualContentBoxes).toEqual({right: manualRight}),
+            expect(visiblePageOneRequests().at(-1)?.options.pageOverrides['1']?.manualContentBoxes).toEqual({ right: manualRight }),
         );
         mounted.unmount();
     });
@@ -3095,10 +3101,10 @@ describe('scan cleanup workspace session detection guidance', () => {
             const sizeReviewByPage = () => mounted.session.review.sizeReviewByPage.value;
 
             for (const stale of [
-                {ownerId: 'another-owner'},
-                {documentRevision: 'older-revision'},
-                {matchedSizeSignature: 'other-settings'},
-                {settled: false},
+                { ownerId: 'another-owner' },
+                { documentRevision: 'older-revision' },
+                { matchedSizeSignature: 'other-settings' },
+                { settled: false },
             ]) {
                 const state = detectionState('detect-1', 'completed');
                 state.matchedSizeReview = matchedSizeReviewFor(mounted, documentKey, [wideDriver(3)], stale);
@@ -3148,7 +3154,7 @@ describe('scan cleanup workspace session detection guidance', () => {
             let previewReview: IScanCleanupMatchedSizeReview | undefined;
             vi.mocked(harness.value.preview).mockImplementation(async (request) => ({
                 ...previewResult(request.pageNumber, 'single-uncut-page'),
-                ...(previewReview === undefined ? {} : {matchedSizeReview: previewReview}),
+                ...(previewReview === undefined ? {} : { matchedSizeReview: previewReview }),
             }));
             const mounted = mountSession(documentKey);
             onTestFinished(() => mounted.unmount());
@@ -3160,7 +3166,7 @@ describe('scan cleanup workspace session detection guidance', () => {
             await vi.waitFor(() => expect(sizeReviewByPage().has(3)).toBe(true));
 
             // A provisional replan never replaces the settled explanation.
-            previewReview = matchedSizeReviewFor(mounted, documentKey, [], {settled: false});
+            previewReview = matchedSizeReviewFor(mounted, documentKey, [], { settled: false });
             mounted.session.preview.schedule(true);
             await vi.waitFor(() => expect(mounted.session.preview.result.value?.matchedSizeReview?.settled).toBe(false));
             expect(sizeReviewByPage().has(3)).toBe(true);
@@ -3218,36 +3224,36 @@ describe('scan cleanup workspace session detection guidance', () => {
             consideredCount: 3,
             reason: 'no-safe-cutter' as const,
         };
-        const withLayoutQuestion = (state: TScanCleanupDetectionJobState, textAxis: {sideways: boolean; confidence: number}) => {
+        const withLayoutQuestion = (state: TScanCleanupDetectionJobState, textAxis: { sideways: boolean; confidence: number }) => {
             state.results[0] = {
                 ...state.results[0]!,
                 confidence: 0.95,
                 textAxis,
                 layoutDecisionBasis: 'abstention-fallback',
                 cohortConflict,
-                suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
+                suggestedKeepHalf: { side: 'left', cutterRatio: 0.55 },
             };
             return state;
         };
-        harness.emitDetection(withLayoutQuestion(detectionState('detect-1', 'completed'), {sideways: true, confidence: 0.98}));
+        harness.emitDetection(withLayoutQuestion(detectionState('detect-1', 'completed'), { sideways: true, confidence: 0.98 }));
         await vi.waitFor(() =>
             expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)).toMatchObject({
                 classification: 'single-uncut-page',
                 decisionBasis: 'abstention-fallback',
                 cohortConflict,
-                suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
-                textAxis: {sideways: true},
+                suggestedKeepHalf: { side: 'left', cutterRatio: 0.55 },
+                textAxis: { sideways: true },
             }),
         );
 
-        mounted.session.selection.updatePageOverride(1, createScanCleanupPageOverride({rotationDegrees: 90}));
+        mounted.session.selection.updatePageOverride(1, createScanCleanupPageOverride({ rotationDegrees: 90 }));
         await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledTimes(2));
         // The half and its cut were measured unturned: replacement detection
         // must not offer them for the turned page.
-        expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)).toMatchObject({cohortConflict});
+        expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)).toMatchObject({ cohortConflict });
         expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)?.suggestedKeepHalf).toBeUndefined();
         expect(mounted.session.detection.layoutReviewByPage.value.has(1)).toBe(false);
-        harness.emitDetection(withLayoutQuestion(detectionState('detect-2', 'completed'), {sideways: false, confidence: 0.99}));
+        harness.emitDetection(withLayoutQuestion(detectionState('detect-2', 'completed'), { sideways: false, confidence: 0.99 }));
         await vi.waitFor(() => expect(mounted.session.detection.pending.value).toBe(false));
         // The turned page keeps every layout fact it was measured with, and
         // the unturned text axis for an undo.
@@ -3255,21 +3261,21 @@ describe('scan cleanup workspace session detection guidance', () => {
             classification: 'single-uncut-page',
             decisionBasis: 'abstention-fallback',
             cohortConflict,
-            suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
-            textAxis: {sideways: true},
+            suggestedKeepHalf: { side: 'left', cutterRatio: 0.55 },
+            textAxis: { sideways: true },
         });
         expect(mounted.session.detection.layoutReviewByPage.value.get(1)).toEqual({
             decisionBasis: 'abstention-fallback',
             cohortConflict,
-            suggestedKeepHalf: {side: 'left', cutterRatio: 0.55},
+            suggestedKeepHalf: { side: 'left', cutterRatio: 0.55 },
         });
 
-        mounted.session.selection.updatePageOverride(1, createScanCleanupPageOverride({rotationDegrees: 0}));
+        mounted.session.selection.updatePageOverride(1, createScanCleanupPageOverride({ rotationDegrees: 0 }));
         await nextTick();
         expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)).toMatchObject({
             decisionBasis: 'abstention-fallback',
             cohortConflict,
-            textAxis: {sideways: true},
+            textAxis: { sideways: true },
         });
         expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)?.suggestedKeepHalf).toBeUndefined();
     });

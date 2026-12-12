@@ -1,33 +1,33 @@
-import {describe, expect, it, onTestFinished, vi} from 'vitest';
-import {effectScope, ref, shallowRef, type Ref} from 'vue';
-import {requirePaneId, type IEditorPaneState} from '@contracts/editorPanes';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireTabId} from '@contracts/windowTabs';
-import type {ITab} from '@app/types/tabs';
-import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { effectScope, ref, shallowRef, type Ref } from 'vue';
+import { requirePaneId, type IEditorPaneState } from '@contracts/editorPanes';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireTabId } from '@contracts/windowTabs';
+import type { ITab } from '@app/types/tabs';
+import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
 import type * as TRecentReadingViewModule from '@app/modules/workspace-shell/document-sessions/recentReadingView';
-import {useAppShellTabLifecycle} from '@app/modules/workspace-shell/composables/useAppShellTabLifecycle';
-import {cast} from '@tests/helpers/cast';
-import {createWorkspaceLayoutChange} from '@app/modules/workspace-shell/composables/workspaceLayoutChange';
-import {createViewLayoutReceipt} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
-import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
+import { useAppShellTabLifecycle } from '@app/modules/workspace-shell/composables/useAppShellTabLifecycle';
+import { cast } from '@tests/helpers/cast';
+import { createWorkspaceLayoutChange } from '@app/modules/workspace-shell/composables/workspaceLayoutChange';
+import { createViewLayoutReceipt } from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
 import {
     createWorkspaceDocumentController,
     type IWorkspaceDocumentController,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import type {IDocumentActivity, IDocumentActivityHolder} from '@app/modules/workspace-shell/documentActivity';
-import type {TDirtyCloseDecision} from '@app/modules/workspace-shell/composables/useDirtyTabCloseDialog';
-import {createWorkspaceExposeFixture, setTestDocumentDirty} from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
-import {createDefaultWorkspaceToolbarSnapshot, createDefaultWorkspaceViewerCapabilities} from '@app/types/workspaceExpose';
+import type { IDocumentActivity, IDocumentActivityHolder } from '@app/modules/workspace-shell/documentActivity';
+import type { TDirtyCloseDecision } from '@app/modules/workspace-shell/composables/useDirtyTabCloseDialog';
+import { createWorkspaceExposeFixture, setTestDocumentDirty } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
+import { createDefaultWorkspaceToolbarSnapshot, createDefaultWorkspaceViewerCapabilities } from '@app/types/workspaceExpose';
 
-vi.mock('@app/composables/useRuntimeErrorReports', () => ({useRuntimeErrorReports: () => ({reportRuntimeError: vi.fn()})}));
-const readingView = vi.hoisted(() => ({remember: vi.fn(async () => undefined)}));
+vi.mock('@app/composables/useRuntimeErrorReports', () => ({ useRuntimeErrorReports: () => ({ reportRuntimeError: vi.fn() }) }));
+const readingView = vi.hoisted(() => ({ remember: vi.fn(async () => undefined) }));
 vi.mock('@app/modules/workspace-shell/document-sessions/recentReadingView', async (importOriginal) => ({
     ...(await importOriginal<typeof TRecentReadingViewModule>()),
     rememberReadingView: readingView.remember,
 }));
 
-const toastAdd = vi.hoisted(() => vi.fn((_options?: Record<string, unknown>) => ({id: 'busy-toast'})));
+const toastAdd = vi.hoisted(() => vi.fn((_options?: Record<string, unknown>) => ({ id: 'busy-toast' })));
 const toastRemove = vi.hoisted(() => vi.fn());
 const toastUpdate = vi.hoisted(() => vi.fn());
 vi.stubGlobal('useToast', () => ({
@@ -47,7 +47,7 @@ function createPane(id: string, activeTabId: string | null, tabIds: string[]): I
     };
 }
 
-function createDocumentSession(tabId: string, options: {dirty?: boolean} = {}) {
+function createDocumentSession(tabId: string, options: { dirty?: boolean } = {}) {
     return createWorkspaceDocumentController({
         tabId,
         assignment: {
@@ -155,10 +155,10 @@ describe('useAppShellTabLifecycle', () => {
             setTestDocumentDirty(session, true);
         });
         await mutationStarted.promise;
-        const {lifecycle, requestDirtyTabCloseConfirmation} = createLifecycle({
+        const { lifecycle, requestDirtyTabCloseConfirmation } = createLifecycle({
             panes: ref([createPane('pane-1', 'tab-1', ['tab-1'])]),
-            tabs: ref([{id: 'tab-1'}]),
-            sessions: {'tab-1': session},
+            tabs: ref([{ id: 'tab-1' }]),
+            sessions: { 'tab-1': session },
         });
 
         const firstClose = lifecycle.handleCloseTab('pane-1', 'tab-1');
@@ -209,17 +209,17 @@ describe('useAppShellTabLifecycle', () => {
                 surface: 'chip',
             },
         ]);
-        const documentContexts = new Map([[session, {documentActivity: activity}]]);
+        const documentContexts = new Map([[session, { documentActivity: activity }]]);
         const mutation = session.operationLease.runExclusive('page-operation', async () => {
             mutationStarted.resolve(undefined);
             await releaseMutation.promise;
         });
         await mutationStarted.promise;
 
-        const {lifecycle} = createLifecycle({
+        const { lifecycle } = createLifecycle({
             panes: ref([createPane('pane-1', 'tab-1', ['tab-1'])]),
-            tabs: ref([{id: 'tab-1'}]),
-            sessions: {'tab-1': session},
+            tabs: ref([{ id: 'tab-1' }]),
+            sessions: { 'tab-1': session },
             documentContexts,
         });
 
@@ -230,7 +230,7 @@ describe('useAppShellTabLifecycle', () => {
         const toastOptions = toastAdd.mock.calls[0]?.[0] as {
             title?: string;
             description?: string;
-            actions?: Array<{label: string; onClick: () => void}>;
+            actions?: Array<{ label: string; onClick: () => void }>;
         };
         expect(toastOptions.title).toBe('Delete Pages · 12 pages');
         expect(toastOptions.description).toBe('notifications.closingWhenFinished');
@@ -246,11 +246,11 @@ describe('useAppShellTabLifecycle', () => {
     });
 
     it.each([
-        {kind: 'raster-export' as const, label: 'Exporting images...'},
-        {kind: 'docx-export' as const, label: 'Exporting DOCX...'},
+        { kind: 'raster-export' as const, label: 'Exporting images...' },
+        { kind: 'docx-export' as const, label: 'Exporting DOCX...' },
     ])(
         'waits for an active $kind without holding the lease, offers Cancel in the toast, and closes once canceled',
-        async ({kind, label}) => {
+        async ({ kind, label }) => {
             toastAdd.mockClear();
             toastRemove.mockClear();
             toastUpdate.mockClear();
@@ -268,11 +268,11 @@ describe('useAppShellTabLifecycle', () => {
                     surface: 'chip',
                 },
             ]);
-            const documentContexts = new Map([[session, {documentActivity: activity}]]);
-            const {lifecycle} = createLifecycle({
+            const documentContexts = new Map([[session, { documentActivity: activity }]]);
+            const { lifecycle } = createLifecycle({
                 panes: ref([createPane('pane-1', 'tab-1', ['tab-1'])]),
-                tabs: ref([{id: 'tab-1'}]),
-                sessions: {'tab-1': session},
+                tabs: ref([{ id: 'tab-1' }]),
+                sessions: { 'tab-1': session },
                 documentContexts,
             });
 
@@ -283,10 +283,10 @@ describe('useAppShellTabLifecycle', () => {
             expect(workspace.handleCloseFileFromUi).not.toHaveBeenCalled();
             const toastOptions = toastAdd.mock.calls[0]?.[0] as {
                 title?: string;
-                actions?: Array<{label: string; onClick: () => void}>;
+                actions?: Array<{ label: string; onClick: () => void }>;
             };
             expect(toastOptions.title).toBe(label);
-            expect(toastOptions.actions?.[0]?.label).toBe(`notifications.cancelBlockingActivity:${JSON.stringify({activity: label})}`);
+            expect(toastOptions.actions?.[0]?.label).toBe(`notifications.cancelBlockingActivity:${JSON.stringify({ activity: label })}`);
 
             toastOptions.actions![0]!.onClick();
             await closing;
@@ -311,11 +311,11 @@ describe('useAppShellTabLifecycle', () => {
                 settled: 'success',
             },
         ]);
-        const documentContexts = new Map([[session, {documentActivity: activity}]]);
-        const {lifecycle} = createLifecycle({
+        const documentContexts = new Map([[session, { documentActivity: activity }]]);
+        const { lifecycle } = createLifecycle({
             panes: ref([createPane('pane-1', 'tab-1', ['tab-1'])]),
-            tabs: ref([{id: 'tab-1'}]),
-            sessions: {'tab-1': session},
+            tabs: ref([{ id: 'tab-1' }]),
+            sessions: { 'tab-1': session },
             documentContexts,
         });
 
@@ -327,7 +327,7 @@ describe('useAppShellTabLifecycle', () => {
 
     it('closes one linked view without prompting or waiting for exports while keeping the other view open', async () => {
         toastAdd.mockClear();
-        const session = createDocumentSession('tab-a', {dirty: true});
+        const session = createDocumentSession('tab-a', { dirty: true });
         session.addView('tab-b');
         const workspace = attachDocumentWorkspace(session, false);
         const activity = ref<readonly IDocumentActivity[]>([
@@ -339,13 +339,13 @@ describe('useAppShellTabLifecycle', () => {
                 surface: 'chip',
             },
         ]);
-        const documentContexts = new Map([[session, {documentActivity: activity}]]);
+        const documentContexts = new Map([[session, { documentActivity: activity }]]);
         const panes = ref<IEditorPaneState[]>([createPane('pane-1', 'tab-a', ['tab-a', 'tab-b'])]);
-        const tabs = ref<ITab[]>([{id: 'tab-a'}, {id: 'tab-b'}]);
-        const {lifecycle, closeTab, requestDirtyTabCloseConfirmation} = createLifecycle({
+        const tabs = ref<ITab[]>([{ id: 'tab-a' }, { id: 'tab-b' }]);
+        const { lifecycle, closeTab, requestDirtyTabCloseConfirmation } = createLifecycle({
             panes,
             tabs,
-            sessions: {'tab-a': session, 'tab-b': session},
+            sessions: { 'tab-a': session, 'tab-b': session },
             documentContexts,
         });
 
@@ -355,16 +355,16 @@ describe('useAppShellTabLifecycle', () => {
         expect(requestDirtyTabCloseConfirmation).not.toHaveBeenCalled();
         expect(workspace.handleCloseFileFromUi).not.toHaveBeenCalled();
         expect(closeTab).toHaveBeenCalledWith('pane-1', 'tab-a');
-        expect(session.snapshot.value).toMatchObject({phase: 'presented', dirty: true});
+        expect(session.snapshot.value).toMatchObject({ phase: 'presented', dirty: true });
     });
 
     it('saves a dirty document before closing when the user chooses Save', async () => {
-        const session = createDocumentSession('tab-1', {dirty: true});
+        const session = createDocumentSession('tab-1', { dirty: true });
         const workspace = attachDocumentWorkspace(session, true);
-        const {lifecycle, requestDirtyTabCloseConfirmation} = createLifecycle({
+        const { lifecycle, requestDirtyTabCloseConfirmation } = createLifecycle({
             panes: ref([createPane('pane-1', 'tab-1', ['tab-1'])]),
-            tabs: ref([{id: 'tab-1'}]),
-            sessions: {'tab-1': session},
+            tabs: ref([{ id: 'tab-1' }]),
+            sessions: { 'tab-1': session },
             decision: 'save',
         });
 
@@ -375,12 +375,12 @@ describe('useAppShellTabLifecycle', () => {
     });
 
     it('keeps a dirty document open when the user cancels', async () => {
-        const session = createDocumentSession('tab-1', {dirty: true});
+        const session = createDocumentSession('tab-1', { dirty: true });
         const workspace = attachDocumentWorkspace(session, false);
-        const {lifecycle} = createLifecycle({
+        const { lifecycle } = createLifecycle({
             panes: ref([createPane('pane-1', 'tab-1', ['tab-1'])]),
-            tabs: ref([{id: 'tab-1'}]),
-            sessions: {'tab-1': session},
+            tabs: ref([{ id: 'tab-1' }]),
+            sessions: { 'tab-1': session },
             decision: 'cancel',
         });
 
@@ -395,16 +395,16 @@ describe('useAppShellTabLifecycle', () => {
 
     it('keeps closing available when the user leaves the replacement before its view mounts', async () => {
         const panes = ref<IEditorPaneState[]>([createPane('pane-1', 'tab-3', ['tab-1', 'tab-2', 'tab-3'])]);
-        const tabs = ref<ITab[]>([{id: 'tab-1'}, {id: 'tab-2'}, {id: 'tab-3'}]);
+        const tabs = ref<ITab[]>([{ id: 'tab-1' }, { id: 'tab-2' }, { id: 'tab-3' }]);
         const activeTabId = ref<string | null>('tab-3');
         const sessions = Object.fromEntries(
-            ['tab-1', 'tab-2', 'tab-3'].map((tabId) => [tabId, createWorkspaceDocumentController({tabId})]),
+            ['tab-1', 'tab-2', 'tab-3'].map((tabId) => [tabId, createWorkspaceDocumentController({ tabId })]),
         );
         let replacementShown: () => void = () => {};
         const replacementShownPromise = new Promise<void>((resolve) => {
             replacementShown = resolve;
         });
-        const {lifecycle} = createLifecycle({
+        const { lifecycle } = createLifecycle({
             panes,
             tabs,
             sessions,
@@ -439,12 +439,12 @@ describe('useAppShellTabLifecycle', () => {
     });
 
     it('asks about unsaved work when the other view lets go of the document while this view closes', async () => {
-        const session = createDocumentSession('tab-a', {dirty: true});
+        const session = createDocumentSession('tab-a', { dirty: true });
         session.addView('tab-b');
         const workspace = attachDocumentWorkspace(session, false);
         const panes = ref<IEditorPaneState[]>([createPane('pane-1', 'tab-b', ['tab-a', 'tab-b'])]);
-        const tabs = ref<ITab[]>([{id: 'tab-a'}, {id: 'tab-b'}]);
-        const {lifecycle, requestDirtyTabCloseConfirmation} = createLifecycle({
+        const tabs = ref<ITab[]>([{ id: 'tab-a' }, { id: 'tab-b' }]);
+        const { lifecycle, requestDirtyTabCloseConfirmation } = createLifecycle({
             panes,
             tabs,
             sessions: {
@@ -466,7 +466,7 @@ describe('useAppShellTabLifecycle', () => {
         expect(workspace.handleCloseFileFromUi).toHaveBeenCalled();
     });
     it('closes a tab whose document is still opening and ends the open', async () => {
-        const session = createWorkspaceDocumentController({tabId: 'tab-1'});
+        const session = createWorkspaceDocumentController({ tabId: 'tab-1' });
         const workspace = createWorkspaceExposeFixture({
             handleCloseFileFromUi: vi.fn(async (options?: Parameters<IWorkspaceExpose['handleCloseFileFromUi']>[0]) => {
                 await options?.onCloseCommit?.();
@@ -489,16 +489,16 @@ describe('useAppShellTabLifecycle', () => {
             },
             () => new Promise<null>(() => {}),
         );
-        const {lifecycle} = createLifecycle({
+        const { lifecycle } = createLifecycle({
             panes: ref([createPane('pane-1', 'tab-1', ['tab-1'])]),
-            tabs: ref([{id: 'tab-1'}]),
-            sessions: {'tab-1': session},
+            tabs: ref([{ id: 'tab-1' }]),
+            sessions: { 'tab-1': session },
         });
 
         await lifecycle.handleCloseTab('pane-1', 'tab-1');
 
         shape.resolve(null);
-        await expect(open.finished).resolves.toEqual({status: 'superseded'});
+        await expect(open.finished).resolves.toEqual({ status: 'superseded' });
         expect(session.snapshot.value.activeTransaction).toBeNull();
         expect(session.snapshot.value.phase).toBe('empty');
         expect(lifecycle.isTabTransitionBusy.value).toBe(false);
@@ -536,10 +536,10 @@ describe('view layout receipt', () => {
         const viewerPlaced = vi.fn(async () => undefined);
         const whenLayoutPlaced = scope.run(() =>
             createViewLayoutReceipt({
-                controller: cast<IWorkspaceDocumentController>({snapshot: ref({phase})}),
+                controller: cast<IWorkspaceDocumentController>({ snapshot: ref({ phase }) }),
                 openSurface: surface,
                 isShown,
-                viewer: () => ({whenLayoutPlaced: viewerPlaced}),
+                viewer: () => ({ whenLayoutPlaced: viewerPlaced }),
             }),
         )!;
         onTestFinished(() => scope.stop());

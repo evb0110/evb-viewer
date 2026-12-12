@@ -1,20 +1,20 @@
-import {mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync} from 'fs';
-import {tmpdir} from 'os';
-import {basename, join} from 'path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import type {IAgentAssistantChatScope} from '@contracts/agent';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireIsoTimestamp} from '@contracts/timestamps';
-import {requireTabId} from '@contracts/windowTabs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { basename, join } from 'path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IAgentAssistantChatScope } from '@contracts/agent';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireIsoTimestamp } from '@contracts/timestamps';
+import { requireTabId } from '@contracts/windowTabs';
 import {
     AssistantChatPersistence,
     AssistantChatPersistenceError,
     type IPersistedAssistantChatSession,
 } from '@electron/features/agent/assistantChatPersistence';
 import * as chatFiles from 'fs/promises';
-import {AssistantChatSnapshotStorage} from '@electron/features/agent/assistantChatSnapshotStorage';
+import { AssistantChatSnapshotStorage } from '@electron/features/agent/assistantChatSnapshotStorage';
 
-vi.mock('fs/promises', {spy: true});
+vi.mock('fs/promises', { spy: true });
 
 const tempRoots: string[] = [];
 const persistences: AssistantChatPersistence[] = [];
@@ -75,7 +75,7 @@ function persistedRecordCount(transcriptPath: string) {
 }
 
 function directoryFileBytes(directory: string) {
-    return readdirSync(directory, {withFileTypes: true})
+    return readdirSync(directory, { withFileTypes: true })
         .filter((entry) => entry.isFile())
         .reduce((total, entry) => total + statSync(join(directory, entry.name)).size, 0);
 }
@@ -184,7 +184,7 @@ describe('pre-file-key chat upgrade compatibility', () => {
             mode: 'direct',
             restart: true,
         },
-    ] as const)('preserves own $mode failure and repairs the index with restart=$restart', async ({mode, restart}) => {
+    ] as const)('preserves own $mode failure and repairs the index with restart=$restart', async ({ mode, restart }) => {
         const persistence = createPersistence();
         const original = seed(persistence, 'codex:document-session:a', 'durable winner', 20);
         mkdirSync(persistence.indexPath);
@@ -197,7 +197,7 @@ describe('pre-file-key chat upgrade compatibility', () => {
         });
         expect(readFileSync(persistence.sessionPath(currentKey), 'utf8')).toContain('durable winner');
         expect(preserved(persistence, original.bytes)).toBe(true);
-        rmSync(persistence.indexPath, {recursive: true});
+        rmSync(persistence.indexPath, { recursive: true });
 
         const retry = restart ? createPersistence(persistence.rootDir) : persistence;
         const recovered =
@@ -248,7 +248,7 @@ describe('pre-file-key chat upgrade compatibility', () => {
         'adopts %s schema-1 history using the current UI key and preserves its original bytes',
         async (provider) => {
             const rootDir = createTempRoot();
-            const persistence = createPersistence(rootDir, {maxArchives: 0});
+            const persistence = createPersistence(rootDir, { maxArchives: 0 });
             const legacyScope = {
                 ...scope,
                 key: 'document-session:old-opening',
@@ -309,7 +309,7 @@ describe('pre-file-key chat upgrade compatibility', () => {
             expect(
                 readdirSync(persistence.archiveDir).some((name) => readFileSync(join(persistence.archiveDir, name), 'utf8') === bytes),
             ).toBe(true);
-            const restarted = createPersistence(rootDir, {maxArchives: 0});
+            const restarted = createPersistence(rootDir, { maxArchives: 0 });
             const afterRestart = (await restarted.recoverSession(canonicalKey))!.session;
             expect(afterRestart.messages).toEqual(session.messages);
             expect(afterRestart.providerThreadId).toBe('pre-upgrade-thread');
@@ -320,15 +320,15 @@ describe('pre-file-key chat upgrade compatibility', () => {
     it.each([false, true])(
         'selects the same old conversation with reversed directory insertion %s and retains every log',
         async (reverse) => {
-            const persistence = createPersistence(createTempRoot(), {maxArchives: 0});
-            const placeholder = seed(persistence, currentKey, null, 99, {base64: true});
+            const persistence = createPersistence(createTempRoot(), { maxArchives: 0 });
+            const placeholder = seed(persistence, currentKey, null, 99, { base64: true });
             const aliases = [
                 ['codex:document-session:a', 'winner', 20],
                 ['codex:document-session:b', 'other conversation', 20],
                 ['codex:document-session:empty', null, 100],
             ] as const;
             const old = (reverse ? [...aliases].reverse() : aliases).map(([key, text, time], index) =>
-                seed(persistence, key, text, time, {base64: index === 1}),
+                seed(persistence, key, text, time, { base64: index === 1 }),
             );
             const loaded = (await persistence.recoverSession(currentKey))!.session;
             expect(loaded.messages.map((message) => message.text)).toEqual(['winner']);
@@ -338,7 +338,7 @@ describe('pre-file-key chat upgrade compatibility', () => {
                 expect(preserved(persistence, original.bytes)).toBe(true);
             }
             expect(readdirSync(persistence.sessionsDir)).toEqual([basename(persistence.sessionPath(currentKey))]);
-            const restarted = createPersistence(persistence.rootDir, {maxArchives: 0});
+            const restarted = createPersistence(persistence.rootDir, { maxArchives: 0 });
             expect((await restarted.recoverSession(currentKey))?.session.messages).toEqual(loaded.messages);
             expect((await restarted.recoverSession(currentKey))?.session.providerThreadId).toBe('thread-winner');
         },
@@ -348,7 +348,7 @@ describe('pre-file-key chat upgrade compatibility', () => {
         'preserves an authoritative canonical conversation including a thread without messages %s',
         async (threadOnly) => {
             const persistence = createPersistence();
-            const canonical = seed(persistence, currentKey, threadOnly ? null : 'canonical', 1, {threadOnly});
+            const canonical = seed(persistence, currentKey, threadOnly ? null : 'canonical', 1, { threadOnly });
             const legacy = seed(persistence, 'codex:document-session:a', 'newer legacy', 20);
             const recovered = await persistence.recoverSession(currentKey);
             expect(recovered?.session.messages).toEqual(canonical.session.messages);
@@ -407,13 +407,13 @@ describe('pre-file-key chat upgrade compatibility', () => {
             const invalidScope = {
                 ...scope,
                 key: key.slice('codex:'.length),
-                ...(kind === 'missing-ref' ? {documentRef: undefined} : {}),
-                ...(kind === 'backend-conflict' ? {documentBackend: 'browser' as const} : {}),
+                ...(kind === 'missing-ref' ? { documentRef: undefined } : {}),
+                ...(kind === 'backend-conflict' ? { documentBackend: 'browser' as const } : {}),
             };
             const invalid = seed(persistence, key, 'leave me alone', 30, {
                 session: {
                     scope: invalidScope,
-                    ...(kind === 'provider-mismatch' ? {provider: 'claude' as const} : {}),
+                    ...(kind === 'provider-mismatch' ? { provider: 'claude' as const } : {}),
                 },
             });
             const eligible = seed(persistence, 'codex:document-session:valid', 'adopt me', 20);
@@ -516,7 +516,7 @@ describe('AssistantChatPersistence snapshots', () => {
         const persistence = createPersistence();
         persistence.recordSessionSnapshot(key, session());
         await persistence.flush();
-        writeFileSync(persistence.sessionPath(key), 'not json\n', {flag: 'a'});
+        writeFileSync(persistence.sessionPath(key), 'not json\n', { flag: 'a' });
         expect(await persistence.recoverSession(key)).toBeNull();
         expect(readdirSync(persistence.sessionsDir)).toEqual([]);
         const files = readdirSync(persistence.archiveDir);
@@ -528,7 +528,7 @@ describe('AssistantChatPersistence snapshots', () => {
     it('flushes the newest queued snapshot without waiting for debounce', async () => {
         const persistence = createPersistence();
         persistence.recordSessionSnapshot(key, session());
-        const newest = session({model: 'gpt-5.4'});
+        const newest = session({ model: 'gpt-5.4' });
         persistence.recordSessionSnapshot(key, newest);
         await persistence.flush();
         expect(persistedRecordCount(persistence.sessionPath(key))).toBe(1);
@@ -566,16 +566,16 @@ describe('AssistantChatPersistence snapshots', () => {
     });
 
     it('prunes least recently accessed sessions while keeping their recoverable eviction bytes', async () => {
-        const persistence = createPersistence(undefined, {maxSessions: 2});
+        const persistence = createPersistence(undefined, { maxSessions: 2 });
         for (let index = 0; index < 3; index += 1) {
-            persistence.recordSessionSnapshot(`codex:document:${index}`, session({lastAccessedAtMs: index}));
+            persistence.recordSessionSnapshot(`codex:document:${index}`, session({ lastAccessedAtMs: index }));
             await persistence.flush();
         }
         expect((await persistence.recoverSessions()).map((entry) => entry.key).sort()).toEqual(['codex:document:1', 'codex:document:2']);
         expect((await persistence.recoverSession('codex:document:0'))?.session.messages[0]?.text).toBe('question');
     });
     it('bounds transcript bytes with a blob while preserving the complete saved text', async () => {
-        const persistence = createPersistence(undefined, {maxSessionBytes: 1_024});
+        const persistence = createPersistence(undefined, { maxSessionBytes: 1_024 });
         const original = session();
         original.messages[0]!.text = 'Large saved transcript. '.repeat(1_000);
         persistence.recordSessionSnapshot(key, original);
@@ -586,7 +586,7 @@ describe('AssistantChatPersistence snapshots', () => {
     });
 
     it('prunes obsolete blob generations and retains blobs still referenced by an archive', async () => {
-        const persistence = createPersistence(undefined, {maxSessionBytes: 1_024});
+        const persistence = createPersistence(undefined, { maxSessionBytes: 1_024 });
         const original = session();
         original.messages[0]!.text = 'first'.repeat(2_000);
         persistence.recordSessionSnapshot(key, original);
@@ -622,7 +622,7 @@ describe('AssistantChatPersistence snapshots', () => {
         expect((await persistence.recoverSession(longKey))?.session.messages[0]?.text).toBe('question');
     });
     it('recovers the previous blob generation when the newest reference is corrupt', async () => {
-        const persistence = createPersistence(undefined, {maxSessionBytes: 1_024});
+        const persistence = createPersistence(undefined, { maxSessionBytes: 1_024 });
         const original = session();
         original.messages[0]!.text = 'prior generation '.repeat(1_000);
         persistence.recordSessionSnapshot(key, original);
@@ -646,7 +646,7 @@ describe('AssistantChatPersistence snapshots', () => {
             retryable: true,
             pendingKeys: [key],
         });
-        rmSync(path, {recursive: true});
+        rmSync(path, { recursive: true });
         await persistence.flush();
         expect((await persistence.recoverSession(key))?.session.messages[0]?.text).toBe('question');
     });
@@ -667,9 +667,9 @@ describe('AssistantChatPersistence snapshots', () => {
         const persistence = createPersistence();
         persistence.recordSessionSnapshot(key, session());
         await persistence.flush();
-        writeFileSync(persistence.sessionPath(key), '{"type":"session-snap', {flag: 'a'});
+        writeFileSync(persistence.sessionPath(key), '{"type":"session-snap', { flag: 'a' });
         expect((await persistence.recoverSession(key))?.session.messages[0]?.text).toBe('question');
-        persistence.recordSessionSnapshot(key, session({model: 'after-repair'}));
+        persistence.recordSessionSnapshot(key, session({ model: 'after-repair' }));
         await persistence.flush();
         expect((await createPersistence(persistence.rootDir).recoverSession(key))?.session.model).toBe('after-repair');
     });

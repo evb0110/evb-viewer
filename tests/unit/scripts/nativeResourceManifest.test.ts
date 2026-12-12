@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {renderElectronBuilderResources} from '@scripts/generateElectronBuilderResources';
+import { describe, expect, it } from 'vitest';
+import { renderElectronBuilderResources } from '@scripts/generateElectronBuilderResources';
 
 describe('native resource manifest', () => {
     it('omits poppler and scan-cleanup from rendered Electron Builder extraResources', () => {

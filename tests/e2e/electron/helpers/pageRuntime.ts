@@ -1,7 +1,7 @@
-import type {Page} from 'puppeteer-core';
+import type { Page } from 'puppeteer-core';
 
 type TSerializableValue =
-    boolean | number | string | null | TSerializableValue[] | {[key: string]: TSerializableValue | undefined} | undefined;
+    boolean | number | string | null | TSerializableValue[] | { [key: string]: TSerializableValue | undefined } | undefined;
 
 type TPageFunction<TResult, TArgs extends TSerializableValue[]> = (...args: TArgs) => TResult;
 

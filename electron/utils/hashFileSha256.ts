@@ -1,6 +1,6 @@
-import {createHash} from 'node:crypto';
-import {createReadStream} from 'fs';
-import {abortErrorFromSignal} from '@electron/utils/abort';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'fs';
+import { abortErrorFromSignal } from '@electron/utils/abort';
 
 function throwIfAborted(signal?: AbortSignal) {
     if (signal?.aborted) {
@@ -23,7 +23,7 @@ export async function hashFileSha256(path: string, signal?: AbortSignal) {
         }
     };
 
-    signal?.addEventListener('abort', onAbort, {once: true});
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
         for await (const rawChunk of stream) {
             throwIfAborted(signal);

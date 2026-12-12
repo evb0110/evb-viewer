@@ -86,33 +86,33 @@
 </template>
 
 <script setup lang="ts">
-import {captureFailureForPresentation} from '@app/utils/failureReporter';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import type {IRecentFile} from '@contracts/shared';
-import type {ISettingsPresentation, TStartSection} from '@app/types/startSection';
-import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
-import {PdfEmptyState, PdfOpenBatchProgress} from '@app/modules/pdf-viewer/public/component-exports/pdfEmptyState';
-import {takePendingBrowserExtensionLaunch, type IBrowserExtensionLaunchHandle} from '@app/platform/browserExtensionLaunch';
-import {formatBytes} from '@app/utils/formatters';
-import {formatEtaDuration} from '@app/utils/progressFormatting';
-import {describeDocumentTarget, describeOpenResult} from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
+import { captureFailureForPresentation } from '@app/utils/failureReporter';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { IRecentFile } from '@contracts/shared';
+import type { ISettingsPresentation, TStartSection } from '@app/types/startSection';
+import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
+import { PdfEmptyState, PdfOpenBatchProgress } from '@app/modules/pdf-viewer/public/component-exports/pdfEmptyState';
+import { takePendingBrowserExtensionLaunch, type IBrowserExtensionLaunchHandle } from '@app/platform/browserExtensionLaunch';
+import { formatBytes } from '@app/utils/formatters';
+import { formatEtaDuration } from '@app/utils/progressFormatting';
+import { describeDocumentTarget, describeOpenResult } from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
 import DocumentOpeningOverlay from '@app/modules/workspace-shell/components/DocumentOpeningOverlay.vue';
 import DocumentWorkspaceFailurePanel from '@app/modules/workspace-shell/components/DocumentWorkspaceFailurePanel.vue';
-import {useWorkspaceStartOpenHold} from '@app/modules/workspace-shell/composables/useWorkspaceStartOpenHold';
-import {handleDocumentWorkspaceCrash} from '@app/modules/workspace-shell/checkpoint/handleDocumentWorkspaceCrash';
-import {describeRefusedDocumentOpen} from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
+import { useWorkspaceStartOpenHold } from '@app/modules/workspace-shell/composables/useWorkspaceStartOpenHold';
+import { handleDocumentWorkspaceCrash } from '@app/modules/workspace-shell/checkpoint/handleDocumentWorkspaceCrash';
+import { describeRefusedDocumentOpen } from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
 import type {
     IWorkspaceDocumentController,
     IWorkspaceOpenRequest,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {useWorkspaceRestoreTracker} from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
-import {useRecentFiles} from '@app/composables/useRecentFiles';
-import {getDocumentPickerCapability, getDocumentWindowCapability} from '@app/utils/platformDocuments';
-import {onDocumentPickerSelection} from '@app/utils/documentPickerSelection';
-import {getErrorMessage} from '@app/utils/error';
+import { useWorkspaceRestoreTracker } from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
+import { useRecentFiles } from '@app/composables/useRecentFiles';
+import { getDocumentPickerCapability, getDocumentWindowCapability } from '@app/utils/platformDocuments';
+import { onDocumentPickerSelection } from '@app/utils/documentPickerSelection';
+import { getErrorMessage } from '@app/utils/error';
 import {
     readPdfPageShape,
     type IPdfPageShapeRead,
@@ -120,7 +120,7 @@ import {
 
 const DocumentWorkspace = defineAsyncComponent(() => import('@app/modules/workspace-shell/components/DocumentWorkspace.vue'));
 
-const {documentSession, isRenderActive, tabId} = defineProps<{
+const { documentSession, isRenderActive, tabId } = defineProps<{
     tabId: string;
     isActive: boolean;
     isRenderActive: boolean;
@@ -137,8 +137,8 @@ const emit = defineEmits<{
     'open-in-new-tab': [result: TDocumentRef | TOpenFileResult];
     'request-close-tab': [];
 }>();
-const {t, locale} = useTypedI18n();
-const {presentFailureToast} = useFailureToast();
+const { t, locale } = useTypedI18n();
+const { presentFailureToast } = useFailureToast();
 const workspaceRestoreTracker = useWorkspaceRestoreTracker();
 const {
     recentFiles,
@@ -161,7 +161,7 @@ const extensionLaunchCard = computed(() => {
     if (!snap || !snap.isDownloading) {
         return null;
     }
-    const format = {t, locale: locale.value};
+    const format = { t, locale: locale.value };
     const detail =
         snap.progress.totalBytes !== null
             ? t('browserExtension.downloadingProgress', {
@@ -175,11 +175,11 @@ const extensionLaunchCard = computed(() => {
               : t('browserExtension.connecting');
     const eta = formatEtaDuration(snap.progress.estimatedRemainingMs);
     return {
-        title: t('browserExtension.downloadingTitle', {fileName: snap.fileName}),
+        title: t('browserExtension.downloadingTitle', { fileName: snap.fileName }),
         subtitle: snap.host,
         detail,
         percent: snap.progress.percent,
-        etaText: eta ? t('emptyState.preparingBatchEta', {eta}) : null,
+        etaText: eta ? t('emptyState.preparingBatchEta', { eta }) : null,
         canOpenInChrome: Boolean(snap.sourceUrl),
         isOpeningInChrome: snap.isOpeningInChrome,
     };
@@ -274,7 +274,7 @@ const hasExtensionLaunchCard = computed(() => extensionLaunchCard.value !== null
 const showOpeningIndicator = computed(() => isOpening.value && !hasExtensionLaunchCard.value && !hasOpeningVisualSurface.value);
 const openingIndicatorLabel = computed(() => {
     const fileName = snapshot.value.openingLabel ?? snapshot.value.activeTransaction?.target?.fileName ?? null;
-    return fileName ? t('emptyState.openingFile', {name: fileName}) : t('emptyState.openingDocument');
+    return fileName ? t('emptyState.openingFile', { name: fileName }) : t('emptyState.openingDocument');
 });
 // Start belongs to a tab without a document on screen, including one whose
 // open just failed. A tab that owns a document, is opening or closing one, or
@@ -345,7 +345,7 @@ function openRecentFile(file: IRecentFile, pressed: boolean, follow: (opening: P
 // persist before picking.
 async function openPicked(pick: () => Promise<TOpenFileResult | null>) {
     let claimedTransactionId: string | null = null;
-    const stopObservingSelection = onDocumentPickerSelection(({fileName}) => {
+    const stopObservingSelection = onDocumentPickerSelection(({ fileName }) => {
         claimedTransactionId = documentSession.claimOpen({
             kind: 'open',
             target: fileName
@@ -401,7 +401,7 @@ async function revealRecentFile(file: IRecentFile) {
         presentFailureToast({
             ...captureFailureForPresentation({
                 code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
-                local: {source: 'workspace', message: 'Recent-file reveal failed', cause: error},
+                local: { source: 'workspace', message: 'Recent-file reveal failed', cause: error },
             }),
             title: t('errors.workspace.revealInFolderFailed'),
         });
@@ -417,13 +417,13 @@ onErrorCaptured((error, instance, info) => {
         return false;
     }
     const message = getErrorMessage(error);
-    const failure = handleDocumentWorkspaceCrash(error, instance?.$options.name ?? null, info, {tabId});
+    const failure = handleDocumentWorkspaceCrash(error, instance?.$options.name ?? null, info, { tabId });
     documentSession.markFailed({
         message,
         failure,
         title: t('errors.workspace.loadTitle'),
     });
-    crashDescription.value = t('errors.workspace.loadDescriptionWithMessage', {message});
+    crashDescription.value = t('errors.workspace.loadDescriptionWithMessage', { message });
     return false;
 });
 

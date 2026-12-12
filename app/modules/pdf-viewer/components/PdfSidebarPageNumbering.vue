@@ -6,7 +6,7 @@
             :unmount-on-hide="false"
             class="pdf-sidebar-pages-collapsible"
         >
-            <template #default="{open}">
+            <template #default="{ open }">
                 <button
                     type="button"
                     class="pdf-sidebar-pages-disclosure"
@@ -122,7 +122,7 @@
                     <div class="pdf-sidebar-pages-summary-row">
                         <span
                             id="page-label-target-summary"
-                            :class="['pdf-sidebar-pages-selection-text', {'pdf-sidebar-pages-selection-text--error': rangeErrorMessage}]"
+                            :class="['pdf-sidebar-pages-selection-text', { 'pdf-sidebar-pages-selection-text--error': rangeErrorMessage }]"
                             >{{ rangeErrorMessage || targetSummary }}</span
                         >
                         <UButton
@@ -142,7 +142,7 @@
                         variant="soft"
                         color="primary"
                         class="pdf-sidebar-pages-primary-button"
-                        :ui="{base: 'justify-center text-center whitespace-nowrap'}"
+                        :ui="{ base: 'justify-center text-center whitespace-nowrap' }"
                         :disabled="applyTargetRange === null"
                         @click="applyToTargetRange"
                     >
@@ -155,8 +155,8 @@
 </template>
 
 <script setup lang="ts">
-import {admitPdfPageLabelStartNumber, type IPdfPageLabelRange, type TPdfPageLabelStyle} from '@contracts/pdfPageLabels';
-import type {IPdfPageRange} from '@app/types/pdfUi';
+import { admitPdfPageLabelStartNumber, type IPdfPageLabelRange, type TPdfPageLabelStyle } from '@contracts/pdfPageLabels';
+import type { IPdfPageRange } from '@app/types/pdfUi';
 import {
     applyPageLabelRange,
     buildWholeDocumentPageLabelRanges,
@@ -196,7 +196,7 @@ interface IProps {
     pageLabelRanges?: IPdfPageLabelRange[] | undefined;
 }
 
-const {pageLabelRanges = undefined, pageLabels = undefined, selectedPageSelection, totalPages} = defineProps<IProps>();
+const { pageLabelRanges = undefined, pageLabels = undefined, selectedPageSelection, totalPages } = defineProps<IProps>();
 
 const emit = defineEmits<{
     'update:selectedPageSelection': [selection: TPageSelection];
@@ -204,8 +204,8 @@ const emit = defineEmits<{
     clear: [];
 }>();
 
-const {t} = useTypedI18n();
-const {presentNoticeToast} = useFailureToast();
+const { t } = useTypedI18n();
+const { presentNoticeToast } = useFailureToast();
 
 const isExpanded = ref(false);
 const target = shallowRef<INumberingTarget>({
@@ -217,7 +217,7 @@ const pageLabelStyle = ref<'' | Exclude<TPdfPageLabelStyle, null>>('D');
 const pageLabelPrefix = ref('');
 const pageLabelStartNumber = ref(1);
 const PAGE_LABEL_STYLE_PREFIX_ONLY_VALUE = '__prefix_only__';
-const formFieldUi = {label: 'pdf-sidebar-pages-label'} as const;
+const formFieldUi = { label: 'pdf-sidebar-pages-label' } as const;
 const scopeRadioGroupUi = {
     fieldset: 'gap-y-1',
     legend: 'pdf-sidebar-pages-label',
@@ -233,7 +233,7 @@ const numberingScopeOptions = computed<
 >(() => [
     {
         value: 'all',
-        label: t('pageNumbering.scopeAll', {count: totalPages}),
+        label: t('pageNumbering.scopeAll', { count: totalPages }),
     },
     {
         value: 'range',
@@ -371,7 +371,7 @@ const targetSummary = computed(() => {
         if (totalPages <= 0) {
             return t('pageNumbering.targetNone');
         }
-        return t('pageNumbering.targetAllPages', {count: totalPages});
+        return t('pageNumbering.targetAllPages', { count: totalPages });
     }
 
     if (numberingScope.value === 'range') {
@@ -382,7 +382,7 @@ const targetSummary = computed(() => {
             return t('pageNumbering.targetUnavailableRange');
         }
 
-        return t('pageNumbering.targetPages', {range: formatPageRange(manualRange.value)});
+        return t('pageNumbering.targetPages', { range: formatPageRange(manualRange.value) });
     }
 
     if (selectionCount.value === 0) {
@@ -394,7 +394,7 @@ const targetSummary = computed(() => {
     }
 
     const rangeText = formatPageRange(selectionRange.value);
-    return t('pageNumbering.targetSelectedPages', {range: rangeText});
+    return t('pageNumbering.targetSelectedPages', { range: rangeText });
 });
 
 const rangeErrorMessage = computed(() => {
@@ -422,7 +422,7 @@ function handleStartNumberModelUpdate(value: number | null | undefined) {
     if (admitted !== value) {
         presentNoticeToast({
             tone: 'warning',
-            title: t('pageNumbering.startAdjusted', {value: admitted}),
+            title: t('pageNumbering.startAdjusted', { value: admitted }),
         });
     }
 }

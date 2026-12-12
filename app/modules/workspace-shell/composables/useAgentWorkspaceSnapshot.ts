@@ -9,20 +9,20 @@ import type {
     IAgentWorkspaceSnapshotRequest,
     IAgentWorkspaceSnapshotResponse,
 } from '@contracts/agent';
-import type {IDocumentRevisionInfo, TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IWorkspaceAgentCommandContext} from '@app/types/workspaceExpose';
-import {isEqual} from 'es-toolkit';
-import {getAgentCapability} from '@app/utils/getAgentCapability';
-import {guardAsync} from '@app/utils/asyncGuard';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
+import type { IDocumentRevisionInfo, TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IWorkspaceAgentCommandContext } from '@app/types/workspaceExpose';
+import { isEqual } from 'es-toolkit';
+import { getAgentCapability } from '@app/utils/getAgentCapability';
+import { guardAsync } from '@app/utils/asyncGuard';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
 import {
     buildAgentWorkspaceSnapshot,
     type IBuildAgentWorkspaceSnapshotOptions,
 } from '@app/modules/workspace-shell/agent/buildAgentWorkspaceSnapshot';
-import {awaitAgentCommandWithAbort, createAgentCommandAbortError} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
-import {describeTabDocument} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {resolveDocumentRefBackend} from '@app/utils/documentRef';
+import { awaitAgentCommandWithAbort, createAgentCommandAbortError } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
+import { describeTabDocument } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { resolveDocumentRefBackend } from '@app/utils/documentRef';
 
 interface IUseAgentWorkspaceSnapshotOptions extends IBuildAgentWorkspaceSnapshotOptions {
     activateTab(paneId: string, tabId: string): void;
@@ -137,7 +137,7 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
         if (request.lastSeenRevision !== undefined && request.lastSeenRevision === cached.revision) {
             return {
                 requestId: request.requestId,
-                ...(request.windowId === undefined ? {} : {windowId: request.windowId}),
+                ...(request.windowId === undefined ? {} : { windowId: request.windowId }),
                 ok: true,
                 revision: cached.revision,
                 unchanged: true,
@@ -146,7 +146,7 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
 
         return {
             requestId: request.requestId,
-            ...(request.windowId === undefined ? {} : {windowId: request.windowId}),
+            ...(request.windowId === undefined ? {} : { windowId: request.windowId }),
             ok: true,
             revision: cached.revision,
             snapshot: cached.snapshot,
@@ -160,10 +160,10 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
     ): IAgentCommandResponse {
         return {
             requestId: request.requestId,
-            ...(request.windowId === undefined ? {} : {windowId: request.windowId}),
+            ...(request.windowId === undefined ? {} : { windowId: request.windowId }),
             ok: false,
             error: getErrorMessage(error),
-            ...(successor === undefined ? {} : {successor}),
+            ...(successor === undefined ? {} : { successor }),
         };
     }
 
@@ -399,7 +399,7 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
             signal,
             documentIdentity: request.scope?.documentIdentity ?? expectedIdentity,
             documentInstanceId: request.scope?.documentInstanceId ?? getTabDocumentInstanceId(tabId),
-            ...(commandTarget ? {commandTarget} : {}),
+            ...(commandTarget ? { commandTarget } : {}),
             recordDocumentCommit: (revision) => {
                 const command = activeCommands.get(request.requestId);
                 if (command) {
@@ -438,7 +438,7 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
 
     async function runCommand(request: IAgentCommandRequest, signal: AbortSignal) {
         if (request.command.name === 'activate_tab') {
-            const {tabId} = resolveValidatedCommandTarget(
+            const { tabId } = resolveValidatedCommandTarget(
                 request,
                 request.command.arguments.tabId,
                 signal,
@@ -461,7 +461,7 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
                     activeTabId: tabId,
                 };
             }
-            const {paneId, workspace} = await activateTabForAgent(tabId, signal);
+            const { paneId, workspace } = await activateTabForAgent(tabId, signal);
             assertSignalActive(signal);
             if (!workspace) {
                 throw new Error(`Workspace for tab ${tabId} is not available.`);
@@ -473,7 +473,7 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
         }
 
         if (request.command.name === 'read_resource') {
-            const {tabId, expectedIdentity, expectedCommandTarget} = resolveValidatedCommandTarget(
+            const { tabId, expectedIdentity, expectedCommandTarget } = resolveValidatedCommandTarget(
                 request,
                 request.command.arguments.tabId,
                 signal,
@@ -498,7 +498,7 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
         }
 
         if (request.command.name === 'run_action') {
-            const {tabId, expectedIdentity, expectedCommandTarget} = resolveValidatedCommandTarget(
+            const { tabId, expectedIdentity, expectedCommandTarget } = resolveValidatedCommandTarget(
                 request,
                 request.command.arguments.tabId,
                 signal,
@@ -540,7 +540,7 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
             const result = await workspace.runAgentAction(
                 request.command.arguments.id,
                 request.command.arguments.input,
-                request.command.arguments.dryRun === undefined ? {} : {dryRun: request.command.arguments.dryRun},
+                request.command.arguments.dryRun === undefined ? {} : { dryRun: request.command.arguments.dryRun },
                 context,
             );
             await nextTick();
@@ -553,7 +553,7 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
             };
         }
 
-        const {tabId, expectedIdentity, expectedCommandTarget} = resolveValidatedCommandTarget(
+        const { tabId, expectedIdentity, expectedCommandTarget } = resolveValidatedCommandTarget(
             request,
             request.command.arguments.tabId,
             signal,
@@ -607,7 +607,7 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
         } catch (error) {
             response = {
                 requestId: request.requestId,
-                ...(request.windowId === undefined ? {} : {windowId: request.windowId}),
+                ...(request.windowId === undefined ? {} : { windowId: request.windowId }),
                 ok: false,
                 error: getErrorMessage(error),
             };
@@ -635,8 +635,8 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
         }
         // Plain copies: the session's reactive identity cannot cross IPC.
         return {
-            commandTarget: {...commandTarget},
-            documentIdentity: {...documentIdentity},
+            commandTarget: { ...commandTarget },
+            documentIdentity: { ...documentIdentity },
         };
     }
 
@@ -652,10 +652,10 @@ export const useAgentWorkspaceSnapshot = (options: IUseAgentWorkspaceSnapshotOpt
                     const successor = describeCommandSuccessor(request.scope, activeCommands.get(request.requestId)?.committedRevision);
                     return submitCommandResponseWithAck({
                         requestId: request.requestId,
-                        ...(request.windowId === undefined ? {} : {windowId: request.windowId}),
+                        ...(request.windowId === undefined ? {} : { windowId: request.windowId }),
                         ok: true,
                         result,
-                        ...(successor === undefined ? {} : {successor}),
+                        ...(successor === undefined ? {} : { successor }),
                     });
                 })
                 .catch((error) => {

@@ -1,5 +1,5 @@
-import type {INativeScanCleanupInkCalibrationPageV3, INativeScanCleanupManifestV3} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {ScanCleanupContractError} from '@evb/scan-cleanup/core/errors';
+import type { INativeScanCleanupInkCalibrationPageV3, INativeScanCleanupManifestV3 } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { ScanCleanupContractError } from '@evb/scan-cleanup/core/errors';
 import {
     assertScanCleanupPathWithinCanonicalRoot,
     canonicalizeScanCleanupAllowedRoot,
@@ -28,7 +28,7 @@ function assertManifestInkCalibrationPagePaths(
 ) {
     const pageLabel = `ink calibration page ${String(pageIndex + 1)}`;
     const pageTrail = `inkCalibrationPages.${String(pageIndex)}`;
-    for (const {field, label} of MANIFEST_INK_CALIBRATION_PAGE_PATH_FIELDS) {
+    for (const { field, label } of MANIFEST_INK_CALIBRATION_PAGE_PATH_FIELDS) {
         const path = page[field];
         assertScanCleanupPathWithinCanonicalRoot(path, allowedRoot, `${pageLabel} ${label}`, pathResolutionCache);
         checkedPathTrails.set(`${pageTrail}.${field}`, path);
@@ -54,11 +54,11 @@ function assertManifestPagePaths(
         // slot that happens to carry the same string.
         checkedPathTrails.set(trail, path);
     };
-    for (const {field, label} of MANIFEST_PAGE_PATH_FIELDS) {
+    for (const { field, label } of MANIFEST_PAGE_PATH_FIELDS) {
         check(page[field], `${pageTrail}.${field}`, `${pageLabel} ${label}`);
     }
     for (const [outputIndex, output] of (page.outputs ?? []).entries()) {
-        for (const {field, label} of MANIFEST_OUTPUT_PATH_FIELDS) {
+        for (const { field, label } of MANIFEST_OUTPUT_PATH_FIELDS) {
             check(
                 output[field] ?? undefined,
                 `${pageTrail}.outputs.${String(outputIndex)}.${field}`,
@@ -70,7 +70,7 @@ function assertManifestPagePaths(
     if (detailRenderPlan == null) {
         return;
     }
-    for (const {field, label} of MANIFEST_DETAIL_RENDER_PLAN_PATH_FIELDS) {
+    for (const { field, label } of MANIFEST_DETAIL_RENDER_PLAN_PATH_FIELDS) {
         check(detailRenderPlan[field] ?? undefined, `${pageTrail}.detailRenderPlan.${field}`, `${pageLabel} ${label}`);
     }
 }

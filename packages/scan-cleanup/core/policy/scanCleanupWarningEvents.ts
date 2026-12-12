@@ -1,5 +1,5 @@
-import {assertNever} from '@contracts/assertNever';
-import type {TScanCleanupWarningEvent} from '@contracts/scan-cleanup/nativeProtocolV3';
+import { assertNever } from '@contracts/assertNever';
+import type { TScanCleanupWarningEvent } from '@contracts/scan-cleanup/nativeProtocolV3';
 
 const REPORTED_PAGE_NUMBER_LIMIT = 20;
 

@@ -1,14 +1,14 @@
-import {createHash} from 'node:crypto';
-import {existsSync, readFileSync} from 'node:fs';
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {session} from 'electron';
-import {config} from '@electron/config';
-import {isTrustedRendererUrl} from '@electron/security/isTrustedRendererUrl';
-import {createLogger} from '@electron/utils/createLogger';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { session } from 'electron';
+import { config } from '@electron/config';
+import { isTrustedRendererUrl } from '@electron/security/isTrustedRendererUrl';
+import { createLogger } from '@electron/utils/createLogger';
 
 let isCspConfigured = false;
-let cachedProductionCsp: {staticRoot: string | undefined; promise: Promise<string>} | null = null;
+let cachedProductionCsp: { staticRoot: string | undefined; promise: Promise<string> } | null = null;
 
 const logger = createLogger('content-security-policy');
 const PRODUCTION_CSP_HTML_ENTRYPOINTS = ['electron/index.html'];
@@ -129,7 +129,7 @@ export async function collectProductionInlineScriptCspHashesAsync(staticRoot: st
 
 export function resolveProductionContentSecurityPolicy(
     staticRoot = config.renderer.staticRoot,
-    options: {refresh?: boolean} = {},
+    options: { refresh?: boolean } = {},
 ): Promise<string> {
     if (!options.refresh && cachedProductionCsp && cachedProductionCsp.staticRoot === staticRoot) {
         return cachedProductionCsp.promise;
@@ -146,7 +146,7 @@ export function resolveProductionContentSecurityPolicy(
                     'Production CSP found no static inline script hashes; renderer bootstrap will fail if Nuxt output contains inline scripts',
                 );
             }
-            return buildContentSecurityPolicy(false, {inlineScriptHashes});
+            return buildContentSecurityPolicy(false, { inlineScriptHashes });
         })
         .catch((error: unknown) => {
             if (cachedProductionCsp?.promise === promise) {
@@ -184,7 +184,7 @@ export function setupContentSecurityPolicy() {
             // that response with the app policy blocks the viewer's frame and
             // leaves Electron's -pdf-ready-to-print event unissued.
             if (!isTrustedRendererUrl(details.url, config.renderer.trustedOrigin)) {
-                callback(details.responseHeaders ? {responseHeaders: details.responseHeaders} : {});
+                callback(details.responseHeaders ? { responseHeaders: details.responseHeaders } : {});
                 return;
             }
             callback({
@@ -199,7 +199,7 @@ export function setupContentSecurityPolicy() {
         // electron/protocol.ts, avoiding a session-wide onHeadersReceived hook
         // and Chromium PDF subframe interception. Prewarm the async hash read.
         void resolveProductionContentSecurityPolicy().catch((error: unknown) => {
-            logger.warn('Failed to prewarm production CSP hashes', {error});
+            logger.warn('Failed to prewarm production CSP hashes', { error });
         });
     }
     isCspConfigured = true;

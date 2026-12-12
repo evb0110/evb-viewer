@@ -1,13 +1,13 @@
-import {getCliErrorMessage} from '../lib/cli-error.mjs';
-import {existsSync, mkdtempSync, rmSync, statSync} from 'node:fs';
-import {execFile, execFileSync} from 'node:child_process';
-import {tmpdir} from 'node:os';
+import { getCliErrorMessage } from '../lib/cli-error.mjs';
+import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {setTimeout as delay} from 'node:timers/promises';
-import {fileURLToPath} from 'node:url';
-import {promisify} from 'node:util';
-import {hashFile} from './release-hash.mjs';
-import {DRILL_TAG_PATTERN, RELEASE_TAG_PATTERN} from './releaseTag.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { hashFile } from './release-hash.mjs';
+import { DRILL_TAG_PATTERN, RELEASE_TAG_PATTERN } from './releaseTag.mjs';
 
 const execFileAsync = promisify(execFile);
 export const UPLOAD_CONCURRENCY = 8;
@@ -34,7 +34,7 @@ function runGh(args) {
 
 /** @param {string[]} args @returns {Promise<string>} */
 async function runGhAsync(args) {
-    const {stdout} = await execFileAsync('gh', args, {
+    const { stdout } = await execFileAsync('gh', args, {
         encoding: 'utf8',
         maxBuffer: 16 * 1024 * 1024,
     });
@@ -94,7 +94,7 @@ export async function getReleaseAssetDigests(repo, tag, runAsync = runGhAsync) {
 async function downloadReleaseAsset(repo, tag, assetName, temporaryRoot, runAsync) {
     const remotePath = path.join(temporaryRoot, assetName);
     if (existsSync(remotePath)) {
-        rmSync(remotePath, {force: true});
+        rmSync(remotePath, { force: true });
     }
     await runAsync(['release', 'download', tag, '--repo', repo, '--pattern', assetName, '--dir', temporaryRoot]);
     if (!existsSync(remotePath)) {
@@ -116,7 +116,7 @@ async function runWithConcurrency(items, concurrency, worker) {
     let hasError = false;
     const width = Math.max(1, Math.min(concurrency, items.length));
     await Promise.allSettled(
-        Array.from({length: width}, async () => {
+        Array.from({ length: width }, async () => {
             while (!hasError && nextIndex < items.length) {
                 const index = nextIndex;
                 nextIndex += 1;
@@ -207,7 +207,7 @@ function safeAssetSize(filePath) {
  * @param {{assetPath: string, repo: string, retryDelayMs: number, runAsync: TAsyncGitHubCliRunner, tag: string}} params
  * @returns {Promise<void>}
  */
-async function uploadReleaseAssetWithRetry({assetPath, repo, retryDelayMs, runAsync, tag}) {
+async function uploadReleaseAssetWithRetry({ assetPath, repo, retryDelayMs, runAsync, tag }) {
     const assetName = path.basename(assetPath);
     for (let attempt = 1; attempt <= UPLOAD_ATTEMPTS; attempt += 1) {
         try {

@@ -1,6 +1,6 @@
-import {execFile, spawn} from 'node:child_process';
-import {once} from 'node:events';
-import {existsSync, fstatSync, writeSync} from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, fstatSync, writeSync } from 'node:fs';
 import {
     access,
     mkdir,
@@ -34,14 +34,14 @@ import {
     it,
     vi,
 } from 'vitest';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {atomicReplace} from '@electron/utils/atomicReplace';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { atomicReplace } from '@electron/utils/atomicReplace';
+import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
 
-vi.mock('node:fs', {spy: true});
+vi.mock('node:fs', { spy: true });
 
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
 
@@ -126,7 +126,7 @@ async function runPublicationHarness(
     } = {},
 ) {
     const electronPath = resolve('node_modules/electron/dist/electron.exe');
-    const childEnv = {...process.env};
+    const childEnv = { ...process.env };
     delete childEnv.ELECTRON_RUN_AS_NODE;
     const child = execFile(electronPath, [
         publicationHarness,
@@ -170,7 +170,7 @@ async function withAppendReader(path: string, run: () => Promise<void>) {
         }
         `,
     ], {
-        env: {...process.env, EVB_APPEND_READER_PATH: path},
+        env: { ...process.env, EVB_APPEND_READER_PATH: path },
         stdio: ['pipe', 'pipe', 'inherit'],
         windowsHide: true,
     });
@@ -194,7 +194,7 @@ describe('desktop in-place PDF mutation', () => {
     let pdfPath: string;
     let original: Buffer;
 
-    beforeAll(async () => { await mkdir(runtimeRoot, {recursive: true}); });
+    beforeAll(async () => { await mkdir(runtimeRoot, { recursive: true }); });
 
     beforeEach(async () => {
         root = await mkdtemp(join(runtimeRoot, 'evb-desktop-append-'));
@@ -203,7 +203,7 @@ describe('desktop in-place PDF mutation', () => {
         await writeFile(pdfPath, original);
     });
 
-    afterEach(async () => { await rm(root, {force: true, recursive: true}); });
+    afterEach(async () => { await rm(root, { force: true, recursive: true }); });
     afterAll(() => { shutdownPdfPageOpsWorkers(); });
 
     function saveNote() {
@@ -217,12 +217,12 @@ describe('desktop in-place PDF mutation', () => {
             inputPath: pdfPath,
             outputPath: pdfPath,
             modifiedAt: 'D:20261206000000Z',
-            mutations: {freeTextNotes: [{
+            mutations: { freeTextNotes: [{
                 pageIndex: requirePageIndex(0),
                 stableKey: 'desktop-append-note',
                 text: noteText,
-                markerRect: {left: 0.25, top: 0.25, width: 0.25, height: 0.1},
-            }]},
+                markerRect: { left: 0.25, top: 0.25, width: 0.25, height: 0.1 },
+            }] },
         });
     }
 
@@ -251,10 +251,10 @@ describe('desktop in-place PDF mutation', () => {
                     fs.writeSync(fd, bytes, offset, Math.min(length, 7), position)) as typeof writeSync)
                 .mockImplementationOnce((fd: number) => {
                     lengthAtFailure = fstatSync(fd).size;
-                    throw Object.assign(new Error('Injected disk full during PDF append'), {code: 'ENOSPC'});
+                    throw Object.assign(new Error('Injected disk full during PDF append'), { code: 'ENOSPC' });
                 });
             try {
-                await expect(saveNote()).rejects.toMatchObject({code: 'io'});
+                await expect(saveNote()).rejects.toMatchObject({ code: 'io' });
             } finally {
                 write.mockRestore();
                 exists.mockRestore();
@@ -270,7 +270,7 @@ describe('desktop in-place PDF mutation', () => {
 describe.skipIf(process.platform !== 'win32')('Windows atomic PDF replacement', () => {
     const rootPaths: string[] = [];
 
-    beforeAll(async () => { await mkdir(runtimeRoot, {recursive: true}); });
+    beforeAll(async () => { await mkdir(runtimeRoot, { recursive: true }); });
 
     afterEach(async () => {
         await Promise.all(rootPaths.splice(0).map(path => rm(path, {
@@ -357,7 +357,7 @@ describe.skipIf(process.platform !== 'win32')('Windows atomic PDF replacement', 
         await writeFile(destinationPath, oldBytes);
         await writeFile(sourcePath, newBytes);
 
-        const first = await runPublicationHarness('commit', sourcePath, destinationPath, resultPath, controlPath, {barrier: true});
+        const first = await runPublicationHarness('commit', sourcePath, destinationPath, resultPath, controlPath, { barrier: true });
         try {
             await waitForHarnessMarker(`${controlPath}.before-publish`, resultPath);
             const temporary = (await readdir(root)).filter(name => /^\.[a-f0-9]+\.tmp$/u.test(name));
@@ -382,7 +382,7 @@ describe.skipIf(process.platform !== 'win32')('Windows atomic PDF replacement', 
             ok: boolean;
             error?: string;
         };
-        expect(restartResult, restartResult.error).toMatchObject({ok: true});
+        expect(restartResult, restartResult.error).toMatchObject({ ok: true });
         await expect(readFile(destinationPath)).resolves.toEqual(Buffer.from(newBytes));
         await expect(readPdfText(destinationPath)).resolves.toBe(1);
     });

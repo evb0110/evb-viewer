@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick} from 'vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick } from 'vue';
 import AppSidebarShell from '@app/components/sidebar/AppSidebarShell.vue';
 
 const TabsStub = defineComponent({
@@ -11,14 +11,14 @@ const TabsStub = defineComponent({
             required: true,
         },
     },
-    setup: (props) => () => h('div', {'data-tabs-trigger': (props.ui as {trigger: string}).trigger}),
+    setup: (props) => () => h('div', { 'data-tabs-trigger': (props.ui as { trigger: string }).trigger }),
 });
 const ClassOnlyStub = defineComponent({
     inheritAttrs: false,
     setup:
-        (_props, {attrs}) =>
+        (_props, { attrs }) =>
         () =>
-            h('i', {class: attrs.class}),
+            h('i', { class: attrs.class }),
 });
 
 const activeUnmounts = new Set<() => void>();

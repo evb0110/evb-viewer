@@ -1,9 +1,9 @@
-import {describe, expect, it} from 'vitest';
-import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
+import { describe, expect, it } from 'vitest';
+import { getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
 
 describe('checked WASM linear memory spans', () => {
     it('uses the current memory buffer after growth', () => {
-        const memory = new WebAssembly.Memory({initial: 1});
+        const memory = new WebAssembly.Memory({ initial: 1 });
 
         expect(() => getCheckedWasmMemoryView(memory, 65_520, 32, 'Test WASM')).toThrow(
             'Test WASM returned a memory span outside linear memory',
@@ -16,7 +16,7 @@ describe('checked WASM linear memory spans', () => {
     });
 
     it('accepts a span ending exactly at the linear-memory boundary', () => {
-        const memory = new WebAssembly.Memory({initial: 1});
+        const memory = new WebAssembly.Memory({ initial: 1 });
         const byteLength = 32;
         const pointer = memory.buffer.byteLength - byteLength;
 
@@ -27,7 +27,7 @@ describe('checked WASM linear memory spans', () => {
     });
 
     it.each([0, 1.5])('rejects malformed or null pointer %s', (pointer) => {
-        const memory = new WebAssembly.Memory({initial: 1});
+        const memory = new WebAssembly.Memory({ initial: 1 });
         const read = () => getCheckedWasmMemoryView(memory, pointer, 1, 'Test WASM');
 
         expect(read).toThrow(RangeError);
@@ -37,7 +37,7 @@ describe('checked WASM linear memory spans', () => {
     });
 
     it.each([0, 0x1_0000_0000])('rejects malformed byte length %s', (byteLength) => {
-        const memory = new WebAssembly.Memory({initial: 1});
+        const memory = new WebAssembly.Memory({ initial: 1 });
         const read = () => getCheckedWasmMemoryView(memory, 1, byteLength, 'Test WASM');
 
         expect(read).toThrow(RangeError);

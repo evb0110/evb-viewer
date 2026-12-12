@@ -1,14 +1,14 @@
-import type {TDocumentCommitReceipt, TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
-import {runWithoutDocumentOperationLease} from '@app/utils/runWithoutDocumentOperationLease';
-import type {Ref} from 'vue';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TWorkspaceUndoSource} from '@app/types/workspaceUndoSource';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import type { TDocumentCommitReceipt, TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TDocumentOperationKind } from '@app/types/documentOperationKind';
+import { runWithoutDocumentOperationLease } from '@app/utils/runWithoutDocumentOperationLease';
+import type { Ref } from 'vue';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TWorkspaceUndoSource } from '@app/types/workspaceUndoSource';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 type THistoryDirection = 'undo' | 'redo';
 type THistoryRoute =
-    | {kind: 'blocked'}
+    | { kind: 'blocked' }
     | {
           kind: 'command';
           direction: THistoryDirection;
@@ -19,7 +19,7 @@ const HISTORY_LOG_SECTION = 'pdf-history';
 
 export const usePdfHistory = (deps: {
     /** Waits for the reload in every view of the document, each kept on its page moved through `mapPage`. */
-    prepareReload: (mapPage: (page: number) => number) => {promise: Promise<void>; cancel: () => void};
+    prepareReload: (mapPage: (page: number) => number) => { promise: Promise<void>; cancel: () => void };
     isAnySaving: Ref<boolean>;
     prepareHistory: () => void | Promise<void>;
     documentRevisionToken?: Ref<TDocumentRevisionToken | null>;
@@ -54,7 +54,7 @@ export const usePdfHistory = (deps: {
 
     function resolveHistoryRoute(direction: THistoryDirection): THistoryRoute {
         if (isAnySaving.value || !(direction === 'undo' ? canUndo.value : canRedo.value)) {
-            return {kind: 'blocked'};
+            return { kind: 'blocked' };
         }
 
         return {
@@ -64,7 +64,7 @@ export const usePdfHistory = (deps: {
         };
     }
 
-    function reportMissingTimelineSource(route: Extract<THistoryRoute, {kind: 'command'}>) {
+    function reportMissingTimelineSource(route: Extract<THistoryRoute, { kind: 'command' }>) {
         BrowserLogger.warn(HISTORY_LOG_SECTION, 'History command requested without a timeline history source', {
             direction: route.direction,
             canUndo: canUndo.value,

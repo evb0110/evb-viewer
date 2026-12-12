@@ -1,4 +1,4 @@
-import type {IOcrProgress, IOcrSearchablePdfOptions, TOcrSearchablePdfPages} from '@contracts/electronApiOcr';
+import type { IOcrProgress, IOcrSearchablePdfOptions, TOcrSearchablePdfPages } from '@contracts/electronApiOcr';
 import {
     OCR_CANCEL_RESULT_SCHEMA,
     OCR_COMPLETE_RESULT_SCHEMA,
@@ -6,7 +6,7 @@ import {
     OCR_PROGRESS_SCHEMA,
     OCR_RESULT_FILE_ACK_RESULT_SCHEMA,
 } from '@contracts/electronApiOcr';
-import {normalizeOcrPageSelection, normalizeOcrSearchablePdfOptions} from '@contracts/ocrRequestValidation';
+import { normalizeOcrPageSelection, normalizeOcrSearchablePdfOptions } from '@contracts/ocrRequestValidation';
 import {
     MAX_DOCUMENT_TEXT_CATALOG_WINDOW_PAGES,
     type IDocumentOcrAvailability,
@@ -14,9 +14,9 @@ import {
     type IDocumentTextCatalogWindow,
     type IDocumentTextSnapshot,
 } from '@contracts/documentTextCatalog';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import {isLikelyAbsolutePath} from '@contracts/ipcAssertions';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { parseDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
+import { isLikelyAbsolutePath } from '@contracts/ipcAssertions';
 import {
     definePlatformFeature,
     platformResultType,
@@ -26,7 +26,7 @@ import {
     type TPlatformFeatureSchema,
     type TPlatformResultSpec,
 } from '@contracts/platformFeature';
-import {parseRequestId, type IOcrLanguage, type TRequestId} from '@contracts/shared';
+import { parseRequestId, type IOcrLanguage, type TRequestId } from '@contracts/shared';
 import * as v from 'valibot';
 
 const OCR_REQUEST_ID_MAX_LENGTH = 128;
@@ -221,7 +221,7 @@ function defineOcrMethod<
     const TName extends string,
     const TArgs extends TPlatformFeatureSchema<unknown[]>,
     const TResult extends TPlatformResultSpec,
->(definition: {name: TName; args: TArgs; result: TResult; optionalWhenImplemented?: boolean}) {
+>(definition: { name: TName; args: TArgs; result: TResult; optionalWhenImplemented?: boolean }) {
     return {
         kind: 'async',
         ipc: {
@@ -232,7 +232,7 @@ function defineOcrMethod<
             method: definition.name,
             context: 'sender',
         },
-        browser: definition.optionalWhenImplemented ? OMITTED_BROWSER_METHOD : {method: definition.name},
+        browser: definition.optionalWhenImplemented ? OMITTED_BROWSER_METHOD : { method: definition.name },
         ...(definition.optionalWhenImplemented
             ? {
                   optionalWhenImplemented: true,
@@ -322,13 +322,13 @@ export const OCR_PLATFORM_FEATURE = definePlatformFeature({
                 },
                 replay: progressReplay,
             },
-            browser: {method: 'onProgress'},
+            browser: { method: 'onProgress' },
             lazy: 'forwarded',
         },
         onComplete: {
             kind: 'event',
             payload: OCR_COMPLETE_RESULT_SCHEMA,
-            browser: {method: 'onComplete'},
+            browser: { method: 'onComplete' },
             lazy: 'forwarded',
         },
     },

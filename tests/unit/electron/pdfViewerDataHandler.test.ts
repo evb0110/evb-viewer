@@ -1,18 +1,18 @@
-import {EventEmitter} from 'node:events';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import {PDF_VIEWER_DATA_MAX_JSON_BYTES, type TPdfViewerData, type TPdfViewerQuery} from '@contracts/pdfViewerData';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { PDF_VIEWER_DATA_MAX_JSON_BYTES, type TPdfViewerData, type TPdfViewerQuery } from '@contracts/pdfViewerData';
 import {
     commitDocumentMutation,
     getWorkingCopyRevision,
     openDocumentFromFile,
     setDocumentStoreRootForTests,
 } from '@electron/file-access/documentStore';
-import {handlePdfViewerData} from '@electron/features/documents/main/nativePdfMetadata';
-import {isAbortError} from '@electron/utils/abort';
+import { handlePdfViewerData } from '@electron/features/documents/main/nativePdfMetadata';
+import { isAbortError } from '@electron/utils/abort';
 import type * as TAppTempDir from '@electron/utils/appTempDir';
 
 const mocks = vi.hoisted(() => ({
@@ -25,8 +25,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
-    app: {getPath: () => mocks.appTempDir},
-    webContents: {fromId: () => undefined},
+    app: { getPath: () => mocks.appTempDir },
+    webContents: { fromId: () => undefined },
 }));
 
 vi.mock('@electron/utils/appTempDir', async (importOriginal) => ({
@@ -46,7 +46,7 @@ vi.mock('@electron/features/documents/main/documentFilePathResolution', () => ({
 vi.mock('@electron/features/documents/main/documentFileReadHandlers', async (importOriginal) => {
     const actual = await importOriginal<Record<string, (...args: unknown[]) => unknown>>();
     mocks.actualReadTransport = actual.resolveDocumentReadTransport!;
-    return {...actual, resolveDocumentReadTransport: (...args: unknown[]) => mocks.resolveOriginalBackedReadTransport(...args)};
+    return { ...actual, resolveDocumentReadTransport: (...args: unknown[]) => mocks.resolveOriginalBackedReadTransport(...args) };
 });
 
 vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
@@ -61,7 +61,7 @@ const SAMPLE_QUERY: TPdfViewerQuery = {
 const SAMPLE_PAGE_DATA: TPdfViewerData = {
     kind: 'page',
     pageNumber: 2,
-    ref: {num: 14, gen: 0},
+    ref: { num: 14, gen: 0 },
     view: [0, 0, 612, 792],
     rotation: 0,
     userUnit: 1,
@@ -102,23 +102,23 @@ describe('handlePdfViewerData', () => {
 
     afterEach(async () => {
         await setDocumentStoreRootForTests(null);
-        await rm(directory, {recursive: true, force: true});
+        await rm(directory, { recursive: true, force: true });
     });
 
     it('reads viewer data and unsupported outcomes through original-backed transport with revision fencing', async () => {
-        const entry = await openDocumentFromFile(originalPath, {ownerWebContentsId: 7});
+        const entry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 7 });
         const revision = await getWorkingCopyRevision(entry.ref, 7);
         mocks.resolveExistingReadablePdfPath.mockResolvedValue(entry.ref);
-        mocks.runDesktopPageOpsWasm.mockResolvedValueOnce(SAMPLE_PAGE_DATA).mockResolvedValueOnce({kind: 'unsupported'});
+        mocks.runDesktopPageOpsWasm.mockResolvedValueOnce(SAMPLE_PAGE_DATA).mockResolvedValueOnce({ kind: 'unsupported' });
 
-        const first = await handlePdfViewerData({senderId: 7}, entry.ref, {
+        const first = await handlePdfViewerData({ senderId: 7 }, entry.ref, {
             expectedDocumentRevisionToken: revision.token,
             query: SAMPLE_QUERY,
         });
         expect(first).toEqual(SAMPLE_PAGE_DATA);
         expect(mocks.runDesktopPageOpsWasm).toHaveBeenCalledWith(
             '/tools/evb-pdf-page-ops.wasm',
-            {kind: 'readViewerData', inputPath: originalPath, query: SAMPLE_QUERY},
+            { kind: 'readViewerData', inputPath: originalPath, query: SAMPLE_QUERY },
             expect.objectContaining({
                 maxResponseBytes: PDF_VIEWER_DATA_MAX_JSON_BYTES,
                 commandLabel: 'evb-pdf-page-ops(read-viewer-data)',
@@ -127,19 +127,19 @@ describe('handlePdfViewerData', () => {
             }),
         );
 
-        const second = await handlePdfViewerData({senderId: 7}, entry.ref, {
+        const second = await handlePdfViewerData({ senderId: 7 }, entry.ref, {
             expectedDocumentRevisionToken: revision.token,
-            query: {kind: 'text', pageNumber: 2, options: {includeMarkedContent: true}},
+            query: { kind: 'text', pageNumber: 2, options: { includeMarkedContent: true } },
         });
-        expect(second).toEqual({kind: 'unsupported'});
+        expect(second).toEqual({ kind: 'unsupported' });
     });
 
     it('rejects missing revision tokens and invalid queries before touching the document', async () => {
-        const entry = await openDocumentFromFile(originalPath, {ownerWebContentsId: 7});
+        const entry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 7 });
         const revision = await getWorkingCopyRevision(entry.ref, 7);
 
         await expect(
-            handlePdfViewerData({senderId: 7}, entry.ref, {
+            handlePdfViewerData({ senderId: 7 }, entry.ref, {
                 expectedDocumentRevisionToken: '' as TDocumentRevisionToken,
                 query: SAMPLE_QUERY,
             }),
@@ -147,19 +147,19 @@ describe('handlePdfViewerData', () => {
 
         const badQueries: unknown[] = [
             null,
-            {kind: 'unknown'},
-            {kind: 'document', extra: true},
-            {kind: 'page', pageNumber: 0},
-            {kind: 'page', pageNumber: 0x1_0000_0000},
-            {kind: 'destination', name: 'x'.repeat(65_536)},
-            {kind: 'pageIndex', ref: {num: 0, gen: 0}},
-            {kind: 'pageIndex', ref: {num: 1, gen: 65_536}},
-            {kind: 'text', pageNumber: 1},
-            {kind: 'text', pageNumber: 1, options: {textBox: 'crop'}},
+            { kind: 'unknown' },
+            { kind: 'document', extra: true },
+            { kind: 'page', pageNumber: 0 },
+            { kind: 'page', pageNumber: 0x1_0000_0000 },
+            { kind: 'destination', name: 'x'.repeat(65_536) },
+            { kind: 'pageIndex', ref: { num: 0, gen: 0 } },
+            { kind: 'pageIndex', ref: { num: 1, gen: 65_536 } },
+            { kind: 'text', pageNumber: 1 },
+            { kind: 'text', pageNumber: 1, options: { textBox: 'crop' } },
         ];
         for (const badQuery of badQueries) {
             await expect(
-                handlePdfViewerData({senderId: 7}, entry.ref, {
+                handlePdfViewerData({ senderId: 7 }, entry.ref, {
                     expectedDocumentRevisionToken: revision.token,
                     query: badQuery as TPdfViewerQuery,
                 }),
@@ -171,17 +171,17 @@ describe('handlePdfViewerData', () => {
     });
 
     it('fences stale revisions both before and during an in-flight read', async () => {
-        const entry = await openDocumentFromFile(originalPath, {ownerWebContentsId: 7});
+        const entry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 7 });
         const initialRevision = await getWorkingCopyRevision(entry.ref, 7);
         mocks.resolveExistingReadablePdfPath.mockResolvedValue(entry.ref);
 
-        const updatedRevision = await commitDocumentMutation(entry, null, {kind: 'rewrite', source: originalPath}, 'native-mutation');
+        const updatedRevision = await commitDocumentMutation(entry, null, { kind: 'rewrite', source: originalPath }, 'native-mutation');
         await expect(
-            handlePdfViewerData({senderId: 7}, entry.ref, {
+            handlePdfViewerData({ senderId: 7 }, entry.ref, {
                 expectedDocumentRevisionToken: initialRevision.token,
                 query: SAMPLE_QUERY,
             }),
-        ).rejects.toMatchObject({code: 'STALE_REVISION'});
+        ).rejects.toMatchObject({ code: 'STALE_REVISION' });
         expect(mocks.runDesktopPageOpsWasm).not.toHaveBeenCalled();
 
         const started = Promise.withResolvers<void>();
@@ -192,57 +192,57 @@ describe('handlePdfViewerData', () => {
             return SAMPLE_PAGE_DATA;
         });
 
-        const pending = handlePdfViewerData({senderId: 7}, entry.ref, {
+        const pending = handlePdfViewerData({ senderId: 7 }, entry.ref, {
             expectedDocumentRevisionToken: updatedRevision.token,
             query: SAMPLE_QUERY,
         });
         await started.promise;
-        await commitDocumentMutation(entry, null, {kind: 'rewrite', source: originalPath}, 'native-mutation');
+        await commitDocumentMutation(entry, null, { kind: 'rewrite', source: originalPath }, 'native-mutation');
         release.resolve();
 
-        await expect(pending).rejects.toMatchObject({code: 'STALE_REVISION'});
+        await expect(pending).rejects.toMatchObject({ code: 'STALE_REVISION' });
     });
 
     it('propagates original-backed drift errors from the read transport', async () => {
-        const entry = await openDocumentFromFile(originalPath, {ownerWebContentsId: 7});
+        const entry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 7 });
         const revision = await getWorkingCopyRevision(entry.ref, 7);
         mocks.resolveExistingReadablePdfPath.mockResolvedValue(entry.ref);
         mocks.resolveOriginalBackedReadTransport.mockReturnValue({
-            identity: {size: 15, modifiedAt: Date.now()},
+            identity: { size: 15, modifiedAt: Date.now() },
             read: async () => {
-                throw Object.assign(new Error('The original document changed after it was opened'), {code: 'SOURCE_BACKING_CHANGED'});
+                throw Object.assign(new Error('The original document changed after it was opened'), { code: 'SOURCE_BACKING_CHANGED' });
             },
         });
 
         await expect(
-            handlePdfViewerData({senderId: 7}, entry.ref, {
+            handlePdfViewerData({ senderId: 7 }, entry.ref, {
                 expectedDocumentRevisionToken: revision.token,
                 query: SAMPLE_QUERY,
             }),
-        ).rejects.toMatchObject({code: 'SOURCE_BACKING_CHANGED'});
+        ).rejects.toMatchObject({ code: 'SOURCE_BACKING_CHANGED' });
         expect(mocks.runDesktopPageOpsWasm).not.toHaveBeenCalled();
     });
 
     it('cancels an in-flight read on sender navigation or destruction and rejects immediately for a destroyed sender', async () => {
-        const entry = await openDocumentFromFile(originalPath, {ownerWebContentsId: 7});
+        const entry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 7 });
         const revision = await getWorkingCopyRevision(entry.ref, 7);
         mocks.resolveExistingReadablePdfPath.mockResolvedValue(entry.ref);
 
         const sender = createMockSender(7);
         const started = Promise.withResolvers<AbortSignal>();
         mocks.runDesktopPageOpsWasm.mockImplementationOnce(
-            (_binary: string, _req: unknown, options: {signal: AbortSignal}) =>
+            (_binary: string, _req: unknown, options: { signal: AbortSignal }) =>
                 new Promise((_resolve, reject) => {
                     started.resolve(options.signal);
                     options.signal.addEventListener(
                         'abort',
                         () => reject(options.signal.reason instanceof Error ? options.signal.reason : new Error('aborted')),
-                        {once: true},
+                        { once: true },
                     );
                 }),
         );
 
-        const pending = handlePdfViewerData({senderId: 7, sender: sender as unknown as Electron.WebContents}, entry.ref, {
+        const pending = handlePdfViewerData({ senderId: 7, sender: sender as unknown as Electron.WebContents }, entry.ref, {
             expectedDocumentRevisionToken: revision.token,
             query: SAMPLE_QUERY,
         });
@@ -256,7 +256,7 @@ describe('handlePdfViewerData', () => {
 
         sender.destroy();
         mocks.runDesktopPageOpsWasm.mockClear();
-        const destroyedError = await handlePdfViewerData({senderId: 7, sender: sender as unknown as Electron.WebContents}, entry.ref, {
+        const destroyedError = await handlePdfViewerData({ senderId: 7, sender: sender as unknown as Electron.WebContents }, entry.ref, {
             expectedDocumentRevisionToken: revision.token,
             query: SAMPLE_QUERY,
         }).catch((caught: unknown) => caught);
@@ -265,13 +265,13 @@ describe('handlePdfViewerData', () => {
     });
 
     it('fails clearly when the native PageOps binary is unavailable', async () => {
-        const entry = await openDocumentFromFile(originalPath, {ownerWebContentsId: 7});
+        const entry = await openDocumentFromFile(originalPath, { ownerWebContentsId: 7 });
         const revision = await getWorkingCopyRevision(entry.ref, 7);
         mocks.resolveExistingReadablePdfPath.mockResolvedValue(entry.ref);
         mocks.binaryPath = null;
 
         await expect(
-            handlePdfViewerData({senderId: 7}, entry.ref, {
+            handlePdfViewerData({ senderId: 7 }, entry.ref, {
                 expectedDocumentRevisionToken: revision.token,
                 query: SAMPLE_QUERY,
             }),

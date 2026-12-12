@@ -1,4 +1,4 @@
-import type {Ref} from 'vue';
+import type { Ref } from 'vue';
 
 /** Stable public port whose target can swap from source to PDF projection without remounting callers. */
 export function createDocumentViewerExposeForwarder(

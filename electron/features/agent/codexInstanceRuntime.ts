@@ -1,7 +1,7 @@
-import {sanitizeAssistantProviderText} from '@electron/features/agent/assistantErrorEnvelope';
-import type {IAgentAssistantAccount, IAgentAssistantImageAttachment, IAgentAssistantModelOption} from '@contracts/agent';
-import {isRecord} from '@contracts/runtimeGuards';
-import {CodexAppServerClient, type ICodexAppServerNotification} from '@electron/features/agent/codexAppServerClient';
+import { sanitizeAssistantProviderText } from '@electron/features/agent/assistantErrorEnvelope';
+import type { IAgentAssistantAccount, IAgentAssistantImageAttachment, IAgentAssistantModelOption } from '@contracts/agent';
+import { isRecord } from '@contracts/runtimeGuards';
+import { CodexAppServerClient, type ICodexAppServerNotification } from '@electron/features/agent/codexAppServerClient';
 import {
     ASSISTANT_IMAGE_ONLY_PROMPT,
     ASSISTANT_MCP_TOKEN_ENV,
@@ -12,13 +12,13 @@ import {
     readCodexUserToolConfig,
     type ICodexUserToolConfig,
 } from '@electron/features/agent/codexAssistantConfig';
-import {normalizeCodexModelListResponse} from '@electron/features/agent/assistantModelCatalog';
-import {normalizeCodexAssistantAccount} from '@electron/features/agent/normalizeCodexAssistantAccount';
-import type {IAssistantLaunchContext} from '@electron/features/agent/assistantInstances';
-import {te} from '@electron/te';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {waitForBoundedOperation} from '@node-runtime/waitForBoundedOperation';
+import { normalizeCodexModelListResponse } from '@electron/features/agent/assistantModelCatalog';
+import { normalizeCodexAssistantAccount } from '@electron/features/agent/normalizeCodexAssistantAccount';
+import type { IAssistantLaunchContext } from '@electron/features/agent/assistantInstances';
+import { te } from '@electron/te';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { waitForBoundedOperation } from '@node-runtime/waitForBoundedOperation';
 
 const logger = createLogger('assistant-codex');
 const CODEX_CONTROL_TIMEOUT_MS = 10_000;
@@ -134,7 +134,7 @@ export class CodexInstanceRuntime {
         const stopped = client
             .shutdown()
             .catch((error: unknown) => {
-                logger.warn('Codex process did not stop cleanly', {error: sanitizeAssistantProviderText(getErrorMessage(error))});
+                logger.warn('Codex process did not stop cleanly', { error: sanitizeAssistantProviderText(getErrorMessage(error)) });
             })
             .finally(() => {
                 this.clients.delete(client);
@@ -162,7 +162,7 @@ export class CodexInstanceRuntime {
         const client = this.spawn(context, [], context.env, cwd);
         const work = (async (): Promise<ICodexProbeResult> => {
             await client.initialize();
-            const account = await client.requestDecoded('account/read', {refreshToken: false}, decodeRecord, CODEX_CONTROL_TIMEOUT_MS);
+            const account = await client.requestDecoded('account/read', { refreshToken: false }, decodeRecord, CODEX_CONTROL_TIMEOUT_MS);
             const result: ICodexProbeResult = {
                 ...readAuth(account),
                 customEndpoint: false,
@@ -175,7 +175,7 @@ export class CodexInstanceRuntime {
                 do {
                     const page: Record<string, unknown> = await client.requestDecoded(
                         'model/list',
-                        {includeHidden: false, ...(cursor ? {cursor} : {})},
+                        { includeHidden: false, ...(cursor ? { cursor } : {}) },
                         decodeRecord,
                         CODEX_CONTROL_TIMEOUT_MS,
                     );
@@ -202,7 +202,7 @@ export class CodexInstanceRuntime {
                 });
             }
             try {
-                const config = await client.requestDecoded('config/read', {includeLayers: false}, decodeRecord, CODEX_CONTROL_TIMEOUT_MS);
+                const config = await client.requestDecoded('config/read', { includeLayers: false }, decodeRecord, CODEX_CONTROL_TIMEOUT_MS);
                 this.userTools = readCodexUserToolConfig(config);
                 result.customEndpoint = Boolean(codexCustomEndpoint(config));
             } catch (error) {
@@ -265,7 +265,7 @@ export class CodexInstanceRuntime {
                         'mcpServerStatus/list',
                         {
                             detail: 'toolsAndAuthOnly',
-                            ...(cursor ? {cursor} : {}),
+                            ...(cursor ? { cursor } : {}),
                         },
                         CODEX_CONTROL_TIMEOUT_MS,
                     ),
@@ -274,7 +274,7 @@ export class CodexInstanceRuntime {
                 cursor = page.nextCursor;
             } while (cursor);
             if (leaks.length > 0) {
-                throw new Error(te('dialogs.agentAssistant.toolLeak', {servers: leaks.join(', ')}));
+                throw new Error(te('dialogs.agentAssistant.toolLeak', { servers: leaks.join(', ') }));
             }
             this.assertNotStopped(generation);
         } catch (error) {
@@ -357,7 +357,7 @@ export class CodexInstanceRuntime {
         const response = await client.requestDecoded(
             'thread/start',
             {
-                ...(model ? {model} : {}),
+                ...(model ? { model } : {}),
                 ...common,
                 serviceName: 'EVB Assistant',
                 ephemeral: false,
@@ -398,9 +398,9 @@ export class CodexInstanceRuntime {
                         url: attachment.dataUrl,
                     })),
                 ],
-                ...(input.model ? {model: input.model} : {}),
-                ...(input.effort ? {effort: input.effort} : {}),
-                ...(input.serviceTier ? {serviceTier: input.serviceTier} : {}),
+                ...(input.model ? { model: input.model } : {}),
+                ...(input.effort ? { effort: input.effort } : {}),
+                ...(input.serviceTier ? { serviceTier: input.serviceTier } : {}),
                 cwd: await this.options.cwd(),
                 approvalPolicy: 'never',
                 sandboxPolicy: {

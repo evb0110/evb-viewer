@@ -1,6 +1,6 @@
 declare const brand: unique symbol;
 
-export type TBrand<TBase, TName extends string> = TBase & {readonly [brand]: TName};
+export type TBrand<TBase, TName extends string> = TBase & { readonly [brand]: TName };
 
 export function parseBranded<TBranded>(value: unknown, guard: (value: unknown) => value is TBranded): TBranded | null {
     return guard(value) ? value : null;

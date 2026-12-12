@@ -68,30 +68,30 @@
 </template>
 
 <script setup lang="ts">
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import EditorPanesGrid from '@app/modules/workspace-shell/components/EditorPanesGrid.vue';
 import EditorPaneView from '@app/modules/workspace-shell/components/EditorPaneView.vue';
 import DocumentSessionHost from '@app/modules/workspace-shell/components/DocumentSessionHost.vue';
-import {provideDocumentContextRegistry} from '@app/modules/workspace-shell/documentContext';
-import {handleDocumentWorkspaceCrash} from '@app/modules/workspace-shell/checkpoint/handleDocumentWorkspaceCrash';
-import {getErrorMessage} from '@app/utils/error';
-import type {IEditorPaneState, TEditorLayoutNode} from '@contracts/editorPanes';
-import {parsePaneId} from '@contracts/editorPanes';
-import {parseTabId} from '@contracts/windowTabs';
-import type {ITabContextAvailability, TTabContextCommand} from '@app/types/tabContextMenu';
-import type {ITab} from '@app/types/tabs';
-import type {ISettingsPresentation, IStartPresentation, TStartSection} from '@app/types/startSection';
-import type {ITabLifecycleState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
-import {resolveHostedDocumentControllers} from '@app/modules/workspace-shell/tabs/resolveTabLifecycleStates';
-import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { provideDocumentContextRegistry } from '@app/modules/workspace-shell/documentContext';
+import { handleDocumentWorkspaceCrash } from '@app/modules/workspace-shell/checkpoint/handleDocumentWorkspaceCrash';
+import { getErrorMessage } from '@app/utils/error';
+import type { IEditorPaneState, TEditorLayoutNode } from '@contracts/editorPanes';
+import { parsePaneId } from '@contracts/editorPanes';
+import { parseTabId } from '@contracts/windowTabs';
+import type { ITabContextAvailability, TTabContextCommand } from '@app/types/tabContextMenu';
+import type { ITab } from '@app/types/tabs';
+import type { ISettingsPresentation, IStartPresentation, TStartSection } from '@app/types/startSection';
+import type { ITabLifecycleState } from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
+import { resolveHostedDocumentControllers } from '@app/modules/workspace-shell/tabs/resolveTabLifecycleStates';
+import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {
     clearDocumentViewportPaneRelocationScrollFence,
     fenceDocumentViewportPaneRelocationScroll,
     placeDocumentThumbnailRailsWithin,
 } from '@app/modules/document-viewer/public';
 
-defineOptions({name: 'EditorPanesHost'});
+defineOptions({ name: 'EditorPanesHost' });
 
 const {
     activePaneId,
@@ -141,7 +141,7 @@ const hostedDocumentControllers = computed(() =>
 // A document that fails in its host fails for every view of it; the tabs
 // then show why, as they do for a workspace crash.
 onErrorCaptured((error, instance, info) => {
-    const documentController = (instance as {documentController?: IWorkspaceDocumentController} | null)?.documentController;
+    const documentController = (instance as { documentController?: IWorkspaceDocumentController } | null)?.documentController;
     if (instance?.$options.name !== 'DocumentSessionHost' || !documentController) {
         return;
     }

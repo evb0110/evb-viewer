@@ -1,8 +1,8 @@
-import {spawn} from 'node:child_process';
-import {userInfo} from 'node:os';
-import {basename} from 'node:path';
-import {createLogger} from '@electron/utils/createLogger';
-import {createDetachedChildProcessSpawnOptions, terminateDetachedChildProcess} from '@electron/utils/nativeChildProcess';
+import { spawn } from 'node:child_process';
+import { userInfo } from 'node:os';
+import { basename } from 'node:path';
+import { createLogger } from '@electron/utils/createLogger';
+import { createDetachedChildProcessSpawnOptions, terminateDetachedChildProcess } from '@electron/utils/nativeChildProcess';
 
 const logger = createLogger('assistant-shell-environment');
 const START = '__EVB_SHELL_ENV_START__';
@@ -27,7 +27,7 @@ export async function readAssistantShellEnvironment(
     platform: NodeJS.Platform = process.platform,
     timeoutMs = 5_000,
 ): Promise<NodeJS.ProcessEnv> {
-    const baseline = {...inherited};
+    const baseline = { ...inherited };
     if (platform === 'win32') {
         // Adapted from T3 Code shared/shell.ts setWindowsPath: copied records
         // lose process.env's case-insensitive lookup; keep one PATH spelling.

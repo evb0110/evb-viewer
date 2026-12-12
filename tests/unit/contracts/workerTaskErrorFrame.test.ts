@@ -1,14 +1,14 @@
-import {createMissingRevisionError, createStaleRevisionError, getDocumentMutationErrorPayload} from '@contracts/documentMutationErrors';
-import {createMainOperationShuttingDownError, getMainOperationErrorEnvelope} from '@contracts/mainOperationErrors';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {SERIALIZABLE_ERROR_PREFIX} from '@contracts/serializableError';
-import {parseWorkerTaskErrorFrame} from '@contracts/workerTaskErrorFrame';
-import {describe, expect, it} from 'vitest';
+import { createMissingRevisionError, createStaleRevisionError, getDocumentMutationErrorPayload } from '@contracts/documentMutationErrors';
+import { createMainOperationShuttingDownError, getMainOperationErrorEnvelope } from '@contracts/mainOperationErrors';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { SERIALIZABLE_ERROR_PREFIX } from '@contracts/serializableError';
+import { parseWorkerTaskErrorFrame } from '@contracts/workerTaskErrorFrame';
+import { describe, expect, it } from 'vitest';
 
 describe('worker task error frame contract', () => {
     it('rejects malformed frames, array frames, and strips unknown properties', () => {
-        expect(parseWorkerTaskErrorFrame({message: 123})).toBeNull();
+        expect(parseWorkerTaskErrorFrame({ message: 123 })).toBeNull();
         expect(
             parseWorkerTaskErrorFrame(
                 Object.assign([], {
@@ -28,7 +28,7 @@ describe('worker task error frame contract', () => {
                 message: 'failed',
                 extraUnknownField: 42,
             }),
-        ).toEqual({message: 'failed'});
+        ).toEqual({ message: 'failed' });
     });
 });
 
@@ -54,11 +54,11 @@ describe('consolidated serializable IPC error prefixes', () => {
             },
         });
 
-        const missing = createMissingRevisionError({documentRef: ref});
+        const missing = createMissingRevisionError({ documentRef: ref });
         expect(getDocumentMutationErrorPayload(new Error(missing.message))).toEqual({
             code: 'MISSING_REVISION',
             message: 'Document revision token is required',
-            details: {documentRef: ref},
+            details: { documentRef: ref },
         });
         expect(getMainOperationErrorEnvelope(ipcWrapped)).toBeNull();
     });
@@ -97,7 +97,7 @@ describe('consolidated serializable IPC error prefixes', () => {
             code: 'shutting-down',
             message: 'primary shutdown',
         });
-        expect(getMainOperationErrorEnvelope(new Error('wrapped', {cause: new SuppressedError(plain, primary)}))).toEqual({
+        expect(getMainOperationErrorEnvelope(new Error('wrapped', { cause: new SuppressedError(plain, primary) }))).toEqual({
             code: 'shutting-down',
             message: 'primary shutdown',
         });

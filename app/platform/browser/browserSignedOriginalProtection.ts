@@ -1,9 +1,9 @@
-import {decodeJson, encodeJson, isRecord, STORE_ID_PATTERN} from '@document-store/documentDirectory';
-import type {IStorePort} from '@document-store/storePort';
-import {tryBrowserDocumentRefId} from '@app/platform/browser/browserDocumentRefs';
-import {handleKeyOf, resolveFileHandle} from '@app/platform/browser/browserPublication';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import { decodeJson, encodeJson, isRecord, STORE_ID_PATTERN } from '@document-store/documentDirectory';
+import type { IStorePort } from '@document-store/storePort';
+import { tryBrowserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
+import { handleKeyOf, resolveFileHandle } from '@app/platform/browser/browserPublication';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 
 const SIGNED_ORIGINALS_DIR = 'signed-originals';
 
@@ -62,7 +62,7 @@ function decodePersistedRecord(value: unknown): IPersistedBrowserProtectedSigned
     if (value.handleKey !== null && handleKey === null) {
         return null;
     }
-    return {version: 1, sourceRef, handleKey};
+    return { version: 1, sourceRef, handleKey };
 }
 
 export async function readPersistedBrowserProtectedSignedOriginal(
@@ -126,7 +126,7 @@ export async function registerBrowserProtectedSignedOriginal(
     const port = await getDurablePort(options?.port);
     if (port) {
         await port
-            .writeAtomic(path, encodeJson({version: 1, sourceRef, handleKey} satisfies IPersistedBrowserProtectedSignedOriginal))
+            .writeAtomic(path, encodeJson({ version: 1, sourceRef, handleKey } satisfies IPersistedBrowserProtectedSignedOriginal))
             .catch(() => undefined);
     }
 }
@@ -134,7 +134,7 @@ export async function registerBrowserProtectedSignedOriginal(
 export async function restoreBrowserProtectedSignedOriginal(
     workingPath: TDocumentRef,
     directoryId: string,
-    tab: {sourceRef: TDocumentRef | null; requiresSaveAsOnFirstSave?: boolean | undefined},
+    tab: { sourceRef: TDocumentRef | null; requiresSaveAsOnFirstSave?: boolean | undefined },
     portOverride?: IStorePort | null,
 ): Promise<boolean> {
     const persisted = await readPersistedBrowserProtectedSignedOriginal(directoryId, portOverride);

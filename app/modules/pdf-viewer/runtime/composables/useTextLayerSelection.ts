@@ -1,4 +1,4 @@
-import {clearPdfSelectionForLayerTeardown} from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
+import { clearPdfSelectionForLayerTeardown } from '@app/modules/pdf-viewer/engine/pdf-selection-cleanup/clearPdfSelectionForLayerTeardown';
 import {
     buildSelectionBandRects,
     buildSelectionBandsSvgPath,
@@ -6,7 +6,7 @@ import {
     type ISelectionClientRect,
     type TSelectionTextAxis,
 } from '@app/modules/pdf-viewer/engine/pdf-selection-overlay/buildSelectionBandRects';
-import {useEventListener} from '@vueuse/core';
+import { useEventListener } from '@vueuse/core';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const SELECTION_RENDERING_CLASS = 'selection-rendering';
@@ -36,7 +36,7 @@ let activeSelectionLayer: HTMLElement | null = null;
 let previousSelectionLayer: HTMLElement | null = null;
 
 function reset(entry: ITextLayerEntry) {
-    const {textLayer, endOfContent} = entry;
+    const { textLayer, endOfContent } = entry;
     textLayer.appendChild(endOfContent);
     endOfContent.style.width = '';
     endOfContent.style.height = '';
@@ -225,7 +225,7 @@ function appendRangeRects(target: ISelectionClientRect[], range: Range, axis: TS
 }
 
 function collectRangeRects(range: Range, entry: ITextLayerEntry): ISelectionClientRect[] {
-    const {textLayer, endOfContent} = entry;
+    const { textLayer, endOfContent } = entry;
     const collected: ISelectionClientRect[] = [];
     const layerMainRotationDeg = resolveLayerMainRotationDegrees(textLayer);
     let subRange: Range | null = null;
@@ -510,7 +510,7 @@ function insertSelectionSentinel(endOfContent: HTMLElement, anchor: Node, insert
 }
 
 function updateSelectionSentinel(textLayerDiv: HTMLElement, entry: ITextLayerEntry, range: Range) {
-    const {endOfContent} = entry;
+    const { endOfContent } = entry;
     endOfContent.style.width = textLayerDiv.style.width || '100%';
     endOfContent.style.height = textLayerDiv.style.height || '100%';
     // A collapsed caret must not land on the page-sized sentinel: a drag
@@ -624,7 +624,7 @@ function enableGlobalSelectionListener() {
 }
 
 export function teardownTextLayer(textLayerDiv: HTMLElement) {
-    clearPdfSelectionForLayerTeardown({target: textLayerDiv});
+    clearPdfSelectionForLayerTeardown({ target: textLayerDiv });
 
     const entry = textLayers.get(textLayerDiv);
     if (entry) {

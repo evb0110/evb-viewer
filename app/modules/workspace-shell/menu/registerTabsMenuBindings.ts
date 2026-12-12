@@ -1,18 +1,18 @@
-import {useEventListener} from '@vueuse/core';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {Ref} from 'vue';
-import type {TPaneDirection} from '@contracts/editorPanes';
-import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
-import type {TWindowTabsAction} from '@contracts/windowTabs';
-import type {IDocumentsMenuCapability} from '@contracts/electronApiDocuments';
-import type {ISettingsCapability} from '@contracts/settingsPlatformFeature';
-import type {IUpdatesCapability} from '@contracts/updatesPlatformFeature';
-import type {IDjvuCapability} from '@contracts/djvuPlatformFeature';
-import type {IWindowTabsCapability} from '@contracts/windowTabsPlatformFeature';
-import {isMacClientPlatform} from '@app/utils/clientPlatform';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {hasCommandShortcutModifiers, readShortcutKey} from '@app/utils/shortcutKey';
-import {subscribeBrowserMenuEvent} from '@app/platform/browserMenuBar';
+import { useEventListener } from '@vueuse/core';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { Ref } from 'vue';
+import type { TPaneDirection } from '@contracts/editorPanes';
+import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
+import type { TWindowTabsAction } from '@contracts/windowTabs';
+import type { IDocumentsMenuCapability } from '@contracts/electronApiDocuments';
+import type { ISettingsCapability } from '@contracts/settingsPlatformFeature';
+import type { IUpdatesCapability } from '@contracts/updatesPlatformFeature';
+import type { IDjvuCapability } from '@contracts/djvuPlatformFeature';
+import type { IWindowTabsCapability } from '@contracts/windowTabsPlatformFeature';
+import { isMacClientPlatform } from '@app/utils/clientPlatform';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { hasCommandShortcutModifiers, readShortcutKey } from '@app/utils/shortcutKey';
+import { subscribeBrowserMenuEvent } from '@app/platform/browserMenuBar';
 
 // Menu items that run a command on the active tab's workspace:
 // [menu registration, command, action name, capability].
@@ -64,7 +64,7 @@ export interface ITabsMenuBindingDeps {
     isActive: Readonly<Ref<boolean>>;
     activeWorkspace: Ref<IWorkspaceExpose | null>;
     activeTabId: Ref<string | null>;
-    createTab: () => {id: string};
+    createTab: () => { id: string };
     handleCloseTab: (tabId: string) => Promise<void>;
     handleFallbackToolbarOpenFile: () => Promise<void>;
     openPathInAppropriateTab: (path: TDocumentRef) => Promise<boolean>;
@@ -148,11 +148,11 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
             const result = action();
             if (result instanceof Promise) {
                 void result.catch((error) => {
-                    BrowserLogger.warn('tabs-menu', 'Menu action failed', {actionName, error});
+                    BrowserLogger.warn('tabs-menu', 'Menu action failed', { actionName, error });
                 });
             }
         } catch (error) {
-            BrowserLogger.warn('tabs-menu', 'Menu action threw', {actionName, error});
+            BrowserLogger.warn('tabs-menu', 'Menu action threw', { actionName, error });
         }
     };
 
@@ -173,7 +173,7 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
                 try {
                     await action();
                 } catch (error) {
-                    BrowserLogger.warn('tabs-menu', 'Queued document open failed', {actionName, error});
+                    BrowserLogger.warn('tabs-menu', 'Queued document open failed', { actionName, error });
                 }
             });
     };
@@ -216,7 +216,7 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
     };
 
     const cleanups = [
-        useEventListener(typeof window === 'undefined' ? undefined : window, 'keydown', handleSelectAllKeyDown, {capture: true}),
+        useEventListener(typeof window === 'undefined' ? undefined : window, 'keydown', handleSelectAllKeyDown, { capture: true }),
         subscribeBrowserMenuEvent('onMenuSelectAll')(() => {
             if (deps.isActive.value) {
                 selectAll();

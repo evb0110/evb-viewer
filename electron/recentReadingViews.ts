@@ -1,14 +1,14 @@
-import {loadSettings} from '@electron/settings';
-import {isEqual} from 'es-toolkit/predicate';
-import type {IRecentReadingView} from '@contracts/recentReadingView';
-import {parseDocumentRef} from '@contracts/documentRef';
-import {getBaselineFileVersion, getWorkingCopyOriginalPath} from '@electron/file-access/documentStore';
-import {getAdmittedDjvuViewingSource} from '@electron/features/djvu/public';
-import {mutateRecentFiles, readRecentFilesData} from '@electron/recentFiles';
+import { loadSettings } from '@electron/settings';
+import { isEqual } from 'es-toolkit/predicate';
+import type { IRecentReadingView } from '@contracts/recentReadingView';
+import { parseDocumentRef } from '@contracts/documentRef';
+import { getBaselineFileVersion, getWorkingCopyOriginalPath } from '@electron/file-access/documentStore';
+import { getAdmittedDjvuViewingSource } from '@electron/features/djvu/public';
+import { mutateRecentFiles, readRecentFilesData } from '@electron/recentFiles';
 
 /** A file version as a reading view names it: its size, and its modification time in fractional milliseconds. */
-export function readingViewSourceOf(version: {size: bigint; mtimeNs: bigint}) {
-    return {sourceSize: Number(version.size), sourceModifiedAtMs: Number(version.mtimeNs) / 1_000_000};
+export function readingViewSourceOf(version: { size: bigint; mtimeNs: bigint }) {
+    return { sourceSize: Number(version.size), sourceModifiedAtMs: Number(version.mtimeNs) / 1_000_000 };
 }
 
 // A reading view, stored with its Recent entry, belongs to a version of its file: for a PDF the one its document last
@@ -19,7 +19,7 @@ async function readAdmittedSource(documentPath: string, senderWebContentsId: num
     const version = getBaselineFileVersion(documentPath, senderWebContentsId);
     const originalPath = mapped ? parseDocumentRef(mapped.originalPath) : null;
     if (originalPath && version) {
-        return {originalPath, ...readingViewSourceOf(version)};
+        return { originalPath, ...readingViewSourceOf(version) };
     }
     const djvu = await getAdmittedDjvuViewingSource(documentPath, senderWebContentsId);
     const djvuPath = djvu ? parseDocumentRef(djvu.originalPath) : null;
@@ -38,7 +38,7 @@ export async function rememberRecentReadingView(documentPath: string, view: IRec
     if (!source) {
         return;
     }
-    const {originalPath, ...witness} = source;
+    const { originalPath, ...witness } = source;
     await mutateRecentFiles((data) => {
         const entry = data.files.find((file) => file.originalPath === originalPath);
         const readingView = {
@@ -76,14 +76,14 @@ export async function readRecentReadingViewOf(source: {
     if (stored?.sourceSize !== source.sourceSize || stored.sourceModifiedAtMs !== source.sourceModifiedAtMs) {
         return null;
     }
-    const {sourceSize: _sourceSize, sourceModifiedAtMs: _sourceModifiedAtMs, ...view} = stored;
+    const { sourceSize: _sourceSize, sourceModifiedAtMs: _sourceModifiedAtMs, ...view } = stored;
     return view;
 }
 
 /** The Recent reading-view IPC handlers; the sender owns the working copy or DjVu grant. */
 export const recentReadingViewMainBindings = {
-    getRecentReadingView: (context: {senderId: number}, documentPath: string) => getRecentReadingView(documentPath, context.senderId),
-    rememberRecentReadingView: async (context: {senderId: number}, documentPath: string, view: IRecentReadingView) => {
+    getRecentReadingView: (context: { senderId: number }, documentPath: string) => getRecentReadingView(documentPath, context.senderId),
+    rememberRecentReadingView: async (context: { senderId: number }, documentPath: string, view: IRecentReadingView) => {
         await rememberRecentReadingView(documentPath, view, context.senderId);
         return undefined;
     },

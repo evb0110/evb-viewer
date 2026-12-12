@@ -1,18 +1,18 @@
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import type { TQpdfCommand } from '@pdf-core/qpdfCommands';
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 const mocks = vi.hoisted(() => {
     const copyFile = vi.fn(async () => undefined);
     const mkdtemp = vi.fn(async () => '/tmp/pdf-page-ops-bookmarks-native');
     const readFile = vi.fn(async () => new Uint8Array([1, 2, 3]));
     const rm = vi.fn(async () => undefined);
-    const stat = vi.fn(async () => ({size: 321}));
+    const stat = vi.fn(async () => ({ size: 321 }));
     const writeFile = vi.fn(async () => undefined);
-    const load = vi.fn(async () => ({save: vi.fn(async () => new Uint8Array([9]))}));
+    const load = vi.fn(async () => ({ save: vi.fn(async () => new Uint8Array([9])) }));
     const runCommand = vi.fn(
         async (
             _command: string,
@@ -46,7 +46,7 @@ const mocks = vi.hoisted(() => {
     };
 });
 
-vi.mock('@electron/utils/appTempDir', () => ({getAppTempDir: () => '/tmp'}));
+vi.mock('@electron/utils/appTempDir', () => ({ getAppTempDir: () => '/tmp' }));
 
 vi.mock('fs/promises', () => ({
     mkdir: async () => undefined,
@@ -59,7 +59,7 @@ vi.mock('fs/promises', () => ({
     mkdtemp: mocks.mkdtemp,
     readFile: (path: string, ...args: unknown[]) =>
         path.endsWith('.evb-scratch-record')
-            ? Promise.reject(Object.assign(new Error('no scratch record'), {code: 'ENOENT'}))
+            ? Promise.reject(Object.assign(new Error('no scratch record'), { code: 'ENOENT' }))
             : path.endsWith('.evb-managed-scratch.json')
               ? Promise.resolve(
                     JSON.stringify({
@@ -74,12 +74,12 @@ vi.mock('fs/promises', () => ({
     writeFile: mocks.writeFile,
 }));
 
-vi.mock('pdf-lib', () => ({PDFDocument: {load: mocks.load}}));
+vi.mock('pdf-lib', () => ({ PDFDocument: { load: mocks.load } }));
 
 vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
     runDesktopPageOpsWasm: async (path: string, request: TDesktopPageOpsRequest, options?: Parameters<typeof mocks.runCommand>[2]) => {
         await mocks.runCommand(path, request, options);
-        return {report: []};
+        return { report: [] };
     },
 }));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
@@ -93,7 +93,7 @@ vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
     ) => mocks.runCommand('/native/qpdf', command, options),
 }));
 
-vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({resolveNativePageOpsPath: mocks.resolveNativePageOpsPath}));
+vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({ resolveNativePageOpsPath: mocks.resolveNativePageOpsPath }));
 
 vi.mock('@electron/utils/createLogger', () => ({
     createLogger: () => ({
@@ -104,7 +104,7 @@ vi.mock('@electron/utils/createLogger', () => ({
     }),
 }));
 
-const {embedBookmarksIntoPdfFile} = await import('@electron/features/djvu/main/embedBookmarksIntoPdfFile');
+const { embedBookmarksIntoPdfFile } = await import('@electron/features/djvu/main/embedBookmarksIntoPdfFile');
 
 const bookmarks: IPdfBookmarkEntry[] = [
     {
@@ -138,7 +138,7 @@ describe('embedBookmarksIntoPdfFile native path', () => {
                 exitCode: 0,
             }),
         );
-        mocks.stat.mockResolvedValue({size: 321});
+        mocks.stat.mockResolvedValue({ size: 321 });
     });
 
     afterEach(() => {
@@ -164,7 +164,7 @@ describe('embedBookmarksIntoPdfFile native path', () => {
             code: 'native-failure',
             name: 'PdfCombineCapabilityError',
             operation: 'djvu-bookmarks',
-            cause: expect.objectContaining({message: 'native failed'}),
+            cause: expect.objectContaining({ message: 'native failed' }),
         });
         expect(mocks.readFile).not.toHaveBeenCalled();
         expect(mocks.load).not.toHaveBeenCalled();

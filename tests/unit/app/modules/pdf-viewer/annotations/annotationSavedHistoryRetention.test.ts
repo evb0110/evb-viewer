@@ -1,9 +1,9 @@
-import {describe, expect, it, vi} from 'vitest';
-import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import {asAnnotationId, type INoteEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {usePdfAppAnnotationHistory} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAppAnnotationHistory';
-import {useWorkspaceCommandLedger} from '@app/modules/workspace-shell/composables/useWorkspaceCommandLedger';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { describe, expect, it, vi } from 'vitest';
+import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { asAnnotationId, type INoteEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { usePdfAppAnnotationHistory } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAppAnnotationHistory';
+import { useWorkspaceCommandLedger } from '@app/modules/workspace-shell/composables/useWorkspaceCommandLedger';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 function setup() {
     const ledger = useWorkspaceCommandLedger();
@@ -67,8 +67,8 @@ function saveDeletion(store: AnnotationStore) {
 
 describe('saved annotation history retention', () => {
     it('keeps recovery while any command can restore it, then releases it on history reset', async () => {
-        const {ledger, store, note} = setup();
-        store.updateNote(note.identity.id, {contents: 'edited thread'});
+        const { ledger, store, note } = setup();
+        store.updateNote(note.identity.id, { contents: 'edited thread' });
         store.delete(note.identity.id);
         saveDeletion(store);
         expect(store.get(note.identity.id)?.kind).toBe('note');
@@ -87,7 +87,7 @@ describe('saved annotation history retention', () => {
     });
 
     it('retains an unsaved deletion until it is committed even when its command expires', () => {
-        const {ledger, store, note} = setup();
+        const { ledger, store, note } = setup();
         store.delete(note.identity.id);
         ledger.resetTimeline();
         expect(store.dirtyEntities()).toHaveLength(1);

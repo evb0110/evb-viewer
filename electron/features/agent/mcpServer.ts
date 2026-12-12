@@ -1,18 +1,18 @@
-import {BrowserWindow, app} from 'electron';
-import {createServer, type IncomingMessage, type Server} from 'http';
-import type {AddressInfo} from 'net';
-import {randomBytes, timingSafeEqual} from 'node:crypto';
-import {join} from 'node:path';
-import {createAbortError} from '@contracts/isAbortError';
-import type {IAgentTabSnapshot} from '@contracts/agent';
-import type {IAssistantSessionScopeBinding} from '@electron/features/agent/assistantMcpSessionScope';
+import { BrowserWindow, app } from 'electron';
+import { createServer, type IncomingMessage, type Server } from 'http';
+import type { AddressInfo } from 'net';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { join } from 'node:path';
+import { createAbortError } from '@contracts/isAbortError';
+import type { IAgentTabSnapshot } from '@contracts/agent';
+import type { IAssistantSessionScopeBinding } from '@electron/features/agent/assistantMcpSessionScope';
 import type {
     ILocalMcpServerDescriptor,
     ILocalMcpServerIdentity,
     IProcessMcpRequestOptions,
 } from '@electron/features/agent/mcp/mcpServerCore';
-import {getRegisteredMainWindow, getWindowByIdFromRegistry} from '@electron/window/registry';
-import {requestAgentCommand, requestAgentWorkspaceSnapshot} from '@electron/features/agent/workspaceBridge';
+import { getRegisteredMainWindow, getWindowByIdFromRegistry } from '@electron/window/registry';
+import { requestAgentCommand, requestAgentWorkspaceSnapshot } from '@electron/features/agent/workspaceBridge';
 import {
     adoptAssistantTurnSuccessor,
     assertAssistantMcpCommandMatchesBinding,
@@ -27,15 +27,15 @@ import {
     resolveAssistantMcpSessionScope,
     resolveSessionKeyByMcpToken,
 } from '@electron/features/agent/assistantMcpSessionScope';
-import {inspectAgentDocumentText, readAgentDocumentPages, searchAgentDocument} from '@electron/features/agent/documentText';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {createHttpHandler} from '@electron/features/agent/mcp/createHttpHandler';
-import {ASSISTANT_MCP_SERVER_NAME, ASSISTANT_MCP_TOKEN_ENV} from '@electron/features/agent/codexAssistantConfig';
-import {ensureSecurePersistentLocalMcpToken} from '@electron/features/agent/localMcpTokenStore';
-import {runtimeConfig} from '@electron/runtimeConfig';
+import { inspectAgentDocumentText, readAgentDocumentPages, searchAgentDocument } from '@electron/features/agent/documentText';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { createHttpHandler } from '@electron/features/agent/mcp/createHttpHandler';
+import { ASSISTANT_MCP_SERVER_NAME, ASSISTANT_MCP_TOKEN_ENV } from '@electron/features/agent/codexAssistantConfig';
+import { ensureSecurePersistentLocalMcpToken } from '@electron/features/agent/localMcpTokenStore';
+import { runtimeConfig } from '@electron/runtimeConfig';
 
-export {processMcpRequest} from '@electron/features/agent/mcp/mcpServerCore';
+export { processMcpRequest } from '@electron/features/agent/mcp/mcpServerCore';
 
 const logger = createLogger('agent-mcp');
 const DEFAULT_MCP_HOST = '127.0.0.1';
@@ -291,7 +291,7 @@ function createTrackedHttpServer(
     options: IProcessMcpRequestOptions,
     bearerToken: string,
     requestOptions: {
-        authenticateRequest?: (request: IncomingMessage) => {authorized: boolean; context?: unknown};
+        authenticateRequest?: (request: IncomingMessage) => { authorized: boolean; context?: unknown };
         getBinding?: () => IAssistantSessionScopeBinding | null;
         createOptions?: (binding: IAssistantSessionScopeBinding | null) => IProcessMcpRequestOptions;
     } = {},
@@ -301,8 +301,8 @@ function createTrackedHttpServer(
         createHttpHandler(options, {
             bearerToken,
             activeRequestControllers,
-            ...(requestOptions.authenticateRequest ? {authenticateRequest: requestOptions.authenticateRequest} : {}),
-            ...(requestOptions.getBinding ? {getRequestContext: requestOptions.getBinding} : {}),
+            ...(requestOptions.authenticateRequest ? { authenticateRequest: requestOptions.authenticateRequest } : {}),
+            ...(requestOptions.getBinding ? { getRequestContext: requestOptions.getBinding } : {}),
             ...(requestOptions.createOptions
                 ? {
                       createRequestOptions: (context: unknown) =>
@@ -387,36 +387,36 @@ function createDefaultMcpRequestOptions(
             callerKind,
             getDefaultTabId: () => (requestBinding === undefined ? resolveAssistantMcpSessionScope() : requestBinding)?.tabId ?? null,
             getWorkspaceSnapshot: async (windowId) => {
-                const {binding, window} = resolveInternalAssistantWindow(windowId, requestBinding);
+                const { binding, window } = resolveInternalAssistantWindow(windowId, requestBinding);
                 const snapshot = await requestAgentWorkspaceSnapshot(window, undefined, createAssistantCommandExecutionScope(binding));
                 return projectAssistantMcpWorkspaceSnapshot(snapshot, binding);
             },
             runCommand: async (command, windowId, signal) => {
-                const {binding, window} = resolveInternalAssistantWindow(windowId, requestBinding);
+                const { binding, window } = resolveInternalAssistantWindow(windowId, requestBinding);
                 assertAssistantMcpCommandMatchesBinding(command, binding);
                 const scope = createAssistantCommandExecutionScope(binding);
                 const snapshot = await requestAgentWorkspaceSnapshot(window, undefined, scope, signal);
                 assertAssistantMcpSnapshotMatchesScope(snapshot, binding);
                 const result = await requestAgentCommand(window, command, undefined, scope, signal, (successor) => {
                     if (adoptAssistantTurnSuccessor(binding, successor) && requestBinding) {
-                        requestBinding.commandTarget = {...successor.commandTarget};
-                        requestBinding.documentIdentity = successor.documentIdentity && {...successor.documentIdentity};
+                        requestBinding.commandTarget = { ...successor.commandTarget };
+                        requestBinding.documentIdentity = successor.documentIdentity && { ...successor.documentIdentity };
                     }
                 });
                 return normalizeAssistantMcpCommandResult(result, binding);
             },
             inspectDocumentText: async (input, windowId, signal) => {
-                const {binding, window} = resolveInternalAssistantWindow(windowId, requestBinding);
+                const { binding, window } = resolveInternalAssistantWindow(windowId, requestBinding);
                 assertInternalInputTabMatchesBinding(input.tab, binding);
                 return inspectAgentDocumentText(window, input, signal);
             },
             searchDocument: async (input, windowId, signal) => {
-                const {binding, window} = resolveInternalAssistantWindow(windowId, requestBinding);
+                const { binding, window } = resolveInternalAssistantWindow(windowId, requestBinding);
                 assertInternalInputTabMatchesBinding(input.tab, binding);
                 return searchAgentDocument(window, input, signal);
             },
             readDocumentPages: async (input, windowId, signal) => {
-                const {binding, window} = resolveInternalAssistantWindow(windowId, requestBinding);
+                const { binding, window } = resolveInternalAssistantWindow(windowId, requestBinding);
                 assertInternalInputTabMatchesBinding(input.tab, binding);
                 return readAgentDocumentPages(window, input, signal);
             },
@@ -479,7 +479,7 @@ export function startLocalMcpServer() {
         }
         const port = resolveConfiguredLocalMcpPort();
         const identity = createLocalMcpServerIdentity(port);
-        const options = {...createDefaultMcpRequestOptions(identity, 'external')};
+        const options = { ...createDefaultMcpRequestOptions(identity, 'external') };
 
         const server = createTrackedHttpServer(options, bearerToken);
         localMcpServer = server;
@@ -497,7 +497,7 @@ export function startLocalMcpServer() {
                             code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
                             cause: error,
                         },
-                        {error: getErrorMessage(error)},
+                        { error: getErrorMessage(error) },
                     );
                 }
                 if (localMcpServer === server) {
@@ -515,7 +515,7 @@ export function startLocalMcpServer() {
                             code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
                             cause: normalizedError,
                         },
-                        {error: getErrorMessage(normalizedError)},
+                        { error: getErrorMessage(normalizedError) },
                     );
                     return;
                 }
@@ -651,7 +651,7 @@ export function startEmbeddedMcpServer(): Promise<IEmbeddedMcpServerHandle> {
                 authenticateRequest: (request) => {
                     const presented = parseBearerToken(request);
                     if (!presented) {
-                        return {authorized: false};
+                        return { authorized: false };
                     }
                     const sessionKey = resolveSessionKeyByMcpToken(presented);
                     if (sessionKey !== null) {
@@ -666,7 +666,7 @@ export function startEmbeddedMcpServer(): Promise<IEmbeddedMcpServerHandle> {
                             context: getActiveAssistantMcpSessionScope(),
                         };
                     }
-                    return {authorized: false};
+                    return { authorized: false };
                 },
                 createOptions: (binding) => createDefaultMcpRequestOptions(identity, 'internal', binding),
             });
@@ -686,7 +686,7 @@ export function startEmbeddedMcpServer(): Promise<IEmbeddedMcpServerHandle> {
                             code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
                             cause: error,
                         },
-                        {error: getErrorMessage(error)},
+                        { error: getErrorMessage(error) },
                     );
                 }
                 if (embeddedMcpServer === server) {
@@ -705,7 +705,7 @@ export function startEmbeddedMcpServer(): Promise<IEmbeddedMcpServerHandle> {
                             code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
                             cause: normalizedError,
                         },
-                        {error: getErrorMessage(normalizedError)},
+                        { error: getErrorMessage(normalizedError) },
                     );
                     return;
                 }
@@ -745,7 +745,7 @@ export function startEmbeddedMcpServer(): Promise<IEmbeddedMcpServerHandle> {
                     url: `http://${identity.host}:${port}`,
                 };
                 settled = true;
-                logger.info('Embedded MCP server listening', {name: identity.name, url: embeddedMcpServerDescriptor.url});
+                logger.info('Embedded MCP server listening', { name: identity.name, url: embeddedMcpServerDescriptor.url });
                 resolve({
                     descriptor: embeddedMcpServerDescriptor,
                     token,

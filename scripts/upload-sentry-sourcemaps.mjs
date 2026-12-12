@@ -12,12 +12,12 @@
 // `prune-build-artifacts.mjs` and `check-web-deploy-assets.mjs` see no stray maps
 // while the network upload can run after packing/uploading the shared build.
 
-import {spawnSync} from 'node:child_process';
-import {copyFileSync, linkSync, mkdirSync, readdirSync, rmSync} from 'node:fs';
-import {createRequire} from 'node:module';
-import {dirname, isAbsolute, join, relative, resolve, sep} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {getExpectedWebDeployOutputRoots, isVercelBuildOutputEnv} from './check-web-deploy-assets.mjs';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, linkSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { getExpectedWebDeployOutputRoots, isVercelBuildOutputEnv } from './check-web-deploy-assets.mjs';
 
 // Nuxt emits every client bundle, Vite workers included, into its build assets
 // directory. The rest of a public root is copied from public/ and includes
@@ -127,7 +127,7 @@ export function parseSourcemapCliOptions(rawArgs, env = process.env) {
  */
 export function resolveSourcemapTargets(directories, env = process.env) {
     if (directories.length > 0) {
-        return {directories, publicRoots: [], urlPrefix: null};
+        return { directories, publicRoots: [], urlPrefix: null };
     }
     const publicRoots = getExpectedWebDeployOutputRoots(env);
     return {
@@ -139,17 +139,17 @@ export function resolveSourcemapTargets(directories, env = process.env) {
 }
 
 function listSourceMaps(directory) {
-    return readdirSync(directory, {recursive: true, encoding: 'utf8'}).filter((entry) => entry.endsWith('.map'));
+    return readdirSync(directory, { recursive: true, encoding: 'utf8' }).filter((entry) => entry.endsWith('.map'));
 }
 
 function listFilesRecursive(directory) {
-    return readdirSync(directory, {recursive: true, withFileTypes: true})
+    return readdirSync(directory, { recursive: true, withFileTypes: true })
         .filter((entry) => entry.isFile())
         .map((entry) => relative(directory, join(entry.parentPath, entry.name)));
 }
 
 function linkOrCopyFile(sourcePath, destinationPath) {
-    mkdirSync(dirname(destinationPath), {recursive: true});
+    mkdirSync(dirname(destinationPath), { recursive: true });
     try {
         linkSync(sourcePath, destinationPath);
     } catch {
@@ -184,14 +184,14 @@ export function stageSourceMapsForDeferredUpload(directories, stageDir) {
     ) {
         throw new Error(`Refusing to stage deferred source maps into overlapping path "${stageDir}" (source "${sourceDirectory}").`);
     }
-    rmSync(stageDir, {recursive: true, force: true});
-    mkdirSync(stageDir, {recursive: true});
+    rmSync(stageDir, { recursive: true, force: true });
+    mkdirSync(stageDir, { recursive: true });
     const mapEntries = [];
     for (const relativeEntry of listFilesRecursive(sourceDirectory)) {
         const sourcePath = join(sourceDirectory, relativeEntry);
         if (relativeEntry.endsWith('.map')) {
             const destinationPath = join(stageDir, relativeEntry);
-            mkdirSync(dirname(destinationPath), {recursive: true});
+            mkdirSync(dirname(destinationPath), { recursive: true });
             copyFileSync(sourcePath, destinationPath);
             mapEntries.push(sourcePath);
         } else if (/\.(?:c?js|mjs)$/u.test(relativeEntry)) {
@@ -199,7 +199,7 @@ export function stageSourceMapsForDeferredUpload(directories, stageDir) {
         }
     }
     for (const mapPath of mapEntries) {
-        rmSync(mapPath, {force: true});
+        rmSync(mapPath, { force: true });
     }
 }
 
@@ -224,7 +224,7 @@ function main(args) {
         }
         return 0;
     }
-    const {directories, publicRoots, urlPrefix: resolvedUrlPrefix} = resolveSourcemapTargets(options.directories);
+    const { directories, publicRoots, urlPrefix: resolvedUrlPrefix } = resolveSourcemapTargets(options.directories);
     const urlPrefix = options.urlPrefixOverride ?? resolvedUrlPrefix;
     for (const publicRoot of publicRoots) {
         const strayMaps = findSourceMapsOutsideBuildAssets(publicRoot);
@@ -246,7 +246,7 @@ function main(args) {
         commands.push(['upload', ...(urlPrefix ? ['--url-prefix', urlPrefix] : []), ...directories]);
     }
     for (const command of commands) {
-        const result = spawnSync(process.execPath, [sentryCli, 'sourcemaps', ...command], {stdio: 'inherit'});
+        const result = spawnSync(process.execPath, [sentryCli, 'sourcemaps', ...command], { stdio: 'inherit' });
         if (result.status !== 0) {
             return result.status ?? 1;
         }

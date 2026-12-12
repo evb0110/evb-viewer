@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {resolvePdfProtectedVisibleRange} from '@app/modules/pdf-viewer/engine/pdf-visible-render-range-policy/isPdfVisibleRenderRangeCurrent';
+import { describe, expect, it } from 'vitest';
+import { resolvePdfProtectedVisibleRange } from '@app/modules/pdf-viewer/engine/pdf-visible-render-range-policy/isPdfVisibleRenderRangeCurrent';
 
 describe('isPdfVisibleRenderRangeCurrent', () => {
     it('protects the pending target instead of the stale committed viewport', () => {

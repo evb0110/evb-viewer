@@ -1,9 +1,9 @@
-import type {Ref} from 'vue';
-import type {TFitMode, TPdfZoomState, TZoomMode} from '@contracts/shared';
-import type {IDocumentViewerExpose, IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
-import type {IDocumentNavigationRequest, IDocumentNavigationTicket} from '@app/modules/document-viewer/public';
-import {createPdfPageNavigationRequest} from '@app/modules/pdf-viewer/public';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
+import type { Ref } from 'vue';
+import type { TFitMode, TPdfZoomState, TZoomMode } from '@contracts/shared';
+import type { IDocumentViewerExpose, IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
+import type { IDocumentNavigationRequest, IDocumentNavigationTicket } from '@app/modules/document-viewer/public';
+import { createPdfPageNavigationRequest } from '@app/modules/pdf-viewer/public';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 
 interface IWorkspaceViewStateDeps {
     zoomMode: Readonly<Ref<TZoomMode>>;

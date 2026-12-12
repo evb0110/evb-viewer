@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 
-import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
+import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import {
     createDjvuLibreEngine,
     type IDjvuLibreDocument,
@@ -17,11 +17,11 @@ import type {
     IDjvuRenderedPage,
     IDjvuRenderPageOptions,
 } from '@djvu-core/djvuLibreTypes';
-import {buildDjvuPageComponentMap, resolveDjvuOutlineUrlToPageIndex} from '@djvu-core/djvuOutline';
-import {compileWasmWithDeadline, handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
-import {getErrorMessage} from '@app/utils/error';
-import {loadBrowserRasterIoWasmTool} from '@app/platform/browser-api/browserRasterIoWasm';
-import {encodeBrowserDjvuPagePng} from '@app/platform/browser-api/encodeBrowserDjvuPagePng';
+import { buildDjvuPageComponentMap, resolveDjvuOutlineUrlToPageIndex } from '@djvu-core/djvuOutline';
+import { compileWasmWithDeadline, handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
+import { getErrorMessage } from '@app/utils/error';
+import { loadBrowserRasterIoWasmTool } from '@app/platform/browser-api/browserRasterIoWasm';
+import { encodeBrowserDjvuPagePng } from '@app/platform/browser-api/encodeBrowserDjvuPagePng';
 import {
     createDjvuImageData,
     encodeDjvuCanvas,
@@ -146,7 +146,7 @@ let cachedModulePromise: Promise<WebAssembly.Module> | null = null;
 function loadDjvuFactory(): Promise<TDjvuLibreModuleFactory> {
     if (!cachedFactoryPromise) {
         const moduleUrl = new URL(browserWasmPath('evb-djvulibre.mjs'), self.location.href).href;
-        const pending = (import(/* @vite-ignore */ moduleUrl) as Promise<{default: TDjvuLibreModuleFactory}>).then(
+        const pending = (import(/* @vite-ignore */ moduleUrl) as Promise<{ default: TDjvuLibreModuleFactory }>).then(
             (imported) => imported.default,
         );
         pending.catch(() => {
@@ -184,7 +184,7 @@ const engine = createDjvuLibreEngine({
 });
 
 let activeDoc: IDjvuLibreDocument | null = null;
-let activeOpenState: {initBytes: Uint8Array; hasComponents: boolean} | null = null;
+let activeOpenState: { initBytes: Uint8Array; hasComponents: boolean } | null = null;
 let cachedDocInfo: IDjvuDocInfo | null = null;
 let cachedPageComponentMap: Map<string, number> | null = null;
 let componentPort: MessagePort | null = null;
@@ -258,7 +258,7 @@ async function ensureActiveDoc(): Promise<IDjvuLibreDocument> {
         }
         activeDoc = await engine.openDocument({
             initBytes: activeOpenState.initBytes,
-            ...(activeOpenState.hasComponents ? {readComponentAsync: requestComponentFromHost} : {}),
+            ...(activeOpenState.hasComponents ? { readComponentAsync: requestComponentFromHost } : {}),
         });
     }
     return activeDoc;
@@ -317,30 +317,30 @@ async function handleRequest(
                 closeComponentPort();
             }
             const initBytes = new Uint8Array(request.initBytes);
-            activeOpenState = {initBytes, hasComponents: request.hasComponents};
+            activeOpenState = { initBytes, hasComponents: request.hasComponents };
             activeDoc = await engine.openDocument({
                 initBytes,
-                ...(request.hasComponents ? {readComponentAsync: requestComponentFromHost} : {}),
+                ...(request.hasComponents ? { readComponentAsync: requestComponentFromHost } : {}),
             });
-            return {data: null};
+            return { data: null };
         }
         case 'getComponentDirectory': {
             const directory: IDjvuComponentDirectory | null = await (await ensureActiveDoc()).getComponentDirectory();
-            return {data: directory};
+            return { data: directory };
         }
         case 'getDocInfo': {
             const info = await ensureDocInfo(await ensureActiveDoc());
-            return {data: info};
+            return { data: info };
         }
         case 'getPageInfo': {
             const info: IDjvuPageInfo = await (await ensureActiveDoc()).getPageInfo(request.pageNumber);
-            return {data: info};
+            return { data: info };
         }
         case 'getPageLayerSummary': {
             const summary: IDjvuPageLayerSummary = await (
                 await ensureActiveDoc()
             ).getPageLayerSummary(request.pageNumber, request.defaultForegroundSubsample);
-            return {data: summary};
+            return { data: summary };
         }
         case 'renderPage': {
             const doc = await ensureActiveDoc();
@@ -353,20 +353,20 @@ async function handleRequest(
         }
         case 'renderPageJpeg': {
             if (typeof OffscreenCanvas === 'undefined') {
-                return {data: null};
+                return { data: null };
             }
             const doc = await ensureActiveDoc();
-            const {targetWidth, targetHeight, quality} = request;
+            const { targetWidth, targetHeight, quality } = request;
             const canvas = await doc.renderPageScoped(
                 request.pageNumber,
-                {mode: 'color', pixelFormat: 'rgba', targetWidth, targetHeight},
-                ({bytes, width, height}) => putDjvuImageDataOnCanvas(createDjvuImageData(bytes, width, height)),
+                { mode: 'color', pixelFormat: 'rgba', targetWidth, targetHeight },
+                ({ bytes, width, height }) => putDjvuImageDataOnCanvas(createDjvuImageData(bytes, width, height)),
             );
             try {
                 recycleEngineIfAboveHighWater();
                 const bytes = await encodeDjvuCanvas(canvas, 'image/jpeg', quality);
                 return {
-                    data: {bytes, width: canvas.width, height: canvas.height},
+                    data: { bytes, width: canvas.width, height: canvas.height },
                     transfer: toTransferable(bytes),
                 };
             } finally {
@@ -378,7 +378,7 @@ async function handleRequest(
             recycleEngineIfAboveHighWater();
             return {
                 data: encoded,
-                ...(encoded ? {transfer: toTransferable(encoded.png)} : {}),
+                ...(encoded ? { transfer: toTransferable(encoded.png) } : {}),
             };
         }
         case 'renderMaskPbm': {
@@ -386,7 +386,7 @@ async function handleRequest(
             recycleEngineIfAboveHighWater();
             return {
                 data: pbm,
-                ...(pbm ? {transfer: toTransferable(pbm)} : {}),
+                ...(pbm ? { transfer: toTransferable(pbm) } : {}),
             };
         }
         case 'renderBackgroundRgb': {
@@ -394,7 +394,7 @@ async function handleRequest(
             recycleEngineIfAboveHighWater();
             return {
                 data: bg,
-                ...(bg ? {transfer: toTransferable(bg.rgb)} : {}),
+                ...(bg ? { transfer: toTransferable(bg.rgb) } : {}),
             };
         }
         case 'renderPagePpm': {
@@ -403,18 +403,18 @@ async function handleRequest(
             recycleEngineIfAboveHighWater();
             return {
                 data: result,
-                ...(result ? {transfer: toTransferable(result.ppm)} : {}),
+                ...(result ? { transfer: toTransferable(result.ppm) } : {}),
             };
         }
         case 'getOutline': {
             const outline: IDjvuOutlineRawItem[] = await (await ensureActiveDoc()).getOutline();
-            return {data: outline};
+            return { data: outline };
         }
         case 'getPageNumberByUrl': {
             const doc = await ensureActiveDoc();
             const info = await ensureDocInfo(doc);
             const pageIndex = resolveDjvuOutlineUrlToPageIndex(request.url, cachedPageComponentMap ?? undefined, info.pageCount);
-            return {data: pageIndex === null ? null : pageIndex + 1};
+            return { data: pageIndex === null ? null : pageIndex + 1 };
         }
         case 'getPageText': {
             const text: IDjvuPageTextRaw = await (
@@ -422,15 +422,15 @@ async function handleRequest(
             ).getPageText(request.pageNumber, {
                 includeZones: request.includeZones ?? true,
             });
-            return {data: text};
+            return { data: text };
         }
         case 'pageHasText': {
             const hasText = await (await ensureActiveDoc()).pageHasText(request.pageNumber);
-            return {data: hasText};
+            return { data: hasText };
         }
         case 'getMetadata': {
             const metadata = await (await ensureActiveDoc()).getMetadata();
-            return {data: metadata};
+            return { data: metadata };
         }
         case 'clearCache': {
             if (activeDoc) {
@@ -439,7 +439,7 @@ async function handleRequest(
                 throw new Error('No DjVu document is open in this worker');
             }
             recycleEngineIfAboveHighWater();
-            return {data: null};
+            return { data: null };
         }
     }
 }
@@ -455,7 +455,7 @@ self.addEventListener('message', (event: MessageEvent<TBrowserDjvuWorkerRequest>
     const ports = event.ports;
     requestQueue = requestQueue.then(async () => {
         try {
-            const {data, transfer} = await handleRequest(request, ports);
+            const { data, transfer } = await handleRequest(request, ports);
             self.postMessage(
                 {
                     id: request.id,
@@ -470,7 +470,7 @@ self.addEventListener('message', (event: MessageEvent<TBrowserDjvuWorkerRequest>
                 id: request.id,
                 ok: false,
                 error: getErrorMessage(error),
-                ...(error instanceof Error && error.name ? {errorName: error.name} : {}),
+                ...(error instanceof Error && error.name ? { errorName: error.name } : {}),
                 memory: engine.readMemorySample(),
             } satisfies TBrowserDjvuWorkerResponse);
         }

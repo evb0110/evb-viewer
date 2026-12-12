@@ -1,5 +1,5 @@
-import {accessSync, constants, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync} from 'node:fs';
-import {delimiter, join, resolve} from 'node:path';
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { delimiter, join, resolve } from 'node:path';
 
 /**
  * @typedef {'pdftotext' | 'pdftoppm' | 'pdfimages' | 'pdfinfo'} TExternalPdfOracleTool
@@ -201,7 +201,7 @@ export function resolveExternalPdfOracle(tool, options = {}) {
     if (rawOverride) {
         const isBareName = !rawOverride.includes('/') && !rawOverride.includes('\\');
         if (isBareName) {
-            const resolvedFromPath = findExternalExecutableOnPath(rawOverride, {env, platform});
+            const resolvedFromPath = findExternalExecutableOnPath(rawOverride, { env, platform });
             if (resolvedFromPath !== null) {
                 return resolvedFromPath;
             }
@@ -229,7 +229,7 @@ export function resolveExternalPdfOracle(tool, options = {}) {
         return resolvedOverride;
     }
 
-    const fromPath = findExternalExecutableOnPath(normalizedTool, {env, platform});
+    const fromPath = findExternalExecutableOnPath(normalizedTool, { env, platform });
     if (fromPath !== null) {
         return fromPath;
     }
@@ -292,8 +292,8 @@ function directoryContainsCoreUtilities(directory, platform) {
  */
 function createFilteredPopplerFreeBinDirectory(sourceDir, shadowRoot, index, blockedTools, platform) {
     const filteredDir = join(shadowRoot, 'isolated-product-path', `bin-${String(index)}`);
-    rmSync(filteredDir, {recursive: true, force: true});
-    mkdirSync(filteredDir, {recursive: true});
+    rmSync(filteredDir, { recursive: true, force: true });
+    mkdirSync(filteredDir, { recursive: true });
     const blocked = new Set(
         blockedTools.flatMap((tool) => executableCandidatesForTool(tool, platform).map((candidate) => candidate.toLowerCase())),
     );
@@ -322,7 +322,7 @@ export function createProductEnvWithoutPopplerOracle(env = process.env, options 
     const platform = options.platform ?? process.platform;
     const pathDelimiter = getPathDelimiter(platform);
     const pathKey = getPathEnvKey(env, platform);
-    const nextEnv = {...env};
+    const nextEnv = { ...env };
     const blockedTools = [...POPPLER_BINARY_BASENAMES, ...(options.extraBlockedTools ?? [])];
 
     // Explicitly assign undefined so spreading `{...process.env, ...nextEnv}`

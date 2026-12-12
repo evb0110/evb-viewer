@@ -1,9 +1,9 @@
-import {dialog, shell} from 'electron';
-import type {BrowserWindow, MessageBoxOptions} from 'electron';
-import {readFile, rename, writeFile} from 'node:fs/promises';
-import {homedir} from 'node:os';
-import {dirname, join} from 'node:path';
-import type {IAgentMcpIntegrationStatus, IAgentMcpIntegrationUpdateResult, TAgentMcpCodexRegistrationState} from '@contracts/agent';
+import { dialog, shell } from 'electron';
+import type { BrowserWindow, MessageBoxOptions } from 'electron';
+import { readFile, rename, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import type { IAgentMcpIntegrationStatus, IAgentMcpIntegrationUpdateResult, TAgentMcpCodexRegistrationState } from '@contracts/agent';
 import {
     getLocalMcpCodexRegistrationTransport,
     getLocalMcpServerDescriptor,
@@ -12,13 +12,13 @@ import {
     shutdownLocalMcpServer,
     startLocalMcpServer,
 } from '@electron/features/agent/mcpServer';
-import {loadSettings, updateSettings} from '@electron/settings';
-import {CODEX_APP_INSTALL_URL, resolveCodexCliPath, runCodexCli} from '@electron/features/agent/codexCli';
-import {te} from '@electron/te';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {fsyncDirectory as syncDirectory} from '@electron/utils/fsyncPath';
-import {createIsoTimestamp} from '@contracts/timestamps';
+import { loadSettings, updateSettings } from '@electron/settings';
+import { CODEX_APP_INSTALL_URL, resolveCodexCliPath, runCodexCli } from '@electron/features/agent/codexCli';
+import { te } from '@electron/te';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { fsyncDirectory as syncDirectory } from '@electron/utils/fsyncPath';
+import { createIsoTimestamp } from '@contracts/timestamps';
 
 const logger = createLogger('agent-codex-mcp');
 const MCP_TOKEN_PLACEHOLDER = '__EVB_MCP_TOKEN_PLACEHOLDER__';
@@ -46,7 +46,7 @@ function normalizeExternalMcpStartupError(error: unknown): IExternalMcpStartupEr
     const code = typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
     return {
         message: getErrorMessage(error),
-        ...(code ? {code} : {}),
+        ...(code ? { code } : {}),
         occurredAt: new Date().toISOString(),
     };
 }
@@ -90,8 +90,8 @@ async function createBaseStatus(): Promise<Omit<IAgentMcpIntegrationStatus, 'ena
         codexRegistrationState: 'unknown',
         installUrl: CODEX_APP_INSTALL_URL,
         lastCheckedAt: createIsoTimestamp(),
-        ...(setupSnippets ? {setupSnippets} : {}),
-        ...(setupError ? {error: setupError} : {}),
+        ...(setupSnippets ? { setupSnippets } : {}),
+        ...(setupError ? { error: setupError } : {}),
     };
 }
 
@@ -103,7 +103,7 @@ async function createStatus(
         enabled,
         ...(await createBaseStatus()),
         ...patch,
-        ...(lastExternalMcpStartupError ? {error: lastExternalMcpStartupError.message} : {}),
+        ...(lastExternalMcpStartupError ? { error: lastExternalMcpStartupError.message } : {}),
     };
 }
 
@@ -159,7 +159,7 @@ async function persistCodexMcpToken(token: string) {
 
 async function getCodexRegistrationState(codexPath: string) {
     const descriptor = getLocalMcpServerDescriptor();
-    const {launchConfig, token} = await getLocalMcpCodexRegistrationTransport();
+    const { launchConfig, token } = await getLocalMcpCodexRegistrationTransport();
     const result = await runCodexCli(codexPath, ['mcp', 'get', descriptor.name, '--json']);
     if (!result.ok) {
         return {
@@ -188,7 +188,7 @@ async function getCodexRegistrationState(codexPath: string) {
 }
 
 async function removeCodexRegistration(codexPath: string) {
-    const {token} = await getLocalMcpCodexRegistrationTransport();
+    const { token } = await getLocalMcpCodexRegistrationTransport();
     const result = await runCodexCli(codexPath, ['mcp', 'remove', getLocalMcpServerDescriptor().name]);
     if (!result.ok) {
         const detail = `${redactMcpToken(result.stderr, token)}\n${redactMcpToken(result.stdout, token)}`.trim();
@@ -197,7 +197,7 @@ async function removeCodexRegistration(codexPath: string) {
 }
 
 async function registerCodexMcp(codexPath: string) {
-    const {descriptor, launchConfig, token} = await getLocalMcpCodexRegistrationTransport();
+    const { descriptor, launchConfig, token } = await getLocalMcpCodexRegistrationTransport();
     await removeCodexRegistration(codexPath);
     const result = await runCodexCli(codexPath, [
         'mcp',
@@ -241,7 +241,7 @@ async function showInstallCodexDialog(parentWindow?: BrowserWindow | null) {
         defaultId: 0,
         cancelId: 1,
     } satisfies MessageBoxOptions;
-    const {response} = parentWindow ? await dialog.showMessageBox(parentWindow, options) : await dialog.showMessageBox(options);
+    const { response } = parentWindow ? await dialog.showMessageBox(parentWindow, options) : await dialog.showMessageBox(options);
     if (response === 0) {
         await shell.openExternal(CODEX_APP_INSTALL_URL);
     }
@@ -263,7 +263,7 @@ async function confirmCodexMutation(parentWindow: BrowserWindow | null | undefin
         defaultId: 0,
         cancelId: 1,
     } satisfies MessageBoxOptions;
-    const {response} = parentWindow ? await dialog.showMessageBox(parentWindow, options) : await dialog.showMessageBox(options);
+    const { response } = parentWindow ? await dialog.showMessageBox(parentWindow, options) : await dialog.showMessageBox(options);
     return response === 0;
 }
 
@@ -271,7 +271,7 @@ export async function getAgentMcpIntegrationStatus(): Promise<IAgentMcpIntegrati
     const settings = await loadSettings();
     const codexPath = await resolveCodexCliPath();
     if (!codexPath) {
-        return createStatus(settings.agentMcpEnabled, {codexRegistrationState: 'unknown'});
+        return createStatus(settings.agentMcpEnabled, { codexRegistrationState: 'unknown' });
     }
 
     try {
@@ -364,14 +364,16 @@ export async function setAgentMcpIntegrationEnabled(
                 code: 'MAIN_CODEX_MCP_INTEGRATION_FAILED',
                 cause: error,
             },
-            {action: enabled ? 'enable' : 'disable', error: getErrorMessage(error)},
+            { action: enabled ? 'enable' : 'disable', error: getErrorMessage(error) },
         );
         if (settingChanged) {
             await restoreExternalMcpIntegration(codexPath, previousSettings.agentMcpEnabled).catch((rollbackError: unknown) => {
-                logger.warn('Failed to restore Codex MCP integration after update failure', {error: getErrorMessage(rollbackError)});
+                logger.warn('Failed to restore Codex MCP integration after update failure', { error: getErrorMessage(rollbackError) });
             });
             await setAgentMcpSetting(previousSettings.agentMcpEnabled).catch((rollbackError: unknown) => {
-                logger.warn('Failed to restore persisted Codex MCP setting after update failure', {error: getErrorMessage(rollbackError)});
+                logger.warn('Failed to restore persisted Codex MCP setting after update failure', {
+                    error: getErrorMessage(rollbackError),
+                });
             });
         }
         return {
@@ -384,7 +386,7 @@ export async function setAgentMcpIntegrationEnabled(
 
 export async function syncAgentMcpServerWithSettings() {
     const settings = await loadSettings().catch((error: unknown) => {
-        logger.warn('Failed to load external MCP setting; continuing without startup sync', {error: getErrorMessage(error)});
+        logger.warn('Failed to load external MCP setting; continuing without startup sync', { error: getErrorMessage(error) });
         return null;
     });
     if (!settings) {
@@ -399,9 +401,9 @@ export async function syncAgentMcpServerWithSettings() {
         }
     } catch (error) {
         lastExternalMcpStartupError ??= normalizeExternalMcpStartupError(error);
-        logger.warn('External MCP startup is unavailable; continuing without it', {error: getErrorMessage(error)});
+        logger.warn('External MCP startup is unavailable; continuing without it', { error: getErrorMessage(error) });
         await shutdownLocalMcpServer().catch((shutdownError: unknown) => {
-            logger.warn('Failed to clean up external MCP startup', {error: getErrorMessage(shutdownError)});
+            logger.warn('Failed to clean up external MCP startup', { error: getErrorMessage(shutdownError) });
         });
     }
 }

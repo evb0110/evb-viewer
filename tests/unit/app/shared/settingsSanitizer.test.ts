@@ -1,11 +1,11 @@
-import {describe, expect, it} from 'vitest';
-import {DEFAULT_SETTINGS, migrateSettings, sanitizeSettings} from '@contracts/settings';
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_SETTINGS, migrateSettings, sanitizeSettings } from '@contracts/settings';
 
 describe('settings-sanitizer', () => {
     it('requires a finite settings version', () => {
-        expect(sanitizeSettings({version: Number.POSITIVE_INFINITY}).version).toBe(DEFAULT_SETTINGS.version);
-        expect(sanitizeSettings({version: Number.NaN}).version).toBe(DEFAULT_SETTINGS.version);
-        expect(sanitizeSettings({version: -1.5}).version).toBe(-1.5);
+        expect(sanitizeSettings({ version: Number.POSITIVE_INFINITY }).version).toBe(DEFAULT_SETTINGS.version);
+        expect(sanitizeSettings({ version: Number.NaN }).version).toBe(DEFAULT_SETTINGS.version);
+        expect(sanitizeSettings({ version: -1.5 }).version).toBe(-1.5);
     });
 
     it('migrates version one settings and preserves unknown storage fields', () => {
@@ -13,12 +13,12 @@ describe('settings-sanitizer', () => {
             migrateSettings({
                 version: 1,
                 authorName: 'Alice',
-                futureSetting: {enabled: true},
+                futureSetting: { enabled: true },
             }),
         ).toMatchObject({
             version: DEFAULT_SETTINGS.version,
             authorName: 'Alice',
-            futureSetting: {enabled: true},
+            futureSetting: { enabled: true },
         });
     });
 
@@ -44,8 +44,8 @@ describe('settings-sanitizer', () => {
     });
 
     it('falls back to auto for an invalid performance mode', () => {
-        expect(sanitizeSettings({performanceMode: 'turbo' as never}).performanceMode).toBe('auto');
-        expect(sanitizeSettings({performanceMode: 42 as never}).performanceMode).toBe('auto');
+        expect(sanitizeSettings({ performanceMode: 'turbo' as never }).performanceMode).toBe('auto');
+        expect(sanitizeSettings({ performanceMode: 42 as never }).performanceMode).toBe('auto');
     });
 
     it('discards resolved tier fields that are not part of the settings shape', () => {
@@ -63,28 +63,28 @@ describe('settings-sanitizer', () => {
 
     it('only enables closed-document restoration for an explicit boolean opt-in', () => {
         expect(DEFAULT_SETTINGS.rememberDocumentView).toBe(false);
-        for (const raw of [undefined, {}, {rememberDocumentView: false}, {rememberDocumentView: 'true'}]) {
+        for (const raw of [undefined, {}, { rememberDocumentView: false }, { rememberDocumentView: 'true' }]) {
             expect(sanitizeSettings(raw).rememberDocumentView).toBe(false);
         }
-        expect(migrateSettings({version: 1}).rememberDocumentView).toBe(false);
-        expect(sanitizeSettings({rememberDocumentView: true}).rememberDocumentView).toBe(true);
+        expect(migrateSettings({ version: 1 }).rememberDocumentView).toBe(false);
+        expect(sanitizeSettings({ rememberDocumentView: true }).rememberDocumentView).toBe(true);
     });
 
     it('only enables page width equalization for an explicit boolean opt-in', () => {
         expect(DEFAULT_SETTINGS.equalizePageWidths).toBe(false);
-        for (const raw of [undefined, {}, {equalizePageWidths: false}, {equalizePageWidths: 'true'}, {equalizePageWidths: 1}]) {
+        for (const raw of [undefined, {}, { equalizePageWidths: false }, { equalizePageWidths: 'true' }, { equalizePageWidths: 1 }]) {
             expect(sanitizeSettings(raw).equalizePageWidths).toBe(false);
         }
-        expect(migrateSettings({version: 1}).equalizePageWidths).toBe(false);
-        expect(sanitizeSettings({equalizePageWidths: true}).equalizePageWidths).toBe(true);
+        expect(migrateSettings({ version: 1 }).equalizePageWidths).toBe(false);
+        expect(sanitizeSettings({ equalizePageWidths: true }).equalizePageWidths).toBe(true);
     });
 
     it('normalizes the optional client diagnostics preference to unknown', () => {
         expect(DEFAULT_SETTINGS.clientDiagnosticsPreference).toBe('unknown');
         expect(sanitizeSettings({}).clientDiagnosticsPreference).toBe('unknown');
-        expect(sanitizeSettings({clientDiagnosticsPreference: 'granted'}).clientDiagnosticsPreference).toBe('granted');
-        expect(sanitizeSettings({clientDiagnosticsPreference: 'unsupported'}).clientDiagnosticsPreference).toBe('unknown');
-        expect(sanitizeSettings({clientDiagnosticsPreference: false}).clientDiagnosticsPreference).toBe('unknown');
+        expect(sanitizeSettings({ clientDiagnosticsPreference: 'granted' }).clientDiagnosticsPreference).toBe('granted');
+        expect(sanitizeSettings({ clientDiagnosticsPreference: 'unsupported' }).clientDiagnosticsPreference).toBe('unknown');
+        expect(sanitizeSettings({ clientDiagnosticsPreference: false }).clientDiagnosticsPreference).toBe('unknown');
     });
 
     it('trims and clamps unbounded string settings', () => {

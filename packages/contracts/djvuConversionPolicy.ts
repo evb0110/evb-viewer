@@ -209,7 +209,7 @@ export function measureDjvuCompactRasterStats(
     width: number,
     height: number,
     channels: 1 | 3 | 4,
-): IDjvuCompactRasterStats & {maxDarkRunRatio: number} {
+): IDjvuCompactRasterStats & { maxDarkRunRatio: number } {
     const totalPixels = width * height;
     let nonWhitePixels = 0;
     let darkPixels = 0;

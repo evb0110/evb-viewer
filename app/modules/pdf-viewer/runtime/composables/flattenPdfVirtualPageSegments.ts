@@ -1,6 +1,6 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {IPdfVirtualPageSegment} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerVirtualization';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { IPdfVirtualPageSegment } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerVirtualization';
 
 export type TPdfVirtualPageItem =
     | {
@@ -17,7 +17,7 @@ export type TPdfVirtualPageItem =
 export interface IPdfVirtualPageRowItem {
     key: `row:${number}`;
     kind: 'row';
-    pages: Array<Extract<TPdfVirtualPageItem, {kind: 'page'}>>;
+    pages: Array<Extract<TPdfVirtualPageItem, { kind: 'page' }>>;
 }
 
 /**

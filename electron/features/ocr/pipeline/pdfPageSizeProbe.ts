@@ -1,11 +1,11 @@
-import {createAbortError} from '@contracts/isAbortError';
-import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
-import {getErrorMessage} from '@electron/utils/error';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import type {TWorkerLog} from '@electron/features/ocr/pipeline/types';
-import {createPdfPageSizeStore, type IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import type {IPdfPageSize, ISourceDpiDetectionResult, TScanCleanupRunPageOps} from '@evb/scan-cleanup/core/types';
-import {resolvePdfPhysicalPageSize, scalePdfSourceDpiForUserUnit} from '@pdf-core/popplerPageGeometry';
+import { createAbortError } from '@contracts/isAbortError';
+import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';
+import { getErrorMessage } from '@electron/utils/error';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import type { TWorkerLog } from '@electron/features/ocr/pipeline/types';
+import { createPdfPageSizeStore, type IPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
+import type { IPdfPageSize, ISourceDpiDetectionResult, TScanCleanupRunPageOps } from '@evb/scan-cleanup/core/types';
+import { resolvePdfPhysicalPageSize, scalePdfSourceDpiForUserUnit } from '@pdf-core/popplerPageGeometry';
 
 export interface IOcrPageSizeInches {
     width: number;
@@ -85,8 +85,8 @@ async function readPageSizes(
             pageSizes.set(pageNumber, {
                 width: physical.widthInches,
                 height: physical.heightInches,
-                ...(physical.userUnit === 1 ? {} : {userUnit: physical.userUnit}),
-                ...(page.mediaWidthPoints === undefined ? {} : {geometry: page}),
+                ...(physical.userUnit === 1 ? {} : { userUnit: physical.userUnit }),
+                ...(page.mediaWidthPoints === undefined ? {} : { geometry: page }),
             });
         } catch (error) {
             // A page past the document's end has no geometry; it is not a failed probe.
@@ -132,7 +132,7 @@ export function createOcrPageSizeSource(input: IOcrPageSizeSourceInput): IOcrPag
             store: createPdfPageSizeStore(pdfPath, {
                 pdfPageOpsBinary,
                 tempDir: input.tempDir,
-                ...(input.signal === undefined ? {} : {signal: input.signal}),
+                ...(input.signal === undefined ? {} : { signal: input.signal }),
                 log: input.log ?? (() => undefined),
                 runPageOps: input.runPageOps ?? runDesktopPageOpsWasm,
                 nativeMetadataOnly: true,

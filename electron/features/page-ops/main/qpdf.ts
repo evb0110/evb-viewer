@@ -1,14 +1,14 @@
-import {stat} from 'fs/promises';
-import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/main/resolveNativePageOpsPath';
-import {runDesktopQpdfWasm, type IRunDesktopQpdfWasmOptions} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {getPdfPageCount, QPDF_OUTPUT_SUCCESS_EXIT_CODES, QPDF_TIMEOUT_MS} from '@electron/pdf/pdfPageCount';
+import { stat } from 'fs/promises';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
+import type { TQpdfCommand } from '@pdf-core/qpdfCommands';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/main/resolveNativePageOpsPath';
+import { runDesktopQpdfWasm, type IRunDesktopQpdfWasmOptions } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { getPdfPageCount, QPDF_OUTPUT_SUCCESS_EXIT_CODES, QPDF_TIMEOUT_MS } from '@electron/pdf/pdfPageCount';
 
 // qpdf runs what the native page engine does not do: image export's page
 // preparation and the strict structure check before a page edit commits.
-export {getPdfPageCount, QPDF_OUTPUT_SUCCESS_EXIT_CODES, QPDF_TIMEOUT_MS};
+export { getPdfPageCount, QPDF_OUTPUT_SUCCESS_EXIT_CODES, QPDF_TIMEOUT_MS };
 
 export interface IQpdfOperationOptions {
     signal?: AbortSignal;
@@ -26,7 +26,7 @@ export async function verifyPdfStructureStrict(pdfPath: string, options: IQpdfOp
     // also decodes every image, which takes most of a minute on a large scan.
     try {
         await runDesktopQpdfWasm(
-            {command: 'discard', inputPath: pdfPath},
+            { command: 'discard', inputPath: pdfPath },
             {
                 timeoutMs: QPDF_TIMEOUT_MS,
                 allowedExitCodes: [0],
@@ -46,7 +46,7 @@ export async function verifyPdfStructureStrict(pdfPath: string, options: IQpdfOp
             // The runner validates the conformance facts; a decoded reply is the check.
             await runDesktopPageOpsWasm(
                 pageOpsPath,
-                {kind: 'conformance', inputPath: pdfPath, strict: true},
+                { kind: 'conformance', inputPath: pdfPath, strict: true },
                 {
                     timeoutMs: QPDF_TIMEOUT_MS,
                     maxResponseBytes: 64 * 1024,
@@ -65,7 +65,7 @@ export async function assertNonEmptyPdfOutput(outputPath: string, operationLabel
     try {
         outputStat = await stat(outputPath);
     } catch (error) {
-        throw new Error(`${operationLabel} failed: qpdf did not produce an output file`, {cause: error});
+        throw new Error(`${operationLabel} failed: qpdf did not produce an output file`, { cause: error });
     }
 
     if (outputStat.size === 0) {

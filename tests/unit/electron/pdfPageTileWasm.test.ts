@@ -1,10 +1,10 @@
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {degrees, PDFDocument, PDFName, PDFString, rgb} from 'pdf-lib';
-import {describe, expect, it} from 'vitest';
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import type {TPdfPageTileRequest} from '@contracts/pdfPageImage';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { degrees, PDFDocument, PDFName, PDFString, rgb } from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import type { TPdfPageTileRequest } from '@contracts/pdfPageImage';
 import {
     createPdfPageOpsWasmRunner,
     executeDesktopPageOpsDecodePageImageStaged,
@@ -20,15 +20,15 @@ function rgbaAt(bytes: Uint8Array, width: number, x: number, y: number) {
 
 const inputPath = resolve('tests/fixtures/viewer/compound-paint.pdf');
 function request(tile: TPdfPageTileRequest): TDesktopPageOpsRequest<'decodePageImage'> {
-    return {kind: 'decodePageImage', inputPath, request: tile};
+    return { kind: 'decodePageImage', inputPath, request: tile };
 }
 
 describe('desktop single-page PDF rendering using the shipped WASM pair', () => {
     async function tileReader(width = 300, height = 120, scale = 1) {
         const runner = createPdfPageOpsWasmRunner(await loadPdfPageOpsWasmModule());
-        const host = {tileWasmModule: await loadPdfTileWasmModule()};
+        const host = { tileWasmModule: await loadPdfTileWasmModule() };
         return (inputPath: string, pageNumber: number, intent: TPdfPageTileRequest['intent'], hiddenAnnotationIds: string[] = []) => {
-            const {pixels} = executeDesktopPageOpsRequest(
+            const { pixels } = executeDesktopPageOpsRequest(
                 runner,
                 {
                     kind: 'decodePageImage',
@@ -73,7 +73,7 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
         for (const x of [320, 300, 100]) {
             const page = pdf.addPage([300, 120]);
             page.setCropBox(x, 0, 250, 120);
-            page.drawRectangle({x: 0, y: 0, width: 300, height: 120, color: rgb(0, 1, 0)});
+            page.drawRectangle({ x: 0, y: 0, width: 300, height: 120, color: rgb(0, 1, 0) });
         }
         const scratch = await mkdtemp(join(tmpdir(), 'desktop-pdf-crop-'));
         try {
@@ -87,7 +87,7 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
                 }
             }
         } finally {
-            await rm(scratch, {recursive: true, force: true});
+            await rm(scratch, { recursive: true, force: true });
         }
     });
 
@@ -104,13 +104,13 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
         const ink = await widgetInkReader();
         const pdf = await PDFDocument.create();
         const page = pdf.addPage([300, 120]);
-        const {context} = pdf;
-        const font = context.register(context.obj({Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica'}));
-        const field = context.obj({FT: 'Tx', V: PDFString.of('Hello')});
+        const { context } = pdf;
+        const font = context.register(context.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica' }));
+        const field = context.obj({ FT: 'Tx', V: PDFString.of('Hello') });
         const parent = context.register(field);
-        const normal = context.register(context.flateStream('', {Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 95, 30]}));
+        const normal = context.register(context.flateStream('', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 95, 30] }));
         const widget = context.register(
-            context.obj({Type: 'Annot', Subtype: 'Widget', Rect: [15, 45, 110, 75], Parent: parent, F: 4, AP: {N: normal}}),
+            context.obj({ Type: 'Annot', Subtype: 'Widget', Rect: [15, 45, 110, 75], Parent: parent, F: 4, AP: { N: normal } }),
         );
         field.set(PDFName.of('Kids'), context.obj([widget]));
         page.node.set(PDFName.of('Annots'), context.obj([widget]));
@@ -122,19 +122,19 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
                     context.obj({
                         Fields: [parent],
                         DA: PDFString.of('/Custom 12 Tf 0 g'),
-                        DR: {Font: {Custom: font}},
+                        DR: { Font: { Custom: font } },
                         NeedAppearances: needAppearances,
                     }),
                 );
                 const path = join(scratch, String(needAppearances) + '.pdf');
-                await writeFile(path, await pdf.save({updateFieldAppearances: false}));
+                await writeFile(path, await pdf.save({ updateFieldAppearances: false }));
                 const painted = ink(path, 1, 'display');
                 expect(ink(path, 1, 'print')).toBe(painted);
                 expect(ink(path, 1, 'none')).toBe(0);
                 expect(painted > 20).toBe(needAppearances);
             }
         } finally {
-            await rm(scratch, {recursive: true, force: true});
+            await rm(scratch, { recursive: true, force: true });
         }
     });
 
@@ -142,23 +142,23 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
         const read = await tileReader();
         const pdf = await PDFDocument.create();
         const page = pdf.addPage([300, 120]);
-        const {context} = pdf;
+        const { context } = pdf;
         const label = PDFString.of('Oak tree');
         const code = PDFString.of('Q');
         const option = context.register(context.obj([code, context.register(label)]));
-        const field = context.obj({FT: 'Ch', Ff: 1 << 17, Opt: [option, PDFString.of('Other')], V: code});
+        const field = context.obj({ FT: 'Ch', Ff: 1 << 17, Opt: [option, PDFString.of('Other')], V: code });
         const parent = context.register(field);
-        const widget = context.obj({Type: 'Annot', Subtype: 'Widget', Parent: parent, F: 4, Rect: [15, 45, 110, 75]});
+        const widget = context.obj({ Type: 'Annot', Subtype: 'Widget', Parent: parent, F: 4, Rect: [15, 45, 110, 75] });
         const ref = context.register(widget);
         field.set(PDFName.of('Kids'), context.obj([ref]));
         page.node.set(PDFName.of('Annots'), context.obj([ref]));
-        const form = context.obj({Fields: [parent], DA: PDFString.of('/Helv 12 Tf 0 g')});
+        const form = context.obj({ Fields: [parent], DA: PDFString.of('/Helv 12 Tf 0 g') });
         pdf.catalog.set(PDFName.of('AcroForm'), form);
         const scratch = await mkdtemp(join(tmpdir(), 'desktop-pdf-combo-'));
         try {
             const save = async (name: string) => {
                 const path = join(scratch, name + '.pdf');
-                await writeFile(path, await pdf.save({updateFieldAppearances: false}));
+                await writeFile(path, await pdf.save({ updateFieldAppearances: false }));
                 return path;
             };
             const first = await save('export');
@@ -169,8 +169,8 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
             // Both private export codes and stale /V must give way to the chosen label.
             field.set(PDFName.of('V'), PDFString.of('Other'));
             field.set(PDFName.of('I'), context.obj([context.register(context.obj(0))]));
-            const normal = context.register(context.flateStream('', {Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 95, 30]}));
-            widget.set(PDFName.of('AP'), context.obj({N: normal}));
+            const normal = context.register(context.flateStream('', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 95, 30] }));
+            widget.set(PDFName.of('AP'), context.obj({ N: normal }));
             expect(Buffer.compare(read(await save('stored'), 1, 'display'), blank)).toBe(0);
             form.set(PDFName.of('NeedAppearances'), context.obj(true));
             expect(Buffer.compare(read(await save('regenerated'), 1, 'display'), painted)).toBe(0);
@@ -180,7 +180,7 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
             field.set(PDFName.of('DV'), label);
             expect(Buffer.compare(read(await save('literal'), 1, 'display'), painted)).toBe(0);
         } finally {
-            await rm(scratch, {recursive: true, force: true});
+            await rm(scratch, { recursive: true, force: true });
         }
     });
 
@@ -188,18 +188,18 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
         const read = await tileReader();
         const pdf = await PDFDocument.create();
         const page = pdf.addPage([300, 120]);
-        const {context} = pdf;
+        const { context } = pdf;
         const choices = ['Hidden', 'First', 'Middle', 'Last', 'Outside'].map((text) => PDFString.of(text));
-        const parent = context.obj({FT: 'Ch', Ff: 1 << 21, Opt: choices, V: [choices[1]!, choices[3]!], TI: 1});
+        const parent = context.obj({ FT: 'Ch', Ff: 1 << 21, Opt: choices, V: [choices[1]!, choices[3]!], TI: 1 });
         const field = context.register(parent);
-        const ref = context.register(context.obj({Type: 'Annot', Subtype: 'Widget', Parent: field, Rect: [15, 40, 120, 90]}));
+        const ref = context.register(context.obj({ Type: 'Annot', Subtype: 'Widget', Parent: field, Rect: [15, 40, 120, 90] }));
         parent.set(PDFName.of('Kids'), context.obj([ref]));
         page.node.set(PDFName.of('Annots'), context.obj([ref]));
-        pdf.catalog.set(PDFName.of('AcroForm'), context.obj({Fields: [field], DA: PDFString.of('/Helv 12 Tf 0 g')}));
+        pdf.catalog.set(PDFName.of('AcroForm'), context.obj({ Fields: [field], DA: PDFString.of('/Helv 12 Tf 0 g') }));
         const scratch = await mkdtemp(join(tmpdir(), 'desktop-pdf-list-'));
         try {
             const path = join(scratch, 'list.pdf');
-            await writeFile(path, await pdf.save({updateFieldAppearances: false}));
+            await writeFile(path, await pdf.save({ updateFieldAppearances: false }));
             const pixels = read(path, 1, 'display');
             const selected = rgbaAt(pixels, 300, 100, 38);
             expect(selected[0]).toBeCloseTo(153, -1);
@@ -215,7 +215,7 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
             expect(read(path, 1, 'print').every((value) => value === 255)).toBe(true);
             expect(read(path, 1, 'display', [String(ref.objectNumber) + 'R']).every((value) => value === 255)).toBe(true);
         } finally {
-            await rm(scratch, {recursive: true, force: true});
+            await rm(scratch, { recursive: true, force: true });
         }
     });
 
@@ -241,25 +241,30 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
     it('keeps only the last translucent fill in a triple overlap when the soft mask is explicitly off', async () => {
         const read = await tileReader();
         const pdf = await PDFDocument.create();
-        const {context} = pdf;
+        const { context } = pdf;
         const fills = '1 0 0 rg 0 0 120 120 re f /Half gs 0 1 0 rg 180 0 -120 120 re f 0 0 1 rg 90 0 160 120 re f*';
-        for (const {isolated, hidden} of [{isolated: true}, {isolated: false}, {isolated: undefined}, {isolated: false, hidden: true}]) {
+        for (const { isolated, hidden } of [
+            { isolated: true },
+            { isolated: false },
+            { isolated: undefined },
+            { isolated: false, hidden: true },
+        ]) {
             const page = pdf.addPage([300, 120]);
             const group = context.register(
                 context.flateStream(fills, {
                     Type: 'XObject',
                     Subtype: 'Form',
                     BBox: [0, 0, 300, 120],
-                    Group: {S: 'Transparency', I: isolated, K: true},
-                    Resources: {ExtGState: {Half: {BM: 'Multiply', ca: 0.5, SMask: 'None'}}},
+                    Group: { S: 'Transparency', I: isolated, K: true },
+                    Resources: { ExtGState: { Half: { BM: 'Multiply', ca: 0.5, SMask: 'None' } } },
                 }),
             );
             const backdrop = isolated ? '' : '0.8 0.4 0.2 rg 0 0 300 120 re f ';
             page.node.set(
                 PDFName.of('Resources'),
                 context.obj({
-                    XObject: {Group: group},
-                    ExtGState: hidden ? {Hide: {ca: 0}} : undefined,
+                    XObject: { Group: group },
+                    ExtGState: hidden ? { Hide: { ca: 0 } } : undefined,
                 }),
             );
             const draw = hidden ? '/Hide gs /Group Do' : '/Group Do';
@@ -291,13 +296,13 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
             const hidden = read(path, 4, 'display');
             expect(rgbaAt(hidden, 300, 100, 60)).toEqual(rgbaAt(hidden, 300, 275, 60));
         } finally {
-            await rm(scratch, {recursive: true, force: true});
+            await rm(scratch, { recursive: true, force: true });
         }
     });
 
     it('matches a separate translated render across both internal tile seams, including a blend boundary', async () => {
         const runner = createPdfPageOpsWasmRunner(await loadPdfPageOpsWasmModule());
-        const host = {tileWasmModule: await loadPdfTileWasmModule()};
+        const host = { tileWasmModule: await loadPdfTileWasmModule() };
         // The top left of the multiply rectangle at (120, 680) crosses both seams.
         const tile: TPdfPageTileRequest = {
             pageNumber: 3,
@@ -307,7 +312,7 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
             intent: 'display',
             opaque: true,
         };
-        const {pixels} = executeDesktopPageOpsRequest(runner, request(tile), host);
+        const { pixels } = executeDesktopPageOpsRequest(runner, request(tile), host);
         expect(pixels?.length).toBe(tile.width * tile.height * 4);
         const size = 64;
         const offset = 1996 - size / 2;
@@ -321,7 +326,7 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
         try {
             const path = join(scratch, 'render.rgba');
             const result = executeDesktopPageOpsDecodePageImageStaged(runner, translated, host, path);
-            expect(result).toEqual({written: true, byteLength: size * size * 4});
+            expect(result).toEqual({ written: true, byteLength: size * size * 4 });
             const bytes = await readFile(path);
             expect(bytes.subarray(0, 4).equals(bytes.subarray(-4))).toBe(false);
             for (let row = 0; row < size; row++) {
@@ -329,12 +334,12 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
                 expect(bytes.subarray(row * size * 4, (row + 1) * size * 4).equals(pixels!.subarray(start, start + size * 4))).toBe(true);
             }
         } finally {
-            await rm(scratch, {recursive: true, force: true});
+            await rm(scratch, { recursive: true, force: true });
         }
     });
     it('renders alpha and white backdrops independently on the same source', async () => {
         const runner = createPdfPageOpsWasmRunner(await loadPdfPageOpsWasmModule());
-        const host = {tileWasmModule: await loadPdfTileWasmModule()};
+        const host = { tileWasmModule: await loadPdfTileWasmModule() };
         const render = (opaque: boolean) =>
             executeDesktopPageOpsRequest(
                 runner,
@@ -358,27 +363,27 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
     });
     it('honors layer usage independently of annotation visibility on the display, print and scan paths', async () => {
         const runner = createPdfPageOpsWasmRunner(await loadPdfPageOpsWasmModule());
-        const host = {tileWasmModule: await loadPdfTileWasmModule()};
+        const host = { tileWasmModule: await loadPdfTileWasmModule() };
         const inputPath = resolve('tests/fixtures/pdf-raster/policy.pdf');
         const white = [255, 255, 255, 255];
         const blue = [0, 0, 255, 255];
         const red = [255, 0, 0, 255];
         const cases = [
-            [{intent: 'none'}, [white, white, white, white]],
-            [{intent: 'none', layerPolicy: 'intent-usage', layerIntent: 'print'}, [blue, white, white, white]],
-            [{intent: 'none', layerPolicy: 'pdf-default'}, [blue, white, white, white]],
-            [{intent: 'display', layerPolicy: 'intent-usage'}, [white, red, red, white]],
-            [{intent: 'display', layerPolicy: 'pdf-default'}, [blue, red, red, white]],
-            [{intent: 'print', layerPolicy: 'intent-usage'}, [blue, white, red, red]],
-            [{intent: 'print', layerPolicy: 'pdf-default'}, [blue, white, red, red]],
+            [{ intent: 'none' }, [white, white, white, white]],
+            [{ intent: 'none', layerPolicy: 'intent-usage', layerIntent: 'print' }, [blue, white, white, white]],
+            [{ intent: 'none', layerPolicy: 'pdf-default' }, [blue, white, white, white]],
+            [{ intent: 'display', layerPolicy: 'intent-usage' }, [white, red, red, white]],
+            [{ intent: 'display', layerPolicy: 'pdf-default' }, [blue, red, red, white]],
+            [{ intent: 'print', layerPolicy: 'intent-usage' }, [blue, white, red, red]],
+            [{ intent: 'print', layerPolicy: 'pdf-default' }, [blue, white, red, red]],
         ] as const;
         for (const [options, expected] of cases) {
-            const {pixels} = executeDesktopPageOpsRequest(
+            const { pixels } = executeDesktopPageOpsRequest(
                 runner,
                 {
                     kind: 'decodePageImage',
                     inputPath,
-                    request: {pageNumber: 1, width: 100, height: 40, matrix: [1, 0, 0, -1, 0, 40], opaque: true, ...options},
+                    request: { pageNumber: 1, width: 100, height: 40, matrix: [1, 0, 0, -1, 0, 40], opaque: true, ...options },
                 },
                 host,
             );
@@ -392,13 +397,13 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
 
     it('recovers the original stamp pixels and soft mask independently of page and appearance rotations', async () => {
         const runner = createPdfPageOpsWasmRunner(await loadPdfPageOpsWasmModule());
-        const host = {tileWasmModule: await loadPdfTileWasmModule()};
+        const host = { tileWasmModule: await loadPdfTileWasmModule() };
         const pdf = await PDFDocument.create();
         const page = pdf.addPage([100, 80]);
         page.setRotation(degrees(90));
-        const {context} = pdf;
-        const attributes = {Type: 'XObject', Subtype: 'Image', Width: 2, Height: 1, BitsPerComponent: 8};
-        const mask = context.register(context.flateStream(Uint8Array.of(255, 128), {...attributes, ColorSpace: 'DeviceGray'}));
+        const { context } = pdf;
+        const attributes = { Type: 'XObject', Subtype: 'Image', Width: 2, Height: 1, BitsPerComponent: 8 };
+        const mask = context.register(context.flateStream(Uint8Array.of(255, 128), { ...attributes, ColorSpace: 'DeviceGray' }));
         const image = context.register(
             context.flateStream(Uint8Array.of(255, 0, 0, 0, 255, 0), {
                 ...attributes,
@@ -412,7 +417,7 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
                 Type: 'XObject',
                 Subtype: 'Form',
                 BBox: [0, 0, 10, 20],
-                Resources: {XObject: {Photo: image}},
+                Resources: { XObject: { Photo: image } },
             }),
         );
         const annotation = context.register(
@@ -423,7 +428,7 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
                 F: 4,
                 EVBPlacedImage: true,
                 NM: PDFString.of('placed-image-native:test'),
-                AP: {N: appearance},
+                AP: { N: appearance },
             }),
         );
         page.node.set(PDFName.of('Annots'), context.obj([annotation]));
@@ -431,39 +436,39 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
         try {
             const inputPath = join(scratch, 'stamp.pdf');
             await writeFile(inputPath, await pdf.save());
-            const stamp = {num: image.objectNumber, gen: image.generationNumber};
+            const stamp = { num: image.objectNumber, gen: image.generationNumber };
             const inspect = (num: number) =>
                 executeDesktopPageOpsRequest(runner, {
                     kind: 'readViewerData',
                     inputPath,
-                    query: {kind: 'stampSize', pageNumber: 1, ref: {num, gen: 0}},
+                    query: { kind: 'stampSize', pageNumber: 1, ref: { num, gen: 0 } },
                 });
-            expect(inspect(stamp.num)).toEqual({kind: 'stampSize', width: 2, height: 1});
+            expect(inspect(stamp.num)).toEqual({ kind: 'stampSize', width: 2, height: 1 });
             for (const other of [mask, appearance, annotation]) {
-                expect(inspect(other.objectNumber)).toEqual({kind: 'unsupported'});
+                expect(inspect(other.objectNumber)).toEqual({ kind: 'unsupported' });
             }
-            const {pixels} = executeDesktopPageOpsRequest(
+            const { pixels } = executeDesktopPageOpsRequest(
                 runner,
                 {
                     kind: 'decodePageImage',
                     inputPath,
-                    request: {pageNumber: 1, width: 2, height: 1, matrix: [1, 0, 0, -1, 0, 1], opaque: false, intent: 'none', stamp},
+                    request: { pageNumber: 1, width: 2, height: 1, matrix: [1, 0, 0, -1, 0, 1], opaque: false, intent: 'none', stamp },
                 },
                 host,
             );
             expect([...pixels!]).toEqual([255, 0, 0, 255, 0, 255, 0, 128]);
         } finally {
-            await rm(scratch, {recursive: true, force: true});
+            await rm(scratch, { recursive: true, force: true });
         }
     });
 
     it('paints live FreeText replacements in their original slots, removes deletions, and appends new notes last', async () => {
         const runner = createPdfPageOpsWasmRunner(await loadPdfPageOpsWasmModule());
-        const host = {tileWasmModule: await loadPdfTileWasmModule()};
+        const host = { tileWasmModule: await loadPdfTileWasmModule() };
         async function makePage(rectangles: [number, number, string][]) {
             const pdf = await PDFDocument.create();
             const page = pdf.addPage([100, 40]);
-            const {context} = pdf;
+            const { context } = pdf;
             const annotations = rectangles.map(([left, right, color]) => {
                 const form = context.register(
                     context.flateStream(color + ' rg 0 0 10 10 re f', {
@@ -479,12 +484,12 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
                         Subtype: 'FreeText',
                         F: 4,
                         Rect: [left, 0, right, 40],
-                        AP: {N: form},
+                        AP: { N: form },
                     }),
                 );
             });
             page.node.set(PDFName.of('Annots'), context.obj(annotations));
-            return {bytes: await pdf.save(), ids: annotations.map((ref) => String(ref.objectNumber) + 'R')};
+            return { bytes: await pdf.save(), ids: annotations.map((ref) => String(ref.objectNumber) + 'R') };
         }
         const source = await makePage([
             [0, 40, '1 0 0'],
@@ -501,7 +506,7 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
             const inputPath = join(scratch, 'edited.pdf');
             await writeFile(inputPath, source.bytes);
             const render = (edits?: TPdfPageTileRequest['edits']) => {
-                const {pixels} = executeDesktopPageOpsRequest(
+                const { pixels } = executeDesktopPageOpsRequest(
                     runner,
                     {
                         kind: 'decodePageImage',
@@ -513,7 +518,7 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
                             matrix: [1, 0, 0, -1, 0, 40],
                             opaque: true,
                             intent: 'display',
-                            ...(edits ? {edits} : {}),
+                            ...(edits ? { edits } : {}),
                         },
                     },
                     host,
@@ -527,16 +532,16 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
                 render({
                     documents: [Buffer.from(writer.bytes).toString('base64')],
                     entries: [
-                        {action: 'replace', id: source.ids[0]!, appearanceDocument: 0, appearanceIndex: 0},
-                        {action: 'delete', id: source.ids[1]!},
-                        {action: 'retain', id: source.ids[2]!},
-                        {action: 'append', id: 'new-note', appearanceDocument: 0, appearanceIndex: 1},
+                        { action: 'replace', id: source.ids[0]!, appearanceDocument: 0, appearanceIndex: 0 },
+                        { action: 'delete', id: source.ids[1]! },
+                        { action: 'retain', id: source.ids[2]! },
+                        { action: 'append', id: 'new-note', appearanceDocument: 0, appearanceIndex: 1 },
                     ],
                 }),
             ).toEqual([[0, 255, 0, 255], blue, [255, 255, 255, 255], blue, red]);
             expect(render()).toEqual([red, blue, red, blue, blue]);
         } finally {
-            await rm(scratch, {recursive: true, force: true});
+            await rm(scratch, { recursive: true, force: true });
         }
     });
 });

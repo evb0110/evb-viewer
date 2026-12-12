@@ -1,13 +1,13 @@
-import type {IpcMainEvent, IpcMainInvokeEvent} from 'electron';
-import type {IIpcCodec, IIpcInvokeSpec, IIpcMainRegistrar} from '@contracts/ipcMain';
-import type {TAnyDefinedPlatformFeature, TFeatureMainBindings} from '@contracts/platformFeature';
-import {isTrustedIpcInvokeSender, isTrustedWebContentsSender} from '@electron/platform-ipc/trustedIpcSender';
-import {getErrorMessage} from '@electron/utils/error';
-import {isAbortError} from '@contracts/isAbortError';
-import {createLogger} from '@electron/utils/createLogger';
-import {decodeIpcInvokeRequestId, IPC_INVOKE_REQUEST_ID_FIELD} from '@electron/platform-ipc/coreContract';
-import {beginIpcInvokeCancellation} from '@electron/platform-ipc/ipcInvokeCancellation';
-import {runWithMainOperationCancellationSignal} from '@electron/operation-lifecycle/mainOperationLifecycle';
+import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
+import type { IIpcCodec, IIpcInvokeSpec, IIpcMainRegistrar } from '@contracts/ipcMain';
+import type { TAnyDefinedPlatformFeature, TFeatureMainBindings } from '@contracts/platformFeature';
+import { isTrustedIpcInvokeSender, isTrustedWebContentsSender } from '@electron/platform-ipc/trustedIpcSender';
+import { getErrorMessage } from '@electron/utils/error';
+import { isAbortError } from '@contracts/isAbortError';
+import { createLogger } from '@electron/utils/createLogger';
+import { decodeIpcInvokeRequestId, IPC_INVOKE_REQUEST_ID_FIELD } from '@electron/platform-ipc/coreContract';
+import { beginIpcInvokeCancellation } from '@electron/platform-ipc/ipcInvokeCancellation';
+import { runWithMainOperationCancellationSignal } from '@electron/operation-lifecycle/mainOperationLifecycle';
 
 const ipcLogger = createLogger('ipc');
 
@@ -56,7 +56,7 @@ export interface IValidatedIpcMainRegistrarOptions {
     lazyCodecs?: () => Promise<Readonly<Record<string, Pick<IIpcCodec<IIpcInvokeSpec>, 'decodeArgs'>>>>;
 }
 
-export interface IValidatedIpcMainRegistrar<TMap extends {[TChannel in keyof TMap]: IIpcInvokeSpec} = never, TEvent = unknown> {
+export interface IValidatedIpcMainRegistrar<TMap extends { [TChannel in keyof TMap]: IIpcInvokeSpec } = never, TEvent = unknown> {
     handle: [TMap] extends [never]
         ? <TArgs extends unknown[], TResult>(
               channel: string,
@@ -176,7 +176,7 @@ export function createValidatedIpcMainRegistrar(
     registrar: IIpcMainRegistrar<never, IpcMainInvokeEvent>,
     options?: IValidatedIpcMainRegistrarOptions,
 ): IValidatedIpcMainRegistrar<never, IpcMainInvokeEvent> & IValidatedIpcChannelClaimRegistrar;
-export function createValidatedIpcMainRegistrar<TMap extends {[TChannel in keyof TMap]: IIpcInvokeSpec}>(
+export function createValidatedIpcMainRegistrar<TMap extends { [TChannel in keyof TMap]: IIpcInvokeSpec }>(
     registrar: IIpcMainRegistrar<never, IpcMainInvokeEvent>,
     options?: IValidatedIpcMainRegistrarOptions,
 ): IValidatedIpcMainRegistrar<TMap, IpcMainInvokeEvent> & IValidatedIpcChannelClaimRegistrar;
@@ -313,7 +313,7 @@ interface IValidatedIpcMainEventSource {
 
 export function createValidatedIpcMainEventRegistrar(
     registrar: IValidatedIpcMainEventSource,
-    options: {allowedChannels?: ReadonlySet<string>} = {},
+    options: { allowedChannels?: ReadonlySet<string> } = {},
 ): IValidatedIpcMainEventRegistrar & IValidatedIpcChannelClaimRegistrar {
     const channelClaimer = createChannelClaimer('event', registeredEventChannels, options.allowedChannels);
     return {

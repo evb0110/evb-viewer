@@ -1,4 +1,4 @@
-import {emitAutomationEvent} from '@app/modules/workspace-shell/automation/automationReadinessEvents';
+import { emitAutomationEvent } from '@app/modules/workspace-shell/automation/automationReadinessEvents';
 
 interface IDocumentWorkspaceAutomationContext extends Record<string, unknown> {
     currentPage: number;
@@ -21,7 +21,7 @@ export function createDocumentWorkspaceAutomationHandlers(options: ICreateDocume
     async function handleSave() {
         const saved = await options.handleSave();
         if (saved) {
-            const {documentRevisionToken, path, tabId} = options.getContext();
+            const { documentRevisionToken, path, tabId } = options.getContext();
             emitAutomationEvent('save-committed', {
                 documentRevisionToken,
                 path,

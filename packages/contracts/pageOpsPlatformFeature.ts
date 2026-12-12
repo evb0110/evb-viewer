@@ -1,21 +1,21 @@
-import {PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA, PDF_BOOKMARK_SOURCE_REFERENCE_SCHEMA} from '@contracts/pdfBookmarkEntry';
-import type {TPageNumber, IPageMoveRangeSegment} from '@contracts/pageNumbers';
+import { PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA, PDF_BOOKMARK_SOURCE_REFERENCE_SCHEMA } from '@contracts/pdfBookmarkEntry';
+import type { TPageNumber, IPageMoveRangeSegment } from '@contracts/pageNumbers';
 
-import type {IPageOpsMutationOptions, TPageOpsPageSelection, TPageOpsRotationAngle} from '@contracts/electronApiPageOps';
+import type { IPageOpsMutationOptions, TPageOpsPageSelection, TPageOpsRotationAngle } from '@contracts/electronApiPageOps';
 import {
     decodeMetadataSnapshot,
     PAGE_OPS_CANCEL_ACTIVE_RESULT_SCHEMA,
     PAGE_OPS_EXTRACT_RESULT_SCHEMA,
     PAGE_OPS_RESULT_SCHEMA,
 } from '@contracts/electronApiPageOps';
-import {PAGE_GEOMETRY_SCHEMA} from '@contracts/decodePageGeometry';
-import {parseDocumentRevisionToken} from '@contracts/documentRevision';
-import {normalizeCropMargins, parseRequestId} from '@contracts/shared';
-import type {ICropMargins, TRequestId} from '@contracts/shared';
-import {definePlatformFeature, type TFeatureCapability, type TFeatureInvokeMap} from '@contracts/platformFeature';
+import { PAGE_GEOMETRY_SCHEMA } from '@contracts/decodePageGeometry';
+import { parseDocumentRevisionToken } from '@contracts/documentRevision';
+import { normalizeCropMargins, parseRequestId } from '@contracts/shared';
+import type { ICropMargins, TRequestId } from '@contracts/shared';
+import { definePlatformFeature, type TFeatureCapability, type TFeatureInvokeMap } from '@contracts/platformFeature';
 import * as v from 'valibot';
-import {isRecord} from '@contracts/runtimeGuards';
-import type {IPdfNativeTextBoxAppearanceRequest} from '@contracts/electronApiDocuments';
+import { isRecord } from '@contracts/runtimeGuards';
+import type { IPdfNativeTextBoxAppearanceRequest } from '@contracts/electronApiDocuments';
 import {
     normalizePdfNativeTextBoxAppearanceRequest,
     normalizePdfNativeTextBoxAppearanceMetadata,
@@ -27,8 +27,8 @@ const MAX_PAGE_SELECTION_ITEMS = 1_000_000;
 /** qpdf's page listing is read before it can rewrite source object identities. */
 export function decodePageSourceReferences(value: unknown) {
     const page = v.pipe(
-        v.object({object: v.pipe(v.string(), v.regex(/^[1-9]\d* \d+ R$/u))}),
-        v.transform(({object}) => {
+        v.object({ object: v.pipe(v.string(), v.regex(/^[1-9]\d* \d+ R$/u)) }),
+        v.transform(({ object }) => {
             const [num, gen] = object.split(' ').map(Number);
             return v.parse(PDF_BOOKMARK_SOURCE_REFERENCE_SCHEMA, {
                 num,
@@ -36,7 +36,7 @@ export function decodePageSourceReferences(value: unknown) {
             });
         }),
     );
-    return v.parse(v.object({pages: v.pipe(v.array(page), v.maxLength(MAX_PAGE_SELECTION_ITEMS))}), value).pages;
+    return v.parse(v.object({ pages: v.pipe(v.array(page), v.maxLength(MAX_PAGE_SELECTION_ITEMS)) }), value).pages;
 }
 
 type TDeleteArgs = [string, TPageOpsPageSelection, number, IPageOpsMutationOptions | undefined];
@@ -200,12 +200,12 @@ function decodeMutationOptions(value: unknown): IPageOpsMutationOptions | undefi
     }
     const metadataSnapshot = value.metadataSnapshot === undefined ? undefined : decodeMetadataSnapshot(value.metadataSnapshot);
     if (value.expectedDocumentRevisionToken === undefined) {
-        return metadataSnapshot === undefined ? {} : {metadataSnapshot};
+        return metadataSnapshot === undefined ? {} : { metadataSnapshot };
     }
     if (value.expectedDocumentRevisionToken === null) {
         return {
             expectedDocumentRevisionToken: null,
-            ...(metadataSnapshot === undefined ? {} : {metadataSnapshot}),
+            ...(metadataSnapshot === undefined ? {} : { metadataSnapshot }),
         };
     }
     const token = parseDocumentRevisionToken(value.expectedDocumentRevisionToken);
@@ -214,7 +214,7 @@ function decodeMutationOptions(value: unknown): IPageOpsMutationOptions | undefi
     }
     return {
         expectedDocumentRevisionToken: token,
-        ...(metadataSnapshot === undefined ? {} : {metadataSnapshot}),
+        ...(metadataSnapshot === undefined ? {} : { metadataSnapshot }),
     };
 }
 
@@ -232,7 +232,7 @@ const cancelActiveResult = PAGE_OPS_CANCEL_ACTIVE_RESULT_SCHEMA;
 const pageGeometry = PAGE_GEOMETRY_SCHEMA;
 
 function args<T extends unknown[]>(count: number, decode: (value: unknown[]) => T) {
-    const tuple = Array.from({length: count}, () => v.unknown()) as [v.GenericSchema, ...v.GenericSchema[]];
+    const tuple = Array.from({ length: count }, () => v.unknown()) as [v.GenericSchema, ...v.GenericSchema[]];
     return v.pipe(
         v.unknown(),
         v.check(
@@ -256,12 +256,12 @@ function method<
             args: methodArgs,
             result,
         },
-        client: {mapArgs},
+        client: { mapArgs },
         main: {
             method: name,
             context: 'sender',
         },
-        browser: {method: name},
+        browser: { method: name },
         lazy: 'forwarded',
     } as const;
 }
@@ -295,7 +295,7 @@ export const PAGE_OPS_PLATFORM_FEATURE = definePlatformFeature({
                     data: value.data,
                 })),
             ),
-            (workingCopyPath: string | null, request: IPdfNativeTextBoxAppearanceRequest, _options?: {signal?: AbortSignal}) =>
+            (workingCopyPath: string | null, request: IPdfNativeTextBoxAppearanceRequest, _options?: { signal?: AbortSignal }) =>
                 [workingCopyPath, request] as [string | null, IPdfNativeTextBoxAppearanceRequest],
         ),
         delete: method(
@@ -514,4 +514,4 @@ export const PAGE_OPS_PLATFORM_FEATURE = definePlatformFeature({
 export type IPageOpsCapability = TFeatureCapability<typeof PAGE_OPS_PLATFORM_FEATURE>;
 export type IPageOpsInvokeMap = TFeatureInvokeMap<typeof PAGE_OPS_PLATFORM_FEATURE>;
 
-export {decodeMetadataSnapshot} from '@contracts/electronApiPageOps';
+export { decodeMetadataSnapshot } from '@contracts/electronApiPageOps';

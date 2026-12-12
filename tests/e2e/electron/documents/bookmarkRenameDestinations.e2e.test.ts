@@ -1,10 +1,10 @@
-import {PDFDocument, PDFName, PDFString, PDFHexString, PDFDict, degrees, type PDFPage} from 'pdf-lib';
-import {copyFile, mkdtemp, readFile, realpath, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {electronFileLogDir} from '@scripts/electron-run/electronRunSessionPaths';
-import {join} from 'node:path';
-import {describe, expect, it, onTestFinished} from 'vitest';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { PDFDocument, PDFName, PDFString, PDFHexString, PDFDict, degrees, type PDFPage } from 'pdf-lib';
+import { copyFile, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { electronFileLogDir } from '@scripts/electron-run/electronRunSessionPaths';
+import { join } from 'node:path';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {
     goToPageViaToolbar,
     openDocumentSidebarTab,
@@ -14,23 +14,23 @@ import {
     waitForPdfLoaded,
     waitForToolbarCurrentPage,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {createOutlinePageLabelFixturePdf, fixtureBookmark, readPdfMetadataWithQpdf} from '@tests/e2e/electron/helpers/fixtures';
-import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {readToolbarPageIndicator} from '@tests/e2e/electron/helpers/toolbarPageIndicator';
-import {waitForViewportQuiet} from '@tests/e2e/electron/helpers/viewportPageObservation';
-import type {Page} from 'puppeteer-core';
-import {callWorkspaceCommand} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {readNativePdfCatalogPart, resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
+import { createOutlinePageLabelFixturePdf, fixtureBookmark, readPdfMetadataWithQpdf } from '@tests/e2e/electron/helpers/fixtures';
+import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { startElectronE2ESession, type IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { readToolbarPageIndicator } from '@tests/e2e/electron/helpers/toolbarPageIndicator';
+import { waitForViewportQuiet } from '@tests/e2e/electron/helpers/viewportPageObservation';
+import type { Page } from 'puppeteer-core';
+import { callWorkspaceCommand } from '@tests/e2e/electron/helpers/workspaceExpose';
+import { readNativePdfCatalogPart, resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
 
 describe('Electron E2E - bookmark destination round trip', () => {
-    const sessions = createElectronE2ESessionFixture({sessionName: () => `e2e-bookmark-rename-${Date.now()}`});
+    const sessions = createElectronE2ESessionFixture({ sessionName: () => `e2e-bookmark-rename-${Date.now()}` });
 
     it.each(['small'])('reads labels and named outline targets from a %s catalog', async (size) => {
         const fixture = await createOutlinePageLabelFixturePdf(`catalog-${size}-${Date.now()}.pdf`, []);
         await writeOutlineFixture(fixture, (pdf, pages) => {
-            pdf.catalog.set(PDFName.of('Dests'), pdf.context.obj({'chapter-three': [pages[2]!.ref, PDFName.of('FitH'), null]}));
+            pdf.catalog.set(PDFName.of('Dests'), pdf.context.obj({ 'chapter-three': [pages[2]!.ref, PDFName.of('FitH'), null] }));
             return [
                 {
                     Title: PDFString.of('First'),
@@ -43,12 +43,12 @@ describe('Electron E2E - bookmark destination round trip', () => {
             ];
         });
         const session = sessions.getSession();
-        const {page} = session;
+        const { page } = session;
         const logPath = join(electronFileLogDir(session.name), 'app.ndjson');
         const initialLog = (await readFile(logPath, 'utf8')).length;
         await openPdfInApp(page, fixture);
         await waitForPdfLoaded(page);
-        await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText, {timeout: 30_000}).toBe('front-i');
+        await expect.poll(async () => (await readToolbarPageIndicator(page)).primaryText, { timeout: 30_000 }).toBe('front-i');
         await openDocumentSidebarTab(page, 'Bookmarks');
         await findBookmarkRow(page, 'First');
         await activateBookmark(page, 'Named chapter');
@@ -76,7 +76,7 @@ describe('Electron E2E - bookmark destination round trip', () => {
             throw new Error('Native catalog reader is unavailable');
         }
         const readPart = (part: 'bookmarks' | 'pageLabels') =>
-            readNativePdfCatalogPart(nativePath, fixture, part, {commandLabel: 'E2E catalog read'});
+            readNativePdfCatalogPart(nativePath, fixture, part, { commandLabel: 'E2E catalog read' });
         expect(await readPart('pageLabels')).toMatchObject([
             {
                 pageIndex: 0,
@@ -116,7 +116,7 @@ describe('Electron E2E - bookmark destination round trip', () => {
         first.setCropBox(60, 80, 400, 600);
         first.setRotation(degrees(270));
         await writeFile(fixture, await pdf.save());
-        const {page} = sessions.getSession();
+        const { page } = sessions.getSession();
         await openPdfInApp(page, fixture);
         await waitForPdfLoaded(page);
         await openDocumentSidebarTab(page, 'Bookmarks');
@@ -126,9 +126,9 @@ describe('Electron E2E - bookmark destination round trip', () => {
             (title: string) =>
                 Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((button) => button.textContent?.trim() === title),
             'Add first bookmark',
-            {description: 'Add first bookmark'},
+            { description: 'Add first bookmark' },
         );
-        await page.waitForSelector('.pdf-bookmark-item-input', {visible: true});
+        await page.waitForSelector('.pdf-bookmark-item-input', { visible: true });
         await page.keyboard.type('Rotated crop top');
         await page.keyboard.press('Enter');
         await findBookmarkRow(page, 'Rotated crop top');
@@ -137,7 +137,7 @@ describe('Electron E2E - bookmark destination round trip', () => {
         expect(dest?.[2]).toBeCloseTo(460, 0);
         expect(dest?.[3]).toBeCloseTo(680, 0);
         await clickAsUser(page, 'button[aria-label="Close Tab"]');
-        await page.waitForSelector('.page_container', {hidden: true});
+        await page.waitForSelector('.page_container', { hidden: true });
         await openPdfInApp(page, fixture);
         await waitForPdfLoaded(page);
         await openDocumentSidebarTab(page, 'Bookmarks');
@@ -154,15 +154,15 @@ describe('Electron E2E - bookmark destination round trip', () => {
         importedOutline
             .lookup(PDFName.of('First'), PDFDict)
             .set(PDFName.of('Dest'), pdf.context.obj([pdf.getPages()[0]!.ref, PDFName.of('FitH'), null]));
-        pdf.catalog.set(PDFName.of('Dests'), pdf.context.obj({'chapter-two': [pdf.getPages()[2]!.ref, PDFName.of('FitH'), null]}));
+        pdf.catalog.set(PDFName.of('Dests'), pdf.context.obj({ 'chapter-two': [pdf.getPages()[2]!.ref, PDFName.of('FitH'), null] }));
         await writeFile(fixture, await pdf.save());
-        const {page} = sessions.getSession();
+        const { page } = sessions.getSession();
         await openPdfInApp(page, fixture);
         await waitForPdfLoaded(page);
         await openDocumentSidebarTab(page, 'Bookmarks');
         await activateBookmark(page, 'Imported');
         await waitForToolbarCurrentPage(page, 1);
-        const previousTarget = await callWorkspaceCommand<{bookmarks: Array<{pageIndex: number | null}>}>(page, 'runAgentAction', [
+        const previousTarget = await callWorkspaceCommand<{ bookmarks: Array<{ pageIndex: number | null }> }>(page, 'runAgentAction', [
             'bookmarks.update',
             {
                 path: [0],
@@ -170,7 +170,7 @@ describe('Electron E2E - bookmark destination round trip', () => {
             },
         ]);
         expect(previousTarget.value?.bookmarks[0]?.pageIndex).toBe(0);
-        const result = await callWorkspaceCommand<{ok: boolean}>(page, 'runAgentAction', [
+        const result = await callWorkspaceCommand<{ ok: boolean }>(page, 'runAgentAction', [
             'bookmarks.update',
             {
                 path: [0],
@@ -188,14 +188,14 @@ describe('Electron E2E - bookmark destination round trip', () => {
         console.info(`Named replacement evidence: ${evidence}`);
         expect(entry.lookup(PDFName.of('Dest'), PDFString).decodeText()).toBe('chapter-two');
         await clickAsUser(page, 'button[aria-label="Close Tab"]');
-        await page.waitForSelector('.page_container', {hidden: true});
+        await page.waitForSelector('.page_container', { hidden: true });
         await openPdfInApp(page, fixture);
         await waitForPdfLoaded(page);
         await openDocumentSidebarTab(page, 'Bookmarks');
         await activateBookmark(page, 'Imported');
         await waitForToolbarCurrentPage(page, 3);
         expect(await page.$eval('.page_container[data-page="3"]', (node) => node.textContent)).toContain('Metadata matrix page 3');
-        await page.screenshot({path: join(evidence, 'reopened.png')});
+        await page.screenshot({ path: join(evidence, 'reopened.png') });
     });
 
     it('removes a deleted named target before the bookmark sidebar is opened', async () => {
@@ -207,13 +207,13 @@ describe('Electron E2E - bookmark destination round trip', () => {
             .lookup(PDFName.of('Outlines'), PDFDict)
             .lookup(PDFName.of('First'), PDFDict)
             .set(PDFName.of('Dest'), PDFString.of('chapter-two'));
-        pdf.catalog.set(PDFName.of('Dests'), pdf.context.obj({'chapter-two': [pdf.getPages()[2]!.ref, PDFName.of('FitH'), null]}));
+        pdf.catalog.set(PDFName.of('Dests'), pdf.context.obj({ 'chapter-two': [pdf.getPages()[2]!.ref, PDFName.of('FitH'), null] }));
         await writeFile(fixture, await pdf.save());
-        const {page} = sessions.getSession();
+        const { page } = sessions.getSession();
         await openPdfInApp(page, fixture);
         await waitForPdfLoaded(page);
         await openDocumentSidebarTab(page, 'Pages');
-        await clickAsUser(page, '[data-thumbnail-page="3"]', {button: 'right'});
+        await clickAsUser(page, '[data-thumbnail-page="3"]', { button: 'right' });
         await clickFoundAsUser(
             page,
             () =>
@@ -221,9 +221,9 @@ describe('Electron E2E - bookmark destination round trip', () => {
                     (item) => item.textContent?.trim() === 'Delete Pages',
                 ),
             null,
-            {description: 'Delete named target before reading the outline'},
+            { description: 'Delete named target before reading the outline' },
         );
-        await expect.poll(async () => (await readToolbarPageIndicator(page)).totalPagesText, {timeout: 30_000}).toBe('3');
+        await expect.poll(async () => (await readToolbarPageIndicator(page)).totalPagesText, { timeout: 30_000 }).toBe('3');
         await waitForPdfLoaded(page);
         await saveViaVisibleToolbar(page, 60_000, fixture);
         const catalog = await readPdfMetadataWithQpdf(fixture);
@@ -284,7 +284,7 @@ describe('Electron E2E - bookmark destination round trip', () => {
             return definitions;
         });
         const source = await readOutlineTargets(fixture);
-        const {page} = sessions.getSession();
+        const { page } = sessions.getSession();
         await openPdfInApp(page, fixture);
         await waitForPdfLoaded(page);
         await openDocumentSidebarTab(page, 'Bookmarks');
@@ -312,7 +312,7 @@ describe('Electron E2E - bookmark destination round trip', () => {
             ),
         );
         await clickAsUser(page, 'button[aria-label="Close Tab"]');
-        await page.waitForSelector('.page_container', {hidden: true});
+        await page.waitForSelector('.page_container', { hidden: true });
         await openPdfInApp(page, fixture);
         await waitForPdfLoaded(page);
         await openDocumentSidebarTab(page, 'Bookmarks');
@@ -323,7 +323,7 @@ describe('Electron E2E - bookmark destination round trip', () => {
         await waitForToolbarCurrentPage(page, 2);
         await activateBookmark(page, 'Named');
         await waitForToolbarCurrentPage(page, 3);
-        await page.screenshot({path: join(evidence, 'reopened.png')});
+        await page.screenshot({ path: join(evidence, 'reopened.png') });
     });
 
     it('keeps imported destinations when one bookmark title is renamed and saved', async () => {
@@ -340,11 +340,11 @@ describe('Electron E2E - bookmark destination round trip', () => {
         await copyFile(generated, source);
         const saved = source;
         await sessions.stop();
-        let session: IElectronE2ESession | null = await startElectronE2ESession(`e2e-bookmark-rename-${Date.now()}`, {clean: true});
+        let session: IElectronE2ESession | null = await startElectronE2ESession(`e2e-bookmark-rename-${Date.now()}`, { clean: true });
         onTestFinished(async () => {
             await session?.stop();
         });
-        let {page} = session;
+        let { page } = session;
         await openPdfInApp(page, source);
         await waitForPdfLoaded(page);
         await openDocumentSidebarTab(page, 'Bookmarks');
@@ -358,10 +358,10 @@ describe('Electron E2E - bookmark destination round trip', () => {
         await clickAsUser(page, editToggle!);
         await waitForFunctionInPage(page, () => document.querySelector('.pdf-bookmarks-tree') !== null);
         const middleRow = await findBookmarkRow(page, 'Middle');
-        await clickAsUser(page, middleRow, {button: 'right'});
-        await page.waitForSelector('.bookmarks-context-menu .pdf-context-menu__action', {visible: true});
+        await clickAsUser(page, middleRow, { button: 'right' });
+        await page.waitForSelector('.bookmarks-context-menu .pdf-context-menu__action', { visible: true });
         await clickAsUser(page, '.bookmarks-context-menu .pdf-context-menu__action');
-        await page.waitForSelector('.pdf-bookmark-item-input', {visible: true});
+        await page.waitForSelector('.pdf-bookmark-item-input', { visible: true });
         await page.keyboard.down('Control');
         await page.keyboard.press('A');
         await page.keyboard.up('Control');
@@ -381,7 +381,7 @@ describe('Electron E2E - bookmark destination round trip', () => {
         const savedTitles = outline.map((item) => item.title);
 
         await session.stop();
-        session = await startElectronE2ESession(`e2e-bookmark-rename-reopen-${Date.now()}`, {clean: true});
+        session = await startElectronE2ESession(`e2e-bookmark-rename-reopen-${Date.now()}`, { clean: true });
         page = session.page;
         await openPdfInApp(page, saved);
         await waitForPdfLoaded(page);
@@ -462,8 +462,8 @@ async function writeOutlineFixture(fixture: string, describe: (pdf: PDFDocument,
             pdf.context.obj({
                 ...definition,
                 Parent: outlinesRef,
-                ...(index > 0 ? {Prev: refs[index - 1]} : {}),
-                ...(index + 1 < refs.length ? {Next: refs[index + 1]} : {}),
+                ...(index > 0 ? { Prev: refs[index - 1] } : {}),
+                ...(index + 1 < refs.length ? { Next: refs[index + 1] } : {}),
             }),
         ),
     );
@@ -498,10 +498,10 @@ async function readOutlineTargets(fixture: string) {
 
 async function renameBookmarkAsUser(page: Page, title: string, nextTitle: string) {
     await clickAsUser(page, '.document-bookmarks-toolbar__actions button');
-    await clickAsUser(page, await findBookmarkRow(page, title), {button: 'right'});
-    await page.waitForSelector('.bookmarks-context-menu .pdf-context-menu__action', {visible: true});
+    await clickAsUser(page, await findBookmarkRow(page, title), { button: 'right' });
+    await page.waitForSelector('.bookmarks-context-menu .pdf-context-menu__action', { visible: true });
     await clickAsUser(page, '.bookmarks-context-menu .pdf-context-menu__action');
-    await page.waitForSelector('.pdf-bookmark-item-input', {visible: true});
+    await page.waitForSelector('.pdf-bookmark-item-input', { visible: true });
     // The bookmark editor selects its title when it opens.
     await waitForFunctionInPage(page, () => {
         const input = document.activeElement;

@@ -1,12 +1,12 @@
-import type {IWasmJobWorkerSummary} from '@contracts/diagnostics/wasmJobTelemetry';
-import {isRecord, isSafeWorkerRequestId} from '@contracts/runtimeGuards';
-import {SEARCH_EXCERPT_CONTEXT_CHARS, SEARCH_RESULT_LIMIT, searchResultOffsetSchema} from '@contracts/search';
+import type { IWasmJobWorkerSummary } from '@contracts/diagnostics/wasmJobTelemetry';
+import { isRecord, isSafeWorkerRequestId } from '@contracts/runtimeGuards';
+import { SEARCH_EXCERPT_CONTEXT_CHARS, SEARCH_RESULT_LIMIT, searchResultOffsetSchema } from '@contracts/search';
 import {
     PDF_SEARCH_MATCH_PAGE_RESPONSE_SCHEMA,
     SEARCH_INDEX_COVERAGE_SCHEMA,
     SEARCH_INDEX_RESPONSE_SCHEMA,
 } from '@contracts/searchIndexWire';
-import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
+import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 import * as v from 'valibot';
 
 export const BROWSER_SEARCH_MAX_MATCHES_PER_REQUEST = SEARCH_RESULT_LIMIT + 1;
@@ -22,8 +22,8 @@ const matchOptionsSchema = v.object({
     useRegex: v.boolean(),
 });
 
-const staleResponseSchema = v.object({stale: v.literal(true)});
-const cacheMissResponseSchema = v.object({cacheMiss: v.literal(true)});
+const staleResponseSchema = v.object({ stale: v.literal(true) });
+const cacheMissResponseSchema = v.object({ cacheMiss: v.literal(true) });
 const nonNegativeSafeInt = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 
 const pageMatchesSchema = v.pipe(
@@ -144,7 +144,7 @@ const startedResponseSchema = v.object({
     started: v.literal(true),
 });
 
-const responseStatusSchema = v.object({ok: v.boolean()});
+const responseStatusSchema = v.object({ ok: v.boolean() });
 
 type IBrowserSearchWorkerRequestMap = {
     [K in keyof typeof requestPayloadSchemas]: v.InferOutput<(typeof requestPayloadSchemas)[K]>;
@@ -159,7 +159,7 @@ type TBrowserSearchWorkerRequestType = keyof IBrowserSearchWorkerRequestMap;
 type TBrowserSearchWorkerRequest = v.InferOutput<typeof requestSchema>;
 type IBrowserSearchWorkerRequest<K extends TBrowserSearchWorkerRequestType = TBrowserSearchWorkerRequestType> = Extract<
     TBrowserSearchWorkerRequest,
-    {type: K}
+    { type: K }
 >;
 
 /** Local-only diagnostics on a final reply, outside the result data. */
@@ -188,7 +188,7 @@ type TBrowserSearchWorkerResponse =
           errorCode?: 'SEARCH_REGEX_LIMIT';
       });
 
-export function isCacheMissSearchIndexAnswer(value: unknown): value is {cacheMiss: true} {
+export function isCacheMissSearchIndexAnswer(value: unknown): value is { cacheMiss: true } {
     return isRecord(value) && value.cacheMiss === true;
 }
 
@@ -197,7 +197,7 @@ export function getBrowserSearchWorkerRequestId(value: unknown) {
 }
 
 export function parseBrowserSearchWorkerRequest(value: unknown): TBrowserSearchWorkerRequest | null {
-    const result = v.safeParse(requestSchema, value, {abortEarly: true});
+    const result = v.safeParse(requestSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 

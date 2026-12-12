@@ -1,9 +1,9 @@
-import {getCliErrorMessage} from '../lib/cli-error.mjs';
-import {createHash} from 'node:crypto';
-import {open, readdir, readFile, stat} from 'node:fs/promises';
-import {basename, join} from 'node:path';
-import {setTimeout as delay} from 'node:timers/promises';
-import {pathToFileURL} from 'node:url';
+import { getCliErrorMessage } from '../lib/cli-error.mjs';
+import { createHash } from 'node:crypto';
+import { open, readdir, readFile, stat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import {
     AbortMultipartUploadCommand,
     CompleteMultipartUploadCommand,
@@ -17,8 +17,8 @@ import {
     S3Client,
     UploadPartCommand,
 } from './s3-sigv4-client.mjs';
-import {hashFile} from './release-hash.mjs';
-import {DRILL_TAG_PATTERN, RELEASE_TAG_PATTERN} from './releaseTag.mjs';
+import { hashFile } from './release-hash.mjs';
+import { DRILL_TAG_PATTERN, RELEASE_TAG_PATTERN } from './releaseTag.mjs';
 
 const RELEASE_PREFIX = 'evb-viewer/releases/';
 const CHANNEL_KEY = 'evb-viewer/channels/stable.json';
@@ -113,13 +113,13 @@ export async function publishReleaseMirror({
     if (!releaseTag || (!activateOnly && !artifactDirectory)) {
         throw new Error('Usage: publish-release-mirror.mjs <artifact-directory> <release-tag>');
     }
-    const mirrorPaths = resolveMirrorPaths(environment, {drill});
+    const mirrorPaths = resolveMirrorPaths(environment, { drill });
     const releaseTagPattern = drill ? DRILL_TAG_PATTERN : RELEASE_TAG_PATTERN;
     if (!releaseTagPattern.test(releaseTag)) {
         throw new Error(`Invalid release tag: ${releaseTag}`);
     }
 
-    const {bucket, client} = createMirrorClient(environment, providedClient);
+    const { bucket, client } = createMirrorClient(environment, providedClient);
     const releaseTagPrefix = `${mirrorPaths.releasePrefix}${releaseTag}/`;
 
     /** @type {IMirrorAsset[]} */
@@ -147,7 +147,7 @@ export async function publishReleaseMirror({
         // start at the tail, while writing by original sorted index so manifest.json
         // and prepareReleaseTransaction's artifactIdentity stay 100% deterministic.
         const uploadOrder = regularFiles
-            .map((file, index) => ({file, index}))
+            .map((file, index) => ({ file, index }))
             .sort((left, right) => right.file.size - left.file.size || left.index - right.index);
 
         const workerCount = Math.max(1, Math.min(fileConcurrency, uploadOrder.length));
@@ -172,7 +172,7 @@ export async function publishReleaseMirror({
             }
         };
         const outcomes = await Promise.allSettled(
-            Array.from({length: workerCount}, () =>
+            Array.from({ length: workerCount }, () =>
                 worker().catch((error) => {
                     failed = true;
                     throw error;
@@ -187,7 +187,7 @@ export async function publishReleaseMirror({
         manifest = JSON.stringify(
             {
                 schemaVersion: 1,
-                release: {tag: releaseTag},
+                release: { tag: releaseTag },
                 assets,
             },
             null,
@@ -284,7 +284,7 @@ export function requireEnvironment(environment, name) {
 }
 
 /** @param {NodeJS.ProcessEnv} [environment] @param {{drill?: boolean}} [options] @returns {IMirrorPaths} */
-export function resolveMirrorPaths(environment = process.env, {drill = false} = {}) {
+export function resolveMirrorPaths(environment = process.env, { drill = false } = {}) {
     const releasePrefix = environment.MIRROR_RELEASE_PREFIX?.trim() || RELEASE_PREFIX;
     const channelKey = environment.MIRROR_CHANNEL_KEY?.trim() || CHANNEL_KEY;
 
@@ -316,22 +316,22 @@ export function resolveMirrorPaths(environment = process.env, {drill = false} = 
 }
 
 /** @param {ICleanupMirrorOptions} options @returns {Promise<{deletedKeys: string[]}>} */
-export async function cleanupMirrorPrefix({environment = process.env, prefix, client: providedClient}) {
+export async function cleanupMirrorPrefix({ environment = process.env, prefix, client: providedClient }) {
     if (!prefix) {
         throw new Error('A mirror cleanup prefix is required');
     }
     const cleanupPrefix = validateDrillCleanupPrefix(prefix);
-    const {bucket, client} = createMirrorClient(environment, providedClient);
+    const { bucket, client } = createMirrorClient(environment, providedClient);
     const objects = await listAllReleaseObjects(client, bucket, cleanupPrefix);
     const keys = objects.flatMap((object) => (typeof object.Key === 'string' && object.Key.startsWith(cleanupPrefix) ? [object.Key] : []));
 
     await deleteMirrorObjects(client, bucket, keys, 'Mirror cleanup');
 
     console.log(`Deleted ${keys.length} drill mirror objects under ${cleanupPrefix}`);
-    return {deletedKeys: keys};
+    return { deletedKeys: keys };
 }
 
-export {hashFile};
+export { hashFile };
 
 /** @param {NodeJS.ProcessEnv} environment @param {TMirrorClient | undefined} [providedClient] @returns {{bucket: string, client: TMirrorClient}} */
 export function createMirrorClient(environment, providedClient) {
@@ -408,7 +408,7 @@ async function runWithConcurrency(items, concurrency, worker) {
     let nextIndex = 0;
     const workerCount = Math.max(1, Math.min(concurrency, items.length));
     const outcomes = await Promise.allSettled(
-        Array.from({length: workerCount}, async () => {
+        Array.from({ length: workerCount }, async () => {
             while (nextIndex < items.length) {
                 const index = nextIndex;
                 nextIndex += 1;
@@ -431,7 +431,7 @@ async function loadStagedReleaseManifest(
     bucket,
     releaseTagPrefix,
     releaseTag,
-    {artifactDirectory, bodyReadTimeouts, retryDelayMs},
+    { artifactDirectory, bodyReadTimeouts, retryDelayMs },
 ) {
     const manifestKey = `${releaseTagPrefix}manifest.json`;
     const manifest = await retryTransient(
@@ -455,7 +455,7 @@ async function loadStagedReleaseManifest(
     try {
         parsed = JSON.parse(manifest);
     } catch (error) {
-        throw new Error(`Staged mirror manifest ${manifestKey} is not valid JSON`, {cause: error});
+        throw new Error(`Staged mirror manifest ${manifestKey} is not valid JSON`, { cause: error });
     }
     if (parsed?.schemaVersion !== 1 || parsed?.release?.tag !== releaseTag || !Array.isArray(parsed.assets) || parsed.assets.length === 0) {
         throw new Error(`Staged mirror manifest ${manifestKey} is invalid for ${releaseTag}`);
@@ -593,7 +593,7 @@ async function verifyUpload(client, bucket, key, expectedSize, expectedSha256, r
 }
 
 /** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {{expectedSize: number, expectedEtag: string, expectedSha256: string, retryDelayMs: number}} expected @returns {Promise<void>} */
-async function verifyUploadedObjectHead(client, bucket, key, {expectedSize, expectedEtag, expectedSha256, retryDelayMs}) {
+async function verifyUploadedObjectHead(client, bucket, key, { expectedSize, expectedEtag, expectedSha256, retryDelayMs }) {
     const head = await retryTransient(
         () =>
             client.send(
@@ -662,7 +662,7 @@ async function readBoundedObjectBodyBytes(body, timeouts = MIRROR_BODY_READ_TIME
             onAbort = () => {
                 reject(controller.signal.reason instanceof Error ? controller.signal.reason : createBodyTimeoutError(stepMessage));
             };
-            controller.signal.addEventListener('abort', onAbort, {once: true});
+            controller.signal.addEventListener('abort', onAbort, { once: true });
         });
         if (stepTimeoutMs > 0 && Number.isFinite(stepTimeoutMs)) {
             idleTimer = setTimeout(() => {
@@ -781,7 +781,7 @@ export async function hashObjectBody(body, timeouts = MIRROR_BODY_READ_TIMEOUTS)
                                 : createBodyTimeoutError(`Mirror object body read timed out after ${totalTimeoutMs}ms`),
                         );
                     };
-                    controller.signal.addEventListener('abort', onAbort, {once: true});
+                    controller.signal.addEventListener('abort', onAbort, { once: true });
                 });
                 const nextPromise = iterator.next();
                 if (idleTimeoutMs > 0 && Number.isFinite(idleTimeoutMs)) {
@@ -834,7 +834,7 @@ export async function hashObjectBody(body, timeouts = MIRROR_BODY_READ_TIMEOUTS)
 }
 
 /** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {number} expectedSize @param {string} expectedSha256 @param {number} retryDelayMs @param {{bodyReadTimeouts: IBodyReadTimeouts, keyPreExists: boolean}} options @returns {Promise<'match' | 'mismatch' | 'missing'>} */
-async function immutableUploadState(client, bucket, key, expectedSize, expectedSha256, retryDelayMs, {bodyReadTimeouts, keyPreExists}) {
+async function immutableUploadState(client, bucket, key, expectedSize, expectedSha256, retryDelayMs, { bodyReadTimeouts, keyPreExists }) {
     if (!keyPreExists) {
         return 'missing';
     }
@@ -851,7 +851,7 @@ async function immutableUploadState(client, bucket, key, expectedSize, expectedS
 }
 
 /** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {{filePath: string, name: string, size: number}} file @param {{bodyReadTimeouts: IBodyReadTimeouts, keyPreExists: boolean, partBytes: number, readBackThresholdBytes: number, retryDelayMs: number}} upload @returns {Promise<IMirrorAsset>} */
-async function mirrorImmutableAsset(client, bucket, key, {filePath, name, size}, upload) {
+async function mirrorImmutableAsset(client, bucket, key, { filePath, name, size }, upload) {
     const sha256 = await hashFile(filePath);
     const checkStartedAt = Date.now();
     const existingState = await immutableUploadState(client, bucket, key, size, sha256, upload.retryDelayMs, {
@@ -895,7 +895,7 @@ async function putImmutableObject(
     expectedSize,
     expectedSha256,
     retryDelayMs,
-    {bodyReadTimeouts = MIRROR_BODY_READ_TIMEOUTS, useHeadVerification = false} = {},
+    { bodyReadTimeouts = MIRROR_BODY_READ_TIMEOUTS, useHeadVerification = false } = {},
 ) {
     const uploadStartedAt = Date.now();
     /** @type {unknown} */
@@ -933,7 +933,7 @@ async function putImmutableObject(
         }
         await verifyUpload(client, bucket, key, expectedSize, expectedSha256, retryDelayMs, bodyReadTimeouts);
     } else if (!(await objectMatches(client, bucket, key, expectedSize, expectedSha256, retryDelayMs, bodyReadTimeouts))) {
-        throw new Error(`Immutable mirror object mismatch for ${key}`, {cause: conflict});
+        throw new Error(`Immutable mirror object mismatch for ${key}`, { cause: conflict });
     }
     return {
         uploadSeconds,
@@ -947,15 +947,15 @@ async function putImmutableFile(
     client,
     bucket,
     key,
-    {filePath, name, sha256, size},
-    {bodyReadTimeouts, partBytes, readBackThresholdBytes, retryDelayMs},
+    { filePath, name, sha256, size },
+    { bodyReadTimeouts, partBytes, readBackThresholdBytes, retryDelayMs },
 ) {
     const partCount = Math.ceil(size / partBytes);
     const useHeadVerification = size >= readBackThresholdBytes;
     for (let attempt = 1; attempt <= UPLOAD_ATTEMPTS; attempt += 1) {
         const startedAt = Date.now();
         try {
-            const {uploadSeconds, verifySeconds, verifyMode} = await putImmutableObject(
+            const { uploadSeconds, verifySeconds, verifyMode } = await putImmutableObject(
                 client,
                 bucket,
                 key,
@@ -1004,7 +1004,7 @@ async function putImmutableFile(
 }
 
 /** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {{filePath: string, name: string, sha256: string, size: number}} parameters @returns {Promise<IUploadReceipt>} */
-async function uploadWhole(client, bucket, key, {filePath, name, sha256, size}) {
+async function uploadWhole(client, bucket, key, { filePath, name, sha256, size }) {
     const body = await readFile(filePath);
     if (body.length !== size) {
         throw new Error(`Mirror source file size changed during upload for ${key}: expected ${size}, got ${body.length}`);
@@ -1024,7 +1024,7 @@ async function uploadWhole(client, bucket, key, {filePath, name, sha256, size}) 
             ContentMD5: md5Digest.toString('base64'),
             ContentType: contentTypeFor(name),
             CacheControl: IMMUTABLE_CACHE_CONTROL,
-            Metadata: {sha256},
+            Metadata: { sha256 },
             IfNoneMatch: '*',
         }),
     );
@@ -1041,14 +1041,14 @@ async function uploadWhole(client, bucket, key, {filePath, name, sha256, size}) 
 // than one part's timeout, and the conditional completion keeps the object
 // immutable exactly like the single-request path.
 /** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {{filePath: string, name: string, partBytes: number, partCount: number, retryDelayMs: number, sha256: string, size: number}} parameters @returns {Promise<IUploadReceipt>} */
-async function uploadMultipart(client, bucket, key, {filePath, name, partBytes, partCount, retryDelayMs, sha256, size}) {
-    const {UploadId: uploadId} = await client.send(
+async function uploadMultipart(client, bucket, key, { filePath, name, partBytes, partCount, retryDelayMs, sha256, size }) {
+    const { UploadId: uploadId } = await client.send(
         new CreateMultipartUploadCommand({
             Bucket: bucket,
             Key: key,
             ContentType: contentTypeFor(name),
             CacheControl: IMMUTABLE_CACHE_CONTROL,
-            Metadata: {sha256},
+            Metadata: { sha256 },
         }),
     );
     if (!uploadId) {
@@ -1057,7 +1057,7 @@ async function uploadMultipart(client, bucket, key, {filePath, name, partBytes, 
     const file = await open(filePath, 'r');
     try {
         const beforeStat = await file.stat();
-        const {parts, partMd5Digests} = await uploadParts(client, bucket, key, uploadId, {
+        const { parts, partMd5Digests } = await uploadParts(client, bucket, key, uploadId, {
             file,
             name,
             partBytes,
@@ -1082,7 +1082,7 @@ async function uploadMultipart(client, bucket, key, {filePath, name, partBytes, 
                         Bucket: bucket,
                         Key: key,
                         UploadId: uploadId,
-                        MultipartUpload: {Parts: parts},
+                        MultipartUpload: { Parts: parts },
                         IfNoneMatch: '*',
                     }),
                 ),
@@ -1110,7 +1110,7 @@ async function uploadMultipart(client, bucket, key, {filePath, name, partBytes, 
 }
 
 /** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {string} uploadId @param {{file: import('node:fs/promises').FileHandle, name: string, partBytes: number, partCount: number, retryDelayMs: number, size: number}} parameters @returns {Promise<{parts: {ETag: string, PartNumber: number}[], partMd5Digests: Buffer[]}>} */
-async function uploadParts(client, bucket, key, uploadId, {file, name, partBytes, partCount, retryDelayMs, size}) {
+async function uploadParts(client, bucket, key, uploadId, { file, name, partBytes, partCount, retryDelayMs, size }) {
     /** @type {{ETag: string, PartNumber: number}[]} */
     const parts = new Array(partCount);
     /** @type {Buffer[]} */
@@ -1124,14 +1124,14 @@ async function uploadParts(client, bucket, key, uploadId, {file, name, partBytes
             const offset = index * partBytes;
             const length = Math.min(partBytes, size - offset);
             const body = Buffer.alloc(length);
-            const {bytesRead} = await file.read(body, 0, length, offset);
+            const { bytesRead } = await file.read(body, 0, length, offset);
             if (bytesRead !== length) {
                 throw new Error(`Short read of ${key} at byte ${offset}: expected ${length}, got ${bytesRead}`);
             }
             const partMd5Digest = createHash('md5').update(body).digest();
             const expectedPartEtag = partMd5Digest.toString('hex');
             const partContentMd5 = partMd5Digest.toString('base64');
-            const {ETag} = await sendPart(
+            const { ETag } = await sendPart(
                 client,
                 () =>
                     new UploadPartCommand({
@@ -1165,7 +1165,7 @@ async function uploadParts(client, bucket, key, uploadId, {file, name, partBytes
         }
     };
     const outcomes = await Promise.allSettled(
-        Array.from({length: Math.min(MULTIPART_CONCURRENCY, partCount)}, () =>
+        Array.from({ length: Math.min(MULTIPART_CONCURRENCY, partCount) }, () =>
             worker().catch((error) => {
                 failed = true;
                 throw error;
@@ -1176,11 +1176,11 @@ async function uploadParts(client, bucket, key, uploadId, {file, name, partBytes
     if (failure) {
         throw failure.reason;
     }
-    return {parts, partMd5Digests};
+    return { parts, partMd5Digests };
 }
 
 /** @param {TMirrorClient} client @param {() => UploadPartCommand} createCommand @param {{name: string, partNumber: number, retryDelayMs: number}} parameters @returns {Promise<{ETag?: string | undefined}>} */
-async function sendPart(client, createCommand, {name, partNumber, retryDelayMs}) {
+async function sendPart(client, createCommand, { name, partNumber, retryDelayMs }) {
     return retryTransient(() => client.send(createCommand()), {
         label: `Part ${partNumber} of ${name}`,
         retryDelayMs,
@@ -1196,7 +1196,7 @@ async function sendPart(client, createCommand, {name, partNumber, retryDelayMs})
 // alone were covered, a 184 MB asset still restarted twice from
 // its completion and verification calls.
 /** @template T @param {() => Promise<T>} action @param {{label: string, retryDelayMs: number, verb: string}} parameters @returns {Promise<T>} */
-async function retryTransient(action, {label, retryDelayMs, verb}) {
+async function retryTransient(action, { label, retryDelayMs, verb }) {
     for (let attempt = 1; ; attempt += 1) {
         const startedAt = Date.now();
         try {
@@ -1265,7 +1265,7 @@ async function putImmutableJson(
     body,
     cacheControl,
     retryDelayMs,
-    {bodyReadTimeouts = MIRROR_BODY_READ_TIMEOUTS, keyPreExists = false} = {},
+    { bodyReadTimeouts = MIRROR_BODY_READ_TIMEOUTS, keyPreExists = false } = {},
 ) {
     const bodyBytes = Buffer.from(body, 'utf8');
     const size = bodyBytes.byteLength;
@@ -1296,7 +1296,7 @@ async function putImmutableJson(
                     ContentMD5: md5Digest.toString('base64'),
                     ContentType: 'application/json; charset=utf-8',
                     CacheControl: cacheControl,
-                    Metadata: {sha256},
+                    Metadata: { sha256 },
                     IfNoneMatch: '*',
                 }),
             );
@@ -1352,9 +1352,9 @@ async function prepareReleaseTransaction(client, bucket, releasePrefix, releaseT
             }
             const concurrent = await readReleaseTransaction(client, bucket, releasePrefix, releaseTag);
             if (!concurrent || concurrent.transaction.artifactIdentity !== artifactIdentity) {
-                throw new Error(`Release transaction changed while publishing ${releaseTag}`, {cause: error});
+                throw new Error(`Release transaction changed while publishing ${releaseTag}`, { cause: error });
             }
-            return {ETag: concurrent.etag};
+            return { ETag: concurrent.etag };
         });
     if (!response.ETag) {
         throw new Error('Release transaction object response has no ETag');
@@ -1487,9 +1487,9 @@ export async function reconcileReleasePromotion({
     client: providedClient,
     uploadRetryDelayMs = 5_000,
 }) {
-    const mirrorPaths = resolveMirrorPaths(environment, {drill});
+    const mirrorPaths = resolveMirrorPaths(environment, { drill });
     const releaseTagPattern = drill ? DRILL_TAG_PATTERN : RELEASE_TAG_PATTERN;
-    const {bucket, client} = createMirrorClient(environment, providedClient);
+    const { bucket, client } = createMirrorClient(environment, providedClient);
     const current = await readReleaseTransaction(client, bucket, mirrorPaths.releasePrefix, releaseTag);
     if (!current) {
         return 'missing';
@@ -1565,8 +1565,8 @@ async function publishStableChannel(
             error.stableChannelMutationAttempted = true;
             return error;
         }
-        const wrapped = new Error(String(error), {cause: error});
-        return Object.assign(wrapped, {stableChannelMutationAttempted: true});
+        const wrapped = new Error(String(error), { cause: error });
+        return Object.assign(wrapped, { stableChannelMutationAttempted: true });
     };
     for (let attempt = 1; attempt <= 5; attempt += 1) {
         const current = await readStableChannel(client, bucket, channelKey, releaseTagPattern);
@@ -1589,8 +1589,8 @@ async function publishStableChannel(
                     ContentMD5: contentMd5,
                     ContentType: 'application/json; charset=utf-8',
                     CacheControl: 'no-cache, no-store, must-revalidate',
-                    Metadata: {sha256},
-                    ...(current ? {IfMatch: current.etag} : {IfNoneMatch: '*'}),
+                    Metadata: { sha256 },
+                    ...(current ? { IfMatch: current.etag } : { IfNoneMatch: '*' }),
                 }),
             );
             // The pointer may have changed even if verification fails. Keep
@@ -1603,7 +1603,7 @@ async function publishStableChannel(
                 throw markStableChannelMutation(error);
             }
             if (attempt === 5) {
-                throw markStableChannelMutation(new Error('Stable mirror channel changed repeatedly during publication', {cause: error}));
+                throw markStableChannelMutation(new Error('Stable mirror channel changed repeatedly during publication', { cause: error }));
             }
             await delay(25 * attempt);
         }
@@ -1635,7 +1635,7 @@ async function readStableChannel(client, bucket, channelKey, releaseTagPattern) 
     try {
         parsed = JSON.parse(raw);
     } catch (error) {
-        throw new Error('Stable mirror object is not valid JSON', {cause: error});
+        throw new Error('Stable mirror object is not valid JSON', { cause: error });
     }
     const tag = parsed?.release?.tag;
     if (typeof tag !== 'string' || !releaseTagPattern.test(tag)) {
@@ -1678,7 +1678,7 @@ async function restoreStableChannel(
             ContentMD5: contentMd5,
             ContentType: 'application/json; charset=utf-8',
             CacheControl: 'no-cache, no-store, must-revalidate',
-            Metadata: {sha256: previousChannel.sha256},
+            Metadata: { sha256: previousChannel.sha256 },
             IfMatch: current.etag,
         }),
     );
@@ -1719,7 +1719,7 @@ async function deleteMirrorObjects(client, bucket, keys, label) {
             new DeleteObjectsCommand({
                 Bucket: bucket,
                 Delete: {
-                    Objects: batch.map((Key) => ({Key})),
+                    Objects: batch.map((Key) => ({ Key })),
                     Quiet: true,
                 },
             }),
@@ -1828,7 +1828,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         if (args.length !== 2) {
             throw new Error('Usage: publish-release-mirror.mjs cleanup <evb-viewer/drill/.../>');
         }
-        await cleanupMirrorPrefix({prefix: args[1]});
+        await cleanupMirrorPrefix({ prefix: args[1] });
     } else if (args[0] === 'reconcile') {
         const [, releaseTag, statePath, ...modes] = args;
         if (!releaseTag || !statePath || modes.some((mode) => mode !== '--drill')) {

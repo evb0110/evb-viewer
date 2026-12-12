@@ -1,4 +1,4 @@
-import {PLATFORM_FEATURE_TRANSPORTS} from '@contracts/platformFeatureTransport';
+import { PLATFORM_FEATURE_TRANSPORTS } from '@contracts/platformFeatureTransport';
 
 /** Channels outside the platform-feature specs: file-open grants and the streamed PDF save. */
 export const DOCUMENTS_CHANNELS = {

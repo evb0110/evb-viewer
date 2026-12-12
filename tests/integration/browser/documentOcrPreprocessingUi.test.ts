@@ -1,8 +1,8 @@
-import {mkdir, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {PDFDocument} from 'pdf-lib';
-import {describe, expect, it} from 'vitest';
-import {lifecycle, openPdfFromChooser} from './documentLifecycleTestHelpers';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { PDFDocument } from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
+import { lifecycle, openPdfFromChooser } from './documentLifecycleTestHelpers';
 
 const DPI = 300;
 const WIDTH_PX = 2100;
@@ -39,9 +39,9 @@ async function drawScan(kind: TScanKind) {
     const page = await lifecycle.browser.newPage();
     try {
         return await page.evaluate(
-            async ({kind, lines, width, height, fontPx, skewDegrees}) => {
+            async ({ kind, lines, width, height, fontPx, skewDegrees }) => {
                 const canvas = new OffscreenCanvas(width, height);
-                const context = canvas.getContext('2d', {willReadFrequently: true})!;
+                const context = canvas.getContext('2d', { willReadFrequently: true })!;
                 context.fillStyle = '#fff';
                 context.fillRect(0, 0, width, height);
                 context.fillStyle = '#000';
@@ -109,7 +109,7 @@ async function drawScan(kind: TScanKind) {
                     await (
                         await canvas.convertToBlob(
                             kind === 'negative'
-                                ? {type: 'image/png'}
+                                ? { type: 'image/png' }
                                 : {
                                       type: 'image/jpeg',
                                       quality: 0.5,
@@ -144,7 +144,7 @@ describe('browser OCR preprocessing', () => {
     it('preprocesses tilted scans as desktop does, placing every word over its glyphs', async () => {
         const evidence = process.env.EVB_OCR_PREPROCESSING_EVIDENCE_DIR;
         if (evidence) {
-            await mkdir(evidence, {recursive: true});
+            await mkdir(evidence, { recursive: true });
         }
         // Off still normalizes polarity, as on desktop. Clean scan also
         // straightens the page, so the writer must map each word back through
@@ -178,14 +178,14 @@ describe('browser OCR preprocessing', () => {
             });
             try {
                 await page.route('**/eng.traineddata', (route) =>
-                    route.fulfill({path: join(process.cwd(), 'resources/tesseract/tessdata/eng.traineddata')}),
+                    route.fulfill({ path: join(process.cwd(), 'resources/tesseract/tessdata/eng.traineddata') }),
                 );
                 await openPdfFromChooser(page, {
                     name: `${kind}-scan.pdf`,
                     mimeType: 'application/pdf',
                     buffer: pdf,
                 });
-                await page.locator('.page_container--rendered canvas').first().waitFor({timeout: 30_000});
+                await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30_000 });
                 await page
                     .getByRole('button', {
                         name: 'OCR',
@@ -193,11 +193,11 @@ describe('browser OCR preprocessing', () => {
                     })
                     .click();
                 const dialog = page.getByRole('dialog');
-                const preprocessing = dialog.getByRole('group', {name: /^Preprocessing/u});
-                await preprocessing.getByText(mode, {exact: true}).click();
-                await expect.poll(() => preprocessing.getByRole('radio', {name: mode}).isChecked()).toBe(true);
-                await dialog.getByRole('button', {name: /^(Download and start OCR|Start OCR)$/u}).click();
-                await dialog.waitFor({state: 'hidden'});
+                const preprocessing = dialog.getByRole('group', { name: /^Preprocessing/u });
+                await preprocessing.getByText(mode, { exact: true }).click();
+                await expect.poll(() => preprocessing.getByRole('radio', { name: mode }).isChecked()).toBe(true);
+                await dialog.getByRole('button', { name: /^(Download and start OCR|Start OCR)$/u }).click();
+                await dialog.waitFor({ state: 'hidden' });
                 await page.waitForFunction(
                     () => {
                         const ocrChip = document.querySelector('.document-activity-row[data-activity-kind="ocr"]');
@@ -207,11 +207,11 @@ describe('browser OCR preprocessing', () => {
                         return ocrChip === null && document.body.innerText.includes('OCR complete - PDF is now searchable');
                     },
                     undefined,
-                    {timeout: 150_000},
+                    { timeout: 150_000 },
                 );
                 const terminal = await page.locator('body').innerText();
                 if (evidence) {
-                    await page.screenshot({path: join(evidence, `${kind}-complete.png`)});
+                    await page.screenshot({ path: join(evidence, `${kind}-complete.png`) });
                 }
                 expect(terminal).toContain('OCR complete - PDF is now searchable');
                 expect(await page.locator('.document-activity-row[data-activity-kind="ocr"]').count()).toBe(0);
@@ -221,12 +221,12 @@ describe('browser OCR preprocessing', () => {
                             'true' &&
                         (document.querySelector('.page_container[data-page="1"] .textLayer')?.textContent ?? '').includes('harbour'),
                     undefined,
-                    {timeout: 30_000},
+                    { timeout: 30_000 },
                 );
                 // Each layer word's box on screen, in raster pixels of the page.
                 // PDF.js may join neighbouring words into one span, so measure the words' characters.
                 const layer = await page.evaluate(
-                    ({width, height}) => {
+                    ({ width, height }) => {
                         const container = document.querySelector('.page_container[data-page="1"]')!;
                         const pageBox = container.querySelector('canvas')!.getBoundingClientRect();
                         const range = document.createRange();
@@ -253,7 +253,7 @@ describe('browser OCR preprocessing', () => {
                     },
                 );
                 if (evidence) {
-                    await page.screenshot({path: join(evidence, `${kind}-text-layer.png`)});
+                    await page.screenshot({ path: join(evidence, `${kind}-text-layer.png`) });
                     await writeFile(join(evidence, `${kind}-layer.json`), JSON.stringify(layer, null, 1));
                 }
                 const recognized = layer.map((word) => word.text);
@@ -284,23 +284,23 @@ describe('browser OCR preprocessing', () => {
                 // Every word sits on its glyphs: vertical baseline stays tight and
                 // horizontal offsets stay bounded even when a full 60-character serif
                 // line merges into a single sans-serif text-layer span.
-                const verticalOffsets = placed.map(({dy}) => Math.abs(dy)).sort((left, right) => left - right);
+                const verticalOffsets = placed.map(({ dy }) => Math.abs(dy)).sort((left, right) => left - right);
                 expect(verticalOffsets[Math.floor(verticalOffsets.length / 2)], JSON.stringify(placed)).toBeLessThan(FONT_PX * 0.2);
                 expect(verticalOffsets.at(-1), JSON.stringify(placed)).toBeLessThan(FONT_PX * 0.35);
-                const offsets = placed.map(({dx, dy}) => Math.hypot(dx, dy)).sort((left, right) => left - right);
+                const offsets = placed.map(({ dx, dy }) => Math.hypot(dx, dy)).sort((left, right) => left - right);
                 expect(offsets[Math.floor(offsets.length / 2)], JSON.stringify(placed)).toBeLessThan(FONT_PX * 0.45);
                 expect(offsets.at(-1), JSON.stringify(placed)).toBeLessThan(FONT_PX * 0.85);
                 // Each line keeps the page's tilt; an unmapped deskewed layer lies flat.
-                for (const line of new Set(placed.map(({word}) => word.line))) {
-                    const words = placed.filter(({word}) => word.line === line);
+                for (const line of new Set(placed.map(({ word }) => word.line))) {
+                    const words = placed.filter(({ word }) => word.line === line);
                     if (words.length < 3) {
                         continue;
                     }
-                    const meanX = words.reduce((sum, {x}) => sum + x, 0) / words.length;
-                    const meanY = words.reduce((sum, {y}) => sum + y, 0) / words.length;
+                    const meanX = words.reduce((sum, { x }) => sum + x, 0) / words.length;
+                    const meanY = words.reduce((sum, { y }) => sum + y, 0) / words.length;
                     const slope =
-                        words.reduce((sum, {x, y}) => sum + (x - meanX) * (y - meanY), 0) /
-                        words.reduce((sum, {x}) => sum + (x - meanX) ** 2, 0);
+                        words.reduce((sum, { x, y }) => sum + (x - meanX) * (y - meanY), 0) /
+                        words.reduce((sum, { x }) => sum + (x - meanX) ** 2, 0);
                     expect((Math.atan(slope) * 180) / Math.PI, `line ${line}`).toBeCloseTo(SKEW_DEGREES, 0);
                 }
             } finally {

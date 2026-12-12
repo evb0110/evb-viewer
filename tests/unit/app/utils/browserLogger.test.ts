@@ -1,7 +1,7 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {requireEpochMs} from '@contracts/timestamps';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { requireEpochMs } from '@contracts/timestamps';
 
 function createTestReceipt(eventId = '0123456789abcdef0123456789abcdef'): FailureReceipt {
     return {
@@ -17,8 +17,8 @@ const EXISTING_RECEIPT = createTestReceipt();
 function createWindowStub() {
     const rendererLog = vi.fn();
     const windowStub = {
-        localStorage: {getItem: vi.fn(() => null)},
-        electronAPI: createElectronPlatformApiFixture({settings: {rendererLog}}),
+        localStorage: { getItem: vi.fn(() => null) },
+        electronAPI: createElectronPlatformApiFixture({ settings: { rendererLog } }),
     };
     return {
         windowStub,
@@ -53,7 +53,7 @@ describe('BrowserLogger', () => {
     });
 
     it('suppresses debug and info at the default warn level', async () => {
-        const {windowStub, rendererLog} = createWindowStub();
+        const { windowStub, rendererLog } = createWindowStub();
         vi.stubGlobal('window', windowStub);
         const consoleSpies = spyOnConsole();
         const logger = await importBrowserLogger();
@@ -67,12 +67,12 @@ describe('BrowserLogger', () => {
     });
 
     it('emits and forwards warn and error at the default level', async () => {
-        const {windowStub, rendererLog} = createWindowStub();
+        const { windowStub, rendererLog } = createWindowStub();
         vi.stubGlobal('window', windowStub);
         const consoleSpies = spyOnConsole();
         const logger = await importBrowserLogger();
 
-        logger.warn('section-a', 'warn message', {detail: 1});
+        logger.warn('section-a', 'warn message', { detail: 1 });
         logger.error('section-a', 'error message', undefined, EXISTING_RECEIPT);
 
         expect(consoleSpies.warn).toHaveBeenCalledTimes(1);
@@ -84,7 +84,7 @@ describe('BrowserLogger', () => {
                 level: 'warn',
                 section: 'section-a',
                 message: 'warn message',
-                data: {detail: 1},
+                data: { detail: 1 },
             }),
         );
         expect(rendererLog).toHaveBeenNthCalledWith(
@@ -98,7 +98,7 @@ describe('BrowserLogger', () => {
     });
 
     it('drops diagnostics and emits user-impacting warnings at the packaged warn default', async () => {
-        const {windowStub, rendererLog} = createWindowStub();
+        const { windowStub, rendererLog } = createWindowStub();
         vi.stubGlobal('window', windowStub);
         const consoleSpies = spyOnConsole();
         const logger = await importBrowserLogger();
@@ -119,7 +119,7 @@ describe('BrowserLogger', () => {
     });
 
     it('serializes Error data for forwarding', async () => {
-        const {windowStub, rendererLog} = createWindowStub();
+        const { windowStub, rendererLog } = createWindowStub();
         vi.stubGlobal('window', windowStub);
         spyOnConsole();
         const logger = await importBrowserLogger();
@@ -137,13 +137,13 @@ describe('BrowserLogger', () => {
     });
 
     it('keeps browser workspace records for copied debug logs', async () => {
-        vi.stubGlobal('window', {localStorage: {getItem: () => null}});
+        vi.stubGlobal('window', { localStorage: { getItem: () => null } });
         spyOnConsole();
         const logger = await importBrowserLogger();
-        const {browserSettingsCapability} = await import('@app/platform/browser-api/browserSettingsCapability');
+        const { browserSettingsCapability } = await import('@app/platform/browser-api/browserSettingsCapability');
 
-        logger.warn('ocr', 'OCR run was not started', {error: 'No language selected'});
-        logger.error('ocr', 'OCR run failed', {error: 'Worker crashed'}, EXISTING_RECEIPT);
+        logger.warn('ocr', 'OCR run was not started', { error: 'No language selected' });
+        logger.error('ocr', 'OCR run failed', { error: 'Worker crashed' }, EXISTING_RECEIPT);
 
         expect(await browserSettingsCapability.getDebugLogs()).toEqual([
             expect.objectContaining({
@@ -155,7 +155,7 @@ describe('BrowserLogger', () => {
                 source: 'ocr',
                 level: 'ERROR',
                 message: '[ERROR] OCR run failed error="Worker crashed"',
-                failureRef: expect.objectContaining({eventId: EXISTING_RECEIPT.eventId}) as unknown,
+                failureRef: expect.objectContaining({ eventId: EXISTING_RECEIPT.eventId }) as unknown,
             }),
         ]);
     });

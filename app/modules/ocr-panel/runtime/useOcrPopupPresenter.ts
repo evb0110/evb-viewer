@@ -1,22 +1,22 @@
-import {useBrowserToolPanelPrewarm} from '@app/composables/useBrowserToolPanelPrewarm';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentCommitReceipt} from '@contracts/documentRevision';
-import type {IDebugLogEntry} from '@contracts/electronApiCommon';
-import type {TOcrProgressPhase} from '@contracts/electronApiOcr';
-import {OCR_MAX_LANGUAGES_PER_PAGE, validateOcrLanguageSelection, type TOcrLanguageCode} from '@contracts/ocrLanguages';
-import type {IOcrLanguage} from '@contracts/shared';
-import type {TTranslationKey} from '@i18n-app';
-import {useClipboard, useTimeoutFn} from '@vueuse/core';
-import type {MaybeRefOrGetter} from 'vue';
-import {useOcr} from '@app/composables/useOcr';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
-import {parseAgentOcrRunOptions, type IAgentOcrRunOptions} from '@contracts/agentOcr';
-import type {IAgentOcrRunAdmission} from '@app/types/ocrPopupAgentExpose';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
-import {getSettingsCapability} from '@app/utils/getSettingsCapability';
-import type {IOcrRunReport, IOcrSearchablePdfResult, IOcrSettings} from '@app/utils/ocr/ocrTypes';
-import {resolveOcrExportLanguages} from '@app/utils/ocr/resolveOcrExportLanguages';
+import { useBrowserToolPanelPrewarm } from '@app/composables/useBrowserToolPanelPrewarm';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentCommitReceipt } from '@contracts/documentRevision';
+import type { IDebugLogEntry } from '@contracts/electronApiCommon';
+import type { TOcrProgressPhase } from '@contracts/electronApiOcr';
+import { OCR_MAX_LANGUAGES_PER_PAGE, validateOcrLanguageSelection, type TOcrLanguageCode } from '@contracts/ocrLanguages';
+import type { IOcrLanguage } from '@contracts/shared';
+import type { TTranslationKey } from '@i18n-app';
+import { useClipboard, useTimeoutFn } from '@vueuse/core';
+import type { MaybeRefOrGetter } from 'vue';
+import { useOcr } from '@app/composables/useOcr';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
+import { parseAgentOcrRunOptions, type IAgentOcrRunOptions } from '@contracts/agentOcr';
+import type { IAgentOcrRunAdmission } from '@app/types/ocrPopupAgentExpose';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
+import { getSettingsCapability } from '@app/utils/getSettingsCapability';
+import type { IOcrRunReport, IOcrSearchablePdfResult, IOcrSettings } from '@app/utils/ocr/ocrTypes';
+import { resolveOcrExportLanguages } from '@app/utils/ocr/resolveOcrExportLanguages';
 import {
     buildOcrLanguagePickerItems,
     findFailedOcrLanguageCodes,
@@ -103,7 +103,7 @@ function cloneRunReport(report: IOcrRunReport | null) {
               processedCount: report.processedCount,
               totalPages: report.totalPages,
               errors: [...report.errors],
-              diagnostics: report.diagnostics.map((diagnostic) => ({...diagnostic})),
+              diagnostics: report.diagnostics.map((diagnostic) => ({ ...diagnostic })),
               omittedCount: report.omittedCount,
           }
         : null;
@@ -127,9 +127,9 @@ function firstNonEmptyLine(value: string) {
  * to the document, so they outlive the popup that shows them and the view that
  * started them. A popup only shows this state.
  */
-export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterOptions) => {
-    const {locale, t} = useTypedI18n();
-    const {copy: copyClipboardText} = useClipboard();
+export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresenterOptions) => {
+    const { locale, t } = useTypedI18n();
+    const { copy: copyClipboardText } = useClipboard();
     const toast = useToast();
     const {
         settings,
@@ -165,14 +165,14 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
     let activeAgentApplyCapture: ((promise: Promise<boolean>) => void) | undefined;
     const languageSearchQueryModel = ref('');
     /** The dialog body height the full language list gave, held while a query stays; the popup measures it. */
-    const languageSearchFrame = ref<{bodyHeight: number; windowHeight: number} | null>(null);
+    const languageSearchFrame = ref<{ bodyHeight: number; windowHeight: number } | null>(null);
 
-    const {start: startCopyLogsStateReset, stop: stopCopyLogsStateReset} = useTimeoutFn(
+    const { start: startCopyLogsStateReset, stop: stopCopyLogsStateReset } = useTimeoutFn(
         () => {
             copyLogsState.value = 'idle';
         },
         OCR_COPY_LOGS_FEEDBACK_MS,
-        {immediate: false},
+        { immediate: false },
     );
 
     const currentPage = computed(() => toValue(context.currentPage));
@@ -226,7 +226,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         return computed({
             get: () => settings.value[key],
             set: (value: IOcrSettings[K]) => {
-                settings.value = {...settings.value, [key]: value};
+                settings.value = { ...settings.value, [key]: value };
             },
         });
     }
@@ -374,7 +374,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         };
     }
 
-    watch([availableLanguages, () => settings.value.selectedLanguages], normalizeDraftSelectedLanguages, {immediate: true});
+    watch([availableLanguages, () => settings.value.selectedLanguages], normalizeDraftSelectedLanguages, { immediate: true });
     const pageSegmentationModeSelectValue = computed({
         get: () => resolveOcrPageSegmentationSelectValue(settings.value.pageSegmentationMode),
         set: (value: string) => {
@@ -428,7 +428,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
             supersessionPolicy: settings.value.supersessionPolicy,
             hasWorkingCopy: Boolean(workingCopyPath.value),
             error: error.value,
-            modelDownload: progress.value.modelDownload ? {...progress.value.modelDownload} : null,
+            modelDownload: progress.value.modelDownload ? { ...progress.value.modelDownload } : null,
             outcome: lastRunReport.value?.outcome ?? null,
             lastRun: cloneRunReport(lastRunReport.value),
             hasResults: hasResults.value,
@@ -504,7 +504,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         if (!detail) {
             return;
         }
-        unseenOutcome.value = {title: detail, detail};
+        unseenOutcome.value = { title: detail, detail };
         const isHardFailure = lastRunReport.value === null || lastRunReport.value.errorCode === 'OCR_INTERNAL_ERROR';
         toast.add({
             color: isHardFailure ? 'error' : 'warning',
@@ -553,7 +553,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
                 recordHiddenFailureOutcome(error.value);
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
 
     function refuseAgentRun(error: string) {
@@ -622,7 +622,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         };
         activeAgentApplyCapture = applyCapture;
         const cancelWithCommand = () => void cancelOcr();
-        admission?.signal.addEventListener('abort', cancelWithCommand, {once: true});
+        admission?.signal.addEventListener('abort', cancelWithCommand, { once: true });
         let appliedSearchablePdf = false;
         try {
             try {
@@ -663,7 +663,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         if (appliedSearchablePdf || hasResults.value) {
             return {
                 ok: true,
-                ...(error.value ? {warning: error.value} : {}),
+                ...(error.value ? { warning: error.value } : {}),
                 ocr: agentSnapshot,
             };
         }
@@ -700,7 +700,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
         return {
             ok: cancelResult.canceled,
             cancel: cancelResult,
-            ...(cancelResult.canceled ? {} : {error: cancelResult.error ?? t('errors.ocr.cancel')}),
+            ...(cancelResult.canceled ? {} : { error: cancelResult.error ?? t('errors.ocr.cancel') }),
             ocr: createAgentOcrSnapshot(),
         };
     }
@@ -744,7 +744,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
                     resetCompletedOcrState();
                 }
             },
-            {immediate: true},
+            { immediate: true },
         );
         function handleStartOcrFromDialog() {
             if (handleRunOcr()) {
@@ -836,7 +836,7 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
                         ...searchablePdfResult,
                         sourceWorkingCopyPath,
                         sourcePageToRestore,
-                        ...(runHasWarnings ? {hasWarnings: true} : {}),
+                        ...(runHasWarnings ? { hasWarnings: true } : {}),
                     },
                     ...(commitReceipt ? [commitReceipt] : []),
                 );
@@ -868,8 +868,8 @@ export const useOcrPopupPresenter = ({context, applyResult}: IOcrPopupPresenterO
                         BrowserLogger.error(
                             'ocr',
                             'Failed to apply the recognized PDF',
-                            {error: applyError},
-                            {code: 'RENDERER_OCR_RUN_FAILED'},
+                            { error: applyError },
+                            { code: 'RENDERER_OCR_RUN_FAILED' },
                         );
                         if (pendingAppliedOcrRequestId.value === searchablePdfResult.requestId) {
                             error.value = t('errors.ocr.createSearchablePdf');

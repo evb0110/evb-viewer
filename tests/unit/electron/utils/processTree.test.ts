@@ -1,13 +1,13 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {spawn} from 'node:child_process';
-import {once} from 'node:events';
-import {isProcessTreeAlive, processTreeRuntime, terminateProcessTree} from '@electron/utils/processTree';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { isProcessTreeAlive, processTreeRuntime, terminateProcessTree } from '@electron/utils/processTree';
 
 const describePosix = process.platform === 'win32' ? describe.skip : describe;
 // terminateProcessTree intentionally refuses to signal the current process.
 // Avoid fixed PIDs that can collide with the Vitest worker on CI runners.
 const makeTestPid = (pid: number) => (pid === process.pid ? pid + 1 : pid);
-const errno = (code: string) => Object.assign(new Error(code), {code});
+const errno = (code: string) => Object.assign(new Error(code), { code });
 
 describePosix('terminateProcessTree (posix)', () => {
     afterEach(() => {
@@ -98,8 +98,8 @@ describeWindows('Windows native tree containment with real descendants', () => {
     it.each(['dead-root', 'exit-before-taskkill', 'successful-tree-kill'] as const)(
         'never authorizes cleanup while a descendant lives: %s',
         async (mode) => {
-            const {createServer} = await import('node:net');
-            const {randomUUID} = await import('node:crypto');
+            const { createServer } = await import('node:net');
+            const { randomUUID } = await import('node:crypto');
             const pipe = `\\\\.\\pipe\\evb-d11-${randomUUID()}`;
             const server = createServer();
             server.listen(pipe);
@@ -113,7 +113,7 @@ describeWindows('Windows native tree containment with real descendants', () => {
             });
             const rootExit = once(root, 'exit');
             const [message] = await once(root, 'message');
-            const leafPid = (message as {pid: number}).pid;
+            const leafPid = (message as { pid: number }).pid;
             const [socket] = await connected;
             expect(String((await once(socket, 'data'))[0])).toBe('ready');
             const leafExit = once(socket, 'close');

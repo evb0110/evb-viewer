@@ -1,8 +1,8 @@
-import {readFile} from 'node:fs/promises';
-import {parentPort, workerData} from 'worker_threads';
-import {isRecord} from '@contracts/runtimeGuards';
-import {getErrorMessage} from '@electron/utils/error';
-import {createWorkerTaskErrorFrame} from '@electron/utils/workerTask';
+import { readFile } from 'node:fs/promises';
+import { parentPort, workerData } from 'worker_threads';
+import { isRecord } from '@contracts/runtimeGuards';
+import { getErrorMessage } from '@electron/utils/error';
+import { createWorkerTaskErrorFrame } from '@electron/utils/workerTask';
 import {
     extractPdfAppendedPageTextBoxes,
     extractPdfPageTexts,
@@ -65,9 +65,9 @@ async function run() {
     const pageOpsWasmIdentity = optionalNonEmptyString(workerData.pageOpsWasmIdentity);
     const pageOpsWasmSha256 = optionalNonEmptyString(workerData.pageOpsWasmSha256);
     const wasmOptions = {
-        ...(pageOpsWasmPath === undefined ? {} : {pageOpsWasmPath}),
-        ...(pageOpsWasmIdentity === undefined ? {} : {pageOpsWasmIdentity}),
-        ...(pageOpsWasmSha256 === undefined ? {} : {pageOpsWasmSha256}),
+        ...(pageOpsWasmPath === undefined ? {} : { pageOpsWasmPath }),
+        ...(pageOpsWasmIdentity === undefined ? {} : { pageOpsWasmIdentity }),
+        ...(pageOpsWasmSha256 === undefined ? {} : { pageOpsWasmSha256 }),
     };
     const outputPath = workerData.outputPath;
     if (typeof outputPath !== 'string' || outputPath.length === 0) {
@@ -133,7 +133,7 @@ async function run() {
                 typeof workerData.incrementPath === 'string' && workerData.incrementPath.length > 0 ? workerData.incrementPath : undefined;
             const maxResultBytes = positiveInteger(workerData.maxResultBytes) ?? DEFAULT_WORKER_MAX_BATCH_BYTES;
             const increment = incrementPath === undefined ? new Uint8Array(0) : await readFile(incrementPath);
-            const {witness, nextPage} = await writePdfTextAppendedBoxesBatch(outputPath, maxResultBytes, async (onPage) => {
+            const { witness, nextPage } = await writePdfTextAppendedBoxesBatch(outputPath, maxResultBytes, async (onPage) => {
                 await extractPdfAppendedPageTextBoxes({
                     pdfPath: workerData.pdfPath,
                     ...wasmOptions,
@@ -150,7 +150,7 @@ async function run() {
                     resultBytes: witness.resultBytes,
                     resultIdentity: witness.resultIdentity,
                     pageCount: witness.recordCount,
-                    ...(nextPage === undefined ? {} : {nextPage}),
+                    ...(nextPage === undefined ? {} : { nextPage }),
                 },
             });
             return;
@@ -175,8 +175,8 @@ async function run() {
             const extractResult = await extractPdfPageTexts(
                 workerData.pdfPath,
                 {
-                    ...(firstPage === undefined ? {} : {firstPage}),
-                    ...(lastPage === undefined ? {} : {lastPage}),
+                    ...(firstPage === undefined ? {} : { firstPage }),
+                    ...(lastPage === undefined ? {} : { lastPage }),
                 },
                 (page) => {
                     writer.writeRecord(page);
@@ -190,10 +190,10 @@ async function run() {
                 {
                     visiblePageOnly: purpose === 'visible-search',
                     purpose,
-                    ...(pageNumbers === undefined ? {} : {pageNumbers}),
+                    ...(pageNumbers === undefined ? {} : { pageNumbers }),
                     maxPageBytes,
                     maxBatchBytes,
-                    ...(maxTotalTextBytes === undefined ? {} : {maxTotalTextBytes}),
+                    ...(maxTotalTextBytes === undefined ? {} : { maxTotalTextBytes }),
                     ...wasmOptions,
                 },
             );
@@ -207,7 +207,7 @@ async function run() {
                     resultIdentity: witness.resultIdentity,
                     recordCount: witness.recordCount,
                     batchLimitReached: extractResult.batchLimitReached,
-                    ...(extractResult.nextPage === undefined ? {} : {nextPage: extractResult.nextPage}),
+                    ...(extractResult.nextPage === undefined ? {} : { nextPage: extractResult.nextPage }),
                 },
             });
         } catch (extractError) {
@@ -219,7 +219,7 @@ async function run() {
             type: 'result',
             ok: false,
             error: getErrorMessage(error),
-            errorFrame: createWorkerTaskErrorFrame(error, {source: 'search:pdf-text-worker'}),
+            errorFrame: createWorkerTaskErrorFrame(error, { source: 'search:pdf-text-worker' }),
         });
     }
 }

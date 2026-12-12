@@ -1,7 +1,7 @@
-import type {IpcMainInvokeEvent} from 'electron';
-import {expect} from 'vitest';
-import type {IIpcInvokeSpec, IIpcMainRegistrar, TIpcCodecMap} from '@contracts/ipcMain';
-import type {TAnyDefinedPlatformFeature} from '@contracts/platformFeature';
+import type { IpcMainInvokeEvent } from 'electron';
+import { expect } from 'vitest';
+import type { IIpcInvokeSpec, IIpcMainRegistrar, TIpcCodecMap } from '@contracts/ipcMain';
+import type { TAnyDefinedPlatformFeature } from '@contracts/platformFeature';
 import {
     createChannelSet,
     createValidatedIpcMainRegistrar,
@@ -128,14 +128,14 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
     'scan-cleanup:output:pending': [],
     'scan-cleanup:output:acknowledge': [[]],
     'scan-cleanup:settings:get': [{}],
-    'scan-cleanup:settings:update': [{settingsPatch: {preserveOriginalQuality: true}}],
+    'scan-cleanup:settings:update': [{ settingsPatch: { preserveOriginalQuality: true } }],
     'dialog:openPdfDirect': ['/tmp/fixture.pdf'],
     'dialog:openPdfDirectBatch': [['/tmp/fixture.pdf']],
     'dialog:openPdfDirectBatch:cancel': ['open-request-1'],
     'dialog:keptOriginal:forget': ['/tmp/fixture.pdf'],
     'working-copy:createFromData': ['fixture.pdf', new Uint8Array([1])],
     'working-copy:createFromPath': ['/tmp/fixture.pdf'],
-    'working-copy:parseAnnotations': ['/tmp/fixture.pdf', {expectedDocumentRevisionToken: 'drt1:fixture'}],
+    'working-copy:parseAnnotations': ['/tmp/fixture.pdf', { expectedDocumentRevisionToken: 'drt1:fixture' }],
     'working-copy:restoreRevision': ['/tmp/fixture.pdf', '1'],
     'working-copy:retainRevisions': ['/tmp/fixture.pdf', ['1']],
     'working-copy:pinRevision': ['/tmp/fixture.pdf', '1'],
@@ -173,7 +173,7 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
         },
     ],
     'file:readText': ['/tmp/fixture.pdf'],
-    'pdf:viewerData': ['/tmp/fixture.pdf', {expectedDocumentRevisionToken: 'drt1:fixture', query: {kind: 'document'}}],
+    'pdf:viewerData': ['/tmp/fixture.pdf', { expectedDocumentRevisionToken: 'drt1:fixture', query: { kind: 'document' } }],
     'document:revision:get': ['/tmp/fixture.pdf'],
     'dialog:savePdfDialog': ['fixture.pdf'],
     'dialog:savePdfAs': ['/tmp/fixture.pdf', {}],
@@ -209,8 +209,8 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
     'file:releaseManagedHandle': ['lease-fixture'],
     'file:repairPdf': ['/tmp/fixture.pdf'],
     'file:optimizePdfForInteraction': ['/tmp/fixture.pdf'],
-    'file:optimizePdfAsCopy': ['/tmp/fixture.pdf', {preset: 'balancedScanned'}],
-    'file:inspectPdfForOptimization': ['/tmp/fixture.pdf', {expectedDocumentRevisionToken: 'drt1:fixture'}],
+    'file:optimizePdfAsCopy': ['/tmp/fixture.pdf', { preset: 'balancedScanned' }],
+    'file:inspectPdfForOptimization': ['/tmp/fixture.pdf', { expectedDocumentRevisionToken: 'drt1:fixture' }],
     'file:prepareOptimizedPdfCandidate': [
         '/tmp/fixture.pdf',
         {
@@ -225,9 +225,9 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
             },
         },
         'optimize-request-1',
-        {expectedDocumentRevisionToken: 'drt1:fixture'},
+        { expectedDocumentRevisionToken: 'drt1:fixture' },
     ],
-    'file:saveOptimizedPdfCandidate': ['/tmp/fixture.pdf', 'candidate-fixture', {expectedDocumentRevisionToken: 'drt1:fixture'}],
+    'file:saveOptimizedPdfCandidate': ['/tmp/fixture.pdf', 'candidate-fixture', { expectedDocumentRevisionToken: 'drt1:fixture' }],
     'file:discardOptimizedPdfCandidate': ['candidate-fixture'],
     'file:cancelPdfOptimize': ['optimize-request-1'],
     'file:renderOptimizedPdfPreviewPair': ['/tmp/fixture.pdf', 'candidate-fixture', 1],
@@ -245,14 +245,14 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
             ],
         },
         'D:20240101000000Z',
-        {expectedDocumentRevisionToken: 'drt1:fixture'},
+        { expectedDocumentRevisionToken: 'drt1:fixture' },
     ],
     'file:commitStagedPdfNativeMutations': ['/tmp/fixture.pdf', stagedArtifactFixture],
     'file:cloneStagedPdfNativeMutationToWorkingCopy': [stagedArtifactFixture],
     'file:replaceWorkingCopyFromStagedPdfNativeMutation': [
         '/tmp/fixture.pdf',
         stagedArtifactFixture,
-        {expectedDocumentRevisionToken: 'drt1:fixture'},
+        { expectedDocumentRevisionToken: 'drt1:fixture' },
     ],
     'page-ops:delete': [
         '/tmp/fixture.pdf',
@@ -355,7 +355,7 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
             pixelRatio: 1,
         },
     ],
-    'pdf:search:warmIndex': [{pdfPath: '/tmp/search.pdf'}],
+    'pdf:search:warmIndex': [{ pdfPath: '/tmp/search.pdf' }],
     'pdf:search:cancel': ['search-fixture'],
     'tabs:transfer': [
         {
@@ -433,7 +433,7 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
             },
         },
     ],
-    'agent:disposeAssistantTab': [{tabId: 'tab-1'}],
+    'agent:disposeAssistantTab': [{ tabId: 'tab-1' }],
     'agent:saveAssistantInstances': [[]],
     'agent:sendAssistantMessage': [
         {
@@ -473,7 +473,7 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
     'ocr:ackResultFile': ['ocr-ack-1'],
     'djvu:open:start': ['/tmp/sample.djvu', 'djvu-open-1'],
     'djvu:releaseViewingPath': ['/tmp/sample.djvu'],
-    'djvu:convert:start': ['/tmp/sample.djvu', '/tmp/sample.pdf', {requestId: 'djvu-convert-1'}],
+    'djvu:convert:start': ['/tmp/sample.djvu', '/tmp/sample.pdf', { requestId: 'djvu-convert-1' }],
     'djvu:printDjvuPath': [
         '/tmp/sample.djvu',
         {
@@ -511,10 +511,10 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
         ],
         'ocr-start-1',
     ],
-    'settings:save': [{theme: 'dark'}],
+    'settings:save': [{ theme: 'dark' }],
     'shell:openExternal': ['https://example.test/'],
-    'system:rendererHeavyWork:acquire': [{cycleId: 'cycle-fixture-1', workload: 'scan-cleanup-preview'}],
-    'system:rendererHeavyWork:release': [{cycleId: 'cycle-fixture-1', leaseId: 'rhw-7-1', retainDjvuDecoder: false}],
+    'system:rendererHeavyWork:acquire': [{ cycleId: 'cycle-fixture-1', workload: 'scan-cleanup-preview' }],
+    'system:rendererHeavyWork:release': [{ cycleId: 'cycle-fixture-1', leaseId: 'rhw-7-1', retainDjvuDecoder: false }],
     'updates:skipVersion': ['1.2.3'],
 };
 
@@ -544,7 +544,7 @@ export function createFeatureRegistrarCases(feature: TAnyDefinedPlatformFeature)
     return [...methodCases, ...subscriptionCases];
 }
 
-export function createValidatedRegistrarHarness<TMap extends {[TChannel in keyof TMap]: IIpcInvokeSpec}, TService>(options: {
+export function createValidatedRegistrarHarness<TMap extends { [TChannel in keyof TMap]: IIpcInvokeSpec }, TService>(options: {
     channels: Record<string, string>;
     codecs: TIpcCodecMap<TMap>;
     register: (registrar: IValidatedIpcMainRegistrar<TMap, IpcMainInvokeEvent>, service: TService) => void;
@@ -576,8 +576,8 @@ export function getCapturedIpcHandler(handlers: ReadonlyMap<string, TCapturedIpc
 
 export function createHarnessEvent(senderId = 7) {
     return {
-        sender: {id: senderId},
-        senderFrame: {frameTreeNodeId: 1, processId: 100, routingId: senderId},
+        sender: { id: senderId },
+        senderFrame: { frameTreeNodeId: 1, processId: 100, routingId: senderId },
     } as unknown as IpcMainInvokeEvent;
 }
 

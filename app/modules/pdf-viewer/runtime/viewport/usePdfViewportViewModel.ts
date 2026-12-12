@@ -1,9 +1,9 @@
-import type {TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode} from '@contracts/shared';
-import {parsePageNumber, requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import type { TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode } from '@contracts/shared';
+import { parsePageNumber, requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import {onScopeDispose, type ComputedRef, type Ref} from 'vue';
-import {useResizeObserver} from '@vueuse/core';
+import { onScopeDispose, type ComputedRef, type Ref } from 'vue';
+import { useResizeObserver } from '@vueuse/core';
 import {
     getLayoutContentWidth,
     getLayoutRowHeight,
@@ -11,16 +11,16 @@ import {
     getPageRowBoundsForViewMode,
     type TPdfLayoutRowScaleMode,
 } from '@app/modules/document-viewer/public';
-import {getCurrentSpreadRenderedBoundsFromMetrics} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/getCurrentSpreadRenderedBoundsFromMetrics';
-import {resolveHorizontalScrollClampForActiveSpread as resolveActiveSpreadHorizontalScrollClamp} from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/resolveHorizontalScrollClampForActiveSpread';
+import { getCurrentSpreadRenderedBoundsFromMetrics } from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/getCurrentSpreadRenderedBoundsFromMetrics';
+import { resolveHorizontalScrollClampForActiveSpread as resolveActiveSpreadHorizontalScrollClamp } from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/resolveHorizontalScrollClampForActiveSpread';
 import {
     HORIZONTAL_SCROLL_CLAMP_EPSILON_PX,
     resolvePageBoundedHorizontalScroll,
 } from '@app/modules/pdf-viewer/engine/pdf-horizontal-scroll-clamp/resolvePageBoundedHorizontalScroll';
-import {usePdfViewerVirtualization} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerVirtualization';
-import type {IPdfPageMetric} from '@app/types/pdfUi';
-import type {IPdfViewportWritePort} from '@app/modules/pdf-viewer/runtime/viewport/pdfViewportWritePort';
-import type {IPdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
+import { usePdfViewerVirtualization } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerVirtualization';
+import type { IPdfPageMetric } from '@app/types/pdfUi';
+import type { IPdfViewportWritePort } from '@app/modules/pdf-viewer/runtime/viewport/pdfViewportWritePort';
+import type { IPdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 
 interface IUsePdfViewportViewModelOptions {
     performancePolicy: IPdfRenderPerformancePolicy;
@@ -76,7 +76,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         key: string;
         elements: HTMLElement[];
         scrollLeft: number;
-        result: {scrollLeft: number; shouldLock: boolean};
+        result: { scrollLeft: number; shouldLock: boolean };
     } | null = null;
     const observedActiveRowElements = new Set<HTMLElement>();
     let activeRowGeometryObserver: ResizeObserver | null = null;
@@ -196,7 +196,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
         const container = options.viewerContainer.value;
         const currentPage = parsePageNumber(options.currentPage.value, options.numPages.value);
         return container && currentPage !== null
-            ? getCurrentSpreadRenderedBoundsFromMetrics({...spreadMetrics(container), currentPage})
+            ? getCurrentSpreadRenderedBoundsFromMetrics({ ...spreadMetrics(container), currentPage })
             : null;
     });
 
@@ -215,7 +215,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
                   }
                 : null;
         }
-        let widest: {left: number; width: number; outerWidth: number} | null = null;
+        let widest: { left: number; width: number; outerWidth: number } | null = null;
         const metrics = spreadMetrics(container);
         const visitedRows = new Set<number>();
         const inspectPage = (pageNumber: number) => {
@@ -229,7 +229,7 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
                 return;
             }
             visitedRows.add(row.start);
-            const bounds = getCurrentSpreadRenderedBoundsFromMetrics({...metrics, currentPage: row.start, trackWidth});
+            const bounds = getCurrentSpreadRenderedBoundsFromMetrics({ ...metrics, currentPage: row.start, trackWidth });
             if (bounds && (!widest || bounds.width > widest.width)) {
                 widest = {
                     ...bounds,

@@ -3,12 +3,12 @@
 </template>
 
 <script setup lang="ts">
-import {AppShellRoot} from '@app/modules/workspace-shell/public/component-exports/appShellRoot';
-import {hasElectronPlatformBridge} from '@app/utils/electronPlatformBridge';
-import {getOrCaptureRendererBootstrapFailure} from '@app/utils/getOrCaptureRendererBootstrapFailure';
+import { AppShellRoot } from '@app/modules/workspace-shell/public/component-exports/appShellRoot';
+import { hasElectronPlatformBridge } from '@app/utils/electronPlatformBridge';
+import { getOrCaptureRendererBootstrapFailure } from '@app/utils/getOrCaptureRendererBootstrapFailure';
 
-const {t} = useTypedI18n();
-const {setFatalRuntimeError} = useFatalRuntimeError();
+const { t } = useTypedI18n();
+const { setFatalRuntimeError } = useFatalRuntimeError();
 // `/electron` runs with `ssr: false`, so check the preload bridge synchronously
 // on the client to mount AppShellRoot on the very first render pass.
 const hasDesktopBridge = ref(import.meta.client && hasElectronPlatformBridge());
@@ -18,9 +18,9 @@ definePageMeta({
     keepalive: true,
 });
 if (import.meta.server) {
-    useSeoMeta({robots: 'noindex, nofollow'});
+    useSeoMeta({ robots: 'noindex, nofollow' });
 }
-useHead(() => ({title: t('app.title')}));
+useHead(() => ({ title: t('app.title') }));
 
 onMounted(() => {
     if (hasDesktopBridge.value) {

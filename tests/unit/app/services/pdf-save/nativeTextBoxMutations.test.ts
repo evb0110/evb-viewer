@@ -1,26 +1,26 @@
-import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
-import {describe, expect, it, vi} from 'vitest';
-import {asAnnotationId, type ITextBoxEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {buildSerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
+import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
+import { describe, expect, it, vi } from 'vitest';
+import { asAnnotationId, type ITextBoxEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { buildSerializationPlan } from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
 import {
     collectNativeTextBoxMutationsForSave,
     fitNativeTextBox,
     prepareNativeTextBoxPagePaint,
     type INativeTextBoxAppearance,
 } from '@app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations';
-import type {IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
-import {cast} from '@tests/helpers/cast';
+import type { IPdfAnnotationParseResult } from '@contracts/pdfAnnotationParseTypes';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
+import { cast } from '@tests/helpers/cast';
 
-const {renderTextBoxAppearance} = vi.hoisted(() => ({renderTextBoxAppearance: vi.fn()}));
-vi.mock('@app/utils/platformDocuments', () => ({getPageOpsCapability: () => ({renderTextBoxAppearance})}));
+const { renderTextBoxAppearance } = vi.hoisted(() => ({ renderTextBoxAppearance: vi.fn() }));
+vi.mock('@app/utils/platformDocuments', () => ({ getPageOpsCapability: () => ({ renderTextBoxAppearance }) }));
 
 function textBox(id: string, overrides: Partial<ITextBoxEntity> = {}): ITextBoxEntity {
     return {
         kind: 'text-box',
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(0),
         revision: 1,
         persistedRevision: 0,
@@ -56,7 +56,7 @@ function planFor(entities: readonly ITextBoxEntity[]) {
 }
 
 function documentWithPages(getPage: (pageNumber: number) => Promise<Pick<IPdfPage, 'rotate' | 'view'>>) {
-    return {getPage};
+    return { getPage };
 }
 
 describe('native canonical text-box mutations', () => {
@@ -168,7 +168,7 @@ describe('native canonical text-box mutations', () => {
             rotate: 0,
             view: [0, 0, 600, 800],
         }));
-        const clean = textBox('clean-text-box', {revision: 0});
+        const clean = textBox('clean-text-box', { revision: 0 });
         const invalid = textBox('invalid-text-box', {
             rect: {
                 left: 0.1,
@@ -216,7 +216,7 @@ describe('accepted text-box appearance', () => {
         pageNumber: 1,
         rotate: 0,
         view: [0, 0, 600, 800],
-        getViewport: () => ({userUnit: 1}),
+        getViewport: () => ({ userUnit: 1 }),
     });
 
     function writerAppearance(fittedFontSize: number, byte: number) {
@@ -249,8 +249,8 @@ describe('accepted text-box appearance', () => {
 
     it('paints an accepted text box with the appearance its fit produced', async () => {
         renderTextBoxAppearance.mockReset().mockResolvedValueOnce(writerAppearance(16, 7));
-        const accepted = textBox('accepted-box', {text: 'Accepted text'});
-        const {appearance, ...fitted} = await fitNativeTextBox(accepted, page, null, null, null);
+        const accepted = textBox('accepted-box', { text: 'Accepted text' });
+        const { appearance, ...fitted } = await fitNativeTextBox(accepted, page, null, null, null);
 
         const input = await paintAccepted(
             {

@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     resolveDocumentContinuousScrollGeometry,
     resolveDocumentContinuousScrollWindow,
@@ -6,7 +6,7 @@ import {
 } from '@app/modules/document-viewer/viewport/resolveDocumentContinuousScrollWindow';
 
 describe('resolveDocumentContinuousScrollWindow', () => {
-    const pageHeights = Array.from({length: 12}, () => 100);
+    const pageHeights = Array.from({ length: 12 }, () => 100);
 
     it('returns an anchored fallback window when the viewport has no height', () => {
         expect(

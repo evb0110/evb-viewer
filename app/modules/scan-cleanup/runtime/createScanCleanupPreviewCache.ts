@@ -1,5 +1,5 @@
-import type {TDocumentRef} from '@contracts/documentRef';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import type {
     IScanCleanupDocumentPrior,
     IScanCleanupOptions,
@@ -8,7 +8,7 @@ import type {
     IScanCleanupPreviewResult,
     TScanCleanupOutputMode,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {attachScanCleanupPageOverrideDefaults, getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { attachScanCleanupPageOverrideDefaults, getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 
 /**
  * 96 MiB matches the IPC payload ceiling and is the bound that is meant to
@@ -126,9 +126,9 @@ export function createScanCleanupDetailTileCacheKey(
     return JSON.stringify({
         sourceKey,
         viewports: {
-            ...(viewports.full === undefined ? {} : {full: viewports.full}),
-            ...(viewports.left === undefined ? {} : {left: viewports.left}),
-            ...(viewports.right === undefined ? {} : {right: viewports.right}),
+            ...(viewports.full === undefined ? {} : { full: viewports.full }),
+            ...(viewports.left === undefined ? {} : { left: viewports.left }),
+            ...(viewports.right === undefined ? {} : { right: viewports.right }),
         },
     });
 }
@@ -136,7 +136,7 @@ export function createScanCleanupDetailTileCacheKey(
 interface ICachedPreview {
     byteLength: number;
     rawOutputIndex: number | null;
-    result: Omit<IScanCleanupPreviewResult, 'rawImageData'> & {rawImageData?: Uint8Array};
+    result: Omit<IScanCleanupPreviewResult, 'rawImageData'> & { rawImageData?: Uint8Array };
     validity: string;
 }
 
@@ -173,7 +173,7 @@ function compactPreview(result: IScanCleanupPreviewResult, validity: string): IC
     if (rawOutputIndex < 0) {
         addBytes(result.rawImageData);
     }
-    const {rawImageData, ...rest} = result;
+    const { rawImageData, ...rest } = result;
     return {
         byteLength,
         rawOutputIndex: rawOutputIndex < 0 ? null : rawOutputIndex,
@@ -232,7 +232,7 @@ export function createScanCleanupPreviewCache(
     // lookup that finds one drops it there and then rather than leaving its
     // bytes for LRU pressure to reclaim.
     const revalidate = (key: string, dropStale: boolean) => {
-        const {identity, validity} = splitCacheKey(key);
+        const { identity, validity } = splitCacheKey(key);
         const entry = entries.get(identity);
         if (!entry) {
             return null;
@@ -271,7 +271,7 @@ export function createScanCleanupPreviewCache(
         },
         has: (key) => revalidate(key, false) !== null,
         set(key, result) {
-            const {identity, validity} = splitCacheKey(key);
+            const { identity, validity } = splitCacheKey(key);
             remove(identity);
             const entry = compactPreview(result, validity);
             entries.set(identity, entry);

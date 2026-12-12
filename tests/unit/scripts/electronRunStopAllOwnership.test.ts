@@ -1,20 +1,20 @@
-import {execFileSync, spawn, type ChildProcess} from 'node:child_process';
-import {chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {describe, expect, it, vi} from 'vitest';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import type * as TElectronRunProcessIdentity from '@scripts/electron-run/electronRunProcessIdentity';
 import type * as TElectronRunProcessTree from '@scripts/electron-run/electronRunProcessTree';
 import type * as TElectronRunSessionArtifacts from '@scripts/electron-run/electronRunSessionArtifacts';
 import type * as TSendCommand from '@scripts/electron-run/sendCommand';
-import {cleanupOrphanedProjectNuxtRoots, probeNuxtListenersOnPort} from '@scripts/electron-run/electronRunNuxtServer';
-import {DEFAULT_NUXT_PORT, setNuxtPort} from '@scripts/electron-run/electronRunPortConfig';
-import {findFreePort, isProcessAlive, killProcessTree} from '@scripts/electron-run/electronRunProcessTree';
-import {sessionDir, sessionFilePath, sessionKeepNuxtMarkerPath} from '@scripts/electron-run/electronRunSessionPaths';
-import {projectRoot} from '@scripts/electron-run/projectRoot';
-import {runCli} from '@scripts/electron-run/runCli';
-import {stopSingleSession} from '@scripts/electron-run/stopSession';
-import type {ISessionInfo, ISessionStartingInfo} from '@scripts/electron-run/electronRunSessionTypes';
+import { cleanupOrphanedProjectNuxtRoots, probeNuxtListenersOnPort } from '@scripts/electron-run/electronRunNuxtServer';
+import { DEFAULT_NUXT_PORT, setNuxtPort } from '@scripts/electron-run/electronRunPortConfig';
+import { findFreePort, isProcessAlive, killProcessTree } from '@scripts/electron-run/electronRunProcessTree';
+import { sessionDir, sessionFilePath, sessionKeepNuxtMarkerPath } from '@scripts/electron-run/electronRunSessionPaths';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { runCli } from '@scripts/electron-run/runCli';
+import { stopSingleSession } from '@scripts/electron-run/stopSession';
+import type { ISessionInfo, ISessionStartingInfo } from '@scripts/electron-run/electronRunSessionTypes';
 
 const sessionArtifacts = vi.hoisted(() => ({
     getSessionInfo: vi.fn<() => ISessionInfo | null>(() => null),
@@ -130,7 +130,7 @@ function writeClientScript(root: string) {
     return scriptPath;
 }
 
-function fixtureEnvironment(options: {port: number; readyPath: string; signalPath: string; errorPath: string}) {
+function fixtureEnvironment(options: { port: number; readyPath: string; signalPath: string; errorPath: string }) {
     return {
         ...process.env,
         EVB_TH1_PORT: String(options.port),
@@ -371,7 +371,7 @@ describe('Electron stop-all Nuxt ownership', () => {
                 await vi.waitFor(
                     () => {
                         const orphanPpid = Number(
-                            execFileSync('ps', ['-p', String(orphanRootPid), '-o', 'ppid='], {encoding: 'utf8'}).trim(),
+                            execFileSync('ps', ['-p', String(orphanRootPid), '-o', 'ppid='], { encoding: 'utf8' }).trim(),
                         );
                         expect(orphanPpid, 'orphan root was reparented').toBe(1);
                     },
@@ -387,13 +387,13 @@ describe('Electron stop-all Nuxt ownership', () => {
                     () => {
                         expect(isProcessAlive(orphanRootPid), 'owned orphan root was terminated').toBe(false);
                     },
-                    {timeout: 5_000},
+                    { timeout: 5_000 },
                 );
                 await vi.waitFor(
                     () => {
                         expect(isProcessAlive(orphanDescendantPid), 'owned orphan descendant was terminated').toBe(false);
                     },
-                    {timeout: 5_000},
+                    { timeout: 5_000 },
                 );
                 expect(isProcessAlive(unrelated.serverPid), 'unrelated listener survived').toBe(true);
                 expect(isProcessAlive(unrelated.clientPid), 'unrelated client survived').toBe(true);

@@ -2,7 +2,7 @@
   <div class="landing-root">
     <UContainer
       class="landing-container"
-      :class="{'landing-container-wide': isHomeRoute}"
+      :class="{ 'landing-container-wide': isHomeRoute }"
     >
       <SiteHeader v-if="showSiteHeader" />
       <NuxtPage />
@@ -12,11 +12,11 @@
 </template>
 
 <script setup lang="ts">
-import {normalizeSiteUrl, SEO_IMAGE_PATH} from '~~/shared/seo';
+import { normalizeSiteUrl, SEO_IMAGE_PATH } from '~~/shared/seo';
 import SiteFooter from '~/components/SiteFooter.vue';
 import SiteHeader from '~/components/SiteHeader.vue';
 
-const {t, locale} = useTypedI18n();
+const { t, locale } = useTypedI18n();
 const route = useRoute();
 const routeBaseName = useRouteBaseName();
 const runtimeConfig = useRuntimeConfig();
@@ -38,7 +38,7 @@ const websiteSchema = computed(() =>
   }),
 );
 
-const localeHead = useLocaleHead({seo: true});
+const localeHead = useLocaleHead({ seo: true });
 const fontPreloadLinks = computed(() => {
   const fonts = ['/fonts/space-grotesk-latin.woff2', '/fonts/ibm-plex-mono-400-latin.woff2', '/fonts/ibm-plex-mono-500-latin.woff2'];
 
@@ -59,7 +59,7 @@ const fontPreloadLinks = computed(() => {
 });
 
 useHead(() => ({
-  htmlAttrs: {...localeHead.value.htmlAttrs},
+  htmlAttrs: { ...localeHead.value.htmlAttrs },
   meta: [
     {
       name: 'viewport',

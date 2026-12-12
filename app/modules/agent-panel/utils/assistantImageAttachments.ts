@@ -1,4 +1,4 @@
-import type {IAgentAssistantImageAttachment} from '@contracts/agent';
+import type { IAgentAssistantImageAttachment } from '@contracts/agent';
 import {
     ASSISTANT_IMAGE_RESOURCE_LIMITS,
     createStaticBrowserImagePreview,
@@ -7,7 +7,7 @@ import {
     type IProbedBrowserImage,
 } from '@app/platform/browser-api/public';
 
-export type TAssistantComposerImage = IAgentAssistantImageAttachment & {previewDataUrl?: string};
+export type TAssistantComposerImage = IAgentAssistantImageAttachment & { previewDataUrl?: string };
 
 export const ASSISTANT_MAX_IMAGE_ATTACHMENTS = 8;
 export const ASSISTANT_MAX_IMAGE_BYTES = 10 * 1024 * 1024;

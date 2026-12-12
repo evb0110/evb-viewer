@@ -1,11 +1,11 @@
-import {mkdir, mkdtemp, rm, symlink, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {buildRunnableNativeScanCleanupManifest} from '@evb/scan-cleanup/core/policy/buildRunnableNativeScanCleanupManifest';
-import {ScanCleanupContractError} from '@evb/scan-cleanup/core/errors';
-import {createScanCleanupDiagnosticsManifestScope} from '@scripts/diagnostics/scan-cleanup-diagnostics-manifest.mjs';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { buildRunnableNativeScanCleanupManifest } from '@evb/scan-cleanup/core/policy/buildRunnableNativeScanCleanupManifest';
+import { ScanCleanupContractError } from '@evb/scan-cleanup/core/errors';
+import { createScanCleanupDiagnosticsManifestScope } from '@scripts/diagnostics/scan-cleanup-diagnostics-manifest.mjs';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const options: IScanCleanupOptions = {
     preserveOriginalQuality: false,

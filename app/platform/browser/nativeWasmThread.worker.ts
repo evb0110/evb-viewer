@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import {createNativeWasmLineWriter, createNativeWasmThreadImports, reportNativeWasmThreadFault} from '@contracts/nativeWasmThreadHost';
+import { createNativeWasmLineWriter, createNativeWasmThreadImports, reportNativeWasmThreadFault } from '@contracts/nativeWasmThreadHost';
 
 /**
  * One host thread of a threaded native WASM engine, nested in the engine's
@@ -27,8 +27,8 @@ export interface INativeWasmThreadStartMessage {
 }
 
 export type TNativeWasmThreadReply =
-    | {type: 'ready'}
-    | {type: 'started'}
+    | { type: 'ready' }
+    | { type: 'started' }
     | {
           /** The thread could not be instantiated; the engine never started. */
           type: 'failed';
@@ -48,18 +48,18 @@ self.addEventListener('message', (event: MessageEvent<INativeWasmThreadLoadMessa
     const message = event.data;
     if (message.type === 'load') {
         loaded = message;
-        self.postMessage({type: 'ready'} satisfies TNativeWasmThreadReply);
+        self.postMessage({ type: 'ready' } satisfies TNativeWasmThreadReply);
         return;
     }
     if (message.type !== 'start' || loaded === null) {
         return;
     }
-    const {module, memory, label} = loaded;
+    const { module, memory, label } = loaded;
     let start: (threadId: number, startArg: number) => void;
     try {
         // Instantiated before it reports started, so a thread that cannot
         // exist fails the engine's start instead of its first request.
-        const {exports} = new WebAssembly.Instance(
+        const { exports } = new WebAssembly.Instance(
             module,
             createNativeWasmThreadImports({
                 memory,
@@ -79,7 +79,7 @@ self.addEventListener('message', (event: MessageEvent<INativeWasmThreadLoadMessa
         return;
     }
     // Posted before the thread blocks this worker for good.
-    self.postMessage({type: 'started'} satisfies TNativeWasmThreadReply);
+    self.postMessage({ type: 'started' } satisfies TNativeWasmThreadReply);
     try {
         start(message.threadId, message.startArg);
     } catch (error) {

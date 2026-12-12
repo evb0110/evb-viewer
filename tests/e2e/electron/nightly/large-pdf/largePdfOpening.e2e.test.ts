@@ -1,16 +1,16 @@
-import {closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync, writeSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {describe, expect, it, onTestFinished} from 'vitest';
-import type {Page} from 'puppeteer-core';
-import {delay} from 'es-toolkit/promise';
-import {startElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {readToolbarPageIndicator} from '@tests/e2e/electron/helpers/toolbarPageIndicator';
-import {callWorkspaceCommand, getLatestAutomationEventId} from '@tests/e2e/electron/helpers/workspaceExpose';
-import type {IWorkspaceExposeProbeWindow} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {readViewerInvariantReport} from '@tests/e2e/electron/helpers/viewerInvariants';
+import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import type { Page } from 'puppeteer-core';
+import { delay } from 'es-toolkit/promise';
+import { startElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { evaluateInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { readToolbarPageIndicator } from '@tests/e2e/electron/helpers/toolbarPageIndicator';
+import { callWorkspaceCommand, getLatestAutomationEventId } from '@tests/e2e/electron/helpers/workspaceExpose';
+import type { IWorkspaceExposeProbeWindow } from '@tests/e2e/electron/helpers/workspaceExpose';
+import { readViewerInvariantReport } from '@tests/e2e/electron/helpers/viewerInvariants';
 
 const PAGE_COUNT = 21_601;
 const MIDDLE_PAGE = 10_801;
@@ -44,7 +44,7 @@ function createStructureDensePdf(directory: string, includeScrollLink = false) {
         object(1, '<< /Type /Catalog /Pages 2 0 R /PageLabels 4 0 R >>');
         object(
             2,
-            `<< /Type /Pages /Count ${PAGE_COUNT} /MediaBox [0 0 612 792] /CropBox [0 0 600 780] /Rotate 0 /Kids [${Array.from({length: PAGE_COUNT}, (_, index) => `${pageId(index + 1)} 0 R`).join(' ')}] >>`,
+            `<< /Type /Pages /Count ${PAGE_COUNT} /MediaBox [0 0 612 792] /CropBox [0 0 600 780] /Rotate 0 /Kids [${Array.from({ length: PAGE_COUNT }, (_, index) => `${pageId(index + 1)} 0 R`).join(' ')}] >>`,
         );
         object(3, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
         object(4, '<< /Nums [0 << /S /D /P (EVB-) /St 1 >>] >>');
@@ -81,7 +81,7 @@ function createStructureDensePdf(directory: string, includeScrollLink = false) {
         }
         const extraObjectCount = includeScrollLink ? 1 : 0;
         for (let index = 0; index < 200_000; index += 1) {
-            object(annotationId + 1 + extraObjectCount + index, `[${Array.from({length: 24}, (_, value) => value).join(' ')}]`);
+            object(annotationId + 1 + extraObjectCount + index, `[${Array.from({ length: 24 }, (_, value) => value).join(' ')}]`);
         }
         const streamId = annotationId + 200_001 + extraObjectCount;
         offsets[streamId] = position;
@@ -123,7 +123,7 @@ async function readPaintedPage(page: Page, pageNumber: number) {
             const sample = document.createElement('canvas');
             sample.width = 48;
             sample.height = 48;
-            const context = sample.getContext('2d', {willReadFrequently: true});
+            const context = sample.getContext('2d', { willReadFrequently: true });
             if (!context) {
                 return null;
             }
@@ -152,7 +152,7 @@ async function readPaintedPage(page: Page, pageNumber: number) {
 describe('Electron E2E - large object-dense PDF opening', () => {
     it('keeps a 21601-page PDF responsive and its toolbar accurate after scrollbar drags and wheel scrolling', async () => {
         const artifacts = join(outputDirectory, 'segmented-scroll');
-        mkdirSync(artifacts, {recursive: true});
+        mkdirSync(artifacts, { recursive: true });
         const scratch = mkdtempSync(join(tmpdir(), 'evb-segmented-scroll-'));
         onTestFinished(() =>
             rmSync(scratch, {
@@ -179,7 +179,7 @@ describe('Electron E2E - large object-dense PDF opening', () => {
         const session = await startElectronE2ESession(`e2e-large-pdf-segmented-scroll-${Date.now()}`, {
             extraEnv: {
                 EVB_E2E_OPEN_DIALOG_PATH: fixturePath,
-                ...(process.env.EVB_E2E_LARGE_OPEN_RECORD === '1' ? {EVB_RECORD_SESSION: '1'} : {}),
+                ...(process.env.EVB_E2E_LARGE_OPEN_RECORD === '1' ? { EVB_RECORD_SESSION: '1' } : {}),
             },
         });
         telemetry.sessionName = session.name;
@@ -291,7 +291,7 @@ describe('Electron E2E - large object-dense PDF opening', () => {
             // report after release or accepting an intermediate page's event.
             const navigationIdle = await evaluateInPage(
                 session.page,
-                (input: {afterEventId: number; page: number | null}) =>
+                (input: { afterEventId: number; page: number | null }) =>
                     (window as IWorkspaceExposeProbeWindow).__evbTestApi
                         ?.getAutomationEvents()
                         .findLast(
@@ -316,7 +316,7 @@ describe('Electron E2E - large object-dense PDF opening', () => {
                 navigationIdle,
                 invariants,
             });
-            await session.page.screenshot({path: join(artifacts, `${action}.png`)});
+            await session.page.screenshot({ path: join(artifacts, `${action}.png`) });
             expect.soft(frameGapsMs.length, `${action}: painting continues`).toBeGreaterThan(2);
             expect.soft(longestFrameGapMs, `${action}: R5 longest frame gap (ms)`).toBeLessThan(frameGapBoundMs);
             expect.soft(navigationIdle, `${action}: the settled page reports navigation idle`).not.toBeNull();
@@ -338,11 +338,11 @@ describe('Electron E2E - large object-dense PDF opening', () => {
             return viewport;
         };
         try {
-            await session.page.waitForSelector('.editor-pane.is-active .start-open-panel .open-panel-cta', {visible: true});
+            await session.page.waitForSelector('.editor-pane.is-active .start-open-panel .open-panel-cta', { visible: true });
             await clickAsUser(session.page, '.editor-pane.is-active .start-open-panel .open-panel-cta');
-            await expect.poll(() => readPaintedPage(session.page, 1), {timeout: OBSERVATION_TIMEOUT_MS}).not.toBeNull();
+            await expect.poll(() => readPaintedPage(session.page, 1), { timeout: OBSERVATION_TIMEOUT_MS }).not.toBeNull();
             expect((await callWorkspaceCommand(session.page, 'setCustomZoomFromDisplay', [2.1])).called).toBe(true);
-            await expect.poll(() => readPaintedPage(session.page, 1), {timeout: 10_000}).not.toBeNull();
+            await expect.poll(() => readPaintedPage(session.page, 1), { timeout: 10_000 }).not.toBeNull();
             const setup = await readViewerInvariantReport(session.page, {});
             expect(setup.violations.filter((violation) => violation.id === 'S0-viewer-settled')).toEqual([]);
             expect((await readToolbarPageIndicator(session.page)).renderedPage).toBe(1);
@@ -358,10 +358,10 @@ describe('Electron E2E - large object-dense PDF opening', () => {
             const top = await observeAction('drag-top', () => dragScrollbar('top'));
             expect.soft(top.centrePage, 'drag back traverses the physical segment').toBeLessThan(bottom.centrePage!);
             const wheel = await observeAction('wheel-down', async () => {
-                const {centre} = await readViewport();
+                const { centre } = await readViewport();
                 await session.page.mouse.move(centre.x, centre.y);
                 for (let step = 0; step < 60; step += 1) {
-                    await session.page.mouse.wheel({deltaY: 1_200});
+                    await session.page.mouse.wheel({ deltaY: 1_200 });
                 }
             });
             expect.soft(wheel.centrePage, 'wheel input moves the visible document').toBeGreaterThan(top.centrePage!);
@@ -372,7 +372,7 @@ describe('Electron E2E - large object-dense PDF opening', () => {
         } finally {
             writeFileSync(join(artifacts, 'result.json'), `${JSON.stringify(telemetry, null, 2)}\n`);
             await session.browser.disconnect();
-            await session.stop({preserveArtifacts: true});
+            await session.stop({ preserveArtifacts: true });
         }
     });
 });

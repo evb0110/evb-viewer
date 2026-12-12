@@ -1,4 +1,4 @@
-import {ocrWordTokens} from './ocrWordTokens.mjs';
+import { ocrWordTokens } from './ocrWordTokens.mjs';
 
 const FAITHFUL_NORMALIZATION = 'NFC';
 const COMPATIBILITY_NORMALIZATION = 'NFKC + lowercase(und) + Unicode dash folding';
@@ -56,7 +56,7 @@ export function editDistance(expected, actual) {
     if (expected.length > actual.length) {
         return editDistance(actual, expected);
     }
-    let previous = Array.from({length: expected.length + 1}, (_, index) => index);
+    let previous = Array.from({ length: expected.length + 1 }, (_, index) => index);
     for (let actualIndex = 0; actualIndex < actual.length; actualIndex += 1) {
         const current = [actualIndex + 1];
         for (let expectedIndex = 0; expectedIndex < expected.length; expectedIndex += 1) {
@@ -178,13 +178,13 @@ export function parseOcrQualityCorpusArgs(argv) {
             if (inlineValue.trim() === '') {
                 throw new Error(`${flag} requires a non-empty value`);
             }
-            return {value: inlineValue.trim(), nextIndex: index};
+            return { value: inlineValue.trim(), nextIndex: index };
         }
         const nextValue = argv[index + 1];
         if (nextValue === undefined || nextValue.startsWith('--') || nextValue.trim() === '') {
             throw new Error(`${flag} requires a value`);
         }
-        return {value: nextValue.trim(), nextIndex: index + 1};
+        return { value: nextValue.trim(), nextIndex: index + 1 };
     };
 
     for (let index = 0; index < argv.length; index += 1) {
@@ -194,7 +194,7 @@ export function parseOcrQualityCorpusArgs(argv) {
         const inlineValue = equalsIndex === -1 ? undefined : arg.slice(equalsIndex + 1);
 
         if (flag === '--subset') {
-            const {value, nextIndex} = requireValue('--subset', inlineValue, index);
+            const { value, nextIndex } = requireValue('--subset', inlineValue, index);
             index = nextIndex;
             if (!Object.hasOwn(OCR_QUALITY_SUBSETS, value)) {
                 throw new Error(`Unknown OCR quality subset "${value}". Supported subsets: ${Object.keys(OCR_QUALITY_SUBSETS).join(', ')}`);
@@ -204,19 +204,19 @@ export function parseOcrQualityCorpusArgs(argv) {
             continue;
         }
         if (flag === '--cases') {
-            const {value, nextIndex} = requireValue('--cases', inlineValue, index);
+            const { value, nextIndex } = requireValue('--cases', inlineValue, index);
             index = nextIndex;
             requestedCaseIds.push(...splitCaseIds(value, '--cases'));
             continue;
         }
         if (flag === '--case') {
-            const {value, nextIndex} = requireValue('--case', inlineValue, index);
+            const { value, nextIndex } = requireValue('--case', inlineValue, index);
             index = nextIndex;
             requestedCaseIds.push(...splitCaseIds(value, '--case'));
             continue;
         }
         if (flag === '--report-json') {
-            const {value, nextIndex} = requireValue('--report-json', inlineValue, index);
+            const { value, nextIndex } = requireValue('--report-json', inlineValue, index);
             index = nextIndex;
             reportJsonPath = value;
             continue;
@@ -243,7 +243,7 @@ export function parseOcrQualityCorpusArgs(argv) {
  *   mixedDocuments: readonly {id: string, selectedLanguages: readonly string[], control?: string}[],
  * }} sources
  */
-export function buildOcrQualityCaseCatalog({legacyCases, languageCodes, mixedDocuments}) {
+export function buildOcrQualityCaseCatalog({ legacyCases, languageCodes, mixedDocuments }) {
     /** @type {Map<string, {id: string, kind: 'legacy' | 'language' | 'mixed' | 'control', languages: string[], languageParam: string}>} */
     const byId = new Map();
 

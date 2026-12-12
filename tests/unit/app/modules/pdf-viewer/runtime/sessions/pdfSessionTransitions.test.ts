@@ -1,19 +1,19 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {computed, nextTick, ref, shallowRef} from 'vue';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import type {IPdfDocumentTransition, TPdfDocumentSession} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { computed, nextTick, ref, shallowRef } from 'vue';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import type { IPdfDocumentTransition, TPdfDocumentSession } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
 import {
     createPdfSourceJob,
     settlePdfSourceJob,
     type TPdfSourceJobIntent,
 } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
-import {createMockBrowserPdfLoader, createMockRustPdfDocuments} from './pdfDocumentSessionTestHarness';
+import { createMockBrowserPdfLoader, createMockRustPdfDocuments } from './pdfDocumentSessionTestHarness';
 
 /** Publishes a source to the session as the document does: the returned outcome is its job's. */
 function admitSource(session: TPdfDocumentSession, intent: TPdfSourceJobIntent, source: unknown = session.currentJob?.source ?? null) {
-    return session.admit(createPdfSourceJob(intent, {src: shallowRef(source as never)})).finished;
+    return session.admit(createPdfSourceJob(intent, { src: shallowRef(source as never) })).finished;
 }
 
 vi.mock('@app/utils/browserLogger', () => ({
@@ -41,10 +41,10 @@ const electronApi = createElectronPlatformApiFixture({
         getPdfPageImage: rustDocuments.getPdfPageImage,
     },
 });
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => electronApi}));
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => electronApi }));
 
-const {createPdfDocumentSession} = await import('@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession');
-const {usePdfViewerSaveTransaction} = await import('@app/modules/pdf-viewer/runtime/save/usePdfViewerSaveTransaction');
+const { createPdfDocumentSession } = await import('@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession');
+const { usePdfViewerSaveTransaction } = await import('@app/modules/pdf-viewer/runtime/save/usePdfViewerSaveTransaction');
 
 /** A committed open surface that accepts a staged page-mutation revision swap. */
 function createRevisionSwapAuthority(revision: TDocumentRevisionToken) {
@@ -58,7 +58,7 @@ function createRevisionSwapAuthority(revision: TDocumentRevisionToken) {
     });
     const surface = {
         snapshot: surfaceSnapshot,
-        prepareRevisionSwap: vi.fn((identity: {documentId: string; documentRevision: TDocumentRevisionToken}) => {
+        prepareRevisionSwap: vi.fn((identity: { documentId: string; documentRevision: TDocumentRevisionToken }) => {
             surfaceSnapshot.value = {
                 ...surfaceSnapshot.value,
                 identity,
@@ -92,11 +92,11 @@ describe('PdfDocumentSession transitions', () => {
     });
 
     it('opens a remounted rendering subscriber after its predecessor wedged mid-open', async () => {
-        const wedged = browserPdfLoader.enqueueDeferredOpen({ignoreAbort: true});
+        const wedged = browserPdfLoader.enqueueDeferredOpen({ ignoreAbort: true });
         const recovered = browserPdfLoader.enqueueOpen();
 
-        const source = computed(() => new Blob(['pdf'], {type: 'application/pdf'}) as never);
-        const predecessor = createPdfDocumentSession({src: source});
+        const source = computed(() => new Blob(['pdf'], { type: 'application/pdf' }) as never);
+        const predecessor = createPdfDocumentSession({ src: source });
         const predecessorView = predecessor.attachView();
         const predecessorPhases: IPdfDocumentTransition[] = [];
         predecessorView.subscribe((transition) => {
@@ -112,7 +112,7 @@ describe('PdfDocumentSession transitions', () => {
         const wedgedFence = predecessorPhases[0]!.fence;
         await predecessor.dispose();
 
-        const successor = createPdfDocumentSession({src: source});
+        const successor = createPdfDocumentSession({ src: source });
         const successorView = successor.attachView();
         const viewportPhases: string[] = [];
         const renderingPhases: string[] = [];
@@ -148,8 +148,8 @@ describe('PdfDocumentSession transitions', () => {
 
     it('fences a stale ready transition before a later rendering subscriber can tear down', async () => {
         browserPdfLoader.enqueueOpen();
-        const source = computed(() => new Blob(['pdf'], {type: 'application/pdf'}) as never);
-        const session = createPdfDocumentSession({src: source});
+        const source = computed(() => new Blob(['pdf'], { type: 'application/pdf' }) as never);
+        const session = createPdfDocumentSession({ src: source });
         const view = session.attachView();
         const renderingPhases: string[] = [];
 
@@ -172,33 +172,33 @@ describe('PdfDocumentSession transitions', () => {
     it('moves the reading page of a linked view that could not stage the page mutation', async () => {
         const previousRevision = requireDocumentRevisionToken('drt1:before-delete');
         const nextRevision = requireDocumentRevisionToken('drt1:after-delete');
-        const {chassisAuthority} = createRevisionSwapAuthority(previousRevision);
+        const { chassisAuthority } = createRevisionSwapAuthority(previousRevision);
         const session = createPdfDocumentSession({
-            src: computed(() => new Blob(['pdf'], {type: 'application/pdf'}) as never),
+            src: computed(() => new Blob(['pdf'], { type: 'application/pdf' }) as never),
             documentRevisionToken: computed(() => previousRevision),
         });
-        const staged = session.attachView({chassisAuthority});
+        const staged = session.attachView({ chassisAuthority });
         const unstaged = session.attachView();
-        browserPdfLoader.setDefaultOpen({pageCount: 200});
+        browserPdfLoader.setDefaultOpen({ pageCount: 200 });
         await session.loadPublishedSource()?.finished;
         // Page 1 is deleted; the staging view reads page 9, the other page 5.
         const pageIdentityDelta = {
             previousPageCount: 200,
-            pages: Array.from({length: 199}, (_, index) => ({fromPageNumber: index + 2})),
+            pages: Array.from({ length: 199 }, (_, index) => ({ fromPageNumber: index + 2 })),
         };
         expect(staged.preparePageMutationRevisionSwap(String(nextRevision), [1], 8, undefined, pageIdentityDelta)).toBe(true);
         expect(unstaged.preparePageMutationRevisionSwap(String(nextRevision), [1], 4, undefined, pageIdentityDelta)).toBe(false);
 
-        expect(staged.carryAnchorThroughPageMutation({page: 9})).toEqual({page: 8});
-        expect(unstaged.carryAnchorThroughPageMutation({page: 5})).toEqual({page: 4});
+        expect(staged.carryAnchorThroughPageMutation({ page: 9 })).toEqual({ page: 8 });
+        expect(unstaged.carryAnchorThroughPageMutation({ page: 5 })).toEqual({ page: 4 });
         // The deleted page itself reads the nearest page that remains.
-        expect(unstaged.carryAnchorThroughPageMutation({page: 1})).toEqual({page: 1});
+        expect(unstaged.carryAnchorThroughPageMutation({ page: 1 })).toEqual({ page: 1 });
         await session.dispose();
     });
 
     it('seeds the opening geometry when an open begins and keeps measured geometry through a rewrite', async () => {
         const revision = requireDocumentRevisionToken('drt1:opening-seed');
-        const {surface, chassisAuthority} = createRevisionSwapAuthority(revision);
+        const { surface, chassisAuthority } = createRevisionSwapAuthority(revision);
         (surface.snapshot.value as Record<string, unknown>).openingPageGeometry = {
             documentId: 'scan.pdf',
             pageNumber: 1,
@@ -206,13 +206,13 @@ describe('PdfDocumentSession transitions', () => {
             width: 300,
             height: 400,
             rotation: 0,
-            pages: [{widthPoints: 300, heightPoints: 400, rotation: 0, userUnit: 1}],
+            pages: [{ widthPoints: 300, heightPoints: 400, rotation: 0, userUnit: 1 }],
         };
-        Object.assign(surface, {viewportSession: ref({requestedPage: 1})});
+        Object.assign(surface, { viewportSession: ref({ requestedPage: 1 }) });
         const opening = browserPdfLoader.enqueueDeferredOpen();
         const rewrite = browserPdfLoader.enqueueDeferredOpen();
         const session = createPdfDocumentSession({
-            src: computed(() => new Blob(['pdf'], {type: 'application/pdf'}) as never),
+            src: computed(() => new Blob(['pdf'], { type: 'application/pdf' }) as never),
             documentRevisionToken: computed(() => revision),
         });
         session.attachView({
@@ -222,29 +222,29 @@ describe('PdfDocumentSession transitions', () => {
         });
 
         // While the engine reads, the page has the opening shape.
-        const opened = admitSource(session, 'open', new Blob(['pdf'], {type: 'application/pdf'}));
+        const opened = admitSource(session, 'open', new Blob(['pdf'], { type: 'application/pdf' }));
         await vi.waitFor(() => expect(browserPdfLoader.loadBrowserPdfDocument).toHaveBeenCalledTimes(1));
         expect(session.pageMetrics.value[0]?.width).toBe(300);
         opening.settle();
-        await expect(opened).resolves.toEqual({status: 'presented'});
+        await expect(opened).resolves.toEqual({ status: 'presented' });
         // The engine measured the page at 100 points; the rewrite keeps that, not the opening shape.
         expect(session.pageMetrics.value[0]?.width).toBe(100);
         const rewritten = admitSource(session, 'reload');
         await vi.waitFor(() => expect(browserPdfLoader.loadBrowserPdfDocument).toHaveBeenCalledTimes(2));
         expect(session.pageMetrics.value[0]?.width).not.toBe(300);
         rewrite.settle();
-        await expect(rewritten).resolves.toEqual({status: 'presented'});
+        await expect(rewritten).resolves.toEqual({ status: 'presented' });
         expect(session.pageMetrics.value[0]?.width).toBe(100);
         await session.dispose();
     });
 
     it('starts a replacement from the source watcher while the previous load is unresolved', async () => {
-        const sourceA = new Blob(['a'], {type: 'application/pdf'});
-        const sourceB = new Blob(['b'], {type: 'application/pdf'});
+        const sourceA = new Blob(['a'], { type: 'application/pdf' });
+        const sourceB = new Blob(['b'], { type: 'application/pdf' });
         const pendingA = browserPdfLoader.enqueueDeferredOpen();
         const documentB = browserPdfLoader.enqueueOpen();
         const source = ref<Blob | null>(sourceA);
-        const session = createPdfDocumentSession({src: computed(() => source.value as never)});
+        const session = createPdfDocumentSession({ src: computed(() => source.value as never) });
         session.attachView();
 
         session.loadPublishedSource();
@@ -273,7 +273,7 @@ describe('PdfDocumentSession transitions', () => {
         rustDocuments.setDocument(path, {
             revision: revisionA,
             pageCount: 1,
-            page: () => ({width: 100, height: 200}),
+            page: () => ({ width: 100, height: 200 }),
         });
         const source = ref({
             kind: 'path' as const,
@@ -282,7 +282,7 @@ describe('PdfDocumentSession transitions', () => {
             revision: revisionA,
         });
         const loadingTransitions: IPdfDocumentTransition[] = [];
-        const session = createPdfDocumentSession({src: computed(() => source.value as never)});
+        const session = createPdfDocumentSession({ src: computed(() => source.value as never) });
         session.attachView().subscribe((transition) => {
             if (transition.phase === 'loading') {
                 loadingTransitions.push(transition);
@@ -296,7 +296,7 @@ describe('PdfDocumentSession transitions', () => {
 
         rustDocuments.advanceRevision(path, revisionB, {
             pageCount: 2,
-            page: () => ({width: 150, height: 250}),
+            page: () => ({ width: 150, height: 250 }),
         });
         source.value = {
             ...source.value,
@@ -304,19 +304,19 @@ describe('PdfDocumentSession transitions', () => {
         };
         const reloaded = admitSource(session, 'reload', source.value as never);
 
-        await expect(reloaded).resolves.toEqual({status: 'presented'});
+        await expect(reloaded).resolves.toEqual({ status: 'presented' });
         expect(rustDocuments.countQueries('document')).toBe(2);
         expect(rustDocuments.getPdfViewerData).toHaveBeenCalledWith(
             path,
             expect.objectContaining({
-                query: {kind: 'document'},
+                query: { kind: 'document' },
                 expectedDocumentRevisionToken: revisionA,
             }),
         );
         expect(rustDocuments.getPdfViewerData).toHaveBeenCalledWith(
             path,
             expect.objectContaining({
-                query: {kind: 'document'},
+                query: { kind: 'document' },
                 expectedDocumentRevisionToken: revisionB,
             }),
         );
@@ -329,10 +329,10 @@ describe('PdfDocumentSession transitions', () => {
 
     it('clears a pending source without waiting for its loader to resolve', async () => {
         const pendingA = browserPdfLoader.enqueueDeferredOpen();
-        const source = ref<Blob | null>(new Blob(['a'], {type: 'application/pdf'}));
+        const source = ref<Blob | null>(new Blob(['a'], { type: 'application/pdf' }));
         const emitDocument = vi.fn();
-        const session = createPdfDocumentSession({src: computed(() => source.value as never)});
-        session.attachView({emitDocument});
+        const session = createPdfDocumentSession({ src: computed(() => source.value as never) });
+        session.attachView({ emitDocument });
 
         session.loadPublishedSource();
         await vi.waitFor(() => {
@@ -354,10 +354,10 @@ describe('PdfDocumentSession transitions', () => {
     });
 
     it('keeps the newly presented PDF when an older clear finishes', async () => {
-        const docA = browserPdfLoader.enqueueOpen({pageCount: 1});
-        const docB = browserPdfLoader.enqueueOpen({pageCount: 2});
-        const source = shallowRef<Blob | null>(new Blob(['a'], {type: 'application/pdf'}));
-        const session = createPdfDocumentSession({src: computed(() => source.value as never)});
+        const docA = browserPdfLoader.enqueueOpen({ pageCount: 1 });
+        const docB = browserPdfLoader.enqueueOpen({ pageCount: 2 });
+        const source = shallowRef<Blob | null>(new Blob(['a'], { type: 'application/pdf' }));
+        const session = createPdfDocumentSession({ src: computed(() => source.value as never) });
         const view = session.attachView();
         const clearStarted = Promise.withResolvers<void>();
         const releaseClear = Promise.withResolvers<void>();
@@ -375,8 +375,8 @@ describe('PdfDocumentSession transitions', () => {
             source.value = null;
             const clear = admitSource(session, 'clear', null);
             await clearStarted.promise;
-            source.value = new Blob(['b'], {type: 'application/pdf'});
-            await expect(admitSource(session, 'open', source.value)).resolves.toEqual({status: 'presented'});
+            source.value = new Blob(['b'], { type: 'application/pdf' });
+            await expect(admitSource(session, 'open', source.value)).resolves.toEqual({ status: 'presented' });
             expect(session.document.value).toBe(docB.document);
 
             releaseClear.resolve();
@@ -393,7 +393,7 @@ describe('PdfDocumentSession transitions', () => {
         const geometryRequested = Promise.withResolvers<void>();
         const heldPage = Promise.withResolvers<never>();
         const docA = browserPdfLoader.enqueueOpen({
-            onQuery: (query, {defaultResolve}) => {
+            onQuery: (query, { defaultResolve }) => {
                 if (query.kind === 'page') {
                     geometryRequested.resolve();
                     return heldPage.promise;
@@ -402,15 +402,15 @@ describe('PdfDocumentSession transitions', () => {
             },
         });
         const docB = browserPdfLoader.enqueueOpen();
-        const source = shallowRef<Blob | null>(new Blob(['a'], {type: 'application/pdf'}));
-        const session = createPdfDocumentSession({src: computed(() => source.value as never)});
+        const source = shallowRef<Blob | null>(new Blob(['a'], { type: 'application/pdf' }));
+        const session = createPdfDocumentSession({ src: computed(() => source.value as never) });
         const emitDocument = vi.fn();
-        session.attachView({emitDocument});
+        session.attachView({ emitDocument });
 
         try {
             void admitSource(session, 'open', source.value);
             await geometryRequested.promise;
-            source.value = new Blob(['b'], {type: 'application/pdf'});
+            source.value = new Blob(['b'], { type: 'application/pdf' });
             void admitSource(session, 'open', source.value);
 
             await vi.waitFor(
@@ -418,7 +418,7 @@ describe('PdfDocumentSession transitions', () => {
                     expect(docB.document).not.toBeNull();
                     expect(emitDocument).toHaveBeenLastCalledWith(docB.document);
                 },
-                {timeout: 500},
+                { timeout: 500 },
             );
             expect(emitDocument).not.toHaveBeenCalledWith(docA.document);
             expect(docA.destroySpy).toHaveBeenCalledOnce();
@@ -432,10 +432,10 @@ describe('PdfDocumentSession transitions', () => {
         const replacement = browserPdfLoader.enqueueOpen();
         const currentFailure = new Error('current PDF parse failed');
         browserPdfLoader.enqueueRejectedOpen(currentFailure);
-        const source = computed(() => new Blob(['pdf'], {type: 'application/pdf'}) as never);
+        const source = computed(() => new Blob(['pdf'], { type: 'application/pdf' }) as never);
         const emitLoadError = vi.fn();
-        const session = createPdfDocumentSession({src: source});
-        session.attachView({emitLoadError});
+        const session = createPdfDocumentSession({ src: source });
+        session.attachView({ emitLoadError });
 
         const superseded = session.loadPublishedSource()?.finished;
         await vi.waitFor(() => {
@@ -473,7 +473,7 @@ describe('PdfDocumentSession linked views', () => {
 
     it('opens the PDF once and presents it in every view', async () => {
         browserPdfLoader.enqueueOpen();
-        const session = createPdfDocumentSession({src: computed(() => new Blob(['pdf'], {type: 'application/pdf'}) as never)});
+        const session = createPdfDocumentSession({ src: computed(() => new Blob(['pdf'], { type: 'application/pdf' }) as never) });
         const left = observe(session.attachView());
         const right = observe(session.attachView());
 
@@ -488,13 +488,13 @@ describe('PdfDocumentSession linked views', () => {
     it('keeps a Save current when its view stops being active and refuses it once the source is replaced', async () => {
         const first = browserPdfLoader.enqueueOpen();
         const second = browserPdfLoader.enqueueOpen();
-        const src = ref(new Blob(['first'], {type: 'application/pdf'}));
+        const src = ref(new Blob(['first'], { type: 'application/pdf' }));
         const active = ref(true);
-        const session = createPdfDocumentSession({src: computed(() => src.value as never)});
-        const view = observe(session.attachView({isActive: computed(() => active.value)}));
+        const session = createPdfDocumentSession({ src: computed(() => src.value as never) });
+        const view = observe(session.attachView({ isActive: computed(() => active.value) }));
         await session.loadPublishedSource()?.finished;
         expect(session.pdfDocument.value).toBe(first.document);
-        const transaction = usePdfViewerSaveTransaction({pdfDocument: session.pdfDocument});
+        const transaction = usePdfViewerSaveTransaction({ pdfDocument: session.pdfDocument });
         const save = await transaction.runSaveTransaction({
             mode: 'persist',
             nativeCapabilities: {
@@ -522,7 +522,7 @@ describe('PdfDocumentSession linked views', () => {
         await expect(save.assertAnnotationSaveCurrent?.()).resolves.toBeUndefined();
 
         active.value = true;
-        src.value = new Blob(['second'], {type: 'application/pdf'});
+        src.value = new Blob(['second'], { type: 'application/pdf' });
         void admitSource(session, 'reload', src.value);
         await vi.waitFor(() => expect(session.pdfDocument.value).toBe(second.document));
         await expect(save.assertAnnotationSaveCurrent?.()).rejects.toThrow('PDF document changed after the save frontier was captured');
@@ -531,7 +531,7 @@ describe('PdfDocumentSession linked views', () => {
 
     it('keeps the PDF document until the last view leaves', async () => {
         const shared = browserPdfLoader.enqueueOpen();
-        const session = createPdfDocumentSession({src: computed(() => new Blob(['pdf'], {type: 'application/pdf'}) as never)});
+        const session = createPdfDocumentSession({ src: computed(() => new Blob(['pdf'], { type: 'application/pdf' }) as never) });
         const left = session.attachView();
         const right = session.attachView();
         await session.loadPublishedSource()?.finished;
@@ -548,8 +548,8 @@ describe('PdfDocumentSession linked views', () => {
     it('presents a new document, not the outgoing one, to a view that mounts while the last view is still leaving', async () => {
         const docA = browserPdfLoader.enqueueOpen();
         const docB = browserPdfLoader.enqueueOpen();
-        const source = shallowRef<Blob | null>(new Blob(['a'], {type: 'application/pdf'}));
-        const session = createPdfDocumentSession({src: computed(() => source.value as never)});
+        const source = shallowRef<Blob | null>(new Blob(['a'], { type: 'application/pdf' }));
+        const session = createPdfDocumentSession({ src: computed(() => source.value as never) });
         const first = session.attachView();
         const firstLeft = Promise.withResolvers<void>();
         first.registerDisposable(() => firstLeft.promise);
@@ -557,10 +557,10 @@ describe('PdfDocumentSession linked views', () => {
         const leaving = first.dispose();
 
         try {
-            source.value = new Blob(['b'], {type: 'application/pdf'});
+            source.value = new Blob(['b'], { type: 'application/pdf' });
             void admitSource(session, 'open', source.value);
             const shown: unknown[] = [];
-            session.attachView({emitDocument: (document) => shown.push(document)}).present();
+            session.attachView({ emitDocument: (document) => shown.push(document) }).present();
             firstLeft.resolve();
             await leaving;
 
@@ -585,11 +585,11 @@ describe('PdfDocumentSession residency across views', () => {
         const shared = browserPdfLoader.enqueueOpen();
         const cancellation = Promise.withResolvers<undefined>();
         const rightActive = ref(true);
-        const session = createPdfDocumentSession({src: computed(() => new Blob(['pdf'], {type: 'application/pdf'}) as never)});
+        const session = createPdfDocumentSession({ src: computed(() => new Blob(['pdf'], { type: 'application/pdf' }) as never) });
         const left = session.attachView();
         const invalidation = vi.fn(() => cancellation.promise);
         session
-            .attachView({isActive: computed(() => rightActive.value)})
+            .attachView({ isActive: computed(() => rightActive.value) })
             .subscribe((transition) => (transition.phase === 'invalidated' ? invalidation() : undefined));
         await session.loadPublishedSource()?.finished;
 
@@ -607,12 +607,12 @@ describe('PdfDocumentSession residency across views', () => {
     it('keeps A intact and presents B to no view when a queued adoption is released while ready holds the barrier', async () => {
         const docA = browserPdfLoader.enqueueOpen();
         const docB = browserPdfLoader.enqueueOpen();
-        const sourceA = new Blob(['a'], {type: 'application/pdf'});
-        const sourceB = new Blob(['b'], {type: 'application/pdf'});
+        const sourceA = new Blob(['a'], { type: 'application/pdf' });
+        const sourceB = new Blob(['b'], { type: 'application/pdf' });
         const source = shallowRef<Blob | null>(sourceA);
-        const session = createPdfDocumentSession({src: computed(() => source.value as never)});
+        const session = createPdfDocumentSession({ src: computed(() => source.value as never) });
         const firstShown: unknown[] = [];
-        const first = session.attachView({emitDocument: (document) => firstShown.push(document)});
+        const first = session.attachView({ emitDocument: (document) => firstShown.push(document) });
         const readyStarted = Promise.withResolvers<void>();
         const holdReadyA = Promise.withResolvers<void>();
         first.subscribe((transition) => {
@@ -629,13 +629,13 @@ describe('PdfDocumentSession residency across views', () => {
 
             // Queue adoption B behind A's deferred ready transition.
             source.value = sourceB;
-            const jobB = createPdfSourceJob('adopt', {src: shallowRef(sourceB as never)});
+            const jobB = createPdfSourceJob('adopt', { src: shallowRef(sourceB as never) });
             session.admit(jobB);
 
             // A late split view mounting while B is still queued must not enter beginLoad before admission.
             const splitBeforeShown: unknown[] = [];
             const splitBeforePhases: string[] = [];
-            const splitBefore = session.attachView({emitDocument: (document) => splitBeforeShown.push(document)});
+            const splitBefore = session.attachView({ emitDocument: (document) => splitBeforeShown.push(document) });
             splitBefore.subscribe((transition) => {
                 splitBeforePhases.push(transition.phase);
             });
@@ -644,12 +644,12 @@ describe('PdfDocumentSession residency across views', () => {
             expect(splitBeforePhases).toEqual([]);
 
             // Close / window close releases queued adoption B before the barrier drains.
-            settlePdfSourceJob(jobB, {status: 'released'});
-            await expect(jobB.finished).resolves.toEqual({status: 'released'});
+            settlePdfSourceJob(jobB, { status: 'released' });
+            await expect(jobB.finished).resolves.toEqual({ status: 'released' });
 
             // A late split view mounting after B is released presents intact A, never B.
             const splitAfterShown: unknown[] = [];
-            const splitAfter = session.attachView({emitDocument: (document) => splitAfterShown.push(document)});
+            const splitAfter = session.attachView({ emitDocument: (document) => splitAfterShown.push(document) });
             splitAfter.present();
 
             holdReadyA.resolve();
@@ -678,8 +678,8 @@ describe('PdfDocumentSession residency across views', () => {
     it('does not invalidate an active view when hide and re-show occur while earlier ready holds the barrier', async () => {
         const docA = browserPdfLoader.enqueueOpen();
         const active = ref(true);
-        const session = createPdfDocumentSession({src: computed(() => new Blob(['a'], {type: 'application/pdf'}) as never)});
-        const view = session.attachView({isActive: computed(() => active.value)});
+        const session = createPdfDocumentSession({ src: computed(() => new Blob(['a'], { type: 'application/pdf' }) as never) });
+        const view = session.attachView({ isActive: computed(() => active.value) });
         const readyStarted = Promise.withResolvers<void>();
         const holdReadyA = Promise.withResolvers<void>();
         const phases: string[] = [];
@@ -710,7 +710,7 @@ describe('PdfDocumentSession residency across views', () => {
             await nextTick();
 
             holdReadyA.resolve();
-            await expect(loadA).resolves.toEqual({status: 'presented'});
+            await expect(loadA).resolves.toEqual({ status: 'presented' });
             await nextTick();
             await new Promise<void>((resolve) => setImmediate(resolve));
 

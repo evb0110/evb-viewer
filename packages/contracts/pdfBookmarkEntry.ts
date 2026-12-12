@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import {parsePageIndex, type TPageIndex} from '@contracts/pageNumbers';
+import { parsePageIndex, type TPageIndex } from '@contracts/pageNumbers';
 
 const destinationCoordinateCounts = {
     XYZ: 3,
@@ -57,9 +57,9 @@ export type TPdfBookmarkActionValue =
     | null
     | boolean
     | number
-    | {readonly real: number}
+    | { readonly real: number }
     | v.InferOutput<typeof BOOKMARK_NAME_SCHEMA>
-    | {readonly dict: ReadonlyArray<readonly [string, unknown]>}
+    | { readonly dict: ReadonlyArray<readonly [string, unknown]> }
     | readonly unknown[];
 export interface IPdfBookmarkAction {
     readonly dict: ReadonlyArray<readonly [string, TPdfBookmarkActionValue]>;
@@ -97,12 +97,12 @@ function isWithinBookmarkActionCeilings(value: unknown) {
 // A PDF name or string; native keeps none over 16,383 bytes, in a name or an action.
 const bookmarkActionBytesSchema = v.pipe(v.array(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(255))), v.maxLength(16_383));
 const BOOKMARK_NAME_SCHEMA = v.union([
-    v.strictObject({name: v.pipe(v.string(), v.maxBytes(16_383))}),
-    v.strictObject({literal: bookmarkActionBytesSchema}),
-    v.strictObject({hex: bookmarkActionBytesSchema}),
+    v.strictObject({ name: v.pipe(v.string(), v.maxBytes(16_383)) }),
+    v.strictObject({ literal: bookmarkActionBytesSchema }),
+    v.strictObject({ hex: bookmarkActionBytesSchema }),
 ]);
 const BOOKMARK_ACTION_DICT_SCHEMA: v.GenericSchema<unknown, IPdfBookmarkAction> = v.lazy(() =>
-    v.strictObject({dict: v.array(v.strictTuple([v.string(), BOOKMARK_ACTION_VALUE_SCHEMA]))}),
+    v.strictObject({ dict: v.array(v.strictTuple([v.string(), BOOKMARK_ACTION_VALUE_SCHEMA])) }),
 );
 const BOOKMARK_ACTION_VALUE_SCHEMA: v.GenericSchema<unknown, TPdfBookmarkActionValue> = v.lazy(() =>
     v.union([

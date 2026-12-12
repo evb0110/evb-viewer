@@ -1,12 +1,12 @@
-import type {Ref} from 'vue';
-import {clampPdfManualZoom} from '@app/modules/pdf-viewer/public';
-import type {TPdfSource} from '@app/types/pdfUi';
-import type {ISettingsData, TPdfViewMode, TPdfViewRotation, TPdfZoomState} from '@contracts/shared';
-import type {IAnnotationSettings} from '@app/types/annotations';
-import type {IWorkspaceCheckpointTab} from '@contracts/workspaceCheckpoint';
-import type {IDocumentViewerExpose} from '@app/modules/pdf-viewer/public';
-import {getPageRowBoundsForViewMode, resolveWholePageRowFit, stepDocumentZoom} from '@app/modules/document-viewer/public';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import type { Ref } from 'vue';
+import { clampPdfManualZoom } from '@app/modules/pdf-viewer/public';
+import type { TPdfSource } from '@app/types/pdfUi';
+import type { ISettingsData, TPdfViewMode, TPdfViewRotation, TPdfZoomState } from '@contracts/shared';
+import type { IAnnotationSettings } from '@app/types/annotations';
+import type { IWorkspaceCheckpointTab } from '@contracts/workspaceCheckpoint';
+import type { IDocumentViewerExpose } from '@app/modules/pdf-viewer/public';
+import { getPageRowBoundsForViewMode, resolveWholePageRowFit, stepDocumentZoom } from '@app/modules/document-viewer/public';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
 type TSavedView = Pick<IWorkspaceCheckpointTab, 'zoom' | 'zoomMode' | 'continuousScroll' | 'viewMode' | 'viewRotation'>;
 
@@ -126,7 +126,7 @@ export const useWorkspaceViewerDefaults = (options: IUseWorkspaceViewerDefaultsO
                 applyWorkspaceViewerDefaults();
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
 
     // A saved view (a checkpoint, a moved tab, a reading seed) set as state;
@@ -180,9 +180,9 @@ export const useWorkspaceViewerDefaults = (options: IUseWorkspaceViewerDefaultsO
             opening: {
                 pageNumber: TPageNumber;
                 pageCount: number;
-                pageSize: (pageNumber: number) => {width: number; height: number} | null;
+                pageSize: (pageNumber: number) => { width: number; height: number } | null;
             } | null,
-            viewport: {width: number; height: number} | null,
+            viewport: { width: number; height: number } | null,
         ): 'fit-width' | 'fit-height' | null => {
             const preset = options.appSettings.value.defaultZoomPreset;
             if (preset !== 'fit-width' && preset !== 'fit-height') {
@@ -196,7 +196,7 @@ export const useWorkspaceViewerDefaults = (options: IUseWorkspaceViewerDefaultsO
                 viewMode: options.appSettings.value.defaultViewMode,
                 totalPages: opening.pageCount,
             });
-            const pages = Array.from({length: row.end - row.start + 1}, (_, index) => opening.pageSize(row.start + index));
+            const pages = Array.from({ length: row.end - row.start + 1 }, (_, index) => opening.pageSize(row.start + index));
             if (pages.some((page) => !page)) {
                 return null;
             }

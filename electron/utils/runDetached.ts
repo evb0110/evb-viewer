@@ -1,5 +1,5 @@
-import type {ILogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
+import type { ILogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
 
 export interface IRunDetachedOptions {
     label: string;
@@ -17,7 +17,7 @@ function reportDetachedFailure(error: unknown, options: IRunDetachedOptions) {
                 code: 'MAIN_DETACHED_PROCESS_FAILED',
                 cause: onErrorFailure,
             },
-            {label: options.label, errorMessage: getErrorMessage(onErrorFailure)},
+            { label: options.label, errorMessage: getErrorMessage(onErrorFailure) },
         );
     }
     options.logger.error(
@@ -26,7 +26,7 @@ function reportDetachedFailure(error: unknown, options: IRunDetachedOptions) {
             code: 'MAIN_DETACHED_PROCESS_FAILED',
             cause: error,
         },
-        {label: options.label, errorMessage: getErrorMessage(error)},
+        { label: options.label, errorMessage: getErrorMessage(error) },
     );
 }
 

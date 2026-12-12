@@ -1,15 +1,15 @@
-import {describe, expect, it} from 'vitest';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import {
     attachScanCleanupPageOverrideDefaults,
     createScanCleanupPageOverride,
     getScanCleanupPageOverride,
 } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {resolveScanCleanupApplyScope} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupApplyScope';
-import {updateScanCleanupPageOverrides} from '@app/modules/scan-cleanup/runtime/scanCleanupSelectionOverrides';
-import {reactive, ref} from 'vue';
-import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {useScanCleanupSelection} from '@app/modules/scan-cleanup/composables/useScanCleanupSelection';
+import { resolveScanCleanupApplyScope } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupApplyScope';
+import { updateScanCleanupPageOverrides } from '@app/modules/scan-cleanup/runtime/scanCleanupSelectionOverrides';
+import { reactive, ref } from 'vue';
+import type { IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { useScanCleanupSelection } from '@app/modules/scan-cleanup/composables/useScanCleanupSelection';
 
 describe('scan cleanup apply scopes', () => {
     it('resolves all pages and from-here at the first and last page', () => {
@@ -213,7 +213,7 @@ describe('scan cleanup selection override state', () => {
             ...current,
             rotationDegrees: 90,
         }));
-        expect(getScanCleanupPageOverride(settings.pageOverrides, requirePageNumber(1), undefined)).toMatchObject({rotationDegrees: 90});
+        expect(getScanCleanupPageOverride(settings.pageOverrides, requirePageNumber(1), undefined)).toMatchObject({ rotationDegrees: 90 });
         expect(getScanCleanupPageOverride(settings.pageOverrides, requirePageNumber(1), undefined)).not.toHaveProperty('manualZones');
 
         selection.updateCurrentManualZones({
@@ -363,7 +363,7 @@ describe('scan cleanup selection override state', () => {
             layoutMode: 'force-single' as const,
             outputMode: 'color' as const,
             pageAlignment: 'top-left' as const,
-            pageOverrides: {'2': createScanCleanupPageOverride({rotationDegrees: 90})},
+            pageOverrides: { '2': createScanCleanupPageOverride({ rotationDegrees: 90 }) },
         };
         const documentDefaults = {
             layoutMode: settings.layoutMode,

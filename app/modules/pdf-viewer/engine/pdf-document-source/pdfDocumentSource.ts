@@ -1,12 +1,12 @@
-import {getDocumentFilesCapability} from '@app/utils/platformDocuments';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
-import {getPerformanceProfile} from '@app/utils/performanceProfile';
-import {openPdfEngineDocument} from './createPdfEngineDocument';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
-import {isStaleRevisionError} from '@contracts/documentMutationErrors';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TPdfSource} from '@app/types/pdfUi';
-import type {IPdfDocument, IPdfDocumentPageLease, IPdfPage, TPdfDocumentPageLeaseRetention} from '@app/types/pdfDocument';
+import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
+import { getPerformanceProfile } from '@app/utils/performanceProfile';
+import { openPdfEngineDocument } from './createPdfEngineDocument';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
+import { isStaleRevisionError } from '@contracts/documentMutationErrors';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TPdfSource } from '@app/types/pdfUi';
+import type { IPdfDocument, IPdfDocumentPageLease, IPdfPage, TPdfDocumentPageLeaseRetention } from '@app/types/pdfDocument';
 
 export const maxCachedPdfPages = getPerformanceProfile().maxCachedPdfPages;
 
@@ -45,7 +45,7 @@ async function waitForPdfPageRequest(request: Promise<IPdfPage>, signal: AbortSi
             aborted = true;
             reject(createStalePdfDocumentError('Rendering cancelled: PDF page request was aborted'));
         };
-        signal.addEventListener('abort', abort, {once: true});
+        signal.addEventListener('abort', abort, { once: true });
         removeAbortListener = () => signal.removeEventListener('abort', abort);
         if (signal.aborted) {
             abort();
@@ -461,21 +461,21 @@ export function createPdfDocumentSourceLoader(options: ICreatePdfDocumentSourceL
         }
         cancelPendingOpen();
         const controller = new AbortController();
-        const {signal} = controller;
+        const { signal } = controller;
         pending = controller;
 
         async function load() {
             // A snapshot stays readable across saves to its working copy. Only
             // path sources need to fence each read against the current revision.
             if (src instanceof Blob) {
-                const {loadBrowserPdfDocument} = await import('@app/platform/browser-api/public');
+                const { loadBrowserPdfDocument } = await import('@app/platform/browser-api/public');
                 return loadBrowserPdfDocument(src, {
                     signal,
                     onRangeReadFailure: (error) => options.onRangeReadFailure(error, version),
                 });
             }
             const files = getDocumentFilesCapability();
-            const {path} = src;
+            const { path } = src;
             const revision = pinned ?? (await awaitWithAbort(files.getDocumentRevision(path), signal)).token;
             signal.throwIfAborted();
             async function observe<T>(result: Promise<T>, active: AbortSignal) {
@@ -519,7 +519,7 @@ export function createPdfDocumentSourceLoader(options: ICreatePdfDocumentSourceL
                 await document.loadingTask.destroy();
                 return null;
             }
-            logPdfRenderTrace('pdf-document-engine-open', {version, numPages: document.numPages});
+            logPdfRenderTrace('pdf-document-engine-open', { version, numPages: document.numPages });
             return document;
         } catch (error) {
             if (pending !== controller || version !== options.getRenderVersion()) {
@@ -533,7 +533,7 @@ export function createPdfDocumentSourceLoader(options: ICreatePdfDocumentSourceL
             }
         }
     }
-    return {open, cancelPendingOpen};
+    return { open, cancelPendingOpen };
 }
 
 /**

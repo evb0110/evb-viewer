@@ -1,18 +1,18 @@
-import {existsSync} from 'node:fs';
-import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {extractPdfMrcLayers, extractPdfMrcLayersBatch} from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {pageOpsPort, type TPageOpsTestDouble} from '@tests/helpers/scanCleanupTestPorts';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { extractPdfMrcLayers, extractPdfMrcLayersBatch } from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { pageOpsPort, type TPageOpsTestDouble } from '@tests/helpers/scanCleanupTestPorts';
 
 const scratchDirectories: string[] = [];
 
 /** A PageOps reply: inspection records as the guest prints them, written files with their report. */
 function pageOpsReply(request: TDesktopPageOpsRequest, report: Record<string, unknown>) {
-    return (request.kind === 'inspectScanCleanupPdf' ? report : {written: true, report}) as never;
+    return (request.kind === 'inspectScanCleanupPdf' ? report : { written: true, report }) as never;
 }
 
 async function createScratch() {
@@ -122,7 +122,7 @@ describe('batched PDF MRC extraction (I1 + I2 + Op 47, zero pdfimages/qpdf/pdfto
         const fgBytes = Buffer.from('FG-3');
         const maskBytes = Buffer.from('MASK-3');
         const validPpm16x24 = Buffer.concat([Buffer.from('P6\n16 24\n255\n', 'ascii'), Buffer.alloc(16 * 24 * 3, 200)]);
-        const extractedRoles: Array<{page: number; role: string}> = [];
+        const extractedRoles: Array<{ page: number; role: string }> = [];
 
         const runPageOps = vi.fn<TPageOpsTestDouble>(async (_command, request) => {
             if (request.kind === 'inspectScanCleanupPdf') {
@@ -167,14 +167,14 @@ describe('batched PDF MRC extraction (I1 + I2 + Op 47, zero pdfimages/qpdf/pdfto
             }
             if (request.kind === 'extractMrcLayer') {
                 const outputPath = request.outputPath;
-                const descriptor = request.instructions as unknown as {pageNumber: number; role: string};
-                extractedRoles.push({page: descriptor.pageNumber, role: descriptor.role});
+                const descriptor = request.instructions as unknown as { pageNumber: number; role: string };
+                extractedRoles.push({ page: descriptor.pageNumber, role: descriptor.role });
                 if (descriptor.pageNumber === 2) {
-                    return pageOpsReply(request, {status: 'unsupported', reason: 'jbig2-globals'});
+                    return pageOpsReply(request, { status: 'unsupported', reason: 'jbig2-globals' });
                 }
                 const bytes = descriptor.role === 'background' ? bgBytes : descriptor.role === 'foreground' ? fgBytes : maskBytes;
                 await writeFile(outputPath, bytes);
-                return pageOpsReply(request, {status: 'extracted', byteLength: bytes.byteLength});
+                return pageOpsReply(request, { status: 'extracted', byteLength: bytes.byteLength });
             }
             if (request.kind === 'renderScanCleanupRaster') {
                 const outputPath = request.outputPath;
@@ -203,7 +203,7 @@ describe('batched PDF MRC extraction (I1 + I2 + Op 47, zero pdfimages/qpdf/pdfto
             targets,
             pdfPageOpsBinary: '/wasm/evb-pdf-page-ops.wasm',
             pdfImageCombineBinary: '/wasm/evb-pdf-image-combine-host.wasm',
-            combineImagesToPdf: async ({outputPath}) => {
+            combineImagesToPdf: async ({ outputPath }) => {
                 await writeFile(outputPath, '%PDF-1.7\n%%EOF\n');
             },
             runPageOps: pageOpsPort(runPageOps),
@@ -215,10 +215,10 @@ describe('batched PDF MRC extraction (I1 + I2 + Op 47, zero pdfimages/qpdf/pdfto
         expect([...result.keys()]).toEqual([3]);
         // Page 1 never entered I2; page 2 stopped at selectionMask before touching bg/fg.
         expect(extractedRoles).toEqual([
-            {page: 2, role: 'selectionMask'},
-            {page: 3, role: 'selectionMask'},
-            {page: 3, role: 'background'},
-            {page: 3, role: 'foreground'},
+            { page: 2, role: 'selectionMask' },
+            { page: 3, role: 'selectionMask' },
+            { page: 3, role: 'background' },
+            { page: 3, role: 'foreground' },
         ]);
         expect(existsSync(targets[0]!.selectionMaskOutputPath)).toBe(false);
         expect(existsSync(targets[1]!.selectionMaskOutputPath)).toBe(false);
@@ -235,7 +235,8 @@ describe('batched PDF MRC extraction (I1 + I2 + Op 47, zero pdfimages/qpdf/pdfto
         const maskBytes = Buffer.from('MASK-JB2E-DATA');
         const validPpm16x24 = Buffer.concat([Buffer.from('P6\n16 24\n255\n', 'ascii'), Buffer.alloc(16 * 24 * 3, 210)]);
         const wrongDimPpm = Buffer.concat([Buffer.from('P6\n15 24\n255\n', 'ascii'), Buffer.alloc(15 * 24 * 3, 210)]);
-        const op47Payloads: Array<{pageNumber: number; dpi: number; renderBox: string; includeAnnotations: boolean; region?: unknown}> = [];
+        const op47Payloads: Array<{ pageNumber: number; dpi: number; renderBox: string; includeAnnotations: boolean; region?: unknown }> =
+            [];
 
         const runPageOps = vi.fn<TPageOpsTestDouble>(async (binary, request) => {
             expect(binary).toBe('/wasm/evb-pdf-page-ops.wasm');
@@ -257,10 +258,10 @@ describe('batched PDF MRC extraction (I1 + I2 + Op 47, zero pdfimages/qpdf/pdfto
             }
             if (request.kind === 'extractMrcLayer') {
                 const outputPath = request.outputPath;
-                const descriptor = request.instructions as unknown as {role: string};
+                const descriptor = request.instructions as unknown as { role: string };
                 const bytes = descriptor.role === 'background' ? bgBytes : descriptor.role === 'foreground' ? fgBytes : maskBytes;
                 await writeFile(outputPath, bytes);
-                return pageOpsReply(request, {status: 'extracted'});
+                return pageOpsReply(request, { status: 'extracted' });
             }
             if (request.kind === 'renderScanCleanupRaster') {
                 const outputPath = request.outputPath;
@@ -313,7 +314,7 @@ describe('batched PDF MRC extraction (I1 + I2 + Op 47, zero pdfimages/qpdf/pdfto
             targets,
             pdfPageOpsBinary: '/wasm/evb-pdf-page-ops.wasm',
             pdfImageCombineBinary: '/wasm/evb-pdf-image-combine-host.wasm',
-            combineImagesToPdf: async ({outputPath}) => {
+            combineImagesToPdf: async ({ outputPath }) => {
                 await writeFile(outputPath, '%PDF-1.7\n');
             },
             runPageOps: pageOpsPort(runPageOps),
@@ -366,11 +367,11 @@ describe('batched PDF MRC extraction (I1 + I2 + Op 47, zero pdfimages/qpdf/pdfto
             }
             if (request.kind === 'extractMrcLayer') {
                 const outputPath = request.outputPath;
-                const descriptor = request.instructions as unknown as {role: string};
+                const descriptor = request.instructions as unknown as { role: string };
                 const bytes = descriptor.role === 'background' ? bgBytes : descriptor.role === 'foreground' ? fgBytes : maskBytes;
                 await writeFile(outputPath, bytes);
                 writtenScratchPaths.push(outputPath);
-                return pageOpsReply(request, {status: 'extracted'});
+                return pageOpsReply(request, { status: 'extracted' });
             }
             if (request.kind === 'renderScanCleanupRaster') {
                 const outputPath = request.outputPath;
@@ -394,7 +395,7 @@ describe('batched PDF MRC extraction (I1 + I2 + Op 47, zero pdfimages/qpdf/pdfto
             targets: [target],
             pdfPageOpsBinary: '/wasm/evb-pdf-page-ops.wasm',
             pdfImageCombineBinary: '/wasm/evb-pdf-image-combine-host.wasm',
-            combineImagesToPdf: async ({outputPath}) => {
+            combineImagesToPdf: async ({ outputPath }) => {
                 wrapperPdfPath = outputPath;
                 await writeFile(outputPath, '%PDF-1.7\n');
             },

@@ -1,23 +1,23 @@
-import {getOptimizedPdfName} from '@app/platform/browser-api/browserFileName';
+import { getOptimizedPdfName } from '@app/platform/browser-api/browserFileName';
 import type * as TBrowserQpdfEngineClient from '@app/platform/browser-api/browserQpdfEngineClient';
 import type * as TBrowserWindowTabs from '@app/platform/browserWindowTabs';
-import {createHash} from 'node:crypto';
-import {requirePdfDateString} from '@contracts/pdfDateString';
-import {createBrowserStoreStagedArtifact} from '@app/platform/browser/browserStagedArtifact';
-import {afterAll, beforeEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {createNodeStorePort} from '@document-store/nodeStorePort';
-import {join} from 'node:path';
-import {PDFDocument} from 'pdf-lib';
-import type {IDocumentsFileCapability} from '@contracts/electronApiDocuments';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import type {BrowserDocumentStore} from '@app/platform/browserDocumentStore';
-import {BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
-import {FakeLockManager, MemoryStorage} from '@tests/unit/app/platform/browserPlatformTestDoubles';
+import { createHash } from 'node:crypto';
+import { requirePdfDateString } from '@contracts/pdfDateString';
+import { createBrowserStoreStagedArtifact } from '@app/platform/browser/browserStagedArtifact';
+import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { createNodeStorePort } from '@document-store/nodeStorePort';
+import { join } from 'node:path';
+import { PDFDocument } from 'pdf-lib';
+import type { IDocumentsFileCapability } from '@contracts/electronApiDocuments';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import type { BrowserDocumentStore } from '@app/platform/browserDocumentStore';
+import { BROWSER_QPDF_MAX_INPUT_BYTES } from '@contracts/browserQpdfEngine';
+import { FakeLockManager, MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
 
-import type {IDocxExportFileCapability} from '@contracts/docxExport';
+import type { IDocxExportFileCapability } from '@contracts/docxExport';
 
 // The download fallback refused files above this size before downloads were assembled from chunks.
 const FORMER_DOWNLOAD_FALLBACK_MAX_BYTES = 64 * 1024 * 1024;
@@ -32,8 +32,8 @@ type TBrowserFilePermissionMode = 'read' | 'readwrite';
 type TBrowserFilePermissionState = 'granted' | 'denied' | 'prompt';
 
 interface IFileSystemFileHandlePermissionMethods {
-    readonly queryPermission?: (descriptor?: {mode?: TBrowserFilePermissionMode}) => Promise<TBrowserFilePermissionState>;
-    readonly requestPermission?: (descriptor?: {mode?: TBrowserFilePermissionMode}) => Promise<TBrowserFilePermissionState>;
+    readonly queryPermission?: (descriptor?: { mode?: TBrowserFilePermissionMode }) => Promise<TBrowserFilePermissionState>;
+    readonly requestPermission?: (descriptor?: { mode?: TBrowserFilePermissionMode }) => Promise<TBrowserFilePermissionState>;
 }
 
 interface IFileSystemWritableFileStreamFixtureOptions {
@@ -87,8 +87,8 @@ function createFileSystemFileHandle(
         createSyncAccessHandle: async () => {
             throw new Error('Synchronous access is not part of this file handle fixture');
         },
-        ...(options.queryPermission ? {queryPermission: options.queryPermission} : {}),
-        ...(options.requestPermission ? {requestPermission: options.requestPermission} : {}),
+        ...(options.queryPermission ? { queryPermission: options.queryPermission } : {}),
+        ...(options.requestPermission ? { requestPermission: options.requestPermission } : {}),
     } satisfies FileSystemFileHandle & IFileSystemFileHandlePermissionMethods;
     return handle;
 }
@@ -99,8 +99,8 @@ function createFileSystemFileHandle(
  */
 function aboveQpdfInputLimit(blob: Blob) {
     const size = BROWSER_QPDF_MAX_INPUT_BYTES + 1;
-    const view = new Blob([blob], {type: blob.type});
-    Object.defineProperty(view, 'size', {configurable: true, value: size});
+    const view = new Blob([blob], { type: blob.type });
+    Object.defineProperty(view, 'size', { configurable: true, value: size });
     vi.spyOn(view, 'slice').mockImplementation((start = 0, end = size) => {
         const length = Math.max(0, Math.min(end, size) - start);
         const own = blob.slice(start, start + length);
@@ -126,17 +126,17 @@ const browserPdfCombineWorkerMock = vi.hoisted(() => ({
     run: vi.fn(),
 }));
 const browserDjvuCapabilityMock = vi.hoisted(() => ({
-    cancel: vi.fn(async () => ({canceled: true})),
+    cancel: vi.fn(async () => ({ canceled: true })),
     runConversion: vi.fn(),
 }));
-const browserAnnotationParseMock = vi.hoisted(() => ({run: vi.fn()}));
+const browserAnnotationParseMock = vi.hoisted(() => ({ run: vi.fn() }));
 /** The bytes the engine appends after a document for a native edit. */
-const nativeEditTail = vi.hoisted(() => ({bytes: Uint8Array.of(2, 3)}));
+const nativeEditTail = vi.hoisted(() => ({ bytes: Uint8Array.of(2, 3) }));
 
 vi.mock('@app/platform/browserWindowTabs', async (importOriginal) => ({
     ...(await importOriginal<typeof TBrowserWindowTabs>()),
     reserveBrowserDocumentWorkingCopy: async (fileName: string) => {
-        const {createBrowserDocumentRef} = await import('@app/platform/browser/browserDocumentRefs');
+        const { createBrowserDocumentRef } = await import('@app/platform/browser/browserDocumentRefs');
         return createBrowserDocumentRef(fileName);
     },
     retireBrowserDocumentWorkingCopy: async () => {},
@@ -148,18 +148,18 @@ vi.mock('@app/platform/browser-api/browserPdfCombineWorkerClient', () => ({
     cloneCombineWorkerInput: (fileName: string, data: Uint8Array) => browserPdfCombineWorkerMock.cloneInput(fileName, data),
     runBrowserPdfCombineWorkerRequest: (type: string, payload: unknown) => browserPdfCombineWorkerMock.run(type, payload),
 }));
-vi.mock('@app/platform/browser-api/browserDjvuCapability', () => ({browserDjvuCapability: {cancel: browserDjvuCapabilityMock.cancel}}));
+vi.mock('@app/platform/browser-api/browserDjvuCapability', () => ({ browserDjvuCapability: { cancel: browserDjvuCapabilityMock.cancel } }));
 vi.mock('@app/platform/browser-api/browserDjvuConversionPipeline', () => ({
     runBrowserDjvuConversion: browserDjvuCapabilityMock.runConversion,
 }));
 // The engine's range SHA-256 of a staged output is the same digest over the Blob's bytes.
 vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
     runBrowserPageOpsWorkerRequest: async (...args: unknown[]) => {
-        const [type, payload] = args as [string, {source: Blob}];
+        const [type, payload] = args as [string, { source: Blob }];
         if (type !== 'sha256SourceFile') {
             return browserAnnotationParseMock.run(...args);
         }
-        const {createHash} = await import('node:crypto');
+        const { createHash } = await import('node:crypto');
         return {
             sha256: createHash('sha256')
                 .update(new Uint8Array(await payload.source.arrayBuffer()))
@@ -171,9 +171,9 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
 // The engine appends the tail after the document's bytes in its own file, as a native edit's revision.
 vi.mock('@app/platform/browser/browserStorePort', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@app/platform/browser/browserStorePort')>()),
-    appendPdfMutationsToStoreFile: async (file: {writeAt(offset: number, bytes: Uint8Array): Promise<void>}, base: number) => {
+    appendPdfMutationsToStoreFile: async (file: { writeAt(offset: number, bytes: Uint8Array): Promise<void> }, base: number) => {
         await file.writeAt(base, nativeEditTail.bytes);
-        return {pageCount: 1, length: base + nativeEditTail.bytes.byteLength, identityBindings: [], sha256: 'a'.repeat(64)};
+        return { pageCount: 1, length: base + nativeEditTail.bytes.byteLength, identityBindings: [], sha256: 'a'.repeat(64) };
     },
 }));
 
@@ -192,7 +192,7 @@ async function createPdfBytes(pageSize?: [number, number]) {
 
 async function getRevisionOptions(browserDocumentStore: Pick<BrowserDocumentStore, 'getDocumentRevision'>, ref: string) {
     const revision = await browserDocumentStore.getDocumentRevision(ref);
-    return {expectedDocumentRevisionToken: revision.token};
+    return { expectedDocumentRevisionToken: revision.token };
 }
 
 function createMockElement(tagName: string) {
@@ -270,7 +270,7 @@ async function loadBrowserDocumentsFileCapability(
         createElement(tagName: string) {
             const element = createMockElement(tagName);
             if (tagName === 'input' && options?.inputFiles) {
-                (element as {files: File[] | null}).files = options.inputFiles;
+                (element as { files: File[] | null }).files = options.inputFiles;
             }
             return element;
         },
@@ -278,10 +278,10 @@ async function loadBrowserDocumentsFileCapability(
             return createMockElement(tagName);
         },
         createTextNode(text: string) {
-            return {nodeValue: text};
+            return { nodeValue: text };
         },
         createComment(text: string) {
-            return {nodeValue: text};
+            return { nodeValue: text };
         },
         querySelector() {
             return null;
@@ -289,11 +289,11 @@ async function loadBrowserDocumentsFileCapability(
     });
 
     // Its mock's factory is asynchronous: settle it before the modules that import it load.
-    const {createMemoryStorePort} = await import('@app/platform/browser/browserStorePort');
+    const { createMemoryStorePort } = await import('@app/platform/browser/browserStorePort');
     const [
-        {createBrowserDocumentsFileCapability},
-        {BROWSER_DOCUMENT_CHUNK_SIZE, BROWSER_MAX_FULL_READ_BYTES, browserDocumentStore},
-        {browserPublication},
+        { createBrowserDocumentsFileCapability },
+        { BROWSER_DOCUMENT_CHUNK_SIZE, BROWSER_MAX_FULL_READ_BYTES, browserDocumentStore },
+        { browserPublication },
     ] = await Promise.all([
         import('@app/platform/browser-api/createBrowserDocumentsFileCapability'),
         import('@app/platform/browserDocumentStore'),
@@ -304,8 +304,8 @@ async function loadBrowserDocumentsFileCapability(
     const storeRoot = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'browser-document-store-'));
     storeRoots.push(storeRoot);
     vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({
-        durable: {port: createNodeStorePort(storeRoot), publication: browserPublication},
-        memory: {port: createMemoryStorePort(), publication: browserPublication},
+        durable: { port: createNodeStorePort(storeRoot), publication: browserPublication },
+        memory: { port: createMemoryStorePort(), publication: browserPublication },
     });
     // Revision files the test left open are closed with it, not by collection, which Node refuses.
     onTestFinished(async () => {
@@ -315,7 +315,7 @@ async function loadBrowserDocumentsFileCapability(
     return {
         BROWSER_DOCUMENT_CHUNK_SIZE,
         BROWSER_MAX_FULL_READ_BYTES,
-        capability: createBrowserDocumentsFileCapability({clearSearchCaches: options?.clearSearchCaches ?? (() => {})}),
+        capability: createBrowserDocumentsFileCapability({ clearSearchCaches: options?.clearSearchCaches ?? (() => {}) }),
         browserDocumentStore,
     };
 }
@@ -323,7 +323,7 @@ async function loadBrowserDocumentsFileCapability(
 const storeRoots: string[] = [];
 
 afterAll(async () => {
-    await Promise.all(storeRoots.map((root) => rm(root, {recursive: true, force: true})));
+    await Promise.all(storeRoots.map((root) => rm(root, { recursive: true, force: true })));
 });
 
 describe('createBrowserDocumentsFileCapability', () => {
@@ -344,9 +344,9 @@ describe('createBrowserDocumentsFileCapability', () => {
         browserAnnotationParseMock.run.mockReset();
         browserAnnotationParseMock.run.mockImplementation(async (type: string) =>
             type === 'decrypt'
-                ? {outcome: 'unchanged', wasEncrypted: false}
+                ? { outcome: 'unchanged', wasEncrypted: false }
                 : type === 'readViewerData'
-                  ? {kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false}
+                  ? { kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false }
                   : undefined,
         );
     });
@@ -365,14 +365,14 @@ describe('createBrowserDocumentsFileCapability', () => {
                         return 'blob:staged-download';
                     },
                 },
-                revokeObjectURL: {value: () => {}},
+                revokeObjectURL: { value: () => {} },
             });
             vi.stubGlobal('URL', DownloadURL);
         }
         let physical = original.slice();
         const handle = createFileSystemFileHandle({
             name: 'native.pdf',
-            getFile: async () => new File([physical], 'native.pdf', {type: 'application/pdf'}),
+            getFile: async () => new File([physical], 'native.pdf', { type: 'application/pdf' }),
             createWritable: async () => {
                 if (outcome === 'denied') {
                     throw new DOMException('Write denied', 'NotAllowedError');
@@ -384,7 +384,7 @@ describe('createBrowserDocumentsFileCapability', () => {
                 });
             },
         });
-        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
+        const { capability, browserDocumentStore: store } = await loadBrowserDocumentsFileCapability({
             windowOverrides: {
                 showSaveFilePicker:
                     outcome === 'large-download'
@@ -400,18 +400,18 @@ describe('createBrowserDocumentsFileCapability', () => {
         const source = await store.createStoredDocument('native.pdf', original, PDF_SOURCE_OPTIONS);
         const working = await store.cloneAsWorkingCopy(source);
         const revision = await store.getDocumentRevision(working);
-        const {stagedOutput: receipt} = await capability.applyPdfNativeMutationsToWorkingCopy!(
+        const { stagedOutput: receipt } = await capability.applyPdfNativeMutationsToWorkingCopy!(
             working,
             {},
             requirePdfDateString('D:20260102000000Z'),
-            {expectedDocumentRevisionToken: revision.token},
+            { expectedDocumentRevisionToken: revision.token },
         );
         if (!receipt) {
             throw new Error('Expected the native edit to stage');
         }
         // Staging appends to the working copy without committing: readers keep its revision.
         expect((await store.stat(working)).size).toBe(original.byteLength);
-        const commit = capability.commitStagedPdfNativeMutations!(working, receipt, {expectedDocumentRevisionToken: revision.token});
+        const commit = capability.commitStagedPdfNativeMutations!(working, receipt, { expectedDocumentRevisionToken: revision.token });
         if (outcome === 'denied') {
             await expect(commit).rejects.toThrow('Write denied');
         } else {
@@ -420,7 +420,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         const expected = outcome === 'commit' || outcome === 'large-download' ? edited : original;
         // Digests compare the 64 MiB case without rendering a diff of it.
         const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
-        const readAll = async (ref: string) => digest(await store.read(ref, {maxBytes: Number.MAX_SAFE_INTEGER}));
+        const readAll = async (ref: string) => digest(await store.read(ref, { maxBytes: Number.MAX_SAFE_INTEGER }));
         if (outcome === 'large-download') {
             expect(downloads).toHaveLength(1);
             expect(digest(new Uint8Array(await downloads[0]!.arrayBuffer()))).toBe(digest(edited));
@@ -451,7 +451,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         let physical = Uint8Array.of(37, 80, 68, 70, 1);
         const handle = createFileSystemFileHandle({
             name: 'receipt.pdf',
-            getFile: async () => new File([physical], 'receipt.pdf', {lastModified: 1}),
+            getFile: async () => new File([physical], 'receipt.pdf', { lastModified: 1 }),
             createWritable: async () =>
                 createFileSystemWritableFileStream({
                     write: async (chunk) => {
@@ -462,13 +462,13 @@ describe('createBrowserDocumentsFileCapability', () => {
         if (target === 'download') {
             class DownloadURL extends URL {}
             Object.defineProperties(DownloadURL, {
-                createObjectURL: {value: () => 'blob:receipt-download'},
-                revokeObjectURL: {value: () => {}},
+                createObjectURL: { value: () => 'blob:receipt-download' },
+                revokeObjectURL: { value: () => {} },
             });
             vi.stubGlobal('URL', DownloadURL);
         }
-        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
-            windowOverrides: {showSaveFilePicker: target === 'handle' ? async () => handle : undefined},
+        const { capability, browserDocumentStore: store } = await loadBrowserDocumentsFileCapability({
+            windowOverrides: { showSaveFilePicker: target === 'handle' ? async () => handle : undefined },
             clearSearchCaches: async () => afterCommit(),
         });
         const source = await store.createStoredDocument('receipt.pdf', physical, PDF_SOURCE_OPTIONS);
@@ -492,13 +492,13 @@ describe('createBrowserDocumentsFileCapability', () => {
         let ownRevision: Awaited<ReturnType<typeof store.getDocumentRevision>> | undefined;
         afterCommit = async () => {
             ownRevision = await store.getDocumentRevision(working);
-            await store.write(working, Uint8Array.of(37, 80, 68, 70, 4), {expectedDocumentRevisionToken: ownRevision.token});
+            await store.write(working, Uint8Array.of(37, 80, 68, 70, 4), { expectedDocumentRevisionToken: ownRevision.token });
         };
         const result =
             path === 'structured'
                 ? await capability.saveFileStructured(working, revisionOptions)
                 : await capability.commitStagedPdfNativeMutations!(working, stagedOutput!, revisionOptions);
-        expect(result).toMatchObject({documentRevision: ownRevision});
+        expect(result).toMatchObject({ documentRevision: ownRevision });
         expect(ownRevision).toBeDefined();
         expect((await store.getDocumentRevision(working)).token).not.toBe(ownRevision?.token);
         await expect(store.read(working)).resolves.toEqual(Uint8Array.of(37, 80, 68, 70, 4));
@@ -508,7 +508,7 @@ describe('createBrowserDocumentsFileCapability', () => {
     });
 
     it('parses a working copy through WASM, which reads it by range', async () => {
-        const {capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability();
+        const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability();
         const workingRef = await browserDocumentStore.createStoredDocument('writer-parse.pdf', await createPdfBytes(), {
             ...PDF_SOURCE_OPTIONS,
             kind: 'working',
@@ -559,7 +559,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         });
         expect(browserAnnotationParseMock.run).toHaveBeenCalledWith(
             'parseAnnotations',
-            {source: expect.any(Blob)},
+            { source: expect.any(Blob) },
             {
                 dedicated: true,
                 signal: undefined,
@@ -568,7 +568,7 @@ describe('createBrowserDocumentsFileCapability', () => {
     });
 
     it('reads page labels whatever happened to the outline, and reports their own failure', async () => {
-        const {capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability();
+        const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability();
         const workingRef = await browserDocumentStore.createStoredDocument('page-label-parts.pdf', await createPdfBytes(), {
             ...PDF_SOURCE_OPTIONS,
             kind: 'working',
@@ -598,7 +598,7 @@ describe('createBrowserDocumentsFileCapability', () => {
     });
 
     it('reads compact page-label ranges through the browser catalog worker', async () => {
-        const {capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability();
+        const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability();
         const workingRef = await browserDocumentStore.createStoredDocument('page-labels.pdf', await createPdfBytes(), {
             ...PDF_SOURCE_OPTIONS,
             kind: 'working',
@@ -632,7 +632,7 @@ describe('createBrowserDocumentsFileCapability', () => {
                 startNumber: 3,
             },
         ]);
-        expect(browserAnnotationParseMock.run).toHaveBeenCalledWith('readCatalog', {source: expect.any(Blob)}, {dedicated: true});
+        expect(browserAnnotationParseMock.run).toHaveBeenCalledWith('readCatalog', { source: expect.any(Blob) }, { dedicated: true });
     });
 
     // PDFs are merged by range and have no such budget.
@@ -647,7 +647,7 @@ describe('createBrowserDocumentsFileCapability', () => {
     // them must survive the next Recent reopen.
 
     it('streams oversized browser saves to an existing file handle', async () => {
-        const {BROWSER_MAX_FULL_READ_BYTES, capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability();
+        const { BROWSER_MAX_FULL_READ_BYTES, capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability();
         const writes: Uint8Array[] = [];
         const savedBytes = new Uint8Array(BROWSER_MAX_FULL_READ_BYTES + 1);
         const queryPermission = vi.fn(async () => 'granted' as const);
@@ -689,9 +689,9 @@ describe('createBrowserDocumentsFileCapability', () => {
 
         await expect(
             capability.saveFileStructured(workingRef, await getRevisionOptions(browserDocumentStore, workingRef)),
-        ).resolves.toMatchObject({ok: true});
+        ).resolves.toMatchObject({ ok: true });
 
-        expect(queryPermission).toHaveBeenCalledWith({mode: 'readwrite'});
+        expect(queryPermission).toHaveBeenCalledWith({ mode: 'readwrite' });
         expect(requestPermission).not.toHaveBeenCalled();
         const savedEntry = await browserDocumentStore.requireEntry(sourceRef);
         expect(savedEntry.saveHandle).toBe(handle);
@@ -704,7 +704,7 @@ describe('createBrowserDocumentsFileCapability', () => {
     });
 
     it('rejects browser structured saves without a revision token', async () => {
-        const {capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability();
+        const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability();
         const sourceRef = await browserDocumentStore.createStoredDocument('missing-revision.pdf', Uint8Array.of(37, 80, 68, 70), {
             ...PDF_SOURCE_OPTIONS,
         });
@@ -718,7 +718,7 @@ describe('createBrowserDocumentsFileCapability', () => {
     });
 
     it('rejects browser structured saves with a stale revision token', async () => {
-        const {capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability();
+        const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability();
         const sourceRef = await browserDocumentStore.createStoredDocument('stale-revision.pdf', Uint8Array.of(37, 80, 68, 70), {
             ...PDF_SOURCE_OPTIONS,
         });
@@ -762,14 +762,14 @@ describe('createBrowserDocumentsFileCapability', () => {
                 errors: [],
             },
         },
-    ])('preserves caches when a browser $name is canceled', async ({invoke, expected}) => {
+    ])('preserves caches when a browser $name is canceled', async ({ invoke, expected }) => {
         const showSaveFilePicker = vi.fn(async () => {
             throw new DOMException('Canceled', 'AbortError');
         });
         const clearSearchCaches = vi.fn();
-        const {capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability({
+        const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability({
             clearSearchCaches,
-            windowOverrides: {showSaveFilePicker},
+            windowOverrides: { showSaveFilePicker },
         });
         const sourceRef = await browserDocumentStore.createStoredDocument('cancel-save.pdf', await createPdfBytes(), PDF_SOURCE_OPTIONS);
         const workingRef = await browserDocumentStore.cloneAsWorkingCopy(sourceRef);
@@ -786,7 +786,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         });
         const sourceBytes = await createPdfBytes();
         const createWritable = vi.fn(async () =>
-            createFileSystemWritableFileStream({write: vi.fn(async (_chunk: FileSystemWriteChunkType) => {})}),
+            createFileSystemWritableFileStream({ write: vi.fn(async (_chunk: FileSystemWriteChunkType) => {}) }),
         );
         const sourceHandle = createFileSystemFileHandle({
             name: 'working-copy-only.pdf',
@@ -800,9 +800,9 @@ describe('createBrowserDocumentsFileCapability', () => {
             createWritable,
         });
         const clearSearchCaches = vi.fn();
-        const {capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability({
+        const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability({
             clearSearchCaches,
-            windowOverrides: {showSaveFilePicker},
+            windowOverrides: { showSaveFilePicker },
         });
         const sourceRef = await browserDocumentStore.createStoredDocument('working-copy-only.pdf', sourceBytes, {
             ...PDF_SOURCE_OPTIONS,
@@ -833,7 +833,7 @@ describe('createBrowserDocumentsFileCapability', () => {
     });
 
     it('uses the user filename at the savePdfData boundary and never opens a writer after refusal', async () => {
-        const {capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability();
+        const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability();
         const bytes = await createPdfBytes();
         const source = await browserDocumentStore.createStoredDocument('User $& name.pdf', bytes, PDF_SOURCE_OPTIONS);
         const working = await browserDocumentStore.cloneAsWorkingCopy(source);
@@ -859,7 +859,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         let savedBytes: Uint8Array<ArrayBuffer> | null = null;
         const handle = createFileSystemFileHandle({
             name: 'frontier-save-as.pdf',
-            getFile: async () => new File([savedBytes ?? originalBytes], 'frontier-save-as.pdf', {type: 'application/pdf'}),
+            getFile: async () => new File([savedBytes ?? originalBytes], 'frontier-save-as.pdf', { type: 'application/pdf' }),
             createWritable: async () =>
                 createFileSystemWritableFileStream({
                     write: async (chunk) => {
@@ -867,7 +867,7 @@ describe('createBrowserDocumentsFileCapability', () => {
                     },
                 }),
         });
-        const {capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability({
+        const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability({
             windowOverrides: {
                 showSaveFilePicker: async () => {
                     if (outcome === 'cancel') {
@@ -907,7 +907,7 @@ describe('createBrowserDocumentsFileCapability', () => {
             await browserDocumentStore.write(stagedRef, Uint8Array.of(7), await getRevisionOptions(browserDocumentStore, stagedRef));
         }
         const revisionOptions = await getRevisionOptions(browserDocumentStore, workingRef);
-        const save = capability.savePdfAs(workingRef, {stagedOutput}, revisionOptions);
+        const save = capability.savePdfAs(workingRef, { stagedOutput }, revisionOptions);
         if (outcome === 'save') {
             const savedRef = await save;
             expect(savedBytes).toEqual(stagedBytes);
@@ -937,7 +937,7 @@ describe('createBrowserDocumentsFileCapability', () => {
             let physical = sentinel;
             const handle = createFileSystemFileHandle({
                 name: 'report-optimized.pdf',
-                getFile: async () => new File([physical], 'report-optimized.pdf', {type: 'application/pdf'}),
+                getFile: async () => new File([physical], 'report-optimized.pdf', { type: 'application/pdf' }),
                 createWritable: async () => {
                     const chunks: Uint8Array[] = [];
                     return createFileSystemWritableFileStream({
@@ -957,7 +957,7 @@ describe('createBrowserDocumentsFileCapability', () => {
                     });
                 },
             });
-            const {browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
+            const { browserDocumentStore: store } = await loadBrowserDocumentsFileCapability({
                 windowOverrides: {
                     showSaveFilePicker: async () => {
                         throw new Error('A finalized publication must not open a picker');
@@ -972,11 +972,11 @@ describe('createBrowserDocumentsFileCapability', () => {
                         return 'blob:optimized';
                     },
                 },
-                revokeObjectURL: {value: () => {}},
+                revokeObjectURL: { value: () => {} },
             });
             vi.stubGlobal('URL', DownloadURL);
             const locks = new FakeLockManager();
-            vi.stubGlobal('navigator', {locks});
+            vi.stubGlobal('navigator', { locks });
             const source = await store.createStoredDocument('original.pdf', original, PDF_SOURCE_OPTIONS);
             const working = await store.cloneAsWorkingCopy(source);
             const staged = await store.createStoredDocument('stage.pdf', frontier, {
@@ -995,7 +995,7 @@ describe('createBrowserDocumentsFileCapability', () => {
                 },
             });
             const revisionOptions = await getRevisionOptions(store, working);
-            const {savePdfAsFromWorkingCopy} = await import('@app/platform/browser-api/browserSaveTargets');
+            const { savePdfAsFromWorkingCopy } = await import('@app/platform/browser-api/browserSaveTargets');
             if (outcome === 'queued-abort') {
                 locks.holdElsewhere('evb-viewer:browser-publish');
             }
@@ -1025,7 +1025,7 @@ describe('createBrowserDocumentsFileCapability', () => {
             }
 
             if (outcome === 'queued-abort' || outcome === 'writing-abort') {
-                await expect(publishing).rejects.toMatchObject({name: 'AbortError'});
+                await expect(publishing).rejects.toMatchObject({ name: 'AbortError' });
                 expect(physical).toEqual(sentinel);
                 expect(downloads).toEqual([]);
             } else {
@@ -1037,7 +1037,7 @@ describe('createBrowserDocumentsFileCapability', () => {
                     expect(physical).toEqual(frontier);
                 }
                 await expect(store.read(saved!)).resolves.toEqual(frontier);
-                await expect(store.getSaveTarget(saved!)).resolves.toMatchObject({saveName: 'report-optimized.pdf'});
+                await expect(store.getSaveTarget(saved!)).resolves.toMatchObject({ saveName: 'report-optimized.pdf' });
             }
             // The finalized frontier is published as it is: no check, no second optimization.
             expect(qpdfRun).not.toHaveBeenCalled();
@@ -1056,7 +1056,7 @@ describe('createBrowserDocumentsFileCapability', () => {
             let pickerCalls = 0;
             const handle = createFileSystemFileHandle({
                 name: 'report-optimized.pdf',
-                getFile: async () => new File([physical], 'report-optimized.pdf', {type: 'application/pdf'}),
+                getFile: async () => new File([physical], 'report-optimized.pdf', { type: 'application/pdf' }),
                 createWritable: async () =>
                     createFileSystemWritableFileStream({
                         write: async (chunk) => {
@@ -1064,7 +1064,7 @@ describe('createBrowserDocumentsFileCapability', () => {
                         },
                     }),
             });
-            const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
+            const { capability, browserDocumentStore: store } = await loadBrowserDocumentsFileCapability({
                 windowOverrides: {
                     showSaveFilePicker: async () => {
                         pickerCalls += 1;
@@ -1075,27 +1075,27 @@ describe('createBrowserDocumentsFileCapability', () => {
                     },
                 },
             });
-            const {onPdfOptimizeProgress} = (await import('@app/platform/browser-api/documentsMenuCapability'))
+            const { onPdfOptimizeProgress } = (await import('@app/platform/browser-api/documentsMenuCapability'))
                 .browserDocumentsMenuCapability;
             const phases: string[] = [];
             onPdfOptimizeProgress((progress) => phases.push(`${progress.phase}:${progress.percent}`));
             const source = await store.createStoredDocument('report.pdf', original, PDF_SOURCE_OPTIONS);
             const working = await store.cloneAsWorkingCopy(source);
             const pageOps: string[] = [];
-            browserAnnotationParseMock.run.mockImplementation(async (type: string, payload: {instructions?: unknown}) => {
+            browserAnnotationParseMock.run.mockImplementation(async (type: string, payload: { instructions?: unknown }) => {
                 pageOps.push(type);
                 if (type === 'readPageSizes') {
-                    return {pageCount: 1, pages: []};
+                    return { pageCount: 1, pages: [] };
                 }
                 if (type === 'recompressImages') {
-                    expect(payload.instructions).toEqual({losslessOnly: true, maxByteRatio: 1, stripThumbnails: false});
+                    expect(payload.instructions).toEqual({ losslessOnly: true, maxByteRatio: 1, stripThumbnails: false });
                     // A store without files: the worker returns the revision it appended, none here.
                     return {
                         status: 'written',
                         length: 0,
                         data: new Uint8Array(),
                         pageCount: 1,
-                        report: {format: 'evb-pdf-recompress-images', images: [], pages: []},
+                        report: { format: 'evb-pdf-recompress-images', images: [], pages: [] },
                     };
                 }
                 return {
@@ -1109,7 +1109,7 @@ describe('createBrowserDocumentsFileCapability', () => {
             let checks = 0;
             qpdfRun.mockImplementation(async (command, _input, _options, optimize) => {
                 if (command === 'optimize-rewrite') {
-                    expect(optimize).toEqual({compressStreams: true, linearize: false});
+                    expect(optimize).toEqual({ compressStreams: true, linearize: false });
                     return {
                         exitCode: 0,
                         stdout: '',
@@ -1134,12 +1134,12 @@ describe('createBrowserDocumentsFileCapability', () => {
                 expect(prepared).toBeNull();
                 expect(qpdfRun).not.toHaveBeenCalled();
             } else if (outcome === 'signed') {
-                await expect(prepared!(working, {preset: 'lossless'}, undefined, await getRevisionOptions(store, working))).rejects.toThrow(
-                    'does not rewrite a signed PDF',
-                );
+                await expect(
+                    prepared!(working, { preset: 'lossless' }, undefined, await getRevisionOptions(store, working)),
+                ).rejects.toThrow('does not rewrite a signed PDF');
                 expect(qpdfRun).not.toHaveBeenCalled();
             } else {
-                const result = await prepared!(working, {preset: 'lossless'}, undefined, await getRevisionOptions(store, working));
+                const result = await prepared!(working, { preset: 'lossless' }, undefined, await getRevisionOptions(store, working));
                 expect(result).toMatchObject({
                     outcome,
                     preset: 'lossless',
@@ -1175,7 +1175,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         let modifiedAt = 1_000;
         const handle = createFileSystemFileHandle({
             name: 'snapshot.pdf',
-            getFile: async () => new File([physicalBytes], 'snapshot.pdf', {lastModified: modifiedAt}),
+            getFile: async () => new File([physicalBytes], 'snapshot.pdf', { lastModified: modifiedAt }),
             createWritable: async () =>
                 createFileSystemWritableFileStream({
                     write: async (chunk) => {
@@ -1183,7 +1183,7 @@ describe('createBrowserDocumentsFileCapability', () => {
                     },
                 }),
         });
-        const {capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability();
+        const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability();
         const sourceRef = await browserDocumentStore.createStoredDocument('snapshot.pdf', physicalBytes, {
             ...PDF_SOURCE_OPTIONS,
             saveHandle: handle,
@@ -1230,7 +1230,7 @@ describe('createBrowserDocumentsFileCapability', () => {
             ),
             createWritable,
         });
-        const {capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability();
+        const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability();
         const sourceRef = await browserDocumentStore.createStoredDocument('shared.pdf', Uint8Array.of(37, 80, 68, 70), {
             ...PDF_SOURCE_OPTIONS,
             saveHandle: handle,
@@ -1261,7 +1261,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         // Whichever save publishes first writes the file; the other finds it changed and offers Save As.
         const results = await Promise.all([firstSave, secondSave]);
         expect(results.map((result) => result.ok).sort()).toEqual([false, true]);
-        expect(results.find((result) => !result.ok)).toMatchObject({reason: 'original-changed'});
+        expect(results.find((result) => !result.ok)).toMatchObject({ reason: 'original-changed' });
         expect(createWritable).toHaveBeenCalledOnce();
     });
 
@@ -1271,7 +1271,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         let saveAsWrittenBytes: Uint8Array<ArrayBuffer> | null = null;
         const saveAsHandle = createFileSystemFileHandle({
             name: 'save-as.pdf',
-            getFile: vi.fn(async () => new File([saveAsWrittenBytes ?? new Uint8Array()], 'save-as.pdf', {type: 'application/pdf'})),
+            getFile: vi.fn(async () => new File([saveAsWrittenBytes ?? new Uint8Array()], 'save-as.pdf', { type: 'application/pdf' })),
             createWritable: vi.fn(async () =>
                 createFileSystemWritableFileStream({
                     write: vi.fn(async (chunk: FileSystemWriteChunkType) => {
@@ -1302,8 +1302,8 @@ describe('createBrowserDocumentsFileCapability', () => {
             ),
             createWritable: originalCreateWritable,
         });
-        const {capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability({
-            windowOverrides: {showSaveFilePicker: vi.fn(async () => saveAsHandle)},
+        const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability({
+            windowOverrides: { showSaveFilePicker: vi.fn(async () => saveAsHandle) },
         });
         const sourceRef = await browserDocumentStore.createStoredDocument('original.pdf', originalBytes, {
             ...PDF_SOURCE_OPTIONS,
@@ -1319,7 +1319,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         releaseSaveAsWrite.resolve(undefined);
 
         await expect(saveAsPromise).resolves.not.toBeNull();
-        await expect(regularSavePromise).resolves.toMatchObject({ok: true});
+        await expect(regularSavePromise).resolves.toMatchObject({ ok: true });
         // The working copy still holds the file's bytes, so its Save has nothing to write.
         expect(originalWrittenBytes).toBeNull();
         expect(saveAsWrittenBytes).toEqual(originalBytes);
@@ -1332,7 +1332,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         let written: Uint8Array<ArrayBuffer> | null = null;
         const handle = createFileSystemFileHandle({
             name: 'large.pdf',
-            getFile: vi.fn(async () => new File([written ?? new Uint8Array()], 'large.pdf', {type: 'application/pdf'})),
+            getFile: vi.fn(async () => new File([written ?? new Uint8Array()], 'large.pdf', { type: 'application/pdf' })),
             createWritable: vi.fn(async () =>
                 createFileSystemWritableFileStream({
                     write: vi.fn(async (chunk: FileSystemWriteChunkType) => {
@@ -1341,8 +1341,8 @@ describe('createBrowserDocumentsFileCapability', () => {
                 }),
             ),
         });
-        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
-            windowOverrides: {showSaveFilePicker: vi.fn(async () => handle)},
+        const { capability, browserDocumentStore: store } = await loadBrowserDocumentsFileCapability({
+            windowOverrides: { showSaveFilePicker: vi.fn(async () => handle) },
         });
         const revisionA = new TextEncoder().encode('%PDF-1.7 revision A');
         const revisionB = new TextEncoder().encode('%PDF-1.7 revision B');
@@ -1361,17 +1361,17 @@ describe('createBrowserDocumentsFileCapability', () => {
         const readableRevision = store.readableRevision.bind(store);
         vi.spyOn(store, 'readableRevision').mockImplementationOnce(async (ref, expected) => {
             const revision = await readableRevision(ref, expected);
-            await store.write(working, revisionB, {expectedDocumentRevisionToken: tokenA});
+            await store.write(working, revisionB, { expectedDocumentRevisionToken: tokenA });
             return revision;
         });
         let checked: Uint8Array | null = null;
-        browserAnnotationParseMock.run.mockImplementationOnce(async (type: string, payload: {source: Blob; query: {kind: string}}) => {
+        browserAnnotationParseMock.run.mockImplementationOnce(async (type: string, payload: { source: Blob; query: { kind: string } }) => {
             expect(type).toBe('readViewerData');
-            expect(payload.query).toEqual({kind: 'document'});
+            expect(payload.query).toEqual({ kind: 'document' });
             checked = new Uint8Array(await payload.source.slice(0, revisionA.byteLength).arrayBuffer());
-            const {token} = await store.getDocumentRevision(working);
+            const { token } = await store.getDocumentRevision(working);
             await store.restoreRevision(working, tokenA, token);
-            return {kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false};
+            return { kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false };
         });
 
         await expect(capability.savePdfAs(working, undefined, revisionOptions)).resolves.not.toBeNull();
@@ -1396,7 +1396,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         const saveAsHandle = {
             kind: 'file',
             name: 'saved-copy.pdf',
-            getFile: vi.fn(async () => new File([written ?? new Uint8Array()], 'saved-copy.pdf', {type: 'application/pdf'})),
+            getFile: vi.fn(async () => new File([written ?? new Uint8Array()], 'saved-copy.pdf', { type: 'application/pdf' })),
             createWritable: vi.fn(async () => ({
                 write: async (chunk: Uint8Array) => {
                     written = new Uint8Array(chunk);
@@ -1405,8 +1405,8 @@ describe('createBrowserDocumentsFileCapability', () => {
                 abort: async () => {},
             })),
         } as unknown as FileSystemFileHandle;
-        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
-            windowOverrides: {showSaveFilePicker: vi.fn(async () => saveAsHandle)},
+        const { capability, browserDocumentStore: store } = await loadBrowserDocumentsFileCapability({
+            windowOverrides: { showSaveFilePicker: vi.fn(async () => saveAsHandle) },
         });
 
         // Case A: concurrent stageAppend materializes changed picked file B as :1:s before Save As publishes.
@@ -1431,12 +1431,12 @@ describe('createBrowserDocumentsFileCapability', () => {
                     await file.writeAt(base, tail);
                     return base + tail.byteLength;
                 },
-                {allowForeignBase: true},
+                { allowForeignBase: true },
             );
             return revision;
         });
 
-        await expect(capability.savePdfAs(workingA, undefined, revOptsA)).rejects.toMatchObject({code: 'STALE_REVISION'});
+        await expect(capability.savePdfAs(workingA, undefined, revOptsA)).rejects.toMatchObject({ code: 'STALE_REVISION' });
         expect(written).toBeNull();
 
         // Case B: release + reopen exposes changed picked file B with the same token before Save As publishes.
@@ -1462,7 +1462,7 @@ describe('createBrowserDocumentsFileCapability', () => {
             return revision;
         });
 
-        await expect(capability.savePdfAs(workingB, undefined, revOptsB)).rejects.toMatchObject({code: 'STALE_REVISION'});
+        await expect(capability.savePdfAs(workingB, undefined, revOptsB)).rejects.toMatchObject({ code: 'STALE_REVISION' });
         expect(written).toBeNull();
     });
 
@@ -1472,8 +1472,8 @@ describe('createBrowserDocumentsFileCapability', () => {
             getFile: async () => new File(['sentinel bytes'], 'report.txt'),
         });
         const writer = vi.spyOn(handle, 'createWritable');
-        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
-            windowOverrides: {showSaveFilePicker: async () => handle},
+        const { capability, browserDocumentStore: store } = await loadBrowserDocumentsFileCapability({
+            windowOverrides: { showSaveFilePicker: async () => handle },
         });
         const source = await store.createStoredDocument('source.pdf', await createPdfBytes(), PDF_SOURCE_OPTIONS);
         const working = await store.cloneAsWorkingCopy(source);
@@ -1495,7 +1495,7 @@ describe('createBrowserDocumentsFileCapability', () => {
             let physical = new Uint8Array();
             const handle = createFileSystemFileHandle({
                 name: 'damaged.pdf',
-                getFile: async () => new File([physical], 'damaged.pdf', {type: 'application/pdf'}),
+                getFile: async () => new File([physical], 'damaged.pdf', { type: 'application/pdf' }),
                 createWritable: async () =>
                     createFileSystemWritableFileStream({
                         write: async (chunk) => {
@@ -1503,8 +1503,8 @@ describe('createBrowserDocumentsFileCapability', () => {
                         },
                     }),
             });
-            const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
-                windowOverrides: {showSaveFilePicker: async () => handle},
+            const { capability, browserDocumentStore: store } = await loadBrowserDocumentsFileCapability({
+                windowOverrides: { showSaveFilePicker: async () => handle },
             });
             const working = await store.cloneAsWorkingCopy(await store.createStoredDocument('damaged.pdf', damaged, PDF_SOURCE_OPTIONS));
             qpdfRun.mockImplementation(async (command: string, input: Uint8Array) => ({
@@ -1541,7 +1541,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         let savedAsBytes: Uint8Array<ArrayBuffer> | null = null;
         const saveAsHandle = createFileSystemFileHandle({
             name: 'rescued-copy.pdf',
-            getFile: async () => new File([savedAsBytes ?? new Uint8Array()], 'rescued-copy.pdf', {type: 'application/pdf'}),
+            getFile: async () => new File([savedAsBytes ?? new Uint8Array()], 'rescued-copy.pdf', { type: 'application/pdf' }),
             createWritable: async () =>
                 createFileSystemWritableFileStream({
                     write: async (chunk) => {
@@ -1554,8 +1554,8 @@ describe('createBrowserDocumentsFileCapability', () => {
                     },
                 }),
         });
-        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
-            windowOverrides: {showSaveFilePicker: async () => saveAsHandle},
+        const { capability, browserDocumentStore: store } = await loadBrowserDocumentsFileCapability({
+            windowOverrides: { showSaveFilePicker: async () => saveAsHandle },
         });
         const source = await store.registerFile(
             new File([physical], 'annotation-flush.pdf', {
@@ -1585,7 +1585,7 @@ describe('createBrowserDocumentsFileCapability', () => {
             capability.replaceWorkingCopyFromStagedPdfNativeMutation!(working, flushed.stagedOutput!, {
                 expectedDocumentRevisionToken: initialRevision.token,
             }),
-        ).rejects.toMatchObject({code: 'STALE_REVISION'});
+        ).rejects.toMatchObject({ code: 'STALE_REVISION' });
         // Uncommitted append was discarded; working copy did not advance to r2.
         expect(entry.doc?.state().current?.id).toBe(1);
         expect(entry.doc?.state().current?.foreign).toBe('staged');
@@ -1597,8 +1597,8 @@ describe('createBrowserDocumentsFileCapability', () => {
         expect(rescued.applied).toBe(true);
         const savedRef = await capability.savePdfAs(
             working,
-            {stagedOutput: rescued.stagedOutput!},
-            {expectedDocumentRevisionToken: initialRevision.token},
+            { stagedOutput: rescued.stagedOutput! },
+            { expectedDocumentRevisionToken: initialRevision.token },
         );
         expect(savedRef).not.toBeNull();
         expect(savedAsBytes).not.toBeNull();
@@ -1670,7 +1670,7 @@ describe('createBrowserDocumentsFileCapability', () => {
                 },
             });
         const openHandle = makeHandle();
-        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
+        const { capability, browserDocumentStore: store } = await loadBrowserDocumentsFileCapability({
             windowOverrides: {
                 showSaveFilePicker: vi.fn(async () => {
                     generation += 1;
@@ -1744,7 +1744,7 @@ describe('createBrowserDocumentsFileCapability', () => {
             });
         const openHandle = makeHandle();
         const externalReplacement = await createPdfBytes([500, 700]);
-        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
+        const { capability, browserDocumentStore: store } = await loadBrowserDocumentsFileCapability({
             windowOverrides: {
                 showSaveFilePicker: vi.fn(async () => {
                     // Another program replaced PDF A with PDF B on disk while the Save As picker was open.
@@ -1781,11 +1781,11 @@ describe('createBrowserDocumentsFileCapability', () => {
             createFileSystemFileHandle({
                 name: 'lock-raced.pdf',
                 isSameEntry: async (other) => other.name === 'lock-raced.pdf',
-                getFile: async () => new File([physical], 'lock-raced.pdf', {type: 'application/pdf', lastModified: fileModifiedAt}),
+                getFile: async () => new File([physical], 'lock-raced.pdf', { type: 'application/pdf', lastModified: fileModifiedAt }),
                 createWritable,
             });
         const openHandle = makeHandle();
-        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
+        const { capability, browserDocumentStore: store } = await loadBrowserDocumentsFileCapability({
             windowOverrides: {
                 showSaveFilePicker: vi.fn(async () => makeHandle()),
             },
@@ -1804,7 +1804,7 @@ describe('createBrowserDocumentsFileCapability', () => {
             }
             return request(name, ...rest);
         }) as typeof locks.request;
-        vi.stubGlobal('navigator', {locks});
+        vi.stubGlobal('navigator', { locks });
         locks.holdElsewhere('evb-viewer:browser-publish');
 
         const saveAs = capability.savePdfAs(working, undefined, await getRevisionOptions(store, working));
@@ -1824,7 +1824,7 @@ describe('createBrowserDocumentsFileCapability', () => {
         let writtenBytes: Uint8Array<ArrayBuffer> | null = null;
         const pickedHandle = createFileSystemFileHandle({
             name: 'adopted-output.pdf',
-            getFile: async () => new File([writtenBytes ?? new Uint8Array()], 'adopted-output.pdf', {type: 'application/pdf'}),
+            getFile: async () => new File([writtenBytes ?? new Uint8Array()], 'adopted-output.pdf', { type: 'application/pdf' }),
             createWritable: async () =>
                 createFileSystemWritableFileStream({
                     write: async (chunk) => {
@@ -1832,7 +1832,7 @@ describe('createBrowserDocumentsFileCapability', () => {
                     },
                 }),
         });
-        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
+        const { capability, browserDocumentStore: store } = await loadBrowserDocumentsFileCapability({
             windowOverrides: {
                 showSaveFilePicker: vi.fn(async () => pickedHandle),
             },
@@ -1859,11 +1859,11 @@ describe('createBrowserDocumentsFileCapability', () => {
 it.each(['save', 'save-as'] as const)(
     '#1609 reports a failed Recent write after successful %s without losing saved bytes',
     async (mode) => {
-        const {capability, browserDocumentStore: store} = await loadBrowserDocumentsFileCapability({
-            windowOverrides: {showSaveFilePicker: undefined},
+        const { capability, browserDocumentStore: store } = await loadBrowserDocumentsFileCapability({
+            windowOverrides: { showSaveFilePicker: undefined },
         });
-        const {BrowserLogger} = await import('@app/utils/browserLogger');
-        const {BROWSER_RECENT_FILES_STORAGE_KEY} = await import('@app/utils/browserRuntimePersistence');
+        const { BrowserLogger } = await import('@app/utils/browserLogger');
+        const { BROWSER_RECENT_FILES_STORAGE_KEY } = await import('@app/utils/browserRuntimePersistence');
         const warn = vi.spyOn(BrowserLogger, 'warn').mockImplementation(() => undefined);
         const error = vi.spyOn(BrowserLogger, 'error');
         onTestFinished(() => {
@@ -1887,7 +1887,7 @@ it.each(['save', 'save-as'] as const)(
                     return 'blob:recent-write';
                 },
             },
-            revokeObjectURL: {value: () => {}},
+            revokeObjectURL: { value: () => {} },
         });
         vi.stubGlobal('URL', DownloadURL);
         const storage = window.localStorage;
@@ -1915,7 +1915,7 @@ it.each(['save', 'save-as'] as const)(
 );
 
 it('reads exact native page sizes through the page-ops worker and enforces strict revision invariants', async () => {
-    const {capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability();
+    const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability();
     const workingRef = await browserDocumentStore.createStoredDocument('geometry-table.pdf', await createPdfBytes([612, 792]), {
         ...PDF_SOURCE_OPTIONS,
         kind: 'working',
@@ -1978,7 +1978,7 @@ it('reads exact native page sizes through the page-ops worker and enforces stric
     });
     expect(browserAnnotationParseMock.run).toHaveBeenCalledWith(
         'readPageSizes',
-        {source: expect.any(Blob)},
+        { source: expect.any(Blob) },
         {
             dedicated: true,
             requireWorker: true,
@@ -1996,7 +1996,7 @@ it('reads exact native page sizes through the page-ops worker and enforces stric
     // An edit + undo that restores the same revision token while readPageSizes is in flight
     // advances byteRevision and must be rejected as stale.
     browserAnnotationParseMock.run.mockImplementationOnce(async () => {
-        await browserDocumentStore.write(workingRef, await createPdfBytes([300, 400]), {expectedDocumentRevisionToken: revision.token});
+        await browserDocumentStore.write(workingRef, await createPdfBytes([300, 400]), { expectedDocumentRevisionToken: revision.token });
         const editedRev = await browserDocumentStore.getDocumentRevision(workingRef);
         await browserDocumentStore.restoreRevision(workingRef, revision.token, editedRev.token);
         return {
@@ -2039,31 +2039,31 @@ it('reads exact native page sizes through the page-ops worker and enforces stric
 });
 
 it('reads PDF page display lists through the page-ops worker with revision fencing and AbortSignal cancellation', async () => {
-    const {capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability();
+    const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability();
     const workingRef = await browserDocumentStore.createStoredDocument('display-list.pdf', await createPdfBytes([612, 792]), {
         ...PDF_SOURCE_OPTIONS,
         kind: 'working',
     });
     const revision = await browserDocumentStore.getDocumentRevision(workingRef);
     const sampleCommands = [
-        {op: 'save' as const},
-        {op: 'setStrokeColor' as const, rgb: [0, 128, 255] as [number, number, number]},
-        {op: 'paint' as const, path: {ops: [0, 1] as Array<0 | 1 | 2 | 3 | 4>, coords: [0, 0, 50, 50]}, stroke: true},
-        {op: 'restore' as const},
+        { op: 'save' as const },
+        { op: 'setStrokeColor' as const, rgb: [0, 128, 255] as [number, number, number] },
+        { op: 'paint' as const, path: { ops: [0, 1] as Array<0 | 1 | 2 | 3 | 4>, coords: [0, 0, 50, 50] }, stroke: true },
+        { op: 'restore' as const },
     ];
 
-    browserAnnotationParseMock.run.mockResolvedValueOnce({commands: sampleCommands}).mockResolvedValueOnce({commands: null});
+    browserAnnotationParseMock.run.mockResolvedValueOnce({ commands: sampleCommands }).mockResolvedValueOnce({ commands: null });
 
     await expect(
         capability.getPdfPageDisplayList(workingRef, {
             expectedDocumentRevisionToken: revision.token,
             pageNumber: 2,
         }),
-    ).resolves.toEqual({commands: sampleCommands});
+    ).resolves.toEqual({ commands: sampleCommands });
     expect(browserAnnotationParseMock.run).toHaveBeenCalledWith(
         'readPageDisplayList',
-        {source: expect.any(Blob), pageNumber: 2},
-        {requireWorker: true},
+        { source: expect.any(Blob), pageNumber: 2 },
+        { requireWorker: true },
     );
 
     await expect(
@@ -2071,7 +2071,7 @@ it('reads PDF page display lists through the page-ops worker with revision fenci
             expectedDocumentRevisionToken: revision.token,
             pageNumber: 3,
         }),
-    ).resolves.toEqual({commands: null});
+    ).resolves.toEqual({ commands: null });
 
     // Invalid options are rejected before calling the worker.
     browserAnnotationParseMock.run.mockClear();
@@ -2107,10 +2107,10 @@ it('reads PDF page display lists through the page-ops worker with revision fenci
     // An edit + undo that restores the same revision token while readPageDisplayList is in flight
     // advances byteRevision and must be rejected as stale.
     browserAnnotationParseMock.run.mockImplementationOnce(async () => {
-        await browserDocumentStore.write(workingRef, await createPdfBytes([300, 400]), {expectedDocumentRevisionToken: revision.token});
+        await browserDocumentStore.write(workingRef, await createPdfBytes([300, 400]), { expectedDocumentRevisionToken: revision.token });
         const editedRev = await browserDocumentStore.getDocumentRevision(workingRef);
         await browserDocumentStore.restoreRevision(workingRef, revision.token, editedRev.token);
-        return {commands: sampleCommands};
+        return { commands: sampleCommands };
     });
     await expect(
         capability.getPdfPageDisplayList(workingRef, {
@@ -2145,20 +2145,20 @@ it('reads PDF page display lists through the page-ops worker with revision fenci
             pageNumber: 1,
             signal: preAborted.signal,
         }),
-    ).rejects.toMatchObject({name: 'AbortError'});
+    ).rejects.toMatchObject({ name: 'AbortError' });
     expect(browserAnnotationParseMock.run).not.toHaveBeenCalled();
 
     // Active signals are forwarded to the worker request and abort in-flight reads.
     const inFlightController = new AbortController();
     const workerStarted = Promise.withResolvers<void>();
-    browserAnnotationParseMock.run.mockImplementationOnce((_type: string, _payload: unknown, options: {signal?: AbortSignal}) => {
-        expect(options).toEqual({requireWorker: true, signal: inFlightController.signal});
+    browserAnnotationParseMock.run.mockImplementationOnce((_type: string, _payload: unknown, options: { signal?: AbortSignal }) => {
+        expect(options).toEqual({ requireWorker: true, signal: inFlightController.signal });
         workerStarted.resolve();
         return new Promise((_resolve, reject) => {
             inFlightController.signal.addEventListener(
                 'abort',
                 () => reject(inFlightController.signal.reason instanceof Error ? inFlightController.signal.reason : new Error('aborted')),
-                {once: true},
+                { once: true },
             );
         });
     });
@@ -2169,11 +2169,11 @@ it('reads PDF page display lists through the page-ops worker with revision fenci
     });
     await workerStarted.promise;
     inFlightController.abort();
-    await expect(pending).rejects.toMatchObject({name: 'AbortError'});
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
 });
 
 it('decodes PDF page images through the page-ops worker with revision fencing and AbortSignal cancellation', async () => {
-    const {capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability();
+    const { capability, browserDocumentStore } = await loadBrowserDocumentsFileCapability();
     const workingRef = await browserDocumentStore.createStoredDocument('page-image.pdf', await createPdfBytes([612, 792]), {
         ...PDF_SOURCE_OPTIONS,
         kind: 'working',
@@ -2187,45 +2187,45 @@ it('decodes PDF page images through the page-ops worker with revision fencing an
     };
     const samplePixels = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]);
 
-    browserAnnotationParseMock.run.mockResolvedValueOnce({pixels: samplePixels}).mockResolvedValueOnce({pixels: null});
+    browserAnnotationParseMock.run.mockResolvedValueOnce({ pixels: samplePixels }).mockResolvedValueOnce({ pixels: null });
 
     await expect(
         capability.getPdfPageImage(workingRef, {
             expectedDocumentRevisionToken: revision.token,
             request: sampleRequest,
         }),
-    ).resolves.toEqual({pixels: samplePixels});
+    ).resolves.toEqual({ pixels: samplePixels });
     expect(browserAnnotationParseMock.run).toHaveBeenCalledWith(
         'decodePageImage',
-        {source: expect.any(Blob), request: sampleRequest},
-        {requireWorker: true},
+        { source: expect.any(Blob), request: sampleRequest },
+        { requireWorker: true },
     );
 
     await expect(
         capability.getPdfPageImage(workingRef, {
             expectedDocumentRevisionToken: revision.token,
-            request: {...sampleRequest, resource: 'Im1'},
+            request: { ...sampleRequest, resource: 'Im1' },
         }),
-    ).resolves.toEqual({pixels: null});
+    ).resolves.toEqual({ pixels: null });
 
     // Invalid options are rejected before calling the worker.
     browserAnnotationParseMock.run.mockClear();
     await expect(
         capability.getPdfPageImage(workingRef, {
             expectedDocumentRevisionToken: revision.token,
-            request: {...sampleRequest, pageNumber: 0},
+            request: { ...sampleRequest, pageNumber: 0 },
         }),
     ).rejects.toThrow();
     await expect(
         capability.getPdfPageImage(workingRef, {
             expectedDocumentRevisionToken: revision.token,
-            request: {...sampleRequest, resource: ''},
+            request: { ...sampleRequest, resource: '' },
         }),
     ).rejects.toThrow();
     await expect(
         capability.getPdfPageImage(workingRef, {
             expectedDocumentRevisionToken: revision.token,
-            request: {...sampleRequest, width: 8192, height: 4096},
+            request: { ...sampleRequest, width: 8192, height: 4096 },
         }),
     ).rejects.toThrow();
     await expect(
@@ -2248,10 +2248,10 @@ it('decodes PDF page images through the page-ops worker with revision fencing an
     // An edit + undo that restores the same revision token while decodePageImage is in flight
     // advances byteRevision and must be rejected as stale.
     browserAnnotationParseMock.run.mockImplementationOnce(async () => {
-        await browserDocumentStore.write(workingRef, await createPdfBytes([300, 400]), {expectedDocumentRevisionToken: revision.token});
+        await browserDocumentStore.write(workingRef, await createPdfBytes([300, 400]), { expectedDocumentRevisionToken: revision.token });
         const editedRev = await browserDocumentStore.getDocumentRevision(workingRef);
         await browserDocumentStore.restoreRevision(workingRef, revision.token, editedRev.token);
-        return {pixels: samplePixels};
+        return { pixels: samplePixels };
     });
     await expect(
         capability.getPdfPageImage(workingRef, {
@@ -2286,20 +2286,20 @@ it('decodes PDF page images through the page-ops worker with revision fencing an
             request: sampleRequest,
             signal: preAborted.signal,
         }),
-    ).rejects.toMatchObject({name: 'AbortError'});
+    ).rejects.toMatchObject({ name: 'AbortError' });
     expect(browserAnnotationParseMock.run).not.toHaveBeenCalled();
 
     // Active signals are forwarded to the worker request and abort in-flight reads.
     const inFlightController = new AbortController();
     const workerStarted = Promise.withResolvers<void>();
-    browserAnnotationParseMock.run.mockImplementationOnce((_type: string, _payload: unknown, options: {signal?: AbortSignal}) => {
-        expect(options).toEqual({requireWorker: true, signal: inFlightController.signal});
+    browserAnnotationParseMock.run.mockImplementationOnce((_type: string, _payload: unknown, options: { signal?: AbortSignal }) => {
+        expect(options).toEqual({ requireWorker: true, signal: inFlightController.signal });
         workerStarted.resolve();
         return new Promise((_resolve, reject) => {
             inFlightController.signal.addEventListener(
                 'abort',
                 () => reject(inFlightController.signal.reason instanceof Error ? inFlightController.signal.reason : new Error('aborted')),
-                {once: true},
+                { once: true },
             );
         });
     });
@@ -2310,5 +2310,5 @@ it('decodes PDF page images through the page-ops worker with revision fencing an
     });
     await workerStarted.promise;
     inFlightController.abort();
-    await expect(pending).rejects.toMatchObject({name: 'AbortError'});
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
 });

@@ -1,4 +1,4 @@
-import type {TImagePlacementResizeHandle} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementGeometry';
+import type { TImagePlacementResizeHandle } from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementGeometry';
 
 const IMAGE_PLACEMENT_CURSOR_SIZE_PX = 32;
 const IMAGE_PLACEMENT_CURSOR_HOTSPOT_PX = 16;

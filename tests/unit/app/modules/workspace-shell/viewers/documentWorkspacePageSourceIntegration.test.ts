@@ -2,10 +2,10 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, createApp, defineComponent, h, nextTick, provide, shallowRef} from 'vue';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {IDocumentPageSource} from '@app/modules/document-viewer/public';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, createApp, defineComponent, h, nextTick, provide, shallowRef } from 'vue';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/public';
 import {
     createDocumentOpenSurfaceSession,
     documentOpenSurfaceSessionKey,
@@ -15,7 +15,7 @@ import ScanCleanupThumbnailRail from '@app/modules/scan-cleanup/components/ScanC
 
 vi.mock('@app/modules/workspace-shell/viewers/workspaceViewerFeatureChunkLoaders', async () => {
     const vue = await import('vue');
-    const {documentViewerRuntimeKey} = await import('@app/modules/document-viewer/public');
+    const { documentViewerRuntimeKey } = await import('@app/modules/document-viewer/public');
     const createFeaturePackStub = (kind: string) =>
         vue.defineComponent({
             inheritAttrs: false,
@@ -43,8 +43,8 @@ vi.mock('@app/modules/workspace-shell/viewers/workspaceViewerFeatureChunkLoaders
         });
     return {
         workspaceViewerFeatureChunkLoaders: {
-            pdf: async () => ({PdfViewer: createFeaturePackStub('pdf')}),
-            'page-source': async () => ({default: createFeaturePackStub('page-source')}),
+            pdf: async () => ({ PdfViewer: createFeaturePackStub('pdf') }),
+            'page-source': async () => ({ default: createFeaturePackStub('page-source') }),
         },
     };
 });
@@ -60,7 +60,7 @@ vi.mock('@app/components/document-viewer/DocumentThumbnailList.vue', async () =>
                     default: null,
                 },
             },
-            setup(props, {attrs}) {
+            setup(props, { attrs }) {
                 return () =>
                     vue.h('div', {
                         ...attrs,
@@ -75,7 +75,7 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
         t: (key: string) => key,
-        locale: {value: 'en'},
+        locale: { value: 'en' },
     }),
 }));
 
@@ -105,7 +105,7 @@ function mountWorkspaceChain(openInitially: boolean, rendererKind: 'pdf' | 'page
     document.body.append(host);
     const cleanupOpen = shallowRef(openInitially);
     const isResizing = shallowRef(false);
-    const chassis = shallowRef<{getPageSource?: () => IDocumentPageSource | null} | null>(null);
+    const chassis = shallowRef<{ getPageSource?: () => IDocumentPageSource | null } | null>(null);
     // The workspace reads the source a feature pack binds to the chassis live.
     const pageSource = computed(() => chassis.value?.getPageSource?.() ?? null);
     const Root = defineComponent({
@@ -121,7 +121,7 @@ function mountWorkspaceChain(openInitially: boolean, rendererKind: 'pdf' | 'page
                         bindDelayMs: 25,
                         testSource: source,
                     }),
-                    h('span', {'data-workspace-source-ready': pageSource.value ? 'true' : 'false'}),
+                    h('span', { 'data-workspace-source-ready': pageSource.value ? 'true' : 'false' }),
                     cleanupOpen.value
                         ? h(ScanCleanupThumbnailRail, {
                               source: pageSource.value,
@@ -144,7 +144,7 @@ function mountWorkspaceChain(openInitially: boolean, rendererKind: 'pdf' | 'page
     const app = createApp(Root);
     const passthrough = defineComponent({
         setup:
-            (_props, {slots}) =>
+            (_props, { slots }) =>
             () =>
                 h('span', slots.default?.()),
     });

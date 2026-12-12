@@ -50,7 +50,7 @@ const LOCAL_ONLY_DIRECTORIES = [
     },
 ];
 
-export const LOCAL_ONLY_DIRECTORY_NAMES = LOCAL_ONLY_DIRECTORIES.map(({name}) => name);
+export const LOCAL_ONLY_DIRECTORY_NAMES = LOCAL_ONLY_DIRECTORIES.map(({ name }) => name);
 
 // Harnesses read the canonical upper-case name, but contributors and editors
 // write `agents.md`, `Claude.Md`, or `AGENTS.MD` just as readily, and a
@@ -149,7 +149,7 @@ export function describeForbiddenArtifactPath(filePath) {
     }
 
     const directorySegments = segments.slice(0, -1);
-    const directory = LOCAL_ONLY_DIRECTORIES.find(({name}) => directorySegments.includes(name));
+    const directory = LOCAL_ONLY_DIRECTORIES.find(({ name }) => directorySegments.includes(name));
     if (directory) {
         return `${directory.kind} ${directory.name}/ at ${filePath}`;
     }

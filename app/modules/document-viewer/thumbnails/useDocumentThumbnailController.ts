@@ -1,5 +1,5 @@
-import type {Ref} from 'vue';
-import type {IDocumentPageSource, IDocumentRenderLease} from '@app/modules/document-viewer/source/documentPageSource';
+import type { Ref } from 'vue';
+import type { IDocumentPageSource, IDocumentRenderLease } from '@app/modules/document-viewer/source/documentPageSource';
 import {
     DEFAULT_DOCUMENT_THUMBNAIL_ITEM_CHROME_HEIGHT,
     DocumentThumbnailLayout,
@@ -13,10 +13,10 @@ import {
     resolveThumbnailRasterWidth,
     resolveThumbnailRenderWidthFromStyles,
 } from '@app/modules/document-viewer/thumbnails/documentThumbnailRenderMetrics';
-import {useEventListener, useResizeObserver} from '@vueuse/core';
-import {getHostCapability} from '@app/utils/getHostCapability';
-import {getPerformanceProfile} from '@app/utils/performanceProfile';
-import {resolveDocumentWheelInteraction} from '@app/modules/document-viewer/input/documentWheelInteraction';
+import { useEventListener, useResizeObserver } from '@vueuse/core';
+import { getHostCapability } from '@app/utils/getHostCapability';
+import { getPerformanceProfile } from '@app/utils/performanceProfile';
+import { resolveDocumentWheelInteraction } from '@app/modules/document-viewer/input/documentWheelInteraction';
 import {
     createDocumentViewportWritePort,
     observeDocumentViewportWheelInteraction,
@@ -62,7 +62,7 @@ interface IDocumentThumbnailScrollAnchor {
 
 /** Where a placement puts the rail: a semantic anchor, a page to reveal, or an offset in a segment. */
 type TDocumentThumbnailPlacementTarget =
-    {anchor: IDocumentThumbnailScrollAnchor} | {revealPage: number} | {segmentIndex: number; top: number};
+    { anchor: IDocumentThumbnailScrollAnchor } | { revealPage: number } | { segmentIndex: number; top: number };
 
 export interface IDocumentThumbnailPlacement {
     /** The rail's scrollTop read back after the write. */
@@ -112,7 +112,7 @@ function prepareSurface(lease: IDocumentRenderLease, signal: AbortSignal) {
     }
     return new Promise<void>((resolve, reject) => {
         const abort = () => reject(signal.reason);
-        signal.addEventListener('abort', abort, {once: true});
+        signal.addEventListener('abort', abort, { once: true });
         image.onload = () => {
             signal.removeEventListener('abort', abort);
             resolve();
@@ -235,8 +235,8 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
                 element,
                 rect: element.getBoundingClientRect(),
             }))
-            .filter(({rect}) => Math.min(rect.bottom, rootRect.bottom) - Math.max(rect.top, rootRect.top) > 0);
-        const measured = items.find(({rect}) => rect.top <= centerY && rect.bottom >= centerY) ?? items[0];
+            .filter(({ rect }) => Math.min(rect.bottom, rootRect.bottom) - Math.max(rect.top, rootRect.top) > 0);
+        const measured = items.find(({ rect }) => rect.top <= centerY && rect.bottom >= centerY) ?? items[0];
         const page = Number(measured?.element.dataset.thumbnailPage);
         if (!measured || !Number.isSafeInteger(page) || page < 1) {
             return null;
@@ -511,7 +511,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         });
         layoutRevision.value += 1;
         if (keepAnchor && anchor) {
-            void place({anchor}, 'thumbnail-geometry');
+            void place({ anchor }, 'thumbnail-geometry');
         }
     }
 
@@ -713,13 +713,13 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         return Date.now() - lastManualInteractionAtMs < DOCUMENT_THUMBNAIL_AUTO_FOLLOW_COOLDOWN_MS;
     }
 
-    function revealPage(pageNumber: number, optionsOverride: {force?: boolean} = {}) {
+    function revealPage(pageNumber: number, optionsOverride: { force?: boolean } = {}) {
         const source = options.source.value;
         const root = options.scrollRoot.value;
         if (!source || !root || !options.isActive.value || root.clientHeight <= 0 || (!optionsOverride.force && isAutoFollowSuppressed())) {
             return Promise.resolve(null);
         }
-        return place({revealPage: Math.min(source.pageCount, Math.max(1, pageNumber))}, 'thumbnail-reveal');
+        return place({ revealPage: Math.min(source.pageCount, Math.max(1, pageNumber)) }, 'thumbnail-reveal');
     }
 
     /** Drag auto-scroll: the drag owner decides the offset, the rail's port writes it. */
@@ -773,7 +773,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
                 bounds.top < viewport.scrollTop + viewport.clientHeight;
             updateLayoutGeometry(cssWidth.value, itemChromeHeight.value, aspectRatio, !followPage);
             if (followPage) {
-                void revealPage(page, {force: true});
+                void revealPage(page, { force: true });
             }
         });
     }
@@ -891,7 +891,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             measureViewport();
             scheduleRefresh();
         },
-        {flush: 'post'},
+        { flush: 'post' },
     );
 
     watch(
@@ -934,7 +934,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
                 }
                 const nextRow = (row: number) => nextRowBySourcePage.get(previousPageAt(row)) ?? null;
                 const anchorRow = lastKnownAnchor ? nextRow(lastKnownAnchor.page) : null;
-                keptAnchor = lastKnownAnchor && anchorRow !== null ? {page: anchorRow, ratio: lastKnownAnchor.ratio} : null;
+                keptAnchor = lastKnownAnchor && anchorRow !== null ? { page: anchorRow, ratio: lastKnownAnchor.ratio } : null;
                 scheduler.rebind(nextRow);
             } else {
                 scheduler.reset();
@@ -954,11 +954,11 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             layoutRevision.value += 1;
             await nextTick();
             measureViewport();
-            await (keptAnchor ? place({anchor: keptAnchor}, 'thumbnail-source') : revealPage(options.currentPage.value, {force: true}));
+            await (keptAnchor ? place({ anchor: keptAnchor }, 'thumbnail-source') : revealPage(options.currentPage.value, { force: true }));
             readCurrentAnchor();
             scheduleRefresh();
         },
-        {immediate: true},
+        { immediate: true },
     );
     // A changed page revision replaces its pixels without changing row geometry.
     // While the rail is hidden, release stale pages immediately so returning to
@@ -1009,7 +1009,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         }
         await nextTick();
         measureViewport();
-        await revealPage(options.currentPage.value, {force: true});
+        await revealPage(options.currentPage.value, { force: true });
         readCurrentAnchor();
         viewportRevision.value += 1;
         scheduleRefresh();
@@ -1028,9 +1028,9 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
                 scheduleRefresh();
                 return;
             }
-            void place({anchor: lastKnownAnchor}, 'thumbnail-resize').then(scheduleRefresh);
+            void place({ anchor: lastKnownAnchor }, 'thumbnail-resize').then(scheduleRefresh);
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     watch(
         options.scrollRoot,
@@ -1044,11 +1044,11 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
                     if (pendingAnchor && !options.isResizing.value) {
                         lastKnownAnchor = pendingAnchor;
                     }
-                    return lastKnownAnchor ? place({anchor: lastKnownAnchor}, 'thumbnail-relocation') : Promise.resolve(null);
+                    return lastKnownAnchor ? place({ anchor: lastKnownAnchor }, 'thumbnail-relocation') : Promise.resolve(null);
                 });
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
 
     useEventListener(window, 'resize', scheduleRefresh);
@@ -1059,14 +1059,14 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         const wasVisible = isVisible.value;
         measureViewport();
         if (!wasVisible && isVisible.value && options.isActive.value) {
-            void revealPage(options.currentPage.value, {force: true});
+            void revealPage(options.currentPage.value, { force: true });
         }
         scheduleRefresh();
     });
     onMounted(() => {
         mounted = true;
         measureViewport();
-        void revealPage(options.currentPage.value, {force: true});
+        void revealPage(options.currentPage.value, { force: true });
         scheduleRefresh();
     });
     watch(
@@ -1103,7 +1103,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         rasterWidth: computed(() => resolveThumbnailRasterWidth(cssWidth.value * outputScale.value)),
         renderErrors: renderErrors as ReadonlySet<number>,
         retryRender,
-        revealPage: (pageNumber: number) => revealPage(pageNumber, {force: true}),
+        revealPage: (pageNumber: number) => revealPage(pageNumber, { force: true }),
         scheduleRefresh,
         scrollToRequestedOffset,
         states,

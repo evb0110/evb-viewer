@@ -1,14 +1,14 @@
-import {describe, expect, it} from 'vitest';
-import {normalizeCanaryPercent, selectReleaseForRollout} from '@releaseSelection';
+import { describe, expect, it } from 'vitest';
+import { normalizeCanaryPercent, selectReleaseForRollout } from '@releaseSelection';
 
-const releases = [{tag_name: 'v3.0.0'}, {tag_name: 'v2.0.0'}, {tag_name: 'v1.0.0'}];
+const releases = [{ tag_name: 'v3.0.0' }, { tag_name: 'v2.0.0' }, { tag_name: 'v1.0.0' }];
 
 describe('release rollout policy', () => {
     it('clamps configured percentages and keeps cohorts at the cutoff on stable', () => {
         const rollout = (canaryPercent: number, cohort: string) =>
             selectReleaseForRollout(
                 releases,
-                {canaryPercent, canaryTag: 'v3.0.0', stableTags: ['v2.0.0'], withdrawnTags: new Set()},
+                { canaryPercent, canaryTag: 'v3.0.0', stableTags: ['v2.0.0'], withdrawnTags: new Set() },
                 cohort,
             )?.tag_name;
 

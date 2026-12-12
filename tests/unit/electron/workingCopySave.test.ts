@@ -1,9 +1,9 @@
-import {randomUUID} from 'node:crypto';
-import {copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IPdfValidationResult} from '@contracts/pdfConformance';
+import { randomUUID } from 'node:crypto';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IPdfValidationResult } from '@contracts/pdfConformance';
 
 const loggerMock = vi.hoisted(() => ({
     warn: vi.fn(),
@@ -20,10 +20,10 @@ const VALID_PDF: IPdfValidationResult = {
 };
 
 vi.mock('electron', () => ({
-    app: {getPath: vi.fn(() => tempRoot)},
-    webContents: {fromId: vi.fn(() => undefined)},
+    app: { getPath: vi.fn(() => tempRoot) },
+    webContents: { fromId: vi.fn(() => undefined) },
 }));
-vi.mock('@electron/utils/createLogger', () => ({createLogger: () => loggerMock}));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => loggerMock }));
 vi.mock('@electron/features/documents/main/pdfConformance', () => ({
     validatePdfFile: vi.fn(async () => VALID_PDF),
     validatePdfFileForSave: vi.fn(async () => VALID_PDF),
@@ -40,7 +40,7 @@ vi.mock('@electron/pdf/pdfAppendBase', () => ({
         await copyFile(sourcePath, outputPath);
     }),
     normalizePdfAppendBase: vi.fn(async () => undefined),
-    probePdfAppendAdmission: vi.fn(async () => ({verdict: 'appendable', reason: null})),
+    probePdfAppendAdmission: vi.fn(async () => ({ verdict: 'appendable', reason: null })),
 }));
 vi.mock('@electron/recentFiles', () => ({
     addRecentFile: vi.fn(async () => undefined),
@@ -53,11 +53,11 @@ vi.mock('@electron/file-access/openPathCapabilities', () => ({
 }));
 
 const store = await import('@electron/file-access/documentStore');
-const {handleFileSaveStructured} = await import('@electron/features/documents/main/workingCopySave');
-const {saveDocxAs, savePdfAs} = await import('@electron/features/documents/main/documentSave.service');
-const {addRecentFile} = await import('@electron/recentFiles');
-const {getAppTempDirPath} = await import('@electron/utils/appTempDir');
-const {resetPathValidatorCachesForTests} = await import('@electron/utils/pathValidator');
+const { handleFileSaveStructured } = await import('@electron/features/documents/main/workingCopySave');
+const { saveDocxAs, savePdfAs } = await import('@electron/features/documents/main/documentSave.service');
+const { addRecentFile } = await import('@electron/recentFiles');
+const { getAppTempDirPath } = await import('@electron/utils/appTempDir');
+const { resetPathValidatorCachesForTests } = await import('@electron/utils/pathValidator');
 
 const ORIGINAL = new TextEncoder().encode('%PDF-1.7\noriginal bytes\n%%EOF\n');
 const EDITED = new TextEncoder().encode('%PDF-1.7\nedited bytes\n%%EOF\n');
@@ -69,7 +69,7 @@ beforeEach(async () => {
     vi.clearAllMocks();
     tempRoot = await mkdtemp(join(tmpdir(), 'evb-working-copy-save-'));
     testStoreRoot = join(getAppTempDirPath(), `working-copy-save-${randomUUID()}`);
-    await mkdir(testStoreRoot, {recursive: true});
+    await mkdir(testStoreRoot, { recursive: true });
     resetPathValidatorCachesForTests();
     await store.setDocumentStoreRootForTests(testStoreRoot);
 });
@@ -78,18 +78,18 @@ afterEach(async () => {
     vi.restoreAllMocks();
     await store.setDocumentStoreRootForTests(null);
     resetPathValidatorCachesForTests();
-    await rm(testStoreRoot, {recursive: true, force: true});
-    await rm(tempRoot, {recursive: true, force: true});
+    await rm(testStoreRoot, { recursive: true, force: true });
+    await rm(tempRoot, { recursive: true, force: true });
 });
 
 describe('workingCopySave publication facts', () => {
     it('preserves externalWriteCommitted=true, pendingPublish, and refresh-failed warning when final manifest acknowledgement fails', async () => {
         const pdfPath = join(tempRoot, 'paper.pdf');
         await writeFile(pdfPath, ORIGINAL);
-        const entry = await store.openDocumentFromFile(pdfPath, {ownerWebContentsId: 42});
+        const entry = await store.openDocumentFromFile(pdfPath, { ownerWebContentsId: 42 });
         const editedPath = join(tempRoot, 'edited.pdf');
         await writeFile(editedPath, EDITED);
-        await store.commitDocumentMutation(entry, store.documentRevisionToken(entry), {kind: 'rewrite', source: editedPath}, 'write');
+        await store.commitDocumentMutation(entry, store.documentRevisionToken(entry), { kind: 'rewrite', source: editedPath }, 'write');
 
         const docStore = store.getDocumentStore();
         const realWriteAtomic = docStore.port.writeAtomic.bind(docStore.port);
@@ -97,7 +97,7 @@ describe('workingCopySave publication facts', () => {
         let injectedAckFailure = false;
         vi.spyOn(docStore.port, 'writeAtomic').mockImplementation(async (target, bytes) => {
             if (target.endsWith('manifest.json')) {
-                const parsed = JSON.parse(new TextDecoder().decode(bytes)) as {pendingPublish?: {witness?: string}};
+                const parsed = JSON.parse(new TextDecoder().decode(bytes)) as { pendingPublish?: { witness?: string } };
                 if (parsed.pendingPublish?.witness !== undefined) {
                     sawStagedPendingPublish = true;
                 } else if (sawStagedPendingPublish && !injectedAckFailure) {
@@ -108,7 +108,7 @@ describe('workingCopySave publication facts', () => {
             return realWriteAtomic(target, bytes);
         });
 
-        const result = await handleFileSaveStructured({senderId: 42}, entry.ref, {
+        const result = await handleFileSaveStructured({ senderId: 42 }, entry.ref, {
             expectedDocumentRevisionToken: store.documentRevisionToken(entry),
         });
 
@@ -117,7 +117,7 @@ describe('workingCopySave publication facts', () => {
             ok: true,
             externalWriteCommitted: true,
             workingCopyRefreshed: false,
-            documentRevision: expect.objectContaining({token: store.documentRevisionToken(entry)}),
+            documentRevision: expect.objectContaining({ token: store.documentRevisionToken(entry) }),
             validation: VALID_PDF,
             warning: {
                 reason: 'refresh-failed',
@@ -134,10 +134,10 @@ describe('workingCopySave publication facts', () => {
     it('reports externalWriteCommitted=null and preserves pendingPublish when publish fails after staging completes', async () => {
         const pdfPath = join(tempRoot, 'unverified.pdf');
         await writeFile(pdfPath, ORIGINAL);
-        const entry = await store.openDocumentFromFile(pdfPath, {ownerWebContentsId: 42});
+        const entry = await store.openDocumentFromFile(pdfPath, { ownerWebContentsId: 42 });
         const editedPath = join(tempRoot, 'edited.pdf');
         await writeFile(editedPath, EDITED);
-        await store.commitDocumentMutation(entry, store.documentRevisionToken(entry), {kind: 'rewrite', source: editedPath}, 'write');
+        await store.commitDocumentMutation(entry, store.documentRevisionToken(entry), { kind: 'rewrite', source: editedPath }, 'write');
 
         const docStore = store.getDocumentStore();
         vi.spyOn(docStore.publication, 'publish').mockImplementation(async (_destination, _source, _expected, stage) => {
@@ -145,7 +145,7 @@ describe('workingCopySave publication facts', () => {
             throw new Error('EIO: destination rename outcome unknown');
         });
 
-        const result = await handleFileSaveStructured({senderId: 42}, entry.ref, {
+        const result = await handleFileSaveStructured({ senderId: 42 }, entry.ref, {
             expectedDocumentRevisionToken: store.documentRevisionToken(entry),
         });
 
@@ -166,10 +166,10 @@ describe('workingCopySave publication facts', () => {
         const pdfPath = join(tempRoot, 'conflict-kept.pdf');
         const keptPath = join(tempRoot, 'conflict-kept (original).pdf');
         await writeFile(pdfPath, ORIGINAL);
-        const entry = await store.openDocumentFromFile(pdfPath, {ownerWebContentsId: 42});
+        const entry = await store.openDocumentFromFile(pdfPath, { ownerWebContentsId: 42 });
         const editedPath = join(tempRoot, 'edited.pdf');
         await writeFile(editedPath, EDITED);
-        await store.commitDocumentMutation(entry, store.documentRevisionToken(entry), {kind: 'rewrite', source: editedPath}, 'write');
+        await store.commitDocumentMutation(entry, store.documentRevisionToken(entry), { kind: 'rewrite', source: editedPath }, 'write');
 
         const docStore = store.getDocumentStore();
         const realWriteAtomic = docStore.port.writeAtomic.bind(docStore.port);
@@ -184,10 +184,10 @@ describe('workingCopySave publication facts', () => {
         vi.spyOn(docStore.publication, 'publish').mockImplementation(async (_destination, _source, _expected, stage) => {
             await stage('file-v2:staged-conflict');
             failCleanup = true;
-            return {status: 'conflict', keptOriginal: keptPath};
+            return { status: 'conflict', keptOriginal: keptPath };
         });
 
-        const result = await handleFileSaveStructured({senderId: 42}, entry.ref, {
+        const result = await handleFileSaveStructured({ senderId: 42 }, entry.ref, {
             expectedDocumentRevisionToken: store.documentRevisionToken(entry),
         });
 
@@ -208,19 +208,19 @@ describe('workingCopySave publication facts', () => {
         const originalPath = join(tempRoot, 'recent-orig.pdf');
         const copyPath = join(tempRoot, 'recent-copy.pdf');
         await writeFile(originalPath, ORIGINAL);
-        const entry = await store.openDocumentFromFile(originalPath, {ownerWebContentsId: 42});
+        const entry = await store.openDocumentFromFile(originalPath, { ownerWebContentsId: 42 });
         const editedPath = join(tempRoot, 'recent-edited.pdf');
         await writeFile(editedPath, EDITED);
-        await store.commitDocumentMutation(entry, store.documentRevisionToken(entry), {kind: 'rewrite', source: editedPath}, 'write');
+        await store.commitDocumentMutation(entry, store.documentRevisionToken(entry), { kind: 'rewrite', source: editedPath }, 'write');
 
         vi.mocked(addRecentFile).mockRejectedValueOnce(new Error('ENOSPC: recent files write failed'));
 
         const savedRef = await savePdfAs(
-            {senderId: 42, sender: {} as never, parentWindow: null},
+            { senderId: 42, sender: {} as never, parentWindow: null },
             entry.ref,
             undefined,
             async () => copyPath,
-            {expectedDocumentRevisionToken: store.documentRevisionToken(entry)},
+            { expectedDocumentRevisionToken: store.documentRevisionToken(entry) },
         );
 
         expect(savedRef).toBe(copyPath);
@@ -228,7 +228,7 @@ describe('workingCopySave publication facts', () => {
         expect(entry.originalPath).toBe(copyPath);
         expect(loggerMock.warn).toHaveBeenCalledWith(
             'Save As succeeded, but updating recent files failed',
-            expect.objectContaining({targetPath: copyPath}),
+            expect.objectContaining({ targetPath: copyPath }),
         );
     });
 
@@ -236,10 +236,10 @@ describe('workingCopySave publication facts', () => {
         const originalPath = join(tempRoot, 'unadopted-orig.pdf');
         const copyPath = join(tempRoot, 'unadopted-copy.pdf');
         await writeFile(originalPath, ORIGINAL);
-        const entry = await store.openDocumentFromFile(originalPath, {ownerWebContentsId: 42});
+        const entry = await store.openDocumentFromFile(originalPath, { ownerWebContentsId: 42 });
         const editedPath = join(tempRoot, 'unadopted-edited.pdf');
         await writeFile(editedPath, EDITED);
-        await store.commitDocumentMutation(entry, store.documentRevisionToken(entry), {kind: 'rewrite', source: editedPath}, 'write');
+        await store.commitDocumentMutation(entry, store.documentRevisionToken(entry), { kind: 'rewrite', source: editedPath }, 'write');
 
         const docStore = store.getDocumentStore();
         const realWriteAtomic = docStore.port.writeAtomic.bind(docStore.port);
@@ -247,7 +247,7 @@ describe('workingCopySave publication facts', () => {
         let failed = false;
         vi.spyOn(docStore.port, 'writeAtomic').mockImplementation(async (target, bytes) => {
             if (target.endsWith('manifest.json')) {
-                const parsed = JSON.parse(new TextDecoder().decode(bytes)) as {pendingPublish?: {witness?: string}};
+                const parsed = JSON.parse(new TextDecoder().decode(bytes)) as { pendingPublish?: { witness?: string } };
                 if (parsed.pendingPublish?.witness !== undefined) {
                     staged = true;
                 } else if (staged && !failed) {
@@ -259,7 +259,7 @@ describe('workingCopySave publication facts', () => {
         });
 
         await expect(
-            savePdfAs({senderId: 42, sender: {} as never, parentWindow: null}, entry.ref, undefined, async () => copyPath, {
+            savePdfAs({ senderId: 42, sender: {} as never, parentWindow: null }, entry.ref, undefined, async () => copyPath, {
                 expectedDocumentRevisionToken: store.documentRevisionToken(entry),
             }),
         ).rejects.toThrow(/was written, but document adoption failed/u);
@@ -272,7 +272,7 @@ describe('workingCopySave publication facts', () => {
 
         // The next Save still goes to the file the document was opened from.
         vi.mocked(docStore.port.writeAtomic).mockRestore();
-        expect(await store.saveOpenDocument(entry, store.documentRevisionToken(entry))).toMatchObject({status: 'saved'});
+        expect(await store.saveOpenDocument(entry, store.documentRevisionToken(entry))).toMatchObject({ status: 'saved' });
         expect(await readFile(originalPath)).toEqual(Buffer.from(EDITED));
         expect(entry.originalPath).toBe(originalPath);
     });
@@ -280,10 +280,10 @@ describe('workingCopySave publication facts', () => {
     it('suggests the original document basename when exporting DOCX from a managed working copy', async () => {
         const originalPath = join(tempRoot, 'Annual Report 2026.pdf');
         await writeFile(originalPath, ORIGINAL);
-        const entry = await store.openDocumentFromFile(originalPath, {ownerWebContentsId: 42});
-        const capturedOptions: Array<{defaultPath: string}> = [];
-        const showSaveDialog = vi.fn(async (_context: unknown, options: {defaultPath: string}) => {
-            capturedOptions.push({defaultPath: options.defaultPath});
+        const entry = await store.openDocumentFromFile(originalPath, { ownerWebContentsId: 42 });
+        const capturedOptions: Array<{ defaultPath: string }> = [];
+        const showSaveDialog = vi.fn(async (_context: unknown, options: { defaultPath: string }) => {
+            capturedOptions.push({ defaultPath: options.defaultPath });
             return join(tempRoot, options.defaultPath);
         });
         const makeSender = (id: number) =>
@@ -293,23 +293,23 @@ describe('workingCopySave publication facts', () => {
                 on: vi.fn(),
             }) as never;
 
-        const outPath = await saveDocxAs({senderId: 42, sender: makeSender(42), parentWindow: null}, entry.ref, showSaveDialog);
-        expect(capturedOptions).toEqual([{defaultPath: 'Annual Report 2026.docx'}]);
+        const outPath = await saveDocxAs({ senderId: 42, sender: makeSender(42), parentWindow: null }, entry.ref, showSaveDialog);
+        expect(capturedOptions).toEqual([{ defaultPath: 'Annual Report 2026.docx' }]);
         expect(outPath).toBe(join(tempRoot, 'Annual Report 2026.docx'));
 
         // A different window does not inherit this window's original path mapping.
-        await saveDocxAs({senderId: 99, sender: makeSender(99), parentWindow: null}, entry.ref, showSaveDialog);
-        expect(capturedOptions[1]).toEqual({defaultPath: 'document.docx'});
+        await saveDocxAs({ senderId: 99, sender: makeSender(99), parentWindow: null }, entry.ref, showSaveDialog);
+        expect(capturedOptions[1]).toEqual({ defaultPath: 'document.docx' });
 
         // Empty path keeps the ocrText fallback.
-        await saveDocxAs({senderId: 42, sender: makeSender(42), parentWindow: null}, '', showSaveDialog);
-        expect(capturedOptions[2]).toEqual({defaultPath: 'ocrText.docx'});
+        await saveDocxAs({ senderId: 42, sender: makeSender(42), parentWindow: null }, '', showSaveDialog);
+        expect(capturedOptions[2]).toEqual({ defaultPath: 'ocrText.docx' });
 
         // Surrounding spaces in the original stem are preserved rather than trimmed away.
         const spacedOriginalPath = join(tempRoot, ' Annual Report .pdf');
         await writeFile(spacedOriginalPath, ORIGINAL);
-        const spacedEntry = await store.openDocumentFromFile(spacedOriginalPath, {ownerWebContentsId: 42});
-        await saveDocxAs({senderId: 42, sender: makeSender(42), parentWindow: null}, spacedEntry.ref, showSaveDialog);
-        expect(capturedOptions[3]).toEqual({defaultPath: ' Annual Report .docx'});
+        const spacedEntry = await store.openDocumentFromFile(spacedOriginalPath, { ownerWebContentsId: 42 });
+        await saveDocxAs({ senderId: 42, sender: makeSender(42), parentWindow: null }, spacedEntry.ref, showSaveDialog);
+        expect(capturedOptions[3]).toEqual({ defaultPath: ' Annual Report .docx' });
     });
 });

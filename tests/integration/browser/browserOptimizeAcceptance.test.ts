@@ -1,10 +1,10 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
-import {createServer, type Server} from 'node:http';
-import {join, resolve} from 'node:path';
-import {build} from 'esbuild';
-import {chromium, type BrowserContext, type Page} from 'playwright';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import { join, resolve } from 'node:path';
+import { build } from 'esbuild';
+import { chromium, type BrowserContext, type Page } from 'playwright';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 const MIB = 1024 * 1024;
 
 let server: Server;
@@ -20,7 +20,7 @@ const SERVED = {
 } as const;
 
 beforeAll(async () => {
-    await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
+    await mkdir(join(process.cwd(), '.devkit'), { recursive: true });
     temporaryDirectory = await mkdtemp(join(process.cwd(), '.devkit/browser-optimize-'));
     const bundle = (entry: string, outfile: string) =>
         build({
@@ -38,26 +38,26 @@ beforeAll(async () => {
         bundle('app/platform/browser-api/browserQpdfEngine.worker.ts', SERVED['/browserQpdfEngine.worker.ts']),
         bundle('app/platform/browser/opfsStore.worker.ts', SERVED['/opfsStore.worker.ts']),
     ]);
-    const files: Record<string, {path: string; type: string}> = {
+    const files: Record<string, { path: string; type: string }> = {
         ...Object.fromEntries(
-            Object.entries(SERVED).map(([url, name]) => [url, {path: join(temporaryDirectory, name), type: 'text/javascript'}]),
+            Object.entries(SERVED).map(([url, name]) => [url, { path: join(temporaryDirectory, name), type: 'text/javascript' }]),
         ),
         [browserWasmPath('evb-pdf-page-ops.wasm')]: {
             path: resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'),
             type: 'application/wasm',
         },
-        [browserWasmPath('evb-qpdf.wasm')]: {path: resolve(process.cwd(), 'public/wasm/evb-qpdf.wasm'), type: 'application/wasm'},
-        [browserWasmPath('evb-qpdf.mjs')]: {path: resolve(process.cwd(), 'public/wasm/evb-qpdf.mjs'), type: 'text/javascript'},
+        [browserWasmPath('evb-qpdf.wasm')]: { path: resolve(process.cwd(), 'public/wasm/evb-qpdf.wasm'), type: 'application/wasm' },
+        [browserWasmPath('evb-qpdf.mjs')]: { path: resolve(process.cwd(), 'public/wasm/evb-qpdf.mjs'), type: 'text/javascript' },
     };
     server = createServer((request, response) => {
         const file = files[(request.url ?? '').split('?')[0]!];
         if (!file) {
-            response.writeHead(200, {'content-type': 'text/html'});
+            response.writeHead(200, { 'content-type': 'text/html' });
             response.end('<!doctype html><title>Browser Optimize acceptance</title><script type="module" src="/entry.js"></script>');
             return;
         }
         void readFile(file.path).then((body) => {
-            response.writeHead(200, {'content-type': file.type});
+            response.writeHead(200, { 'content-type': file.type });
             response.end(body);
         });
     });
@@ -76,32 +76,32 @@ afterAll(async () => {
     if (server) {
         await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
     }
-    await rm(temporaryDirectory, {force: true, recursive: true});
+    await rm(temporaryDirectory, { force: true, recursive: true });
 });
 
 type TScenario = Record<string, (...args: unknown[]) => Promise<unknown>>;
 
 interface IPrepared {
-    result?: {outcome: string; candidateId?: string; originalBytes: number | null; optimizedBytes: number | null};
-    error?: {name: string; message: string; code: unknown};
+    result?: { outcome: string; candidateId?: string; originalBytes: number | null; optimizedBytes: number | null };
+    error?: { name: string; message: string; code: unknown };
     phases: string[];
     phaseTimes?: string[];
     ms: number;
     wholeReads: unknown[];
 }
 
-async function withHarness(task: (harness: {page: Page; context: BrowserContext; profile: string}) => Promise<void>) {
+async function withHarness(task: (harness: { page: Page; context: BrowserContext; profile: string }) => Promise<void>) {
     // A profile on disk: an off-the-record context keeps its origin private file system in memory.
     const profile = await mkdtemp(join(temporaryDirectory, 'profile-'));
-    const context = await chromium.launchPersistentContext(profile, {headless: true, acceptDownloads: true});
+    const context = await chromium.launchPersistentContext(profile, { headless: true, acceptDownloads: true });
     try {
         const page = await context.newPage();
         await page.goto(origin);
         await page.waitForFunction(() => Boolean(Reflect.get(globalThis, '__evbOptimize')));
-        await task({page, context, profile});
+        await task({ page, context, profile });
     } finally {
         await context.close();
-        await rm(profile, {force: true, recursive: true});
+        await rm(profile, { force: true, recursive: true });
     }
 }
 
@@ -128,25 +128,25 @@ async function settledStoreDocuments(page: Page, expected: string[]) {
 
 describe('browser Optimize PDF over store files in Chromium', () => {
     it('reports a full store and removes what the run wrote', async () => {
-        await withHarness(async ({page, context}) => {
-            await call(page, 'createFixture', 'small.pdf', {gapBytes: 8 * MIB, contentBytes: 0, jpxStreams: 4, jpxStreamBytes: 8 * MIB});
+        await withHarness(async ({ page, context }) => {
+            await call(page, 'createFixture', 'small.pdf', { gapBytes: 8 * MIB, contentBytes: 0, jpxStreams: 4, jpxStreamBytes: 8 * MIB });
             const ref = (await call(page, 'open', 'small.pdf')) as string;
             const baseline = (await call(page, 'storeDocuments')) as string[];
-            const {usage} = (await call(page, 'estimate')) as {usage: number};
+            const { usage } = (await call(page, 'estimate')) as { usage: number };
             const cdp = await context.newCDPSession(page);
             // Room for the scratch documents, not for the 32 MiB candidate.
-            await cdp.send('Storage.overrideQuotaForOrigin', {origin, quotaSize: usage + 4 * MIB});
+            await cdp.send('Storage.overrideQuotaForOrigin', { origin, quotaSize: usage + 4 * MIB });
             try {
                 const prepared = (await call(page, 'prepare', ref, 'lossless')) as IPrepared;
 
                 expect(prepared.result).toBeUndefined();
-                expect(prepared.error).toMatchObject({name: 'QuotaExceededError'});
+                expect(prepared.error).toMatchObject({ name: 'QuotaExceededError' });
                 expect(await settledStoreDocuments(page, baseline)).toEqual(baseline);
             } finally {
-                await cdp.send('Storage.overrideQuotaForOrigin', {origin});
+                await cdp.send('Storage.overrideQuotaForOrigin', { origin });
             }
             // With room again the same document optimizes.
-            await expect(call(page, 'prepare', ref, 'lossless')).resolves.toMatchObject({result: {outcome: 'ready'}});
+            await expect(call(page, 'prepare', ref, 'lossless')).resolves.toMatchObject({ result: { outcome: 'ready' } });
         });
     });
 });

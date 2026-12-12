@@ -31,7 +31,7 @@ export interface IDocumentViewportIntent {
 }
 
 export type TDocumentViewportVisualOwner =
-    | {readonly kind: 'empty'}
+    | { readonly kind: 'empty' }
     | {
           readonly kind: 'page';
           readonly generation: number;
@@ -155,7 +155,7 @@ export type TDocumentViewportSessionEvent =
           readonly generation: number;
           readonly error: string;
       }
-    | {readonly type: 'close-requested'}
+    | { readonly type: 'close-requested' }
     | {
           readonly type: 'close-committed';
           readonly generation: number;
@@ -258,7 +258,7 @@ export function createEmptyDocumentViewportSession(generation = 0): IDocumentVie
         committedPage: null,
         observedPage: null,
         pageCount: null,
-        visual: {kind: 'empty'},
+        visual: { kind: 'empty' },
         viewportIntent: null,
         renderFence: null,
         stagedRenderFence: null,
@@ -352,13 +352,13 @@ function settleIfComplete(state: IDocumentViewportSessionState) {
             pageNumber: render.pageNumber,
             presentation: 'canvas' as const,
             error: null,
-            ...(state.visual.kind === 'page' && state.visual.deferSkeleton ? {deferSkeleton: true as const} : {}),
+            ...(state.visual.kind === 'page' && state.visual.deferSkeleton ? { deferSkeleton: true as const } : {}),
         },
         failure: null,
     };
 }
 
-function openRequested(state: IDocumentViewportSessionState, event: Extract<TDocumentViewportSessionEvent, {type: 'open-requested'}>) {
+function openRequested(state: IDocumentViewportSessionState, event: Extract<TDocumentViewportSessionEvent, { type: 'open-requested' }>) {
     if (event.identity.documentId.length === 0 || event.identity.revision.length === 0 || event.viewportIntentId.length === 0) {
         return reject(state);
     }
@@ -371,7 +371,7 @@ function openRequested(state: IDocumentViewportSessionState, event: Extract<TDoc
     const requestedPage = initialPage;
     const next: IDocumentViewportSessionState = {
         generation,
-        identity: {...event.identity},
+        identity: { ...event.identity },
         lifecycle: 'opening',
         requestedPage,
         committedPage: null,
@@ -400,7 +400,7 @@ function openRequested(state: IDocumentViewportSessionState, event: Extract<TDoc
     return accept(next);
 }
 
-function metadataReady(state: IDocumentViewportSessionState, event: Extract<TDocumentViewportSessionEvent, {type: 'metadata-ready'}>) {
+function metadataReady(state: IDocumentViewportSessionState, event: Extract<TDocumentViewportSessionEvent, { type: 'metadata-ready' }>) {
     if (event.generation !== state.generation || !isPositivePage(event.pageCount) || !state.identity) {
         return reject(state);
     }
@@ -446,7 +446,7 @@ function metadataReady(state: IDocumentViewportSessionState, event: Extract<TDoc
 
 function navigationRequested(
     state: IDocumentViewportSessionState,
-    event: Extract<TDocumentViewportSessionEvent, {type: 'navigation-requested'}>,
+    event: Extract<TDocumentViewportSessionEvent, { type: 'navigation-requested' }>,
 ) {
     if (
         !state.identity ||
@@ -468,7 +468,7 @@ function navigationRequested(
         pageNumber,
         presentation: 'skeleton',
         error: null,
-        ...(state.lifecycle === 'ready' && event.deferSkeleton !== false ? {deferSkeleton: true} : {}),
+        ...(state.lifecycle === 'ready' && event.deferSkeleton !== false ? { deferSkeleton: true } : {}),
     };
     const next: IDocumentViewportSessionState = {
         ...state,
@@ -494,7 +494,10 @@ function navigationRequested(
     return accept(next);
 }
 
-function revisionSwapped(state: IDocumentViewportSessionState, event: Extract<TDocumentViewportSessionEvent, {type: 'revision-swapped'}>) {
+function revisionSwapped(
+    state: IDocumentViewportSessionState,
+    event: Extract<TDocumentViewportSessionEvent, { type: 'revision-swapped' }>,
+) {
     if (
         state.lifecycle !== 'ready' ||
         !state.identity ||
@@ -536,7 +539,7 @@ function revisionSwapped(state: IDocumentViewportSessionState, event: Extract<TD
     }
     return accept({
         ...state,
-        identity: {...event.identity},
+        identity: { ...event.identity },
         // Keep the last committed page authoritative while the replacement
         // document and its affected raster are prepared offscreen.
         lifecycle: 'ready',
@@ -566,7 +569,7 @@ function revisionSwapped(state: IDocumentViewportSessionState, event: Extract<TD
 
 function reduceCommit(
     state: IDocumentViewportSessionState,
-    event: Extract<TDocumentViewportSessionEvent, {type: 'canvas-committed' | 'viewport-committed'}>,
+    event: Extract<TDocumentViewportSessionEvent, { type: 'canvas-committed' | 'viewport-committed' }>,
 ) {
     if (!fenceTargetsCurrentIntent(state, event.fence)) {
         return reject(state);
@@ -627,7 +630,7 @@ export function reduceDocumentViewportSession(
             }
             return accept({
                 ...state,
-                identity: {...event.identity},
+                identity: { ...event.identity },
                 renderFence: null,
             });
         case 'revision-swapped':
@@ -659,7 +662,7 @@ export function reduceDocumentViewportSession(
                     pageNumber,
                     presentation: 'skeleton',
                     error: null,
-                    ...(state.visual.kind === 'page' && state.visual.deferSkeleton ? {deferSkeleton: true} : {}),
+                    ...(state.visual.kind === 'page' && state.visual.deferSkeleton ? { deferSkeleton: true } : {}),
                 },
             });
         }
