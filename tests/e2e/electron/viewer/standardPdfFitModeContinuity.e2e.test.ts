@@ -239,11 +239,11 @@ async function enablePdfRenderTrace(session: IElectronE2ESession) {
 
 /**
  * The open phases the viewer already instruments, in the order the standard
- * PDF.js route runs them. Everything the report blamed for its nine-second open
- * lands in one of these: main-process preflight and validation, reading the
- * head/tail ranges, spinning up the PDF.js worker, parsing the cross-reference
- * table of a non-linearized file, committing document state, and the yield that
- * lets the first frame paint.
+ * Rust PDF open route runs them. Everything the report blamed for its
+ * nine-second open lands in one of these stages, covering main-process
+ * preflight and validation, reading the head and tail ranges, opening the Rust
+ * engine document, parsing the cross-reference table of a non-linearized file,
+ * committing document state, and the yield that lets the first frame paint.
  */
 const OPEN_PHASE_SPANS = [
     {

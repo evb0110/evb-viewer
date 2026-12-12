@@ -336,8 +336,9 @@ describe('Electron E2E - Viewer Smoke', () => {
                 const page = document.querySelector<HTMLElement>(
                     '.editor-pane.is-active .workspace-host[data-workspace-active="true"] ' + '.page_container[data-page="5"]',
                 );
-                // Foreign links remain in PDF.js's read-only annotation layer. The
-                // canonical EVB layer owns editable annotations, not link elements.
+                // Foreign links render in the viewer's read-only annotation
+                // layer while the canonical EVB layer owns editable
+                // annotations.
                 return Boolean(
                     page?.querySelector(
                         '.annotation-layer .linkAnnotation a[data-href], ' + '.annotationLayer .linkAnnotation a[data-href]',
@@ -1025,9 +1026,9 @@ describe('Electron E2E - Viewer Smoke', () => {
         await searchInput!.type(NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY);
         await clickAsUser(session.page, SIDEBAR_SEARCH_RUN_BUTTON);
 
-        // The page's text is only readable through the CMap files shipped with
-        // PDF.js. The Latin first page keeps the index from falling back to
-        // another extractor, so a missing CMap shows "No results found".
+        // The page's text relies on the predefined Adobe CJK CMaps built into
+        // the Rust text engine. Without CMap decoding, the CJK page yields no
+        // searchable text and search shows "No results found".
         await waitForFunctionInPage(
             session.page,
             () => {

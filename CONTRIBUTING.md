@@ -29,5 +29,17 @@ Common commands:
 - `pnpm run build:desktop` — build the web bundle, Electron main/preload, and native tools
 - `pnpm run lint`, `pnpm run typecheck`, `pnpm run test:unit` (or `pnpm exec vitest run --project unit-*`) — verify changes
 
+## PDF runtime and oracle
+
+Desktop, browser, and extension builds use the Rust page reader and writer
+in `native/pdf-page-ops`, the tile renderer in `native/pdf-tile`, and the
+search index in `native/pdf-search`. The pinned PDF.js fork in `vendor/pdfjs-dist/`
+is a development dependency. Tests compare Rust results against it, and
+product builds exclude its runtime and worker.
+
+Run `pnpm run test:rust`, `pnpm run test:unit`, and
+`pnpm run test:integration:wasm` to exercise the engines and comparisons.
+Use `pnpm run verify:pdfjs-provenance` to check the reference package.
+
 Follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report security issues
 privately through the [security policy](SECURITY.md).

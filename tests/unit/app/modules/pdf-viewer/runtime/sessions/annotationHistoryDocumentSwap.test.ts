@@ -65,7 +65,7 @@ function createDocumentProxy(fingerprint: string) {
 interface IMountAnnotationSessionOptions {
     /** The workspace document's owner every view of it shares. */
     documentAnnotations?: TPdfDocumentAnnotations;
-    /** The working-copy revision of the bytes this view's PDF.js document holds. */
+    /** The working-copy revision of the bytes this view's PDF document holds. */
     loadedRevision?: {value: TDocumentRevisionToken | null};
     /** The document's current revision and whether a save holds it. */
     documentRevisionToken?: ComputedRef<TDocumentRevisionToken | null>;
@@ -232,7 +232,7 @@ describe('annotation history shared by two views of one document', () => {
             });
             return {
                 ...view,
-                /** Publishes a new PDF.js document holding the given revision. */
+                /** Publishes a new PDF document holding the given revision. */
                 async reload(revision: TDocumentRevisionToken, fingerprint: string) {
                     loadedRevision.value = revision;
                     view.pdfDocument.value = null;

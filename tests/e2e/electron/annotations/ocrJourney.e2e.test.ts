@@ -1167,8 +1167,8 @@ describe('Electron E2E - OCR journey', () => {
             const stripMarks = (value: string) => value.normalize('NFD').replace(/\p{M}+/gu, '');
             const strippedLayer = stripMarks(textLayerContent);
             expect(strippedLayer).toContain('Philology');
-            // PDF.js splits pointed RTL words into per-glyph spans in `.text-layer`, so collapse
-            // inter-glyph spaces when inspecting the raw text layer while still asserting niqqud marks.
+            // Pointed RTL words may span several glyph runs. Ignore spacing
+            // between them while still checking the niqqud marks below.
             expect(strippedLayer.replace(/\s+/gu, '')).toContain('והטהרה');
             expect(strippedLayer).toContain('λογος');
             expect(strippedLayer).toContain('Москва');

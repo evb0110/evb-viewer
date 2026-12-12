@@ -12,13 +12,14 @@ The generated fork metadata keeps `sourceVersion: 5.7.284` to identify the
 original EVB fork base. The upstream rebase is identified separately by the
 receipt in `provenance.json` and the generated source commit and tree fields.
 
-The tarball is installed only through the `file:` dependency in the root
-`package.json`. It is not published to npm. The complete package stays here so
-its bytes and generated contents can be reviewed. Product builds copy only the
-worker and runtime assets they need into `public/pdf/` and `dist-electron/`.
+The tarball is installed only through the `file:` entry in `devDependencies`
+in the root `package.json`. It is not published to npm, and product builds ship
+none of its files. The complete package stays here as an independent
+development and test oracle so its bytes and generated contents can be
+reviewed.
 
-Run `pnpm install --frozen-lockfile`, `pnpm run verify:pdfjs-provenance`, and
-`pnpm run copy:pdfjs` after updating the artifact. Rebuild it from a clean,
+Run `pnpm install --frozen-lockfile` and `pnpm run verify:pdfjs-provenance`
+after updating the artifact. Rebuild it from a clean,
 full-history fork checkout with the commands recorded in `provenance.json`.
 The receipt and sorted manifest must be regenerated with every artifact update.
 The fork's license and bundled third-party inventory remain in the package.

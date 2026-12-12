@@ -56,10 +56,9 @@ const XLARGE_HEARTBEAT_INTERVAL_MS = 100;
 // Keep the blocking limit at 14 seconds, at least 1.5x that observed maximum.
 const XLARGE_HEARTBEAT_MAX_GAP_MS = 14_000;
 const XLARGE_IPC_PAYLOAD_MAX_BYTES = 8 * 1_024 * 1_024;
-// This is a renderer heap budget, not a machine-specific RSS ceiling. A
-// 512 MiB growth limit is one quarter of the minimum admitted input size and
-// catches accidental whole-document retention while leaving normal PDF.js
-// page rendering room.
+// A 512 MiB renderer heap growth limit equals one quarter of the minimum
+// admitted input size and catches accidental whole-document retention while
+// leaving room for normal viewer page rendering.
 const XLARGE_RENDERER_JS_HEAP_MAX_DELTA_BYTES = 512 * 1_024 * 1_024;
 // The invariant remains one quarter of the minimum admitted input size. This
 // tolerance covers runner measurement noise without changing that invariant.

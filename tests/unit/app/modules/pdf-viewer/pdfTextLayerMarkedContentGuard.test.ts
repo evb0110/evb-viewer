@@ -47,9 +47,9 @@ function textItem(str: string) {
 }
 
 /**
- * pdf.js measures glyphs on a real 2D context to lay text out. happy-dom has no
- * canvas, so the layout numbers come from this stub; the assertions below are
- * about DOM structure, not geometry.
+ * `createPdfTextLayer` measures glyphs on a real 2D context to lay text out.
+ * happy-dom has no canvas, so the layout numbers come from this stub while the
+ * assertions below verify DOM structure.
  */
 function stubCanvasMeasurement() {
     const canvas = document.createElement('canvas');

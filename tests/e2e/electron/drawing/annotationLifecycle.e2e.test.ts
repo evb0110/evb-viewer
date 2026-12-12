@@ -2689,9 +2689,8 @@ Worker.prototype.emit = function(event, ...args) {
         await saveViaVisibleToolbar(reopenedPage, 30_000);
         await waitForPdfAnnotationSubtypeCount(reopenPath, 'Highlight', 0);
         await waitForActiveTabDirtyState(reopenedPage, false);
-        // The saved file no longer holds the highlight, but PDF.js keeps the
-        // pre-save document. Its next page render must not repaint the deleted
-        // highlight; a zoom step forces that render.
+        // Force a fresh page render after saving. A stale appearance from
+        // the previous revision must not bring the deleted highlight back.
         await requireWorkspaceCommand(reopenedPage, 'handleZoomIn');
         expect(await maxPageCanvasHighlightPairsAcrossFrames(reopenedPage, persistedHighlight)).toBe(0);
         await clickEnabledToolbarAction(reopenedPage, 'Undo');

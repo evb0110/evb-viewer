@@ -14,10 +14,10 @@ import {getLatestAutomationEventId, getWorkspaceToolbarSnapshot, waitForAutomati
 import {qpdfCheck, qpdfDictionaryContainsText, readQpdfObject} from './largePdfAnnotationSaveShared';
 
 // Behavior contract T4. Split Right from a tab shows the same oversized PDF in
-// a second view: one working copy, one PDF.js document (one parse, one worker),
-// shared edits and one save, and closing one view keeps the document. New Pane
-// plus a separate open of the same path stays an independent document with its
-// own working copy.
+// a second view using one working copy and one shared Rust PDF engine document
+// with shared edits and one save. Closing one
+// view keeps the document, while New Pane plus a separate open of the same path
+// stays an independent document with its own working copy.
 
 const LIFECYCLE_TIMEOUT_MS = 360_000;
 const SPLIT_VIEW_TIMEOUT_MS = 60_000;

@@ -180,8 +180,9 @@ const PROJECT_ROOT_FIXTURE_DIR = resolve(process.cwd(), '.devkit');
 const LARGE_PDF_FIXTURE_ENV_VAR = 'EVB_E2E_LARGE_PDF_FIXTURE';
 const LARGE_PDF_REQUIRE_ENV_VAR = 'EVB_E2E_REQUIRE_LARGE_PDF_FIXTURE';
 const DEFAULT_LARGE_PDF_FIXTURE = 'large-pdf-fixtures/turkish-english-lexicon-letter-bookmarks.pdf';
-// A sparse document above half a gibibyte, so the working copy, geometry and
-// PDF.js paths run on a file larger than the renderer may hold in memory.
+// A sparse document above half a gibibyte, so the working copy, geometry, and
+// range-backed Rust viewer paths run on a file larger than the renderer may
+// hold in memory.
 const NATIVE_LARGE_PDF_FIXTURE_BYTES = 513 * 1024 * 1024;
 // One MiB above the largest file-size switch on the open and save path (eager
 // conformance analysis is deferred above it), so the lane saves a document the
@@ -576,9 +577,9 @@ export const NON_EMBEDDED_CJK_SEARCH_FIXTURE_QUERY = '中文检索';
 
 /**
  * A Latin text page followed by a page whose text uses a non-embedded CJK font
- * with the predefined UniGB-UCS2-H CMap. Reading that page's text needs the
- * CMap files that ship with PDF.js; the Latin page keeps search indexing from
- * falling back to another extractor for the whole document.
+ * with the predefined UniGB-UCS2-H CMap. Reading that page's text exercises the
+ * predefined Adobe CJK CMaps built into the Rust text engine, while the Latin
+ * first page gives the document decoded text before the CJK page is indexed.
  */
 export async function createNonEmbeddedCjkSearchFixturePdf(filename: string) {
     ensureFixtureDir();
@@ -1093,9 +1094,10 @@ export function resolveScannedFixturePageMarkerRgb(pageNumber: number) {
 export function createCorruptPdfFixture(filename: string) {
     ensureFixtureDir();
     const filePath = join(getFixtureDir(), filename);
-    // The PDF signature makes the direct-open route claim this as a PDF, but
+    // The PDF signature makes the direct-open route claim this as a PDF, while
     // the truncated object and missing cross-reference table make it
-    // impossible for either preflight validation or PDF.js to accept.
+    // impossible for either preflight validation or the Rust viewer engine to
+    // accept.
     writeFileSync(
         filePath,
         Buffer.from(
@@ -1140,7 +1142,8 @@ const ANNOTATION_SURFACE_STAMP_JPEG = Uint8Array.from(
 /**
  * A single-page document containing each canonical annotation kind and one
  * foreign link. The annotations are deliberately hand-authored so the test
- * exercises the native parser and the static PDF.js layer together.
+ * exercises the native parser and the viewer's read-only annotation layer
+ * together.
  */
 export async function createCanonicalAnnotationSurfaceFixturePdf(
     filename: string,
