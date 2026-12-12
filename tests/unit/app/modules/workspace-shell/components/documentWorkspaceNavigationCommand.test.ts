@@ -579,9 +579,13 @@ describe('DocumentWorkspace navigation command', () => {
         expect(workspace.documentSession.snapshot.value.identity.originalPath).toBeNull();
     });
 
-    it.each(['handleZoomIn', 'handleFitHeight'] as const)(
-        "lets the reader's %s outrank a restored place, which a restored view does not",
-        async (command) => {
+    it.each([
+        ['handleZoomIn', 1.5],
+        ['handleZoomIn', 10],
+        ['handleFitHeight', 1.5],
+    ] as const)(
+        "lets the reader's %s at scale %s outrank a restored place, which a restored view does not",
+        async (command, zoom) => {
             const workspace = await mountDocumentWorkspace({
                 pendingDocumentPath: requireDocumentRef('/tmp/shared.pdf'),
                 openSurfaceDocument: requireDocumentRef('/tmp/shared.pdf'),
@@ -590,14 +594,14 @@ describe('DocumentWorkspace navigation command', () => {
 
             workspace.expose.restoreViewState({
                 currentPage: null,
-                zoom: 1.5,
+                zoom,
                 zoomMode: 'custom',
                 continuousScroll: false,
                 viewMode: 'facing',
                 viewRotation: 90,
             });
             expect(reader.moved()).toBe(false);
-            expect(workspace.expose.getToolbarSnapshot().zoom).toBe(1.5);
+            expect(workspace.expose.getToolbarSnapshot().zoom).toBe(zoom);
 
             workspace.expose[command]();
             expect(reader.moved()).toBe(true);

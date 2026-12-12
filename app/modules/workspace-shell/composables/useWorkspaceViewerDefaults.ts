@@ -153,7 +153,9 @@ export const useWorkspaceViewerDefaults = (options: IUseWorkspaceViewerDefaultsO
     function stepZoom(direction: -1 | 1) {
         const current = resolveDisplayZoom();
         const next = stepDocumentZoom(current, direction);
-        if (next !== current) {
+        // Zoom In is a reader command even at the ceiling, so a pending
+        // restore yields to it. Zoom Out at the floor stays a no-op.
+        if (direction === 1 || next !== current) {
             zoomAsReader(next);
         }
     }
