@@ -14,5 +14,7 @@ export async function loadScanCleanupPipelineWithBatchPages(batchPages: number) 
         return await import('@evb/scan-cleanup/core/runScanCleanupConversion');
     } finally {
         vi.doUnmock('@contracts/scan-cleanup/inputLimits');
+        // Unmocking leaves the pipeline and its dependencies cached with the test limit.
+        vi.resetModules();
     }
 }
