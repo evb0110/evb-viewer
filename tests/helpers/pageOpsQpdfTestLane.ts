@@ -1,31 +1,31 @@
-import {EventEmitter} from 'node:events';
-import {closeSync, constants as fsConstants, fstatSync, openSync, readSync, unlinkSync, writeSync} from 'node:fs';
-import {Worker} from 'node:worker_threads';
-import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import {PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS} from '@contracts/nativePdfTextBoxAppearance';
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
+import { EventEmitter } from 'node:events';
+import { closeSync, constants as fsConstants, fstatSync, openSync, readSync, unlinkSync, writeSync } from 'node:fs';
+import { Worker } from 'node:worker_threads';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
+import { PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS } from '@contracts/nativePdfTextBoxAppearance';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 import {
     setDesktopWasmOpenLaneForTests,
     type IDesktopWasmLaneHandle,
     type TDesktopWasmEngineFamily,
     type TDesktopWasmOpenLane,
 } from '@electron/native-tools/desktopWasmWorkerPool';
-import type {IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEngineHostProtocol';
-import {getErrorMessage} from '@electron/utils/error';
-import {AppendExtentUnsupportedError} from '@node-runtime/pdfAppendExtents';
-import {assertPdfPageOpsRasterCapabilities} from '@node-runtime/pdfPageOpsRasterCapabilities';
-import {PdfPageOpsNativeError, type IDesktopPageOpsAppendOutcome, type IDesktopPageOpsHostOptions} from '@node-runtime/pdfPageOpsHost';
-import {createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest, type IPdfPageOpsWasmRunner} from '@node-runtime/pdfPageOpsWasmRunner';
+import type { IDesktopEngineLaneStartDescriptor } from '@electron/utils/desktopEngineHostProtocol';
+import { getErrorMessage } from '@electron/utils/error';
+import { AppendExtentUnsupportedError } from '@node-runtime/pdfAppendExtents';
+import { assertPdfPageOpsRasterCapabilities } from '@node-runtime/pdfPageOpsRasterCapabilities';
+import { PdfPageOpsNativeError, type IDesktopPageOpsAppendOutcome, type IDesktopPageOpsHostOptions } from '@node-runtime/pdfPageOpsHost';
+import { createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest, type IPdfPageOpsWasmRunner } from '@node-runtime/pdfPageOpsWasmRunner';
 import {
     executeDesktopQpdfCommand,
     loadQpdfModuleFactory,
     resolveDesktopQpdfMjsPath,
     type IExecuteDesktopQpdfOptions,
 } from '@node-runtime/qpdfWasmRunner';
-import {loadVerifiedWasmModule} from '@node-runtime/verifiedWasmLoader';
-import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
-import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
+import { loadVerifiedWasmModule } from '@node-runtime/verifiedWasmLoader';
+import type { TQpdfCommand } from '@pdf-core/qpdfCommands';
+import { WasmJobCollector } from '@wasm-runtime/wasmJobTelemetry';
 
 const QPDF_INLINE_STREAM_THRESHOLD_BYTES = 64 * 1024;
 const QPDF_DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
@@ -228,9 +228,9 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                         try {
                             probeRunner = createPdfPageOpsWasmRunner(compiledModule);
                             await assertPdfPageOpsRasterCapabilities(probeRunner);
-                            emitter.emit('message', {type: 'result', ok: true, data: true});
+                            emitter.emit('message', { type: 'result', ok: true, data: true });
                         } catch {
-                            emitter.emit('message', {type: 'result', ok: true, data: false});
+                            emitter.emit('message', { type: 'result', ok: true, data: false });
                         } finally {
                             probeRunner?.dispose();
                             finishExit(0);
@@ -244,7 +244,7 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                     typeof start.workerData?.mjsPath === 'string' ? start.workerData.mjsPath : resolveDesktopQpdfMjsPath(wasm.filePath);
                 return;
             }
-            pageOpsRunner = createPdfPageOpsWasmRunner(compiled.module, {workerOwnsRetirement: true});
+            pageOpsRunner = createPdfPageOpsWasmRunner(compiled.module, { workerOwnsRetirement: true });
         })().catch((error) => {
             failure = error instanceof Error ? error : new Error(String(error));
             if (!exited && emitter.listenerCount('error') > 0) {
@@ -276,7 +276,7 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                             return;
                         }
                         if (start.kind === 'pdf-qpdf') {
-                            const {id, command, options, stagedStdoutPath, stagedStderrPath} = message as IQpdfWireMessage;
+                            const { id, command, options, stagedStdoutPath, stagedStderrPath } = message as IQpdfWireMessage;
                             let memorySample: IWasmLinearMemorySample = {
                                 peakLinearBytes: 0,
                                 retainedLinearBytes: 0,
@@ -336,8 +336,8 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                                         ...rawData,
                                         stdout,
                                         stderr,
-                                        ...(stdoutFilePath === undefined ? {} : {stdoutFilePath, stdoutByteLength}),
-                                        ...(stderrFilePath === undefined ? {} : {stderrFilePath, stderrByteLength}),
+                                        ...(stdoutFilePath === undefined ? {} : { stdoutFilePath, stdoutByteLength }),
+                                        ...(stderrFilePath === undefined ? {} : { stderrFilePath, stderrByteLength }),
                                     },
                                     ...memorySample,
                                     telemetry: telemetry.summary(),
@@ -345,8 +345,8 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                             } catch (error) {
                                 telemetry.end('executeMs');
                                 const exitCode =
-                                    typeof (error as {exitCode?: unknown})?.exitCode === 'number'
-                                        ? (error as {exitCode: number}).exitCode
+                                    typeof (error as { exitCode?: unknown })?.exitCode === 'number'
+                                        ? (error as { exitCode: number }).exitCode
                                         : undefined;
                                 emitter.emit('message', {
                                     id,
@@ -354,8 +354,8 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                                     error: getErrorMessage(error),
                                     ...memorySample,
                                     telemetry: telemetry.summary(),
-                                    ...(hasNativeErrorCode(error) ? {nativeErrorCode: error.code} : {}),
-                                    ...(exitCode === undefined ? {} : {exitCode}),
+                                    ...(hasNativeErrorCode(error) ? { nativeErrorCode: error.code } : {}),
+                                    ...(exitCode === undefined ? {} : { exitCode }),
                                 });
                             }
                             return;
@@ -371,7 +371,7 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                         } = message as IPageOpsWireMessage;
                         let resolvedKind = wireRequest?.kind ?? wireKind;
                         if (!pageOpsRunner) {
-                            emitter.emit('message', {id, ok: false, kind: resolvedKind, error: 'PageOps test lane not initialized'});
+                            emitter.emit('message', { id, ok: false, kind: resolvedKind, error: 'PageOps test lane not initialized' });
                             return;
                         }
                         pageOpsRunner.beginRequestMemorySample();
@@ -399,20 +399,20 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                             if (effectiveRequest.kind === 'decrypt') {
                                 if (typeof wireHost.passwordFilePath === 'string' && wireHost.passwordFilePath.length > 0) {
                                     passwordBytes = readAndUnlinkPasswordFile(wireHost.passwordFilePath, wireHost.passwordByteLength);
-                                    effectiveRequest = {...effectiveRequest, passwordBytes};
+                                    effectiveRequest = { ...effectiveRequest, passwordBytes };
                                 } else if (wireHost.passwordEmpty === true) {
                                     passwordBytes = new Uint8Array(0);
-                                    effectiveRequest = {...effectiveRequest, passwordBytes};
+                                    effectiveRequest = { ...effectiveRequest, passwordBytes };
                                 }
                             }
-                            const appendOutcome: IDesktopPageOpsAppendOutcome = {sealed: null};
+                            const appendOutcome: IDesktopPageOpsAppendOutcome = { sealed: null };
                             const rawData = executeDesktopPageOpsRequest(
                                 pageOpsRunner,
                                 effectiveRequest,
-                                {...wireHost, deferAppendReplay: true},
+                                { ...wireHost, deferAppendReplay: true },
                                 appendOutcome,
                             );
-                            const appendExtent = appendOutcome.sealed === null ? {} : {appendExtent: appendOutcome.sealed};
+                            const appendExtent = appendOutcome.sealed === null ? {} : { appendExtent: appendOutcome.sealed };
                             let data: unknown = rawData;
                             if (effectiveRequest.kind === 'readViewerData') {
                                 // Like pdfPageOpsWorker, send viewer data as bounded JSON text chunks.
@@ -421,14 +421,14 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                                 for (let offset = 0; offset < serialized.length; offset += VIEWER_DATA_JSON_CHUNK_MAX_CHARS) {
                                     viewerDataJsonChunks.push(serialized.slice(offset, offset + VIEWER_DATA_JSON_CHUNK_MAX_CHARS));
                                 }
-                                data = {viewerDataJsonChunks};
+                                data = { viewerDataJsonChunks };
                             }
                             if (
                                 effectiveRequest.kind === 'textBoxAppearance' &&
                                 typeof wireHost.textBoxAppearanceOutputPath === 'string' &&
                                 wireHost.textBoxAppearanceOutputPath.length > 0
                             ) {
-                                const appearance = rawData as {pdfBytes: Uint8Array; metadata: unknown};
+                                const appearance = rawData as { pdfBytes: Uint8Array; metadata: unknown };
                                 if (
                                     appearance.pdfBytes.byteLength <= 0 ||
                                     appearance.pdfBytes.byteLength > PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS.outputBytes
@@ -458,9 +458,9 @@ export function createPageOpsQpdfTestLane(): TDesktopWasmOpenLane {
                                 ok: false,
                                 error: getErrorMessage(error),
                                 ...memory,
-                                ...(error instanceof AppendExtentUnsupportedError ? {appendReplayReady: true} : {}),
-                                ...(hasNativeErrorCode(error) ? {nativeErrorCode: error.code} : {}),
-                                ...(passwordBytes !== undefined && memory.retainedLinearBytes === 0 ? {retireWorker: true} : {}),
+                                ...(error instanceof AppendExtentUnsupportedError ? { appendReplayReady: true } : {}),
+                                ...(hasNativeErrorCode(error) ? { nativeErrorCode: error.code } : {}),
+                                ...(passwordBytes !== undefined && memory.retainedLinearBytes === 0 ? { retireWorker: true } : {}),
                             });
                         } finally {
                             passwordBytes?.fill(0);
@@ -543,7 +543,7 @@ export function createBuiltWorkerPageOpsQpdfTestLane(options: {
                     ...(start.workerData ?? {}),
                     wasmModule: compiled.module,
                 },
-                ...(start.resourceLimits !== undefined ? {resourceLimits: start.resourceLimits} : {}),
+                ...(start.resourceLimits !== undefined ? { resourceLimits: start.resourceLimits } : {}),
             });
             worker = spawned;
             spawned.on('message', (message: unknown) => {

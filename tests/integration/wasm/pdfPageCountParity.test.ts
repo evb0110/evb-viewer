@@ -1,20 +1,20 @@
-import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, relative, resolve} from 'node:path';
-import {afterAll, afterEach, beforeAll, describe, expect, it} from 'vitest';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import {parsePdfPageSizeSidecarHeader} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {getPdfPageCount, QPDF_OUTPUT_SUCCESS_EXIT_CODES, QPDF_TIMEOUT_MS} from '@electron/pdf/pdfPageCount';
-import {parseQpdfPageCount} from '@pdf-core/qpdfCommands';
-import {loadStagedWasmFixture} from '../stagedWasmFixture';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, relative, resolve } from 'node:path';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import { parsePdfPageSizeSidecarHeader } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { getPdfPageCount, QPDF_OUTPUT_SUCCESS_EXIT_CODES, QPDF_TIMEOUT_MS } from '@electron/pdf/pdfPageCount';
+import { parseQpdfPageCount } from '@pdf-core/qpdfCommands';
+import { loadStagedWasmFixture } from '../stagedWasmFixture';
 
 const TIMEOUT_MS = 180_000;
 const FIXTURES_ROOT = resolve('tests/fixtures');
 
 async function listPdfFixtures(dir: string): Promise<string[]> {
-    const entries = await readdir(dir, {withFileTypes: true});
+    const entries = await readdir(dir, { withFileTypes: true });
     const nested = await Promise.all(
         entries.map((entry) => {
             const path = join(dir, entry.name);
@@ -31,8 +31,8 @@ async function listPdfFixtures(dir: string): Promise<string[]> {
 function pageTreePdf(declaredCount: number, kidCount: number) {
     const objects = [
         '<< /Type /Catalog /Pages 2 0 R >>',
-        `<< /Type /Pages /Count ${String(declaredCount)} /Kids [${Array.from({length: kidCount}, (_, index) => `${String(index + 3)} 0 R`).join(' ')}] >>`,
-        ...Array.from({length: kidCount}, () => '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>'),
+        `<< /Type /Pages /Count ${String(declaredCount)} /Kids [${Array.from({ length: kidCount }, (_, index) => `${String(index + 3)} 0 R`).join(' ')}] >>`,
+        ...Array.from({ length: kidCount }, () => '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>'),
     ];
     let body = '%PDF-1.4\n';
     const offsets: number[] = [];
@@ -53,19 +53,19 @@ async function readPageCountThroughSidecar(pdfPath: string, scratchDir: string) 
     try {
         await runDesktopPageOpsWasm(
             loadStagedWasmFixture('public/wasm/evb-pdf-page-ops.wasm').path,
-            {kind: 'pageSizes', inputPath: pdfPath, outputPath: sidecarPath, metadataOnly: true},
-            {timeoutMs: QPDF_TIMEOUT_MS},
+            { kind: 'pageSizes', inputPath: pdfPath, outputPath: sidecarPath, metadataOnly: true },
+            { timeoutMs: QPDF_TIMEOUT_MS },
         );
         const [header = ''] = (await readFile(sidecarPath, 'utf8')).split('\n', 1);
         return parsePdfPageSizeSidecarHeader(JSON.parse(header) as unknown).pageCount;
     } catch {
         const result = await runDesktopQpdfWasm(
-            {command: 'page-count', inputPath: pdfPath},
-            {timeoutMs: QPDF_TIMEOUT_MS, allowedExitCodes: QPDF_OUTPUT_SUCCESS_EXIT_CODES},
+            { command: 'page-count', inputPath: pdfPath },
+            { timeoutMs: QPDF_TIMEOUT_MS, allowedExitCodes: QPDF_OUTPUT_SUCCESS_EXIT_CODES },
         );
         return parseQpdfPageCount(result.stdout);
     } finally {
-        await rm(sidecarPath, {force: true});
+        await rm(sidecarPath, { force: true });
     }
 }
 
@@ -80,7 +80,7 @@ describe('getPdfPageCount parity with the page-size sidecar path', () => {
 
     afterEach(async () => {
         if (tempRoot) {
-            await rm(tempRoot, {force: true, recursive: true});
+            await rm(tempRoot, { force: true, recursive: true });
             tempRoot = '';
         }
     });

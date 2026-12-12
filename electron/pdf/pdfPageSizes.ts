@@ -1,5 +1,5 @@
-import {runDesktopPageOpsWasm, type TRunDesktopPageOps} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import type {IJobBrokerRunContext, TTerminationProofSink} from '@electron/resources/jobBroker';
+import { runDesktopPageOpsWasm, type TRunDesktopPageOps } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import type { IJobBrokerRunContext, TTerminationProofSink } from '@electron/resources/jobBroker';
 import {
     createPdfPageSizeStore as createCorePdfPageSizeStore,
     PdfPageSizeStore,
@@ -9,9 +9,9 @@ import {
     type IPdfPageSizeChunk,
     type IPdfPageSizeStore,
 } from '@evb/scan-cleanup/core/pdfPageSizes';
-import type {IReadPdfPageSizesOptions as ICoreReadPdfPageSizesOptions} from '@evb/scan-cleanup/core/types';
+import type { IReadPdfPageSizesOptions as ICoreReadPdfPageSizesOptions } from '@evb/scan-cleanup/core/types';
 
-export type {IPdfPageSize, IPdfPageSizeChunk, IPdfPageSizeStore};
+export type { IPdfPageSize, IPdfPageSizeChunk, IPdfPageSizeStore };
 
 export interface IPdfPageSizeCallerContext {
     brokerRun?: IJobBrokerRunContext;
@@ -39,8 +39,8 @@ function bindPageOpsRunContext(
     return (wasmPath, request, runOptions) =>
         baseRunPageOps(wasmPath, request, {
             ...runOptions,
-            ...(brokerRun === undefined ? {} : {brokerRun}),
-            ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
+            ...(brokerRun === undefined ? {} : { brokerRun }),
+            ...(onTerminationProof === undefined ? {} : { onTerminationProof }),
         });
 }
 
@@ -81,7 +81,7 @@ export function createPdfPageSizeStore(pdfPath: string, options: IReadPdfPageSiz
     if (resolveCallerContext === undefined) {
         return createCorePdfPageSizeStore(pdfPath, {
             ...coreOptions,
-            ...(initialSignal === undefined ? {} : {signal: initialSignal}),
+            ...(initialSignal === undefined ? {} : { signal: initialSignal }),
             log: options.log ?? (() => undefined),
             runPageOps: bindPageOpsRunContext(baseRunPageOps, initialBrokerRun, initialProof),
         });
@@ -111,7 +111,7 @@ export function createPdfPageSizeStore(pdfPath: string, options: IReadPdfPageSiz
                         readerAbort.abort(callerSignal?.reason ?? new Error('Page-size read aborted'));
                     }
                 };
-                callerSignal?.addEventListener('abort', onAbort, {once: true});
+                callerSignal?.addEventListener('abort', onAbort, { once: true });
                 let step: IteratorResult<IPdfPageSizeChunk>;
                 try {
                     step = await inner.next();

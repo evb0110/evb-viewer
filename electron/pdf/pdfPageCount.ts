@@ -1,14 +1,14 @@
-import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
-import {dirname} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsHost';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import type {IJobBrokerRunContext, TTerminationProofSink} from '@electron/resources/jobBroker';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {parseQpdfPageCount, QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
+import { isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolvePdfPageOpsWasmPath } from '@node-runtime/pdfPageOpsHost';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import type { IJobBrokerRunContext, TTerminationProofSink } from '@electron/resources/jobBroker';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { parseQpdfPageCount, QPDF_SUCCESS_EXIT_CODES } from '@pdf-core/qpdfCommands';
 
 export const QPDF_TIMEOUT_MS = 2 * 60 * 1000;
 export const QPDF_OUTPUT_SUCCESS_EXIT_CODES = QPDF_SUCCESS_EXIT_CODES;
@@ -28,7 +28,7 @@ export interface IPdfPageCountOptions {
 function resolvePageOpsWasmPathForPageCount(): string | null {
     return resolvePdfPageOpsWasmPath({
         currentDir: __dirname,
-        ...(runtimeConfig.pdfPageOpsPath === undefined ? {} : {envOverridePath: runtimeConfig.pdfPageOpsPath}),
+        ...(runtimeConfig.pdfPageOpsPath === undefined ? {} : { envOverridePath: runtimeConfig.pdfPageOpsPath }),
         isPackaged,
     });
 }
@@ -40,14 +40,14 @@ async function tryGetPdfPageCountWithPageOps(pdfPath: string, options: IPdfPageC
     }
     const document = await runDesktopPageOpsWasm(
         wasmPath,
-        {kind: 'readViewerData', inputPath: pdfPath, query: {kind: 'document'}},
+        { kind: 'readViewerData', inputPath: pdfPath, query: { kind: 'document' } },
         {
             timeoutMs: QPDF_TIMEOUT_MS,
             commandLabel: PAGE_OPS_PAGE_COUNT_COMMAND_LABEL,
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-            ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
-            ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
+            ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
+            ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
         },
     );
     return document.kind === 'document' ? document.pageCount : null;
@@ -88,15 +88,15 @@ export async function getPdfPageCount(pdfPath: string, options: IPdfPageCountOpt
     }
 
     const result = await runDesktopQpdfWasm(
-        {command: 'page-count', inputPath: pdfPath},
+        { command: 'page-count', inputPath: pdfPath },
         {
             timeoutMs: QPDF_TIMEOUT_MS,
             allowedExitCodes: QPDF_OUTPUT_SUCCESS_EXIT_CODES,
             commandLabel: 'qpdf(page-count)',
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-            ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
-            ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
+            ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
+            ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
         },
     );
     const pageCount = parseQpdfPageCount(result.stdout);
