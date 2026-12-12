@@ -89,7 +89,7 @@ fn read_annotations<S: crate::ByteSource>(
 ) -> crate::Result<serde_json::Value> {
     let mut session = ViewerSourceSession::request(source, len)?;
     super::read_annotations(
-        session.source.inner(),
+        &session.source,
         len,
         &mut session.indexes,
         page_number,

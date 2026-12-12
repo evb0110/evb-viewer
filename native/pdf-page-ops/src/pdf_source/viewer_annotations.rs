@@ -364,7 +364,7 @@ fn unsupported() -> Value {
     json!({"kind": "unsupported"})
 }
 
-/// Reads `source` (uncached) under the annotation byte budget. The budget
+/// Reads `source` under the annotation byte budget. The budget
 /// counts what this request reads through a cache and object streams of its
 /// own, so the answer never depends on what earlier requests of a session
 /// read; the cross-reference index, which the budget does not count, comes

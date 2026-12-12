@@ -66,7 +66,7 @@ impl<S: ByteSource> ViewerSourceSession<S> {
                 include_link_text,
                 start_index,
             } => annotations::read_annotations(
-                self.source.inner(),
+                &self.source,
                 len,
                 &mut self.indexes,
                 page_number,

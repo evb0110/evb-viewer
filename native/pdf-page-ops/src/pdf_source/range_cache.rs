@@ -282,11 +282,6 @@ impl<S> RangeCacheSource<S> {
         }
     }
 
-    /// The uncached source.
-    pub(crate) fn inner(&self) -> &S {
-        &self.inner
-    }
-
     #[cfg(test)]
     pub(crate) fn cached_bytes(&self) -> usize {
         self.cache.borrow().total_bytes
