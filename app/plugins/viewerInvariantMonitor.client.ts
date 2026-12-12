@@ -21,8 +21,27 @@ export default defineNuxtPlugin(async (nuxtApp) => {
         () => localeCookie.value,
     );
 
+    let disposed = false;
+    let monitor: { dispose: () => void } | null = null;
+    function cleanup() {
+        if (disposed) {
+            return;
+        }
+        disposed = true;
+        monitor?.dispose();
+        monitor = null;
+    }
+
+    nuxtApp.vueApp.onUnmount(cleanup);
+    if (import.meta.hot) {
+        import.meta.hot.dispose(cleanup);
+    }
+
     const { installViewerInvariantMonitor } = await import('@app/modules/viewer-invariants/public');
-    const monitor = installViewerInvariantMonitor({
+    if (disposed) {
+        return;
+    }
+    monitor = installViewerInvariantMonitor({
         announceBugReport: (result) => {
             toast.add({
                 color: result.written ? 'success' : 'warning',
@@ -32,10 +51,4 @@ export default defineNuxtPlugin(async (nuxtApp) => {
             });
         },
     });
-
-    if (import.meta.hot) {
-        import.meta.hot.dispose(() => {
-            monitor.dispose();
-        });
-    }
 });

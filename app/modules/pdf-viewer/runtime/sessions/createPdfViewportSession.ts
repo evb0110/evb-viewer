@@ -302,7 +302,20 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         }
         return scale.seedOpeningFitScale(preparedScale ?? scale.fitWidthScale.value, preparedTargetRowHeight);
     }
-    watchEffect(seedPreparedOpeningFitScale);
+    watch(
+        [
+            pdfDocument,
+            () => pageMetrics.value.length,
+            () => chassisAuthority?.openSurface.snapshot.value,
+            options.zoomMode,
+            viewRotation,
+            scale.isPerRowFitHeight,
+        ],
+        () => {
+            seedPreparedOpeningFitScale();
+        },
+        { immediate: true },
+    );
     function shouldPreserveOpeningLayout() {
         const snapshot = chassisAuthority?.openSurface.snapshot.value;
         return snapshot !== undefined && hasCommittedDocumentOpeningLayout(snapshot);
@@ -1186,19 +1199,15 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         },
         { flush: 'sync' },
     );
-    watchEffect(() => {
-        const layout = viewModel.pageLayout.value;
-        if (layout && options.continuousScroll.value) {
-            projectViewportVisibleRange(options.viewerContainer.value, numPages.value);
-        }
-    });
-    onBeforeUnmount(() => {
-        physicalScrollTransitionSequence += 1;
-        endZoomGesture();
-        cancelMountedPageFlush();
-        mountedPageGeometryObserver?.disconnect();
-        observedPageContainers.clear();
-    });
+    watch(
+        [viewModel.pageLayout, options.continuousScroll, options.viewerContainer, numPages, physicalScrollOrigin],
+        ([layout, continuous, container, totalPages]) => {
+            if (layout && continuous) {
+                projectViewportVisibleRange(container, totalPages);
+            }
+        },
+        { immediate: true },
+    );
     // The reader taking the viewport supersedes a programmatic navigation's raster.
     function cancelSupersededRaster() {
         if (singlePageScroll.viewportAuthority.activeIntent.value !== null || singlePageScroll.navigationAnchorPage.value !== null) {
@@ -1566,6 +1575,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         }
     });
     documentSession.registerDisposable(() => {
+        physicalScrollTransitionSequence += 1;
         endZoomGesture();
         cancelMountedPageFlush();
         mountedPageGeometryObserver?.disconnect();
@@ -1581,7 +1591,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         visibleRange,
         isZoomGestureActive: readonly(isZoomGestureActive),
         demand: shallowReadonly(demand),
-        scrollClipRevision: readonly(scrollClipRevision),
+        scrollClipRevision: shallowReadonly(scrollClipRevision),
         pageSlots,
         scroll,
         scale,

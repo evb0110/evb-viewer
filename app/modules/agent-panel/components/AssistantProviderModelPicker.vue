@@ -149,6 +149,15 @@ const triggerDetail = computed(() =>
         .join(' · '),
 );
 
+let focusEffortFrame: number | null = null;
+
+function cancelFocusEffortFrame() {
+    if (focusEffortFrame !== null) {
+        cancelAnimationFrame(focusEffortFrame);
+        focusEffortFrame = null;
+    }
+}
+
 // Picking a model keeps the picker open and moves to its levels, as in T3 Code's docked picker.
 function pickModel(instanceId: string, model: string) {
     const nextSelection = resolveAssistantSelection(
@@ -165,8 +174,14 @@ function pickModel(instanceId: string, model: string) {
         return;
     }
     emit('select', nextSelection);
-    requestAnimationFrame(() => effortColumn.value?.focusLevel());
+    cancelFocusEffortFrame();
+    focusEffortFrame = requestAnimationFrame(() => {
+        focusEffortFrame = null;
+        effortColumn.value?.focusLevel();
+    });
 }
+
+onBeforeUnmount(cancelFocusEffortFrame);
 
 function pickEffort(effort: string) {
     if (selection) {

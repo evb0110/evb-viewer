@@ -1,7 +1,7 @@
 import { useTypedI18n } from '@app/composables/useTypedI18n';
-import { until } from '@vueuse/core';
 import type { ComputedRef, Ref } from 'vue';
 import { installScanCleanupRunCoordinator, pruneScanCleanupOutputs } from '@app/modules/scan-cleanup/public/runtime';
+import { useScopedConditionWait } from '@app/modules/workspace-shell/composables/useScopedConditionWait';
 import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
 import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {
@@ -208,15 +208,16 @@ export const useScanCleanupRunCoordinator = (
 ) => {
     const toast = useToast();
     const { locale } = useTypedI18n();
+    const { waitForCondition } = useScopedConditionWait();
     const cleanup = installScanCleanupRunCoordinator({
         // An output reopened after a reload may be back in its tab from the
         // workspace checkpoint already; that tab is the output. A replayed
         // output keeps the reader's tab in front: it is placed behind it and
         // opens when its tab is shown, reopened once its tab is checkpointed.
         openGeneratedPdf: async (path, signal, foreground) => {
-            await until(isStartupOpenClaimPending).toBe(false);
+            const ready = await waitForCondition(() => !isStartupOpenClaimPending.value, { signal });
             const documentRef = parseDocumentRef(path);
-            if (signal.aborted || documentRef === null) {
+            if (!ready || signal.aborted || documentRef === null) {
                 return false;
             }
             const tabId = findDocumentTabId(path, documentSessionsByTabId.value);

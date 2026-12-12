@@ -452,6 +452,7 @@ onMounted(() => {
   border-radius: 0.125rem;
   background: var(--landing-border);
   cursor: pointer;
+
   /* Horizontal drags scrub; a vertical drag pans the page and ends the scrub through pointercancel. */
   touch-action: pan-y;
 }

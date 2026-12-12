@@ -156,7 +156,7 @@ watch(
     () => virtualRows.value.length > 0,
     (hasRows) => {
         if (hasRows) {
-            void nextTick(measureRowStride);
+            measureRowStride();
         }
     },
     { flush: 'post' },

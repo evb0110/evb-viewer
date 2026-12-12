@@ -29,14 +29,25 @@ export function installPerformanceProfileRootClasses(
     return cleanup;
 }
 
-export default defineNuxtPlugin(() => {
+export default defineNuxtPlugin((nuxtApp) => {
     const profile = getPerformanceProfile();
-    const cleanup = installPerformanceProfileRootClasses(
+    const teardown = installPerformanceProfileRootClasses(
         document.documentElement,
         window.matchMedia(REDUCED_MOTION_QUERY),
         profile.tier,
         profile.softwareGpu,
     );
+
+    let cleanedUp = false;
+    function cleanup() {
+        if (cleanedUp) {
+            return;
+        }
+        cleanedUp = true;
+        teardown();
+    }
+
+    nuxtApp.vueApp.onUnmount(cleanup);
 
     if (import.meta.hot) {
         import.meta.hot.dispose(cleanup);

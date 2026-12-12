@@ -2,7 +2,7 @@ import { getErrorMessage } from '@app/utils/error';
 import type { ComputedRef, Ref } from 'vue';
 import { uniq } from 'es-toolkit/array';
 import { BrowserLogger } from '@app/utils/browserLogger';
-import { until } from '@vueuse/core';
+import { useScopedConditionWait } from '@app/modules/workspace-shell/composables/useScopedConditionWait';
 import { hasWorkspaceViewerDocumentCapabilities } from '@app/modules/workspace-shell/viewers/workspaceViewerAdapters';
 import type { IEditorPaneState } from '@contracts/editorPanes';
 import { parseTabId } from '@contracts/windowTabs';
@@ -105,6 +105,7 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
     const { reportRuntimeError } = useRuntimeErrorReports();
     const { t } = useTypedI18n();
     const toast = useToast();
+    const { isDisposed, trackCleanup, waitForCondition } = useScopedConditionWait();
     const documentContexts = options.documentContexts ?? useOptionalDocumentContextRegistry();
     const activeTabTransitions: Ref<number> = ref(0);
     const pendingCloseTransitions = new Map<string, Promise<unknown>>();
@@ -228,13 +229,16 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
     // turn reads the document's state.
     async function waitForTabOperationsToSettle(tabId: string) {
         if (!hasTabBusyOperation(tabId)) {
-            return;
+            return true;
         }
         notifyTabBusy(tabId);
         const toastId = busyFeedbackToastIds.get(tabId);
-        const stopSync = toastId === undefined ? null : syncBlockingCloseToast(toast, toastId, () => describeTabBlockingActivity(tabId), t);
+        const stopSync =
+            toastId === undefined
+                ? null
+                : trackCleanup(syncBlockingCloseToast(toast, toastId, () => describeTabBlockingActivity(tabId), t));
         try {
-            await until(() => hasTabBusyOperation(tabId)).toBe(false);
+            return await waitForCondition(() => !hasTabBusyOperation(tabId));
         } finally {
             stopSync?.();
             clearTabBusyFeedback(tabId);
@@ -509,8 +513,11 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
         // its tab transition, so the views see the fence fall with it.
         const transition = options
             .changeWorkspaceLayout(async (fence) => {
-                if (endRelease) {
-                    await waitForTabOperationsToSettle(tabId);
+                if (endRelease && !(await waitForTabOperationsToSettle(tabId))) {
+                    return;
+                }
+                if (isDisposed()) {
+                    return;
                 }
                 await enqueueTabTransition(() => closeTabDuringTransition(paneId, tabId, fence, endRelease), {
                     action: 'close-tab',

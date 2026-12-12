@@ -62,52 +62,21 @@
                 v-bind="attrs"
                 :mount-presentation="mountPresentation"
                 :is-resizing="isResizing"
+                :view-mode="viewMode"
+                :view-rotation="viewRotation"
+                :equalize-page-widths="equalizePageWidths"
+                :continuous-scroll="continuousScroll"
                 @update:total-pages="handleTotalPagesUpdate"
             />
         </DocumentViewportHost>
     </div>
 </template>
 
-<script setup lang="ts">
-import type { Component } from 'vue';
-import { useResizeObserver } from '@vueuse/core';
-import { DETACHED_ZOOM_ACCESS, FIT_WIDTH_ZOOM_STATE, getZoomMode, type IZoomStateAccess, type TPdfViewRotation } from '@contracts/shared';
-import { getHostCapability } from '@app/utils/getHostCapability';
-import { createDocumentViewerExposeForwarder } from '@app/modules/workspace-shell/viewers/createDocumentViewerExposeForwarder';
-import {
-    createDocumentViewerRuntime,
-    documentViewerRuntimeKey,
-    DocumentViewportHost,
-    injectDocumentOpenSurfaceSession,
-    isDocumentOpenEmptySurfaceTransition,
-    resolveDocumentOpenSurfaceViewportPolicy,
-    createDocumentOpeningPageFrame,
-    observeDocumentViewportWheelInteraction,
-    resolveDocumentPinchZoomDeltaPx,
-} from '@app/modules/document-viewer/public';
-import type { TDocumentPageSourceKind, IDocumentWheelInteraction } from '@app/modules/document-viewer/public';
+<script lang="ts">
+import { defineAsyncComponent, type Component } from 'vue';
 import { workspaceViewerFeatureChunkLoaders } from '@app/modules/workspace-shell/viewers/workspaceViewerFeatureChunkLoaders';
-import DocumentViewerFlingBackdrop from '@app/modules/workspace-shell/components/DocumentViewerFlingBackdrop.vue';
-import { createPdfPageNavigationRequest, usePdfOpeningDimensionRoundStep } from '@app/modules/pdf-viewer/public';
-import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
-
-defineOptions({ inheritAttrs: false });
 
 type TDocumentViewerRendererKind = 'pdf' | 'page-source';
-
-const {
-    sourceKind,
-    rendererKind = 'pdf',
-    mountPresentation,
-    isResizing,
-} = defineProps<{
-    sourceKind: TDocumentPageSourceKind;
-    rendererKind?: TDocumentViewerRendererKind;
-    mountPresentation?: boolean;
-    isResizing?: boolean;
-}>();
-const sourceKindRef = computed(() => sourceKind);
-const attrs = useAttrs();
 
 const PdfFeaturePack = defineAsyncComponent(() =>
     workspaceViewerFeatureChunkLoaders.pdf().then((componentModule) => componentModule.PdfViewer),
@@ -123,6 +92,60 @@ const viewportIds: Record<TDocumentViewerRendererKind, string | undefined> = {
     pdf: 'pdf-viewer',
     'page-source': undefined,
 };
+</script>
+
+<script setup lang="ts">
+import { useResizeObserver } from '@vueuse/core';
+import {
+    DETACHED_ZOOM_ACCESS,
+    FIT_WIDTH_ZOOM_STATE,
+    getZoomMode,
+    type IZoomStateAccess,
+    type TPdfViewMode,
+    type TPdfViewRotation,
+} from '@contracts/shared';
+import { getHostCapability } from '@app/utils/getHostCapability';
+import { createDocumentViewerExposeForwarder } from '@app/modules/workspace-shell/viewers/createDocumentViewerExposeForwarder';
+import {
+    createDocumentViewerRuntime,
+    documentViewerRuntimeKey,
+    DocumentViewportHost,
+    injectDocumentOpenSurfaceSession,
+    isDocumentOpenEmptySurfaceTransition,
+    resolveDocumentOpenSurfaceViewportPolicy,
+    createDocumentOpeningPageFrame,
+    observeDocumentViewportWheelInteraction,
+    resolveDocumentPinchZoomDeltaPx,
+} from '@app/modules/document-viewer/public';
+import type { TDocumentPageSourceKind, IDocumentWheelInteraction } from '@app/modules/document-viewer/public';
+import DocumentViewerFlingBackdrop from '@app/modules/workspace-shell/components/DocumentViewerFlingBackdrop.vue';
+import { createPdfPageNavigationRequest, usePdfOpeningDimensionRoundStep } from '@app/modules/pdf-viewer/public';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
+
+defineOptions({ inheritAttrs: false });
+
+const {
+    sourceKind,
+    rendererKind = 'pdf',
+    mountPresentation,
+    isResizing,
+    viewMode = undefined,
+    viewRotation = undefined,
+    equalizePageWidths = undefined,
+    continuousScroll = undefined,
+} = defineProps<{
+    sourceKind: TDocumentPageSourceKind;
+    rendererKind?: TDocumentViewerRendererKind;
+    mountPresentation?: boolean;
+    isResizing?: boolean;
+    viewMode?: TPdfViewMode | undefined;
+    viewRotation?: TPdfViewRotation | undefined;
+    equalizePageWidths?: boolean | undefined;
+    continuousScroll?: boolean | undefined;
+}>();
+const sourceKindRef = computed(() => sourceKind);
+const attrs = useAttrs();
+
 const activeFeaturePackRef = shallowRef<Record<PropertyKey, unknown> | null>(null);
 const viewportId = computed(() => viewportIds[rendererKind]);
 const activeFeaturePack = computed(() => featurePacks[rendererKind]);
@@ -198,10 +221,6 @@ function handleViewportInteraction(type: 'mousedown', event: Event) {
     chassisAuthority.viewportWritePort.observeUserInteraction(chassisAuthority.viewportElement.value ?? undefined);
     chassisAuthority.dispatchViewportEvent(type, event);
 }
-function readStringAttr<T extends string>(name: string, values: readonly T[], fallback: T) {
-    const value = attrs[name];
-    return typeof value === 'string' && values.includes(value as T) ? (value as T) : fallback;
-}
 // The view's zoom owner, passed through to the feature pack as it is.
 const readZoom = () => (attrs.zoom as IZoomStateAccess | undefined) ?? DETACHED_ZOOM_ACCESS;
 function readZoomPolicy() {
@@ -236,10 +255,10 @@ const openingPageFrameAuthority = createDocumentOpeningPageFrame({
     readLayoutRevision: () => openingFrameLayoutRevision.value,
     readPolicy: () => ({
         ...readZoomPolicy(),
-        viewMode: readStringAttr('viewMode', ['single', 'facing', 'facing-first-single'] as const, 'single'),
-        continuousScroll: attrs.continuousScroll !== false,
-        viewRotation: attrs.viewRotation as TPdfViewRotation | undefined,
-        equalizePageWidths: attrs.equalizePageWidths === true,
+        viewMode: viewMode === 'facing' || viewMode === 'facing-first-single' ? viewMode : ('single' as const),
+        continuousScroll: continuousScroll !== false,
+        viewRotation,
+        equalizePageWidths: equalizePageWidths === true,
     }),
     readViewportSize: readOpeningViewportSize,
     readViewport: () => chassisAuthority.viewportElement.value,
@@ -289,10 +308,10 @@ watch(
         () => chassisAuthority.openSurface.snapshot.value.openingPageGeometry,
         () => chassisAuthority.openSurface.navigationTicket.value,
         () => readZoom().state,
-        () => attrs.viewMode,
-        () => attrs.viewRotation,
-        () => attrs.equalizePageWidths,
-        () => attrs.continuousScroll,
+        () => viewMode,
+        () => viewRotation,
+        () => equalizePageWidths,
+        () => continuousScroll,
         () => rendererKind,
         // Frame preparation needs a measurable viewport. When geometry is already
         // known before this chassis lays out, the first attempt has nothing to
@@ -374,16 +393,16 @@ defineExpose(
     gap: 0;
     background: var(--app-document-viewer-bg);
 
-    /* A scroll container from the start, as every renderer's viewport is, so
-       its stable gutter is reserved before a renderer binds. An open that
-       knows its page's shape sizes the opening skeleton from this width in the
-       claim, before a new tab's renderer exists. */
-    overflow: auto;
-
     /* The viewport authority is the only owner of document position. Chromium's
        scroll anchoring must not move the track while an async feature pack
        replaces provisional geometry with its live page layout. */
     overflow-anchor: none;
+}
+
+/* Reserve the scrollbar gutter for the opening skeleton. Keep this default
+   below the renderer's fit rules regardless of stylesheet load order. */
+:where([data-document-viewer-chassis-viewport]) {
+    overflow: auto;
 }
 
 /* The fling backdrop paints the viewer background and the page shells behind

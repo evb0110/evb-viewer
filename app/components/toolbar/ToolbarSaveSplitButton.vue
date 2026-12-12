@@ -161,13 +161,11 @@ function getMenuShortcut(item: unknown) {
 }
 </script>
 
-<style lang="scss">
-.save-split-menu {
+<style lang="scss" scoped>
+:global(.save-split-menu) {
     min-width: min(var(--app-toolbar-save-menu-min-width), var(--app-floating-panel-viewport-width));
 }
-</style>
 
-<style lang="scss" scoped>
 .save-split {
     display: inline-flex;
     align-items: center;

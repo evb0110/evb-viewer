@@ -199,14 +199,20 @@ function closeNativeDialog() {
 
 watch(
     () => open,
-    (isOpen) => {
+    (isOpen, _previous, onCleanup) => {
         if (!isOpen) {
             removeDocumentFocusGuard();
             closeNativeDialog();
             return;
         }
+        let cancelled = false;
+        onCleanup(() => {
+            cancelled = true;
+            removeDocumentFocusGuard();
+            closeNativeDialog();
+        });
         void nextTick(() => {
-            if (!open || typeof document === 'undefined') {
+            if (cancelled || !open || typeof document === 'undefined') {
                 return;
             }
             const dialog = dialogElement.value;
