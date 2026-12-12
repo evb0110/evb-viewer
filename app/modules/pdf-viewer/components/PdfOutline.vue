@@ -406,7 +406,7 @@ const bookmarkOrderIndexMap = computed(() => {
     return map;
 });
 
-const selection = usePdfOutlineSelection(bookmarks, activeItemId, displayMode, expandedBookmarkIds, activePathBookmarkIds);
+const selection = usePdfOutlineSelection(bookmarks, displayMode, expandedBookmarkIds, activePathBookmarkIds);
 
 const contextMenuApi = usePdfOutlineContextMenu(bookmarks, isEditMode, () => {
     editing.cancelEditingBookmark();

@@ -274,13 +274,17 @@ interface IWorkerReply {
     total?: number;
 }
 
-type TWorkerOptions = { hostWasm?: 'shipped' | 'missing' | 'foreign'; store?: 'sync' | 'no-sync' | 'none'; fileReader?: boolean };
+interface IWorkerOptions {
+    hostWasm?: 'shipped' | 'missing' | 'foreign';
+    store?: 'sync' | 'no-sync' | 'none';
+    fileReader?: boolean;
+}
 
 /**
  * The combine worker in this thread: its engines come from public/wasm, Blobs read through `FileReaderSync`,
  * and store files are sparse `FileSystemSyncAccessHandle`s behind `navigator.storage`.
  */
-async function startCombineWorker(options: TWorkerOptions = {}) {
+async function startCombineWorker(options: IWorkerOptions = {}) {
     vi.resetModules();
     let listener: ((event: MessageEvent<unknown>) => Promise<void>) | undefined;
     const posted: IWorkerReply[] = [];
@@ -506,7 +510,7 @@ describe('browser file-backed image combine on the shipped host engine', () => {
         ['without a synchronous file reader', { fileReader: false }, 'This browser cannot read files synchronously in a worker'],
     ] as const)(
         'answers unavailable %s, and the in-memory combine runs on the same engine',
-        async (_label, options: TWorkerOptions, reason) => {
+        async (_label, options: IWorkerOptions, reason) => {
             const png = createPng(32, 32, '#808080');
             const { run } = await startCombineWorker(options);
 
@@ -524,7 +528,7 @@ describe('browser file-backed image combine on the shipped host engine', () => {
     it.each([
         ['when the engine is not served', { hostWasm: 'missing' }, 'The file-backed image combine engine could not be loaded'],
         ['when the served engine is not the combiner ABI', { hostWasm: 'foreign' }, 'does not match this version of the app'],
-    ] as const)('answers unavailable %s, and the in-memory combine is unavailable too', async (_label, options: TWorkerOptions, reason) => {
+    ] as const)('answers unavailable %s, and the in-memory combine is unavailable too', async (_label, options: IWorkerOptions, reason) => {
         const png = createPng(32, 32, '#808080');
         const { run } = await startCombineWorker(options);
 

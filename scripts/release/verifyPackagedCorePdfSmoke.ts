@@ -13,6 +13,7 @@ import { PACKAGED_STARTUP_READY_MARKER } from '@contracts/packagedStartupReadyMa
 import type { IPageOpsMetadataSnapshot } from '@contracts/electronApiPageOps';
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import { requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import type { TWorkerBundleId } from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     assertNoPackagedRendererFailures,
@@ -276,7 +277,7 @@ async function assertPathAbsent(pathToCheck: string, description: string): Promi
     try {
         await access(pathToCheck);
     } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (isErrnoException(error) && error.code === 'ENOENT') {
             return;
         }
         throw error;
@@ -690,9 +691,7 @@ async function run() {
             }
         }
         await browser?.disconnect().catch(() => {});
-        const directories = [workDirectory, fixtureDirectory, isolatedPathDirectory].filter(
-            (directory): directory is string => directory !== null,
-        );
+        const directories = [workDirectory, fixtureDirectory, isolatedPathDirectory].filter((directory) => directory !== null);
         if (launchStopped) {
             for (const directory of directories) {
                 try {

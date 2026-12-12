@@ -4,6 +4,7 @@ import { decodeOcrStructuredPageLayer, encodeOcrStructuredPageLayer } from '@con
 import type { IStorePort } from '@document-store/storePort';
 import { OcrFatalJobError, type IOcrRecognizedPage } from '@ocr-core/recognizeOcrPages';
 import { isStorageQuotaError } from '@app/utils/storageQuotaError';
+import * as v from 'valibot';
 
 const OCR_CHECKPOINT_ROOT = 'ocr-checkpoints';
 /** Version 2: a page's serialized structured layer replaced Tesseract's page PDF and its word fitting. */
@@ -21,11 +22,14 @@ export const BROWSER_OCR_FINALIZE_MAX_CHUNK_BYTES = 2 * 1024 * 1024;
 export const BROWSER_OCR_MEMORY_FALLBACK_MAX_BYTES = 128 * 1024 * 1024;
 
 /** A staged page's record: its layer file is the one whose digest it names. */
-interface IBrowserOcrCheckpointRecord {
-    version: typeof CHECKPOINT_VERSION;
-    pageNumber: number;
-    layerSha256: string;
-}
+const BROWSER_OCR_CHECKPOINT_RECORD_SCHEMA = v.object({
+    version: v.literal(CHECKPOINT_VERSION),
+    pageNumber: v.pipe(v.number(), v.integer(), v.minValue(1)),
+    layerSha256: v.string(),
+});
+type IBrowserOcrCheckpointRecord = v.InferOutput<typeof BROWSER_OCR_CHECKPOINT_RECORD_SCHEMA>;
+
+const JSON_RECORD_SCHEMA = v.record(v.string(), v.unknown());
 
 /** Pages in page order with their serialized layers, as the text-layer writer reads them. */
 export interface IBrowserOcrCheckpointChunk {
@@ -76,7 +80,12 @@ function checkpointLockName(dir: string) {
 /** A recorded time no later than `now`; a clock that ran ahead is no witness of age. */
 async function readTimestamp(port: Pick<IStorePort, 'read'>, path: string, key: string, now: number) {
     try {
-        const value = (JSON.parse(decoder.decode(await port.read(path))) as Record<string, unknown>)[key];
+        const parsed: unknown = JSON.parse(decoder.decode(await port.read(path)));
+        const record = v.safeParse(JSON_RECORD_SCHEMA, parsed);
+        if (!record.success) {
+            return null;
+        }
+        const value = record.output[key];
         return typeof value === 'number' && Number.isFinite(value) && value <= now ? value : null;
     } catch {
         return null;
@@ -229,11 +238,17 @@ export async function createBrowserOcrCheckpointStore(
         }
         const paths = pagePaths(dir, pageNumber);
         const [layer, metaBytes] = await Promise.all([durablePort.read(paths.layer), durablePort.read(paths.meta)]);
-        const record = JSON.parse(decoder.decode(metaBytes)) as Partial<IBrowserOcrCheckpointRecord>;
+        let parsedMeta: unknown;
+        try {
+            parsedMeta = JSON.parse(decoder.decode(metaBytes));
+        } catch {
+            throw new Error(`The recognized text of page ${pageNumber} is damaged; run OCR again`);
+        }
+        const parsedRecord = v.safeParse(BROWSER_OCR_CHECKPOINT_RECORD_SCHEMA, parsedMeta);
         if (
-            record.version !== CHECKPOINT_VERSION ||
-            record.pageNumber !== pageNumber ||
-            record.layerSha256 !== (await sha256Hex(layer)) ||
+            !parsedRecord.success ||
+            parsedRecord.output.pageNumber !== pageNumber ||
+            parsedRecord.output.layerSha256 !== (await sha256Hex(layer)) ||
             decodeOcrStructuredPageLayer(layer) === null
         ) {
             throw new Error(`The recognized text of page ${pageNumber} is damaged; run OCR again`);

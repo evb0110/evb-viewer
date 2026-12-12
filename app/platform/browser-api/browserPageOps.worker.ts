@@ -257,24 +257,41 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdent
         case 'printAppearances':
             return runPrintAppearances(request.payload.source, observeIdentity);
         case 'textBoxAppearance':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'decrypt':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'printLayout':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'repairPageTree':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'splitPages':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'renderScanCleanupRaster':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'extractMrcLayer':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'extractMrcDecoded':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'overlayText':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'readPageSizes':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'readPageCropStatuses':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'readPageDisplayList':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'readViewerData':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'appendAdmission':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'ocrTextVisibility':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'classifyPageImages':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'inspectPdfOptimize':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'sha256SourceFile':
-            return tryRunBrowserPageOpsWithWasm(request.type, request.payload as never, undefined, observeIdentity);
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'decodePageImage':
             return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity, request.tileRenderId);
         case 'inspectScanCleanupPdf':

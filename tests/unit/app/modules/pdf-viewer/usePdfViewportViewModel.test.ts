@@ -19,8 +19,10 @@ class ResizeObserverDouble {
     public unobserve = vi.fn();
 
     public disconnect = vi.fn();
+    private readonly callback: ResizeObserverCallback;
 
-    public constructor(private readonly callback: ResizeObserverCallback) {
+    public constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
         ResizeObserverDouble.instances.push(this);
     }
 

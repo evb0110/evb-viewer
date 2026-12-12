@@ -1,7 +1,7 @@
 import { h, type VNode } from 'vue';
 import AppFailureToastDescription from '@app/components/AppFailureToastDescription.vue';
 import type { IPresentedFailureCapture } from '@app/utils/failureReporter';
-import { isFailureSeverity, type FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { isFailureSeverity, type IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { isRecord } from '@contracts/runtimeGuards';
 import { isEpochMs } from '@contracts/timestamps';
 import type { TTranslateFn } from '@i18n-app';
@@ -65,7 +65,7 @@ const TOAST_ICONS = {
     success: 'i-ph-check-circle',
 } as const satisfies Record<TToastTone, string>;
 
-export function getFailureErrorId(receipt: FailureReceipt) {
+export function getFailureErrorId(receipt: IFailureReceipt) {
     return receipt.eventId.slice(0, FAILURE_ERROR_ID_SHORT_LENGTH);
 }
 
@@ -99,7 +99,7 @@ export async function copyTextToClipboard(text: string) {
     }
 }
 
-function isFailureReceiptShape(value: unknown): value is FailureReceipt {
+function isFailureReceiptShape(value: unknown): value is IFailureReceipt {
     return (
         isRecord(value) &&
         typeof value.eventId === 'string' &&
@@ -109,6 +109,28 @@ function isFailureReceiptShape(value: unknown): value is FailureReceipt {
         isEpochMs(value.occurredAt) &&
         isFailureSeverity(value.severity)
     );
+}
+
+function isFailureToastActionShape(value: unknown): value is IFailureToastAction {
+    if (!isRecord(value)) {
+        return false;
+    }
+    if (typeof value.label !== 'string' || typeof value.onClick !== 'function') {
+        return false;
+    }
+    if (value.color !== undefined && value.color !== 'neutral' && value.color !== 'primary') {
+        return false;
+    }
+    if (value.variant !== undefined && value.variant !== 'outline' && value.variant !== 'soft') {
+        return false;
+    }
+    if (value.icon !== undefined && typeof value.icon !== 'string') {
+        return false;
+    }
+    if (value.onMousedown !== undefined && typeof value.onMousedown !== 'function') {
+        return false;
+    }
+    return true;
 }
 
 export function isFailurePresentation(value: unknown): value is IFailurePresentation {
@@ -122,6 +144,9 @@ export function isFailurePresentation(value: unknown): value is IFailurePresenta
         return false;
     }
     if (value.technicalDetails !== undefined && typeof value.technicalDetails !== 'string') {
+        return false;
+    }
+    if (value.actions !== undefined && (!Array.isArray(value.actions) || !value.actions.every(isFailureToastActionShape))) {
         return false;
     }
     if (value.persistent !== undefined && typeof value.persistent !== 'boolean') {

@@ -1,4 +1,4 @@
-import { type TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
+import type { TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
 import { getErrorMessage } from '@app/utils/error';
 import { encodeOcrTextVisibilityTail } from '@contracts/pdfOcrTextVisibility';
 import {
@@ -96,6 +96,9 @@ type IBrowserPageOpsWasmResultMap = {
 };
 
 type TBrowserPageOpsWasmRequestType = keyof IBrowserPageOpsWasmRequestMap;
+type TBrowserPageOpsWasmOperation = {
+    [K in TBrowserPageOpsWasmRequestType]: { type: K; payload: IBrowserPageOpsWasmRequestMap[K] };
+}[TBrowserPageOpsWasmRequestType];
 
 /** Requests that take their document as a Blob through file framing. */
 type TFileReadType =
@@ -1044,6 +1047,55 @@ async function runReadPageCropStatuses(
     }
 }
 
+async function runBrowserPageOpsWasmOperation(
+    request: TBrowserPageOpsWasmOperation,
+    beforeRun?: () => Promise<void>,
+    observeIdentity?: TObserveWasmIdentity,
+    tileRenderId?: number,
+): Promise<IBrowserPageOpsWasmResultMap[TBrowserPageOpsWasmRequestType] | IBrowserPageOpsWasmFailure> {
+    if (request.type === 'decodePageImage') {
+        return runDecodePageImageFile(request.payload, beforeRun, observeIdentity, tileRenderId);
+    }
+    let tool: IPdfPageOpsWasmExports;
+    try {
+        tool = await loadPdfPageOpsWasm(observeIdentity);
+    } catch (error) {
+        return createWasmLoadFailure(error);
+    }
+    await beforeRun?.();
+
+    switch (request.type) {
+        case 'getPageGeometry':
+        case 'readPageSizes':
+        case 'readPageDisplayList':
+        case 'appendAdmission':
+        case 'parseAnnotations':
+        case 'readCatalog':
+        case 'conformance':
+        case 'ocrTextVisibility':
+        case 'classifyPageImages':
+        case 'inspectPdfOptimize':
+        case 'sha256SourceFile':
+            return runFileRead(tool, request.type, request.payload);
+        case 'readPageCropStatuses':
+            return runReadPageCropStatuses(tool, request.payload);
+        case 'decrypt':
+            return runBrowserDecryptFileWasm(tool, request.payload);
+        case 'repairPageTree':
+            return runRepairPageTree(tool, request.payload);
+        case 'renderScanCleanupRaster':
+            return runScanCleanupRasterFile(tool, request.payload);
+        case 'extractMrcLayer':
+            return runExtractMrcLayerFile(tool, request.payload);
+        case 'extractMrcDecoded':
+            return runExtractMrcDecodedFile(tool, request.payload);
+        case 'readViewerData':
+            return runReadViewerData(tool, request.payload);
+        default:
+            return runWasmRequest(tool, request.type, request.payload);
+    }
+}
+
 /**
  * Runs a page operation in this thread's engine. `beforeRun` is awaited once
  * the module has loaded and before any input enters the engine; a caller
@@ -1056,74 +1108,10 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
     observeIdentity?: TObserveWasmIdentity,
     tileRenderId?: number,
 ): Promise<IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure> {
-    if (type === 'decodePageImage') {
-        return runDecodePageImageFile(
-            payload as IBrowserPageOpsWasmRequestMap['decodePageImage'],
-            beforeRun,
-            observeIdentity,
-            tileRenderId,
-        ) as Promise<IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure>;
-    }
-    let tool: IPdfPageOpsWasmExports;
-    try {
-        tool = await loadPdfPageOpsWasm(observeIdentity);
-    } catch (error) {
-        return createWasmLoadFailure(error);
-    }
-    await beforeRun?.();
-
-    if (
-        type === 'getPageGeometry' ||
-        type === 'readPageSizes' ||
-        type === 'readPageDisplayList' ||
-        type === 'appendAdmission' ||
-        type === 'parseAnnotations' ||
-        type === 'readCatalog' ||
-        type === 'conformance' ||
-        type === 'ocrTextVisibility' ||
-        type === 'classifyPageImages' ||
-        type === 'inspectPdfOptimize' ||
-        type === 'sha256SourceFile'
-    ) {
-        return runFileRead(tool, type as TFileReadType, payload as IBrowserPageOpsWasmRequestMap[TFileReadType]) as Promise<
-            IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
-        >;
-    }
-    if (type === 'readPageCropStatuses') {
-        return runReadPageCropStatuses(tool, payload as IBrowserPageOpsWasmRequestMap['readPageCropStatuses']) as Promise<
-            IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
-        >;
-    }
-    if (type === 'decrypt') {
-        return runBrowserDecryptFileWasm(tool, payload as IBrowserPageOpsWasmRequestMap['decrypt']) as Promise<
-            IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
-        >;
-    }
-    if (type === 'repairPageTree') {
-        return runRepairPageTree(tool, payload as IBrowserPageOpsWasmRequestMap['repairPageTree']) as Promise<
-            IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
-        >;
-    }
-    if (type === 'renderScanCleanupRaster') {
-        return runScanCleanupRasterFile(tool, payload as IBrowserPageOpsWasmRequestMap['renderScanCleanupRaster']) as Promise<
-            IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
-        >;
-    }
-    if (type === 'extractMrcLayer') {
-        return runExtractMrcLayerFile(tool, payload as IBrowserPageOpsWasmRequestMap['extractMrcLayer']) as Promise<
-            IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
-        >;
-    }
-    if (type === 'extractMrcDecoded') {
-        return runExtractMrcDecodedFile(tool, payload as IBrowserPageOpsWasmRequestMap['extractMrcDecoded']) as Promise<
-            IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
-        >;
-    }
-    if (type === 'readViewerData') {
-        return runReadViewerData(tool, payload as IBrowserPageOpsWasmRequestMap['readViewerData']) as Promise<
-            IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
-        >;
-    }
-    return runWasmRequest(tool, type as TByteRequestType, payload as IBrowserPageOpsWasmRequestMap[TByteRequestType]) as
-        IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure;
+    return runBrowserPageOpsWasmOperation(
+        { type, payload } as TBrowserPageOpsWasmOperation,
+        beforeRun,
+        observeIdentity,
+        tileRenderId,
+    ) as Promise<IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure>;
 }

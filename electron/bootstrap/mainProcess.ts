@@ -43,7 +43,7 @@ import {
     readStartupSettingsSnapshotSync,
     setMainDiagnosticsPreference,
 } from '@electron/features/diagnostics/public';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { createAppWindow, createWindow, configureNativeWindowCloseHandshake, hasWindows } from '@electron/window';
 import { getAllRegisteredAppWindows, getRegisteredMainWindow } from '@electron/window/registry';
 import { getWindowStartupPhase, publishWindowStartupPhase, requestInitialReveal } from '@electron/window/rendererReady';
@@ -99,7 +99,7 @@ let featureRegistrationRuntime: ReturnType<typeof registerIpcHandlers> | null = 
 let pendingSafeModeRelaunchArgs = null as string[] | null;
 let pendingFatalFailure: {
     reason: string;
-    receipt: FailureReceipt;
+    receipt: IFailureReceipt;
 } | null = null;
 
 function logMainFailure(code: string, message: string, cause?: unknown) {
@@ -160,7 +160,7 @@ app.on('child-process-gone', (_event, details) => {
 const macOpenFileRouter = createMacOpenFileRouter({ logger });
 const startupTrace = createStartupTrace(logger);
 
-function requestFatalShutdown(reason: string, receipt?: FailureReceipt) {
+function requestFatalShutdown(reason: string, receipt?: IFailureReceipt) {
     if (!shutdownCoordinator) {
         logger.error(reason, receipt ?? { code: 'MAIN_SHUTDOWN_FAILED' });
         app.exit(1);
@@ -232,7 +232,7 @@ function loadUpdatesModule(): Promise<TUpdatesModule> {
 
 let updateProgressBarValue = -1;
 
-const unhandledRecoveryReceipts = new Map<string, FailureReceipt>();
+const unhandledRecoveryReceipts = new Map<string, IFailureReceipt>();
 const recoverUnhandledRejectionSubsystem = createUnhandledRejectionRecovery({
     async recover(subsystem) {
         const message = `Restarting ${subsystem} subsystem after repeated unhandled promise rejections`;

@@ -1,3 +1,4 @@
+import { assertNever } from '@contracts/assertNever';
 import type { TPdfPageDisplayList } from '@contracts/pdfPageDisplayList';
 
 import { paintPdfPageImage } from '@app/modules/pdf-viewer/runtime/rendering/paintPdfPageImage';
@@ -34,6 +35,8 @@ function trace(ctx: CanvasPath, path: TPath) {
             case 5:
                 ctx.quadraticCurveTo(c[offset++]!, c[offset++]!, c[offset++]!, c[offset++]!);
                 break;
+            default:
+                assertNever(verb);
         }
     }
 }
@@ -155,7 +158,10 @@ export function paintPdfDisplayList(
                     break;
                 case 'restore': {
                     target.restore();
-                    const frame = saved.pop()!;
+                    const frame = saved.pop();
+                    if (!frame) {
+                        break;
+                    }
                     width = frame.width;
                     fillAlpha = frame.fillAlpha;
                     strokeAlpha = frame.strokeAlpha;
@@ -211,6 +217,8 @@ export function paintPdfDisplayList(
                         target.clip(item.clip);
                     }
                     break;
+                default:
+                    assertNever(item);
             }
         }
         if (layer) {

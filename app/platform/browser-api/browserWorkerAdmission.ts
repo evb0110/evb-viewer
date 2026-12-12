@@ -215,11 +215,10 @@ export class BrowserHeavyWorkerAdmission {
     private readonly weightedLanes = new WeakMap<IBrowserWeightedLaneLease, IWeightedLane>();
     private panelPrewarm: IWeightedLane | undefined;
     private readonly desktopLease: RendererHeavyWorkClient | null;
+    private readonly resolveLimit: () => number;
 
-    public constructor(
-        private readonly resolveLimit: () => number = () => resolveBrowserHeavyWorkerLimit(),
-        config?: IBrowserHeavyWorkerAdmissionConfig,
-    ) {
+    public constructor(resolveLimit: () => number = () => resolveBrowserHeavyWorkerLimit(), config?: IBrowserHeavyWorkerAdmissionConfig) {
+        this.resolveLimit = resolveLimit;
         this.desktopLease = config?.desktopLease ?? null;
     }
 
@@ -451,15 +450,7 @@ export class BrowserHeavyWorkerAdmission {
     }
 
     private createWeightedLane(category: TBrowserWeightedWorkerCategory): IWeightedLane {
-        const lane: IWeightedLane = {
-            lease: undefined as unknown as IBrowserWeightedLaneLease,
-            category,
-            state: 'released',
-            bytes: 0,
-            reclaim: undefined,
-            pinnedBy: 0,
-        };
-        lane.lease = {
+        const lease: IBrowserWeightedLaneLease = {
             category,
             get state() {
                 return lane.state;
@@ -475,7 +466,15 @@ export class BrowserHeavyWorkerAdmission {
             park: (bytes, reclaim) => this.parkLane(lane, bytes, reclaim),
             release: () => this.releaseLane(lane),
         };
-        this.weightedLanes.set(lane.lease, lane);
+        const lane: IWeightedLane = {
+            lease,
+            category,
+            state: 'released',
+            bytes: 0,
+            reclaim: undefined,
+            pinnedBy: 0,
+        };
+        this.weightedLanes.set(lease, lane);
         return lane;
     }
 
@@ -974,8 +973,11 @@ export class BrowserWorkerLaneMemory {
     private lease: IBrowserWeightedLaneLease | null = null;
     private lifetimePeakBytes = 0;
     private retainedExtraBytes = 0;
+    private readonly options: IBrowserWorkerLaneMemoryOptions;
 
-    public constructor(private readonly options: IBrowserWorkerLaneMemoryOptions) {}
+    public constructor(options: IBrowserWorkerLaneMemoryOptions) {
+        this.options = options;
+    }
 
     /** Whether the lane holds a slot for an operation now. */
     public get active() {

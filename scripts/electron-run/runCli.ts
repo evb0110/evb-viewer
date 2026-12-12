@@ -233,7 +233,7 @@ function inspectLegacySessionFile(kind: TLegacySessionFileKind, filePath: string
 function inspectLegacySessionFiles() {
     return legacySessionFilePaths()
         .map(({ kind, filePath }) => inspectLegacySessionFile(kind, filePath))
-        .filter((observation): observation is ILegacySessionFileObservation => observation !== null);
+        .filter((observation) => observation !== null);
 }
 
 function printLegacySessionInspection(observations: readonly ILegacySessionFileObservation[]) {
@@ -278,6 +278,7 @@ function archiveDeadLegacySessionFile(observation: ILegacySessionFileObservation
         throw new Error(
             `Legacy ${legacySessionFileLabel(observation.kind)} metadata at ${observation.filePath} ` +
                 `was retained because migration could not complete: ${detail}`,
+            { cause: error },
         );
     }
     console.log(`[Migration] Archived inactive legacy ${legacySessionFileLabel(observation.kind)} metadata at ${archivePath}`);

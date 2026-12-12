@@ -28,7 +28,7 @@ import { createWindowStartupOptions } from '@electron/window/createWindowStartup
 import { loadSettings } from '@electron/settings';
 import { getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
 import { deferCleanCheckpointDocumentsForOomRecovery } from '@electron/workspaceCheckpointStore';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { resolveHostTimeoutScale } from '@contracts/hostResourceProfile';
 import { STARTUP_THEME_ARGUMENT_PREFIX, UI_SCALE_PREFERENCE_ARGUMENT_PREFIX } from '@contracts/settings';
 import type { TUiScalePreference } from '@contracts/shared';
@@ -136,15 +136,15 @@ interface ICreateAppWindowOptions {
 
 interface IWindowLoadAttempt {
     reported: boolean;
-    receipt?: FailureReceipt;
+    receipt?: IFailureReceipt;
 }
 
 interface IWindowLoadFailureOwner {
     initialAttempt: IWindowLoadAttempt;
     getCurrentAttempt: () => IWindowLoadAttempt;
     observeTopLevelNavigation: (url: string, isInPlace: boolean, isMainFrame: boolean) => void;
-    adopt: (attempt: IWindowLoadAttempt, receipt: FailureReceipt | undefined) => void;
-    report: (attempt: IWindowLoadAttempt, error: Error) => FailureReceipt | undefined;
+    adopt: (attempt: IWindowLoadAttempt, receipt: IFailureReceipt | undefined) => void;
+    report: (attempt: IWindowLoadAttempt, error: Error) => IFailureReceipt | undefined;
 }
 
 function createWindowLoadFailureOwner(): IWindowLoadFailureOwner {
@@ -200,7 +200,7 @@ function createWindowLoadFailureOwner(): IWindowLoadFailureOwner {
 
 interface IRendererDiagnosticsOptions {
     onRendererGone?: () => void;
-    onRecoveryFailure?: (receipt: FailureReceipt | undefined) => void;
+    onRecoveryFailure?: (receipt: IFailureReceipt | undefined) => void;
     onArmRecoveryReadiness?: (timeoutMs: number, onTimeout: () => void) => void;
 }
 
@@ -208,7 +208,7 @@ interface IRendererDiagnosticsHandle {
     isRecoveryLoadInFlight: () => boolean;
     onShellInteractive: () => void;
     presentFailure: (failure: TRendererStartupFailure, reload: () => void) => void;
-    reportRecoveryLoadFailure: (error: unknown) => FailureReceipt | undefined;
+    reportRecoveryLoadFailure: (error: unknown) => IFailureReceipt | undefined;
 }
 
 const windowSecurity = createWindowSecurity({
@@ -402,7 +402,7 @@ function attachRendererDiagnostics(window: BrowserWindow, options: IRendererDiag
         generation: number;
         reason: string;
         reported: boolean;
-        receipt?: FailureReceipt;
+        receipt?: IFailureReceipt;
     } | null = null;
 
     const pruneRecoveryAttempts = (now: number) => {
@@ -435,7 +435,7 @@ function attachRendererDiagnostics(window: BrowserWindow, options: IRendererDiag
 
         failure.reported = true;
         const message = `Renderer recovery load failed (${failure.reason}, windowId=${windowId}): ${getErrorMessage(error)}`;
-        let receipt: FailureReceipt | undefined;
+        let receipt: IFailureReceipt | undefined;
         if (window.isDestroyed()) {
             logger.info('Renderer recovery load failed after window destruction', {
                 windowId,

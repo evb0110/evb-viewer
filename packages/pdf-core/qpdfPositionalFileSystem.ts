@@ -61,13 +61,11 @@ export interface IWasmSeekableStage extends IWasmRangeSource, IWasmStagedSink {
 /** A host failure that names the errno the guest should see; any other thrown error reaches the guest as `EIO`. */
 export class QpdfFsHostError extends Error {
     override name = 'QpdfFsHostError';
+    readonly errno: number;
 
-    constructor(
-        readonly errno: number,
-        message: string,
-        options?: ErrorOptions,
-    ) {
+    constructor(errno: number, message: string, options?: ErrorOptions) {
         super(message, options);
+        this.errno = errno;
     }
 }
 

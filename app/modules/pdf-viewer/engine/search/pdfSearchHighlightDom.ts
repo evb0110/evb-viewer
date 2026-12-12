@@ -251,7 +251,6 @@ export function getCachedTextLayerIndex(textLayerDiv: HTMLElement): ITextLayerIn
 }
 
 function createTextLayerRangeForSearchMatchFromIndex(
-    textLayerDiv: HTMLElement,
     index: ITextLayerIndexCacheEntry,
     assembled: IAssembledSearchablePageText,
     searchRange: IPdfSearchUtf16Range,
@@ -331,7 +330,7 @@ function createTextLayerRangeForSearchMatchFromIndex(
  */
 export function createTextLayerRangeForSearchMatch(textLayerDiv: HTMLElement, searchRange: IPdfSearchUtf16Range): Range | null {
     const index = getCachedTextLayerIndex(textLayerDiv);
-    return createTextLayerRangeForSearchMatchFromIndex(textLayerDiv, index, assembleTextLayerSearchText(index), searchRange);
+    return createTextLayerRangeForSearchMatchFromIndex(index, assembleTextLayerSearchText(index), searchRange);
 }
 
 /**
@@ -381,7 +380,7 @@ export function createTextLayerRangeForSearchOccurrence(
         return null;
     }
 
-    return createTextLayerRangeForSearchMatchFromIndex(textLayerDiv, index, assembled, occurrence);
+    return createTextLayerRangeForSearchMatchFromIndex(index, assembled, occurrence);
 }
 
 export function clearTextLayerIndexCache(textLayerDiv: HTMLElement) {

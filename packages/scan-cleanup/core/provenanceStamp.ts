@@ -414,6 +414,10 @@ export function encodeScanCleanupProvenanceStampHex(payload: TScanCleanupProvena
     return Array.from(new TextEncoder().encode(canonicalScanCleanupJson(payload)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+export function decodeScanCleanupProvenanceStamp(value: unknown): TScanCleanupProvenanceStamp {
+    return v.parse(SCAN_CLEANUP_PROVENANCE_STAMP_SCHEMA, value, { abortEarly: true });
+}
+
 export function decodeScanCleanupProvenanceStampHex(hex: string): TScanCleanupProvenanceStamp {
     if (!/^[0-9a-f]+$/u.test(hex) || hex.length % 2 !== 0) {
         throw new Error('provenance stamp must be lowercase hexadecimal');

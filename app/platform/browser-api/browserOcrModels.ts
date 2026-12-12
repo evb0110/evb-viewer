@@ -42,14 +42,15 @@ interface ISharedDownload {
 const downloads = new Map<TOcrModelCode, ISharedDownload>();
 
 export class BrowserOcrModelError extends Error {
-    public constructor(
-        message: string,
-        public readonly retryable: boolean,
-        /** The browser's storage for this site is full, so the model could not be kept. */
-        public readonly storageFull = false,
-    ) {
+    public readonly retryable: boolean;
+    /** The browser's storage for this site is full, so the model could not be kept. */
+    public readonly storageFull: boolean;
+
+    public constructor(message: string, retryable: boolean, storageFull = false) {
         super(message);
         this.name = 'BrowserOcrModelError';
+        this.retryable = retryable;
+        this.storageFull = storageFull;
     }
 }
 

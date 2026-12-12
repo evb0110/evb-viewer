@@ -669,7 +669,7 @@ describe('desktop document store', () => {
         await expect(
             store.rewriteDocument(
                 entry,
-                async (input, output) => {
+                async (_input, output) => {
                     failedOutput = output;
                     await writeFile(output, 'partial');
                     throw new Error('native tool failed');

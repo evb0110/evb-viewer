@@ -1,6 +1,7 @@
 import { appendFileSync, closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import * as v from 'valibot';
 import { projectRoot } from '@scripts/electron-run/projectRoot';
 import { getCurrentSessionName, sessionDir, sessionLogFilePath, validateSessionName } from '@scripts/electron-run/electronRunSessionPaths';
 import {
@@ -107,13 +108,22 @@ function writeJsonFile(filePath: string, value: unknown) {
     writeFileSync(filePath, `${JSON.stringify(value, null, 4)}\n`);
 }
 
+const devServerLogManifestSchema: v.GenericSchema<unknown, IDevServerLogManifest> = v.object({
+    schemaVersion: v.literal(1),
+    createdAt: v.string(),
+    sessionName: v.string(),
+    runDir: v.string(),
+    relativeRunDir: v.string(),
+    sessionLogFile: v.string(),
+    runCombinedLogFile: v.string(),
+    sourceStems: v.array(v.string()),
+});
+
 function readLogManifest(filePath: string): IDevServerLogManifest | null {
     try {
-        const value = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<IDevServerLogManifest>;
-        if (value.schemaVersion !== 1 || typeof value.runDir !== 'string' || !Array.isArray(value.sourceStems)) {
-            return null;
-        }
-        return value as IDevServerLogManifest;
+        const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf8'));
+        const result = v.safeParse(devServerLogManifestSchema, parsed);
+        return result.success ? result.output : null;
     } catch {
         return null;
     }

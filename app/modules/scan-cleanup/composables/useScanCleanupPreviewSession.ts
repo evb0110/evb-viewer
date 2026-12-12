@@ -1,3 +1,4 @@
+import * as v from 'valibot';
 import { isAbortError } from '@contracts/isAbortError';
 import { narrowScanCleanupPreviewRequestToPage } from '@contracts/scan-cleanup/narrowScanCleanupPreviewRequestToPage';
 import { getErrorMessage } from '@app/utils/error';
@@ -397,7 +398,12 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         const [identity = key, validity = '{}'] = key.split(SCAN_CLEANUP_PREVIEW_CACHE_KEY_SEPARATOR);
         // Another page's override is the user's edit too: the frame redrawn for
         // it is a new presentation, not a replan the pane may keep pinned.
-        const { canvasOverrides = '' } = JSON.parse(validity) as { canvasOverrides?: string };
+        const { canvasOverrides } = v.parse(
+            v.object({
+                canvasOverrides: v.optional(v.string(), ''),
+            }),
+            JSON.parse(validity),
+        );
         return (
             `${identity}${SCAN_CLEANUP_PREVIEW_CACHE_KEY_SEPARATOR}canvas:${canvasOverrides}` +
             SCAN_CLEANUP_PREVIEW_CACHE_KEY_SEPARATOR +

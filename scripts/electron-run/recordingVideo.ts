@@ -4,6 +4,21 @@ import { promisify } from 'node:util';
 import { statSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import type { Page } from 'puppeteer-core';
+import * as v from 'valibot';
+
+const ffprobeResultSchema = v.object({
+    streams: v.optional(
+        v.array(
+            v.object({
+                width: v.number(),
+                height: v.number(),
+                nb_read_frames: v.string(),
+                avg_frame_rate: v.optional(v.string()),
+            }),
+        ),
+    ),
+    format: v.optional(v.object({ duration: v.string() })),
+});
 
 const run = promisify(execFile);
 const FPS = 15;
@@ -80,15 +95,8 @@ export async function inspectRecordingVideo(path: string) {
             maxBuffer: 1024 * 1024,
         },
     );
-    const result = JSON.parse(stdout) as {
-        streams?: Array<{
-            width: number;
-            height: number;
-            nb_read_frames: string;
-            avg_frame_rate?: string;
-        }>;
-        format?: { duration: string };
-    };
+    const parsed: unknown = JSON.parse(stdout);
+    const result = v.parse(ffprobeResultSchema, parsed);
     const stream = result.streams?.[0];
     const frames = Number(stream?.nb_read_frames);
     const duration = Number(result.format?.duration);

@@ -1,3 +1,5 @@
+import * as v from 'valibot';
+import { isRecord } from '@contracts/runtimeGuards';
 import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
 import type { IScanCleanupDetectionResult, TScanCleanupLayoutByPage } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type { IScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/types';
@@ -10,6 +12,17 @@ import {
     RESULT_STORE_MAX_RECORD_BYTES,
     toPersistedDetectionResult,
 } from '@evb/scan-cleanup/core/resultStoreRules';
+
+const PERSISTED_DETECTION_RESULT_SCHEMA = v.custom<IScanCleanupDetectionResult>(
+    (value) =>
+        isRecord(value) &&
+        typeof value.pageNumber === 'number' &&
+        typeof value.classification === 'string' &&
+        typeof value.confidence === 'number' &&
+        typeof value.reconciled === 'boolean' &&
+        typeof value.clusterAgreement === 'number',
+    'Invalid persisted scan cleanup detection result',
+);
 
 /**
  * A detection result store for a host without a scratch filesystem. It keeps
@@ -43,7 +56,11 @@ export function createMemoryScanCleanupDetectionResultStore(pageCount: number, m
     };
     const read = (pageNumber: number) => {
         const record = records.get(pageNumber);
-        return record === undefined ? undefined : (JSON.parse(record) as IScanCleanupDetectionResult);
+        if (record === undefined) {
+            return undefined;
+        }
+        const parsed: unknown = JSON.parse(record);
+        return v.parse(PERSISTED_DETECTION_RESULT_SCHEMA, parsed);
     };
     const readRange = (firstPageNumber: number, lastPageNumberExclusive: number) => {
         assertReadWindow(firstPageNumber, lastPageNumberExclusive, pageCount, maxReadPages);

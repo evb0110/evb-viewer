@@ -118,7 +118,10 @@ function imageByteShare(inspection: IPdfOptimizeInspection) {
 }
 
 type TDraftSource = NonNullable<TOptimizeSaveService['optimizeDraftSource']['value']>;
-type TDraftIntent = { id: number; options: TPdfOptimizeDraftOptions };
+interface IDraftIntent {
+    id: number;
+    options: TPdfOptimizeDraftOptions;
+}
 interface IDraftWork {
     generation: number;
     source: TDraftSource;
@@ -130,7 +133,7 @@ interface IDraftWork {
         original: IPdfOptimizeDraftSample;
         encode: ReturnType<typeof createPdfOptimizeDraftEncoder>;
     } | null>;
-    pending: TDraftIntent | null;
+    pending: IDraftIntent | null;
     running: boolean;
 }
 
@@ -217,7 +220,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         );
     }
 
-    function canPublishDraft(work: IDraftWork, intent: TDraftIntent) {
+    function canPublishDraft(work: IDraftWork, intent: IDraftIntent) {
         return (
             optimizeSession.value === work.generation &&
             draftIntent === intent.id &&
@@ -226,7 +229,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         );
     }
 
-    function publishDraftFailure(work: IDraftWork, intent: TDraftIntent, error: unknown) {
+    function publishDraftFailure(work: IDraftWork, intent: IDraftIntent, error: unknown) {
         if (!canPublishDraft(work, intent)) {
             return;
         }

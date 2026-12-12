@@ -5,6 +5,7 @@ import path, { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import {
     preparePackagedAutomationLaunch,
     removeMacOSAutomationCopyRecords,
@@ -18,7 +19,7 @@ function isProcessGroupAlive(pid: number) {
         return true;
     } catch (error) {
         // macOS reports EPERM for a group whose remaining members are unreaped zombies.
-        const code = (error as NodeJS.ErrnoException).code;
+        const code = isErrnoException(error) ? error.code : undefined;
         if (code === 'ESRCH' || code === 'EPERM') {
             return false;
         }
@@ -38,7 +39,7 @@ async function stopOwnedProcessGroup(pid: number) {
         } catch (error) {
             // The group can turn into unreaped zombies between the check and
             // the signal; macOS then reports EPERM, as isProcessGroupAlive allows.
-            const code = (error as NodeJS.ErrnoException).code;
+            const code = isErrnoException(error) ? error.code : undefined;
             if (code !== 'ESRCH' && code !== 'EPERM') {
                 throw error;
             }
@@ -148,7 +149,7 @@ async function claimWorkDirectory(workDirectory: string, executablePath: string)
             throw new Error(`Packaged automation work directory must be empty and unused: ${workDirectory}`);
         }
     } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        if (!isErrnoException(error) || error.code !== 'ENOENT') {
             throw error;
         }
         await mkdir(workDirectory);

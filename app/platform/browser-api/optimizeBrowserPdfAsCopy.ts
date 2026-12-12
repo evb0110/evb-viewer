@@ -200,8 +200,11 @@ function reserveOptimizeMemory(sourceBytes: number, enforceBudget: boolean) {
  */
 class OptimizeScratch {
     private readonly refs = new Set<TDocumentRef>();
+    private readonly fileName: string;
 
-    public constructor(private readonly fileName: string) {}
+    public constructor(fileName: string) {
+        this.fileName = fileName;
+    }
 
     /**
      * A new document `write` fills: it gets the store path of the document's file, or null when the store keeps

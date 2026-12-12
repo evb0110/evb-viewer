@@ -438,7 +438,7 @@ export async function extractPdfAppendedPageTextBoxes(input: {
     pageOpsWasmSha256?: string;
     increment: Uint8Array;
     pageNumbers: readonly number[];
-    onPage?: (pageNumber: number, boxes: TPdfOcrNormalizedBox[]) => boolean | void;
+    onPage?: (pageNumber: number, boxes: TPdfOcrNormalizedBox[]) => boolean | undefined;
     signal?: AbortSignal;
 }): Promise<Map<number, TPdfOcrNormalizedBox[]>> {
     const boxesByPage = new Map<number, TPdfOcrNormalizedBox[]>();

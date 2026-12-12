@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Page } from 'puppeteer-core';
+import { isRecord } from '@contracts/runtimeGuards';
 import { waitForRendererReady } from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 
@@ -13,8 +14,8 @@ export async function waitForPackagedCdpEndpoint(port: number, timeoutMs: number
         try {
             const response = await fetch(`http://127.0.0.1:${port}/json/version`);
             if (response.ok) {
-                const payload = (await response.json()) as { webSocketDebuggerUrl?: string };
-                if (payload.webSocketDebuggerUrl) {
+                const payload: unknown = await response.json();
+                if (isRecord(payload) && typeof payload.webSocketDebuggerUrl === 'string' && payload.webSocketDebuggerUrl.length > 0) {
                     return payload.webSocketDebuggerUrl;
                 }
             }

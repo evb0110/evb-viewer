@@ -466,10 +466,13 @@ export class JobBroker {
     private usedResources: IJobResourceVector = { ...ZERO_RESOURCES };
     private usedBulkResources: IJobResourceVector = { ...ZERO_RESOURCES };
 
+    private capacity: IJobResourceVector;
+
     constructor(
-        private capacity: IJobResourceVector,
+        capacity: IJobResourceVector,
         options: IJobBrokerOptions = {},
     ) {
+        this.capacity = capacity;
         this.agingIntervalMs = options.agingIntervalMs ?? DEFAULT_AGING_INTERVAL_MS;
         this.now = options.now ?? Date.now;
         this.maxQueuedJobs = options.maxQueuedJobs ?? DEFAULT_JOB_BROKER_MAX_QUEUED_JOBS;
@@ -813,13 +816,7 @@ export class JobBroker {
     }
 
     private createParkedEntry(bytes: number, state: TParkedState): IParkedEntry {
-        const entry: IParkedEntry = {
-            handle: undefined as unknown as IJobBrokerParkedMemory,
-            bytes,
-            state,
-            pinnedBy: new Set(),
-        };
-        entry.handle = {
+        const handle: IJobBrokerParkedMemory = {
             get bytes() {
                 return entry.bytes;
             },
@@ -836,6 +833,12 @@ export class JobBroker {
                 return entry.state.kind === 'attached' && entry.state.excessToken !== null;
             },
             release: () => this.releaseParked(entry),
+        };
+        const entry: IParkedEntry = {
+            handle,
+            bytes,
+            state,
+            pinnedBy: new Set(),
         };
         return entry;
     }
@@ -893,6 +896,14 @@ export class JobBroker {
      */
     private addMemoryCharge(source: Pick<IActiveJob, 'ownerId' | 'kind' | 'priority'>, bytes: number) {
         const token = `parked-${++this.counter}`;
+        const lease: IJobBrokerLease = {
+            token,
+            get resources() {
+                return { ...charge.resources };
+            },
+            release: () => false,
+            shrink: () => false,
+        };
         const charge: IActiveJob = {
             ownerId: source.ownerId,
             kind: `parked:${source.kind}`,
@@ -901,17 +912,9 @@ export class JobBroker {
             memoryAdmissionTimeoutMs: null,
             resources: memoryOnlyResources(bytes),
             token,
-            lease: undefined as unknown as IJobBrokerLease,
+            lease,
             grantedAt: this.now(),
             pendingResidentBytes: 0,
-        };
-        charge.lease = {
-            token,
-            get resources() {
-                return { ...charge.resources };
-            },
-            release: () => false,
-            shrink: () => false,
         };
         this.active.set(token, charge);
         this.accountLease(charge, addResources);
@@ -1146,11 +1149,25 @@ export class JobBroker {
             const token = `job-${next.id}`;
             let released = false;
             const { resumeParked, ...request } = next.request;
+            const lease: IJobBrokerLease = {
+                token,
+                get resources() {
+                    return { ...active.resources };
+                },
+                release: () => {
+                    if (released) {
+                        return false;
+                    }
+                    released = true;
+                    return this.release(token);
+                },
+                shrink: resources => !released && this.shrink(token, resources),
+            };
             const active: IActiveJob = {
                 ...request,
                 resources: { ...next.request.resources },
                 token,
-                lease: undefined as unknown as IJobBrokerLease,
+                lease,
                 grantedAt: this.now(),
                 pendingResidentBytes: next.request.resources.estimatedResidentBytes,
             };
@@ -1167,21 +1184,6 @@ export class JobBroker {
                 active.resources.estimatedResidentBytes = Math.max(active.resources.estimatedResidentBytes, carried);
                 active.pendingResidentBytes = Math.max(0, next.request.resources.estimatedResidentBytes - carried);
             }
-            const lease: IJobBrokerLease = {
-                token,
-                get resources() {
-                    return { ...active.resources };
-                },
-                release: () => {
-                    if (released) {
-                        return false;
-                    }
-                    released = true;
-                    return this.release(token);
-                },
-                shrink: resources => !released && this.shrink(token, resources),
-            };
-            active.lease = lease;
             this.active.set(token, active);
             this.accountLease(active, addResources);
             next.resolve(lease);

@@ -5,10 +5,9 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import {
     decodeRendererStartupPhase,
     WINDOW_TABS_PLATFORM_FEATURE,
-    type IWindowTabsInvokeMap,
     type TRendererReportedStartupPhase,
 } from '@contracts/windowTabsPlatformFeature';
-import { SYSTEM_PLATFORM_FEATURE, type ISystemInvokeMap } from '@contracts/systemPlatformFeature';
+import { SYSTEM_PLATFORM_FEATURE } from '@contracts/systemPlatformFeature';
 import type { TFeatureMainBindings } from '@contracts/platformFeature';
 import { acquireRendererHeavyWork, releaseRendererHeavyWork } from '@electron/resources/rendererHeavyWork';
 import { te } from '@electron/te';
@@ -93,7 +92,7 @@ function registerAutomationHandlers(ipcMain: Electron.IpcMain, requestGracefulQu
 }
 
 export function registerCoreIpcHandlers(ipcMain: Electron.IpcMain, options: ICoreIpcHandlerOptions) {
-    const windowTabsRegistrar = createValidatedIpcMainRegistrar<IWindowTabsInvokeMap>(ipcMain, {
+    const windowTabsRegistrar = createValidatedIpcMainRegistrar(ipcMain, {
         allowedChannels: WINDOW_TABS_PLATFORM_FEATURE.invokeChannelSet,
         codecs: WINDOW_TABS_PLATFORM_FEATURE.ipcCodecs,
     });
@@ -152,9 +151,7 @@ export function registerCoreIpcHandlers(ipcMain: Electron.IpcMain, options: ICor
                 });
                 if (checkpoint) {
                     allowOpenPaths(
-                        checkpoint.tabs.flatMap((tab) =>
-                            [tab.sourceRef, tab.workingCopyRef].filter((path): path is TDocumentRef => path !== null),
-                        ),
+                        checkpoint.tabs.flatMap((tab) => [tab.sourceRef, tab.workingCopyRef].filter((path) => path !== null)),
                         sender,
                     );
                 }
@@ -208,7 +205,7 @@ export function registerCoreIpcHandlers(ipcMain: Electron.IpcMain, options: ICor
             return true;
         },
     };
-    const systemRegistrar = createValidatedIpcMainRegistrar<ISystemInvokeMap>(ipcMain, {
+    const systemRegistrar = createValidatedIpcMainRegistrar(ipcMain, {
         allowedChannels: SYSTEM_PLATFORM_FEATURE.invokeChannelSet,
         codecs: SYSTEM_PLATFORM_FEATURE.ipcCodecs,
     });
@@ -216,6 +213,6 @@ export function registerCoreIpcHandlers(ipcMain: Electron.IpcMain, options: ICor
         acquireRendererHeavyWork: ({ sender, senderFrame }, request) => acquireRendererHeavyWork(sender, request, { senderFrame }),
         releaseRendererHeavyWork: ({ sender, senderFrame }, request) => releaseRendererHeavyWork(sender, request, { senderFrame }),
     };
-    registerPlatformFeatureHandlers(systemRegistrar as never, SYSTEM_PLATFORM_FEATURE, systemBindings);
-    registerPlatformFeatureHandlers(windowTabsRegistrar as never, WINDOW_TABS_PLATFORM_FEATURE, bindings);
+    registerPlatformFeatureHandlers(systemRegistrar, SYSTEM_PLATFORM_FEATURE, systemBindings);
+    registerPlatformFeatureHandlers(windowTabsRegistrar, WINDOW_TABS_PLATFORM_FEATURE, bindings);
 }

@@ -20,7 +20,7 @@ export const SCAN_CLEANUP_THREADS_WASM_FILENAME = 'evb-scan-cleanup-threads.wasm
 interface IElectronProcessFields {
     readonly defaultApp?: boolean;
     readonly resourcesPath?: string;
-    readonly versions: NodeJS.ProcessVersions & { readonly electron?: string };
+    readonly electronVersion?: string;
 }
 
 interface ICachedModuleDigest {
@@ -47,7 +47,14 @@ let testWasmPathOverride: string | null | undefined;
 let testThreadsWasmPathOverride: string | null | undefined;
 
 function getElectronProcess(): IElectronProcessFields {
-    return process as unknown as IElectronProcessFields;
+    const defaultApp: unknown = Reflect.get(process, 'defaultApp');
+    const resourcesPath: unknown = Reflect.get(process, 'resourcesPath');
+    const electronVersion: unknown = Reflect.get(process.versions, 'electron');
+    return {
+        ...(typeof defaultApp === 'boolean' ? { defaultApp } : {}),
+        ...(typeof resourcesPath === 'string' ? { resourcesPath } : {}),
+        ...(typeof electronVersion === 'string' ? { electronVersion } : {}),
+    };
 }
 
 export function isPackagedElectronRuntime(currentDir = moduleDir): boolean {
@@ -56,7 +63,7 @@ export function isPackagedElectronRuntime(currentDir = moduleDir): boolean {
     }
     const proc = getElectronProcess();
     return (
-        typeof proc.versions.electron === 'string' &&
+        typeof proc.electronVersion === 'string' &&
         proc.defaultApp !== true &&
         typeof proc.resourcesPath === 'string' &&
         proc.resourcesPath.length > 0

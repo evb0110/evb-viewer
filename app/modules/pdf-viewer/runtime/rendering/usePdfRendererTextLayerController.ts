@@ -9,7 +9,7 @@ import {
     isPageRenderTimeoutError,
     withPageStageTimeout,
 } from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/withPageStageTimeout';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 
 export function isRenderCancellation(error: unknown) {
     const name = error && typeof error === 'object' ? (error as { name?: unknown }).name : undefined;
@@ -17,7 +17,7 @@ export function isRenderCancellation(error: unknown) {
 }
 
 export interface IPdfLayerStageFailure {
-    failure: FailureReceipt | undefined;
+    failure: IFailureReceipt | undefined;
     error: unknown;
 }
 
@@ -30,7 +30,7 @@ interface ITextLayerRenderContext {
 
 interface IUsePdfRendererTextLayerControllerOptions {
     textLayerRenderer: Pick<ReturnType<typeof usePdfTextLayerRenderer>, 'renderTextLayer'>;
-    logNonCriticalStageError: (pageNumber: TPageNumber, stage: string, error: unknown) => FailureReceipt | undefined;
+    logNonCriticalStageError: (pageNumber: TPageNumber, stage: string, error: unknown) => IFailureReceipt | undefined;
 }
 
 /**

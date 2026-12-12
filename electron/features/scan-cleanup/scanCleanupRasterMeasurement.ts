@@ -112,8 +112,11 @@ export function resolveScanCleanupDocumentPageMeasurement<TValue>(
 }
 
 export class ScanCleanupOwnerAbandonedProbeError extends Error {
-    constructor(readonly originalError: unknown) {
+    readonly originalError: unknown;
+
+    constructor(originalError: unknown) {
         super('Scan cleanup probe owner canceled');
+        this.originalError = originalError;
     }
 }
 

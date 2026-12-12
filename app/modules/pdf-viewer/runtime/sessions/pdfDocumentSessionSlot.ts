@@ -1,3 +1,4 @@
+import * as v from 'valibot';
 import type { InjectionKey, ShallowRef } from 'vue';
 import type { ICreatePdfDocumentSessionOptions, TPdfDocumentSession } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
 import type { TPdfSource, TPdfSourceJobOutcome } from '@app/types/pdfUi';
@@ -18,6 +19,17 @@ export interface IPdfSourceJob {
     readonly finished: Promise<TPdfSourceJobOutcome>;
 }
 
+const PDF_SOURCE_JOB_OUTCOME_SCHEMA = v.variant('status', [
+    v.object({ status: v.literal('presented') }),
+    v.object({ status: v.literal('failed'), error: v.unknown() }),
+    v.object({ status: v.picklist(['superseded', 'released'] as const) }),
+]);
+
+function parsePdfSourceJobOutcome(reason: unknown): TPdfSourceJobOutcome {
+    const parsed = v.safeParse(PDF_SOURCE_JOB_OUTCOME_SCHEMA, reason);
+    return parsed.success ? parsed.output : { status: 'failed', error: reason };
+}
+
 export function createPdfSourceJob(
     intent: TPdfSourceJobIntent,
     options: Pick<ICreatePdfDocumentSessionOptions, 'src' | 'reloadSrc'>,
@@ -29,7 +41,7 @@ export function createPdfSourceJob(
         reloadSource: options.reloadSrc?.value ?? null,
         abort,
         finished: new Promise((resolve) =>
-            abort.signal.addEventListener('abort', () => resolve(abort.signal.reason as TPdfSourceJobOutcome)),
+            abort.signal.addEventListener('abort', () => resolve(parsePdfSourceJobOutcome(abort.signal.reason))),
         ),
     };
 }

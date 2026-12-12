@@ -1,13 +1,14 @@
 {
   "extends": "../tsconfig.json",
   "compilerOptions": {
+    "incremental": false,
     "types": ["node"],
     "noEmit": true
   },
   "include": [
     "./**/*.ts",
+    "../vitest.config.ts",
     "../app/types/*.d.ts",
-    "../electron/types/*.d.ts",
     "../types/vendor/utif.d.ts",
     "../types/vendor/pdfjs-worker.d.ts",
     "../.nuxt/nuxt.d.ts"

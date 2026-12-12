@@ -516,3 +516,222 @@ tester.run('vue-lifecycle-and-scope', rules['vue-lifecycle-and-scope']!, {
         },
     ],
 });
+
+tester.run('ts-no-unsafe-type-escapes', rules['ts-no-unsafe-type-escapes']!, {
+    valid: [
+        {
+            code: 'const parsed: unknown = JSON.parse(raw); const other = JSON.parse(raw) as unknown;',
+            filename: 'app/utils/fixture.ts',
+        },
+        {
+            code: 'const payload = (await response.json()) as unknown;',
+            filename: 'scripts/fixture.ts',
+        },
+        {
+            code: 'let flag: boolean = false; flag = true;',
+            filename: 'electron/fixture.ts',
+        },
+        {
+            code: 'try { work(); } catch (error) { if (error instanceof Error) { log(error.message); } }',
+            filename: 'packages/contracts/fixture.ts',
+        },
+        {
+            code: 'type TCallback = () => void | Promise<void>; type TAsync = () => Promise<void> | void;',
+            filename: 'packages/contracts/fixture.ts',
+        },
+        {
+            code: 'const fake = {} as unknown as IFoo; const bad = x as never;',
+            filename: 'tests/unit/fixture.test.ts',
+        },
+    ],
+    invalid: [
+        {
+            code: 'const x = value as unknown as IFoo;',
+            filename: 'app/utils/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const x = value as any as IFoo;',
+            filename: 'electron/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'call(arg as never);',
+            filename: 'electron/platform-ipc/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'call(...(args as never[]));',
+            filename: 'electron/platform-ipc/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const data = JSON.parse(raw) as IFoo;',
+            filename: 'packages/scan-cleanup/core/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'async function load(res: Response) { return (await res.json()) as IFoo; }',
+            filename: 'scripts/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'let ready = false as boolean;',
+            filename: 'electron/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'try { work(); } catch (error) { const code = (error as NodeJS.ErrnoException).code; }',
+            filename: 'packages/node-runtime/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'type THandler = () => boolean | void;',
+            filename: 'electron/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'type TCleanup = () => Promise<IOutcome | void>;',
+            filename: 'packages/scan-cleanup/core/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'enum EStatus { Ready = "ready" }',
+            filename: 'packages/contracts/fixture.ts',
+            errors: 1,
+        },
+    ],
+});
+
+tester.run('ts-no-redundant-inline-type-predicate', rules['ts-no-redundant-inline-type-predicate']!, {
+    valid: [
+        {
+            code: 'const items = values.filter((value) => value !== null);',
+            filename: 'app/utils/fixture.ts',
+        },
+        {
+            code: 'const items = entries.filter((entry): entry is [string, number] => entry[1] !== undefined);',
+            filename: 'packages/contracts/fixture.ts',
+        },
+        {
+            code: 'const items = values.filter((value): value is string => value !== null);',
+            filename: 'tests/unit/fixture.test.ts',
+        },
+    ],
+    invalid: [
+        {
+            code: 'const items = values.filter((value): value is string => value !== null);',
+            filename: 'app/utils/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const items = values.filter((value): value is string => typeof value === "string");',
+            filename: 'packages/contracts/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const hit = values.find((value): value is WebAssembly.Memory => value instanceof WebAssembly.Memory);',
+            filename: 'packages/node-runtime/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const ok = values.every((value): value is number => typeof value === "number" && Number.isFinite(value));',
+            filename: 'electron/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const markups = entities.filter((entity): entity is IMarkup => entity.kind === "text-markup");',
+            filename: 'app/modules/pdf-viewer/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const lines = values.filter((value): value is string => Boolean(value?.trim()));',
+            filename: 'app/components/Fixture.ts',
+            errors: 1,
+        },
+    ],
+});
+
+tester.run('ts-no-async-message-listener', rules['ts-no-async-message-listener']!, {
+    valid: [
+        {
+            code: 'port.on("message", (msg) => { void handleMessage(msg).catch(reportError); });',
+            filename: 'electron/fixture.ts',
+        },
+        {
+            code: 'port.on("message", async (msg) => { await handleMessage(msg); });',
+            filename: 'tests/unit/fixture.test.ts',
+        },
+    ],
+    invalid: [
+        {
+            code: 'port.on("message", async (msg) => { await handleMessage(msg); });',
+            filename: 'electron/features/ocr/main/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'port.once("message", async function (msg) { await handleMessage(msg); });',
+            filename: 'electron/native-tools/fixture.ts',
+            errors: 1,
+        },
+    ],
+});
+
+tester.run('no-legacy-eslint-disable', rules['no-legacy-eslint-disable']!, {
+    valid: [
+        {
+            code: '// oxlint-disable-next-line no-control-regex\nconst x = 1;',
+            filename: 'app/fixture.ts',
+        },
+        {
+            code: 'const text = "eslint-disable-next-line";',
+            filename: 'app/fixture.ts',
+        },
+    ],
+    invalid: [
+        {
+            code: '// eslint-disable-next-line no-control-regex\nconst x = 1;',
+            filename: 'electron/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: '/* eslint-disable */\nconst x = 1;',
+            filename: 'app/fixture.ts',
+            errors: 1,
+        },
+    ],
+});
+
+tester.run('ts-interface-naming', rules['ts-interface-naming']!, {
+    valid: [
+        {
+            code: 'export interface IFailureReceipt { code: string; }',
+            filename: 'packages/contracts/fixture.ts',
+        },
+        {
+            code: 'declare module "vue-i18n" { export interface DefineLocaleMessage { a: string; } }',
+            filename: 'landing/app/types/fixture.ts',
+        },
+        {
+            code: 'declare module "vitest" { export interface ProvidedContext { port: number; } }',
+            filename: 'tests/helpers/fixture.ts',
+        },
+    ],
+    invalid: [
+        {
+            code: 'export interface FailureReceipt { code: string; }',
+            filename: 'packages/contracts/diagnostics/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'interface item { id: string; }',
+            filename: 'app/utils/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'interface FixtureShape { x: number; }',
+            filename: 'tests/unit/fixture.test.ts',
+            errors: 1,
+        },
+    ],
+});

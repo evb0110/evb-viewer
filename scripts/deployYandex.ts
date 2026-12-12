@@ -375,7 +375,7 @@ export function createMirrorPublisher(s3: ReturnType<typeof storage>, bucket: st
             } catch (restoreError) {
                 throw new Error(
                     `Index update failed: ${getCliErrorMessage(error)}. Restoration failed: ${getCliErrorMessage(restoreError)}.`,
-                    { cause: error },
+                    { cause: restoreError },
                 );
             }
             throw error;

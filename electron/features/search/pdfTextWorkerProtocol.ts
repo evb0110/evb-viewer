@@ -1,6 +1,7 @@
 import { closeSync, lstatSync, openSync, unlinkSync, writeSync } from 'node:fs';
 import { lstat, open, type FileHandle } from 'node:fs/promises';
 import type { TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import type { IPageText } from '@electron/features/search/pageText';
 import { DesktopEngineHostProtocolError } from '@electron/utils/desktopEngineHostProtocol';
 import { isSameFileIdentity, type IFileIdentity } from '@electron/utils/fileIdentity';
@@ -370,7 +371,7 @@ export function createAuthorizedPdfTextExtractReader(
         try {
             entryStat = await lstat(expectedPath, { bigint: true });
         } catch (error) {
-            if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+            if (isErrnoException(error) && error.code === 'ENOENT') {
                 return null;
             }
             throw error;
@@ -382,7 +383,7 @@ export function createAuthorizedPdfTextExtractReader(
         try {
             opened = await open(expectedPath, 'r');
         } catch (error) {
-            if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+            if (isErrnoException(error) && error.code === 'ENOENT') {
                 return null;
             }
             throw error;

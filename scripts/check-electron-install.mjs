@@ -23,6 +23,7 @@ export function verifyElectronInstall({ loadElectron = () => require('electron')
             'Electron binary is not installed for this checkout. ' +
                 'Run pnpm install with network access, or retry this check after restoring network access. ' +
                 `Original error: ${getCliErrorMessage(error)}`,
+            { cause: error },
         );
     }
 

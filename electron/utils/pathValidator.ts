@@ -1,3 +1,4 @@
+import { isErrnoException } from '@contracts/runtimeGuards';
 import { getErrorMessage } from '@electron/utils/error';
 import { basename, dirname, isAbsolute, relative, resolve, sep, win32 } from 'path';
 import { existsSync, lstatSync, realpathSync, statSync } from 'fs';
@@ -333,14 +334,14 @@ export function describeReadPathValidationForDiagnostics(filePath: string) {
             lstatOutcome = 'symlink';
         }
     } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code ?? 'unknown';
+        const code = isErrnoException(error) ? error.code : 'unknown';
         lstatOutcome = `error:${code}`;
     }
     let realpathOutcome: string;
     try {
         realpathOutcome = realpathSync(absolutePath);
     } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code ?? 'unknown';
+        const code = isErrnoException(error) ? error.code : 'unknown';
         realpathOutcome = `error:${code}`;
     }
     return `baseDirs=[${baseDirs.join(' | ')}]; lstat=${lstatOutcome}; realpath=${realpathOutcome}`;

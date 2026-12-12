@@ -6,7 +6,7 @@ import {
     type IStagedArtifactValidations,
     type TBrowserStoreStagedArtifact,
 } from '@contracts/stagedArtifacts';
-import { type IDocumentRevisionInfo } from '@contracts/documentRevision';
+import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
 import * as v from 'valibot';
 import { SerializableError } from '@contracts/serializableError';
 

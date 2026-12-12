@@ -25,6 +25,7 @@ import {
     transformShapeToRect,
 } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
 import { textNotePosition } from '@app/modules/pdf-viewer/engine/annotation-geometry/textNoteIconRect';
+import { assertNever } from '@contracts/assertNever';
 import { createEpochMs } from '@contracts/timestamps';
 import { requirePageIndex } from '@contracts/pageNumbers';
 import { BrowserLogger } from '@app/utils/browserLogger';
@@ -276,14 +277,14 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
     function commitTextSession<T>(after: () => T | Promise<T>, accepted: Promise<unknown>): Promise<T>;
     function commitTextSession<T>(after: () => T | Promise<T>): T | Promise<T>;
     function commitTextSession(): void | Promise<void>;
-    function commitTextSession<T>(after?: () => T | Promise<T>, accepted?: Promise<unknown>): T | void | Promise<T | void> {
+    function commitTextSession<T>(after?: () => T | Promise<T>, accepted?: Promise<unknown>): T | undefined | Promise<T | undefined> {
         const application = options.annotationApplication.value;
         const selection = selectedIds.value;
         const commitDraft = () =>
             editingPageIndex.value === null ? undefined : pageInteractions.get(editingPageIndex.value)?.commitTextDraft();
         const pending = accepted ?? (pendingAnnotationCommand ? pendingAnnotationCommand.then(commitDraft) : commitDraft());
         if (!after) {
-            return pending ? pending.then(() => {}) : undefined;
+            return pending ? pending.then(() => undefined) : undefined;
         }
         if (pending) {
             return pending.then(() => {
@@ -1096,6 +1097,8 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
             case 'shape':
                 updated = store().updateShape(annotationId, patch);
                 break;
+            default:
+                assertNever(entity);
         }
         options.emitAnnotationModified?.();
         return updated;

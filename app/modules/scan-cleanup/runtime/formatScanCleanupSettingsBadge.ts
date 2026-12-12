@@ -1,3 +1,4 @@
+import * as v from 'valibot';
 import type { TTranslationKey, TTranslateFn } from '@i18n-app';
 import type { TScanCleanupNonDefaultSettingKey } from '@app/modules/scan-cleanup/runtime/scanCleanupSettingsBadges';
 
@@ -74,12 +75,20 @@ export function formatScanCleanupSettingsBadge(t: TTranslateFn, key: TScanCleanu
             });
         case 'marginsMm': {
             try {
-                const margins = JSON.parse(value) as Record<string, number>;
+                const margins = v.parse(
+                    v.object({
+                        leftMm: v.optional(v.number(), 0),
+                        topMm: v.optional(v.number(), 0),
+                        rightMm: v.optional(v.number(), 0),
+                        bottomMm: v.optional(v.number(), 0),
+                    }),
+                    JSON.parse(value),
+                );
                 return t('scanCleanup.settingsBadges.items.marginsMm', {
-                    left: margins.leftMm ?? 0,
-                    top: margins.topMm ?? 0,
-                    right: margins.rightMm ?? 0,
-                    bottom: margins.bottomMm ?? 0,
+                    left: margins.leftMm,
+                    top: margins.topMm,
+                    right: margins.rightMm,
+                    bottom: margins.bottomMm,
                 });
             } catch {
                 return t('scanCleanup.settingsBadges.items.marginsMm', {

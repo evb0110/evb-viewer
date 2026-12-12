@@ -1752,12 +1752,12 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
         return sampledKb;
     };
 
-    type TMessageWaiter = {
+    interface IMessageWaiter {
         match: (message: TPdfRasterRendererToMainMessage) => boolean;
         resolve: (message: TPdfRasterRendererToMainMessage) => void;
         reject: (error: Error) => void;
-    };
-    const messageWaiters = new Set<TMessageWaiter>();
+    }
+    const messageWaiters = new Set<IMessageWaiter>();
 
     const rejectAllWaiters = (error: Error) => {
         for (const waiter of Array.from(messageWaiters)) {
@@ -1810,7 +1810,7 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
                 signal?.removeEventListener('abort', onAbort);
                 messageWaiters.delete(waiter);
             };
-            const waiter: TMessageWaiter = {
+            const waiter: IMessageWaiter = {
                 match: (message) => predicate(message) || message.type === 'failed',
                 resolve: (message) => {
                     cleanup();
@@ -1906,7 +1906,7 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
                         resolveClosed();
                     }, options.cooperativeShutdownMs ?? DEFAULT_COOPERATIVE_SHUTDOWN_MS);
                     timer.unref();
-                    const waiter: TMessageWaiter = {
+                    const waiter: IMessageWaiter = {
                         match: (message) => message.type === 'closed',
                         resolve: () => {
                             clearTimeout(timer);

@@ -872,7 +872,7 @@ async function runSupervisedCli() {
         setPhase('running Vitest');
         /** @type {NodeJS.ProcessEnv} */
         const vitestEnv = { ...process.env };
-        delete vitestEnv[BROWSER_WS_ENDPOINT_ENV];
+        Reflect.deleteProperty(vitestEnv, BROWSER_WS_ENDPOINT_ENV);
         if (skipAppServer) {
             vitestEnv[BROWSER_SKIP_APP_SERVER_ENV] = '1';
         } else if (harness) {

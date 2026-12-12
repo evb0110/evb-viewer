@@ -491,7 +491,11 @@ export class DocxBodyWriter {
 
     private readonly seenRunningHeaders = new Set<string>();
 
-    constructor(private readonly direction: TDocxParagraphDirection) {}
+    private readonly direction: TDocxParagraphDirection;
+
+    constructor(direction: TDocxParagraphDirection) {
+        this.direction = direction;
+    }
 
     private isRtl(text: string) {
         return typeof this.direction === 'function' ? this.direction(text) : resolveDocxParagraphDirection(text, this.direction);

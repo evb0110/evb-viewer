@@ -7,5 +7,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["./index.ts", "./core/**/*.ts", "./adapters/**/*.ts"]
+  "include": ["./**/*.ts"]
 }

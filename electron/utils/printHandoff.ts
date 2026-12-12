@@ -1360,7 +1360,7 @@ export async function openNativePrintDialogForPath(
         void pdfPluginReady.promise.catch(() => undefined);
     }
     let shouldRetainPrintWindow = false;
-    let closedForAbort = false as boolean;
+    let closedForAbort = false;
     const closeForAbort = () => {
         closedForAbort = true;
         closePrintWindow(printWindow);

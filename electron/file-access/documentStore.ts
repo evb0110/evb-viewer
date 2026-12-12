@@ -4,9 +4,9 @@ import { mkdir, open, readdir, rm, stat, truncate } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { readDirectoryManifest, SIGNED_ORIGINAL_FILE_PATTERN, SIGNED_ORIGINALS_DIR } from '@document-store/collectDocuments';
+import type { DocumentDirectory } from '@document-store/documentDirectory';
 import {
     createDocument,
-    DocumentDirectory,
     DOCUMENTS_DIR,
     forkDocument,
     type IDocumentStore,
@@ -18,7 +18,7 @@ import {
     STORE_ID_PATTERN,
     type TReplacement,
     type TSaveResult,
-    type TStaleRevision,
+    type IStaleRevision,
 } from '@document-store/documentDirectory';
 import { isOpenOnlyManifest } from '@document-store/manifest';
 import { copyNewFile, copyNewWorkingFile, createNodeStorePort } from '@document-store/nodeStorePort';
@@ -786,7 +786,7 @@ function clearNextRevision(entry: IOpenDocument) {
 function throwFailedMutation(
     entry: IOpenDocument,
     token: TDocumentRevisionToken | null,
-    result: TStaleRevision | { status: 'conflict' },
+    result: IStaleRevision | { status: 'conflict' },
 ): never {
     if (result.status === 'stale-revision') {
         throw staleRevisionError(entry, token, result.current);

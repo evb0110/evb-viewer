@@ -12,7 +12,7 @@ import {
     decodeNativeScanCleanupPageMetadataJson,
 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import { getErrorMessage } from '@contracts/getErrorMessage';
-import { isRecord } from '@contracts/runtimeGuards';
+import { isErrnoException, isRecord } from '@contracts/runtimeGuards';
 import type { IScanCleanupTextLayerInstruction } from '@evb/scan-cleanup/core/compactManifest';
 import {
     canonicalScanCleanupJson,
@@ -287,7 +287,7 @@ function isProcessAlive(pid: number) {
         process.kill(pid, 0);
         return true;
     } catch (error) {
-        const code = (error as NodeJS.ErrnoException | null)?.code;
+        const code = isErrnoException(error) ? error.code : undefined;
         return code === 'EPERM';
     }
 }
@@ -303,7 +303,7 @@ async function resolveCanonicalCheckpointRootIfExists(checkpointDir: string): Pr
     try {
         existing = await lstat(checkpointDir);
     } catch (error) {
-        if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        if (isErrnoException(error) && error.code === 'ENOENT') {
             return null;
         }
         throw error;
@@ -345,7 +345,7 @@ async function assertContainedRealDirectory(
         try {
             stats = await lstat(next);
         } catch (error) {
-            if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT' || !createMissing) {
+            if (!isErrnoException(error) || error.code !== 'ENOENT' || !createMissing) {
                 throw error;
             }
             await mkdir(next);
@@ -383,7 +383,7 @@ async function resolveContainedRealDirectoryStatus(
         try {
             stats = await lstat(next);
         } catch (error) {
-            const code = (error as NodeJS.ErrnoException | null)?.code;
+            const code = isErrnoException(error) ? error.code : undefined;
             if (code === 'ENOENT' || code === 'ENOTDIR') {
                 return { status: 'missing' };
             }
@@ -396,7 +396,7 @@ async function resolveContainedRealDirectoryStatus(
         try {
             resolvedNext = await realpath(next);
         } catch (error) {
-            const code = (error as NodeJS.ErrnoException | null)?.code;
+            const code = isErrnoException(error) ? error.code : undefined;
             if (code === 'ENOENT' || code === 'ENOTDIR') {
                 return { status: 'missing' };
             }
@@ -441,7 +441,7 @@ async function readRegularFileNoFollow(
     try {
         linkStats = await lstat(filePath);
     } catch (error) {
-        if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        if (isErrnoException(error) && error.code === 'ENOENT') {
             return { status: 'missing' };
         }
         return { status: 'error', error };
@@ -453,7 +453,7 @@ async function readRegularFileNoFollow(
     try {
         handle = await openFn(filePath, fsConstants.O_RDONLY | NOFOLLOW_FLAG);
     } catch (error) {
-        const code = (error as NodeJS.ErrnoException | null)?.code;
+        const code = isErrnoException(error) ? error.code : undefined;
         if (code === 'ENOENT') {
             return { status: 'missing' };
         }
@@ -479,7 +479,7 @@ async function readRegularFileNoFollow(
             mtimeMs: fdStats.mtimeMs,
         };
     } catch (error) {
-        if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        if (isErrnoException(error) && error.code === 'ENOENT') {
             return { status: 'missing' };
         }
         return { status: 'error', error };
@@ -531,7 +531,7 @@ async function streamCopyRegularFileNoFollowToTarget(
     try {
         linkStats = await lstat(sourcePath);
     } catch (error) {
-        if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        if (isErrnoException(error) && error.code === 'ENOENT') {
             return { status: 'mismatch' };
         }
         return { status: 'source-error', error };
@@ -543,7 +543,7 @@ async function streamCopyRegularFileNoFollowToTarget(
     try {
         srcHandle = await openFn(sourcePath, fsConstants.O_RDONLY | NOFOLLOW_FLAG);
     } catch (error) {
-        const code = (error as NodeJS.ErrnoException | null)?.code;
+        const code = isErrnoException(error) ? error.code : undefined;
         if (code === 'ENOENT' || code === 'ELOOP') {
             return { status: 'mismatch' };
         }
@@ -556,7 +556,7 @@ async function streamCopyRegularFileNoFollowToTarget(
         try {
             fdStats = await srcHandle.stat();
         } catch (error) {
-            if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+            if (isErrnoException(error) && error.code === 'ENOENT') {
                 return { status: 'mismatch' };
             }
             return { status: 'source-error', error };
@@ -579,7 +579,7 @@ async function streamCopyRegularFileNoFollowToTarget(
                 await dstHandle.close().catch(() => undefined);
                 dstHandle = null;
                 await rm(tempPath, { force: true }).catch(() => undefined);
-                if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+                if (isErrnoException(error) && error.code === 'ENOENT') {
                     return { status: 'mismatch' };
                 }
                 return { status: 'source-error', error };
@@ -618,7 +618,7 @@ async function safeRemoveContainedDirectoryTree(rootRealPath: string, targetPath
     try {
         stats = await lstat(targetPath);
     } catch (error) {
-        if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        if (isErrnoException(error) && error.code === 'ENOENT') {
             return;
         }
         throw error;
@@ -776,7 +776,7 @@ async function createLockFileAtomicallyNoReplace(
                 ino: tmpStats.ino,
             };
         } catch (error) {
-            const code = (error as NodeJS.ErrnoException | null)?.code;
+            const code = isErrnoException(error) ? error.code : undefined;
             if (code === 'EPERM' || code === 'ENOTSUP' || code === 'EXDEV') {
                 return await createViaExclusiveOpen();
             }
@@ -847,7 +847,7 @@ async function tryReclaimLockFileSerialized(input: {
         reclaimIno = created.ino;
         acquiredReclaimLock = true;
     } catch (error) {
-        const code = (error as NodeJS.ErrnoException | null)?.code;
+        const code = isErrnoException(error) ? error.code : undefined;
         if (code !== 'EEXIST') {
             throw error;
         }
@@ -922,7 +922,7 @@ async function tryReclaimLockFileSerialized(input: {
             await unlink(join(input.rootRealPath, input.targetFileName));
             return true;
         } catch (error) {
-            return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+            return isErrnoException(error) && error.code === 'ENOENT';
         }
     } finally {
         if (acquiredReclaimLock) {
@@ -1015,7 +1015,7 @@ async function withCheckpointDirLock<T>(rootRealPath: string, task: () => Promis
                 ownIno = created.ino;
                 acquiredCrossProcess = true;
             } catch (error) {
-                const code = (error as NodeJS.ErrnoException | null)?.code;
+                const code = isErrnoException(error) ? error.code : undefined;
                 if (code !== 'EEXIST') {
                     throw error;
                 }
@@ -1641,7 +1641,7 @@ function parseTextLayerInstruction(value: unknown): IScanCleanupTextLayerInstruc
         value.outputPageIndex < 0 ||
         !Array.isArray(value.matrix) ||
         value.matrix.length !== 6 ||
-        !value.matrix.every((entry): entry is number => typeof entry === 'number' && Number.isFinite(entry)) ||
+        !value.matrix.every((entry) => typeof entry === 'number' && Number.isFinite(entry)) ||
         (value.linkOnly !== undefined && typeof value.linkOnly !== 'boolean')
     ) {
         return null;
@@ -2585,7 +2585,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
                 try {
                     linkStats = await lstat(join(pageRealDir, storedFileName));
                 } catch (error) {
-                    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+                    if (isErrnoException(error) && error.code === 'ENOENT') {
                         return { status: 'invalid' };
                     }
                     return { status: 'unreadable', error, fileName: storedFileName };
@@ -2732,7 +2732,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
                             });
                         }
                         if (pageDirResult.status !== 'ok') {
-                            delete current.completedPages[key];
+                            Reflect.deleteProperty(current.completedPages, key);
                             manifestDirty = true;
                             continue;
                         }
@@ -2745,7 +2745,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
                             );
                         }
                         if (verification.status === 'invalid') {
-                            delete current.completedPages[key];
+                            Reflect.deleteProperty(current.completedPages, key);
                             manifestDirty = true;
                             await safeRemoveContainedDirectoryTree(rootRealPath, pageRealDir).catch(() => undefined);
                             continue;
@@ -2794,7 +2794,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
                             }
                             if (pageCorrupt) {
                                 await Promise.all(restoredScratchPaths.map((path) => rm(path, { force: true }).catch(() => undefined)));
-                                delete current.completedPages[key];
+                                Reflect.deleteProperty(current.completedPages, key);
                                 manifestDirty = true;
                                 await safeRemoveContainedDirectoryTree(rootRealPath, pageRealDir).catch(() => undefined);
                                 continue;
@@ -2956,7 +2956,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
                         });
                     }
                     if (batchDirResult.status !== 'ok') {
-                        delete current.completedBatches[batchKey];
+                        Reflect.deleteProperty(current.completedBatches, batchKey);
                         current.updatedAtMs = Date.now();
                         await writeFileAtomic(manifestPath, serializeCheckpointJson(current), renameFn).catch(() => undefined);
                         return null;
@@ -2974,7 +2974,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
                         stateRead.sizeBytes !== record.stateSizeBytes ||
                         stateRead.sha256 !== record.stateSha256
                     ) {
-                        delete current.completedBatches[batchKey];
+                        Reflect.deleteProperty(current.completedBatches, batchKey);
                         await safeRemoveContainedDirectoryTree(rootRealPath, batchRealDir).catch(() => undefined);
                         current.updatedAtMs = Date.now();
                         await writeFileAtomic(manifestPath, serializeCheckpointJson(current), renameFn).catch(() => undefined);
@@ -2995,7 +2995,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
                         record.pdfSizeBytes,
                     );
                     if (validatedState === null) {
-                        delete current.completedBatches[batchKey];
+                        Reflect.deleteProperty(current.completedBatches, batchKey);
                         await safeRemoveContainedDirectoryTree(rootRealPath, batchRealDir).catch(() => undefined);
                         current.updatedAtMs = Date.now();
                         await writeFileAtomic(manifestPath, serializeCheckpointJson(current), renameFn).catch(() => undefined);
@@ -3032,7 +3032,7 @@ export async function openScanCleanupConversionCheckpoint(input: {
                         }
                         if (streamed.status !== 'ok') {
                             await rm(targetBatchPdfPath, { force: true }).catch(() => undefined);
-                            delete current.completedBatches[batchKey];
+                            Reflect.deleteProperty(current.completedBatches, batchKey);
                             await safeRemoveContainedDirectoryTree(rootRealPath, batchRealDir).catch(() => undefined);
                             current.updatedAtMs = Date.now();
                             await writeFileAtomic(manifestPath, serializeCheckpointJson(current), renameFn).catch(() => undefined);
@@ -3115,10 +3115,10 @@ export async function openScanCleanupConversionCheckpoint(input: {
                         const pageScopePrefix = `batch-${batchKey}-pages:`;
                         for (const key of Object.keys(current.completedPages)) {
                             if (key.startsWith(pageScopePrefix)) {
-                                delete current.completedPages[key];
+                                Reflect.deleteProperty(current.completedPages, key);
                             }
                         }
-                        delete current.documentInkPriors[`batch-${batchKey}-pages`];
+                        Reflect.deleteProperty(current.documentInkPriors, `batch-${batchKey}-pages`);
                         current.updatedAtMs = Date.now();
                         await writeFileAtomic(manifestPath, serializeCheckpointJson(current), renameFn);
 

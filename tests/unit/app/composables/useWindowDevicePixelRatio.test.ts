@@ -4,9 +4,11 @@ import { useWindowDevicePixelRatio } from '@app/composables/useWindowDevicePixel
 
 class FakeMediaQueryList extends EventTarget {
     listenerCount = 0;
+    public readonly media: string;
 
-    constructor(public readonly media: string) {
+    constructor(media: string) {
         super();
+        this.media = media;
     }
 
     override addEventListener(

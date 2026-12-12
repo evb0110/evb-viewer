@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { chmod, link, lstat, open, readdir, realpath, rename, rm, unlink, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import {
     replayScanCleanupPublicationJournal,
     SCAN_CLEANUP_PUBLICATION_JOURNAL_SUFFIX,
@@ -479,7 +480,7 @@ export class ScanCleanupEnginePublicationTransaction {
                         await link(file.stagedPath, file.destinationPath);
                         await unlink(file.stagedPath).catch(() => undefined);
                     } catch (linkError) {
-                        const code = (linkError as NodeJS.ErrnoException | null)?.code;
+                        const code = isErrnoException(linkError) ? linkError.code : undefined;
                         if (code === 'EEXIST') {
                             throw new Error(`Destination file appeared unexpectedly during scratch publication: ${file.destinationPath}`, {
                                 cause: linkError,
@@ -754,7 +755,7 @@ function defaultIsProcessAlive(pid: number): boolean {
         process.kill(pid, 0);
         return true;
     } catch (error) {
-        return (error as NodeJS.ErrnoException).code === 'EPERM';
+        return isErrnoException(error) && error.code === 'EPERM';
     }
 }
 

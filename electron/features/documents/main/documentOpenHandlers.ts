@@ -220,7 +220,7 @@ export async function handleOpenPdfDirectBatch(
 
     try {
         const normalizedPaths = filePaths
-            .filter((path): path is string => typeof path === 'string' && path.length > 0)
+            .filter((path) => typeof path === 'string' && path.length > 0)
             .map((path) => requireOpenPath(path, context.sender));
 
         const normalizedRequestId = parseRequestId(normalizeOptionalIpcRequestId(requestId));

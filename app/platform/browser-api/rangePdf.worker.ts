@@ -869,9 +869,7 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
 }
 
 const isDedicatedWorkerGlobal =
-    typeof self !== 'undefined' &&
-    typeof (self as unknown as { window?: unknown }).window === 'undefined' &&
-    typeof self.postMessage === 'function';
+    typeof self !== 'undefined' && typeof Reflect.get(self, 'window') === 'undefined' && typeof self.postMessage === 'function';
 
 if (isDedicatedWorkerGlobal) {
     const controller = createRangePdfWorkerController((message, transfer) => {

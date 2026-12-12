@@ -9,7 +9,7 @@ import { readBrowserRecentFilesSnapshot, RECENT_FILES_COOKIE_KEY, RECENT_FILES_L
 import { usePlatformHydratedState } from '@app/composables/usePlatformHydratedState';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { BrowserLogger } from '@app/utils/browserLogger';
-import { getFailureReceipt, type ExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
+import { getFailureReceipt, type IExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
 import { getDocumentRecentFilesCapability as getPlatformDocumentRecentFilesCapability } from '@app/utils/platformDocuments';
 import { getDocumentRefBaseName } from '@app/utils/documentRef';
 
@@ -124,7 +124,7 @@ export const useRecentFiles = () => {
         BrowserLogger.warn('recent-files', 'Recent file was gone and left the list', {
             kind: 'expected',
             code: 'handled-absence',
-        } satisfies ExpectedOutcome);
+        } satisfies IExpectedOutcome);
         presentNoticeToast({
             tone: 'warning',
             title: t('errors.recent.notFoundTitle'),

@@ -1,6 +1,6 @@
 <template>
     <aside
-        ref="panelRef"
+        :ref="setPanelRef"
         class="agent-assistant-panel"
         :style="panelStyle"
         :aria-label="t('assistant.title')"
@@ -145,6 +145,7 @@
 </template>
 
 <script setup lang="ts">
+import type { ComponentPublicInstance } from 'vue';
 import type { IAgentAssistantPanelControllerProps } from '@app/modules/agent-panel/composables/useAgentAssistantPanelController';
 import { useAgentAssistantPanelController } from '@app/modules/agent-panel/composables/useAgentAssistantPanelController';
 import { useAssistantPanelClipboard } from '@app/modules/agent-panel/composables/useAssistantPanelClipboard';
@@ -196,6 +197,9 @@ const {
 } = useAgentAssistantPanelController(props);
 const { panelRef, copiedMessageId, copyMessageIcon, copyMessageTooltip, handleCopyMessageText, handleAssistantCopyShortcut } =
     useAssistantPanelClipboard({ t });
+function setPanelRef(element: Element | ComponentPublicInstance | null) {
+    panelRef.value = element instanceof HTMLElement ? element : null;
+}
 // Presets render once, as icon chips, in the empty state and above the composer alike.
 const [DefinePresets, ReusePresets] = createReusableTemplate();
 const composer = useTemplateRef<{ openPicker: () => void }>('composer');

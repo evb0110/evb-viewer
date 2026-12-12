@@ -1,5 +1,5 @@
 import type { ILogger } from '@electron/utils/createLogger';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { IMainFailureInput } from '@electron/features/diagnostics/public';
 import { DESKTOP_ENGINE_HOST_SERVICE_NAME_LIST } from '@electron/utils/desktopEngineHostProtocol';
 
@@ -24,7 +24,7 @@ interface IProcessDeathRecoveryOptions {
     logger: Pick<ILogger, 'debug' | 'error' | 'warn'>;
     now?: () => number;
     requestSafeModeRelaunch: (args: string[]) => void;
-    captureFailure?: (input: IMainFailureInput) => FailureReceipt | undefined;
+    captureFailure?: (input: IMainFailureInput) => IFailureReceipt | undefined;
 }
 
 /**
@@ -77,7 +77,7 @@ export function createProcessDeathRecovery(options: IProcessDeathRecoveryOptions
     let safeModeRelaunchRequested = false;
 
     function reportFailure(code: string, message: string) {
-        let receipt: FailureReceipt | undefined;
+        let receipt: IFailureReceipt | undefined;
         try {
             receipt = options.captureFailure?.({
                 code,

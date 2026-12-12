@@ -455,9 +455,9 @@ export function parseAnnotationColor(color: TAnnotationColorValue): string | nul
     if (typeof color !== 'object') {
         return null;
     }
-    const r = (color as { readonly [index: number]: unknown })[0];
-    const g = (color as { readonly [index: number]: unknown })[1];
-    const b = (color as { readonly [index: number]: unknown })[2];
+    const r = (color as Readonly<Record<number, unknown>>)[0];
+    const g = (color as Readonly<Record<number, unknown>>)[1];
+    const b = (color as Readonly<Record<number, unknown>>)[2];
     if (!isFiniteNumber(r) || !isFiniteNumber(g) || !isFiniteNumber(b)) {
         return null;
     }

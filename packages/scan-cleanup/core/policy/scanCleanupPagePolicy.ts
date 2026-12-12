@@ -77,7 +77,9 @@ export interface IScanCleanupPlacementAnchorSample {
 }
 
 /** The vertical anchor the shared Y solver places an `ink` output by. */
-export type IScanCleanupInkYAnchor = IScanCleanupPlacementAnchor & { yNormalized: number };
+export interface IScanCleanupInkYAnchor extends IScanCleanupPlacementAnchor {
+    yNormalized: number;
+}
 
 export type TScanCleanupInkYAnchorsByPage = Map<number, Partial<Record<TScanCleanupOutputHalf, IScanCleanupInkYAnchor>>>;
 

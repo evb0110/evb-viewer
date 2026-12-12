@@ -27,8 +27,10 @@ class MockBroadcastChannel {
 
     private readonly listeners = new Set<TChannelListener>();
     private closed = false;
+    public readonly name: string;
 
-    public constructor(public readonly name: string) {
+    public constructor(name: string) {
+        this.name = name;
         MockBroadcastChannel.channels.add(this);
     }
 

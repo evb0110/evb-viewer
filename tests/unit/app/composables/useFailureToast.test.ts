@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createApp, defineComponent, h, nextTick, ref, type VNode } from 'vue';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requireEpochMs } from '@contracts/timestamps';
 
 const toastAdd = vi.fn((_options: unknown) => undefined);
@@ -38,9 +38,9 @@ function renderDescription(toast: IPresentedToast) {
     return text;
 }
 
-function createFailure(): FailureReceipt {
+function createFailure(): IFailureReceipt {
     return {
-        eventId: '0123456789abcdef0123456789abcdef' as FailureReceipt['eventId'],
+        eventId: '0123456789abcdef0123456789abcdef' as IFailureReceipt['eventId'],
         code: 'UNCLASSIFIED_RENDERER_ERROR',
         occurredAt: requireEpochMs(1767225600000),
         severity: 'error',

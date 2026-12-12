@@ -12,6 +12,7 @@ import {
     isExternalPdfOracleTool,
     resolveExternalPdfOracle,
 } from './externalPdfOracle.mjs';
+import { assertNever } from '@contracts/assertNever';
 import type { IScanCleanupDetectionResult } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { admitNativeWasmTool, type INativeWasmStandardExports } from '@contracts/admitNativeWasmTool';
 import { getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
@@ -71,14 +72,15 @@ import type {
 
 class InProcessCliScanCleanupUtilityChild extends EventEmitter implements IDesktopEngineUtilityProcess {
     readonly pid = process.pid;
+    private readonly adapter: IDesktopEngineGroupAdapter;
+    private readonly bundleDir: string;
     private readonly lanes = new Map<number, { controller: IDesktopEngineGroupLaneInstance; exited: boolean }>();
     private exited = false;
 
-    constructor(
-        private readonly adapter: IDesktopEngineGroupAdapter,
-        private readonly bundleDir: string,
-    ) {
+    constructor(adapter: IDesktopEngineGroupAdapter, bundleDir: string) {
         super();
+        this.adapter = adapter;
+        this.bundleDir = bundleDir;
     }
 
     private emitEvent(event: TDesktopEngineHostEvent): void {
@@ -103,10 +105,7 @@ class InProcessCliScanCleanupUtilityChild extends EventEmitter implements IDeskt
         switch (request.type) {
             case 'start': {
                 const laneId = request.lane;
-                const entry = {
-                    controller: null as unknown as IDesktopEngineGroupLaneInstance,
-                    exited: false,
-                };
+                let exited = false;
                 try {
                     const instance = this.adapter.startLane({
                         family: 'scan-cleanup',
@@ -116,12 +115,12 @@ class InProcessCliScanCleanupUtilityChild extends EventEmitter implements IDeskt
                         resolveWorkerPath: (bundleId) => join(this.bundleDir, WORKER_BUNDLES_BY_ID[bundleId].fileName),
                         callbacks: {
                             emitReady: (details) => {
-                                if (!entry.exited) {
+                                if (!exited) {
                                     this.emitEvent({ type: 'ready', lane: laneId, ...(details !== undefined ? { details } : {}) });
                                 }
                             },
                             emitReply: (message, opts) => {
-                                if (!entry.exited) {
+                                if (!exited) {
                                     this.emitEvent({
                                         type: 'reply',
                                         lane: laneId,
@@ -132,7 +131,7 @@ class InProcessCliScanCleanupUtilityChild extends EventEmitter implements IDeskt
                                 }
                             },
                             emitError: (error, opts) => {
-                                if (!entry.exited) {
+                                if (!exited) {
                                     this.emitEvent({
                                         type: 'error',
                                         lane: laneId,
@@ -142,11 +141,15 @@ class InProcessCliScanCleanupUtilityChild extends EventEmitter implements IDeskt
                                 }
                             },
                             emitExited: (code) => {
-                                if (entry.exited) {
+                                if (exited) {
                                     return;
                                 }
-                                entry.exited = true;
-                                this.lanes.delete(laneId);
+                                exited = true;
+                                const registered = this.lanes.get(laneId);
+                                if (registered) {
+                                    registered.exited = true;
+                                    this.lanes.delete(laneId);
+                                }
                                 this.emitEvent({ type: 'exited', lane: laneId, code });
                             },
                         },
@@ -154,8 +157,12 @@ class InProcessCliScanCleanupUtilityChild extends EventEmitter implements IDeskt
                     if (instance instanceof Promise) {
                         throw new Error('CLI scan-cleanup adapter startLane should return synchronously');
                     }
-                    entry.controller = instance;
-                    this.lanes.set(laneId, entry);
+                    if (!exited) {
+                        this.lanes.set(laneId, {
+                            controller: instance,
+                            exited: false,
+                        });
+                    }
                 } catch (error) {
                     this.emitEvent({ type: 'error', lane: laneId, error: serializeDesktopEngineError(error) });
                     this.emitEvent({ type: 'exited', lane: laneId, code: 1 });
@@ -194,6 +201,8 @@ class InProcessCliScanCleanupUtilityChild extends EventEmitter implements IDeskt
                 void Promise.allSettled(pending).finally(() => this.finishExit(0));
                 return;
             }
+            default:
+                assertNever(request, 'Unexpected desktop engine host request');
         }
     }
 
@@ -999,6 +1008,8 @@ function computeCliRustViewport(
             c = -totalScale;
             d = 0;
             break;
+        default:
+            assertNever(rotation, 'Unexpected PDF page rotation');
     }
     const corner0X = a * x0 + c * y0;
     const corner0Y = b * x0 + d * y0;

@@ -82,17 +82,26 @@ export class CodexInstanceRuntime {
     private userTools: ICodexUserToolConfig | null = null;
     private readonly threads = new Map<string, ICodexThreadListener>();
 
-    constructor(
-        private readonly options: {
-            resolveContext: () => Promise<IAssistantLaunchContext>;
-            cwd: () => Promise<string>;
-            embeddedMcp: () => Promise<{
-                url: string;
-                token: string;
-            }>;
-            initialUserTools?: ICodexUserToolConfig | null;
-        },
-    ) {
+    private readonly options: {
+        resolveContext: () => Promise<IAssistantLaunchContext>;
+        cwd: () => Promise<string>;
+        embeddedMcp: () => Promise<{
+            url: string;
+            token: string;
+        }>;
+        initialUserTools?: ICodexUserToolConfig | null;
+    };
+
+    constructor(options: {
+        resolveContext: () => Promise<IAssistantLaunchContext>;
+        cwd: () => Promise<string>;
+        embeddedMcp: () => Promise<{
+            url: string;
+            token: string;
+        }>;
+        initialUserTools?: ICodexUserToolConfig | null;
+    }) {
+        this.options = options;
         this.userTools = options.initialUserTools ?? null;
     }
 

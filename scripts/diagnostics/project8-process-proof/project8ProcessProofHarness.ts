@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import * as v from 'valibot';
 import { isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
 
 type TProject8ProcessProofRole = 'worker' | 'native-parent' | 'native-descendant';
@@ -95,13 +96,52 @@ function formatMarkerValue(value: unknown) {
     }
 }
 
-async function readJson<T>(path: string): Promise<T> {
-    return JSON.parse(await readFile(path, 'utf8')) as T;
+const fixtureErrorMarkerSchema = v.looseObject({
+    error: v.optional(v.unknown()),
+});
+const fixtureTimeoutMarkerSchema = v.looseObject({
+    role: v.optional(v.unknown()),
+});
+const project8ProcessIdentitySchema: v.GenericSchema<unknown, IProject8ProcessIdentity> = v.object({
+    command: v.string(),
+    executable: v.string(),
+    fixtureRoot: v.string(),
+    pgid: v.number(),
+    pid: v.number(),
+    ppid: v.number(),
+    role: v.picklist(['worker', 'native-parent', 'native-descendant']),
+    startTime: v.string(),
+    token: v.string(),
+});
+const project8NativeReadyMarkerSchema: v.GenericSchema<unknown, IProject8NativeReadyMarker> = v.object({
+    descendant: v.object({ identity: project8ProcessIdentitySchema }),
+    identity: project8ProcessIdentitySchema,
+    schemaVersion: v.literal(1),
+    token: v.string(),
+});
+const project8WorkerReadyMarkerSchema: v.GenericSchema<unknown, IProject8WorkerReadyMarker> = v.object({
+    native: project8NativeReadyMarkerSchema,
+    schemaVersion: v.literal(1),
+    token: v.string(),
+    worker: project8ProcessIdentitySchema,
+});
+const project8StartedMarkerSchema: v.GenericSchema<unknown, IProject8StartedMarker> = v.object({
+    identity: project8ProcessIdentitySchema,
+    schemaVersion: v.literal(1),
+    token: v.string(),
+});
+const project8DescendantReadyMarkerSchema = v.object({
+    identity: project8ProcessIdentitySchema,
+});
+
+async function readJson<T>(path: string, schema: v.GenericSchema<unknown, T>): Promise<T> {
+    const parsed: unknown = JSON.parse(await readFile(path, 'utf8'));
+    return v.parse(schema, parsed);
 }
 
-async function readJsonIfPresent<T>(path: string): Promise<T | null> {
+async function readJsonIfPresent<T>(path: string, schema: v.GenericSchema<unknown, T>): Promise<T | null> {
     try {
-        return await readJson<T>(path);
+        return await readJson(path, schema);
     } catch (error) {
         if (isErrno(error, 'ENOENT')) {
             return null;
@@ -110,19 +150,19 @@ async function readJsonIfPresent<T>(path: string): Promise<T | null> {
     }
 }
 
-async function waitForJsonMarker<T>(root: string, name: string): Promise<T> {
+async function waitForJsonMarker<T>(root: string, name: string, schema: v.GenericSchema<unknown, T>): Promise<T> {
     const path = join(root, name);
     const deadline = Date.now() + markerTimeoutMs;
     while (Date.now() < deadline) {
-        const fixtureError = await readJsonIfPresent<{ error?: unknown }>(join(root, 'fixture-error.json'));
+        const fixtureError = await readJsonIfPresent(join(root, 'fixture-error.json'), fixtureErrorMarkerSchema);
         if (fixtureError) {
             throw new Error(`fixture reported an error: ${formatMarkerValue(fixtureError.error ?? 'unknown error')}`);
         }
-        const fixtureTimeout = await readJsonIfPresent<{ role?: unknown }>(join(root, 'fixture-timeout.json'));
+        const fixtureTimeout = await readJsonIfPresent(join(root, 'fixture-timeout.json'), fixtureTimeoutMarkerSchema);
         if (fixtureTimeout) {
             throw new Error(`fixture role timed out: ${formatMarkerValue(fixtureTimeout.role ?? 'unknown')}`);
         }
-        const marker = await readJsonIfPresent<T>(path);
+        const marker = await readJsonIfPresent(path, schema);
         if (marker !== null) {
             return marker;
         }
@@ -340,7 +380,7 @@ async function cleanupFixture(
         worker.pid && isProcessAlive(worker.pid) ? `worker:${String(worker.pid)}` : null,
         descendantIdentity && isProcessAlive(descendantIdentity.pid) ? `descendant:${String(descendantIdentity.pid)}` : null,
         nativeParentIdentity && isProcessGroupAlive(nativeParentIdentity.pid) ? `group:${String(nativeParentIdentity.pid)}` : null,
-    ].filter((value): value is string => value !== null);
+    ].filter((value) => value !== null);
     assertCondition(survivors.length === 0, `refusing to remove fixture root while processes remain: ${survivors.join(', ')}`);
     await rm(root, {
         force: true,
@@ -364,7 +404,7 @@ export default async function runProject8ProcessProof(): Promise<IProject8Proces
     let primaryFailed = false;
 
     try {
-        const ready = await waitForJsonMarker<IProject8WorkerReadyMarker>(root, 'worker-ready.json');
+        const ready = await waitForJsonMarker(root, 'worker-ready.json', project8WorkerReadyMarkerSchema);
         assertCondition(ready.schemaVersion === 1 && ready.token === token, 'worker marker identity is invalid');
         workerIdentity = ready.worker;
         nativeParentIdentity = ready.native.identity;
@@ -453,8 +493,8 @@ export default async function runProject8ProcessProof(): Promise<IProject8Proces
     let cleanupError: unknown;
     let cleanupFailed = false;
     try {
-        const started = await readJsonIfPresent<IProject8StartedMarker>(join(root, 'native-parent-started.json'));
-        const descendantReady = await readJsonIfPresent<{ identity: IProject8ProcessIdentity }>(join(root, 'descendant-ready.json'));
+        const started = await readJsonIfPresent(join(root, 'native-parent-started.json'), project8StartedMarkerSchema);
+        const descendantReady = await readJsonIfPresent(join(root, 'descendant-ready.json'), project8DescendantReadyMarkerSchema);
         await cleanupFixture(
             root,
             token,

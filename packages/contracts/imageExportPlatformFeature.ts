@@ -174,7 +174,7 @@ const outputPathsSchema = v.pipe(
         return value;
     }),
     v.check((paths) => paths.every((path) => typeof path === 'string'), 'outputPaths must be an array of strings'),
-    v.transform((paths) => paths.filter((path): path is string => typeof path === 'string')),
+    v.transform((paths) => paths.filter((path) => typeof path === 'string')),
 );
 const imageExportResultSchema = v.pipe(
     v.object(

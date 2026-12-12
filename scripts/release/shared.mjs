@@ -422,7 +422,7 @@ export function getUpstream(context = 'Release', { runCommand = run } = {}) {
             remote: upstream.slice(0, separatorIndex),
         };
     } catch (error) {
-        throw new Error(`${context} requires the current branch to track a remote branch (${errorMessage(error)})`);
+        throw new Error(`${context} requires the current branch to track a remote branch (${errorMessage(error)})`, { cause: error });
     }
 }
 

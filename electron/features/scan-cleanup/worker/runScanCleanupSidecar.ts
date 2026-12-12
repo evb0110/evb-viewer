@@ -4,12 +4,12 @@ import { resolve } from 'path';
 import type { TNativeErrorCode } from '@contracts/nativeErrors';
 
 export class NativeScanCleanupError extends Error {
-    constructor(
-        readonly code: TNativeErrorCode,
-        message: string,
-    ) {
+    readonly code: TNativeErrorCode;
+
+    constructor(code: TNativeErrorCode, message: string) {
         super(message);
         this.name = 'NativeScanCleanupError';
+        this.code = code;
     }
 }
 

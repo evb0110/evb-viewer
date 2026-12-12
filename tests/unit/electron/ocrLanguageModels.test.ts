@@ -277,7 +277,7 @@ describe('verified model download publication', () => {
         });
     });
 
-    async function expectVerifiedModel(code: 'eng' = 'eng') {
+    async function expectVerifiedModel(code: keyof typeof OCR_LANGUAGE_MODEL_SHA256 = 'eng') {
         const installed = await files.readFile(join(runtimeRoot, 'tessdata', `${code}.traineddata`));
         expect(createHash('sha256').update(installed).digest('hex')).toBe(OCR_LANGUAGE_MODEL_SHA256[code]);
         expect(await files.readdir(join(runtimeRoot, 'tessdata'))).toEqual([`${code}.traineddata`]);

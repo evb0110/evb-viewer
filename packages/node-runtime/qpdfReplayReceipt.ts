@@ -37,9 +37,12 @@ const REPLAY_FIXTURE_BYTES: Readonly<Record<TReplayFixtureId, string>> = {
 };
 
 export class ReplayReceiptRejectedError extends Error {
-    constructor(readonly reason: 'invalid-receipt' | 'artifact-missing' | 'artifact-mismatch') {
+    readonly reason: 'invalid-receipt' | 'artifact-missing' | 'artifact-mismatch';
+
+    constructor(reason: 'invalid-receipt' | 'artifact-missing' | 'artifact-mismatch') {
         super(`Replay receipt rejected: ${reason}`);
         this.name = 'ReplayReceiptRejectedError';
+        this.reason = reason;
     }
 }
 

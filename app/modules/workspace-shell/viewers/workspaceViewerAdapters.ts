@@ -13,7 +13,7 @@ const DocumentViewerChassis = defineAsyncComponent(() =>
     workspaceViewerChunkLoaders.chassis().then((componentModule) => componentModule.default),
 ) as Component;
 
-const PDF_VIEWER_CAPABILITIES: IWorkspaceViewerCapabilities = {
+const PDF_VIEWER_CAPABILITIES = {
     ...createDefaultWorkspaceViewerCapabilities(),
     closeableDocument: true,
     crop: true,
@@ -30,9 +30,9 @@ const PDF_VIEWER_CAPABILITIES: IWorkspaceViewerCapabilities = {
     continuousScroll: true,
     viewMode: true,
     viewRotation: true,
-};
+} as const satisfies IWorkspaceViewerCapabilities;
 
-const DJVU_VIEWER_CAPABILITIES: IWorkspaceViewerCapabilities = {
+const DJVU_VIEWER_CAPABILITIES = {
     ...createDefaultWorkspaceViewerCapabilities(),
     closeableDocument: true,
     conversionBanner: true,
@@ -44,7 +44,7 @@ const DJVU_VIEWER_CAPABILITIES: IWorkspaceViewerCapabilities = {
     continuousScroll: true,
     viewMode: false,
     viewRotation: false,
-};
+} as const satisfies IWorkspaceViewerCapabilities;
 
 export function resolveWorkspaceViewerViewMode(
     capabilities: Pick<IWorkspaceViewerCapabilities, 'viewMode'> | undefined,
@@ -53,7 +53,7 @@ export function resolveWorkspaceViewerViewMode(
     return capabilities?.viewMode === true ? storedViewMode : 'single';
 }
 
-const WORKSPACE_VIEWER_ADAPTERS: readonly IWorkspaceViewerAdapter[] = [
+const WORKSPACE_VIEWER_ADAPTERS = [
     {
         id: 'pdf',
         driverProfile: {

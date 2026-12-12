@@ -75,7 +75,7 @@ import {
     createScanCleanupPathResolutionCache,
 } from '@evb/scan-cleanup/core/assertScanCleanupPathWithinRoot';
 import { ScanCleanupContractError, ScanCleanupNativeToolUnavailableError } from '@evb/scan-cleanup/core/errors';
-import type { IScanCleanupExecutedEngineModule, TScanCleanupSidecarResult } from '@evb/scan-cleanup/core/types';
+import type { IScanCleanupExecutedEngineModule, IScanCleanupSidecarResult } from '@evb/scan-cleanup/core/types';
 
 const DEFAULT_SCAN_CLEANUP_MANIFEST_TIMEOUT_MS = 6 * 60 * 60 * 1_000;
 const MAX_MANIFEST_PAGES_PER_BATCH = 20_000;
@@ -98,7 +98,7 @@ export interface IRunScanCleanupEngineManifestOptions {
      */
     disposableScratchPublication?: boolean;
     onRecoveryPending?: (recovery: Promise<boolean>) => void | Promise<void>;
-    onResult?: (result: TScanCleanupSidecarResult) => void | Promise<void>;
+    onResult?: (result: IScanCleanupSidecarResult) => void | Promise<void>;
     brokerRun?: IJobBrokerRunContext;
     onTerminationProof?: TTerminationProofSink;
     maxThreads?: number;
@@ -629,17 +629,26 @@ async function loadAndValidateManifest(
     if (sanitized.inkCalibrationPages != null && sanitized.documentInkPrior != null) {
         throw invalidRequest('A scan-cleanup manifest cannot declare both inkCalibrationPages and documentInkPrior');
     }
+    let parsedDocumentInkPrior: TNativeScanCleanupDocumentInkPriorV3 | null | undefined;
     if (sanitized.documentInkPrior != null) {
         const parsedPrior = v.safeParse(NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA, sanitized.documentInkPrior, { abortEarly: true });
         if (!parsedPrior.success) {
             throw invalidRequest('documentInkPrior values are out of range');
         }
+        parsedDocumentInkPrior = parsedPrior.output;
+    } else if (sanitized.documentInkPrior === null) {
+        parsedDocumentInkPrior = null;
     }
+    let validatedInkCalibrationPages: INativeScanCleanupManifestV3['inkCalibrationPages'];
     if (sanitized.inkCalibrationPages != null) {
         if (!Array.isArray(sanitized.inkCalibrationPages) || sanitized.inkCalibrationPages.length > MAX_MANIFEST_PAGES_PER_BATCH) {
             throw invalidRequest('Invalid inkCalibrationPages list in scan-cleanup manifest');
         }
+        validatedInkCalibrationPages = sanitized.inkCalibrationPages as NonNullable<INativeScanCleanupManifestV3['inkCalibrationPages']>;
+    } else if (sanitized.inkCalibrationPages === null) {
+        validatedInkCalibrationPages = null;
     }
+    let validatedStagedInputWindow: number | null | undefined;
     if (sanitized.stagedInputWindow != null) {
         if (
             sanitized.operation !== 'analyze' ||
@@ -650,11 +659,30 @@ async function loadAndValidateManifest(
         ) {
             throw invalidRequest('Invalid stagedInputWindow in scan-cleanup manifest');
         }
+        validatedStagedInputWindow = sanitized.stagedInputWindow;
+    } else if (sanitized.stagedInputWindow === null) {
+        validatedStagedInputWindow = null;
     }
 
     const manifest: INativeScanCleanupManifestV3 = {
-        ...(sanitized as unknown as INativeScanCleanupManifestV3),
+        version: sanitized.version,
+        operation: sanitized.operation,
         analysisPurpose,
+        renderMode: sanitized.renderMode,
+        canvasScope: sanitized.canvasScope,
+        pages: sanitized.pages as INativeScanCleanupPageV3[],
+        ...(sanitized.documentCanvas !== undefined
+            ? { documentCanvas: sanitized.documentCanvas as Exclude<INativeScanCleanupManifestV3['documentCanvas'], undefined> }
+            : {}),
+        ...(typeof sanitized.hostMemoryBytes === 'number' || sanitized.hostMemoryBytes === null
+            ? { hostMemoryBytes: sanitized.hostMemoryBytes }
+            : {}),
+        ...(validatedStagedInputWindow !== undefined ? { stagedInputWindow: validatedStagedInputWindow } : {}),
+        ...(typeof sanitized.stagedInputPeakPixels === 'number' || sanitized.stagedInputPeakPixels === null
+            ? { stagedInputPeakPixels: sanitized.stagedInputPeakPixels }
+            : {}),
+        ...(validatedInkCalibrationPages !== undefined ? { inkCalibrationPages: validatedInkCalibrationPages } : {}),
+        ...(parsedDocumentInkPrior !== undefined ? { documentInkPrior: parsedDocumentInkPrior } : {}),
     };
 
     for (let index = 0; index < manifest.pages.length; index += 1) {
@@ -852,11 +880,13 @@ function buildPageProgressMetadataFields(metadata: INativeScanCleanupPageArtifac
 class SerializedProgressEmitter {
     private tail: Promise<void> = Promise.resolve();
     private failure: Error | null = null;
+    private readonly onProgress: (progress: TNativeScanCleanupProgressV3) => void | Promise<void>;
+    private readonly onError: (error: Error) => void;
 
-    constructor(
-        private readonly onProgress: (progress: TNativeScanCleanupProgressV3) => void | Promise<void>,
-        private readonly onError: (error: Error) => void,
-    ) {}
+    constructor(onProgress: (progress: TNativeScanCleanupProgressV3) => void | Promise<void>, onError: (error: Error) => void) {
+        this.onProgress = onProgress;
+        this.onError = onError;
+    }
 
     enqueue(progress: TNativeScanCleanupProgressV3): Promise<void> {
         if (this.failure !== null) {

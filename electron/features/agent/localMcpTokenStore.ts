@@ -25,7 +25,7 @@ function usesPosixPermissions() {
 }
 
 function assertOwnedByCurrentUser(stats: Stats, description: string) {
-    if (usesPosixPermissions() && stats.uid !== process.getuid!()) {
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && stats.uid !== process.getuid()) {
         throw new Error(`${description} is not owned by the current user.`);
     }
 }

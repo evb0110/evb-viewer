@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { getViewportVisibilityFromLayout } from '@app/modules/pdf-viewer/engine/pdf-scroll-visibility/getViewportVisibilityFromDom';
 import type { IPdfPageMetric } from '@app/types/pdfUi';
 import type { TPdfViewMode } from '@contracts/shared';
-import { type IPdfViewportGeometry } from '@app/modules/document-viewer/layout/pdfViewportGeometry';
+import type { IPdfViewportGeometry } from '@app/modules/document-viewer/layout/pdfViewportGeometry';
 
 interface IComputePdfViewportGeometryOptions {
     revision: number;

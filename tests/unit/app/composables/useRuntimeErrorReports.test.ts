@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { isProxy, ref } from 'vue';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requireEpochMs } from '@contracts/timestamps';
 
 const stateStore = new Map<string, ReturnType<typeof ref>>();
@@ -22,9 +22,9 @@ async function createReports() {
     return useRuntimeErrorReports();
 }
 
-function createFailure(eventId: string): FailureReceipt {
+function createFailure(eventId: string): IFailureReceipt {
     return {
-        eventId: eventId as FailureReceipt['eventId'],
+        eventId: eventId as IFailureReceipt['eventId'],
         code: 'UNCLASSIFIED_RENDERER_ERROR',
         occurredAt: requireEpochMs(Date.now()),
         severity: 'error',

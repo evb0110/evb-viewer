@@ -50,7 +50,7 @@ interface IUseWorkspaceDocumentLifecycleOptions {
     /** An open this view ran showed its document, or accepted it where no view had to. */
     onOpened: () => void;
     hasWorkingCopy: () => boolean;
-    goToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | void;
+    goToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | undefined;
 }
 
 /**

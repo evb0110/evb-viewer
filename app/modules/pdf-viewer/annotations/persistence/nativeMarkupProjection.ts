@@ -33,7 +33,7 @@ export function toNativeMarkupHint(hint: IMarkupSubtypeHint): IPdfNativeMarkupSu
     if (markupGeometry?.some((rect) => !rect)) {
         return null;
     }
-    const validMarkupGeometry = markupGeometry ? markupGeometry.filter((rect): rect is NonNullable<typeof rect> => rect !== null) : null;
+    const validMarkupGeometry = markupGeometry ? markupGeometry.filter((rect) => rect !== null) : null;
     return {
         subtype: hint.subtype,
         pageIndex: requirePageIndex(hint.pageIndex),

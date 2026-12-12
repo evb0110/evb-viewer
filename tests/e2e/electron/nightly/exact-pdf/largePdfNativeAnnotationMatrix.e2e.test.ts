@@ -132,7 +132,7 @@ async function waitForCrashCheckpoint(sessionName: string, expectedPath: string)
     return checkpointTab;
 }
 
-async function readShapeIndex(page: Page, documentPath: string) {
+async function readShapeIndex(_page: Page, documentPath: string) {
     const pageOps = resolvePdfPageOpsWasmPath({ currentDir: process.cwd() });
     if (!pageOps) {
         throw new Error('evb-pdf-page-ops.wasm is required to read a PDF embedded shape index');

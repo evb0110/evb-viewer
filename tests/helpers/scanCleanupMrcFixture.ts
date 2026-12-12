@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PDFDocument, PDFName, PDFRef } from 'pdf-lib';
+import type { PDFRef } from 'pdf-lib';
+import { PDFDocument, PDFName } from 'pdf-lib';
 
 /*
  * Compact MRC scan pages as producers write them: a 150-DPI JPX paper

@@ -52,6 +52,7 @@ import { fileURLToPath } from 'node:url';
 import { Worker, type WorkerOptions } from 'node:worker_threads';
 import type { INativeWasmStandardExports } from '@contracts/admitNativeWasmTool';
 import { getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
+import { isErrnoException, isRecord } from '@contracts/runtimeGuards';
 import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
 import { createImageCombineHostBinder, type IImageCombineHostSink } from '@contracts/pdfImageCombineHostImports';
 import { PDF_COMBINE_MAX_OUTPUT_BYTES } from '@contracts/pdfCombineOutputPolicy';
@@ -338,7 +339,7 @@ function renameWithRetrySync(sourcePath: string, targetPath: string) {
             return;
         } catch (error) {
             lastError = error;
-            const code = (error as NodeJS.ErrnoException | undefined)?.code;
+            const code = isErrnoException(error) ? error.code : undefined;
             if (attempt + 1 >= maxAttempts || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) {
                 throw error;
             }
@@ -471,8 +472,8 @@ export function parseCompactManifestFileSync(manifestPath: string): IParsedCompa
         const newlineIndex = raw.indexOf('\n');
         const firstLine = newlineIndex >= 0 ? raw.slice(0, newlineIndex) : raw;
         try {
-            const firstJson = JSON.parse(firstLine) as Record<string, unknown>;
-            if (firstJson && firstJson.format === 'evb-pdf-image-combine-jsonl') {
+            const firstJson: unknown = JSON.parse(firstLine);
+            if (isRecord(firstJson) && firstJson.format === 'evb-pdf-image-combine-jsonl') {
                 if (firstJson.schemaVersion !== 1) {
                     throw new PdfImageCombineHostNativeError(
                         'invalid-request',
@@ -502,20 +503,21 @@ export function parseCompactManifestFileSync(manifestPath: string): IParsedCompa
             }
             // Pretty-printed JSON envelope; parse full payload below.
         }
-        const parsed = JSON.parse(raw) as {
-            provenanceStampHex?: string;
-            pages?: Array<string | string[]>;
-        };
-        if (!Array.isArray(parsed.pages)) {
+        const parsed: unknown = JSON.parse(raw);
+        if (!isRecord(parsed) || !Array.isArray(parsed.pages)) {
             throw new PdfImageCombineHostNativeError('invalid-request', 'Invalid compact image manifest JSON: missing pages');
         }
-        const lines = parsed.pages
+        const decodedPages = v.safeParse(v.array(v.union([v.string(), v.array(v.string())])), parsed.pages);
+        if (!decodedPages.success) {
+            throw new PdfImageCombineHostNativeError('invalid-request', 'Invalid compact image manifest JSON: invalid pages');
+        }
+        const lines = decodedPages.output
             .map((entry) => (Array.isArray(entry) ? entry.join('\t') : entry))
             .map((line) => line.trimEnd())
             .filter((line) => line.trim().length > 0);
         return {
             lines,
-            provenanceStampHex: parsed.provenanceStampHex,
+            provenanceStampHex: typeof parsed.provenanceStampHex === 'string' ? parsed.provenanceStampHex : undefined,
         };
     }
 
@@ -798,9 +800,7 @@ function prepareCompactManifestBuildPlan(
     });
     const perPageSpecs: IPreparedSingleSpecPlan[] = lines.map((line, index) => {
         const linePaths = collectCompactManifestPlanePaths([line]);
-        const localSources = linePaths
-            .map((p) => sourceByPath.get(p))
-            .filter((entry): entry is { key: string; sourceIndex: number; fileName: string } => entry !== undefined);
+        const localSources = linePaths.map((p) => sourceByPath.get(p)).filter((entry) => entry !== undefined);
         return {
             spec: {
                 kind: 'compact-line',
@@ -1640,7 +1640,7 @@ function createStagingFileExclusively(stagedOutputPath: string): IWorkerFileIden
             canon: canonicalPathBestEffort(stagedOutputPath),
         };
     } catch (error) {
-        const errnoCode = (error as NodeJS.ErrnoException | null)?.code;
+        const errnoCode = isErrnoException(error) ? error.code : undefined;
         throw new PdfImageCombineHostNativeError(
             'io',
             formatWriteErrnoMessage(error, 'creating staged output'),
@@ -2057,7 +2057,7 @@ async function runParallelPdfCombineHostWorkersStaged(params: {
         try {
             stagedFd = openSync(stagedOutputPath, fsConstants.O_RDWR);
         } catch (error) {
-            const errnoCode = (error as NodeJS.ErrnoException | null)?.code;
+            const errnoCode = isErrnoException(error) ? error.code : undefined;
             throw new PdfImageCombineHostNativeError(
                 'io',
                 formatWriteErrnoMessage(error, 'opening staged PDF output'),

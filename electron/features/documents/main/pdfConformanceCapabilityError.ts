@@ -13,15 +13,13 @@ export interface IPdfConformanceCapabilityErrorOptions {
  * with a whole-document byte read.
  */
 export class PdfConformanceCapabilityError extends Error {
+    public readonly code: TPdfConformanceCapabilityErrorCode;
     public readonly operation: string | undefined;
 
-    public constructor(
-        public readonly code: TPdfConformanceCapabilityErrorCode,
-        message: string,
-        options: IPdfConformanceCapabilityErrorOptions = {},
-    ) {
+    public constructor(code: TPdfConformanceCapabilityErrorCode, message: string, options: IPdfConformanceCapabilityErrorOptions = {}) {
         super(message, options);
         this.name = 'PdfConformanceCapabilityError';
+        this.code = code;
         this.operation = options.operation;
     }
 }
