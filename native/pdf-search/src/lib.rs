@@ -752,22 +752,74 @@ fn search_mark_folds(query: &str) -> MarkScripts {
     MarkScripts(folds)
 }
 
-/// Drops the combining marks of `folds` scripts attached to a base
-/// character, leaving the text composed. Latin and Cyrillic stay as written.
-fn fold_search_marks(value: &str, folds: MarkScripts) -> String {
+/// Appends the search form of `cluster` to `output`: presentation ligatures
+/// and long s folded, the marks of `folds` scripts attached to a base
+/// character dropped (Latin and Cyrillic stay as written), and the result
+/// composed. `folded` is scratch space reused across clusters.
+///
+/// Dropping marks from the canonical decomposition of the composed text
+/// equals dropping them from the decomposition of the text itself, since
+/// canonically equivalent strings share one NFD; the fold therefore streams
+/// NFD, filter and NFC without composing twice.
+fn push_search_cluster(
+    output: &mut String,
+    cluster: &str,
+    folds: MarkScripts,
+    folded: &mut String,
+) {
+    folded.clear();
+    for character in cluster.chars() {
+        match fold_search_ligature(character) {
+            Some(replacement) => folded.push_str(replacement),
+            None => folded.push(character),
+        }
+    }
+    if folds == MarkScripts::NONE {
+        output.extend(folded.nfc());
+        return;
+    }
     let mut base = None;
-    let folded: String = value
-        .nfd()
-        .filter(|&character| {
-            if !is_combining_mark(character) {
-                base = Some(character);
-                return true;
-            }
-            !(base.is_some()
-                && search_mark_script(character, base).is_some_and(|script| folds.contains(script)))
-        })
-        .collect();
-    folded.nfc().collect()
+    output.extend(
+        folded
+            .nfd()
+            .filter(|&character| {
+                if !is_combining_mark(character) {
+                    base = Some(character);
+                    return true;
+                }
+                !(base.is_some()
+                    && search_mark_script(character, base)
+                        .is_some_and(|script| folds.contains(script)))
+            })
+            .nfc(),
+    );
+}
+
+/// Byte length of the search cluster at the start of `text`: a run of
+/// marks, or one scalar with the Hangul jamo it composes with and the marks
+/// after it. Composition never crosses a cluster boundary, so each cluster
+/// normalizes on its own.
+fn search_cluster_len(text: &str) -> usize {
+    fn skip_one(text: &str, range: std::ops::RangeInclusive<char>) -> Option<&str> {
+        let mut characters = text.chars();
+        characters
+            .next()
+            .filter(|character| range.contains(character))
+            .map(|_| characters.as_str())
+    }
+    let mut characters = text.chars();
+    let Some(first) = characters.next() else {
+        return 0;
+    };
+    let mut rest = characters.as_str();
+    if ('\u{1100}'..='\u{1112}').contains(&first) {
+        if let Some(after_vowel) = skip_one(rest, '\u{1161}'..='\u{1175}') {
+            rest = skip_one(after_vowel, '\u{11a8}'..='\u{11c2}').unwrap_or(after_vowel);
+        }
+    } else if ('\u{ac00}'..='\u{d7a3}').contains(&first) {
+        rest = skip_one(rest, '\u{11a8}'..='\u{11c2}').unwrap_or(rest);
+    }
+    text.len() - rest.trim_start_matches(is_combining_mark).len()
 }
 
 /// Whether `character` may be or carry a mark `fold_search_marks` drops.
@@ -797,15 +849,12 @@ struct NormalizedText {
 }
 
 impl NormalizedText {
-    fn new(value: &str, folds: MarkScripts) -> Self {
+    /// `scratch` is reused across the pages of one search.
+    fn new(value: &str, folds: MarkScripts, scratch: &mut String) -> Self {
         let mut normalized = Self {
             text: String::with_capacity(value.len()),
             spans: Vec::new(),
         };
-        static GROUPS: OnceLock<Regex> = OnceLock::new();
-        let groups = GROUPS.get_or_init(|| Regex::new(
-            r"(?:[\u{1100}-\u{1112}][\u{1161}-\u{1175}][\u{11a8}-\u{11c2}]?|[\u{ac00}-\u{d7a3}][\u{11a8}-\u{11c2}]|\P{M})\p{M}*|\p{M}+",
-        ).expect("canonical search grouping is valid"));
         let bytes = value.as_bytes();
         let mut copied = 0;
         while let Some(first) = bytes[copied..].iter().position(|byte| !byte.is_ascii()) {
@@ -821,24 +870,23 @@ impl NormalizedText {
                 continue;
             }
             normalized.text.push_str(&value[copied..start]);
-            for group in groups.find_iter(&value[start..end]) {
-                let original = group.as_str();
+            let mut cluster_start = start;
+            while cluster_start < end {
+                let cluster_end = cluster_start + search_cluster_len(&value[cluster_start..end]);
+                let original = &value[cluster_start..cluster_end];
+                let normalized_start = normalized.text.len();
                 if is_search_normalized(original, folds) {
                     normalized.text.push_str(original);
-                    continue;
+                } else {
+                    push_search_cluster(&mut normalized.text, original, folds, scratch);
+                    if &normalized.text[normalized_start..] != original {
+                        normalized.spans.push((
+                            normalized_start..normalized.text.len(),
+                            cluster_start..cluster_end,
+                        ));
+                    }
                 }
-                let mut text = normalize_search_fragment(original);
-                if folds != MarkScripts::NONE {
-                    text = fold_search_marks(&text, folds);
-                }
-                let normalized_start = normalized.text.len();
-                normalized.text.push_str(&text);
-                if text != original {
-                    normalized.spans.push((
-                        normalized_start..normalized.text.len(),
-                        start + group.start()..start + group.end(),
-                    ));
-                }
+                cluster_start = cluster_end;
             }
             copied = end;
         }
@@ -1094,9 +1142,10 @@ fn search_with_visitor(
     let mut results = VecDeque::new();
     let mut truncated = false;
     let mut match_count = 0;
+    let mut scratch = String::new();
     visit_pages(selected, &mut |record_index, _, text| {
         let normalized = needs_normalization(text, matcher.mark_folds)
-            .then(|| NormalizedText::new(text, matcher.mark_folds));
+            .then(|| NormalizedText::new(text, matcher.mark_folds, &mut scratch));
         let haystack = normalized
             .as_ref()
             .map_or(text, |value| value.text.as_str());
@@ -1242,7 +1291,7 @@ pub fn match_page_window(
     }
     let matcher = Matcher::new(query, match_case, whole_word, use_regex)?;
     let normalized = needs_normalization(text, matcher.mark_folds)
-        .then(|| NormalizedText::new(text, matcher.mark_folds));
+        .then(|| NormalizedText::new(text, matcher.mark_folds, &mut String::new()));
     let haystack = normalized
         .as_ref()
         .map_or(text, |value| value.text.as_str());
