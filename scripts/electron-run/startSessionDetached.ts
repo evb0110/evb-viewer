@@ -1,4 +1,4 @@
-import {closeSync, mkdirSync, openSync} from 'node:fs';
+import {closeSync, existsSync, mkdirSync, openSync} from 'node:fs';
 import {join} from 'node:path';
 import {spawn, type ChildProcess} from 'node:child_process';
 import type {Socket} from 'node:net';
@@ -27,16 +27,31 @@ export function resolveDetachedSessionReadyTimeoutMs(owner: 'dev' | 'e2e') {
     return owner === 'e2e' ? E2E_DETACHED_SESSION_READY_TIMEOUT_MS : DEV_DETACHED_SESSION_READY_TIMEOUT_MS;
 }
 
+const BUNDLED_EPHEMERAL_SESSION_ENTRY_SEGMENTS = ['dist-electron', 'ephemeral-session-entry.mjs'] as const;
+const SOURCE_EPHEMERAL_SESSION_ENTRY_SEGMENTS = ['scripts', 'electron-run', 'ephemeralSessionEntry.ts'] as const;
+const DETACHED_SESSION_READY_POLL_INTERVAL_MS = 50;
+
 export function resolveDetachedSessionLaunch(owner: 'dev' | 'e2e', sessionName: string, execPath = process.execPath) {
-    return owner === 'e2e'
-        ? {
-              args: ['--import', 'tsx', join(projectRoot, 'scripts', 'electron-run', 'ephemeralSessionEntry.ts'), sessionName],
-              command: execPath,
-          }
-        : {
-              args: ['--import', 'tsx', join(projectRoot, 'scripts', 'electronRun.ts'), `--session=${sessionName}`, 'start'],
-              command: execPath,
-          };
+    if (owner === 'e2e') {
+        const bundledEntry = join(projectRoot, ...BUNDLED_EPHEMERAL_SESSION_ENTRY_SEGMENTS);
+        const sourceEntry = join(projectRoot, ...SOURCE_EPHEMERAL_SESSION_ENTRY_SEGMENTS);
+        if (existsSync(bundledEntry)) {
+            return {
+                // Keep the canonical source entry path as an inert trailing argument
+                // so electronRunProcessIdentity continues recognizing the controller.
+                args: [bundledEntry, sessionName, sourceEntry],
+                command: execPath,
+            };
+        }
+        return {
+            args: ['--import', 'tsx', sourceEntry, sessionName],
+            command: execPath,
+        };
+    }
+    return {
+        args: ['--import', 'tsx', join(projectRoot, 'scripts', 'electronRun.ts'), `--session=${sessionName}`, 'start'],
+        command: execPath,
+    };
 }
 
 export function waitForDetachedChildSpawn(child: ChildProcess) {
@@ -136,7 +151,7 @@ export async function startSessionDetached(
         if (child.pid && !isProcessAlive(child.pid) && !isSessionStarting()) {
             break;
         }
-        const delayMs = Math.min(300, deadline - Date.now());
+        const delayMs = Math.min(DETACHED_SESSION_READY_POLL_INTERVAL_MS, deadline - Date.now());
         if (delayMs > 0) {
             await delay(delayMs);
         }

@@ -454,12 +454,33 @@ async function runTrial({isolated, mv3}: (typeof modes)[number], run: 'unused' |
     }
 }
 
+const MAX_CONCURRENT_TRIALS = 2;
+let activeTrials = 0;
+const trialWaiters: Array<() => void> = [];
+
+async function runBoundedTrial(mode: (typeof modes)[number], run: 'unused' | 'cold' | 'warm') {
+    while (activeTrials >= MAX_CONCURRENT_TRIALS) {
+        await new Promise<void>((resolveWaiter) => {
+            trialWaiters.push(resolveWaiter);
+        });
+    }
+    activeTrials += 1;
+    try {
+        await runTrial(mode, run);
+    } finally {
+        activeTrials -= 1;
+        trialWaiters.shift()?.();
+    }
+}
+
 describe('browser tool panel compile prewarm', () => {
     for (const mode of modes) {
-        it.skipIf(mode.mv3 && !chrome128)(`opens and closes all panels with empty OCR CacheStorage in ${mode.name}`, () =>
-            runTrial(mode, 'unused'),
+        it.skipIf(mode.mv3 && !chrome128).concurrent(`opens and closes all panels with empty OCR CacheStorage in ${mode.name}`, () =>
+            runBoundedTrial(mode, 'unused'),
         );
     }
-    it('downloads the pinned OCR model and compiles in the engine only when asked in a cold profile', () => runTrial(modes[0]!, 'cold'));
-    it('uses the worker-produced module with its exact digest on a real OCR run', () => runTrial(modes[0]!, 'warm'));
+    it.concurrent('downloads the pinned OCR model and compiles in the engine only when asked in a cold profile', () =>
+        runBoundedTrial(modes[0]!, 'cold'),
+    );
+    it.concurrent('uses the worker-produced module with its exact digest on a real OCR run', () => runBoundedTrial(modes[0]!, 'warm'));
 });

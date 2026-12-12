@@ -1,5 +1,17 @@
+import {readFileSync} from 'node:fs';
 import type {TestProjectConfiguration} from 'vitest/config';
-import type {ReportedHookContext, Reporter, TestCase, TestModule, TestRunEndReason, TestSuite} from 'vitest/node';
+import {
+    ThreadsPoolWorker,
+    type PoolOptions,
+    type PoolRunnerInitializer,
+    type PoolTask,
+    type ReportedHookContext,
+    type Reporter,
+    type TestCase,
+    type TestModule,
+    type TestRunEndReason,
+    type TestSuite,
+} from 'vitest/node';
 import AutoImport from 'unplugin-auto-import/vite';
 import Vue from '@vitejs/plugin-vue';
 import {vitestResolveAlias} from './scripts/vitestResolveAlias.ts';
@@ -270,6 +282,68 @@ function createUnitAutoImportPlugin() {
     });
 }
 
+const NEEDS_ISOLATION_PATTERN = /\b(?:vi\.(?:mock|doMock|unmock|resetModules|importActual|importMock)\s*\(|process\.chdir\s*\()/u;
+const SELECTIVE_ISOLATION_POOL_NAME = 'selective-isolation-threads';
+const fileIsolationCache = new Map<string, boolean>();
+
+function fileRequiresIsolation(filepath: string | undefined): boolean {
+    if (!filepath) {
+        return true;
+    }
+    const cached = fileIsolationCache.get(filepath);
+    if (cached !== undefined) {
+        return cached;
+    }
+    let isolated = true;
+    try {
+        isolated = NEEDS_ISOLATION_PATTERN.test(readFileSync(filepath, 'utf8'));
+    } catch {
+        isolated = true;
+    }
+    fileIsolationCache.set(filepath, isolated);
+    return isolated;
+}
+
+function taskRequiresIsolation(files: readonly {filepath?: string}[] | undefined): boolean {
+    return !files || files.length === 0 || files.some((file) => fileRequiresIsolation(file.filepath));
+}
+
+class SelectiveIsolationThreadsPoolWorker extends ThreadsPoolWorker {
+    override readonly name = SELECTIVE_ISOLATION_POOL_NAME;
+    private readonly environmentName: string;
+    private dirty = false;
+
+    constructor(options: PoolOptions) {
+        super(options);
+        this.environmentName = options.environment.name;
+    }
+
+    override send(message: unknown): void {
+        const files = (message as {context?: {files?: readonly {filepath?: string}[]}} | null)?.context?.files;
+        if (files && taskRequiresIsolation(files)) {
+            this.dirty = true;
+        }
+        super.send(message as Parameters<ThreadsPoolWorker['send']>[0]);
+    }
+
+    canReuse(task: PoolTask): boolean {
+        if (this.dirty) {
+            return false;
+        }
+        if (task.context.environment.name !== this.environmentName) {
+            return false;
+        }
+        return !taskRequiresIsolation(task.context.files);
+    }
+}
+
+const selectiveIsolationThreadsPool: PoolRunnerInitializer = {
+    name: SELECTIVE_ISOLATION_POOL_NAME,
+    createPoolWorker(options) {
+        return new SelectiveIsolationThreadsPoolWorker(options);
+    },
+};
+
 function createUnitTestProject(
     name: string,
     include: string[],
@@ -280,38 +354,50 @@ function createUnitTestProject(
         setupFiles,
         // Policy specs run process-changing CLI checks in child processes.
         isolate = name !== vitestProjectNames.unitPolicy,
-        pool = name.startsWith('unit-') ? ('threads' as const) : undefined,
+        pool,
         fileParallelism,
         maxWorkers,
         groupOrder,
+        env,
     }: {
         autoImport?: boolean;
         vueComponents?: boolean;
         exclude?: string[];
         setupFiles?: string[];
         isolate?: boolean;
-        pool?: 'forks' | 'threads';
+        pool?: 'forks' | 'threads' | PoolRunnerInitializer;
         fileParallelism?: boolean;
         maxWorkers?: number;
         groupOrder?: number;
+        env?: Record<string, string>;
     } = {},
 ) {
     const sourceRunImageCombine = (
         [vitestProjectNames.integrationWasm, vitestProjectNames.nativeIntegration, vitestProjectNames.unitElectron] as readonly string[]
     ).includes(name);
+    const useSelectiveIsolation =
+        isolate &&
+        pool === undefined &&
+        (name === vitestProjectNames.unitApp || name === vitestProjectNames.unitElectron || name === vitestProjectNames.unitScripts);
+    const effectivePool = useSelectiveIsolation
+        ? selectiveIsolationThreadsPool
+        : (pool ?? (name.startsWith('unit-') ? ('threads' as const) : undefined));
+    const effectiveIsolate = useSelectiveIsolation ? false : isolate;
+    const resolvedExclude = [...electronBundleStaticIntegrityTestFiles, ...exclude];
     return {
         plugins: [...(vueComponents ? [Vue()] : []), ...(autoImport ? [createUnitAutoImportPlugin()] : [])],
         resolve: vitestResolveConfig,
         test: {
             name,
             include,
-            exclude: [...electronBundleStaticIntegrityTestFiles, ...exclude],
+            exclude: resolvedExclude,
             globals: false,
-            isolate,
-            ...(pool === undefined ? {} : {pool}),
+            isolate: effectiveIsolate,
+            ...(effectivePool === undefined ? {} : {pool: effectivePool}),
             ...(fileParallelism === undefined ? {} : {fileParallelism}),
             ...(maxWorkers === undefined ? {} : {maxWorkers}),
             ...(groupOrder === undefined ? {} : {sequence: {groupOrder}}),
+            ...(env === undefined ? {} : {env}),
             // Timeouts catch hangs; they are not speed budgets. Each limit sits
             // several times above the slowest passing test of its layer on a
             // loaded CI runner, so runner noise cannot fail a correct test.
@@ -404,16 +490,18 @@ export const vitestProjects = [
         {autoImport: true, isolate: false},
     ),
     createUnitTestProject(vitestProjectNames.integrationWasm, ['tests/integration/wasm/**/*.test.ts'], {
-        maxWorkers: 2,
-        groupOrder: 1,
+        // Default worker parallelism is safe alongside unit-electron and unit-scripts.
     }),
     // This lane also needs external PDF oracles and the desktop build. nativePdfSearch
     // uses dist-electron/pdf-text-worker.js; ocrRasterCutoverHiddenElectron also needs
     // resources/tesseract/tessdata from the separately staged OCR archive.
     createUnitTestProject(vitestProjectNames.nativeIntegration, ['tests/integration/native/**/*.test.ts'], {
-        setupFiles: unitTestSetupFiles,
-        fileParallelism: false,
-        maxWorkers: 1,
+        setupFiles:
+            process.platform === 'linux' ? ['tests/e2e/electron/helpers/workerXvfbSetup.ts', ...unitTestSetupFiles] : unitTestSetupFiles,
+        ...(process.platform === 'linux' ? {env: {EVB_E2E_PER_WORKER_XVFB: '1'}} : {}),
+        pool: 'forks',
+        fileParallelism: true,
+        maxWorkers: 3,
         groupOrder: 2,
     }),
     createUnitTestProject(vitestProjectNames.browserIntegration, browserIntegrationTestFiles, {

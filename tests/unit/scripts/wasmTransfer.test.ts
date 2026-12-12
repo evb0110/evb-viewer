@@ -1,6 +1,6 @@
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
@@ -20,13 +20,15 @@ const {buildExpectedRestoreTransfer} = (await import(pathToFileURL(path.resolve(
         env?: Record<string, string | undefined>;
     }) => IExpectedTransfer;
 };
-const {BROWSER_WASM_PUBLIC_PATHS, REQUIRED_WEB_WASM_ASSETS, WASM_ARTIFACTS} = (await import(
-    pathToFileURL(path.resolve('scripts/wasm-artifacts.mjs')).href
-)) as {
-    BROWSER_WASM_PUBLIC_PATHS: string[];
-    REQUIRED_WEB_WASM_ASSETS: unknown[];
-    WASM_ARTIFACTS: {id: string; desktopRelativePath?: string; publicRelativePath: string}[];
-};
+const {BROWSER_WASM_PUBLIC_PATHS, getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, REQUIRED_WEB_WASM_ASSETS, WASM_ARTIFACTS} =
+    (await import(pathToFileURL(path.resolve('scripts/wasm-artifacts.mjs')).href)) as {
+        BROWSER_WASM_PUBLIC_PATHS: string[];
+        getPrebuiltWasmPublicPaths: (pin: unknown) => string[];
+        PREBUILT_WASM_FILES: unknown[];
+        REQUIRED_WEB_WASM_ASSETS: unknown[];
+        WASM_ARTIFACTS: {id: string; desktopRelativePath?: string; publicRelativePath: string}[];
+    };
+const prebuiltWasmPathSet = new Set(PREBUILT_WASM_FILES.flatMap((pin) => getPrebuiltWasmPublicPaths(pin)));
 
 const buildIdsPath = '.tmp/wasm-build-ids.json';
 const simdOraclePath = '.tmp/wasm-tests/scan-primitives-simd-oracle.wasm';
@@ -62,6 +64,27 @@ function write(root: string, relative: string, data: string | Uint8Array) {
     writeFileSync(target, data);
 }
 
+function linkOrCopy(from: string, to: string) {
+    mkdirSync(path.dirname(to), {recursive: true});
+    try {
+        linkSync(from, to);
+    } catch {
+        copyFileSync(from, to);
+    }
+}
+
+const fileMetadataCache = new Map<string, {bytes: number; sha256: string}>();
+
+function readFileMetadata(relative: string) {
+    let cached = fileMetadataCache.get(relative);
+    if (!cached) {
+        const bytes = readFileSync(path.join(source, relative));
+        cached = {bytes: bytes.length, sha256: sha256(bytes)};
+        fileMetadataCache.set(relative, cached);
+    }
+    return cached;
+}
+
 function manifest(kind: 'browser' | 'release', relativePaths: string[]) {
     return {
         schemaVersion: 1,
@@ -82,23 +105,36 @@ function manifest(kind: 'browser' | 'release', relativePaths: string[]) {
                       sha256: TESSDATA_RUNTIME_DATA_ENTRY.archiveSha256,
                   }
                 : null,
-        files: relativePaths.map((relative) => {
-            const bytes = readFileSync(path.join(source, relative));
-            return {path: relative, bytes: bytes.length, sha256: sha256(bytes)};
-        }),
+        files: relativePaths.map((relative) => ({path: relative, ...readFileMetadata(relative)})),
     };
 }
 
-function archive(name: string, transfer: ReturnType<typeof manifest>) {
+function archive(name: string, transfer: ReturnType<typeof manifest>, {manifestOnly = false} = {}) {
     const output = path.join(scratch, `${name}.tar`);
-    write(source, 'transfer-manifest.json', JSON.stringify(transfer));
-    execFileSync('tar', ['-cf', path.relative(source, output), 'transfer-manifest.json', ...transfer.files.map((file) => file.path)], {
-        cwd: source,
-    });
+    const manifestDir = path.join(scratch, `manifest-${name}`);
+    mkdirSync(manifestDir, {recursive: true});
+    write(manifestDir, 'transfer-manifest.json', JSON.stringify(transfer));
+    if (manifestOnly) {
+        execFileSync('tar', ['-cf', output, '-C', manifestDir, 'transfer-manifest.json']);
+    } else {
+        execFileSync('tar', ['-cf', output, '-C', manifestDir, 'transfer-manifest.json']);
+        execFileSync('tar', ['-rf', output, '-C', source, ...transfer.files.map((file) => file.path)]);
+    }
     return output;
 }
 
-function attest(file: string, digest = sha256(readFileSync(file)), invocation = {runId: '123', attempt: '2'}) {
+const archiveDigestCache = new Map<string, string>();
+
+function cachedArchiveSha256(file: string) {
+    let digest = archiveDigestCache.get(file);
+    if (!digest) {
+        digest = sha256(readFileSync(file));
+        archiveDigestCache.set(file, digest);
+    }
+    return digest;
+}
+
+function attest(file: string, digest = cachedArchiveSha256(file), invocation = {runId: '123', attempt: '2'}) {
     return [
         {
             verificationResult: {
@@ -121,27 +157,52 @@ function destination(name: string) {
     return root;
 }
 
+let sharedBrowserArchive = '';
+let sharedBrowserDigest = '';
+let sharedReleaseArchive = '';
+let sharedReleaseManifestOnlyArchive = '';
+
 beforeAll(() => {
-    for (const relative of BROWSER_WASM_PUBLIC_PATHS) {
-        write(source, relative, readFileSync(relative));
+    const buildIds = JSON.parse(readFileSync(buildIdsPath, 'utf8')) as Record<string, {buildId: string; sha256: string}>;
+    const artifactByPublicPath = new Map(WASM_ARTIFACTS.map((artifact) => [artifact.publicRelativePath, artifact]));
+    for (const [index, relative] of BROWSER_WASM_PUBLIC_PATHS.entries()) {
+        if (prebuiltWasmPathSet.has(relative)) {
+            linkOrCopy(relative, path.join(source, relative));
+            continue;
+        }
+        // Cargo WASM outputs are validated against .tmp/wasm-build-ids.json inside the
+        // transfer; small synthetic WASM headers exercise full manifest, digest, and
+        // staging verification without piping ~27 MB through tar on every call.
+        const synthetic = new Uint8Array([...simdOracleFixtureBytes, index & 0xff]);
+        write(source, relative, synthetic);
+        const artifact = artifactByPublicPath.get(relative);
+        if (artifact && buildIds[artifact.id]) {
+            buildIds[artifact.id] = {...buildIds[artifact.id]!, sha256: sha256(synthetic)};
+        }
     }
-    write(source, buildIdsPath, readFileSync(buildIdsPath));
+    write(source, buildIdsPath, `${JSON.stringify(buildIds, null, 2)}\n`);
     write(source, simdOraclePath, simdOracleFixtureBytes);
     write(source, evbMlSimdOraclePath, simdOracleFixtureBytes);
     for (const relative of modelPaths) {
-        mkdirSync(path.dirname(path.join(source, relative)), {recursive: true});
-        copyFileSync(relative, path.join(source, relative));
+        linkOrCopy(relative, path.join(source, relative));
     }
     for (const [relative, data] of Object.entries(releaseContents)) {
         write(source, relative, data);
     }
+    sharedBrowserArchive = archive('browser-shared', manifest('browser', browserPaths));
+    sharedBrowserDigest = cachedArchiveSha256(sharedBrowserArchive);
+    const releaseTransferManifest = manifest('release', [...sharedWasmPaths, ...Object.keys(releaseContents), ...modelPaths]);
+    sharedReleaseArchive = archive('release-shared', releaseTransferManifest);
+    cachedArchiveSha256(sharedReleaseArchive);
+    sharedReleaseManifestOnlyArchive = archive('release-manifest-only', releaseTransferManifest, {manifestOnly: true});
+    cachedArchiveSha256(sharedReleaseManifestOnlyArchive);
 });
 
 afterAll(() => rmSync(scratch, {recursive: true, force: true}));
 
 describe('WASM transfer verification', () => {
     it('restores a verified cohort and requires those same bytes when building', async () => {
-        const file = archive('valid', manifest('browser', browserPaths));
+        const file = sharedBrowserArchive;
         const root = destination('verified');
         await restoreWasmTransfer({
             archive: file,
@@ -150,7 +211,7 @@ describe('WASM transfer verification', () => {
             desktop: true,
             verify: (subject: string, workflow: string) => {
                 expect(workflow).toBe('ci.yml');
-                return attest(subject);
+                return attest(subject, sharedBrowserDigest);
             },
         });
         expect(() => assertTransferredWasm(root)).not.toThrow();
@@ -159,13 +220,13 @@ describe('WASM transfer verification', () => {
         expect(existsSync(path.join(root, evbMlSimdOraclePath))).toBe(true);
         expect(sha256(readFileSync(path.join(root, evbMlSimdOraclePath)))).toBe(sha256(simdOracleFixtureBytes));
         const host = WASM_ARTIFACTS.find((artifact) => artifact.desktopRelativePath)!;
-        expect(sha256(readFileSync(path.join(root, host.desktopRelativePath!)))).toBe(sha256(readFileSync(host.publicRelativePath)));
+        expect(sha256(readFileSync(path.join(root, host.desktopRelativePath!)))).toBe(readFileMetadata(host.publicRelativePath).sha256);
         write(root, host.publicRelativePath, 'stale');
         expect(() => assertTransferredWasm(root)).toThrow(/stale transferred WASM/u);
     });
 
     it('stops before staging when the checked archive digest is different', async () => {
-        const file = archive('tampered', manifest('browser', browserPaths));
+        const file = sharedBrowserArchive;
         const root = destination('tampered-out');
         await expect(
             restoreWasmTransfer({archive: file, destination: root, expected, verify: () => attest(file, '0'.repeat(64))}),
@@ -174,15 +235,24 @@ describe('WASM transfer verification', () => {
     });
 
     it('stages precisely the pinned bundled models and rejects another tag or commit', async () => {
-        const transfer = manifest('release', [...sharedWasmPaths, ...Object.keys(releaseContents), ...modelPaths]);
-        const file = archive('release', transfer);
         const root = destination('release-out');
         write(root, 'public/pdf/assets.json', JSON.stringify([activePdf]));
         const release: IExpectedTransfer = {kind: 'release', commits: [commit], tree, tag};
-        const options = {archive: file, destination: root, verify: (subject: string) => attest(subject)};
-        await expect(restoreWasmTransfer({...options, expected: {...release, tag: 'v1.2.4'}})).rejects.toThrow(/release tag/u);
-        await expect(restoreWasmTransfer({...options, expected: {...release, commits: ['0'.repeat(40)]}})).rejects.toThrow(/checkout/u);
-        await restoreWasmTransfer({...options, expected: release});
+        const manifestOnlyOptions = {
+            archive: sharedReleaseManifestOnlyArchive,
+            destination: root,
+            verify: (subject: string) => attest(subject),
+        };
+        await expect(restoreWasmTransfer({...manifestOnlyOptions, expected: {...release, tag: 'v1.2.4'}})).rejects.toThrow(/release tag/u);
+        await expect(restoreWasmTransfer({...manifestOnlyOptions, expected: {...release, commits: ['0'.repeat(40)]}})).rejects.toThrow(
+            /checkout/u,
+        );
+        await restoreWasmTransfer({
+            archive: sharedReleaseArchive,
+            destination: root,
+            expected: release,
+            verify: (subject: string) => attest(subject),
+        });
         for (const [index, code] of BUNDLED_OCR_LANGUAGE_CODES.entries()) {
             const bytes = readFileSync(path.join(root, modelPaths[index]!));
             expect(bytes.length).toBe(OCR_LANGUAGE_MODEL_BYTES[code]);
@@ -195,6 +265,7 @@ describe('WASM transfer verification', () => {
         const pollutedRelease = archive(
             'release-polluted',
             manifest('release', [...browserPaths, ...Object.keys(releaseContents), ...modelPaths]),
+            {manifestOnly: true},
         );
         const pollutedRoot = destination('release-polluted-out');
         write(pollutedRoot, 'public/pdf/assets.json', JSON.stringify([activePdf]));
@@ -210,7 +281,7 @@ describe('WASM transfer verification', () => {
 
     it('restores a cross-run same-tree browser transfer and rejects tree or producer run mismatches', async () => {
         const headCommit = 'd'.repeat(40);
-        const file = archive('cross-run-same-tree', manifest('browser', browserPaths));
+        const file = sharedBrowserArchive;
         const crossRunExpected = buildExpectedRestoreTransfer({
             kind: 'browser',
             commit: headCommit,
@@ -239,7 +310,7 @@ describe('WASM transfer verification', () => {
             destination: root,
             expected: crossRunExpected,
             desktop: true,
-            verify: (subject: string) => attest(subject),
+            verify: (subject: string) => attest(subject, sharedBrowserDigest),
         });
         expect(() => assertTransferredWasm(root)).not.toThrow();
 
@@ -249,7 +320,7 @@ describe('WASM transfer verification', () => {
                 destination: destination('cross-run-bad-tree'),
                 expected: {...crossRunExpected, tree: 'e'.repeat(40)},
                 desktop: true,
-                verify: (subject: string) => attest(subject),
+                verify: (subject: string) => attest(subject, sharedBrowserDigest),
             }),
         ).rejects.toThrow(/expected checkout/u);
 
@@ -259,7 +330,7 @@ describe('WASM transfer verification', () => {
                 destination: destination('cross-run-bad-run'),
                 expected: {...crossRunExpected, runId: '456'},
                 desktop: true,
-                verify: (subject: string) => attest(subject),
+                verify: (subject: string) => attest(subject, sharedBrowserDigest),
             }),
         ).rejects.toThrow(/producer run/u);
 
@@ -297,8 +368,8 @@ describe('WASM transfer verification', () => {
     });
 
     it('pins a same-run transfer to its producer digest without provenance lookup', async () => {
-        const file = archive('digest-pinned', manifest('browser', browserPaths));
-        const digest = sha256(readFileSync(file));
+        const file = sharedBrowserArchive;
+        const digest = sharedBrowserDigest;
         const sameRun = {GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '3', EVB_WASM_PRODUCER_ATTEMPT: '2'};
         const pinned = buildExpectedRestoreTransfer({
             kind: 'browser',
@@ -324,12 +395,16 @@ describe('WASM transfer verification', () => {
             expect(existsSync(path.join(rejected, 'public'))).toBe(false);
         }
 
-        const tampered = archive('digest-pinned-bad-manifest', {...manifest('browser', browserPaths), tree: 'e'.repeat(40)});
+        const tampered = archive(
+            'digest-pinned-bad-manifest',
+            {...manifest('browser', browserPaths), tree: 'e'.repeat(40)},
+            {manifestOnly: true},
+        );
         await expect(
             restoreWasmTransfer({
                 archive: tampered,
                 destination: destination('digest-pinned-bad-manifest-out'),
-                expected: {...pinned, archiveSha256: sha256(readFileSync(tampered))},
+                expected: {...pinned, archiveSha256: cachedArchiveSha256(tampered)},
                 verify,
             }),
         ).rejects.toThrow(/expected checkout/u);
@@ -370,13 +445,13 @@ describe('WASM transfer verification', () => {
     });
 
     it('accepts provenance from the producer run in the producer attempt or a later one', async () => {
-        const file = archive('later-attempt', manifest('browser', browserPaths));
+        const file = sharedBrowserArchive;
         const restore = (name: string, invocation: {runId: string; attempt: string}) =>
             restoreWasmTransfer({
                 archive: file,
                 destination: destination(name),
                 expected,
-                verify: (subject: string) => attest(subject, undefined, invocation),
+                verify: (subject: string) => attest(subject, sharedBrowserDigest, invocation),
             });
         await restore('same-attempt', {runId: '123', attempt: '2'});
         await restore('later-attempt', {runId: '123', attempt: '3'});
@@ -392,7 +467,6 @@ describe('WASM transfer verification', () => {
     });
 
     it('verifies a published Store input attested by a later finalize attempt', async () => {
-        const file = archive('store', manifest('release', [...sharedWasmPaths, ...Object.keys(releaseContents), ...modelPaths]));
         const store: IExpectedTransfer = {
             kind: 'release',
             commits: [commit],
@@ -400,11 +474,11 @@ describe('WASM transfer verification', () => {
             tag,
             sourceRefs: [`refs/tags/${tag}`, 'refs/heads/main'],
         };
-        const restore = (name: string, attempt: string) => {
+        const restore = (name: string, attempt: string, archivePath = sharedReleaseArchive) => {
             const root = destination(name);
             write(root, 'public/pdf/assets.json', JSON.stringify([activePdf]));
             return restoreWasmTransfer({
-                archive: file,
+                archive: archivePath,
                 destination: root,
                 expected: store,
                 verify: (subject: string, workflow: string) => {
@@ -415,7 +489,7 @@ describe('WASM transfer verification', () => {
         };
         await restore('store-same-attempt', '2');
         await restore('store-later-attempt', '4');
-        await expect(restore('store-earlier-attempt', '1')).rejects.toThrow(/producer invocation/u);
+        await expect(restore('store-earlier-attempt', '1', sharedReleaseManifestOnlyArchive)).rejects.toThrow(/producer invocation/u);
     });
 });
 

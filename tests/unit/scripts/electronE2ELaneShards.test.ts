@@ -1,12 +1,13 @@
 import {execFile} from 'node:child_process';
 import {basename, resolve} from 'node:path';
 import {promisify} from 'node:util';
-import {describe, expect, it} from 'vitest';
+import {beforeAll, describe, expect, it} from 'vitest';
 import {resolveElectronE2EShardArguments} from '@scripts/electron-e2e-lanes.mjs';
 
 interface ICollectedCase {
     file: string;
     name: string;
+    projectName?: string;
 }
 
 // Per-file case totals in seconds:
@@ -65,10 +66,32 @@ const movedCaseSecondsByFile: Readonly<Record<string, Readonly<Record<string, nu
 
 const exec = promisify(execFile);
 
-async function listCases(lane: string, args: string[]) {
+async function listCasesForProjects(projects: readonly string[], args: string[]) {
     const vitest = resolve(process.cwd(), 'node_modules/vitest/vitest.mjs');
-    const {stdout} = await exec(process.execPath, [vitest, 'list', '--project', lane, ...args, '--json']);
+    const projectArgs = projects.flatMap((project) => ['--project', project]);
+    const {stdout} = await exec(process.execPath, [vitest, 'list', ...projectArgs, ...args, '--json']);
     return JSON.parse(stdout) as ICollectedCase[];
+}
+
+const SHARDED_LANES = [
+    {lane: 'e2e-annotations', maxGapSeconds: 8, maxShardSeconds: 130},
+    {lane: 'e2e-drawing', maxGapSeconds: 2, maxShardSeconds: 107},
+    {lane: 'e2e-save', maxGapSeconds: 2, maxShardSeconds: 116},
+    {lane: 'e2e-scan-cleanup', maxGapSeconds: 2, maxShardSeconds: 120},
+] as const;
+
+async function runWithConcurrency<T>(tasks: readonly (() => Promise<T>)[], concurrency: number): Promise<T[]> {
+    const results = new Array<T>(tasks.length);
+    let nextIndex = 0;
+    const workers = Array.from({length: Math.min(concurrency, tasks.length)}, async () => {
+        while (nextIndex < tasks.length) {
+            const index = nextIndex;
+            nextIndex += 1;
+            results[index] = await tasks[index]!();
+        }
+    });
+    await Promise.all(workers);
+    return results;
 }
 
 function twoWorkerSeconds(cases: ICollectedCase[]) {
@@ -93,38 +116,57 @@ function twoWorkerSeconds(cases: ICollectedCase[]) {
 }
 
 describe('Electron E2E lane shards', () => {
-    it.each([
-        {lane: 'e2e-annotations', maxGapSeconds: 8, maxShardSeconds: 130},
-        {lane: 'e2e-drawing', maxGapSeconds: 2, maxShardSeconds: 107},
-        {lane: 'e2e-save', maxGapSeconds: 2, maxShardSeconds: 116},
-        {lane: 'e2e-scan-cleanup', maxGapSeconds: 2, maxShardSeconds: 120},
-    ])('partitions every collected $lane case and balances the measured files', async ({lane, maxGapSeconds, maxShardSeconds}) => {
-        const [full, first, second] = await Promise.all([
-            listCases(lane, []),
-            listCases(lane, resolveElectronE2EShardArguments(lane, '1')),
-            listCases(lane, resolveElectronE2EShardArguments(lane, '2')),
-        ]);
-        const caseIds = (cases: ICollectedCase[]) => cases.map(({file, name}) => `${file}:${name}`).sort();
-        expect(first.length).toBeGreaterThan(0);
-        expect(second.length).toBeGreaterThan(0);
-        expect(caseIds([...first, ...second])).toEqual(caseIds(full));
-        expect(new Set(caseIds([...first, ...second])).size).toBe(full.length);
+    const collectedByLane = new Map<string, {full: ICollectedCase[]; first: ICollectedCase[]; second: ICollectedCase[]}>();
 
-        const firstSeconds = twoWorkerSeconds(first);
-        const secondSeconds = twoWorkerSeconds(second);
-        expect(Math.abs(firstSeconds - secondSeconds)).toBeLessThanOrEqual(maxGapSeconds);
-        expect(Math.max(firstSeconds, secondSeconds)).toBeLessThanOrEqual(maxShardSeconds);
-
-        const files = (cases: ICollectedCase[]) => cases.map(({file}) => basename(file, '.e2e.test.ts'));
-        if (lane === 'e2e-scan-cleanup') {
-            expect(files(first)).toContain('scanCleanupInkPlacement');
-            expect(files(second)).toContain('scanCleanupBornDigitalSpreads');
-        }
-        if (lane === 'e2e-save') {
-            expect(files(first)).toContain('compactPageLabelsStructuralOperations');
-            expect(files(second)).toContain('savePipeline');
+    beforeAll(async () => {
+        const laneNames = SHARDED_LANES.map(({lane}) => lane);
+        // Batch all 4 full lane listings into one Vitest cold start and collect the 8 shard
+        // listings with bounded concurrency instead of 12 sequential Vitest startups.
+        const tasks: Array<() => Promise<{key: string; cases: ICollectedCase[]}>> = [
+            async () => ({key: 'full', cases: await listCasesForProjects(laneNames, [])}),
+            ...laneNames.flatMap((lane) => [
+                async () => ({key: `${lane}:1`, cases: await listCasesForProjects([lane], resolveElectronE2EShardArguments(lane, '1'))}),
+                async () => ({key: `${lane}:2`, cases: await listCasesForProjects([lane], resolveElectronE2EShardArguments(lane, '2'))}),
+            ]),
+        ];
+        const results = await runWithConcurrency(tasks, 4);
+        const byKey = new Map(results.map(({key, cases}) => [key, cases]));
+        const allFull = byKey.get('full') ?? [];
+        for (const lane of laneNames) {
+            collectedByLane.set(lane, {
+                full: allFull.filter(({projectName}) => projectName === lane),
+                first: byKey.get(`${lane}:1`) ?? [],
+                second: byKey.get(`${lane}:2`) ?? [],
+            });
         }
     });
+
+    it.each(SHARDED_LANES)(
+        'partitions every collected $lane case and balances the measured files',
+        ({lane, maxGapSeconds, maxShardSeconds}) => {
+            const {full, first, second} = collectedByLane.get(lane)!;
+            const caseIds = (cases: ICollectedCase[]) => cases.map(({file, name}) => `${file}:${name}`).sort();
+            expect(first.length).toBeGreaterThan(0);
+            expect(second.length).toBeGreaterThan(0);
+            expect(caseIds([...first, ...second])).toEqual(caseIds(full));
+            expect(new Set(caseIds([...first, ...second])).size).toBe(full.length);
+
+            const firstSeconds = twoWorkerSeconds(first);
+            const secondSeconds = twoWorkerSeconds(second);
+            expect(Math.abs(firstSeconds - secondSeconds)).toBeLessThanOrEqual(maxGapSeconds);
+            expect(Math.max(firstSeconds, secondSeconds)).toBeLessThanOrEqual(maxShardSeconds);
+
+            const files = (cases: ICollectedCase[]) => cases.map(({file}) => basename(file, '.e2e.test.ts'));
+            if (lane === 'e2e-scan-cleanup') {
+                expect(files(first)).toContain('scanCleanupInkPlacement');
+                expect(files(second)).toContain('scanCleanupBornDigitalSpreads');
+            }
+            if (lane === 'e2e-save') {
+                expect(files(first)).toContain('compactPageLabelsStructuralOperations');
+                expect(files(second)).toContain('savePipeline');
+            }
+        },
+    );
 
     it.each([
         ['e2e-annotations', ''],

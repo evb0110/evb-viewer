@@ -1,5 +1,6 @@
 import {execFileSync, spawn} from 'node:child_process';
 import {once} from 'node:events';
+import {existsSync} from 'node:fs';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {createServer, type Server as HttpsServer} from 'node:https';
 import type {AddressInfo} from 'node:net';
@@ -106,19 +107,23 @@ beforeAll(async () => {
     const capture = (chunk: Buffer) => {
         output = `${output}${chunk.toString()}`.slice(-10_000);
     };
-    server = spawn(process.execPath, [resolve('node_modules/nuxt/bin/nuxt.mjs'), 'build'], {
-        cwd: resolve('landing'),
-        env: {
-            ...env,
-            NITRO_PRESET: 'node-server',
-        },
-        stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    server.stdout?.on('data', capture);
-    server.stderr?.on('data', capture);
-    const [buildStatus] = await once(server, 'close');
-    expect(buildStatus, output).toBe(0);
-    server = spawn(process.execPath, [resolve('landing/.output/server/index.mjs')], {
+    const serverEntryPath = resolve('landing/.output/server/index.mjs');
+    const reuseBuild = process.env.EVB_LANDING_REUSE_BUILD === '1' && existsSync(serverEntryPath);
+    if (!reuseBuild) {
+        server = spawn(process.execPath, [resolve('node_modules/nuxt/bin/nuxt.mjs'), 'build'], {
+            cwd: resolve('landing'),
+            env: {
+                ...env,
+                NITRO_PRESET: 'node-server',
+            },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        server.stdout?.on('data', capture);
+        server.stderr?.on('data', capture);
+        const [buildStatus] = await once(server, 'close');
+        expect(buildStatus, output).toBe(0);
+    }
+    server = spawn(process.execPath, [serverEntryPath], {
         cwd: resolve('landing'),
         env: {
             ...env,

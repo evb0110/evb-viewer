@@ -4201,51 +4201,75 @@ function readRasterSize(bytes: Uint8Array) {
     };
 }
 
-async function readParityRaster(path: string, dpi: number): Promise<IParityRaster> {
-    const bytes = new Uint8Array(await readFile(join(process.cwd(), path)));
-    return {
-        label: path,
-        bytes,
-        dpi,
-        ...readRasterSize(bytes),
-    };
+const parityRasterCache = new Map<string, Promise<IParityRaster>>();
+
+function readParityRaster(path: string, dpi: number): Promise<IParityRaster> {
+    const cacheKey = `${path}:${dpi}`;
+    let cached = parityRasterCache.get(cacheKey);
+    if (!cached) {
+        cached = (async () => {
+            const bytes = new Uint8Array(await readFile(join(process.cwd(), path)));
+            return {
+                label: path,
+                bytes,
+                dpi,
+                ...readRasterSize(bytes),
+            };
+        })();
+        parityRasterCache.set(cacheKey, cached);
+    }
+    return cached;
 }
 
 /**
  * The spread fixture at half size, so a spread case runs well inside the
  * default test time. Both routes read these same bytes.
  */
-async function readHalfSizeSpread(): Promise<IParityRaster> {
-    const bytes = await readHalfSizeSpreadPage(1);
-    return {
-        label: `${PARITY_SPREAD_FIXTURE} at half size`,
-        bytes,
-        dpi: 75,
-        ...readRasterSize(bytes),
-    };
+let cachedHalfSizeSpread: Promise<IParityRaster> | null = null;
+
+function readHalfSizeSpread(): Promise<IParityRaster> {
+    cachedHalfSizeSpread ??= (async () => {
+        const bytes = await readHalfSizeSpreadPage(1);
+        return {
+            label: `${PARITY_SPREAD_FIXTURE} at half size`,
+            bytes,
+            dpi: 75,
+            ...readRasterSize(bytes),
+        };
+    })();
+    return cachedHalfSizeSpread;
 }
 
 /** Page 1 of the release fixture as the PPM Poppler hands the desktop pipeline. */
-async function renderReleasePpm(dir: string, dpi: number): Promise<IParityRaster> {
-    const prefix = join(dir, `release-${dpi}`);
-    await runCliNativeToolCommand(parityPdftoppmBinary!, [
-        '-r',
-        String(dpi),
-        '-f',
-        '1',
-        '-l',
-        '1',
-        '-singlefile',
-        join(process.cwd(), PARITY_RELEASE_PDF),
-        prefix,
-    ]);
-    const bytes = new Uint8Array(await readFile(`${prefix}.ppm`));
-    return {
-        label: `${PARITY_RELEASE_PDF} page 1 at ${dpi} DPI`,
-        bytes,
-        dpi,
-        ...readRasterSize(bytes),
-    };
+const releasePpmCache = new Map<number, Promise<IParityRaster>>();
+
+function renderReleasePpm(dir: string, dpi: number): Promise<IParityRaster> {
+    let cached = releasePpmCache.get(dpi);
+    if (!cached) {
+        cached = (async () => {
+            const prefix = join(dir, `release-${dpi}`);
+            await runCliNativeToolCommand(parityPdftoppmBinary!, [
+                '-r',
+                String(dpi),
+                '-f',
+                '1',
+                '-l',
+                '1',
+                '-singlefile',
+                join(process.cwd(), PARITY_RELEASE_PDF),
+                prefix,
+            ]);
+            const bytes = new Uint8Array(await readFile(`${prefix}.ppm`));
+            return {
+                label: `${PARITY_RELEASE_PDF} page 1 at ${dpi} DPI`,
+                bytes,
+                dpi,
+                ...readRasterSize(bytes),
+            };
+        })();
+        releasePpmCache.set(dpi, cached);
+    }
+    return cached;
 }
 
 async function runDesktopPage(dir: string, raster: IParityRaster, options: INativeScanCleanupOptionsV3, outputCount: number) {
@@ -4301,20 +4325,17 @@ function renderOptions(dpi: number, overrides: Partial<INativeScanCleanupOptions
     };
 }
 
-function stubBrowserWasmGlobals() {
+function stubBrowserWasmGlobals(wasmBytes: Uint8Array) {
     vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
     vi.stubGlobal(
         'fetch',
         vi.fn(async (url: string | URL) => {
             expect(String(url)).toBe(`https://viewer.test${browserWasmPath('evb-scan-cleanup.wasm')}`);
-            return new Response(new Uint8Array(await readFile(scanCleanupWasmPath)), {
+            return new Response(new Uint8Array(wasmBytes), {
                 headers: {'content-type': 'application/octet-stream'},
             });
         }),
     );
-    onTestFinished(() => {
-        vi.unstubAllGlobals();
-    });
 }
 
 async function createParityDir() {
@@ -4386,23 +4407,38 @@ describe.skipIf(missingParityTools.length > 0)(
     `browser and desktop scan-cleanup WASM${missingParityTools.length ? ` (skipped: missing ${missingParityTools.join(', ')})` : ''}`,
     () => {
         let uninstallScanCleanupLane: (() => Promise<void>) | null = null;
+        let sharedFixtureDir = '';
 
-        beforeAll(() => {
+        beforeAll(async () => {
             uninstallScanCleanupLane = installScanCleanupTestLane();
+            sharedFixtureDir = await mkdtemp(join(tmpdir(), 'evb-scan-cleanup-wasm-parity-shared-'));
+            const wasmBytes = new Uint8Array(await readFile(scanCleanupWasmPath));
+            stubBrowserWasmGlobals(wasmBytes);
+            await Promise.all([
+                readHalfSizeSpread(),
+                renderReleasePpm(sharedFixtureDir, 72),
+                ...PARITY_GLYPH_FIXTURES.map((fixture) => readParityRaster(fixture, 300)),
+            ]);
         });
 
         afterAll(async () => {
+            vi.unstubAllGlobals();
             await uninstallScanCleanupLane?.();
             uninstallScanCleanupLane = null;
+            if (sharedFixtureDir) {
+                await rm(sharedFixtureDir, {force: true, recursive: true});
+                sharedFixtureDir = '';
+            }
         });
 
         for (const parityCase of PARITY_OCR_CASES) {
             it(`preprocesses ${parityCase.label} for OCR (${parityCase.mode}) to the desktop bytes and inverse transform`, async () => {
-                stubBrowserWasmGlobals();
                 const dir = await createParityDir();
                 const raster = await parityCase.read(dir);
-                const [expected] = await runDesktopPage(dir, raster, createOcrScanCleanupOptions(parityCase.mode, raster.dpi), 1);
-                const browser = await preprocessBrowserOcrPage(raster.bytes, parityCase.mode, raster.dpi, 'png');
+                const [[expected], browser] = await Promise.all([
+                    runDesktopPage(dir, raster, createOcrScanCleanupOptions(parityCase.mode, raster.dpi), 1),
+                    preprocessBrowserOcrPage(raster.bytes, parityCase.mode, raster.dpi, 'png'),
+                ]);
                 if (browser.status === 'failed') {
                     throw new Error(browser.error.message);
                 }
@@ -4415,20 +4451,21 @@ describe.skipIf(missingParityTools.length > 0)(
 
         for (const parityCase of PARITY_RENDER_CASES) {
             it(`renders ${parityCase.outputs === 2 ? 'a spread' : 'a Syriac page'} ${JSON.stringify(parityCase.options)} to the desktop bytes and metadata`, async () => {
-                stubBrowserWasmGlobals();
                 const dir = await createParityDir();
                 const raster = await parityCase.read();
                 const options = renderOptions(raster.dpi, parityCase.options);
-                const expected = await runDesktopPage(dir, raster, options, parityCase.outputs);
-                const browser = await renderBrowserScanCleanupPreview({
-                    input: raster.bytes,
-                    page: {
-                        options,
-                        sourcePageIndex: 0,
-                        canvasScope: 'page',
-                    },
-                    planeEncoding: 'png',
-                });
+                const [expected, browser] = await Promise.all([
+                    runDesktopPage(dir, raster, options, parityCase.outputs),
+                    renderBrowserScanCleanupPreview({
+                        input: raster.bytes,
+                        page: {
+                            options,
+                            sourcePageIndex: 0,
+                            canvasScope: 'page',
+                        },
+                        planeEncoding: 'png',
+                    }),
+                ]);
                 if (browser.status === 'failed') {
                     throw new Error(browser.error.message);
                 }
@@ -4453,7 +4490,6 @@ describe.skipIf(missingParityTools.length > 0)(
             },
         ]) {
             it(`analyzes ${parityCase.label} to the page plan an analyze manifest writes`, async () => {
-                stubBrowserWasmGlobals();
                 const dir = await createParityDir();
                 const raster = await parityCase.read(dir);
                 const options = renderOptions(raster.dpi, {outputMode: 'auto'});
@@ -4479,24 +4515,26 @@ describe.skipIf(missingParityTools.length > 0)(
                         ],
                     }),
                 );
-                await runScanCleanupEngineManifest(
-                    scanCleanupWasmPath,
-                    manifestPath,
-                    new AbortController().signal,
-                    () => {},
-                    () => {},
-                    {
-                        allowedPathRoot: dir,
-                    },
-                );
-                const browser = await analyzeBrowserScanCleanupPage({
-                    input: raster.bytes,
-                    page: {
-                        options,
-                        sourcePageIndex: 0,
-                        canvasScope: 'page',
-                    },
-                });
+                const [, browser] = await Promise.all([
+                    runScanCleanupEngineManifest(
+                        scanCleanupWasmPath,
+                        manifestPath,
+                        new AbortController().signal,
+                        () => {},
+                        () => {},
+                        {
+                            allowedPathRoot: dir,
+                        },
+                    ),
+                    analyzeBrowserScanCleanupPage({
+                        input: raster.bytes,
+                        page: {
+                            options,
+                            sourcePageIndex: 0,
+                            canvasScope: 'page',
+                        },
+                    }),
+                ]);
                 if (browser.status === 'failed') {
                     throw new Error(browser.error.message);
                 }

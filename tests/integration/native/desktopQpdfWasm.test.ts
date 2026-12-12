@@ -176,98 +176,104 @@ describe('desktop evb-qpdf.wasm integration', () => {
 
         // 3. ALL Save verification gates MUST pass cleanly (routing cleanly to
         //    evb-pdf-page-ops.wasm structural verification where evb-qpdf.wasm
-        //    hits wasm32's 32-bit single-stream limit).
-        const saveValidation = await validatePdfFileForSave(pdfPath);
+        //    hits wasm32's 32-bit single-stream limit), and reopen parse must read
+        //    back the persisted annotation with zero truncation.
+        const parsedSidecarPath = join(tempRoot, 'parsed-annotations.ndjson');
+        const [saveValidation, fullValidation, , stagingValidation] = await Promise.all([
+            validatePdfFileForSave(pdfPath),
+            validatePdfFile(pdfPath),
+            verifyPdfStructureStrict(pdfPath),
+            validateDocumentSaveStagingFile(
+                {
+                    type: 'validate',
+                    sourcePath: pdfPath,
+                    expectedBytes: savedStat.size,
+                    validationBinary: resolveDesktopQpdfPath(),
+                    changedObjectRefs: ['1 0 R'],
+                },
+                {timeoutMs: TIMEOUT_MS},
+            ),
+            runDesktopPageOpsWasm(
+                pageOpsPath!,
+                {
+                    kind: 'parseAnnotations',
+                    inputPath: pdfPath,
+                    outputPath: parsedSidecarPath,
+                    modifiedAt: 'D:20261127120000Z',
+                },
+                {timeoutMs: TIMEOUT_MS},
+            ),
+        ]);
         expect(saveValidation.isValid).toBe(true);
-
-        const fullValidation = await validatePdfFile(pdfPath);
         expect(fullValidation.isValid).toBe(true);
-
-        await expect(verifyPdfStructureStrict(pdfPath)).resolves.toBeUndefined();
-
-        const stagingValidation = await validateDocumentSaveStagingFile({
-            type: 'validate',
-            sourcePath: pdfPath,
-            expectedBytes: savedStat.size,
-            validationBinary: resolveDesktopQpdfPath(),
-            changedObjectRefs: ['1 0 R'],
-        }, {timeoutMs: TIMEOUT_MS});
         expect(stagingValidation.bytes).toBe(savedStat.size);
 
-        // 4. Reopen & verify: parse annotations back via evb-pdf-page-ops.wasm
-        //    and confirm the saved annotation persisted intact with zero truncation.
-        const parsedSidecarPath = join(tempRoot, 'parsed-annotations.ndjson');
-        await runDesktopPageOpsWasm(pageOpsPath!, {
-            kind: 'parseAnnotations',
-            inputPath: pdfPath,
-            outputPath: parsedSidecarPath,
-            modifiedAt: 'D:20261127120000Z',
-        }, {timeoutMs: TIMEOUT_MS});
         const parsedText = await readFile(parsedSidecarPath, 'utf8');
         expect(parsedText).toContain(expectedAnnotationText);
         expect((await stat(pdfPath)).size).toBe(savedStat.size);
 
-        // 5. Fail-closed Repair: rewritePdfWithQpdf MUST reject with typed 'too-large'
-        //    and MUST NOT write any truncated output file.
+        // 5-7. Independent fail-closed repair, capped-stderr, optimize, and
+        //      corrupt-xref conformance checks run concurrently against read-only
+        //      inputs and disjoint non-published output paths.
         const repairOutputPath = join(tempRoot, 'repaired-should-not-exist.pdf');
-        let repairError: unknown;
-        try {
-            await rewritePdfWithQpdf(pdfPath, repairOutputPath);
-        } catch (error) {
-            repairError = error;
-        }
+        const cappedRepairOutputPath = join(tempRoot, 'repaired-capped-stderr.pdf');
+        const corrupt2GibPath = join(tempRoot, 'corrupt-2.1gib.pdf');
+        const captureError = async (operation: () => Promise<unknown>): Promise<unknown> => {
+            try {
+                await operation();
+                return undefined;
+            } catch (error) {
+                return error;
+            }
+        };
+        const [repairError, cappedError, optimizeError, conformanceError] = await Promise.all([
+            captureError(() => rewritePdfWithQpdf(pdfPath, repairOutputPath)),
+            captureError(() =>
+                runDesktopQpdfWasm(
+                    {
+                        command: 'default-rewrite',
+                        warningExitZero: true,
+                        inputPath: pdfPath,
+                        outputPath: cappedRepairOutputPath,
+                    },
+                    {
+                        timeoutMs: TIMEOUT_MS,
+                        allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
+                        maxStderrBytes: 16,
+                        commandLabel: 'qpdf(test-capped-stderr-too-large)',
+                    },
+                ),
+            ),
+            captureError(() =>
+                optimizePdfForSave(pdfPath, {
+                    force: true,
+                    skipSemanticPreflight: true,
+                    label: 'qpdf(test-optimize-2gib)',
+                }),
+            ),
+            captureError(async () => {
+                await createSparseSingleStreamOver2GibPdf(corrupt2GibPath, SINGLE_STREAM_OVER_2GIB_BYTES, {
+                    corruptXref: true,
+                });
+                await analyzePdfConformancePath(corrupt2GibPath, {
+                    markerEvidence: 'structural-only',
+                });
+            }),
+        ]);
+
         expect(hasNativeErrorCode(repairError)).toBe(true);
         expect((repairError as {code: string}).code).toBe('too-large');
         await expect(access(repairOutputPath)).rejects.toMatchObject({code: 'ENOENT'});
 
-        // 5b. Even when stderr capture is tightly capped, a basic_string stream-limit
-        //     failure still classifies as typed 'too-large' and never publishes output.
-        const cappedRepairOutputPath = join(tempRoot, 'repaired-capped-stderr.pdf');
-        let cappedError: unknown;
-        try {
-            await runDesktopQpdfWasm({
-                command: 'default-rewrite',
-                warningExitZero: true,
-                inputPath: pdfPath,
-                outputPath: cappedRepairOutputPath,
-            }, {
-                timeoutMs: TIMEOUT_MS,
-                allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
-                maxStderrBytes: 16,
-                commandLabel: 'qpdf(test-capped-stderr-too-large)',
-            });
-        } catch (error) {
-            cappedError = error;
-        }
         expect(hasNativeErrorCode(cappedError)).toBe(true);
         expect((cappedError as {code: string}).code).toBe('too-large');
         await expect(access(cappedRepairOutputPath)).rejects.toMatchObject({code: 'ENOENT'});
 
-        // 6. Fail-closed Optimize: explicit optimizePdfForSave MUST reject with typed
-        //    'too-large' and leave the original >2.1 GiB PDF intact with no truncated output.
-        let optimizeError: unknown;
-        try {
-            await optimizePdfForSave(pdfPath, {
-                force: true,
-                skipSemanticPreflight: true,
-                label: 'qpdf(test-optimize-2gib)',
-            });
-        } catch (error) {
-            optimizeError = error;
-        }
         expect(hasNativeErrorCode(optimizeError)).toBe(true);
         expect((optimizeError as {code: string}).code).toBe('too-large');
         expect((await stat(pdfPath)).size).toBe(savedStat.size);
 
-        // 7. Fail-closed Conformance Repair: corrupt-xref on a 2.1 GiB single-stream PDF
-        //    fails closed with structural-output-too-large and writes no truncated output.
-        const corrupt2GibPath = join(tempRoot, 'corrupt-2.1gib.pdf');
-        await createSparseSingleStreamOver2GibPdf(corrupt2GibPath, SINGLE_STREAM_OVER_2GIB_BYTES, {
-            corruptXref: true,
-        });
-        await expect(analyzePdfConformancePath(corrupt2GibPath, {
-            markerEvidence: 'structural-only',
-        })).rejects.toMatchObject({code: 'structural-output-too-large'});
+        expect(conformanceError).toMatchObject({code: 'structural-output-too-large'});
 
         // Confirm no orphan staging temp files remain in tempRoot.
         const leftovers = (await readdir(tempRoot)).filter(name => name.includes('.evb-wasm-'));

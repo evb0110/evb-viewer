@@ -41,47 +41,63 @@ async function openCleanup(session: ReturnType<typeof sessionFixture.getSession>
 }
 
 describe('scan cleanup required page ops', () => {
+    const sourceStem = 'Сканы книги 書';
+    let sourcePath: string | null = null;
+    let sourceTabId: string | null = null;
+    const seenOutputs = new Set<string>();
+
     it.each(['Black and white', 'Grayscale', 'Color'])(
         'completes a %s run with preserve quality and match size unchecked',
         async (mode) => {
             const session = sessionFixture.getSession();
-            await session.command('windowResize', [1280, 900]);
-            const fixturePath = copyProjectFixture(
-                'scans/reckendorf-1895-scan-1-page.pdf',
-                `scan-cleanup-page-ops-${mode.toLowerCase().replaceAll(' ', '-')}.pdf`,
-            );
-            // The managed working copy is always document.pdf; the output must keep
-            // the user's own file name instead.
-            const sourceStem = `Сканы книги ${mode} 書`;
-            const sourcePath = join(dirname(fixturePath), `${sourceStem}.pdf`);
-            copyFileSync(fixturePath, sourcePath);
-            await openPdfInApp(session.page, sourcePath, 90_000);
-            await waitForPdfLoaded(session.page, 90_000);
-            await waitForViewerInteractive(session.page, 90_000);
-            await openCleanup(session);
-            await waitForFunctionInPage(
-                session.page,
-                () =>
-                    document.querySelector('.scan-cleanup-surface')?.getAttribute('data-detection-status') !== 'pending' &&
-                    document.querySelector<HTMLButtonElement>('.scan-cleanup-toolbar-primary-action')?.disabled === false,
-                {timeout: 120_000},
-            );
-            await waitForFunctionInPage(
-                session.page,
-                () => {
-                    const action = document.querySelector<HTMLButtonElement>('.scan-cleanup-toolbar-primary-action');
-                    if (!action || action.disabled) {
-                        return false;
-                    }
-                    const rect = action.getBoundingClientRect();
-                    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-                    return (
-                        (hit === action || action.contains(hit)) &&
-                        !/Building cleanup preview|Preview updating|Updating preview|Reading page images/i.test(document.body.innerText)
-                    );
-                },
-                {timeout: 120_000},
-            );
+            if (!sourcePath || !sourceTabId) {
+                await session.command('windowResize', [1280, 900]);
+                const fixturePath = copyProjectFixture('scans/reckendorf-1895-scan-1-page.pdf', 'scan-cleanup-page-ops-source.pdf');
+                // The managed working copy is always document.pdf; the output must keep
+                // the user's own file name instead.
+                sourcePath = join(dirname(fixturePath), `${sourceStem}.pdf`);
+                copyFileSync(fixturePath, sourcePath);
+                await openPdfInApp(session.page, sourcePath, 90_000);
+                await waitForPdfLoaded(session.page, 90_000);
+                await waitForViewerInteractive(session.page, 90_000);
+                sourceTabId = await session.page.$eval(
+                    '.editor-pane.is-active .tab.is-active[data-tab-id]',
+                    (element) => (element as HTMLElement).dataset.tabId ?? null,
+                );
+                expect(sourceTabId).toBeTruthy();
+                await openCleanup(session);
+                await waitForFunctionInPage(
+                    session.page,
+                    () =>
+                        document.querySelector('.scan-cleanup-surface')?.getAttribute('data-detection-status') !== 'pending' &&
+                        document.querySelector<HTMLButtonElement>('.scan-cleanup-toolbar-primary-action')?.disabled === false,
+                    {timeout: 120_000},
+                );
+                await waitForFunctionInPage(
+                    session.page,
+                    () => {
+                        const action = document.querySelector<HTMLButtonElement>('.scan-cleanup-toolbar-primary-action');
+                        if (!action || action.disabled) {
+                            return false;
+                        }
+                        const rect = action.getBoundingClientRect();
+                        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+                        return (
+                            (hit === action || action.contains(hit)) &&
+                            !/Building cleanup preview|Preview updating|Updating preview|Reading page images/i.test(document.body.innerText)
+                        );
+                    },
+                    {timeout: 120_000},
+                );
+            } else {
+                // Return to the mounted Scan Cleanup surface on the shared source tab
+                // so the remaining modes reuse completed detection without reopening.
+                await clickAsUser(session.page, `.editor-pane.is-active .tab[data-tab-id="${sourceTabId}"]`);
+                await session.page.waitForSelector('.scan-cleanup-surface', {
+                    timeout: 20_000,
+                    visible: true,
+                });
+            }
 
             for (const label of [
                 'The tools required for scan cleanup are unavailable on this system.',
@@ -164,22 +180,25 @@ describe('scan cleanup required page ops', () => {
 
             await waitForFunctionInPage(
                 session.page,
-                (source: string) => {
+                (source: string, previousOutputs: string[]) => {
                     const active = (window as IWorkspaceExposeProbeWindow).__evbTestApi?.readActiveWorkspaceStateValues?.(['originalPath']);
                     return (
                         (typeof active?.originalPath === 'string' &&
                             active.originalPath !== source &&
+                            !previousOutputs.includes(active.originalPath) &&
                             active.originalPath.endsWith('— cleaned.pdf')) ||
                         document.body.innerText.includes('evb-pdf-page-ops')
                     );
                 },
                 {timeout: 180_000},
                 sourcePath,
+                [...seenOutputs],
             );
             expect(await session.page.evaluate(() => document.body.innerText)).not.toContain('evb-pdf-page-ops');
             const outputState = await readWorkspaceStateValues(session.page, ['originalPath']);
             const outputPath = typeof outputState.originalPath === 'string' ? outputState.originalPath : null;
             expect(outputPath).toBeTruthy();
+            seenOutputs.add(outputPath!);
             expect(basename(outputPath!)).toBe(`${sourceStem} — cleaned.pdf`);
             expect(existsSync(outputPath!)).toBe(true);
             expect(statSync(outputPath!).size).toBeGreaterThan(0);

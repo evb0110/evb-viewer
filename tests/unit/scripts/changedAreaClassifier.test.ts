@@ -1,12 +1,16 @@
-import {chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
+import {chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
+import {cp, mkdtemp} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join, posix, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {removeTemporaryDirectorySync} from '@tests/helpers/removeTemporaryDirectory';
-import {execFileSync, spawnSync} from 'node:child_process';
-import {describe, expect, it} from 'vitest';
+import {promisify} from 'node:util';
+import {removeTemporaryDirectory, removeTemporaryDirectorySync} from '@tests/helpers/removeTemporaryDirectory';
+import {execFile, execFileSync, spawnSync} from 'node:child_process';
+import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {getStaticYAMLValue, parseYAML} from 'yaml-eslint-parser';
 import {vitestProjects} from '../../../vitest.shared.config';
+
+const execFileAsync = promisify(execFile);
 
 const classifierPath = resolve(process.cwd(), 'scripts/ci/classify-changed-areas.mjs');
 const pushDiffBasePath = resolve(process.cwd(), 'scripts/ci/push-diff-base.sh');
@@ -102,6 +106,7 @@ interface IChangedAreaClassifierModule {
         options?: {
             fileExists?: (file: string) => boolean;
             lanes?: IElectronLane[];
+            readCargoWorkspace?: () => {name: string; manifest_path: string; dependencies: {path?: string | null}[]}[];
         },
     ) => ILocalPrelandPlan;
 }
@@ -120,11 +125,52 @@ function runGit(cwd: string, args: string[]) {
     return result.stdout.trim();
 }
 
-function createTempRepository() {
-    const root = mkdtempSync(join(tmpdir(), 'evb-changed-areas-git-'));
+let tempRepoTemplate: string | null = null;
+
+beforeAll(() => {
+    const root = mkdtempSync(join(tmpdir(), 'evb-changed-areas-template-'));
     runGit(root, ['init', '--quiet']);
     runGit(root, ['config', 'user.email', 'classifier@example.test']);
     runGit(root, ['config', 'user.name', 'Changed Area Classifier']);
+    tempRepoTemplate = root;
+});
+
+afterAll(async () => {
+    if (tempRepoTemplate) {
+        await removeTemporaryDirectory(tempRepoTemplate);
+        tempRepoTemplate = null;
+    }
+});
+
+function createTempRepository() {
+    const root = mkdtempSync(join(tmpdir(), 'evb-changed-areas-git-'));
+    if (tempRepoTemplate) {
+        cpSync(tempRepoTemplate, root, {recursive: true});
+        return root;
+    }
+    runGit(root, ['init', '--quiet']);
+    runGit(root, ['config', 'user.email', 'classifier@example.test']);
+    runGit(root, ['config', 'user.name', 'Changed Area Classifier']);
+    return root;
+}
+
+async function runGitAsync(cwd: string, args: string[]) {
+    const {stdout} = await execFileAsync('git', ['-c', 'commit.gpgSign=false', ...args], {
+        cwd,
+        encoding: 'utf8',
+    });
+    return stdout.trim();
+}
+
+async function createTempRepositoryAsync() {
+    const root = await mkdtemp(join(tmpdir(), 'evb-changed-areas-git-'));
+    if (tempRepoTemplate) {
+        await cp(tempRepoTemplate, root, {recursive: true});
+        return root;
+    }
+    await runGitAsync(root, ['init', '--quiet']);
+    await runGitAsync(root, ['config', 'user.email', 'classifier@example.test']);
+    await runGitAsync(root, ['config', 'user.name', 'Changed Area Classifier']);
     return root;
 }
 
@@ -132,6 +178,49 @@ function commitAll(root: string, message: string) {
     runGit(root, ['add', '--all']);
     runGit(root, ['commit', '--quiet', '-m', message]);
     return runGit(root, ['rev-parse', 'HEAD']);
+}
+
+async function commitAllAsync(root: string, message: string) {
+    await runGitAsync(root, ['add', '--all']);
+    await runGitAsync(root, ['commit', '--quiet', '-m', message]);
+    return runGitAsync(root, ['rev-parse', 'HEAD']);
+}
+
+async function runClassifierForRangeAsync(
+    root: string,
+    base: string,
+    head: string,
+    options: {
+        event?: string;
+        includeWorktree?: boolean;
+        outputFile?: string;
+        provedRustJson?: string;
+    } = {},
+) {
+    const arguments_ = [classifierPath, `--base=${base}`, `--head=${head}`];
+    if (options.event) {
+        arguments_.push(`--event=${options.event}`);
+    }
+    if (options.includeWorktree) {
+        arguments_.push('--include-worktree');
+    }
+    if (options.provedRustJson !== undefined) {
+        arguments_.push(`--proved-rust=${options.provedRustJson}`);
+    }
+    const {stdout} = await execFileAsync(process.execPath, arguments_, {
+        cwd: root,
+        encoding: 'utf8',
+        env: {...process.env, GITHUB_OUTPUT: options.outputFile},
+    });
+    return JSON.parse(stdout) as IChangedAreaSelection & {files: string[] | null};
+}
+
+async function runLocalClassifierAsync(args: string[], cwd = process.cwd()) {
+    const {stdout} = await execFileAsync(process.execPath, [classifierPath, '--local-preland', ...args], {
+        cwd,
+        encoding: 'utf8',
+    });
+    return JSON.parse(stdout) as ILocalPrelandPlan & {files: string[] | null};
 }
 
 function runClassifierForRange(
@@ -170,9 +259,9 @@ function runLocalClassifier(args: string[], cwd = process.cwd()) {
     return JSON.parse(result.stdout) as ILocalPrelandPlan & {files: string[] | null};
 }
 
-function runPushDiffBase(root: string, before: string, head: string, extraEnv: Record<string, string> = {}) {
-    const bash = process.platform === 'win32' ? resolve(runGit(root, ['--exec-path']), '../../../bin/bash.exe') : 'bash';
-    const result = spawnSync(bash, [pushDiffBasePath, before, head], {
+async function runPushDiffBase(root: string, before: string, head: string, extraEnv: Record<string, string> = {}) {
+    const bash = process.platform === 'win32' ? resolve(await runGitAsync(root, ['--exec-path']), '../../../bin/bash.exe') : 'bash';
+    const {stdout} = await execFileAsync(bash, [pushDiffBasePath, before, head], {
         cwd: root,
         encoding: 'utf8',
         env: {
@@ -180,8 +269,7 @@ function runPushDiffBase(root: string, before: string, head: string, extraEnv: R
             ...extraEnv,
         },
     });
-    expect(result.status, result.stderr).toBe(0);
-    return result.stdout.trim();
+    return stdout.trim();
 }
 
 const {
@@ -198,9 +286,8 @@ const {
 const {expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes} = (await import(
     pathToFileURL(lanesModulePath).href
 )) as IElectronLanesModule;
-const ALL_LANES = listRequiredElectronE2ELanes()
-    .map((lane) => lane.name)
-    .sort();
+const REQUIRED_LANES = listRequiredElectronE2ELanes();
+const ALL_LANES = REQUIRED_LANES.map((lane) => lane.name).sort();
 const BASE_JOBS = ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm'];
 const BROWSER_AND_ELECTRON_JOBS = [...BASE_JOBS, 'strict_build', 'browser_integration', 'electron_e2e'];
 const ELECTRON_HELPER_JOBS = [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'browser_integration', 'electron_e2e'];
@@ -463,7 +550,12 @@ describe('changed-area classifier', () => {
             expect(selection.selected).toEqual(jobs);
             expect(selection.lanes).toEqual(ALL_LANES);
             expect(selection.browser_specs).toEqual(ALL_BROWSER_SPECS);
-            expect(selectLocalPrelandChecks(files)).toMatchObject({
+            expect(
+                selectLocalPrelandChecks(files, {
+                    lanes: REQUIRED_LANES,
+                    readCargoWorkspace: RUST_PR.readCargoWorkspace,
+                }),
+            ).toMatchObject({
                 electron_lanes: ALL_LANES,
                 browser_specs: ALL_BROWSER_SPECS,
                 required_host_gates: expect.arrayContaining([
@@ -474,55 +566,68 @@ describe('changed-area classifier', () => {
         }
     });
 
-    it.each(['public/wasm', 'resources/wasm'])('preserves artifact-only additions and tracked deletions under %s', (directory) => {
-        const root = createTempRepository();
-        const artifact = `${directory}/engine.wasm`;
-        try {
-            writeFileSync(join(root, 'README.md'), '# Fixture\n');
-            const base = commitAll(root, 'base');
-            mkdirSync(join(root, directory), {recursive: true});
-            writeFileSync(join(root, artifact), 'artifact');
-            const added = commitAll(root, 'add artifact');
-            rmSync(join(root, artifact));
-            const removed = commitAll(root, 'remove artifact');
-            for (const [before, head] of [
-                [base, added],
-                [added, removed],
-            ] as const) {
-                const hosted = runClassifierForRange(root, before, head, {event: 'pull_request'});
-                const local = runLocalClassifier([`--base=${before}`, `--head=${head}`], root);
-                expect(hosted).toMatchObject({
-                    files: [artifact],
-                    selected: ARTIFACT_JOBS,
-                    lanes: ALL_LANES,
-                    browser_specs: ALL_BROWSER_SPECS,
-                });
-                expect(local).toMatchObject({
-                    files: [artifact],
-                    electron_lanes: ALL_LANES,
-                    browser_specs: ALL_BROWSER_SPECS,
-                    needs_scan_cleanup_oracles: true,
-                    unit_projects: ['integration-wasm'],
-                });
+    it.concurrent.each(['public/wasm', 'resources/wasm'])(
+        'preserves artifact-only additions and tracked deletions under %s',
+        async (directory) => {
+            const root = await createTempRepositoryAsync();
+            const artifact = `${directory}/engine.wasm`;
+            try {
+                writeFileSync(join(root, 'README.md'), '# Fixture\n');
+                const base = await commitAllAsync(root, 'base');
+                mkdirSync(join(root, directory), {recursive: true});
+                writeFileSync(join(root, artifact), 'artifact');
+                const added = await commitAllAsync(root, 'add artifact');
+                rmSync(join(root, artifact));
+                const removed = await commitAllAsync(root, 'remove artifact');
+                await Promise.all(
+                    (
+                        [
+                            [base, added],
+                            [added, removed],
+                        ] as const
+                    ).map(async ([before, head]) => {
+                        const [hosted, local] = await Promise.all([
+                            runClassifierForRangeAsync(root, before, head, {event: 'pull_request'}),
+                            runLocalClassifierAsync([`--base=${before}`, `--head=${head}`], root),
+                        ]);
+                        expect(hosted).toMatchObject({
+                            files: [artifact],
+                            selected: ARTIFACT_JOBS,
+                            lanes: ALL_LANES,
+                            browser_specs: ALL_BROWSER_SPECS,
+                        });
+                        expect(local).toMatchObject({
+                            files: [artifact],
+                            electron_lanes: ALL_LANES,
+                            browser_specs: ALL_BROWSER_SPECS,
+                            needs_scan_cleanup_oracles: true,
+                            unit_projects: ['integration-wasm'],
+                        });
+                    }),
+                );
+            } finally {
+                await removeTemporaryDirectory(root);
             }
-        } finally {
-            removeTemporaryDirectorySync(root);
-        }
-    });
+        },
+    );
 
-    it('expands an unavailable Git diff to every job and the full local suites', () => {
-        const root = createTempRepository();
+    it.concurrent('expands an unavailable Git diff to every job and the full local suites', async () => {
+        const root = await createTempRepositoryAsync();
         try {
             writeFileSync(join(root, 'README.md'), '# Fixture\n');
-            const head = commitAll(root, 'base');
+            const head = await commitAllAsync(root, 'base');
             const base = 'unavailable-push-base';
-            expect(runClassifierForRange(root, base, head, {event: 'push'})).toMatchObject({
+            const [hosted, local] = await Promise.all([
+                runClassifierForRangeAsync(root, base, head, {event: 'push'}),
+                runLocalClassifierAsync([`--base=${base}`, `--head=${head}`], root),
+            ]);
+            expect(hosted).toMatchObject({
                 files: null,
                 selected: ALL_JOBS,
                 lanes: ALL_LANES,
                 browser_specs: ALL_BROWSER_SPECS,
             });
-            expect(runLocalClassifier([`--base=${base}`, `--head=${head}`], root)).toMatchObject({
+            expect(local).toMatchObject({
                 files: null,
                 browser_specs: ALL_BROWSER_SPECS,
                 electron_lanes: ALL_LANES,
@@ -533,7 +638,7 @@ describe('changed-area classifier', () => {
                 recommend_linux_host: true,
             });
         } finally {
-            removeTemporaryDirectorySync(root);
+            await removeTemporaryDirectory(root);
         }
     });
 
@@ -1478,8 +1583,8 @@ describe('changed-area classifier', () => {
         });
     });
 
-    it('keeps test deletions in the Git diff and writes only runnable changed tests to GITHUB_OUTPUT', () => {
-        const root = createTempRepository();
+    it.concurrent('keeps test deletions in the Git diff and writes only runnable changed tests to GITHUB_OUTPUT', async () => {
+        const root = await createTempRepositoryAsync();
         const removedElectronTest = 'tests/e2e/electron/smoke/removed.e2e.test.ts';
         const removedBrowserTest = 'tests/integration/browser/removed.test.ts';
         const outputFile = join(root, 'github-output');
@@ -1489,14 +1594,14 @@ describe('changed-area classifier', () => {
                 mkdirSync(resolve(filePath, '..'), {recursive: true});
                 writeFileSync(filePath, 'export {};\n');
             }
-            const base = commitAll(root, 'add real-app tests');
+            const base = await commitAllAsync(root, 'add real-app tests');
             rmSync(join(root, removedElectronTest));
             rmSync(join(root, removedBrowserTest));
             writeFileSync(join(root, ELECTRON_TEST), 'export {};\n');
             writeFileSync(join(root, BROWSER_TEST), 'export const updated = true;\n');
-            const head = commitAll(root, 'change real-app tests');
+            const head = await commitAllAsync(root, 'change real-app tests');
 
-            const classification = runClassifierForRange(root, base, head, {event: 'pull_request', outputFile});
+            const classification = await runClassifierForRangeAsync(root, base, head, {event: 'pull_request', outputFile});
 
             expect(classification.files).toEqual(expect.arrayContaining([removedElectronTest, removedBrowserTest]));
             expect(readFileSync(outputFile, 'utf8').trim().split('\n')).toEqual([
@@ -1518,32 +1623,32 @@ describe('changed-area classifier', () => {
                 'reused_baseline_commit=',
             ]);
         } finally {
-            removeTemporaryDirectorySync(root);
+            await removeTemporaryDirectory(root);
         }
     });
 
-    it('includes staged, unstaged, and untracked paths for agent-run gates', () => {
-        const root = createTempRepository();
+    it.concurrent('includes staged, unstaged, and untracked paths for agent-run gates', async () => {
+        const root = await createTempRepositoryAsync();
         try {
             const trackedPath = join(root, 'app/modules/scan-cleanup/tracked.ts');
             mkdirSync(resolve(trackedPath, '..'), {recursive: true});
             writeFileSync(trackedPath, 'export const tracked = 1;\n', 'utf8');
-            const base = commitAll(root, 'add tracked scan-cleanup source');
+            const base = await commitAllAsync(root, 'add tracked scan-cleanup source');
 
             writeFileSync(trackedPath, 'export const tracked = 2;\n', 'utf8');
             const stagedPath = join(root, 'native/scan-cleanup/staged.rs');
             mkdirSync(resolve(stagedPath, '..'), {recursive: true});
             writeFileSync(stagedPath, 'pub const STAGED: bool = true;\n', 'utf8');
-            runGit(root, ['add', 'native/scan-cleanup/staged.rs']);
+            await runGitAsync(root, ['add', 'native/scan-cleanup/staged.rs']);
             const stagedThenDeletedPath = join(root, 'app/modules/scan-cleanup/staged-then-deleted.ts');
             writeFileSync(stagedThenDeletedPath, 'export const stagedThenDeleted = true;\n', 'utf8');
-            runGit(root, ['add', 'app/modules/scan-cleanup/staged-then-deleted.ts']);
+            await runGitAsync(root, ['add', 'app/modules/scan-cleanup/staged-then-deleted.ts']);
             unlinkSync(stagedThenDeletedPath);
             const untrackedPath = join(root, 'packages/scan-cleanup/core/untracked.ts');
             mkdirSync(resolve(untrackedPath, '..'), {recursive: true});
             writeFileSync(untrackedPath, 'export const untracked = true;\n', 'utf8');
 
-            const classification = runClassifierForRange(root, base, base, {includeWorktree: true});
+            const classification = await runClassifierForRangeAsync(root, base, base, {includeWorktree: true});
 
             expect(classification.files).toEqual(
                 expect.arrayContaining([
@@ -1557,7 +1662,7 @@ describe('changed-area classifier', () => {
             expect(classification.selected).toContain('rust');
             expect(classification.verifiedTree).toBe(false);
         } finally {
-            removeTemporaryDirectorySync(root);
+            await removeTemporaryDirectory(root);
         }
     });
 
@@ -1718,49 +1823,53 @@ describe('changed-area classifier', () => {
         }
     });
 
-    it('runs the full Rust suite for a verified merge that changed a Rust crate', () => {
-        const root = createTempRepository();
+    it.concurrent('runs the full Rust suite for a verified merge that changed a Rust crate', async () => {
+        const root = await createTempRepositoryAsync();
         try {
             writeFileSync(join(root, 'README.md'), '# Fixture\n');
-            commitAll(root, 'add repository fixture');
+            await commitAllAsync(root, 'add repository fixture');
             const rustFile = 'native/pdf-search/src/lib.rs';
             mkdirSync(resolve(root, rustFile, '..'), {recursive: true});
             writeFileSync(join(root, rustFile), 'pub const SEARCH: bool = true;\n');
-            const head = commitAll(root, 'change a Rust leaf');
+            const head = await commitAllAsync(root, 'change a Rust leaf');
 
-            expect(runClassifierForRange(root, head, head, {event: 'push'})).toMatchObject({
+            expect(await runClassifierForRangeAsync(root, head, head, {event: 'push'})).toMatchObject({
                 selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe'],
                 verifiedTree: true,
                 rust_crates: [],
                 rust_catastrophe: true,
             });
         } finally {
-            removeTemporaryDirectorySync(root);
+            await removeTemporaryDirectory(root);
         }
     });
 
     describe('push-diff-base.sh', () => {
-        it('returns unavailable-push-base for new refs even when HEAD has a parent', () => {
-            const root = createTempRepository();
+        it.concurrent('returns unavailable-push-base for new refs even when HEAD has a parent', async () => {
+            const root = await createTempRepositoryAsync();
             try {
                 const source = join(root, 'app/app.vue');
                 mkdirSync(resolve(source, '..'), {recursive: true});
                 writeFileSync(source, '<template>1</template>\n', 'utf8');
-                const first = commitAll(root, 'first root commit');
+                const first = await commitAllAsync(root, 'first root commit');
                 writeFileSync(source, '<template>2</template>\n', 'utf8');
-                const second = commitAll(root, 'second commit');
+                const second = await commitAllAsync(root, 'second commit');
 
-                for (const [before, head] of [
-                    ['0000000000000000000000000000000000000000', first],
-                    ['0000000000000000000000000000000000000000', second],
-                    ['', second],
-                ]) {
-                    const base = runPushDiffBase(root, before ?? '', head ?? '');
-                    expect(base).toBe('unavailable-push-base');
-                    expect(runClassifierForRange(root, base, head ?? '', {event: 'push'}).files).toBeNull();
-                }
+                await Promise.all(
+                    (
+                        [
+                            ['0000000000000000000000000000000000000000', first],
+                            ['0000000000000000000000000000000000000000', second],
+                            ['', second],
+                        ] as const
+                    ).map(async ([before, head]) => {
+                        const base = await runPushDiffBase(root, before ?? '', head ?? '');
+                        expect(base).toBe('unavailable-push-base');
+                        expect((await runClassifierForRangeAsync(root, base, head ?? '', {event: 'push'})).files).toBeNull();
+                    }),
+                );
             } finally {
-                removeTemporaryDirectorySync(root);
+                await removeTemporaryDirectory(root);
             }
         });
 
@@ -2314,7 +2423,7 @@ exit 1
                     )
                     .map(({name}) => name);
                 expect(owners.length, `${testFile} should match a Vitest project`).toBeGreaterThan(0);
-                const plan = selectLocalPrelandChecks([testFile]);
+                const plan = selectLocalPrelandChecks([testFile], {lanes: REQUIRED_LANES});
                 for (const owner of owners) {
                     if (owner === 'electron-bundle-static-integrity') {
                         expect(plan.commands, `${testFile} must run ${owner}`).toContain('pnpm run test:electron-bundle-static-integrity');

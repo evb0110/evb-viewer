@@ -1,8 +1,31 @@
 import {shallowRef} from 'vue';
 import {until} from '@vueuse/core';
+import {isAutomationSession} from '@app/utils/isAutomationSession';
 
 const STARTUP_OPEN_VISUAL_READY_EVENT_NAME = 'evb:startup-open-visual-ready';
-const STARTUP_OPEN_VISUAL_READY_TIMEOUT_MS = 15_000;
+export const STARTUP_OPEN_VISUAL_READY_TIMEOUT_MS = 15_000;
+export const AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY = '__evbAutomationStartupOpenVisualReadyTimeoutMs';
+const MIN_AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_MS = 100;
+
+export function resolveStartupOpenVisualReadyTimeoutMs(
+    targetWindow: Record<string, unknown> | undefined = typeof window === 'undefined'
+        ? undefined
+        : (window as unknown as Record<string, unknown>),
+    automationSession = isAutomationSession(),
+): number {
+    if (automationSession && targetWindow) {
+        const candidate = targetWindow[AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY];
+        if (
+            typeof candidate === 'number' &&
+            Number.isSafeInteger(candidate) &&
+            candidate >= MIN_AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_MS &&
+            candidate <= STARTUP_OPEN_VISUAL_READY_TIMEOUT_MS
+        ) {
+            return candidate;
+        }
+    }
+    return STARTUP_OPEN_VISUAL_READY_TIMEOUT_MS;
+}
 
 export function dispatchStartupOpenVisualReady(reason: string, timedOut = false) {
     if (typeof window === 'undefined') {
@@ -32,7 +55,7 @@ export async function reportStartupFirstView(presented: Promise<boolean>) {
         },
         () => {},
     );
-    await until(shown).toBe(true, {timeout: STARTUP_OPEN_VISUAL_READY_TIMEOUT_MS});
+    await until(shown).toBe(true, {timeout: resolveStartupOpenVisualReadyTimeoutMs()});
     // An expired wait reports that, never that the document painted.
     dispatchStartupOpenVisualReady(shown.value ? 'first-view-presented' : 'timed-out', !shown.value);
 }
