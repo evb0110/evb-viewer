@@ -1,10 +1,7 @@
 import { getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
 import { getErrorMessage } from '@contracts/getErrorMessage';
-import {
-    PDF_IMAGE_COMBINE_HOST_IMPORT_NAMES,
-    PDF_IMAGE_COMBINE_HOST_PROGRESS_POLL,
-    PDF_IMAGE_COMBINE_HOST_STATUS,
-} from '@contracts/pdfImageCombineHostAbi';
+import type { PDF_IMAGE_COMBINE_HOST_IMPORT_NAMES } from '@contracts/pdfImageCombineHostAbi';
+import { PDF_IMAGE_COMBINE_HOST_PROGRESS_POLL, PDF_IMAGE_COMBINE_HOST_STATUS } from '@contracts/pdfImageCombineHostAbi';
 
 /**
  * The `evb_host` imports of `evb-pdf-image-combine-host.wasm`, which desktop runs over file descriptors and the

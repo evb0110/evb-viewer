@@ -8,8 +8,8 @@ import {
     getFailureReceipt,
     isFailureCode,
     isFailureSeverity,
-    type FailureReceipt,
-    type FailureSeverity,
+    type IFailureReceipt,
+    type TFailureSeverity,
 } from '@contracts/diagnostics/failureReceipt';
 import { captureMainFailure } from '@electron/utils/captureMainFailure';
 import { CORE_IPC_EVENT_CHANNELS } from '@electron/platform-ipc/coreContract';
@@ -36,9 +36,9 @@ interface ILogMessage {
 }
 
 interface IFailureRef {
-    eventId: FailureReceipt['eventId'];
-    code: FailureReceipt['code'];
-    severity: FailureReceipt['severity'];
+    eventId: IFailureReceipt['eventId'];
+    code: IFailureReceipt['code'];
+    severity: IFailureReceipt['severity'];
 }
 
 /**
@@ -50,12 +50,12 @@ export interface ILogger {
     debug(msg: string, data?: unknown): void;
     info(msg: string, data?: unknown): void;
     warn(msg: string, data?: unknown): void;
-    error(msg: string, failure: FailureReceipt | ILoggerFailureInput, data?: unknown): FailureReceipt | undefined;
+    error(msg: string, failure: IFailureReceipt | ILoggerFailureInput, data?: unknown): IFailureReceipt | undefined;
 }
 
 export interface ILoggerFailureInput {
     code: string;
-    severity?: FailureSeverity;
+    severity?: TFailureSeverity;
     cause?: unknown;
 }
 
@@ -659,11 +659,11 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
     }
 }
 
-function isFailureReceipt(value: unknown): value is FailureReceipt {
+function isFailureReceipt(value: unknown): value is IFailureReceipt {
     return decodeFailureReceipt(value) !== null;
 }
 
-function toFailureRef(receipt: FailureReceipt | undefined): IFailureRef | undefined {
+function toFailureRef(receipt: IFailureReceipt | undefined): IFailureRef | undefined {
     if (!isFailureReceipt(receipt)) {
         return undefined;
     }

@@ -30,13 +30,14 @@ export const DJVU_PAGE_SIZE_ARRAY_MAX_PAGES = 10_000;
 
 export class DjvuPageSizeArrayLimitError extends Error {
     public readonly code = 'too-large' as const;
+    public readonly pageCount: number;
+    public readonly maxPages: number;
 
-    public constructor(
-        public readonly pageCount: number,
-        public readonly maxPages: number = DJVU_PAGE_SIZE_ARRAY_MAX_PAGES,
-    ) {
+    public constructor(pageCount: number, maxPages: number = DJVU_PAGE_SIZE_ARRAY_MAX_PAGES) {
         super(`DjVu page-size arrays are limited to ${maxPages} pages; use windowed page-size access for ${pageCount} pages`);
         this.name = 'DjvuPageSizeArrayLimitError';
+        this.pageCount = pageCount;
+        this.maxPages = maxPages;
     }
 }
 

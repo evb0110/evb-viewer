@@ -75,7 +75,7 @@ function serializeTransitionError(error: unknown) {
 
 interface IUseAppShellTabLifecycleResult {
     isTabTransitionBusy: ComputedRef<boolean>;
-    enqueueTabTransition: <T>(task: () => Promise<T>, context?: ITabTransitionReportContext) => Promise<T>;
+    enqueueTabTransition: <T>(task: () => Promise<T>, context?: ITabTransitionReportContext) => Promise<T | undefined>;
     removeTabFromState: (tabId: string) => void;
     cleanupEmptyPanes: () => void;
     isSingletonPlaceholderCloseBlocked: (paneId: string, tabId: string) => boolean;
@@ -128,7 +128,7 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
         });
     }
 
-    function enqueueTabTransition<T>(task: () => Promise<T>, context?: ITabTransitionReportContext): Promise<T> {
+    function enqueueTabTransition<T>(task: () => Promise<T>, context?: ITabTransitionReportContext): Promise<T | undefined> {
         const chained = tabTransitionQueue.then(async () => {
             activeTabTransitions.value += 1;
             try {
@@ -141,7 +141,7 @@ export const useAppShellTabLifecycle = (options: IUseAppShellTabLifecycleOptions
         });
         const guarded = chained.catch((error: unknown) => {
             reportTabTransitionError(error, context);
-            return undefined as T;
+            return undefined;
         });
 
         tabTransitionQueue = guarded.then(

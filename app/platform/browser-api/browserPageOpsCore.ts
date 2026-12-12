@@ -1,4 +1,4 @@
-import { type TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
+import type { TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
 import type { IPageGeometry, TPdfViewMode, TPrintOrientation } from '@contracts/shared';
 import type {
     IBrowserPageOpsWorkerResultMap,

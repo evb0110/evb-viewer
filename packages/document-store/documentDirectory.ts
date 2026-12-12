@@ -151,11 +151,14 @@ export type TMutation = ({ kind: 'append'; bytes: Uint8Array } | TReplacement) &
      */
     textIdentity?: TTextIdentityChange;
 };
-export type TStaleRevision = { status: 'stale-revision'; current: IRevision | null };
-export type TMutationResult = { status: 'committed'; revision: IRevision } | TStaleRevision | { status: 'conflict' };
-export type TDraftResult = { status: 'stored'; revision: IRevision | null } | TStaleRevision | { status: 'conflict' };
+export interface IStaleRevision {
+    status: 'stale-revision';
+    current: IRevision | null;
+}
+export type TMutationResult = { status: 'committed'; revision: IRevision } | IStaleRevision | { status: 'conflict' };
+export type TDraftResult = { status: 'stored'; revision: IRevision | null } | IStaleRevision | { status: 'conflict' };
 /** `revision` is `null` after a restore to the destination's bytes: the document reads its destination again. */
-export type TRestoreResult = { status: 'committed'; revision: IRevision | null } | TStaleRevision | { status: 'conflict' };
+export type TRestoreResult = { status: 'committed'; revision: IRevision | null } | IStaleRevision | { status: 'conflict' };
 /**
  * `imported`: bytes the person supplied without a destination; they are the baseline, so the document starts clean.
  * `openOnly`: bytes produced solely during an open without a destination, eligible for cleanup if interrupted before any edit.
@@ -193,7 +196,7 @@ export type TSaveResult =
           /** Surviving pending publish witness left on disk for recovery when acknowledgement failed. */
           pendingPublish?: IPendingPublish;
       }
-    | TStaleRevision
+    | IStaleRevision
     /** The destination changed since it was last read or written: offer Save As. */
     | {
           status: 'conflict';
@@ -251,6 +254,13 @@ export class SavePublicationError extends Error {
  * retain, and the one the latest change replaced; a file nothing names is deleted.
  */
 export class DocumentDirectory {
+    readonly id: string;
+    readonly store: IDocumentStore;
+    private manifest: IManifest;
+    /** The open handle on the current revision's file. */
+    private file: IStoreFile | null;
+    private drafts: unknown;
+    readonly damaged: boolean;
     private tail: Promise<unknown> = Promise.resolve();
     private retained: ReadonlySet<number> = new Set();
     /** Why every call is refused until the directory is opened again; see `commit`. */
@@ -258,15 +268,14 @@ export class DocumentDirectory {
     /** Monotonic epoch bumped only when the current bytes or baseline identity actually changes. */
     private byteRevision = 0;
 
-    private constructor(
-        readonly id: string,
-        readonly store: IDocumentStore,
-        private manifest: IManifest,
-        /** The open handle on the current revision's file. */
-        private file: IStoreFile | null,
-        private drafts: unknown,
-        readonly damaged = false,
-    ) {}
+    private constructor(id: string, store: IDocumentStore, manifest: IManifest, file: IStoreFile | null, drafts: unknown, damaged = false) {
+        this.id = id;
+        this.store = store;
+        this.manifest = manifest;
+        this.file = file;
+        this.drafts = drafts;
+        this.damaged = damaged;
+    }
 
     static async create(store: IDocumentStore, init: TDocumentInit) {
         const ext = 'name' in init ? extensionOf(init.name) : init.ext;
@@ -663,7 +672,7 @@ export class DocumentDirectory {
         return this.file;
     }
 
-    private staleRevision(expected: number | null): TStaleRevision | null {
+    private staleRevision(expected: number | null): IStaleRevision | null {
         const current = this.manifest.current ?? null;
         return (current?.id ?? null) === expected ? null : { status: 'stale-revision', current };
     }
@@ -673,9 +682,9 @@ export class DocumentDirectory {
         capturedByteRevision: number,
         capturedBaseline: string | null,
         capturedForeignStaged: boolean,
-    ): TStaleRevision | null {
+    ): IStaleRevision | null {
         const { current, baseline, destination } = this.manifest;
-        const stale: TStaleRevision = { status: 'stale-revision', current: current ?? null };
+        const stale: IStaleRevision = { status: 'stale-revision', current: current ?? null };
         if (capturedForeignStaged || current?.foreign === 'staged' || this.byteRevision !== capturedByteRevision) {
             return stale;
         }

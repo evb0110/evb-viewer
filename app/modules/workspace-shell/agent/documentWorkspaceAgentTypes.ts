@@ -70,7 +70,7 @@ export interface IUseDocumentWorkspaceAgentOptions extends Record<
     handleExportImages: () => Promise<unknown>;
     handleExportMultiPageTiff: () => Promise<unknown>;
     handleFitMode: (mode: TWorkspaceAgentFitMode) => void;
-    handleGoToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | void;
+    handleGoToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | undefined;
     handleOpenAnnotationNote: (comment: IAnnotationCommentSummary) => void;
     handleOpenFileFromUi: () => Promise<unknown>;
     handleRepairSave: TDocumentMutation;

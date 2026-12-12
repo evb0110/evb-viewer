@@ -266,6 +266,7 @@ async function waitForToolbarPage(session: IElectronE2ESession, pageNumber: numb
                 visibleRangeText: snapshot?.visibleRangeText ?? null,
                 waitErrors,
             })}`,
+            { cause: error },
         );
     }
 }
@@ -298,6 +299,7 @@ async function waitForToolbarPageAtLeast(session: IElectronE2ESession, pageNumbe
                 visibleRangeText: snapshot?.visibleRangeText ?? null,
                 waitError: getErrorMessage(error),
             })}`,
+            { cause: error },
         );
     }
 }

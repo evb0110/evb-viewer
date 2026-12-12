@@ -51,7 +51,7 @@ async function run(command, args) {
         return stdout;
     } catch (error) {
         const detail = getCliErrorMessage(error);
-        throw new Error(`${command} ${args.join(' ')} failed: ${detail}`);
+        throw new Error(`${command} ${args.join(' ')} failed: ${detail}`, { cause: error });
     }
 }
 

@@ -200,10 +200,11 @@ export class RendererHeavyWorkClient {
     private readonly retainedDjvuDecoders = new Set<IRetainedDjvuDecoderEntry>();
     private reclaimSubscribeFn: IDesktopRendererHeavyWorkBridge['onRendererHeavyWorkReclaim'] | null = null;
     private unsubscribeReclaim: (() => void) | null = null;
+    private readonly getBridge: () => IDesktopRendererHeavyWorkBridge | null;
 
-    public constructor(
-        private readonly getBridge: () => IDesktopRendererHeavyWorkBridge | null = getDefaultDesktopRendererHeavyWorkBridge,
-    ) {}
+    public constructor(getBridge: () => IDesktopRendererHeavyWorkBridge | null = getDefaultDesktopRendererHeavyWorkBridge) {
+        this.getBridge = getBridge;
+    }
 
     public isEnabled(): boolean {
         return this.getBridge() !== null;
@@ -456,22 +457,6 @@ export class RendererHeavyWorkClient {
         const announcedWorkloads = new Set<TRendererHeavyWorkload>([workload]);
         const workloadSync: IWorkloadSyncState = { tail: Promise.resolve(), pendingCount: 0 };
         const capturedResetGeneration = this.resetGeneration;
-        const pending: IPendingAcquireState = {
-            cycleId,
-            bridge,
-            workloadWaiters: new Map(),
-            announcedWorkloads,
-            pendingWorkloadAnnouncements: new Map(),
-            workloadSync,
-            controller,
-            promise: undefined as unknown as Promise<IAcquireRendererHeavyWorkResult>,
-            waiters: 0,
-            settled: false,
-            grantedLeaseId: null,
-            cleanupResolvers: null,
-            cleanupPromise: null,
-            abortCleanupStarted: false,
-        };
         const rawAcquirePromise = bridge.acquireRendererHeavyWork({ cycleId, workload }, { signal: controller.signal });
         // If a slow transport ignores `options.signal` and resolves after local abort cleanup
         // already ran, send a best-effort release with the exact granted leaseId so main cannot leak.
@@ -493,7 +478,7 @@ export class RendererHeavyWorkClient {
             () => undefined,
         );
 
-        pending.promise = awaitWithSignal(rawAcquirePromise, controller.signal)
+        const promise = awaitWithSignal(rawAcquirePromise, controller.signal)
             .then((granted) => {
                 pending.settled = true;
                 pending.pendingWorkloadAnnouncements.clear();
@@ -557,7 +542,23 @@ export class RendererHeavyWorkClient {
                 throw error;
             });
         // Avoid unhandled rejections if every waiter aborts independently.
-        pending.promise.catch(() => undefined);
+        promise.catch(() => undefined);
+        const pending: IPendingAcquireState = {
+            cycleId,
+            bridge,
+            workloadWaiters: new Map(),
+            announcedWorkloads,
+            pendingWorkloadAnnouncements: new Map(),
+            workloadSync,
+            controller,
+            promise,
+            waiters: 0,
+            settled: false,
+            grantedLeaseId: null,
+            cleanupResolvers: null,
+            cleanupPromise: null,
+            abortCleanupStarted: false,
+        };
         this.pendingAcquire = pending;
         return pending;
     }

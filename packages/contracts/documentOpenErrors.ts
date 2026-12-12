@@ -29,10 +29,11 @@ export type TDocumentOpenErrorCode = TDocumentOpenErrorEnvelope['code'];
 
 /** A main-process open refusal whose code crosses IPC for the renderer to localize. */
 export class DocumentOpenRefusalError extends Error {
+    readonly code: TDocumentOpenErrorCode;
     readonly fileName: string | undefined;
 
     constructor(
-        readonly code: TDocumentOpenErrorCode,
+        code: TDocumentOpenErrorCode,
         message: string,
         options: {
             cause?: unknown;
@@ -42,6 +43,7 @@ export class DocumentOpenRefusalError extends Error {
         const { fileName, ...errorOptions } = options;
         super(message, errorOptions);
         this.name = 'DocumentOpenRefusalError';
+        this.code = code;
         this.fileName = fileName;
     }
 }

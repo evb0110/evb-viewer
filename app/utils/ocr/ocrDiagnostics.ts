@@ -45,5 +45,5 @@ export function formatOcrNoPagesToProcessDescription(
     const otherInfos = infoDiagnostics
         .filter((diagnostic) => diagnostic.code !== 'OCR_EXISTING_TEXT_SKIPPED')
         .map((diagnostic) => localizeOcrDiagnostic(diagnostic, t));
-    return uniq([keptSummary, ...otherInfos].filter((message): message is string => Boolean(message))).join('\n');
+    return uniq([keptSummary, ...otherInfos].filter((message) => message !== null && message.length > 0)).join('\n');
 }

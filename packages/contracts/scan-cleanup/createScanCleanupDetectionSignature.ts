@@ -56,13 +56,13 @@ export function createScanCleanupDetectionSignature(options: IScanCleanupOptions
     const defaults = getScanCleanupPageOverrideDefaults(options.pageOverrides);
     const defaultSignature = JSON.stringify(pageOverrideSignature(defaults));
     const pageOverrides = Object.keys(options.pageOverrides)
-        .map((pageKey) => {
+        .map((pageKey): [string, string] | null => {
             const signature = JSON.stringify(
                 pageOverrideSignature(getScanCleanupPageOverride(options.pageOverrides, requirePageNumber(Number(pageKey)))),
             );
             return signature === defaultSignature ? null : [pageKey, signature];
         })
-        .filter((entry): entry is [string, string] => entry !== null)
+        .filter((entry) => entry !== null)
         .sort(([left], [right]) => left.localeCompare(right));
     const lossless = options.preserveOriginalQuality === true;
     return scanCleanupSignatureToken(
@@ -89,7 +89,7 @@ export function createScanCleanupPlacementAnchorCalibrationSignature(options: IS
     const defaults = getScanCleanupPageOverrideDefaults(options.pageOverrides);
     const defaultSignature = JSON.stringify(placementAnchorCalibrationOverrideSignature(defaults));
     const pageOverrides = Object.keys(options.pageOverrides)
-        .map((pageKey) => {
+        .map((pageKey): [string, string] | null => {
             const signature = JSON.stringify(
                 placementAnchorCalibrationOverrideSignature(
                     getScanCleanupPageOverride(options.pageOverrides, requirePageNumber(Number(pageKey))),
@@ -97,7 +97,7 @@ export function createScanCleanupPlacementAnchorCalibrationSignature(options: IS
             );
             return signature === defaultSignature ? null : [pageKey, signature];
         })
-        .filter((entry): entry is [string, string] => entry !== null)
+        .filter((entry) => entry !== null)
         .sort(([left], [right]) => Number(left) - Number(right));
     return scanCleanupSignatureToken(
         JSON.stringify({
@@ -132,13 +132,13 @@ export function createScanCleanupMatchedSizeSignature(options: IScanCleanupOptio
     const defaults = getScanCleanupPageOverrideDefaults(options.pageOverrides);
     const defaultSignature = JSON.stringify(matchedSizeOverrideSignature(defaults));
     const pageOverrides = Object.keys(options.pageOverrides)
-        .map((pageKey) => {
+        .map((pageKey): [string, string] | null => {
             const signature = JSON.stringify(
                 matchedSizeOverrideSignature(getScanCleanupPageOverride(options.pageOverrides, requirePageNumber(Number(pageKey)))),
             );
             return signature === defaultSignature ? null : [pageKey, signature];
         })
-        .filter((entry): entry is [string, string] => entry !== null)
+        .filter((entry) => entry !== null)
         .sort(([left], [right]) => Number(left) - Number(right));
     return scanCleanupSignatureToken(
         JSON.stringify({

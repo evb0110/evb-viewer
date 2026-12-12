@@ -117,7 +117,11 @@ class DesktopWasmLaneMemory {
     private parked: IJobBrokerParkedMemory | undefined;
     public bytes = 0;
 
-    public constructor(public readonly broker: JobBroker | null) {}
+    public readonly broker: JobBroker | null;
+
+    public constructor(broker: JobBroker | null) {
+        this.broker = broker;
+    }
 
     public get token() {
         return this.parked?.live ? this.parked : undefined;

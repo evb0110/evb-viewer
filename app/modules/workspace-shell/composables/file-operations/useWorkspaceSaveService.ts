@@ -7,7 +7,7 @@ import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import { isRecord } from '@contracts/runtimeGuards';
 import { findSerializableErrorEnvelope, SERIALIZABLE_ERROR_ENVELOPE_SCHEMA } from '@contracts/serializableError';
 import { createRequestId, type TRequestId } from '@contracts/shared';
-import type { ExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
+import type { IExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
 import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { isFailurePresentation } from '@app/composables/useFailureToast';
 import type {
@@ -663,7 +663,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                 BrowserLogger.warn('workspace', 'Optimization copy is unavailable', {
                     kind: 'expected',
                     code: 'temporarily-unavailable',
-                } satisfies ExpectedOutcome);
+                } satisfies IExpectedOutcome);
                 return false;
             }
             if (!ownsCurrentDocument(options.expectedRevisionToken)) {

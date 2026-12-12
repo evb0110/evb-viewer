@@ -135,7 +135,7 @@ interface IRenderCanvasOptions {
     sourceMaxPixels?: number;
     /** Optional post-annotation pixel cap so base + native appearance copies stay inside one bounded replacement grant. */
     resolvePostAnnotationMaxCanvasPixels?: (() => number | undefined) | undefined;
-    hiddenAnnotationIds?: MaybeRefOrGetter<Set<string>>;
+    hiddenAnnotationIds?: MaybeRefOrGetter<ReadonlySet<string>>;
     onRenderStall?: (payload: IPageRenderStallPayload) => void;
     contentIntent?: TPdfPageRenderContentIntent;
     reserveSurface?: ((bytes: number) => { release: () => void } | null) | undefined;

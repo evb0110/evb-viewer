@@ -24,6 +24,7 @@ import {
     buildTextMarkupSelectionPlan,
     isReadOnlyAnnotation,
     normalizeAnnotationText,
+    parseSemanticFingerprintRecord,
     remapSavedSemanticFingerprint,
     saveFrontierEntityBaseline,
     semanticFieldsUnchangedSince,
@@ -202,8 +203,8 @@ function semanticChangesSince(entity: AnnotationEntity, working: ISavedSemanticE
     if (entity.deleted && holdsNone) {
         return { changedFields: [], heldFields: null };
     }
-    const current = JSON.parse(fingerprintOf(entity)) as Record<string, unknown>;
-    const base = holdsNone ? null : (JSON.parse(working.fingerprint) as Record<string, unknown>);
+    const current = parseSemanticFingerprintRecord(fingerprintOf(entity));
+    const base = holdsNone ? null : parseSemanticFingerprintRecord(working.fingerprint);
     const changedFields = Object.keys(current).filter((key) => !base || JSON.stringify(current[key]) !== JSON.stringify(base[key]));
     return { changedFields, heldFields: base && Object.fromEntries(changedFields.map((key) => [key, base[key]])) };
 }
@@ -232,7 +233,7 @@ export function takeParsedFields(current: AnnotationEntity, parsed: AnnotationEn
         if (key in read) {
             fields[key] = read[key];
         } else {
-            delete fields[key];
+            Reflect.deleteProperty(fields, key);
         }
     });
     return merged;
@@ -270,7 +271,7 @@ function replayOnto(live: AnnotationEntity | undefined, entry: IHistoryEntry, si
         if (key in captured) {
             fields[key] = captured[key];
         } else {
-            delete fields[key];
+            Reflect.deleteProperty(fields, key);
         }
     });
     return merged;
@@ -1356,9 +1357,7 @@ export class AnnotationStore {
             throw new Error('staleRevisionError: document revision changed after the annotation save frontier was captured');
         }
         const current = new Map(this.list({ includeDeleted: true }).map((entity) => [entity.identity.id, entity]));
-        const capturedEntities = Array.from(frontier.revisions, ([id]) => current.get(id)).filter(
-            (entity): entity is AnnotationEntity => entity !== undefined,
-        );
+        const capturedEntities = Array.from(frontier.revisions, ([id]) => current.get(id)).filter((entity) => entity !== undefined);
         const capturedEntityChanged =
             capturedEntities.length !== frontier.revisions.size ||
             saveFrontierEntityBaseline(capturedEntities) !== frontier.entityBaselineHash ||

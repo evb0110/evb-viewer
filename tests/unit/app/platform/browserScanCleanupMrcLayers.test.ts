@@ -46,9 +46,11 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOri
 /** A Blob read only by range, as `FileReaderSync` reads slices of a revision's File in a worker. */
 class RangeBlob extends Blob {
     public readonly wholeReads = { count: 0 };
+    private readonly contents: Uint8Array;
 
-    public constructor(private readonly contents: Uint8Array) {
+    public constructor(contents: Uint8Array) {
         super([]);
+        this.contents = contents;
     }
 
     public override get size() {

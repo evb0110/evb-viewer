@@ -318,9 +318,7 @@ export function resolveBlankOutputHalves<TPlane>(
         return Array.from({ length: missingOutputCount }, () => 'full');
     }
     const producedHalves = new Set(
-        pageOutputPages
-            .map((output) => output.metadata.half)
-            .filter((half): half is 'left' | 'right' => half === 'left' || half === 'right'),
+        pageOutputPages.map((output) => output.metadata.half).filter((half) => half === 'left' || half === 'right'),
     );
     const unproducedHalves = (['left', 'right'] as const).filter((half) => !producedHalves.has(half));
     return Array.from({ length: missingOutputCount }, (_, index) => unproducedHalves[index] ?? 'full');

@@ -2631,6 +2631,9 @@ describe('PdfViewportSession layout placement receipt', () => {
         const lostByCanvas = new WeakMap<HTMLCanvasElement, boolean>();
         let gpuContextLost = false;
         let probeCanvas: HTMLCanvasElement | null = null;
+        const captureProbeCanvas = (canvas: HTMLCanvasElement) => {
+            probeCanvas = canvas;
+        };
         const page = cast<IPdfPage>({
             pageNumber: 1,
             rotate: 0,
@@ -2650,7 +2653,7 @@ describe('PdfViewportSession layout placement receipt', () => {
         });
         const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
             if (gpuContextLost && !probeCanvas && !this.isConnected) {
-                probeCanvas = this;
+                captureProbeCanvas(this);
             }
             return {
                 isContextLost: () => gpuContextLost || lostByCanvas.get(this) === true,

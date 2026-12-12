@@ -255,7 +255,7 @@ export function createElectronApi(
         files
             .map((file) => electronWebUtils.getPathForFile(file))
             .map((filePath) => parseDocumentRef(filePath))
-            .filter((filePath): filePath is TDocumentRef => filePath !== null);
+            .filter((filePath) => filePath !== null);
 
     const getPathForFile = (file: File): TDocumentRef => {
         const filePath = parseDocumentRef(electronWebUtils.getPathForFile(file));

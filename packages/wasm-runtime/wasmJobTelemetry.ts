@@ -287,16 +287,18 @@ export class WasmJobCollector {
  * release, merges the worker's validated summary, and records the job once.
  */
 export class WasmJob extends WasmJobCollector {
+    readonly engine: TWasmJobTelemetryEngine;
+    readonly host: TWasmJobTelemetryHost;
+    private readonly ring: IWasmJobTelemetryRing;
     private failure: TWasmJobTelemetryOutcome | null = null;
     private finished = false;
     private pendingRelease: Promise<unknown> | null = null;
 
-    constructor(
-        readonly engine: TWasmJobTelemetryEngine,
-        readonly host: TWasmJobTelemetryHost,
-        private readonly ring: IWasmJobTelemetryRing = wasmJobTelemetryRing,
-    ) {
+    constructor(engine: TWasmJobTelemetryEngine, host: TWasmJobTelemetryHost, ring: IWasmJobTelemetryRing = wasmJobTelemetryRing) {
         super();
+        this.engine = engine;
+        this.host = host;
+        this.ring = ring;
     }
 
     get didTrap(): boolean {

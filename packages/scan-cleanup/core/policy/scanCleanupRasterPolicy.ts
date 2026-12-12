@@ -1,3 +1,4 @@
+import { assertNever } from '@contracts/assertNever';
 import { isRecord } from '@contracts/runtimeGuards';
 import {
     detectPageRasterFromPageSize,
@@ -779,6 +780,8 @@ export function resolveScanCleanupHostPageGeometry(
             offsetXRaw = my1 - cy1;
             offsetYRaw = mx1 - cx1;
             break;
+        default:
+            return assertNever(rotation);
     }
 
     const effectiveBox: IScanCleanupRasterBox = {

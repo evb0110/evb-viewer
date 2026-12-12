@@ -1,6 +1,7 @@
 import { lstat, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getErrorMessage } from '@contracts/getErrorMessage';
+import { isErrnoException } from '@contracts/runtimeGuards';
 
 export const SCAN_CLEANUP_SCRATCH_PREFIX = 'scan-cleanup-';
 export const SCAN_CLEANUP_RUN_PREFIX = `${SCAN_CLEANUP_SCRATCH_PREFIX}run-`;
@@ -52,7 +53,7 @@ function defaultIsProcessAlive(pid: number) {
         process.kill(pid, 0);
         return true;
     } catch (error) {
-        return (error as NodeJS.ErrnoException).code === 'EPERM';
+        return isErrnoException(error) && error.code === 'EPERM';
     }
 }
 

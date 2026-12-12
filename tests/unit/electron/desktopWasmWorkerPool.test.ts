@@ -927,13 +927,17 @@ describe('WASM worker JobBroker admission and settlement', () => {
 interface IEngineDriver {
     engine: 'page-ops' | 'qpdf';
     /** Starts a request that publishes `outputPath` from a staged sibling once its reply is accepted. */
-    start: (outputPath: string, options?: TContractOptions) => Promise<unknown>;
+    start: (outputPath: string, options?: IContractOptions) => Promise<unknown>;
     stagedPath: (message: IMockWorkerMessage) => string;
     /** Replies OK; `retire` makes the lane retire before the reply may publish. */
     reply: (worker: IMockWorkerRecord, message: IMockWorkerMessage, retire: boolean) => void;
 }
 
-type TContractOptions = { signal?: AbortSignal; cancelGroup?: string; onTerminationProof?: (proof: Promise<boolean>) => void };
+interface IContractOptions {
+    signal?: AbortSignal;
+    cancelGroup?: string;
+    onTerminationProof?: (proof: Promise<boolean>) => void;
+}
 
 const MiB = 1024 * 1024;
 

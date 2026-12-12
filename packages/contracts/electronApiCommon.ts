@@ -1,4 +1,4 @@
-import { isFailureCode, isFailureEventId, type FailureReceipt, type FailureSeverity } from '@contracts/diagnostics/failureReceipt';
+import { isFailureCode, isFailureEventId, type IFailureReceipt, type TFailureSeverity } from '@contracts/diagnostics/failureReceipt';
 import { isOneOf, isRecord } from '@contracts/runtimeGuards';
 import { parseIsoTimestamp, type TIsoTimestamp } from '@contracts/timestamps';
 
@@ -17,7 +17,7 @@ export type TRendererLogLevel = 'debug' | 'info' | 'warn' | 'error';
 export interface IDebugLogFailureRef {
     readonly eventId: string;
     readonly code: string;
-    readonly severity: FailureSeverity;
+    readonly severity: TFailureSeverity;
 }
 
 interface IDebugLogEntryBase {
@@ -138,5 +138,5 @@ export interface IRendererLogEntry {
     // Keep the ISO string because renderer log entries cross the logger bridge unchanged.
     readonly timestamp: TIsoTimestamp;
     readonly data?: unknown;
-    readonly failureRef?: FailureReceipt;
+    readonly failureRef?: IFailureReceipt;
 }

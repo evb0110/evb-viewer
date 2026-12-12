@@ -3,7 +3,7 @@ import { isAbortError } from '@contracts/isAbortError';
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { IWorkspaceDocumentDriverExportTarget } from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
-import { getFailureReceipt, type ExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
+import { getFailureReceipt, type IExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
 import { uniq } from 'es-toolkit/array';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { useFailureToast } from '@app/composables/useFailureToast';
@@ -241,7 +241,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
         BrowserLogger.warn('workspace-export', 'Export selection was rejected', {
             kind: 'expected',
             code: 'validation-rejected',
-        } satisfies ExpectedOutcome);
+        } satisfies IExpectedOutcome);
         toast.add({
             color: 'warning',
             title: t('export.selectionTooLarge'),

@@ -52,7 +52,7 @@ const state = vi.hoisted(() => ({
 vi.mock('@app/platform/browserDocumentStore', () => ({
     getBrowserDocumentFileName: (ref: string) => ref.split('/').pop(),
     browserDocumentStore: {
-        readableRevision: async (ref: string, expected?: { token: string }) => {
+        readableRevision: async (_ref: string, expected?: { token: string }) => {
             if (expected && expected.token !== state.revision) {
                 throw new Error('stale revision');
             }
@@ -491,8 +491,11 @@ describe('browser Optimize PDF candidates', () => {
 
 /** A document of `size` bytes that refuses every read: a run may only hand it on, by reference. */
 class UnreadableBlob extends Blob {
-    public constructor(private readonly length: number) {
+    private readonly length: number;
+
+    public constructor(length: number) {
         super([]);
+        this.length = length;
     }
 
     public override get size() {

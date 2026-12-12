@@ -23,8 +23,11 @@ interface IPendingTestRequest {
 
 class FakeWorker extends EventTarget implements Worker {
     public static terminateCount = 0;
-    public constructor(public readonly name = '') {
+    public readonly name: string;
+
+    public constructor(name = '') {
         super();
+        this.name = name;
     }
 
     public onerror: ((this: AbstractWorker, event: ErrorEvent) => unknown) | null = null;
@@ -769,11 +772,11 @@ describe('scan cleanup engine threads', () => {
         const threadedWorkers: Array<{ terminated: boolean }> = [];
         class EngineWorker extends EventTarget {
             private readonly record = { terminated: false };
-            public constructor(
-                _url: URL,
-                private readonly options: { name: string },
-            ) {
+            private readonly options: { name: string };
+
+            public constructor(_url: URL, options: { name: string }) {
                 super();
+                this.options = options;
                 events.push({ kind: 'started', worker: options.name });
                 if (readScanCleanupEngineWorkerThreads(options.name) !== null) {
                     threadedWorkers.push(this.record);

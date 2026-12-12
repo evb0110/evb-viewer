@@ -26,12 +26,13 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
     readonly pid = process.pid;
     private readonly lanes = new Map<number, { controller: IDesktopEngineGroupLaneInstance; exited: boolean }>();
     private exited = false;
+    private readonly adapter: IDesktopEngineGroupAdapter;
+    private readonly bundleDir: string;
 
-    constructor(
-        private readonly adapter: IDesktopEngineGroupAdapter,
-        private readonly bundleDir: string,
-    ) {
+    constructor(adapter: IDesktopEngineGroupAdapter, bundleDir: string) {
         super();
+        this.adapter = adapter;
+        this.bundleDir = bundleDir;
     }
 
     private emitEvent(event: TDesktopEngineHostEvent): void {

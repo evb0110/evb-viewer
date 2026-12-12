@@ -138,16 +138,15 @@ interface IPendingAppend {
  * and save orchestration for both browser and desktop hosts.
  */
 export class OpenDocument {
+    readonly doc: DocumentDirectory;
     readonly codec: IRevisionTokenCodec;
     private readonly activeCheck: () => boolean;
     private readonly beforeEditHook: (() => Promise<unknown>) | undefined;
     private readonly beforeMutationHook: (() => Promise<unknown>) | undefined;
     private pendingAppend: IPendingAppend | undefined;
 
-    constructor(
-        readonly doc: DocumentDirectory,
-        options: IOpenDocumentOptions,
-    ) {
+    constructor(doc: DocumentDirectory, options: IOpenDocumentOptions) {
+        this.doc = doc;
         this.codec = options.codec;
         this.activeCheck = options.isActive ?? (() => true);
         this.beforeEditHook = options.beforeEdit;

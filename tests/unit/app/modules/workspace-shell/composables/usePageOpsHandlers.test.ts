@@ -149,7 +149,7 @@ function buildInsertDelta(previousPageCount: number, afterPage: number, inserted
 
 function buildMoveDelta(move: TPageMoveOperation): IPageIdentityDelta {
     const mapAfter = createPageNumberAfterPageMove(move);
-    const pages: Array<{ fromPageNumber: ReturnType<typeof requirePageNumber> }> = new Array(move.pageCount);
+    const pages = new Array<{ fromPageNumber: ReturnType<typeof requirePageNumber> }>(move.pageCount);
     for (let oldPage = 1; oldPage <= move.pageCount; oldPage += 1) {
         pages[mapAfter(oldPage) - 1] = { fromPageNumber: requirePageNumber(oldPage) };
     }

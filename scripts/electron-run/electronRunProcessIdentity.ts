@@ -8,6 +8,7 @@ import {
     killProcessTree,
 } from '@scripts/electron-run/electronRunProcessTree';
 import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { isJsonRecord } from '@scripts/electron-run/isJsonRecord';
 import { electronUserDataPath, sessionDir } from '@scripts/electron-run/electronRunSessionPaths';
 
 type TSessionProcessKind = 'controller' | 'electron' | 'nuxt';
@@ -73,12 +74,8 @@ function readWindowsProcessIdentity(pid: number, expectedPort?: number | null): 
         if (!output) {
             return null;
         }
-        const parsed = JSON.parse(output) as {
-            command?: unknown;
-            descendants?: unknown;
-            portPids?: unknown;
-        };
-        if (typeof parsed.command !== 'string' || !parsed.command) {
+        const parsed: unknown = JSON.parse(output);
+        if (!isJsonRecord(parsed) || typeof parsed.command !== 'string' || !parsed.command) {
             return null;
         }
         return {

@@ -18,7 +18,7 @@ import type { TOcrPopupPresenter } from '@app/modules/ocr-panel/public/runtime';
 import type { IPdfSemanticAnchor, IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
 import type { TDocumentOpenOutcome } from '@app/types/documentOpenOutcome';
 import type { IDocumentOperationOwnership } from '@app/types/documentOperationKind';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { IFailureToastAction } from '@app/composables/useFailureToast';
 
 export interface IWorkspaceToolbarSnapshot {
@@ -171,7 +171,7 @@ export function createDefaultWorkspaceToolbarSnapshot(): IWorkspaceToolbarSnapsh
 /** Why the last open failed, while the workspace still holds that failure. */
 export interface IWorkspaceOpenFailure {
     message: string;
-    failure: FailureReceipt | null;
+    failure: IFailureReceipt | null;
     /** What failed, when it is not the open itself, such as a crashed workspace. */
     title?: string;
     /** Kept for Copy details instead of the message. */
@@ -308,7 +308,7 @@ export interface IWorkspaceExpose extends IWorkspaceDocumentRecoveryPort {
     handleFitHeight: () => void;
     handleActualSize: () => void;
     setCustomZoomFromDisplay: (displayZoom: number) => void;
-    handleGoToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | void;
+    handleGoToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | undefined;
     handleNavigateBack: () => boolean;
     handleNavigateForward: () => boolean;
     handleToggleSidebar: () => void;

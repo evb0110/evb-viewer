@@ -77,7 +77,7 @@ const documentPrior = {
 
 type TScanCleanupChannel = keyof IScanCleanupInvokeMap;
 
-const responses: { [TChannel in TScanCleanupChannel]: unknown } = {
+const responses: Record<TScanCleanupChannel, unknown> = {
     [SCAN_CLEANUP_CHANNELS.getPreviewPageFacts]: {
         status: 'ok',
         inputGeneration: 1,

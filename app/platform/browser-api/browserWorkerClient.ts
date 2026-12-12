@@ -3,7 +3,7 @@ export { BrowserWorkerResetError } from '@app/platform/browser-api/browserWorker
 import { handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules } from '@app/platform/browser/loadWasmWithDeadline';
 import { captureRendererFailure } from '@app/utils/failureReporter';
 import { getPerformanceProfile, resolveBrowserEstimatedMemoryGiB } from '@app/utils/performanceProfile';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { IResolvedStreamingRasterHandoffBudget } from '@evb/scan-cleanup/core/streamingRasterHandoff';
 
 const DEFAULT_WARM_CANCEL_DRAIN_TIMEOUT_MS = 5_000;
@@ -74,7 +74,7 @@ export function canUseBrowserWorker() {
 
 /** Attaches a renderer failure receipt to `error` once, preserving any existing receipt. */
 export function attachBrowserWorkerFailureReceipt<TError extends Error>(error: TError, code: string, source: string): TError {
-    if ((error as Error & { failure?: FailureReceipt }).failure) {
+    if ((error as Error & { failure?: IFailureReceipt }).failure) {
         return error;
     }
     const receipt = captureRendererFailure({
@@ -147,8 +147,11 @@ export class BrowserWorkerClient<
     private drainTimer: ReturnType<typeof setTimeout> | null = null;
     private drainSettledListener: (() => void) | null = null;
     private readonly lifecycle = new BrowserWorkerClientLifecycle();
+    private readonly options: IBrowserWorkerClientOptions<TPendingRequest>;
 
-    public constructor(private readonly options: IBrowserWorkerClientOptions<TPendingRequest>) {}
+    public constructor(options: IBrowserWorkerClientOptions<TPendingRequest>) {
+        this.options = options;
+    }
 
     /** Registers a callback invoked whenever a warm-canceled request finishes draining or times out. */
     public setDrainSettledListener(listener: (() => void) | null) {
@@ -448,13 +451,20 @@ export class BrowserWorkerBudget {
     private readonly holders = new Set<TAnyBrowserWorkerClient>();
     private readonly waiters = new Set<() => void>();
     private wakeQueued = false;
+    private readonly limit: () => number;
+    public readonly counts: (key: string | undefined) => boolean;
+    /** Keys the page no longer runs; a worker of one ends as soon as its request settles. */
+    public readonly retired: (key: string | undefined) => boolean;
 
     public constructor(
-        private readonly limit: () => number,
-        public readonly counts: (key: string | undefined) => boolean,
-        /** Keys the page no longer runs; a worker of one ends as soon as its request settles. */
-        public readonly retired: (key: string | undefined) => boolean = () => false,
-    ) {}
+        limit: () => number,
+        counts: (key: string | undefined) => boolean,
+        retired: (key: string | undefined) => boolean = () => false,
+    ) {
+        this.limit = limit;
+        this.counts = counts;
+        this.retired = retired;
+    }
 
     public holds(client: object) {
         return this.holders.has(client as TAnyBrowserWorkerClient);
@@ -590,12 +600,14 @@ export class BrowserWorkerRequestOwner<
     private readonly requests = new Map<number, IOwnedRequest<TPendingRequest>>();
     private admitting = false;
     private readmit = false;
+    private readonly budget: BrowserWorkerBudget | undefined;
 
     public constructor(
         createClient: () => BrowserWorkerClient<TPendingRequest>,
         slots = Math.min(2, Math.max(1, Math.floor((typeof navigator === 'undefined' ? 4 : navigator.hardwareConcurrency || 4) / 2))),
-        private readonly budget?: BrowserWorkerBudget,
+        budget?: BrowserWorkerBudget,
     ) {
+        this.budget = budget;
         this.clients = Array.from({ length: slots }, () => {
             const client = createClient();
             client.setDrainSettledListener(() => {

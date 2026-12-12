@@ -8,13 +8,11 @@ export const AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY = '__evbAutomation
 const MIN_AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_MS = 100;
 
 export function resolveStartupOpenVisualReadyTimeoutMs(
-    targetWindow: Record<string, unknown> | undefined = typeof window === 'undefined'
-        ? undefined
-        : (window as unknown as Record<string, unknown>),
+    targetWindow: object | undefined = typeof window === 'undefined' ? undefined : window,
     automationSession = isAutomationSession(),
 ): number {
     if (automationSession && targetWindow) {
-        const candidate = targetWindow[AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY];
+        const candidate: unknown = Reflect.get(targetWindow, AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY);
         if (
             typeof candidate === 'number' &&
             Number.isSafeInteger(candidate) &&

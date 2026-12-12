@@ -301,7 +301,7 @@ describe('createScanCleanupRendererPreview', () => {
                 });
                 if (request.pageNumber === 1) {
                     firstGate.resolve();
-                    await new Promise<void>((resolve, reject) => {
+                    await new Promise<void>((_resolve, reject) => {
                         signal.addEventListener(
                             'abort',
                             () => {

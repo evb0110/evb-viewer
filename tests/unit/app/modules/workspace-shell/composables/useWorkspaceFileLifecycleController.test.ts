@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { computed, ref } from 'vue';
 import { requireDocumentRef } from '@contracts/documentRef';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { SerializableError } from '@contracts/serializableError';
 import { requireEpochMs } from '@contracts/timestamps';
 import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
@@ -202,7 +202,7 @@ describe('useWorkspaceFileLifecycleController', () => {
     it("explains a damaged DjVu in the user's words and keeps the native cause for Copy details", async () => {
         const path = requireDocumentRef('/docs/corrupt.djvu');
         const nativeCause = 'djvused failed with exit code 10. *** (DjVuDocEditor.cpp:178) file://localhost/docs/corrupt.djvu';
-        const receipt: FailureReceipt = {
+        const receipt: IFailureReceipt = {
             code: 'MAIN_DJVU_VIEWING_FAILED',
             eventId: 'e'.repeat(32),
             occurredAt: requireEpochMs(1),

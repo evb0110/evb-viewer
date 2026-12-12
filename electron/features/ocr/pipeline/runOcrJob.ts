@@ -1420,7 +1420,7 @@ async function recognizeOcrJobPages(stage: {
                         runNativeOcrAnalyzer(raster.image.path, () =>
                             tryAnalyzeOcrTableGrid(raster.image.path, pageNumber, tableBbox, words, log, tableSignal, `ocr:${job.jobId}`),
                         ),
-                    cropRaster: async (pageNumber, raster, cropPx) => {
+                    cropRaster: async (_pageNumber, raster, cropPx) => {
                         const cropPath = `${raster.image.path}-col-${randomUUID()}.pnm`;
                         const cropped = await cropOcrPnmFile(raster.image.path, cropPx, cropPath).catch(() => null);
                         if (cropped === null) {

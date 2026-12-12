@@ -16,7 +16,6 @@ import {
     type IAssistantCustomModel,
     type IAssistantInstanceConfig,
     type IAssistantInstancesResult,
-    type TAssistantDriver,
 } from '@contracts/assistant';
 import { isRecord } from '@contracts/runtimeGuards';
 import { atomicReplace, makeSiblingTempPath } from '@electron/utils/atomicReplace';
@@ -53,14 +52,14 @@ const CLAUDE_HOST_ENV = [
 interface IStoredEnvironmentEntry {
     name: string;
     secret: boolean;
-    value?: string;
-    encrypted?: string;
+    value?: string | undefined;
+    encrypted?: string | undefined;
 }
 
 interface IStoredInstance extends Omit<IAssistantInstanceConfig, 'customized' | 'environment' | 'launchArgs' | 'launchArgsConfigured'> {
-    environment?: IStoredEnvironmentEntry[];
-    launchArgs?: string;
-    launchArgsEncrypted?: string;
+    environment?: IStoredEnvironmentEntry[] | undefined;
+    launchArgs?: string | undefined;
+    launchArgsEncrypted?: string | undefined;
 }
 
 interface IDerivedStoredInstance {
@@ -181,6 +180,40 @@ function decrypt(value: string) {
     return electron.safeStorage.decryptString(Buffer.from(value, 'base64'));
 }
 
+const storedEnvironmentEntrySchema = v.object({
+    name: v.string(),
+    secret: v.boolean(),
+    value: v.optional(v.string()),
+    encrypted: v.optional(v.string()),
+});
+
+const storedCustomModelSchema = v.object({
+    slug: v.string(),
+    name: v.optional(v.string()),
+});
+
+const storedInstanceSchema = v.object({
+    id: v.string(),
+    driver: v.picklist(ASSISTANT_DRIVERS),
+    displayName: v.string(),
+    accentColor: v.optional(v.string()),
+    enabled: v.boolean(),
+    binaryPath: v.optional(v.string()),
+    homePath: v.optional(v.string()),
+    shadowHomePath: v.optional(v.string()),
+    launchArgs: v.optional(v.string()),
+    launchArgsSecret: v.optional(v.boolean()),
+    launchArgsEncrypted: v.optional(v.string()),
+    environment: v.optional(v.array(storedEnvironmentEntrySchema)),
+    customModels: v.optional(v.array(storedCustomModelSchema)),
+    hiddenModels: v.optional(v.array(v.string())),
+});
+
+const storedInstancesSchema = v.object({
+    version: v.literal(STORE_VERSION),
+    instances: v.array(storedInstanceSchema),
+});
+
 async function readStore(): Promise<IStoredInstances | null> {
     let text: string;
     try {
@@ -191,11 +224,36 @@ async function readStore(): Promise<IStoredInstances | null> {
         }
         throw error;
     }
-    const parsed: unknown = JSON.parse(text);
-    if (!isStoredInstances(parsed)) {
+    const parsed = v.safeParse(storedInstancesSchema, JSON.parse(text) as unknown);
+    if (!parsed.success) {
         throw new Error(te('dialogs.agentAssistant.storeUnsupported'));
     }
-    return parsed;
+    return {
+        version: parsed.output.version,
+        instances: parsed.output.instances.map((instance): IStoredInstance => ({
+            id: instance.id,
+            driver: instance.driver,
+            displayName: instance.displayName,
+            enabled: instance.enabled,
+            ...(instance.accentColor !== undefined ? { accentColor: instance.accentColor } : {}),
+            ...(instance.binaryPath !== undefined ? { binaryPath: instance.binaryPath } : {}),
+            ...(instance.homePath !== undefined ? { homePath: instance.homePath } : {}),
+            ...(instance.shadowHomePath !== undefined ? { shadowHomePath: instance.shadowHomePath } : {}),
+            ...(instance.launchArgs !== undefined ? { launchArgs: instance.launchArgs } : {}),
+            ...(instance.launchArgsSecret !== undefined ? { launchArgsSecret: instance.launchArgsSecret } : {}),
+            ...(instance.launchArgsEncrypted !== undefined ? { launchArgsEncrypted: instance.launchArgsEncrypted } : {}),
+            ...(instance.environment !== undefined ? { environment: instance.environment } : {}),
+            ...(instance.customModels !== undefined
+                ? {
+                      customModels: instance.customModels.map((model) => ({
+                          slug: model.slug,
+                          ...(model.name !== undefined ? { name: model.name } : {}),
+                      })),
+                  }
+                : {}),
+            ...(instance.hiddenModels !== undefined ? { hiddenModels: instance.hiddenModels } : {}),
+        })),
+    };
 }
 
 const PI_RESERVED_FLAGS = new Set([
@@ -256,26 +314,6 @@ const PI_RESERVED_FLAGS = new Set([
     '--thinking',
     '--offline',
 ]);
-
-function isAssistantDriver(value: unknown): value is TAssistantDriver {
-    return typeof value === 'string' && (ASSISTANT_DRIVERS as readonly string[]).includes(value);
-}
-
-function isStoredInstances(value: unknown): value is IStoredInstances {
-    return (
-        isRecord(value) &&
-        value.version === STORE_VERSION &&
-        Array.isArray(value.instances) &&
-        value.instances.every(
-            (instance) =>
-                isRecord(instance) &&
-                typeof instance.id === 'string' &&
-                isAssistantDriver(instance.driver) &&
-                typeof instance.displayName === 'string' &&
-                typeof instance.enabled === 'boolean',
-        )
-    );
-}
 
 async function writeStore(store: IStoredInstances) {
     const path = storePath();
@@ -776,7 +814,7 @@ export async function resolveAssistantLaunchContext(
     const env = { ...(await getAssistantShellEnvironment()) };
     if (instance.driver === 'claude') {
         for (const name of CLAUDE_HOST_ENV) {
-            delete env[name];
+            Reflect.deleteProperty(env, name);
         }
     }
     // Adapted from T3 Code instanceEnvironment.ts (0b6f482dc5), MIT.
@@ -785,7 +823,7 @@ export async function resolveAssistantLaunchContext(
         if (process.platform === 'win32') {
             for (const inherited of Object.keys(env)) {
                 if (inherited.toUpperCase() === name) {
-                    delete env[inherited];
+                    Reflect.deleteProperty(env, inherited);
                 }
             }
         }

@@ -116,6 +116,12 @@ function isBrowserPrintCanvas(element: unknown): element is IBrowserPrintCanvas 
         element !== null &&
         'getContext' in element &&
         typeof element.getContext === 'function' &&
+        'toBlob' in element &&
+        typeof element.toBlob === 'function' &&
+        'width' in element &&
+        typeof element.width === 'number' &&
+        'height' in element &&
+        typeof element.height === 'number' &&
         'style' in element &&
         typeof element.style === 'object' &&
         element.style !== null

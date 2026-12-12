@@ -1,4 +1,5 @@
 import * as functionUtils from 'es-toolkit/function';
+import { assertNever } from '@contracts/assertNever';
 import { stripBrowserExtensionOuterQueryParam } from '@contracts/browserExtensionLaunch';
 import type { IWindowTabsCapability } from '@contracts/windowTabsPlatformFeature';
 import { BrowserLogger } from '@app/utils/browserLogger';
@@ -382,6 +383,10 @@ function handleMessage(data: unknown) {
         case 'announce':
             handleWindowAnnouncement(message);
             break;
+        case 'unregister':
+            break;
+        default:
+            return assertNever(message);
     }
 }
 

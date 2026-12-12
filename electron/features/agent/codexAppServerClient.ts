@@ -19,6 +19,7 @@ const APP_SERVER_MAX_STDOUT_RECORD_BYTES = 32 * 1024 * 1024;
 const APP_SERVER_MAX_STDERR_BYTES = 262_144;
 const APP_SERVER_SHUTDOWN_GRACE_MS = 1_000;
 const APP_SERVER_SHUTDOWN_CLOSE_TIMEOUT_MS = 500;
+const ANSI_ESCAPE_SEQUENCE_PATTERN = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, 'gu');
 
 type TAppServerJsonRpcId = number;
 
@@ -99,14 +100,19 @@ export class CodexAppServerClient {
         },
     });
 
+    private readonly onNotification: (notification: ICodexAppServerNotification) => void;
+    private readonly onExit: (message: string) => void;
+
     constructor(
         codexPath: string,
         extraArgs: readonly string[],
         env: NodeJS.ProcessEnv,
         cwd: string,
-        private readonly onNotification: (notification: ICodexAppServerNotification) => void,
-        private readonly onExit: (message: string) => void,
+        onNotification: (notification: ICodexAppServerNotification) => void,
+        onExit: (message: string) => void,
     ) {
+        this.onNotification = onNotification;
+        this.onExit = onExit;
         this.closePromise = new Promise((resolve) => {
             this.resolveClosePromise = resolve;
         });
@@ -195,14 +201,7 @@ export class CodexAppServerClient {
 
     /** The last lines Codex wrote to stderr, without terminal colors. */
     diagnostic(maxLength = 400) {
-        const text = sanitizeAssistantProviderText(
-            this.stderrBuffer
-                .text()
-                // eslint-disable-next-line no-control-regex
-                .replace(/\u001B\[[0-9;]*m/gu, '')
-                .trim(),
-            Infinity,
-        );
+        const text = sanitizeAssistantProviderText(this.stderrBuffer.text().replace(ANSI_ESCAPE_SEQUENCE_PATTERN, '').trim(), Infinity);
         return text.length > maxLength ? `…${text.slice(-maxLength)}` : text;
     }
 

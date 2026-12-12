@@ -25,6 +25,7 @@ import {
 } from '@contracts/pdfViewerData';
 import { readWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 import { NATIVE_ERROR_CODES } from '@contracts/nativeErrors';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import {
     assertPdfViewerDataMatchesQuery,
     createTempSiblingPath,
@@ -376,7 +377,7 @@ async function readStagedPageImageResult(
             await lstat(expectedPath);
             throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops worker left staged bytes for unsupported page image');
         } catch (error) {
-            if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+            if (!isErrnoException(error) || error.code !== 'ENOENT') {
                 throw error;
             }
         }
@@ -684,7 +685,7 @@ async function commitDeferredStagedOutput(rollback: IAbortedWriteRollback, asser
     try {
         await lstat(commit.stagedPath);
     } catch (error) {
-        if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+        if (isErrnoException(error) && error.code === 'ENOENT') {
             assertCurrent();
             return;
         }
@@ -698,7 +699,7 @@ async function commitDeferredStagedOutput(rollback: IAbortedWriteRollback, asser
             throw new PdfPageOpsNativeError('invalid-request', `Refusing to write through symbolic link: ${commit.finalPath}`);
         }
     } catch (error) {
-        if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+        if (!isErrnoException(error) || error.code !== 'ENOENT') {
             await cleanupStagedPartials(rollback);
             throw error;
         }
@@ -710,8 +711,8 @@ async function commitDeferredStagedOutput(rollback: IAbortedWriteRollback, asser
             fs.renameSync(commit.stagedPath, commit.finalPath);
             return;
         } catch (error) {
-            const code = (error as NodeJS.ErrnoException | undefined)?.code;
-            if (!code || !retryable.has(code) || attempt === 4) {
+            const code = isErrnoException(error) ? error.code : undefined;
+            if (typeof code !== 'string' || !retryable.has(code) || attempt === 4) {
                 await cleanupStagedPartials(rollback);
                 throw error;
             }

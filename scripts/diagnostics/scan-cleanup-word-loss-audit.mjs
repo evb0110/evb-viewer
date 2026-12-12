@@ -3206,13 +3206,13 @@ async function loadPageMapping(options) {
         if (!options.mapping && error?.code === 'ENOENT') {
             return null;
         }
-        throw new Error(`Could not read mapping summary ${mappingPath}: ${getCliErrorMessage(error)}`);
+        throw new Error(`Could not read mapping summary ${mappingPath}: ${getCliErrorMessage(error)}`, { cause: error });
     }
     let summary;
     try {
         summary = JSON.parse(summaryText);
     } catch (error) {
-        throw new Error(`Could not parse mapping summary ${mappingPath}: ${getCliErrorMessage(error)}`);
+        throw new Error(`Could not parse mapping summary ${mappingPath}: ${getCliErrorMessage(error)}`, { cause: error });
     }
     const pages = readSummaryPageMapping(summary);
     if (pages.size === 0) {

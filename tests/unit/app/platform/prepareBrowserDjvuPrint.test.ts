@@ -16,8 +16,11 @@ const NativeWebAssembly = WebAssembly;
 /** A Blob a test reads synchronously by slice, as `FileReaderSync` reads a Blob in a worker; it is never read whole. */
 const { SyncReadableBlob } = vi.hoisted(() => {
     class SyncReadableBlob extends Blob {
-        public constructor(public readonly content: Uint8Array) {
+        public readonly content: Uint8Array;
+
+        public constructor(content: Uint8Array) {
             super([content as BlobPart]);
+            this.content = content;
         }
 
         public override slice(start = 0, end = this.size) {

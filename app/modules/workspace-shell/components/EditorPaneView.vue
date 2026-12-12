@@ -23,35 +23,30 @@
             @tab-context-command="(tabId, command) => emit('tab-context-command', pane.paneId, tabId, command)"
         />
         <div class="editor-pane-content">
-            <template
-                v-for="tab in visibleTabs"
-                :key="tab.id"
-            >
-                <!-- A tab that starts or stops sharing a document remounts for its new one. -->
-                <DocumentWorkspaceTab
-                    v-if="shouldMountHost(tab.id)"
-                    v-show="tab.id === pane.activeTabId || tab.id === stagedTabId"
-                    :key="documentSessionsByTabId[tab.id]!.snapshot.value.sessionId"
-                    :class="{
-                        'is-staged-tab': tab.id === stagedTabId,
-                        'is-over-staged-tab': stagedTabId !== null && tab.id === pane.activeTabId,
-                    }"
-                    :inert="tab.id === stagedTabId"
-                    :tab-id="tab.id"
-                    :document-session="documentSessionsByTabId[tab.id]!"
-                    :is-active="pane.paneId === activePaneId && tab.id === pane.activeTabId"
-                    :is-render-active="isShellActive && (tab.id === pane.activeTabId || tab.id === stagedTabId)"
-                    :is-tab-transition-busy="isTabTransitionBusy"
-                    :is-workspace-layout-resizing="isWorkspaceLayoutResizing"
-                    :start-section="startPresentationByTabId[tab.id]?.section ?? 'recent'"
-                    :settings-presentation="startPresentationByTabId[tab.id]?.settings"
-                    @update:start-section="emit('update-tab-start-section', tab.id, $event)"
-                    @save-settings-presentation="emit('save-tab-settings-presentation', tab.id, $event)"
-                    @update:start-busy="emit('update-tab-start-busy', tab.id, $event)"
-                    @open-in-new-tab="emit('open-in-new-tab', $event, pane.paneId)"
-                    @request-close-tab="emit('request-close-tab', pane.paneId, tab.id)"
-                />
-            </template>
+            <!-- A tab that starts or stops sharing a document remounts for its new one. -->
+            <DocumentWorkspaceTab
+                v-for="{ tab, session } in mountedTabs"
+                :key="`${tab.id}:${session.snapshot.value.sessionId}`"
+                v-show="tab.id === pane.activeTabId || tab.id === stagedTabId"
+                :class="{
+                    'is-staged-tab': tab.id === stagedTabId,
+                    'is-over-staged-tab': stagedTabId !== null && tab.id === pane.activeTabId,
+                }"
+                :inert="tab.id === stagedTabId"
+                :tab-id="tab.id"
+                :document-session="session"
+                :is-active="pane.paneId === activePaneId && tab.id === pane.activeTabId"
+                :is-render-active="isShellActive && (tab.id === pane.activeTabId || tab.id === stagedTabId)"
+                :is-tab-transition-busy="isTabTransitionBusy"
+                :is-workspace-layout-resizing="isWorkspaceLayoutResizing"
+                :start-section="startPresentationByTabId[tab.id]?.section ?? 'recent'"
+                :settings-presentation="startPresentationByTabId[tab.id]?.settings"
+                @update:start-section="emit('update-tab-start-section', tab.id, $event)"
+                @save-settings-presentation="emit('save-tab-settings-presentation', tab.id, $event)"
+                @update:start-busy="emit('update-tab-start-busy', tab.id, $event)"
+                @open-in-new-tab="emit('open-in-new-tab', $event, pane.paneId)"
+                @request-close-tab="emit('request-close-tab', pane.paneId, tab.id)"
+            />
         </div>
     </div>
 </template>
@@ -179,6 +174,16 @@ function handleReorderTab(fromIndex: number, toIndex: number) {
         emit('reorder-tab', pane.paneId, paneFromIndex, paneToIndex);
     }
 }
+
+const mountedTabs = computed(() =>
+    visibleTabs.value.flatMap((tab) => {
+        const session = documentSessionsByTabId[tab.id];
+        if (!session || !shouldMountHost(tab.id)) {
+            return [];
+        }
+        return [{ tab, session }];
+    }),
+);
 
 function shouldMountHost(tabId: string) {
     return tabLifecycleById[tabId]?.shouldMountHost !== false;

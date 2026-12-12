@@ -457,8 +457,11 @@ describe('browserPdfValidation', () => {
 
 /** A Blob whose slices a test can read synchronously, as `FileReaderSync` reads a Blob in a worker; Node has no such reader. */
 class SyncReadableBlob extends Blob {
-    public constructor(public readonly content: Uint8Array) {
+    public readonly content: Uint8Array;
+
+    public constructor(content: Uint8Array) {
         super([content as BlobPart]);
+        this.content = content;
     }
 
     public override slice(start = 0, end = this.size) {

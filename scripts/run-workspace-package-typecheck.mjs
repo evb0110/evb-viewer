@@ -9,8 +9,8 @@ import { withTypecheckNodeHeap } from './typecheckNodeEnv.mjs';
 
 /** @type {Record<string, string>} */
 export const TYPECHECK_EXEMPT_WORKSPACE_PACKAGES = {
+    landing: 'Nuxt 4 solution-style workspace typechecked via vue-tsc in scripts/run-nuxt-typecheck.mjs.',
     'packages/electron-worker-bundles': 'JavaScript-only worker bundle manifest package with checked-in type declarations.',
-    'packages/node-runtime': 'Node runtime helpers are typechecked through root TypeScript projects.',
 };
 export const FULL_TYPECHECK_PROJECTS = [
     'electron/tsconfig.json',
@@ -46,18 +46,18 @@ export function getWorkspacePackageTypecheckPlan({ cold = false, projectRoot = p
     const skipped = [];
 
     for (const packageRoot of getWorkspacePackageRoots({ projectRoot })) {
-        const tsconfigPath = toPosixPath(path.join(packageRoot, 'tsconfig.json'));
-        if (existsSync(path.join(projectRoot, tsconfigPath))) {
-            args.push('-p', tsconfigPath);
-            continue;
-        }
-
         const reason = TYPECHECK_EXEMPT_WORKSPACE_PACKAGES[packageRoot];
         if (reason) {
             skipped.push({
                 packageRoot,
                 reason,
             });
+            continue;
+        }
+
+        const tsconfigPath = toPosixPath(path.join(packageRoot, 'tsconfig.json'));
+        if (existsSync(path.join(projectRoot, tsconfigPath))) {
+            args.push('-p', tsconfigPath);
             continue;
         }
 

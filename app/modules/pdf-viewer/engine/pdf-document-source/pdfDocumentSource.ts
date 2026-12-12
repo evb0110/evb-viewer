@@ -443,7 +443,7 @@ export function createPdfDocumentPageCache(options: ICreatePdfDocumentPageCacheO
 interface ICreatePdfDocumentSourceLoaderOptions {
     getRenderVersion: () => number;
     /** A session replacing this revision can retire the read as a cancellation. */
-    onRangeReadFailure: (error: unknown, version: number) => Error | void;
+    onRangeReadFailure: (error: unknown, version: number) => Error | undefined;
 }
 
 /** Owns pending opens only. The accepted document owns all subsequent worker reads. */

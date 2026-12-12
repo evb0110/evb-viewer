@@ -13,15 +13,13 @@ export interface IPdfCombineCapabilityErrorOptions {
  * fallback for a large input set.
  */
 export class PdfCombineCapabilityError extends Error {
+    public readonly code: TPdfCombineCapabilityErrorCode;
     public readonly operation: string | undefined;
 
-    public constructor(
-        public readonly code: TPdfCombineCapabilityErrorCode,
-        message: string,
-        options: IPdfCombineCapabilityErrorOptions = {},
-    ) {
+    public constructor(code: TPdfCombineCapabilityErrorCode, message: string, options: IPdfCombineCapabilityErrorOptions = {}) {
         super(message, options);
         this.name = 'PdfCombineCapabilityError';
+        this.code = code;
         this.operation = options.operation;
     }
 }

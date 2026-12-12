@@ -1,7 +1,7 @@
 import { getErrorMessage } from '@app/utils/error';
 import { STORAGE_KEYS } from '@app/constants/storageKeys';
 import type { IRendererLogEntry } from '@contracts/electronApiCommon';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { decodeFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { captureRendererFailure } from '@app/utils/failureReporter';
 import { createIsoTimestamp } from '@contracts/timestamps';
@@ -21,13 +21,13 @@ const ORIGINAL_CONSOLE_SINKS = {
     warn: console.warn.bind(console),
 };
 
-const LOG_LEVELS: Record<TBrowserLogLevel, number> = {
+const LOG_LEVELS = {
     debug: 10,
     info: 20,
     warn: 30,
     error: 40,
     silent: 50,
-};
+} as const satisfies Record<TBrowserLogLevel, number>;
 
 function normalizeLogLevel(value: unknown): TBrowserLogLevel | null {
     if (typeof value !== 'string') {
@@ -160,7 +160,7 @@ function resolveLazyValue(value: TLazyValue | undefined) {
     return typeof value === 'function' ? (value as () => unknown)() : value;
 }
 
-function isFailureReceipt(value: unknown): value is FailureReceipt {
+function isFailureReceipt(value: unknown): value is IFailureReceipt {
     return decodeFailureReceipt(value) !== null;
 }
 
@@ -260,7 +260,7 @@ function emitLog(
     message: string,
     data?: TLazyValue,
     options: {
-        failureRef?: FailureReceipt;
+        failureRef?: IFailureReceipt;
         writeConsole?: boolean;
     } = {},
 ) {
@@ -350,8 +350,8 @@ export const BrowserLogger = {
         section: string,
         message: string,
         error: TLazyValue | undefined,
-        existingReceiptOrOptions: FailureReceipt | IBrowserLoggerErrorOptions,
-    ): FailureReceipt => {
+        existingReceiptOrOptions: IFailureReceipt | IBrowserLoggerErrorOptions,
+    ): IFailureReceipt => {
         const resolved = resolveLazyValue(error);
         const receipt = isFailureReceipt(existingReceiptOrOptions)
             ? existingReceiptOrOptions

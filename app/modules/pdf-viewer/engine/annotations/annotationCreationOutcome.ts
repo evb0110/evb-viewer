@@ -1,6 +1,6 @@
 import type { TPageNumber } from '@contracts/pageNumbers';
 
-import type { ExpectedOutcome, FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IExpectedOutcome, IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 
 /**
  * Typed result of an annotation creation attempt.
@@ -72,19 +72,19 @@ interface IAnnotationCreationReportBase {
 /** A handled selection, geometry, or readiness state. It never owns an occurrence. */
 export interface IAnnotationCreationExpectedReport extends IAnnotationCreationReportBase {
     kind: 'expected';
-    outcome: ExpectedOutcome;
+    outcome: IExpectedOutcome;
 }
 
 /** An unexpected annotation defect and the one receipt created by its bridge owner. */
 export interface IAnnotationCreationFaultReport extends IAnnotationCreationReportBase {
     kind: 'fault';
-    failure: FailureReceipt;
+    failure: IFailureReceipt;
 }
 
 /** What the viewer hands to the shared workspace failure surface. */
 export type IAnnotationCreationFailureReport = IAnnotationCreationExpectedReport | IAnnotationCreationFaultReport;
 
-export function getAnnotationCreationExpectedOutcome(reason: TAnnotationCreationFailureReason): ExpectedOutcome | null {
+export function getAnnotationCreationExpectedOutcome(reason: TAnnotationCreationFailureReason): IExpectedOutcome | null {
     switch (reason) {
         case 'no-selection':
         case 'selection-spans-pages':

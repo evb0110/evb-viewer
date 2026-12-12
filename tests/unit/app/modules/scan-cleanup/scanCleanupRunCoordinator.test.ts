@@ -12,9 +12,9 @@ import { requireJobId } from '@contracts/shared';
 import { requireEpochMs } from '@contracts/timestamps';
 import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import type { IScanCleanupCapability, IScanCleanupOptions, TScanCleanupJobState } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { IFailureToastTarget } from '@app/composables/useFailureToast';
-import type { TScanCleanupJobClosure } from '@contracts/scan-cleanup/ipc';
+import type { IScanCleanupJobClosure } from '@contracts/scan-cleanup/ipc';
 import type { TTranslateFn } from '@i18n-app';
 import { toastDescriptionContaining } from '@tests/helpers/toastDescription';
 
@@ -25,7 +25,7 @@ const diagnosticMocks = vi.hoisted(() => ({
         code: 'UNCLASSIFIED_RENDERER_ERROR',
         occurredAt: 1,
         severity: 'error',
-    } as FailureReceipt,
+    } as IFailureReceipt,
     debug: vi.fn<(section: string, message: string, data?: unknown) => void>(),
     error: vi.fn(),
 }));
@@ -124,7 +124,7 @@ function runningJobState(jobId: TJobId): TScanCleanupJobState {
     };
 }
 
-function stubCapability<TState extends TScanCleanupJobState | TScanCleanupJobClosure = TScanCleanupJobState>(
+function stubCapability<TState extends TScanCleanupJobState | IScanCleanupJobClosure = TScanCleanupJobState>(
     onListener: (listener: (state: TState) => void) => void,
     nextJobId: () => string,
 ): IScanCleanupCapability {
@@ -357,8 +357,8 @@ describe('scan cleanup run coordinator', () => {
 
     it.each(['retired', 'disconnected'] as const)('preserves the completed run and its file handoff after a %s closure', async (status) => {
         const terminal = completedState('run-completed-before-closure');
-        let emit: (state: TScanCleanupJobState | TScanCleanupJobClosure) => void = () => undefined;
-        capability.value = stubCapability<TScanCleanupJobState | TScanCleanupJobClosure>(
+        let emit: (state: TScanCleanupJobState | IScanCleanupJobClosure) => void = () => undefined;
+        capability.value = stubCapability<TScanCleanupJobState | IScanCleanupJobClosure>(
             (listener) => {
                 emit = listener;
             },
@@ -832,8 +832,8 @@ describe('scan cleanup run coordinator', () => {
     });
 
     it('ignores a late start subscription reply while the next document starts', async () => {
-        let emit: (state: TScanCleanupJobState | TScanCleanupJobClosure) => void = () => undefined;
-        const bridge = stubCapability<TScanCleanupJobState | TScanCleanupJobClosure>(
+        let emit: (state: TScanCleanupJobState | IScanCleanupJobClosure) => void = () => undefined;
+        const bridge = stubCapability<TScanCleanupJobState | IScanCleanupJobClosure>(
             (listener) => {
                 emit = listener;
             },

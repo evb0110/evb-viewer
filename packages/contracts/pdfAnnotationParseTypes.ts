@@ -33,5 +33,7 @@ export type {
     TPdfAnnotationParseEntity,
 };
 
-export type IPdfAnnotationParseOptions = IPdfAnnotationParseOptionsWire & { signal?: AbortSignal };
+export interface IPdfAnnotationParseOptions extends IPdfAnnotationParseOptionsWire {
+    signal?: AbortSignal;
+}
 export type TPdfAnnotationParse = (path: TDocumentRef, options: IPdfAnnotationParseOptions) => Promise<IPdfAnnotationParseResult>;

@@ -12,6 +12,7 @@ import {
 import { admitNativeWasmTool, type INativeWasmStandardExports } from '@contracts/admitNativeWasmTool';
 import { getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
 import { getErrorMessage } from '@contracts/getErrorMessage';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import { NATIVE_ERROR_ENVELOPE_SCHEMA, type INativeErrorEnvelope, type TNativeErrorCode } from '@contracts/nativeErrors';
 import type { TPdfImageCombineProgress } from '@contracts/pdfImageCombineProgress';
 import { PDF_IMAGE_COMBINE_HOST_ABI_VERSION, PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME } from '@contracts/pdfImageCombineHostAbi';
@@ -124,7 +125,7 @@ export function inspectOutputIdentityNonBlocking(outputPath: string): IWorkerFil
         if (error instanceof PdfImageCombineHostNativeError) {
             throw error;
         }
-        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        const code = isErrnoException(error) ? error.code : undefined;
         if (code === 'ENOENT') {
             return null;
         }

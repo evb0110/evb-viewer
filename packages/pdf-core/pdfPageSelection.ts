@@ -393,7 +393,7 @@ function createPageMoveMappings(move: TPageMoveOperation): IPageMappingSegment[]
     let nextSourcePage = 1;
     let restIndex = 0;
     let destinationPage = 1;
-    let inserted = false as boolean;
+    let inserted = false;
 
     const appendSelected = () => {
         for (const segment of selectedRanges) {

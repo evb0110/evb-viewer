@@ -839,24 +839,6 @@ export class RendererHeavyWorkController {
                     const generation = ++this.generationCounter;
                     const leaseId = `rhw-${sender.id}-${generation}`;
                     const leaseReleasedResolvers = Promise.withResolvers<void>();
-                    const active: IActiveClaim = {
-                        cycleId: pending.cycleId,
-                        leaseId,
-                        generation,
-                        epoch: capturedEpoch,
-                        frame: capturedFrame,
-                        workloads: new Set(pending.workloads),
-                        brokerRun: undefined as unknown as IJobBrokerRunContext,
-                        scopeAbortController: new AbortController(),
-                        doneResolvers: Promise.withResolvers<void>(),
-                        brokerRunSettledResolvers,
-                        leaseReleasedResolvers,
-                        pendingProofs: 0,
-                        brokerRunSettled: false,
-                        retainDjvuDecoderOnSettle: false,
-                        navigationFenced: false,
-                        revoked: false,
-                    };
                     const trackTerminationProof = (proof: Promise<boolean>) => {
                         active.pendingProofs += 1;
                         void proof
@@ -887,7 +869,24 @@ export class RendererHeavyWorkController {
                             }
                         },
                     };
-                    (active as { brokerRun: IJobBrokerRunContext }).brokerRun = wrappedBrokerRun;
+                    const active: IActiveClaim = {
+                        cycleId: pending.cycleId,
+                        leaseId,
+                        generation,
+                        epoch: capturedEpoch,
+                        frame: capturedFrame,
+                        workloads: new Set(pending.workloads),
+                        brokerRun: wrappedBrokerRun,
+                        scopeAbortController: new AbortController(),
+                        doneResolvers: Promise.withResolvers<void>(),
+                        brokerRunSettledResolvers,
+                        leaseReleasedResolvers,
+                        pendingProofs: 0,
+                        brokerRunSettled: false,
+                        retainDjvuDecoderOnSettle: false,
+                        navigationFenced: false,
+                        revoked: false,
+                    };
                     activeRef = active;
                     state.active = active;
                     pending.settled = true;

@@ -23,8 +23,11 @@ const mocks = vi.hoisted(() => ({
 }));
 
 class MockNativeProcess extends EventEmitter {
-    constructor(readonly pid = 42_424) {
+    readonly pid: number;
+
+    constructor(pid = 42_424) {
         super();
+        this.pid = pid;
     }
 
     readonly stdout = Object.assign(new EventEmitter(), {

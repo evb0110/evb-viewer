@@ -21,8 +21,9 @@ import {
     decodeNativeScanCleanupPageMetadataJson,
 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import type { IScanCleanupRuntimePolicy } from '@contracts/resourcePolicies';
+import * as v from 'valibot';
 import { getErrorMessage } from '@contracts/getErrorMessage';
-import { isRecord } from '@contracts/runtimeGuards';
+import { isErrnoException, isRecord } from '@contracts/runtimeGuards';
 import {
     normalizeScanCleanupUserUnit,
     resolveSourceDpi,
@@ -45,7 +46,7 @@ import {
     type TScanCleanupLog,
     type TScanCleanupRasterBackend,
 } from '@evb/scan-cleanup/core/types';
-import { type TScanCleanupPageScope } from '@evb/scan-cleanup/core/pageScope';
+import type { TScanCleanupPageScope } from '@evb/scan-cleanup/core/pageScope';
 import {
     collectScanCleanupPageScopeBatch,
     iterateScanCleanupPageBatches,
@@ -95,6 +96,7 @@ import { buildScanCleanupTextLayerPlanFromPageSizeMap } from '@evb/scan-cleanup/
 import { buildScanCleanupStampBuildIds, hashScanCleanupNativeBinarySha256s } from '@evb/scan-cleanup/core/buildManifest';
 import {
     buildScanCleanupProvenanceStamp,
+    decodeScanCleanupProvenanceStamp,
     encodeScanCleanupProvenanceStampHex,
     type IBuildScanCleanupProvenanceStampInput,
     type TScanCleanupProvenanceStamp,
@@ -282,7 +284,7 @@ async function* readPageGeometrySidecarChunks(path: string, signal: AbortSignal)
     let expectedPageNumber = 1;
     let chunkIndex = 0;
     let chunkPages: IPdfPageSize[] = [];
-    for await (const value of readJsonLines<unknown>(path, signal)) {
+    for await (const value of readJsonLines(path, signal)) {
         if (pageCount === null) {
             if (
                 value === null ||
@@ -376,7 +378,7 @@ async function readOptionalFileSize(path: string) {
     try {
         return (await stat(path)).size;
     } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (isErrnoException(error) && error.code === 'ENOENT') {
             return undefined;
         }
         throw error;
@@ -488,7 +490,7 @@ export async function validateScanCleanupBatchSummarySidecar(
         if (expectedPageScope !== undefined && expectedPageScope.length === 0) {
             throw new Error('expected page scope is empty');
         }
-        for await (const record of readJsonLines<unknown>(sidecarPath, signal)) {
+        for await (const record of readJsonLines(sidecarPath, signal)) {
             if (
                 !isRecord(record) ||
                 typeof record.batchIndex !== 'number' ||
@@ -578,12 +580,25 @@ export async function validateScanCleanupStreamingReport(
     }
 }
 
+const CHILD_REPRESENTATION_REPORT_SCHEMA = v.custom<IScanCleanupRepresentationReport>(
+    (value) =>
+        isRecord(value) &&
+        value.schemaVersion === 1 &&
+        typeof value.sourceBytes === 'number' &&
+        typeof value.outputBytes === 'number' &&
+        typeof value.outputToSourceByteRatio === 'number' &&
+        Array.isArray(value.outputMappings) &&
+        Array.isArray(value.pages),
+    'Invalid scan cleanup representation report JSON',
+);
+
 /** A child's evidence file, or null when the child wrote none (an empty child may not). */
-async function readChildJson<T>(path: string): Promise<T | null> {
+async function readChildJson<T>(path: string, decode: (value: unknown) => T): Promise<T | null> {
     try {
-        return JSON.parse(await readFile(path, 'utf8')) as T;
+        const parsed: unknown = JSON.parse(await readFile(path, 'utf8'));
+        return decode(parsed);
     } catch (error) {
-        if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+        if (isErrnoException(error) && error.code === 'ENOENT') {
             return null;
         }
         throw error;
@@ -936,10 +951,13 @@ async function runStreamingScanCleanupConversion({
                     emitProgress: batchProgress.forChildBatch(batch.startOffset),
                 });
                 batchProgress.completeBatch(batchPageNumbers, batch.endOffsetExclusive);
-                childReport = await readChildJson<IScanCleanupRepresentationReport>(
-                    join(childScratch, 'scan-cleanup-representation-report.json'),
+                childReport = await readChildJson(join(childScratch, 'scan-cleanup-representation-report.json'), (value) =>
+                    v.parse(CHILD_REPRESENTATION_REPORT_SCHEMA, value),
                 );
-                childStamp = await readChildJson<TScanCleanupProvenanceStamp>(join(childScratch, 'scan-cleanup-provenance-stamp.json'));
+                childStamp = await readChildJson(
+                    join(childScratch, 'scan-cleanup-provenance-stamp.json'),
+                    decodeScanCleanupProvenanceStamp,
+                );
                 assertStreamingChildEvidence(batch.batchIndex, childSummary.outputPages, childReport, childStamp);
                 if (checkpoint !== undefined && batchSignature !== null && !childRecoveryPending) {
                     const batchSourceTextPages = sourceText.pages.slice(sourceTextPagesBefore).map((page) => ({
@@ -1227,11 +1245,11 @@ export async function publishValidatedScanCleanupPdf(
     try {
         await linkFn(stagedPdfPath, publishTempPath);
     } catch (linkError) {
-        const code = (linkError as NodeJS.ErrnoException | null)?.code;
+        const code = isErrnoException(linkError) ? linkError.code : undefined;
         if (code === 'EXDEV') {
             return await crossVolumeCopyAndRename();
         }
-        if (code !== undefined && SAME_VOLUME_HARDLINK_UNSUPPORTED_CODES.has(code)) {
+        if (typeof code === 'string' && SAME_VOLUME_HARDLINK_UNSUPPORTED_CODES.has(code)) {
             if (signal.aborted) {
                 throw signal.reason;
             }
@@ -1239,7 +1257,7 @@ export async function publishValidatedScanCleanupPdf(
                 await renameFn(stagedPdfPath, outputPdfPath);
                 return 'same-volume-rename';
             } catch (renameError) {
-                const renameCode = (renameError as NodeJS.ErrnoException | null)?.code;
+                const renameCode = isErrnoException(renameError) ? renameError.code : undefined;
                 if (renameCode === 'EXDEV') {
                     return await crossVolumeCopyAndRename();
                 }
@@ -1852,7 +1870,7 @@ async function collectExistingPageCheckpointArtifacts(page: INativeScanCleanupPa
                 });
             }
         } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            if (!isErrnoException(error) || error.code !== 'ENOENT') {
                 throw error;
             }
         }
@@ -1899,7 +1917,7 @@ async function collectRenderedCleanupOutputs(
                     try {
                         metadataJson = await readFile(output.metadataPath, 'utf8');
                     } catch (error) {
-                        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+                        if (!isErrnoException(error) || error.code !== 'ENOENT') {
                             throw error;
                         }
                         // Native resolves only the first output_count destinations
@@ -2172,7 +2190,7 @@ async function executeScanCleanupBatch({
                 if (getUnprovenNativeTerminationDetail(error) !== undefined) {
                     throw error;
                 }
-                if ((error as { code?: unknown })?.code === 'SOURCE_REPLACED') {
+                if (isRecord(error) && error.code === 'SOURCE_REPLACED') {
                     throw error;
                 }
                 signal.throwIfAborted();
@@ -2208,7 +2226,7 @@ async function executeScanCleanupBatch({
                     if (getUnprovenNativeTerminationDetail(error) !== undefined) {
                         throw error;
                     }
-                    if ((error as { code?: unknown })?.code === 'SOURCE_REPLACED') {
+                    if (isRecord(error) && error.code === 'SOURCE_REPLACED') {
                         throw error;
                     }
                     signal.throwIfAborted();

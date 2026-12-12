@@ -1264,7 +1264,7 @@ async function main() {
             // Progressive detection has observed layout but no pagePlanEvidence yet; do not hide
             // provisional-only crop failures by replaying the settled split/content/skew plan.
             for (const key of Object.keys(reusablePagePlan)) {
-                delete provisionalManifest.pages[0].options[key];
+                Reflect.deleteProperty(provisionalManifest.pages[0].options, key);
             }
             await writeFile(provisionalManifestPath, JSON.stringify(provisionalManifest, null, 2) + '\n');
             await runPreview(provisionalManifestPath, manifestScope);

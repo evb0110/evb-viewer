@@ -314,9 +314,7 @@ async function renderDjvuImagePages(
                     }),
                 );
 
-                const renderErrors = renderResults
-                    .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
-                    .map((result) => result.reason);
+                const renderErrors = renderResults.filter((result) => result.status === 'rejected').map((result) => result.reason);
                 if (renderErrors.length > 0) {
                     const primaryRenderError = selectPrimaryWaveError(renderErrors, firstRenderError);
                     if (getUnprovenNativeTerminationDetail(primaryRenderError) === undefined) {
@@ -443,9 +441,7 @@ async function renderDjvuImagePages(
                             }
                         })();
 
-                        const encodeErrors = encodeResults
-                            .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
-                            .map((result) => result.reason);
+                        const encodeErrors = encodeResults.filter((result) => result.status === 'rejected').map((result) => result.reason);
                         if (encodeErrors.length > 0) {
                             const primaryEncodeError = selectPrimaryWaveError(encodeErrors, firstEncodeError);
                             if (getUnprovenNativeTerminationDetail(primaryEncodeError) === undefined) {
@@ -698,9 +694,7 @@ export async function exportDjvuAsMultiPageTiff(djvuPath: string, outputPath: st
                     }),
                 );
 
-                const renderErrors = renderResults
-                    .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
-                    .map((result) => result.reason);
+                const renderErrors = renderResults.filter((result) => result.status === 'rejected').map((result) => result.reason);
                 if (renderErrors.length > 0) {
                     const primaryRenderError = selectPrimaryWaveError(renderErrors, firstRenderError);
                     if (getUnprovenNativeTerminationDetail(primaryRenderError) === undefined) {

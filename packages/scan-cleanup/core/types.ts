@@ -653,11 +653,11 @@ export interface IScanCleanupExecutedEngineModule {
     moduleSha256: string;
 }
 
-export type TScanCleanupSidecarResult = {
+export interface IScanCleanupSidecarResult {
     documentInkPrior?: TNativeScanCleanupDocumentInkPriorV3;
     /** Wasm engine module variant(s) and SHA-256 digest(s) actually executed during this manifest run. */
     executedEngineModules?: readonly IScanCleanupExecutedEngineModule[];
-};
+}
 
 export type TScanCleanupRunSidecar = (
     binaryPath: string,
@@ -683,7 +683,7 @@ export type TScanCleanupRunSidecar = (
          * this promise resolves successfully.
          */
         onRecoveryPending?: (recovery: Promise<boolean>) => void | Promise<void>;
-        onResult?: (result: TScanCleanupSidecarResult) => void | Promise<void>;
+        onResult?: (result: IScanCleanupSidecarResult) => void | Promise<void>;
         onTerminationProof?: (proof: Promise<boolean>) => void;
     },
 ) => Promise<void>;

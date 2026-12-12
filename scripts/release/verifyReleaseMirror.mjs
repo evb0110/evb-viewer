@@ -171,11 +171,11 @@ async function verifyMirrorObjects({
             }),
         );
         if (!channelObject.Body) {
-            throw new Error('Drill mirror channel object has no body');
+            throw new Error('Drill mirror channel object has no body', { cause: error });
         }
         metadata = JSON.parse(await channelObject.Body.transformToString());
         if (metadata?.release?.tag !== tag) {
-            throw new Error(`Drill mirror channel points to ${metadata?.release?.tag ?? 'no tag'}, expected ${tag}`);
+            throw new Error(`Drill mirror channel points to ${metadata?.release?.tag ?? 'no tag'}, expected ${tag}`, { cause: error });
         }
         const manifestObject = await client.send(
             new GetObjectCommand({
@@ -184,18 +184,20 @@ async function verifyMirrorObjects({
             }),
         );
         if (!manifestObject.Body) {
-            throw new Error('Drill mirror release object has no body');
+            throw new Error('Drill mirror release object has no body', { cause: error });
         }
         manifest = JSON.parse(await manifestObject.Body.transformToString());
         if (manifest?.release?.tag !== tag) {
-            throw new Error(`Drill mirror release object points to ${manifest?.release?.tag ?? 'no tag'}, expected ${tag}`);
+            throw new Error(`Drill mirror release object points to ${manifest?.release?.tag ?? 'no tag'}, expected ${tag}`, {
+                cause: error,
+            });
         }
         if (!Array.isArray(manifest.assets) || manifest.assets.length === 0) {
-            throw new Error('Drill mirror release object has no asset');
+            throw new Error('Drill mirror release object has no asset', { cause: error });
         }
         await runOrderedWithConcurrency(manifest.assets, ASSET_VERIFY_CONCURRENCY, async (asset) => {
             if (typeof asset?.name !== 'string' || asset.name.length === 0) {
-                throw new Error('Drill mirror release asset has no name');
+                throw new Error('Drill mirror release asset has no name', { cause: error });
             }
             await client.send(
                 new HeadObjectCommand({

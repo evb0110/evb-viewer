@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { PDFDocument, PDFName } from 'pdf-lib';
 import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
-import { type BrowserContext } from 'playwright';
+import type { BrowserContext } from 'playwright';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
 import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';

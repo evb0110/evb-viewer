@@ -464,7 +464,10 @@ export class ClaudeAgentAssistantSession {
     private toolCount = 0;
     private readonly activeToolNames = new Map<string, string>();
 
-    constructor(private readonly options: IClaudeAgentAssistantSessionOptions) {
+    private readonly options: IClaudeAgentAssistantSessionOptions;
+
+    constructor(options: IClaudeAgentAssistantSessionOptions) {
+        this.options = options;
         this.currentModel = options.model;
         this.currentEffort = this.compileEffort(options.model, options.effort);
         this.currentSpeedMode = options.speedMode;

@@ -290,8 +290,10 @@ export function loadScanCleanupDocumentOutputMode(
         return DEFAULT_SCAN_CLEANUP_DOCUMENT_OUTPUT_MODE;
     }
     const entry = scanCleanupPreferenceRecord(loadDocumentEntries(storage)[documentKey]);
-    return ['auto', 'bw', 'mixed', 'grayscale', 'color'].includes(String(entry?.outputMode))
-        ? (entry?.outputMode as TScanCleanupOutputModeSetting)
+    const outputMode = entry?.outputMode;
+    return typeof outputMode === 'string' &&
+        (outputMode === 'auto' || outputMode === 'bw' || outputMode === 'mixed' || outputMode === 'grayscale' || outputMode === 'color')
+        ? outputMode
         : DEFAULT_SCAN_CLEANUP_DOCUMENT_OUTPUT_MODE;
 }
 

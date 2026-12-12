@@ -58,7 +58,12 @@ type TEntryKind = 'source' | 'working' | 'output';
 type TRetention = 'durable' | 'transient';
 type TSaveKind = 'pdf' | 'docx' | 'generic';
 type TExpectedToken = TDocumentRevisionToken | null | undefined;
-type TRevisionOptions = { strict?: boolean; expectedByteRevision?: number; expectedInstance?: symbol; allowStagedBase?: boolean };
+interface IRevisionOptions {
+    strict?: boolean;
+    expectedByteRevision?: number;
+    expectedInstance?: symbol;
+    allowStagedBase?: boolean;
+}
 
 export interface IBrowserDocumentEntry {
     ref: TDocumentRef;
@@ -152,9 +157,12 @@ export class BrowserDocumentStore {
     private hadDurable = false;
     private reopening: Promise<void> | null = null;
     private readonly recentFiles = new BrowserRecentFilesStore();
-    public onDirectoryEdited: (id: string) => Promise<boolean | void> = async () => false;
+    public onDirectoryEdited: (id: string) => Promise<boolean | undefined> = async () => false;
+    private readonly createStoreWorker: (() => Worker) | undefined;
 
-    public constructor(private readonly createStoreWorker?: () => Worker) {}
+    public constructor(createStoreWorker?: () => Worker) {
+        this.createStoreWorker = createStoreWorker;
+    }
 
     private async openDurableStore(onFault: () => void) {
         const opened = await openBrowserStorePort(this.createStoreWorker, onFault);
@@ -545,7 +553,7 @@ export class BrowserDocumentStore {
         return this.revisionInfo(await this.requireEntry(ref, true));
     }
 
-    private verifyEntryRevision(entry: IBrowserDocumentEntry, expected: TExpectedToken, options: TRevisionOptions = {}) {
+    private verifyEntryRevision(entry: IBrowserDocumentEntry, expected: TExpectedToken, options: IRevisionOptions = {}) {
         if (options.expectedInstance !== undefined && !this.isActiveEntry(entry, entry.doc, options.expectedInstance)) {
             this.throwStale(entry, expected);
         }
@@ -574,7 +582,7 @@ export class BrowserDocumentStore {
         }
     }
 
-    public async assertDocumentRevisionCurrent(ref: string, expected: TExpectedToken, options: TRevisionOptions = {}) {
+    public async assertDocumentRevisionCurrent(ref: string, expected: TExpectedToken, options: IRevisionOptions = {}) {
         const entry = await this.requireEntry(ref, true);
         this.verifyEntryRevision(entry, expected, {
             ...options,

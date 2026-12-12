@@ -11,14 +11,18 @@ import {
 } from '@app/platform/browser/pdfPageEngine';
 import { opfsFileHandle } from '@app/platform/browser/opfsFileHandle';
 import { awaitWithAbort } from '@app/utils/asyncHelpers';
-import type { IOpfsResponse, TOpfsOperations, TOpfsRequest, TOpfsSerializedError } from '@app/platform/browser/opfsStore.worker';
+import type { IOpfsResponse, TOpfsOperations, TOpfsRequest, IOpfsSerializedError } from '@app/platform/browser/opfsStore.worker';
 import type { IBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
 
 type TPdfAppendRequest = IPdfAppendRequest | IOcrTextLayerAppendRequest;
 type TWorkerStorePort = IStorePort & Pick<TOpfsOperations, 'probe' | 'witnessBlob' | 'finishCombineScratch'>;
-type TMemoryFile = { buffer: Uint8Array; length: number; blob?: Blob };
+interface IMemoryFile {
+    buffer: Uint8Array;
+    length: number;
+    blob?: Blob;
+}
 
-const storeError = (error: TOpfsSerializedError) => Object.assign(new Error(error.message), { name: error.name });
+const storeError = (error: IOpfsSerializedError) => Object.assign(new Error(error.message), { name: error.name });
 const transportError = (message: string) => storeError({ name: 'StoreTransportError', message });
 const opfsPorts = new WeakSet<IStorePort>();
 const fileBlobs = new WeakMap<IStorePort, (path: string) => Promise<Blob>>();
@@ -182,7 +186,7 @@ export function createWorkerStorePort(worker: Worker, onFault?: (error: Error) =
 
 /** Non-durable memory storage port used when OPFS or Web Locks are unavailable. */
 export function createMemoryStorePort(): IStorePort {
-    const files = new Map<string, TMemoryFile>();
+    const files = new Map<string, IMemoryFile>();
     const children = (dir: string) => [...files.keys()].filter((path) => path.startsWith(`${dir}/`));
     const entryOf = (path: string) => {
         const file = files.get(path);
@@ -191,9 +195,9 @@ export function createMemoryStorePort(): IStorePort {
         }
         return file;
     };
-    const contents = (file: TMemoryFile) => file.buffer.subarray(0, file.length);
+    const contents = (file: IMemoryFile) => file.buffer.subarray(0, file.length);
     const bytesOf = (path: string) => contents(entryOf(path));
-    const blobFor = async (file: TMemoryFile) => (file.blob ??= new Blob([contents(file) as Uint8Array<ArrayBuffer>]));
+    const blobFor = async (file: IMemoryFile) => (file.blob ??= new Blob([contents(file) as Uint8Array<ArrayBuffer>]));
     const putOwned = (path: string, bytes: Uint8Array) => void files.set(path, { buffer: bytes, length: bytes.byteLength });
     const put = (path: string, bytes: Uint8Array) => putOwned(path, bytes.slice());
     // Hashes nothing: the bytes stay in memory, so the caller's witness reads cost no I/O.

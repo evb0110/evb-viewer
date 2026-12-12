@@ -101,7 +101,7 @@
                             :items="viewModes"
                             :disabled="disabled"
                             :group-label="t('scanCleanup.preview.comparison')"
-                            @update:model-value="emit('update:viewMode', $event as 'original' | 'cleaned')"
+                            @update:model-value="updateViewMode"
                         />
                     </AppTooltip>
                     <!-- Focus on a radio does not reach the tooltip trigger, so
@@ -1226,6 +1226,12 @@ const viewModes = computed(() => [
         attrs: { 'aria-describedby': comparisonHintId },
     },
 ]);
+
+function updateViewMode(value: string) {
+    if (value === 'original' || value === 'cleaned') {
+        emit('update:viewMode', value);
+    }
+}
 const dragOutputSnapshot = shallowRef<IRenderedScanCleanupOutput[] | null>(null);
 
 const { selectedPictureLayer, selectedZone, updateSelectedPictureLayer, zoneCount, zoneKind } = useScanCleanupZoneEditor({

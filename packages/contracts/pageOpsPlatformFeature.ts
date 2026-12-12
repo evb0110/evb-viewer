@@ -104,7 +104,7 @@ function decodePositiveIntegerArray(args: unknown[], index: number, fieldName: s
     if (value.some((item) => typeof item !== 'number' || !Number.isSafeInteger(item) || item < 1)) {
         throw new Error(`${fieldName} must contain positive safe integers`);
     }
-    return value.filter((item): item is number => typeof item === 'number');
+    return value.filter((item) => typeof item === 'number');
 }
 
 function decodePageSelection(args: unknown[], index: number, fieldName: string): TPageOpsPageSelection {
@@ -183,7 +183,7 @@ function decodeStringArray(args: unknown[], index: number, fieldName: string) {
     if (value.some((item) => typeof item !== 'string' || item.trim().length === 0)) {
         throw new Error(`${fieldName} must be an array of non-empty strings`);
     }
-    return value.filter((item): item is string => typeof item === 'string');
+    return value.filter((item) => typeof item === 'string');
 }
 
 function decodeMutationOptions(value: unknown): IPageOpsMutationOptions | undefined {

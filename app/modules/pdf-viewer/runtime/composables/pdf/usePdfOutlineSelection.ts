@@ -4,7 +4,6 @@ import { isDocumentBookmarkExpanded } from '@app/modules/document-viewer/public'
 
 export const usePdfOutlineSelection = (
     bookmarks: Ref<IBookmarkItem[]>,
-    activeItemId: Ref<string | null>,
     displayMode: Ref<TBookmarkDisplayMode>,
     expandedBookmarkIds: Ref<Set<string>>,
     activePathBookmarkIds: ComputedRef<Set<string>>,

@@ -10,7 +10,7 @@ export const useAssistantModelFavorites = createSharedComposable(() => {
             read: (raw) => {
                 try {
                     const value: unknown = JSON.parse(raw);
-                    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+                    return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : [];
                 } catch {
                     return [];
                 }

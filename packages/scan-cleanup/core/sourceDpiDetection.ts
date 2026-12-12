@@ -347,7 +347,7 @@ async function inspectSourceDpiWithPageOps(input: {
 
 export async function detectSourceDpiDetails(
     pdfPath: string,
-    log: TSourceDpiLog,
+    _log: TSourceDpiLog,
     signal?: AbortSignal,
     pages?: readonly number[],
     onProgress?: (completedPages: number, totalPages: number) => void,

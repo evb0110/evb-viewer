@@ -111,7 +111,7 @@ export function decodeSettingsRecoveryNotice(value: unknown): ISettingsRecoveryN
     };
 }
 
-export function assertSupportedSettingsSchema(raw: unknown): asserts raw is unknown {
+export function assertSupportedSettingsSchema(raw: unknown): void {
     if (!isRecord(raw)) {
         return;
     }

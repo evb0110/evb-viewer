@@ -386,10 +386,13 @@ class PdfPageSizeSnapshotOwner {
     private readonly activeReaders = new Set<AsyncGenerator<IPdfPageSizeChunk>>();
     private handles = 1;
 
-    public constructor(
-        private readonly createReader: TPdfPageSizeChunkReader,
-        private readonly readSourceIdentity: TPdfPageSizeSourceIdentityReader | undefined,
-    ) {}
+    private readonly createReader: TPdfPageSizeChunkReader;
+    private readonly readSourceIdentity: TPdfPageSizeSourceIdentityReader | undefined;
+
+    public constructor(createReader: TPdfPageSizeChunkReader, readSourceIdentity: TPdfPageSizeSourceIdentityReader | undefined) {
+        this.createReader = createReader;
+        this.readSourceIdentity = readSourceIdentity;
+    }
 
     public get current() {
         return this.snapshot;
