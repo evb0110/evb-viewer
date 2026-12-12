@@ -184,6 +184,7 @@ impl<S: ByteSource + ?Sized> TargetedLoader<'_, '_, S> {
         let root = self.resolve_object_id(root)?;
         let mut index = 0_u64;
         let mut seen = HashSet::from([id]);
+        let mut leaf = true;
         for _ in 0..PAGE_TREE_DEPTH_LIMIT {
             let Ok(parent) = node.get(b"Parent").and_then(Object::as_reference) else {
                 return Ok(None);
@@ -195,7 +196,23 @@ impl<S: ByteSource + ?Sized> TargetedLoader<'_, '_, S> {
             let children = self.ensure_resolved_object(dict.get(b"Kids")?.clone())?;
             let kids = children.as_array()?;
             let mut found = false;
-            for kid in kids {
+            // A node whose /Count equals its /Kids length holds its n-th page
+            // as its n-th child when that child is a page, as PageTreeResolver
+            // resolves page numbers through it, so the page's position among
+            // its siblings is its offset without loading them.
+            if leaf && self.load_page_tree_count(&dict)? == kids.len() as u64 {
+                if let Some(position) = kids
+                    .iter()
+                    .position(|kid| kid.as_reference().is_ok_and(|kid| kid == id))
+                {
+                    index = index.saturating_add(position as u64);
+                    if index >= u64::from(count) {
+                        return Ok(None);
+                    }
+                    found = true;
+                }
+            }
+            for kid in if found { &[][..] } else { &kids[..] } {
                 let child = kid.as_reference()?;
                 if child == id {
                     found = true;
@@ -222,6 +239,7 @@ impl<S: ByteSource + ?Sized> TargetedLoader<'_, '_, S> {
                 return Ok(Some(u32::try_from(index)?));
             }
             (id, node) = (parent, dict);
+            leaf = false;
         }
         Ok(None)
     }

@@ -538,3 +538,129 @@ fn sessions_reuse_what_earlier_requests_read() {
         "session read {session_reads} times, stateless {stateless_reads}"
     );
 }
+
+fn page_ref(runner: &FileRequestRunner<MemoryHost>, host: &MemoryHost, page: u32) -> (u64, u64) {
+    let reply = json_reply(&run(
+        runner,
+        host,
+        ReadViewerData,
+        0,
+        &[],
+        format!(r#"{{"kind":"page","pageNumber":{page}}}"#).as_bytes(),
+    ))
+    .unwrap_or_else(|| panic!("page {page} reply"));
+    (
+        reply["ref"]["num"].as_u64().unwrap(),
+        reply["ref"]["gen"].as_u64().unwrap(),
+    )
+}
+
+fn page_index(
+    runner: &FileRequestRunner<MemoryHost>,
+    host: &MemoryHost,
+    reference: (u64, u64),
+) -> Option<u64> {
+    let query = format!(
+        r#"{{"kind":"pageIndex","ref":{{"num":{},"gen":{}}}}}"#,
+        reference.0, reference.1
+    );
+    json_reply(&run(runner, host, ReadViewerData, 0, &[], query.as_bytes())).unwrap()["pageIndex"]
+        .as_u64()
+}
+
+/// A page under a flat node is found at its position without reading its
+/// preceding siblings.
+#[test]
+fn page_index_reads_a_flat_tree_by_position() {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let kids = (0..3_000)
+        .map(|_| {
+            Object::Reference(doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            }))
+        })
+        .collect::<Vec<_>>();
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => 3_000 }),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog);
+    let mut pdf = Vec::new();
+    doc.save_to(&mut pdf).unwrap();
+    let host = MemoryHost::new(pdf);
+    let runner = FileRequestRunner::new(host.clone());
+    let mut reads = Vec::new();
+    for page in [1, 2, 1_500, 2_999, 3_000] {
+        let reference = page_ref(&runner, &host, page);
+        host.reads.set(0);
+        assert_eq!(
+            page_index(&runner, &host, reference),
+            Some(u64::from(page) - 1)
+        );
+        reads.push(host.reads.get());
+    }
+    // The xref, the page, its parent and the catalog, never its preceding
+    // siblings: the last page costs what the second does.
+    assert!(reads[4] <= reads[1], "reads by page: {reads:?}");
+}
+
+/// On a tree whose /Count equals its /Kids length while one child is an
+/// empty node and another holds two pages, every page's index leads back to
+/// the same page, as page numbers resolve.
+#[test]
+fn page_index_round_trips_on_a_flat_count_ambiguity() {
+    let mut doc = Document::with_version("1.7");
+    let root = doc.new_object_id();
+    let empty = doc.new_object_id();
+    let pair = doc.new_object_id();
+    let page = |doc: &mut Document, parent: ObjectId| {
+        doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => parent,
+            "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+        })
+    };
+    let a = page(&mut doc, root);
+    let b = page(&mut doc, root);
+    let c = page(&mut doc, pair);
+    let d = page(&mut doc, pair);
+    doc.objects.insert(
+        empty,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Parent" => root, "Kids" => Vec::<Object>::new(), "Count" => 0,
+        }),
+    );
+    doc.objects.insert(
+        pair,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Parent" => root, "Kids" => vec![c.into(), d.into()], "Count" => 2,
+        }),
+    );
+    doc.objects.insert(
+        root,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![a.into(), empty.into(), b.into(), pair.into()],
+            "Count" => 4,
+        }),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
+    doc.trailer.set("Root", catalog);
+    let mut pdf = Vec::new();
+    doc.save_to(&mut pdf).unwrap();
+    let host = MemoryHost::new(pdf);
+    let runner = FileRequestRunner::new(host.clone());
+    for page in 1..=4 {
+        let reference = page_ref(&runner, &host, page);
+        let index = page_index(&runner, &host, reference).expect("indexed page");
+        assert_eq!(
+            page_ref(&runner, &host, index as u32 + 1),
+            reference,
+            "page {page}"
+        );
+    }
+}
