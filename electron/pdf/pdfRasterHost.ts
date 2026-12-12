@@ -886,19 +886,31 @@ export async function createStagedNetpbmTileWriter(options: IStagedNetpbmTileWri
                     );
                 } else {
                     const rowBytes = expectedTileWidth * channels;
-                    for (let row = 0; row < expectedTileHeight; row += 1) {
+                    // Rows have disjoint positional offsets into the same file. Keep one tile
+                    // in flight and drain its outstanding writes before cleanup or acknowledgement.
+                    const maxPendingRows = 16;
+                    for (let start = 0; start < expectedTileHeight; start += maxPendingRows) {
                         if (aborted) {
                             throw new PdfRasterHostError('sink', 'CANCELED', 'Staged Netpbm tile write aborted');
                         }
-                        const fileOffset = layout.headerBytes + ((expectedTop + row) * width + expectedLeft) * channels;
-                        await writeAllAt(
-                            activeHandle,
-                            tile.bytes,
-                            row * rowBytes,
-                            rowBytes,
-                            fileOffset,
-                            `Staged Netpbm tile ${tile.tileIndex} row ${row} write failed`,
-                        );
+                        const pending = [];
+                        for (let row = start; row < Math.min(start + maxPendingRows, expectedTileHeight); row += 1) {
+                            const fileOffset = layout.headerBytes + ((expectedTop + row) * width + expectedLeft) * channels;
+                            pending.push(
+                                writeAllAt(
+                                    activeHandle,
+                                    tile.bytes,
+                                    row * rowBytes,
+                                    rowBytes,
+                                    fileOffset,
+                                    `Staged Netpbm tile ${tile.tileIndex} row ${row} write failed`,
+                                ),
+                            );
+                        }
+                        const failure = (await Promise.allSettled(pending)).find((result) => result.status === 'rejected');
+                        if (failure) {
+                            throw failure.reason;
+                        }
                     }
                 }
                 if (aborted) {

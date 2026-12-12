@@ -1523,6 +1523,62 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
         expect(existsSync(enospcPath)).toBe(false);
     });
 
+    it.each(['cancel', 'disk full'] as const)('drains outstanding rows before closing a partial tile on %s', async (reason) => {
+        const targetPath = join(await makeTempDir(), 'partial.ppm');
+        const release = Promise.withResolvers<void>();
+        let pending = 0;
+        let closedWithPending: number | undefined;
+        let writes = 0;
+        const writer = await createStagedNetpbmTileWriter({
+            targetPath,
+            width: 128,
+            height: 64,
+            channels: 3,
+            tileCapPx: 64,
+            openFile: async (path) => {
+                await writeFile(path, new Uint8Array(0));
+                return {
+                    write: async (_buffer, offset, length, position) => {
+                        if (position === 0) {
+                            return { bytesWritten: length };
+                        }
+                        writes += 1;
+                        if (reason === 'disk full' && offset === 0) {
+                            throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
+                        }
+                        pending += 1;
+                        await release.promise;
+                        pending -= 1;
+                        return { bytesWritten: length };
+                    },
+                    stat: async () => ({ size: 0 }),
+                    close: async () => {
+                        closedWithPending = pending;
+                    },
+                };
+            },
+        });
+        const writing = writer.writeTile({
+            tileIndex: 0,
+            left: 0,
+            top: 0,
+            tileWidth: 64,
+            tileHeight: 64,
+            bytes: new Uint8Array(64 * 64 * 3),
+        });
+        const rejected = expect(writing).rejects.toMatchObject({ code: reason === 'cancel' ? 'CANCELED' : 'SCRATCH_BUDGET_EXCEEDED' });
+        const cleanup = reason === 'cancel' ? writer.abortAndCleanup() : undefined;
+        const initialWrites = writes;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        release.resolve();
+        await Promise.all([rejected, cleanup]);
+        expect(initialWrites).toBeGreaterThan(1);
+        expect(initialWrites).toBeLessThan(64);
+        expect(writes).toBe(initialWrites);
+        expect(closedWithPending).toBe(0);
+        expect(existsSync(targetPath)).toBe(false);
+    });
+
     it('enforces strict 1-tile ACK backpressure, cleans up partial staged file on mid-stream cancellation, and handles renderer crash', async () => {
         mockState.appReady = true;
         const fixtures = await makeMockHostFixtures();
