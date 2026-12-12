@@ -279,7 +279,8 @@ fn fill_bit_span(row: &mut [u8], start: usize, end: usize) {
 
 /// Sets the bits of the black runs that `changes` describe. Changes
 /// alternate between turning the row black and white, starting white.
-fn fill_black_runs(row: &mut [u8], changes: &[u32], width: u32) {
+/// The destination must have room for `width` bits and be zero-initialized.
+pub fn fill_black_runs(row: &mut [u8], changes: &[u32], width: u32) {
     let width_usize = width as usize;
     for run in changes.chunks(2) {
         let start = (run[0] as usize).min(width_usize);

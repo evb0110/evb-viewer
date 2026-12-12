@@ -11,6 +11,8 @@ use super::*;
 
 #[path = "viewer_jpx.rs"]
 mod jpx;
+#[path = "viewer_packed_scan.rs"]
+mod packed_scan;
 #[cfg(test)]
 #[path = "viewer_slice_tests.rs"]
 mod tests;
@@ -441,6 +443,14 @@ pub(super) fn read_selected_page_slice<S: crate::ByteSource>(
     slice_doc.trailer = dictionary! {
         "Root" => SLICE_CATALOG_ID,
     };
+
+    packed_scan::tile_oversized_bilevel_scan(
+        &source,
+        &mut slice_doc,
+        SLICE_PAGE_ID,
+        &mut output_streams,
+        max_bytes,
+    )?;
 
     options.apply_edits(&mut slice_doc, SLICE_PAGE_ID, max_bytes)?;
 

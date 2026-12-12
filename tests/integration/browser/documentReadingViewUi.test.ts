@@ -55,17 +55,18 @@ describe('browser document lifecycle UI', () => {
                 color,
             );
         }
-        // Each 1 bit repeats the white Group 4 reference line, inverted to black.
+        // One white Group 4 row per bit. At 120 MP this requires a tiled scan.
+        // BlackIs1 makes white samples zero in DeviceGray.
         addScan(
-            pdf.context.stream(new Uint8Array(1250).fill(255), {
+            pdf.context.stream(new Uint8Array(1500).fill(255), {
                 Type: 'XObject',
                 Subtype: 'Image',
-                Width: 8000,
-                Height: 10000,
+                Width: 10000,
+                Height: 12000,
                 ColorSpace: 'DeviceGray',
                 BitsPerComponent: 1,
                 Filter: 'CCITTFaxDecode',
-                DecodeParms: {K: -1, Columns: 8000, BlackIs1: true, EndOfBlock: false},
+                DecodeParms: {K: -1, Columns: 10000, BlackIs1: true, EndOfBlock: false},
             }),
             [0, 0, 0],
         );
