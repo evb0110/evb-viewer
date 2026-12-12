@@ -14,6 +14,21 @@ function integer(raw: string | undefined, fallback: number, minimum: number, max
     return parsed;
 }
 
+const FILE_LOG_DIR_ARG_PREFIX = '--evb-file-log-dir=';
+
+function readCliOption(prefix: string): string | undefined {
+    for (let index = process.argv.length - 1; index >= 0; index -= 1) {
+        const arg = process.argv[index];
+        if (typeof arg === 'string' && arg.startsWith(prefix)) {
+            const value = arg.slice(prefix.length).trim();
+            if (value.length > 0) {
+                return value;
+            }
+        }
+    }
+    return undefined;
+}
+
 function boolean(raw: string | undefined, fallback = false) {
     return raw === undefined || raw === '' ? fallback : raw === '1';
 }
@@ -63,8 +78,9 @@ export const runtimeConfig = {
         return boolean(process.env.EVB_BUILT_RENDERER);
     },
     get fileLogDir() {
-        // unset; use the per-user Electron logs directory
-        return process.env.EVB_FILE_LOG_DIR?.trim();
+        // unset; use the per-user Electron logs directory. Honor --evb-file-log-dir=<path>
+        // as a CLI fallback because macOS LaunchServices App Translocation strips --env.
+        return process.env.EVB_FILE_LOG_DIR?.trim() || readCliOption(FILE_LOG_DIR_ARG_PREFIX);
     },
     get logStdout() {
         // disabled; enable NDJSON mirroring only when requested by the launcher

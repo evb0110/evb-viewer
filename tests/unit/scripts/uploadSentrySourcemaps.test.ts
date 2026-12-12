@@ -7,7 +7,12 @@ import path from 'node:path';
 import {promisify} from 'node:util';
 import {describe, expect, it} from 'vitest';
 
-import {findSourceMapsOutsideBuildAssets, resolveSourcemapTargets} from '@scripts/upload-sentry-sourcemaps.mjs';
+import {
+    findSourceMapsOutsideBuildAssets,
+    parseSourcemapCliOptions,
+    resolveSourcemapTargets,
+    stageSourceMapsForDeferredUpload,
+} from '@scripts/upload-sentry-sourcemaps.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -81,6 +86,58 @@ describe('Sentry source map uploads', () => {
             ).toBe(loaderSha256);
         } finally {
             await rm(projectRoot, {recursive: true, force: true});
+        }
+    });
+
+    it('parses inject-only, upload-only, stage-dir, and deferred renderer env options', () => {
+        expect(parseSourcemapCliOptions(['--inject-only', 'dist-electron'], {})).toEqual({
+            directories: ['dist-electron'],
+            mode: 'inject-only',
+            stageDir: null,
+            urlPrefixOverride: null,
+        });
+        expect(parseSourcemapCliOptions(['--upload-only', '--url-prefix', '~/_nuxt', '.tmp/maps'], {})).toEqual({
+            directories: ['.tmp/maps'],
+            mode: 'upload-only',
+            stageDir: null,
+            urlPrefixOverride: '~/_nuxt',
+        });
+        expect(parseSourcemapCliOptions([], {EVB_SENTRY_SOURCEMAPS_STAGE_DIR: '.tmp/sentry-renderer-maps'})).toEqual({
+            directories: [],
+            mode: 'inject-only',
+            stageDir: '.tmp/sentry-renderer-maps',
+            urlPrefixOverride: null,
+        });
+        expect(() => parseSourcemapCliOptions(['--inject-only', '--upload-only', 'dist-electron'], {})).toThrow(
+            /Cannot combine --inject-only and --upload-only/u,
+        );
+        expect(() => parseSourcemapCliOptions(['--upload-only', '--stage-dir', '.tmp/maps', 'dist-electron'], {})).toThrow(
+            /Cannot combine --upload-only and --stage-dir/u,
+        );
+    });
+
+    it('stages injected bundles and maps into stageDir and removes maps from public output', async () => {
+        const scratch = await mkdtemp(path.join(tmpdir(), 'evb-sentry-stage-'));
+        const sourceDir = path.join(scratch, '_nuxt');
+        const stageDir = path.join(scratch, 'staged-maps');
+        try {
+            await mkdir(path.join(sourceDir, 'workers'), {recursive: true});
+            await writeFile(path.join(sourceDir, 'entry.js'), 'console.log(1);\n//# debugId=abc\n');
+            await writeFile(path.join(sourceDir, 'entry.js.map'), '{"version":3}');
+            await writeFile(path.join(sourceDir, 'workers', 'ocr.mjs'), 'export const ok = true;\n');
+            await writeFile(path.join(sourceDir, 'workers', 'ocr.mjs.map'), '{"version":3}');
+            await writeFile(path.join(sourceDir, 'styles.css'), 'body{}');
+
+            stageSourceMapsForDeferredUpload([sourceDir], stageDir);
+
+            expect(await readFile(path.join(stageDir, 'entry.js'), 'utf8')).toContain('debugId=abc');
+            expect(await readFile(path.join(stageDir, 'entry.js.map'), 'utf8')).toBe('{"version":3}');
+            expect(await readFile(path.join(stageDir, 'workers', 'ocr.mjs.map'), 'utf8')).toBe('{"version":3}');
+            expect(await readFile(path.join(sourceDir, 'entry.js'), 'utf8')).toContain('debugId=abc');
+            await expect(readFile(path.join(sourceDir, 'entry.js.map'), 'utf8')).rejects.toThrow();
+            await expect(readFile(path.join(sourceDir, 'workers', 'ocr.mjs.map'), 'utf8')).rejects.toThrow();
+        } finally {
+            await rm(scratch, {recursive: true, force: true});
         }
     });
 });

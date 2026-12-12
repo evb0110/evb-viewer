@@ -1,7 +1,17 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import type {IpcMainEvent} from 'electron';
 import {CORE_IPC_EVENT_CHANNELS, CORE_IPC_SEND_CHANNELS} from '@electron/platform-ipc/coreContract';
-import {attachNativeWindowCloseHandshake} from '@electron/window/windowCloseHandshake';
+import {
+    attachNativeWindowCloseHandshake,
+    AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV,
+    NATIVE_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS,
+    resolveNativeWindowCloseHandshakeTimeoutMs,
+} from '@electron/window/windowCloseHandshake';
+import {
+    AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY,
+    resolveStartupOpenVisualReadyTimeoutMs,
+    STARTUP_OPEN_VISUAL_READY_TIMEOUT_MS,
+} from '@app/modules/workspace-shell/composables/useWorkspaceStartupReadiness';
 import {createRawIpcRegistrationAudit} from '@electron/platform-ipc/rawIpcRegistration';
 
 const resources = vi.hoisted(() => ({
@@ -379,5 +389,29 @@ describe('native window close handshake', () => {
 
         expect(closeEvent.preventDefault).not.toHaveBeenCalled();
         expect(harness.webContents.send).not.toHaveBeenCalled();
+    });
+
+    it('pins production close-handshake and startup-readiness defaults and scopes overrides to automation sessions', () => {
+        expect(NATIVE_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS).toBe(10_000);
+        expect(resolveNativeWindowCloseHandshakeTimeoutMs(undefined, {}, false)).toBe(10_000);
+        expect(
+            resolveNativeWindowCloseHandshakeTimeoutMs(undefined, {[AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV]: '1500'}, false),
+        ).toBe(10_000);
+        expect(resolveNativeWindowCloseHandshakeTimeoutMs(undefined, {[AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV]: '1500'}, true)).toBe(
+            1_500,
+        );
+        expect(resolveNativeWindowCloseHandshakeTimeoutMs(undefined, {[AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV]: '50'}, true)).toBe(
+            10_000,
+        );
+        expect(
+            resolveNativeWindowCloseHandshakeTimeoutMs(undefined, {[AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV]: '99999'}, true),
+        ).toBe(10_000);
+        expect(resolveNativeWindowCloseHandshakeTimeoutMs(250, {[AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV]: '1500'}, true)).toBe(250);
+
+        expect(STARTUP_OPEN_VISUAL_READY_TIMEOUT_MS).toBe(15_000);
+        expect(resolveStartupOpenVisualReadyTimeoutMs({[AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY]: 1_000}, false)).toBe(15_000);
+        expect(resolveStartupOpenVisualReadyTimeoutMs({[AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY]: 1_000}, true)).toBe(1_000);
+        expect(resolveStartupOpenVisualReadyTimeoutMs({[AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY]: 50}, true)).toBe(15_000);
+        expect(resolveStartupOpenVisualReadyTimeoutMs({[AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY]: 99_999}, true)).toBe(15_000);
     });
 });

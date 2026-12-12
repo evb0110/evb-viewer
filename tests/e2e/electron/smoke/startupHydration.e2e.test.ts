@@ -13,9 +13,10 @@ import {createNewWorkspaceTab} from '@tests/e2e/electron/helpers/workspaceTabs';
 import {activateMenuItemAsUser, clickAsUser} from '@tests/e2e/electron/helpers/userInput';
 
 const HYDRATION_CONSOLE_QUIET_WINDOW_MS = 1_500;
+const STARTUP_PASSWORD_HOLD_MS = 2_000;
 
 describe('Electron E2E - startup external-open ownership', () => {
-    it('opens one encrypted startup document after a password wait longer than 30 seconds', async () => {
+    it('opens one encrypted startup document after holding the password prompt open', async () => {
         const directory = mkdtempSync(join(tmpdir(), 'evb-startup-claim-evidence-'));
         const requested = join(directory, 'encrypted-startup.pdf');
         writeFileSync(
@@ -33,11 +34,13 @@ describe('Electron E2E - startup external-open ownership', () => {
             await page.waitForSelector(passwordInput, {visible: true});
             await page.screenshot({path: join(directory, 'password-prompt.png')});
             const holdStartedAt = Date.now();
-            // Bounded harness hold reproduces a person leaving the real prompt open.
-            await delay(31_000);
+            // Hold the real password prompt open past startup settlement without
+            // sleeping for the full legacy 30 s budget (ownership no longer has
+            // a deadline in runInitSequence.ts; readiness default is unit-pinned).
+            await delay(STARTUP_PASSWORD_HOLD_MS);
             const heldForMs = Date.now() - holdStartedAt;
             await page.screenshot({path: join(directory, 'held-password-prompt.png')});
-            expect(heldForMs).toBeGreaterThan(30_000);
+            expect(heldForMs).toBeGreaterThanOrEqual(STARTUP_PASSWORD_HOLD_MS - 50);
             expect(
                 await page.evaluate(() => Boolean(document.getElementById('evb-startup-overlay'))),
                 'the startup loading overlay must not cover the password prompt',

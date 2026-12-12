@@ -4,7 +4,7 @@ import {readFileSync, readdirSync} from 'node:fs';
 import path from 'node:path';
 import {assertPublishUpdaterMetadataPolicy, assertPublishUpdaterMetadataReferences, assertUpdaterMetadataVersion} from './policy.mjs';
 import {assertMacUpdaterMetadataHashes} from './notarize-macos-dmgs.mjs';
-import {assertUpdaterArtifactIntegrity} from './assert-updater-artifact-integrity.mjs';
+import {assertUpdaterArtifactIntegrity, createCachedArtifactInfoReader} from './assert-updater-artifact-integrity.mjs';
 
 const artifactsDir = path.resolve(process.argv[2] ?? 'artifacts');
 const version = process.argv[3] ?? JSON.parse(readFileSync('package.json', 'utf8')).version;
@@ -31,15 +31,18 @@ assertPublishUpdaterMetadataPolicy(files, {EVB_RELEASE_HAS_MAC_SIGNING: String(s
 const readMetadata = (name) => readFileSync(path.join(artifactsDir, name), 'utf8');
 assertPublishUpdaterMetadataReferences(files, readMetadata);
 assertUpdaterMetadataVersion(files, readMetadata, version);
+const readArtifactInfo = createCachedArtifactInfoReader(artifactsDir);
 assertUpdaterArtifactIntegrity({
     artifactNames: files,
     artifactsDir,
+    readArtifactInfo,
     readMetadataText: readMetadata,
 });
 if (signedMac) {
     assertMacUpdaterMetadataHashes({
         artifactNames: files,
         artifactsDir,
+        readArtifactInfo,
         readMetadataText: readMetadata,
     });
 }

@@ -1,5 +1,5 @@
 import {execFile} from 'node:child_process';
-import {readFile, writeFile} from 'node:fs/promises';
+import {readFile, unlink, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {promisify} from 'node:util';
 import {decode} from 'fast-png';
@@ -18,38 +18,43 @@ export const printPages = [
 ] as const;
 
 export async function createLargePrintDjvu(dir: string) {
-    const djvuPages: string[] = [];
-    for (const [index, {width, height, rgb}] of printPages.entries()) {
-        const input = join(dir, 'page.ppm');
-        const output = join(dir, `sheet-${index + 1}.djvu`);
-        const header = Buffer.from(`P6\n${width} ${height}\n255\n`);
-        const ppm = Buffer.allocUnsafe(header.length + width * height * 3);
-        header.copy(ppm);
-        let random = index + 1;
-        let offset = header.length;
-        // Seeded texture provides real encoded PDF image data. The center swatch
-        // identifies the page independently of the texture and both PDF renderers.
-        for (let y = 0; y < height; y += 1) {
-            for (let x = 0; x < width; x += 1) {
-                random ^= random << 13;
-                random ^= random >>> 17;
-                random ^= random << 5;
-                if (Math.abs(x - width / 2) < width / 8 && Math.abs(y - height / 2) < height / 8) {
-                    ppm[offset++] = rgb[0];
-                    ppm[offset++] = rgb[1];
-                    ppm[offset++] = rgb[2];
-                } else {
-                    const gray = random & 255;
-                    ppm[offset++] = gray;
-                    ppm[offset++] = gray;
-                    ppm[offset++] = gray;
+    const djvuPages = await Promise.all(
+        printPages.map(async ({width, height, rgb}, index) => {
+            const input = join(dir, `page-${index + 1}.ppm`);
+            const output = join(dir, `sheet-${index + 1}.djvu`);
+            const header = Buffer.from(`P6\n${width} ${height}\n255\n`);
+            const ppm = Buffer.allocUnsafe(header.length + width * height * 3);
+            header.copy(ppm);
+            let random = index + 1;
+            let offset = header.length;
+            // Seeded texture provides real encoded PDF image data. The center swatch
+            // identifies the page independently of the texture and both PDF renderers.
+            for (let y = 0; y < height; y += 1) {
+                for (let x = 0; x < width; x += 1) {
+                    random ^= random << 13;
+                    random ^= random >>> 17;
+                    random ^= random << 5;
+                    if (Math.abs(x - width / 2) < width / 8 && Math.abs(y - height / 2) < height / 8) {
+                        ppm[offset++] = rgb[0];
+                        ppm[offset++] = rgb[1];
+                        ppm[offset++] = rgb[2];
+                    } else {
+                        const gray = random & 255;
+                        ppm[offset++] = gray;
+                        ppm[offset++] = gray;
+                        ppm[offset++] = gray;
+                    }
                 }
             }
-        }
-        await writeFile(input, ppm);
-        await run('c44', ['-dpi', String(sourceDpi), '-slice', '140', '-crcbfull', input, output]);
-        djvuPages.push(output);
-    }
+            await writeFile(input, ppm);
+            try {
+                await run('c44', ['-dpi', String(sourceDpi), '-slice', '140', '-crcbfull', input, output]);
+            } finally {
+                await unlink(input).catch(() => {});
+            }
+            return output;
+        }),
+    );
     const djvu = join(dir, 'opfs-print.djvu');
     await run('djvm', ['-create', djvu, ...djvuPages]);
     return djvu;

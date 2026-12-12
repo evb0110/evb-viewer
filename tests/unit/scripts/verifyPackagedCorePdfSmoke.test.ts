@@ -1,6 +1,12 @@
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
+import {PACKAGED_STARTUP_READY_MARKER} from '@contracts/packagedStartupReadyMarker';
 import {assertNoPackagedRendererFailures, assertNoRetiredNativeToolRequests} from '@scripts/release/assertNoPackagedRendererFailures';
-import {assertNoPackagedTextProbeFailures, PackagedSmokePhaseTracker} from '@scripts/release/verifyPackagedCorePdfSmoke';
+import {
+    assertPackagedStartupReadyMarker,
+    assertNoPackagedTextProbeFailures,
+    PackagedSmokePhaseTracker,
+    quitAppGracefully,
+} from '@scripts/release/verifyPackagedCorePdfSmoke';
 
 describe('packaged core PDF smoke renderer failure policy', () => {
     it('fails the packaged smoke for console and page errors', () => {
@@ -68,6 +74,41 @@ describe('packaged core PDF smoke renderer failure policy', () => {
         ];
         for (const line of failureLines) {
             expect(() => assertNoPackagedTextProbeFailures([line]), line).toThrow(/text-probe or WASM failures/u);
+        }
+    });
+
+    it('requires PACKAGED_STARTUP_READY_MARKER in the packaged main app log', () => {
+        expect(() =>
+            assertPackagedStartupReadyMarker(
+                `{"msg":"[startup] ${PACKAGED_STARTUP_READY_MARKER} Main renderer signaled ready (windowId=1)"}\n`,
+                '/tmp/app.ndjson',
+            ),
+        ).not.toThrow();
+        expect(() => assertPackagedStartupReadyMarker('{"msg":"other"}\n', '/tmp/app.ndjson')).toThrow(
+            `Packaged smoke did not record ${PACKAGED_STARTUP_READY_MARKER} in /tmp/app.ndjson`,
+        );
+    });
+
+    it('aborts the shutdown timeout immediately when quit finishes or the packaged process exits', async () => {
+        vi.useFakeTimers();
+        try {
+            const quickPage = {
+                evaluate: vi.fn(async () => undefined),
+            };
+            await quitAppGracefully(quickPage);
+            expect(quickPage.evaluate).toHaveBeenCalledTimes(1);
+            // No dangling 8s timer left pending after graceful quit completes.
+            expect(vi.getTimerCount()).toBe(0);
+
+            // If page.evaluate never resolves because the process already exited,
+            // racing owned.exited still returns immediately and cancels the timer.
+            const hungPage = {
+                evaluate: vi.fn(() => new Promise<void>(() => {})),
+            };
+            await quitAppGracefully(hungPage, Promise.resolve(0));
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            vi.useRealTimers();
         }
     });
 });

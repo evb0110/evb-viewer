@@ -7,11 +7,38 @@ import {shouldResetRendererReadyOnNavigation} from '@electron/bootstrap/renderer
 import type {ILogger} from '@electron/utils/createLogger';
 import type {IRawIpcRegistrationAudit} from '@electron/platform-ipc/rawIpcRegistration';
 import {onWindowClosed} from '@electron/window/onWindowClosed';
+import {runtimeConfig} from '@electron/runtimeConfig';
 
 // Bounds only how long the renderer may take to acknowledge a request. Once
 // acknowledged, the person's choice and its save take as long as they take;
 // renderer death or replacement settles the request instead.
 export const NATIVE_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS = 10_000;
+export const AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV = 'EVB_AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS';
+const MIN_AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS = 100;
+
+export function resolveNativeWindowCloseHandshakeTimeoutMs(
+    explicitTimeoutMs?: number,
+    env: NodeJS.ProcessEnv = process.env,
+    isAutomationSession = runtimeConfig.automationRendererHooksEnabled,
+): number {
+    if (explicitTimeoutMs !== undefined) {
+        return explicitTimeoutMs;
+    }
+    if (isAutomationSession) {
+        const raw = env[AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV]?.trim();
+        if (raw && /^\d+$/u.test(raw)) {
+            const parsed = Number.parseInt(raw, 10);
+            if (
+                Number.isSafeInteger(parsed) &&
+                parsed >= MIN_AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS &&
+                parsed <= NATIVE_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS
+            ) {
+                return parsed;
+            }
+        }
+    }
+    return NATIVE_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS;
+}
 
 interface IWindowCloseHandshakeOptions {
     createRequestId?: () => string;
@@ -29,7 +56,7 @@ interface IWindowCloseEvent {
 }
 
 export function attachNativeWindowCloseHandshake(window: BrowserWindow, options: IWindowCloseHandshakeOptions) {
-    const timeoutMs = options.timeoutMs ?? NATIVE_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS;
+    const timeoutMs = resolveNativeWindowCloseHandshakeTimeoutMs(options.timeoutMs);
     const createRequestId = options.createRequestId ?? randomUUID;
     const windowId = window.id;
     const registrationScope = `window:${windowId}`;

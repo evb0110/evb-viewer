@@ -12,10 +12,49 @@ import {
     expandBrowserIntegrationShardMatrix,
     LANDING_BROWSER_ENTRY_TEST,
     listBrowserSpecs,
+    planBrowserIntegrationShards,
 } from '../lib/browser-integration-shards.mjs';
 import {expandUnitAppShardMatrix} from '../lib/unit-app-shards.mjs';
 
 export {expandBrowserIntegrationShardMatrix, expandUnitAppShardMatrix};
+
+/**
+ * @typedef {{
+ *   id: string,
+ *   mode: 'esbuild' | 'nuxt',
+ *   shard: number,
+ *   shardCount: number,
+ *   maxWorkers: number,
+ *   needsAppServer: boolean,
+ *   needsTessdata: boolean,
+ *   needsDjvu: boolean,
+ * }} IBrowserIntegrationMatrixShard
+ */
+
+/**
+ * Expands the split Browser Integration shard matrices (lean esbuild shard
+ * running without Nuxt/strict_build + prebuilt-Nitro UI shards).
+ * @param {readonly string[]} browserSpecs
+ * @returns {{esbuild: IBrowserIntegrationMatrixShard[], nuxt: IBrowserIntegrationMatrixShard[]}}
+ */
+export function expandSplitBrowserIntegrationShards(browserSpecs) {
+    const planned = planBrowserIntegrationShards(browserSpecs).map(
+        ({id, mode, shard, shardCount, maxWorkers, needsAppServer, needsTessdata, needsDjvu}) => ({
+            id,
+            mode,
+            shard,
+            shardCount,
+            maxWorkers,
+            needsAppServer,
+            needsTessdata,
+            needsDjvu,
+        }),
+    );
+    return {
+        esbuild: planned.filter((entry) => entry.mode === 'esbuild'),
+        nuxt: planned.filter((entry) => entry.mode === 'nuxt'),
+    };
+}
 
 const diffNameOnlyArguments = ['--no-renames', '--name-only', '--diff-filter=ACDMRT', '-z'];
 
@@ -98,6 +137,46 @@ const PRODUCT_PATTERNS = Object.freeze([
     'tests/setup*.ts',
     'scripts/evb-mcp-proxy.mjs',
     'scripts/evb-pi-mcp-extension.mjs',
+]);
+
+// Browser integration specs that directly or transitively import `@electron/*`.
+// Verified by changedAreaClassifier.test.ts against actual static and dynamic imports.
+export const ELECTRON_IMPORTING_BROWSER_SPECS = Object.freeze([
+    'tests/integration/browser/browserAnnotationSaveAcceptance.test.ts',
+    'tests/integration/browser/browserScanCleanupLosslessAcceptance.test.ts',
+    'tests/integration/browser/browserScanCleanupUi.test.ts',
+    'tests/integration/browser/browserSearchCanonicalParityUi.test.ts',
+    'tests/integration/browser/documentOptimizeSaveUi.test.ts',
+]);
+
+export const SCAN_CLEANUP_BROWSER_SPECS = Object.freeze([
+    'tests/integration/browser/browserScanCleanupLosslessAcceptance.test.ts',
+    'tests/integration/browser/browserScanCleanupMrcAcceptance.test.ts',
+    'tests/integration/browser/browserScanCleanupUi.test.ts',
+]);
+
+// Files in packages/scan-cleanup/ transitively imported outside scan-cleanup
+// (by DjVu, OCR, electron/pdf, or printHandoff). All other files under
+// packages/scan-cleanup/** are scan-cleanup-only. Verified by import-graph test.
+export const SHARED_SCAN_CLEANUP_PACKAGE_FILES = new Set([
+    'packages/scan-cleanup/core/createArrayBackedPdfPageSizeStore.ts',
+    'packages/scan-cleanup/core/errors.ts',
+    'packages/scan-cleanup/core/pageBatches.ts',
+    'packages/scan-cleanup/core/pageScope.ts',
+    'packages/scan-cleanup/core/pdfMrcLayerSelection.ts',
+    'packages/scan-cleanup/core/pdfPageSizes.ts',
+    'packages/scan-cleanup/core/policy/assembleNativeScanCleanupManifest.ts',
+    'packages/scan-cleanup/core/policy/effectiveOptions.ts',
+    'packages/scan-cleanup/core/policy/scanCleanupManifestPagePolicy.ts',
+    'packages/scan-cleanup/core/policy/scanCleanupPagePolicy.ts',
+    'packages/scan-cleanup/core/policy/scanCleanupPaperCohort.ts',
+    'packages/scan-cleanup/core/policy/scanCleanupRasterPolicy.ts',
+    'packages/scan-cleanup/core/rasterLayerDimensions.ts',
+    'packages/scan-cleanup/core/resolveRasterHandoff.ts',
+    'packages/scan-cleanup/core/sourceDpiDetection.ts',
+    'packages/scan-cleanup/core/sourceRasterFacts.ts',
+    'packages/scan-cleanup/core/streamingRasterHandoff.ts',
+    'packages/scan-cleanup/core/types.ts',
 ]);
 
 // Electron modules transitively imported by app/, landing/, or tests/integration/browser/.
@@ -194,6 +273,7 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
     '.github/workflows/cache-cleanup.yml',
     '.github/workflows/process-safety-platform.yml',
     'scripts/release/**',
+    'scripts/run-all-gates.mjs',
     'scripts/ci/ci-health.mjs',
     'scripts/ci/eval-history.mjs',
     'scripts/test-ocr-quality-corpus.mjs',
@@ -220,6 +300,26 @@ const SCOPED_SCRIPT_UNIT_ONLY_PATTERNS = Object.freeze([
 
 const DESKTOP_WASM_MANIFEST = 'scripts/desktopWasmManifest.mjs';
 
+// Release scripts that validate or configure packaged app contents.
+// Editing them triggers strict_build + native_pdf_integration (with packaged_smoke),
+// without dragging in 41 unrelated browser specs or all Electron E2E lanes.
+const RELEASE_PACKAGING_VALIDATOR_PATTERNS = Object.freeze([
+    'scripts/release/generated-release-targets.cjs',
+    'scripts/release/assert-linux-glibc-baseline.mjs',
+    'scripts/release/assert-packaged-*',
+    'scripts/release/assertNoPackagedRendererFailures.ts',
+    'scripts/release/build-provenance.mjs',
+    'scripts/release/build-receipt.mjs',
+    'scripts/release/native-tool-smoke-policy.mjs',
+    'scripts/release/packaged-native-root-set.sh',
+    'scripts/release/preparePackagedAutomationLaunch.ts',
+    'scripts/release/printPackagedStartupReadyMarker.ts',
+    'scripts/release/runPackaged*.ts',
+    'scripts/release/verifyPackaged*.ts',
+    'scripts/release/waitForPackagedCdpEndpoint.ts',
+    'scripts/release/windows-pe-dependencies.mjs',
+]);
+
 const BUILD_AND_PACKAGING_PATTERNS = Object.freeze([
     'electron-builder.yml',
     'electron/pdf/**',
@@ -228,7 +328,6 @@ const BUILD_AND_PACKAGING_PATTERNS = Object.freeze([
     'app/platform/pdf-raster/**',
     'app/platform/browser-api/rangePdf.worker.ts',
     'packages/electron-worker-bundles/**',
-    'scripts/release/**',
     'scripts/run-build-strict.mjs',
     'scripts/build-electron.mjs',
     'scripts/check-build-warnings.mjs',
@@ -328,12 +427,12 @@ const PRESENTATION_LEAVES = new Map([
 ]);
 
 /** @typedef {{runId: string, attempt: string, wasmAttempt: string, commit: string}} IReusedBaseline */
-/** @typedef {{shard: string, cache_key: string, save_cache: boolean, crates: string[], exclude: string[], targets: 'all' | 'lib-bins' | 'suite', clippy: boolean, workspace_checks: boolean, needs_pdf_tools: boolean}} IRustShard */
+/** @typedef {{shard: string, cache_key: string, save_cache: boolean, crates: string[], exclude: string[], targets: 'all' | 'lib' | 'lib-bins' | 'suite' | 'suite-bins', clippy: boolean, workspace_checks: boolean, needs_pdf_tools: boolean}} IRustShard */
 /** @typedef {{rustShards: IRustShard[], catastrophe: boolean}} IProvedRust */
 /** @typedef {{rust_crates: string[], rust_catastrophe: boolean}} IRustTestSelection */
 /** @typedef {{file: string | null, pattern: string, selected: string}} IFallbackReason */
-/** @typedef {IRustTestSelection & {browser_specs: string[], docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, rust_proved_shards: string[], rust_shards: IRustShard[], selected: string[], verifiedTree: boolean}} IChangedAreaSelection */
-/** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean}} IClassifyOptions */
+/** @typedef {IRustTestSelection & {browser_specs: string[], docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, rust_proved_shards: string[], rust_shards: IRustShard[], selected: string[], verifiedTree: boolean, wasmCacheHit: boolean}} IChangedAreaSelection */
+/** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean, wasmCacheHit?: boolean}} IClassifyOptions */
 /** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], needs_wasm: boolean, needs_rust: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, fallback_reasons: IFallbackReason[], commands: string[]}} ILocalPrelandPlan */
 
 /** @param {string} filePath @returns {string} */
@@ -404,25 +503,46 @@ function finalizeSelectedJobs(jobs) {
 
 /** @param {IReusedBaseline | null | undefined} value @returns {value is IReusedBaseline} */
 function isValidReusedBaseline(value) {
+    if (!value) {
+        return false;
+    }
+    const validWasmAttempt =
+        value.wasmAttempt === '' ||
+        (REUSE_POSITIVE_INT_PATTERN.test(value.wasmAttempt) && Number(value.wasmAttempt) <= Number(value.attempt));
     return Boolean(
-        value &&
         REUSE_POSITIVE_INT_PATTERN.test(value.runId) &&
         REUSE_POSITIVE_INT_PATTERN.test(value.attempt) &&
-        REUSE_POSITIVE_INT_PATTERN.test(value.wasmAttempt) &&
-        Number(value.wasmAttempt) <= Number(value.attempt) &&
+        validWasmAttempt &&
         REUSE_SHA_PATTERN.test(value.commit),
     );
 }
 
-/** @param {IChangedAreaSelection} selection @param {IReusedBaseline | null} reusedBaseline @returns {IChangedAreaSelection} */
-function applyReusedBaseline(selection, reusedBaseline) {
-    if (!reusedBaseline) {
-        return selection;
+/** @param {IChangedAreaSelection} selection @param {IReusedBaseline | null} reusedBaseline @param {string} event @param {boolean} wasmCacheHit @returns {IChangedAreaSelection} */
+function applyBaselineAndWasmCache(selection, reusedBaseline, event, wasmCacheHit) {
+    let selected = selection.selected;
+    if (reusedBaseline) {
+        const skippedJobs = reusedBaseline.wasmAttempt !== '' ? REUSABLE_BASELINE_JOBS : ['lint', 'typecheck', 'unit_app', 'unit'];
+        selected = selected.filter((job) => !skippedJobs.includes(job));
+    }
+    const bypassBuildWasm =
+        event === 'pull_request' &&
+        wasmCacheHit === true &&
+        selected.includes('build_wasm') &&
+        !selected.includes('windows_atomic_pdf_replacement');
+    if (bypassBuildWasm) {
+        selected = selected.filter((job) => job !== 'build_wasm');
     }
     return {
         ...selection,
         reusedBaseline,
-        selected: selection.selected.filter((job) => !REUSABLE_BASELINE_JOBS.includes(job)),
+        selected,
+        wasmCacheHit:
+            bypassBuildWasm ||
+            (Boolean(reusedBaseline) &&
+                reusedBaseline?.wasmAttempt === '' &&
+                event === 'pull_request' &&
+                wasmCacheHit === true &&
+                !selected.includes('build_wasm')),
     };
 }
 
@@ -432,7 +552,7 @@ function isUniqueSubset(values, allowed) {
 }
 
 const DEDICATED_RUST_SHARD_CRATES = Object.freeze(['evb-scan-cleanup', 'evb-pdf-page-ops']);
-const RUST_SHARD_TARGETS = new Set(['all', 'lib-bins', 'suite']);
+const RUST_SHARD_TARGETS = new Set(['all', 'lib', 'lib-bins', 'suite', 'suite-bins']);
 const VERIFIED_TREE_ALLOWED_JOBS = new Set(['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe']);
 
 /** @param {unknown} value */
@@ -527,22 +647,22 @@ export function expandRustShardMatrix(rustSelected, rustCrates = []) {
             {
                 shard: 'scan-cleanup-lib',
                 cache_key: 'scan-cleanup',
-                save_cache: true,
+                save_cache: false,
                 crates: ['evb-scan-cleanup'],
                 exclude: [],
-                targets: 'lib-bins',
-                clippy: true,
+                targets: 'lib',
+                clippy: false,
                 workspace_checks: false,
                 needs_pdf_tools: false,
             },
             {
                 shard: 'scan-cleanup-suite',
                 cache_key: 'scan-cleanup',
-                save_cache: false,
+                save_cache: true,
                 crates: ['evb-scan-cleanup'],
                 exclude: [],
-                targets: 'suite',
-                clippy: false,
+                targets: 'suite-bins',
+                clippy: true,
                 workspace_checks: false,
                 needs_pdf_tools: false,
             },
@@ -608,8 +728,18 @@ function validateRequiredMatrices(
     browserShards = undefined,
     rustProvedShards = [],
     verifiedTree = false,
+    browserEsbuildShards = undefined,
+    browserNuxtShards = undefined,
 ) {
-    const laneNames = Array.isArray(lanes) ? [...new Set(lanes.map((entry) => entry?.lane))] : [];
+    const laneNames = Array.isArray(lanes)
+        ? [
+              ...new Set(
+                  lanes.flatMap((entry) =>
+                      Array.isArray(entry?.lanes) ? entry.lanes : typeof entry?.lane === 'string' ? [entry.lane] : [],
+                  ),
+              ),
+          ].sort()
+        : [];
     if (
         !isUniqueSubset(
             laneNames,
@@ -629,6 +759,12 @@ function validateRequiredMatrices(
     }
     if (browserShards !== undefined) {
         if (!isDeepStrictEqual(browserShards, expandBrowserIntegrationShardMatrix(browserSpecs))) {
+            throw new Error('Invalid browser_integration shard matrix');
+        }
+    }
+    if (browserEsbuildShards !== undefined || browserNuxtShards !== undefined) {
+        const expectedSplit = expandSplitBrowserIntegrationShards(browserSpecs);
+        if (!isDeepStrictEqual(browserEsbuildShards, expectedSplit.esbuild) || !isDeepStrictEqual(browserNuxtShards, expectedSplit.nuxt)) {
             throw new Error('Invalid browser_integration shard matrix');
         }
     }
@@ -686,32 +822,47 @@ export function requireWorkflowGates(needs, event) {
     const reusedAttempt = outputs.reused_baseline_attempt ?? '';
     const reusedWasmAttempt = outputs.reused_baseline_wasm_attempt ?? '';
     const reusedCommit = outputs.reused_baseline_commit ?? '';
+    const wasmCacheHitRaw = outputs.wasm_cache_hit;
+    const wasmCacheHit = wasmCacheHitRaw === 'true';
+    if (wasmCacheHitRaw !== undefined && wasmCacheHitRaw !== 'true' && wasmCacheHitRaw !== 'false') {
+        throw new Error('Incomplete changed-area job selection');
+    }
     const hasAnyReuseOutput = Boolean(reusedRunId || reusedAttempt || reusedWasmAttempt || reusedCommit);
+    const hasValidWasmAttempt =
+        reusedWasmAttempt === '' ||
+        (REUSE_POSITIVE_INT_PATTERN.test(reusedWasmAttempt) && Number(reusedWasmAttempt) <= Number(reusedAttempt));
     const hasValidReuse =
         REUSE_POSITIVE_INT_PATTERN.test(reusedRunId) &&
         REUSE_POSITIVE_INT_PATTERN.test(reusedAttempt) &&
-        REUSE_POSITIVE_INT_PATTERN.test(reusedWasmAttempt) &&
-        Number(reusedWasmAttempt) <= Number(reusedAttempt) &&
+        hasValidWasmAttempt &&
         REUSE_SHA_PATTERN.test(reusedCommit);
     if (hasAnyReuseOutput && (!hasValidReuse || event !== 'pull_request' || verifiedTree || docsOnly)) {
         throw new Error('Incomplete changed-area job selection');
     }
+    if (
+        wasmCacheHit &&
+        (event !== 'pull_request' || verifiedTree || docsOnly || jobs.has('build_wasm') || jobs.has('windows_atomic_pdf_replacement'))
+    ) {
+        throw new Error('Incomplete changed-area job selection');
+    }
     const reusedBaseline = hasValidReuse && event === 'pull_request' && !verifiedTree && !docsOnly;
+    const wasmBypassed = wasmCacheHit || (reusedBaseline && reusedWasmAttempt !== '');
     const coreJobs = verifiedTree ? ['build_wasm'] : docsOnly ? ['lint'] : reusedBaseline ? [] : ['lint', 'typecheck', 'unit_app', 'unit'];
     const catastropheRequired = jobs.has('rust') && outputs.rust_catastrophe !== 'false';
     const verifiedTreeCatastropheValid =
         !verifiedTree ||
         ((outputs.rust_catastrophe === 'true' || outputs.rust_catastrophe === 'false') &&
             jobs.has('scan_cleanup_catastrophe') === (outputs.rust_catastrophe === 'true'));
-    const expectedClosureSize = reusedBaseline
+    const expectedClosureSize = wasmBypassed
         ? finalizeSelectedJobs(new Set([...jobs, 'build_wasm'])).filter((job) => job !== 'build_wasm').length
         : finalizeSelectedJobs(jobs).length;
+    const reusedForbiddenJobs = reusedWasmAttempt !== '' ? REUSABLE_BASELINE_JOBS : ['lint', 'typecheck', 'unit_app', 'unit'];
     if (
         jobs.has('publication_policy') !== publicationRequired ||
         (!verifiedTree && jobs.has('scan_cleanup_catastrophe') !== catastropheRequired) ||
         !verifiedTreeCatastropheValid ||
         coreJobs.some((job) => !jobs.has(job)) ||
-        (reusedBaseline && REUSABLE_BASELINE_JOBS.some((job) => jobs.has(job))) ||
+        (reusedBaseline && reusedForbiddenJobs.some((job) => jobs.has(job))) ||
         expectedClosureSize !== jobs.size ||
         (verifiedTree && (docsOnly || event !== 'push' || [...jobs].some((job) => !VERIFIED_TREE_ALLOWED_JOBS.has(job)))) ||
         (docsOnly && jobs.size !== 1 + Number(publicationRequired)) ||
@@ -720,6 +871,11 @@ export function requireWorkflowGates(needs, event) {
         throw new Error('Incomplete changed-area job selection');
     }
 
+    const browserEsbuildShards = JSON.parse(outputs.browser_esbuild_shards ?? 'null');
+    const browserNuxtShards = JSON.parse(outputs.browser_nuxt_shards ?? 'null');
+    const unitAppShards = outputs.unit_app_shards !== undefined ? JSON.parse(outputs.unit_app_shards) : undefined;
+    const legacyBrowserShards = outputs.browser_shards !== undefined ? JSON.parse(outputs.browser_shards) : undefined;
+
     validateRequiredMatrices(
         jobs,
         JSON.parse(outputs.lanes ?? 'null'),
@@ -727,13 +883,30 @@ export function requireWorkflowGates(needs, event) {
         listRequiredElectronE2ELanes(),
         JSON.parse(outputs.rust_crates ?? '[]'),
         JSON.parse(outputs.rust_shards ?? 'null'),
-        JSON.parse(outputs.unit_app_shards ?? 'null'),
-        JSON.parse(outputs.browser_shards ?? 'null'),
+        unitAppShards,
+        legacyBrowserShards,
         JSON.parse(outputs.rust_proved_shards ?? 'null'),
         verifiedTree,
+        browserEsbuildShards,
+        browserNuxtShards,
     );
 
+    const esbuildBrowserRequired = Array.isArray(browserEsbuildShards) && browserEsbuildShards.length > 0;
+    const nuxtBrowserRequired = Array.isArray(browserNuxtShards) && browserNuxtShards.length > 0;
     const rejected = CANONICAL_JOB_ORDER.flatMap((job) => {
+        if (job === 'browser_integration') {
+            /** @type {string[]} */
+            const failures = [];
+            const esbuildResult = needs.browser_integration_esbuild?.result ?? 'missing';
+            if (!(esbuildResult === 'success' || (esbuildResult === 'skipped' && !esbuildBrowserRequired))) {
+                failures.push(`browser_integration_esbuild: ${esbuildResult}`);
+            }
+            const nuxtResult = needs.browser_integration?.result ?? 'missing';
+            if (!(nuxtResult === 'success' || (nuxtResult === 'skipped' && !nuxtBrowserRequired))) {
+                failures.push(`browser_integration: ${nuxtResult}`);
+            }
+            return failures;
+        }
         const result = needs[job]?.result ?? 'missing';
         return result === 'success' || (result === 'skipped' && !jobs.has(job)) ? [] : [`${job}: ${result}`];
     });
@@ -812,6 +985,8 @@ export function classifyChangedFiles(files, options = {}) {
         if (!docsOnly) {
             addJobs(selected, ['typecheck', 'unit_app', 'unit']);
         }
+        const finalized = finalizeSelectedJobs(selected);
+        const bypassBuildWasm = !docsOnly && event === 'pull_request' && options.wasmCacheHit === true && finalized.includes('build_wasm');
         return {
             ...fullRustTests,
             rust_proved_shards: [],
@@ -822,8 +997,9 @@ export function classifyChangedFiles(files, options = {}) {
             lanes: [],
             packaged_smoke: false,
             reusedBaseline: null,
-            selected: finalizeSelectedJobs(selected),
+            selected: bypassBuildWasm ? finalized.filter((job) => job !== 'build_wasm') : finalized,
             verifiedTree: false,
+            wasmCacheHit: bypassBuildWasm,
         };
     }
 
@@ -843,6 +1019,7 @@ export function classifyChangedFiles(files, options = {}) {
             reusedBaseline: null,
             selected: [...ALL_GATED_JOBS],
             verifiedTree: false,
+            wasmCacheHit: false,
         };
     }
 
@@ -899,6 +1076,7 @@ export function classifyChangedFiles(files, options = {}) {
             reusedBaseline: null,
             selected: finalizeSelectedJobs(selected),
             verifiedTree: true,
+            wasmCacheHit: false,
         };
     }
 
@@ -906,11 +1084,16 @@ export function classifyChangedFiles(files, options = {}) {
         event === 'pull_request' && options.fastGateOnly !== true && !docsOnly && isValidReusedBaseline(options.reusedBaseline)
             ? options.reusedBaseline
             : null;
+    const activeWasmCacheHit = event === 'pull_request' && options.wasmCacheHit === true;
 
     const packagedSmoke =
         event === 'pull_request' &&
         (normalizedFiles?.some(
-            (file) => !isDocsPath(file) && (file === DESKTOP_WASM_MANIFEST || matchesAny(file, BUILD_AND_PACKAGING_PATTERNS)),
+            (file) =>
+                !isDocsPath(file) &&
+                (file === DESKTOP_WASM_MANIFEST ||
+                    matchesAny(file, BUILD_AND_PACKAGING_PATTERNS) ||
+                    matchesAny(file, RELEASE_PACKAGING_VALIDATOR_PATTERNS)),
         ) ??
             true);
 
@@ -927,7 +1110,7 @@ export function classifyChangedFiles(files, options = {}) {
         if (includePublicationPolicy) {
             selected.add('publication_policy');
         }
-        return applyReusedBaseline(
+        return applyBaselineAndWasmCache(
             {
                 ...fullRustTests,
                 rust_proved_shards: [],
@@ -940,8 +1123,11 @@ export function classifyChangedFiles(files, options = {}) {
                 reusedBaseline: null,
                 selected: finalizeSelectedJobs(selected),
                 verifiedTree: false,
+                wasmCacheHit: false,
             },
             activeReusedBaseline,
+            event,
+            activeWasmCacheHit,
         );
     };
 
@@ -1018,9 +1204,64 @@ export function classifyChangedFiles(files, options = {}) {
 
         if (matchesChangedAreaPattern(file, 'electron/**')) {
             if (BROWSER_IMPORTED_ELECTRON_FILES.has(file)) {
+                if (ELECTRON_IMPORTING_BROWSER_SPECS.some((spec) => !fileExists(spec))) {
+                    return selectAll(file, 'browser_imported_electron_missing_spec');
+                }
                 addJobs(selected, PRODUCT_JOBS);
-                selectAllRealAppTests();
-                recordFallback(file, 'BROWSER_IMPORTED_ELECTRON_FILES', 'all_real_app_tests');
+                for (const lane of allLaneNames) {
+                    selectedLanes.add(lane);
+                }
+                for (const spec of ELECTRON_IMPORTING_BROWSER_SPECS) {
+                    selectedBrowserSpecs.add(spec);
+                }
+                recordFallback(file, 'BROWSER_IMPORTED_ELECTRON_FILES', 'all_electron_lanes_and_electron_importing_browser_specs');
+            } else if (matchesChangedAreaPattern(file, 'electron/features/ocr/**')) {
+                const isPublicSurface =
+                    matchesChangedAreaPattern(file, 'electron/features/ocr/public*') ||
+                    matchesChangedAreaPattern(file, 'electron/features/ocr/public/**') ||
+                    file === 'electron/features/ocr/mainBindings.ts';
+                const ocrLanes = isPublicSurface
+                    ? ['e2e-annotations', 'e2e-documents', 'e2e-save', 'e2e-smoke']
+                    : ['e2e-annotations', 'e2e-smoke'];
+                if (ocrLanes.some((lane) => !allLaneNames.includes(lane))) {
+                    return selectAll(file, 'scoped_electron_ocr_missing_lane');
+                }
+                addJobs(selected, ['strict_build', 'electron_e2e', 'native_pdf_integration']);
+                for (const lane of ocrLanes) {
+                    selectedLanes.add(lane);
+                }
+            } else if (matchesChangedAreaPattern(file, 'electron/features/scan-cleanup/**')) {
+                const isSharedSurface =
+                    matchesChangedAreaPattern(file, 'electron/features/scan-cleanup/public/**') ||
+                    matchesChangedAreaPattern(file, 'electron/features/scan-cleanup/engine/**');
+                const scanLanes = isSharedSurface
+                    ? ['e2e-annotations', 'e2e-documents', 'e2e-scan-cleanup', 'e2e-smoke']
+                    : ['e2e-scan-cleanup', 'e2e-smoke'];
+                if (scanLanes.some((lane) => !allLaneNames.includes(lane))) {
+                    return selectAll(file, 'scoped_electron_scan_cleanup_missing_lane');
+                }
+                addJobs(
+                    selected,
+                    isSharedSurface
+                        ? ['strict_build', 'electron_e2e', 'native_pdf_integration', 'scan_cleanup_oracles']
+                        : ['strict_build', 'electron_e2e', 'scan_cleanup_oracles'],
+                );
+                for (const lane of scanLanes) {
+                    selectedLanes.add(lane);
+                }
+            } else if (matchesChangedAreaPattern(file, 'electron/features/djvu/**')) {
+                const isPublicSurface =
+                    matchesChangedAreaPattern(file, 'electron/features/djvu/public*') || file === 'electron/features/djvu/mainBindings.ts';
+                const djvuLanes = isPublicSurface
+                    ? ['e2e-documents', 'e2e-save', 'e2e-smoke', 'e2e-viewer']
+                    : ['e2e-documents', 'e2e-smoke'];
+                if (djvuLanes.some((lane) => !allLaneNames.includes(lane))) {
+                    return selectAll(file, 'scoped_electron_djvu_missing_lane');
+                }
+                addJobs(selected, ['strict_build', 'electron_e2e', 'native_pdf_integration']);
+                for (const lane of djvuLanes) {
+                    selectedLanes.add(lane);
+                }
             } else {
                 addJobs(selected, DESKTOP_PRODUCT_JOBS);
                 for (const lane of allLaneNames) {
@@ -1031,7 +1272,20 @@ export function classifyChangedFiles(files, options = {}) {
             matched = true;
         }
 
-        if (matchesAny(file, [...PRODUCT_PATTERNS, ...BUILD_AND_PACKAGING_PATTERNS])) {
+        if (matchesChangedAreaPattern(file, 'packages/scan-cleanup/**') && !SHARED_SCAN_CLEANUP_PACKAGE_FILES.has(file)) {
+            const scanLanes = ['e2e-scan-cleanup', 'e2e-smoke'];
+            if (scanLanes.some((lane) => !allLaneNames.includes(lane)) || SCAN_CLEANUP_BROWSER_SPECS.some((spec) => !fileExists(spec))) {
+                return selectAll(file, 'scoped_scan_cleanup_package_missing_target');
+            }
+            addJobs(selected, ['strict_build', 'electron_e2e', 'browser_integration', 'scan_cleanup_oracles']);
+            for (const lane of scanLanes) {
+                selectedLanes.add(lane);
+            }
+            for (const spec of SCAN_CLEANUP_BROWSER_SPECS) {
+                selectedBrowserSpecs.add(spec);
+            }
+            matched = true;
+        } else if (matchesAny(file, [...PRODUCT_PATTERNS, ...BUILD_AND_PACKAGING_PATTERNS])) {
             addJobs(selected, PRODUCT_JOBS);
             selectAllRealAppTests();
             recordFallback(
@@ -1039,6 +1293,11 @@ export function classifyChangedFiles(files, options = {}) {
                 matchesAny(file, PRODUCT_PATTERNS) ? 'PRODUCT_PATTERNS' : 'BUILD_AND_PACKAGING_PATTERNS',
                 'all_real_app_tests',
             );
+            matched = true;
+        }
+
+        if (matchesAny(file, RELEASE_PACKAGING_VALIDATOR_PATTERNS)) {
+            addJobs(selected, ['strict_build', 'native_pdf_integration']);
             matched = true;
         }
 
@@ -1156,7 +1415,7 @@ export function classifyChangedFiles(files, options = {}) {
         selected.add('scan_cleanup_catastrophe');
     }
     const finalSelected = finalizeSelectedJobs(selected);
-    return applyReusedBaseline(
+    return applyBaselineAndWasmCache(
         {
             ...rustTests,
             rust_proved_shards: [],
@@ -1172,8 +1431,11 @@ export function classifyChangedFiles(files, options = {}) {
             reusedBaseline: null,
             selected: finalSelected,
             verifiedTree: false,
+            wasmCacheHit: false,
         },
         activeReusedBaseline,
+        event,
+        activeWasmCacheHit,
     );
 }
 
@@ -1516,9 +1778,10 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
     const reusedWasmAttempt = readSingleArg(argv, 'reused-baseline-wasm-attempt') ?? '';
     const reusedCommit = readSingleArg(argv, 'reused-baseline-commit') ?? '';
     const reusedBaselineCandidate =
-        reusedRunId && reusedAttempt && reusedWasmAttempt && reusedCommit
+        reusedRunId && reusedAttempt && reusedCommit
             ? {runId: reusedRunId, attempt: reusedAttempt, wasmAttempt: reusedWasmAttempt, commit: reusedCommit}
             : null;
+    const wasmCacheHit = readSingleArg(argv, 'wasm-cache-hit') === 'true';
 
     const provedRust = isVerifiedTree ? parseProvedRustArg(readSingleArg(argv, 'proved-rust')) : null;
 
@@ -1528,15 +1791,21 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
         provedRust,
         reusedBaseline: isValidReusedBaseline(reusedBaselineCandidate) ? reusedBaselineCandidate : null,
         verifiedTree: isVerifiedTree,
+        wasmCacheHit,
     });
     const {docsOnly, reusedBaseline, ...selectionSummary} = selection;
+    const splitBrowserShards = expandSplitBrowserIntegrationShards(selection.browser_specs);
     const outputLines = [
         `selected=${JSON.stringify(selection.selected)}`,
         `docs_only=${JSON.stringify(docsOnly)}`,
         `verified_tree=${JSON.stringify(selection.verifiedTree)}`,
+        `wasm_cache_hit=${JSON.stringify(selection.wasmCacheHit)}`,
         `lanes=${JSON.stringify(expandElectronE2ELaneMatrix(selection.lanes))}`,
+        `selected_lanes=${JSON.stringify(selection.lanes)}`,
         `browser_specs=${JSON.stringify(selection.browser_specs)}`,
         `browser_shards=${JSON.stringify(expandBrowserIntegrationShardMatrix(selection.browser_specs))}`,
+        `browser_esbuild_shards=${JSON.stringify(splitBrowserShards.esbuild)}`,
+        `browser_nuxt_shards=${JSON.stringify(splitBrowserShards.nuxt)}`,
         `packaged_smoke=${JSON.stringify(selection.packaged_smoke)}`,
         `rust_crates=${JSON.stringify(selection.rust_crates)}`,
         `rust_shards=${JSON.stringify(selection.rust_shards)}`,

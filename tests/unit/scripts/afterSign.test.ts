@@ -38,4 +38,9 @@ describe('macOS executable entitlements', () => {
         expect(options).toEqual({entitlements, runtime: true});
         expect(readFileSync(entitlements, 'utf8')).toMatch(/<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\/>/u);
     });
+
+    it('uses fast zlib compression level 1 for the temporary notarization archive', () => {
+        const afterSignSource = readFileSync(path.resolve('scripts/afterSign.cjs'), 'utf8');
+        expect(afterSignSource).toContain("['-c', '-k', '--keepParent', '--zlibCompressionLevel', '1', appPath, zipPath]");
+    });
 });

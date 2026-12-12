@@ -118,11 +118,13 @@ trap cleanup EXIT
 mkdir -p "$profile_dir" "$mount_point" "$install_dir" "$log_dir"
 
 # Exercise the same trust boundary as a browser download and Finder install.
-# Quarantining a disposable DMG copy causes DiskImages to propagate quarantine
+# Quarantining a disposable APFS clone causes DiskImages to propagate quarantine
 # metadata to the installed app and its nested code without changing artifact bytes.
-ditto "$dmg_path" "$quarantined_dmg"
+# The DMG signature and notarization ticket were already verified immediately prior,
+# so -noverify skips redundant UDIF block re-hashing on attach.
+cp -c "$dmg_path" "$quarantined_dmg" 2>/dev/null || ditto "$dmg_path" "$quarantined_dmg"
 xattr -w com.apple.quarantine "0381;$(printf '%x' "$(date +%s)");GitHub_Actions;$token" "$quarantined_dmg"
-hdiutil attach -nobrowse -readonly -mountpoint "$mount_point" "$quarantined_dmg" >/dev/null
+hdiutil attach -nobrowse -readonly -noverify -mountpoint "$mount_point" "$quarantined_dmg" >/dev/null
 mounted=1
 source_app="$(find "$mount_point" -maxdepth 1 -type d -name '*.app' | head -n 1)"
 if [ -z "$source_app" ]; then
@@ -155,6 +157,7 @@ env -u ELECTRON_RUN_AS_NODE open -n -W -a "$app_path" \
   --stderr "$stderr_log" \
   --args \
   --evb-startup-trace \
+  --evb-file-log-dir="$log_dir" \
   --evb-launchservices-smoke="$token" \
   --user-data-dir="$profile_dir" &
 open_pid=$!
@@ -192,7 +195,8 @@ if [ -z "$app_pid" ]; then
   exit 1
 fi
 
-ready_marker="$(pnpm exec tsx scripts/release/printPackagedStartupReadyMarker.ts)"
+marker_module="$(cd "$(dirname "$0")/.." && pwd -P)/packages/contracts/packagedStartupReadyMarker.ts"
+ready_marker="$(node --input-type=module -e "import {pathToFileURL} from 'node:url'; const {PACKAGED_STARTUP_READY_MARKER} = await import(pathToFileURL(process.argv[1]).href); process.stdout.write(PACKAGED_STARTUP_READY_MARKER);" "$marker_module")"
 ready=0
 stable_since=$SECONDS
 stability_secs=10

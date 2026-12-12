@@ -21,6 +21,7 @@ interface IWebDeployAssetsModule {
         rawArgs?: string[],
         env?: NodeJS.ProcessEnv,
     ) => {
+        desktopOnly: boolean;
         outputRoots: string[];
         vercelOutput: boolean;
     };
@@ -45,6 +46,7 @@ const {
     REQUIRED_WEB_WASM_ASSETS,
     assertInitialRendererDependencyGraph,
     collectWebDeployOutputViolations,
+    parseWebDeployAssetOptions,
     validateWebDeployAssets,
 } = (await import(pathToFileURL(resolve(process.cwd(), 'scripts/check-web-deploy-assets.mjs')).href)) as IWebDeployAssetsModule;
 
@@ -288,5 +290,23 @@ describe('web deploy assets check', () => {
                 recursive: true,
             });
         }
+    });
+
+    it('marks desktop-only builds to skip only the Nitro Node server boot probe', () => {
+        expect(parseWebDeployAssetOptions([], {EVB_DESKTOP_ONLY_BUILD: '1'})).toEqual({
+            desktopOnly: true,
+            outputRoots: ['nuxt-output/public'],
+            vercelOutput: false,
+        });
+        expect(parseWebDeployAssetOptions([], {})).toEqual({
+            desktopOnly: false,
+            outputRoots: ['nuxt-output/public'],
+            vercelOutput: false,
+        });
+        expect(parseWebDeployAssetOptions(['--vercel-output'], {EVB_DESKTOP_ONLY_BUILD: '1'})).toEqual({
+            desktopOnly: false,
+            outputRoots: ['.vercel/output/static'],
+            vercelOutput: true,
+        });
     });
 });

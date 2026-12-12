@@ -1491,7 +1491,11 @@ function sampleRendererWorkingSetKb(rendererPid: number): number | null {
     }
 }
 
-function configureIsolatedRasterSession(jobSession: Session, rasterAssetsDir: string) {
+async function configureIsolatedRasterSession(jobSession: Session, rasterAssetsDir: string) {
+    // jobSession serves only local static assets via protocol.handle('https', ...)
+    // and cancels all other URLs in webRequest.onBeforeRequest. Bypass OS proxy
+    // discovery (WinHTTP WPAD on Windows) so the first navigation never stalls.
+    await jobSession.setProxy({mode: 'direct'});
     jobSession.setPermissionCheckHandler(() => false);
     jobSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
         callback(false);
@@ -2087,7 +2091,7 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
 
         // 4. Create dedicated disk-backed Electron session (never in-memory, never defaultSession).
         jobSession = session.fromPath(sessionDir, {cache: false});
-        configureIsolatedRasterSession(jobSession, rasterAssetsDir);
+        await configureIsolatedRasterSession(jobSession, rasterAssetsDir);
         options.signal?.throwIfAborted();
 
         // Fail closed on any unexpected download attempt from the sandboxed raster session.

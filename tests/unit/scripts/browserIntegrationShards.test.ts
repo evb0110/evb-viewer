@@ -1,12 +1,25 @@
 import {spawnSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import {
+    DJVU_BROWSER_SPECS,
+    ESBUILD_ONLY_BROWSER_SPECS,
     expandBrowserIntegrationShardMatrix,
+    isEsbuildOnlyBrowserSpec,
     LANDING_BROWSER_ENTRY_TEST,
     listBrowserSpecs,
+    listEsbuildOnlyBrowserSpecs,
+    listNuxtUiBrowserSpecs,
+    planBrowserIntegrationShards,
     selectBrowserShardSpecs,
+    TESSDATA_BROWSER_SPECS,
 } from '@scripts/lib/browser-integration-shards.mjs';
-import {isNuxtAppReadyResponse} from '@scripts/run-browser-integration.mjs';
+import {
+    isNuxtAppReadyResponse,
+    parseBrowserRunnerArgs,
+    resolvePrebuiltNitroEntryPath,
+    resolveRequestedMaxWorkers,
+    shouldLaunchSharedChromiumServer,
+} from '@scripts/run-browser-integration.mjs';
 import {describe, expect, it} from 'vitest';
 
 const shardNumbers = ['1', '2', '3', '4'];
@@ -71,5 +84,83 @@ describe('browser integration shards', () => {
             headers: {'content-type': 'text/html; charset=utf-8'},
         });
         expect(isNuxtAppReadyResponse(nuxtAppResponse, '<!DOCTYPE html><html><body><div id="__nuxt"></div></body></html>')).toBe(true);
+    });
+
+    it('partitions the 13 esbuild-only specs from the 28 Nuxt UI specs with accurate shard flags', () => {
+        const allSpecs = listBrowserSpecs();
+        const esbuildSpecs = listEsbuildOnlyBrowserSpecs();
+        const nuxtSpecs = listNuxtUiBrowserSpecs();
+
+        expect(esbuildSpecs).toEqual([...ESBUILD_ONLY_BROWSER_SPECS]);
+        expect(esbuildSpecs).toHaveLength(13);
+        expect(nuxtSpecs).toHaveLength(allSpecs.length - 13);
+        expect([...esbuildSpecs, ...nuxtSpecs].sort()).toEqual(allSpecs);
+        expect(esbuildSpecs.every((file) => isEsbuildOnlyBrowserSpec(file))).toBe(true);
+        expect(nuxtSpecs.every((file) => !isEsbuildOnlyBrowserSpec(file))).toBe(true);
+
+        const plan = planBrowserIntegrationShards(allSpecs);
+        expect(plan.map((entry) => entry.id)).toEqual(['esbuild-1', 'nuxt-1', 'nuxt-2']);
+        expect(plan.flatMap((entry) => entry.files).sort()).toEqual(allSpecs);
+
+        const esbuildShard = plan[0]!;
+        expect(esbuildShard).toMatchObject({
+            id: 'esbuild-1',
+            mode: 'esbuild',
+            shard: 1,
+            shardCount: 1,
+            maxWorkers: 3,
+            needsAppServer: false,
+            needsTessdata: false,
+            needsDjvu: false,
+        });
+        expect(esbuildShard.files.slice().sort()).toEqual(esbuildSpecs);
+
+        const nuxtShards = plan.slice(1);
+        expect(nuxtShards.every((entry) => entry.mode === 'nuxt' && entry.needsAppServer && entry.maxWorkers === 2)).toBe(true);
+        expect(nuxtShards.filter((entry) => entry.needsDjvu)).toHaveLength(1);
+        expect(
+            nuxtShards
+                .filter((entry) => entry.needsDjvu)
+                .flatMap((entry) => entry.files)
+                .filter((file) => DJVU_BROWSER_SPECS.includes(file)),
+        ).toEqual([...DJVU_BROWSER_SPECS]);
+        expect(
+            nuxtShards
+                .filter((entry) => entry.needsTessdata)
+                .flatMap((entry) => entry.files)
+                .filter((file) => TESSDATA_BROWSER_SPECS.includes(file))
+                .sort(),
+        ).toEqual([...TESSDATA_BROWSER_SPECS].sort());
+
+        expect(planBrowserIntegrationShards([])).toEqual([]);
+        expect(planBrowserIntegrationShards(esbuildSpecs.slice(0, 1)).map((entry) => entry.id)).toEqual(['esbuild-1']);
+    });
+
+    it('switches to per-worker Chromium when maxWorkers > 1 and parses runner flags cleanly', () => {
+        expect(resolveRequestedMaxWorkers(['--maxWorkers=1'])).toBe(1);
+        expect(resolveRequestedMaxWorkers(['--maxWorkers=2'])).toBe(2);
+        expect(resolveRequestedMaxWorkers(['--max-workers', '3'])).toBe(3);
+        expect(resolveRequestedMaxWorkers(['--reporter=verbose'])).toBeNull();
+
+        expect(shouldLaunchSharedChromiumServer(['--maxWorkers=1'], {})).toBe(true);
+        expect(shouldLaunchSharedChromiumServer(['--maxWorkers=2'], {})).toBe(false);
+        expect(shouldLaunchSharedChromiumServer(['--max-workers', '3'], {})).toBe(false);
+        expect(shouldLaunchSharedChromiumServer(['--maxWorkers=1'], {EVB_BROWSER_INTEGRATION_PER_WORKER_CHROMIUM: '1'})).toBe(false);
+        expect(shouldLaunchSharedChromiumServer(['--maxWorkers=2'], {EVB_BROWSER_INTEGRATION_PER_WORKER_CHROMIUM: '0'})).toBe(true);
+
+        expect(parseBrowserRunnerArgs(['--mode=esbuild', '--shard-count=1', '--maxWorkers=3'], {})).toEqual({
+            mode: 'esbuild',
+            shardCount: 1,
+            vitestArgs: ['--maxWorkers=3'],
+        });
+        expect(parseBrowserRunnerArgs(['--mode', 'nuxt', '--maxWorkers=2'], {EVB_BROWSER_INTEGRATION_SHARD_COUNT: '2'})).toEqual({
+            mode: 'nuxt',
+            shardCount: 2,
+            vitestArgs: ['--maxWorkers=2'],
+        });
+        expect(resolvePrebuiltNitroEntryPath({}, '/repo')).toBe(resolve('/repo', 'nuxt-output/server/index.mjs'));
+        expect(resolvePrebuiltNitroEntryPath({EVB_NUXT_OUTPUT_DIR: 'custom-output'}, '/repo')).toBe(
+            resolve('/repo', 'custom-output/server/index.mjs'),
+        );
     });
 });

@@ -1,5 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
+import {build} from 'esbuild';
 import type {Page} from 'playwright';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {collectConsoleProblems, lifecycle, openPdfFromChooser} from './documentLifecycleTestHelpers';
@@ -135,8 +136,71 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
 
         // Exercise the real browser capability directly. It stages its own
         // revision below, so a second UI import would test a different document.
+        const [entryBundle, opfsWorkerBundle, searchWorkerBundle] = await Promise.all([
+            build({
+                bundle: true,
+                format: 'esm',
+                platform: 'browser',
+                sourcemap: false,
+                stdin: {
+                    contents: [
+                        "import {browserDocumentStore} from '@app/platform/browserDocumentStore';",
+                        "import {createBrowserSearchCapability} from '@app/platform/browser-api/createBrowserSearchCapability';",
+                        'Reflect.set(window, "__evbS2SearchParityApi", {browserDocumentStore, createBrowserSearchCapability});',
+                    ].join('\n'),
+                    loader: 'ts',
+                    resolveDir: process.cwd(),
+                },
+                tsconfig: resolve(process.cwd(), 'tsconfig.json'),
+                write: false,
+            }),
+            build({
+                bundle: true,
+                entryPoints: [resolve(process.cwd(), 'app/platform/browser/opfsStore.worker.ts')],
+                format: 'esm',
+                platform: 'browser',
+                sourcemap: false,
+                tsconfig: resolve(process.cwd(), 'tsconfig.json'),
+                write: false,
+            }),
+            build({
+                bundle: true,
+                entryPoints: [resolve(process.cwd(), 'app/platform/browser-api/browserSearch.worker.ts')],
+                format: 'esm',
+                platform: 'browser',
+                sourcemap: false,
+                tsconfig: resolve(process.cwd(), 'tsconfig.json'),
+                write: false,
+            }),
+        ]);
         s2Page = await lifecycle.browser.newPage();
-        await s2Page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+        const parityUrl = `${lifecycle.origin}/__s2-search-parity`;
+        const jsRoutes = new Map<string, string>([
+            ['/__s2-search-parity-entry.js', entryBundle.outputFiles[0]!.text],
+            ['/opfsStore.worker.ts', opfsWorkerBundle.outputFiles[0]!.text],
+            ['/browserSearch.worker.ts', searchWorkerBundle.outputFiles[0]!.text],
+        ]);
+        await s2Page.route(`${lifecycle.origin}/**`, async (route) => {
+            const pathname = new URL(route.request().url()).pathname;
+            if (pathname === '/__s2-search-parity') {
+                await route.fulfill({
+                    contentType: 'text/html',
+                    body: '<!doctype html><html><body><script type="module" src="/__s2-search-parity-entry.js"></script></body></html>',
+                });
+                return;
+            }
+            const script = jsRoutes.get(pathname);
+            if (script !== undefined) {
+                await route.fulfill({
+                    contentType: 'text/javascript',
+                    body: script,
+                });
+                return;
+            }
+            await route.continue();
+        });
+        await s2Page.goto(parityUrl, {waitUntil: 'domcontentloaded'});
+        await s2Page.waitForFunction(() => Boolean(Reflect.get(window, '__evbS2SearchParityApi')));
     });
 
     afterAll(async () => {
@@ -150,27 +214,41 @@ describe('P2-08 browser canonical visible-search parity: S2 crop boundary (D13, 
             ['VISIBLE_275', 2, 2, 13],
         ]);
 
-        const browserCapabilityResults = (await s2Page.evaluate(`(async () => {
-            const {browserDocumentStore} = await import('/_nuxt/platform/browserDocumentStore.ts');
-            const {createBrowserSearchCapability} = await import('/_nuxt/platform/browser-api/createBrowserSearchCapability.ts');
-            const bytes = new Uint8Array(${JSON.stringify([...s2Buffer])});
-            const ref = await browserDocumentStore.createStoredDocument('s2-crop-boundary-parity.pdf', bytes, {
-                mimeType: 'application/pdf',
-                kind: 'source',
-                retention: 'transient',
-                saveKind: 'pdf',
-            });
-            const {capability, clearSearchCaches} = createBrowserSearchCapability();
-            try {
-                const out = {};
-                for (const query of ['INSIDE_100', 'X', 'VISIBLE_275', 'OUTSIDE_100', 'LEFT']) {
-                    out[query] = await capability.run(ref, query);
+        const browserCapabilityResults = (await s2Page.evaluate(
+            async (rawBytes) => {
+                const {browserDocumentStore, createBrowserSearchCapability} = Reflect.get(window, '__evbS2SearchParityApi') as {
+                    browserDocumentStore: {
+                        createStoredDocument: (
+                            name: string,
+                            bytes: Uint8Array,
+                            options: {mimeType: string; kind: string; retention: string; saveKind: string},
+                        ) => Promise<string>;
+                    };
+                    createBrowserSearchCapability: () => {
+                        capability: {run: (ref: string, query: string) => Promise<unknown>};
+                        clearSearchCaches: (ref: string) => Promise<void>;
+                    };
+                };
+                const bytes = new Uint8Array(rawBytes);
+                const ref = await browserDocumentStore.createStoredDocument('s2-crop-boundary-parity.pdf', bytes, {
+                    mimeType: 'application/pdf',
+                    kind: 'source',
+                    retention: 'transient',
+                    saveKind: 'pdf',
+                });
+                const {capability, clearSearchCaches} = createBrowserSearchCapability();
+                try {
+                    const out: Record<string, unknown> = {};
+                    for (const query of ['INSIDE_100', 'X', 'VISIBLE_275', 'OUTSIDE_100', 'LEFT']) {
+                        out[query] = await capability.run(ref, query);
+                    }
+                    return out;
+                } finally {
+                    await clearSearchCaches(ref);
                 }
-                return out;
-            } finally {
-                await clearSearchCaches(ref);
-            }
-        })()`)) as Record<string, unknown>;
+            },
+            [...s2Buffer],
+        )) as Record<string, unknown>;
 
         for (const absent of ['OUTSIDE_100', 'LEFT'] as const) {
             expect(browserCapabilityResults[absent]).toEqual({results: [], truncated: false});

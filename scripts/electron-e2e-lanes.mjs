@@ -10,6 +10,9 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 // discovery against a private document corpus.
 const E2E_ROOT = 'tests/e2e/electron';
 const NOT_LANES = new Set(['helpers', 'nightly']);
+const MAX_CROSS_LANE_SHARDS = 6;
+const TARGET_SHARD_SECONDS = 385;
+const DEFAULT_SPEC_SECONDS = 25;
 
 // Balanced two-shard partitions by measured verbose case durations across
 // warm CI runs: 48084635783 for annotations; 47623382103, 47653991751 and
@@ -37,6 +40,8 @@ const SHARD_TWO_CASE_SPLITS = new Map([
                 'preserves an accepted note through OCR cancel, crash recovery, resumed OCR and Save',
                 'review-b6zk preserves a label accepted during background OCR',
             ],
+            partOneSeconds: 104,
+            partTwoSeconds: 104,
         },
     ],
     [
@@ -49,17 +54,450 @@ const SHARD_TWO_CASE_SPLITS = new Map([
                 'preserves imported annotation geometry when Save is pressed during rotation readback',
                 'creates every shape, draw preset and markup with matching styles, undo, save and hard reopen',
             ],
+            partOneSeconds: 106,
+            partTwoSeconds: 100,
         },
     ],
 ]);
 
-/** @param {string[]} lanes */
+// Measured per-file durations (seconds) from CI runs 48898188596 and 48895865118
+// (see .devkit/swarm-analysis/02-browser-e2e.md) and earlier calibration runs.
+const E2E_FILE_DURATION_SECONDS = new Map(
+    Object.entries({
+        interopVpsAcceptance: 19,
+        ocrJourney: 208,
+        ocrSelectionGeometry: 9,
+        ocrSkewedColumnsDocx: 15,
+        project8RecoveryCloseAcceptance: 111,
+        squigglyMarkup: 12,
+        textSelectOverHighlight: 7,
+        unsavedWorkAnnotationRecovery: 126,
+        bookmarkRenameDestinations: 16,
+        djvuBookmarkDestinations: 14,
+        djvuConversionLifecycle: 22,
+        djvuConvertScratch: 18,
+        djvuVisiblePageIndicator: 14,
+        fileOpenLoaderContinuity: 14,
+        inactivePdfTabs: 22,
+        jp2Open: 10,
+        pdfConformanceQuiet: 10,
+        prBlockingSmoke: 14,
+        recentFiles: 59,
+        recentHistoryResume: 14,
+        annotationControls: 44,
+        annotationLifecycle: 206,
+        annotationTextInteraction: 35,
+        drawShapeLifecycle: 31,
+        sharedPdfSplit: 74,
+        compactPageLabelsStructuralOperations: 84,
+        heavyInkSave: 30,
+        moveDirtyTabSave: 16,
+        moveTabViewState: 25,
+        nativeSaveReopen: 47,
+        optimizePdfDialog: 40,
+        rendererCrashRecovery: 32,
+        savedAnnotationPageOperation: 35,
+        savePipeline: 67,
+        unsavedWorkDraftRecovery: 49,
+        unsavedWorkQuit: 33,
+        assistantDraftRevision: 5,
+        scanCleanupBornDigitalSpreads: 141,
+        scanCleanupCatalogNavigation: 18,
+        scanCleanupFinalAnnotationGraph: 16,
+        scanCleanupInkPlacement: 103,
+        scanCleanupLowDpiLargePage: 19,
+        scanCleanupTabRestore: 12,
+        scanCleanupTonalPreservation: 10,
+        scanCleanupToolbarContract: 113,
+        appUpdaterUx: 14,
+        blockingPdfSaveSmoke: 16,
+        djvuPrintHandoff: 22,
+        emptyWorkspaceToolbar: 10,
+        ocrLanguageModels: 18,
+        scanCleanupRequiredPageOps: 90,
+        startupHydration: 44,
+        userInput: 18,
+        pageNumberEditorCaret: 12,
+        pageNumberingStartLimit: 14,
+        printNativeFallback: 20,
+        rapidPdfNavigation: 18,
+        standardPdfFitModeContinuity: 14,
+        viewerInvariantJourney: 18,
+        viewerSmoke: 97,
+    }),
+);
+
+// System-dependency and CPU-contention annotations per spec basename.
+const IMAGEMAGICK_SPECS = new Set(['interopVpsAcceptance']);
+const XDOTOOL_SPECS = new Set(['unsavedWorkQuit']);
+const FFMPEG_SPECS = new Set(['drawShapeLifecycle', 'compactPageLabelsStructuralOperations']);
+const TESSDATA_SPECS = new Set(['ocrJourney', 'ocrSelectionGeometry', 'ocrSkewedColumnsDocx', 'ocrLanguageModels']);
+const HEAVY_SCAN_CLEANUP_SPECS = new Set([
+    'scanCleanupBornDigitalSpreads',
+    'scanCleanupToolbarContract',
+    'scanCleanupInkPlacement',
+    'scanCleanupLowDpiLargePage',
+]);
+
+/**
+ * @typedef {{
+ *   lane: string,
+ *   file: string,
+ *   baseName: string,
+ *   seconds: number,
+ *   needsImageMagick: boolean,
+ *   needsXdotool: boolean,
+ *   needsFfmpeg: boolean,
+ *   needsTessdata: boolean,
+ *   heavyScanCleanup: boolean,
+ *   caseSplitPart?: {suite: string, cases: string[], part: 1 | 2},
+ * }} IElectronE2EWorkUnit
+ * @typedef {{
+ *   id: string,
+ *   label: string,
+ *   primaryLane: string,
+ *   lanes: string[],
+ *   aptGroup: 'pdf' | 'pdf-ffmpeg' | 'pdf-imagemagick' | 'pdf-xdotool',
+ *   needsTessdata: boolean,
+ *   shardSpec: string,
+ * }} IElectronE2EMatrixShard
+ * @typedef {IElectronE2EMatrixShard & {
+ *   shardIndex: number,
+ *   shardCount: number,
+ *   estimatedSeconds: number,
+ *   files: string[],
+ *   testNamePattern: string | null,
+ * }} IElectronE2EShardPlan
+ */
+
+/** @param {string} value */
+function escapeRegExp(value) {
+    return typeof RegExp.escape === 'function' ? RegExp.escape(value) : value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+}
+
+/** @param {{suite: string, cases: readonly string[]}} caseSplit @param {1 | 2} part */
+function buildCaseSplitTestNamePattern(caseSplit, part) {
+    const suite = escapeRegExp(caseSplit.suite);
+    const cases = caseSplit.cases.map((name) => escapeRegExp(name)).join('|');
+    const suitePrefix = `${suite} > `;
+    const movedCases = `${suitePrefix}(?:${cases})$`;
+    return part === 1 ? `^(?!${movedCases})` : `^(?:(?!${suitePrefix})|${movedCases})`;
+}
+
+/** @param {string} lane */
+function listLaneSpecFiles(lane) {
+    const directory = `${E2E_ROOT}/${lane.slice('e2e-'.length)}`;
+    const entries = readdirSync(fileURLToPath(new URL(`../${directory}/`, import.meta.url)), {withFileTypes: true});
+    return entries
+        .filter((entry) => entry.isFile() && entry.name.endsWith('.e2e.test.ts'))
+        .map((entry) => `${directory}/${entry.name}`)
+        .sort();
+}
+
+/**
+ * Plans duration-balanced cross-lane Electron E2E shards for CI, packing up to
+ * 6 shards at `EVB_E2E_MAX_WORKERS=3` while spreading heavy scan-cleanup files
+ * across separate shards and installing `imagemagick`, `xdotool`, and
+ * `tessdata` only on the shards that actually need them.
+ *
+ * @param {readonly string[]} selectedLanes
+ * @returns {IElectronE2EShardPlan[]}
+ */
+export function planElectronE2EShards(selectedLanes) {
+    const sortedLanes = [...new Set(selectedLanes)].sort();
+    if (sortedLanes.length === 0) {
+        return [];
+    }
+
+    /** @type {Array<{lane: string, file: string, baseName: string, seconds: number}>} */
+    const rawFiles = [];
+    for (const lane of sortedLanes) {
+        for (const file of listLaneSpecFiles(lane)) {
+            const baseName = file.slice(file.lastIndexOf('/') + 1, -'.e2e.test.ts'.length);
+            rawFiles.push({
+                lane,
+                file,
+                baseName,
+                seconds: E2E_FILE_DURATION_SECONDS.get(baseName) ?? DEFAULT_SPEC_SECONDS,
+            });
+        }
+    }
+    if (rawFiles.length === 0) {
+        return [];
+    }
+
+    const totalSeconds = rawFiles.reduce((sum, entry) => sum + entry.seconds, 0);
+    const hasImageMagick = rawFiles.some((entry) => IMAGEMAGICK_SPECS.has(entry.baseName));
+    const hasXdotool = rawFiles.some((entry) => XDOTOOL_SPECS.has(entry.baseName));
+    const hasFfmpeg = rawFiles.some((entry) => FFMPEG_SPECS.has(entry.baseName));
+    const heavyScanCount = rawFiles.filter((entry) => HEAVY_SCAN_CLEANUP_SPECS.has(entry.baseName)).length;
+    const hasOcrSplit = rawFiles.some((entry) => entry.lane === 'e2e-annotations' && entry.baseName === 'ocrJourney');
+    const hasDrawingSplit = rawFiles.some((entry) => entry.lane === 'e2e-drawing' && entry.baseName === 'annotationLifecycle');
+
+    const distinctToolGroups = Number(hasImageMagick) + Number(hasXdotool) + Number(hasFfmpeg);
+    const minShardsForConstraints = Math.max(1, distinctToolGroups, heavyScanCount);
+    const shardCount = Math.min(MAX_CROSS_LANE_SHARDS, Math.max(minShardsForConstraints, Math.ceil(totalSeconds / TARGET_SHARD_SECONDS)));
+    // Keep case-split mega-files separated so each shard needs at most one --testNamePattern.
+    const splitOcr = hasOcrSplit && shardCount >= 2;
+    const splitDrawing = hasDrawingSplit && (splitOcr ? shardCount >= 4 : shardCount >= 2);
+
+    /** @type {IElectronE2EWorkUnit[]} */
+    const units = [];
+    for (const entry of rawFiles) {
+        const splitConfig = SHARD_TWO_CASE_SPLITS.get(entry.lane);
+        const shouldSplit =
+            splitConfig &&
+            splitConfig.file === entry.baseName &&
+            ((entry.lane === 'e2e-annotations' && splitOcr) || (entry.lane === 'e2e-drawing' && splitDrawing));
+        const sharedFlags = {
+            lane: entry.lane,
+            file: entry.file,
+            baseName: entry.baseName,
+            needsImageMagick: IMAGEMAGICK_SPECS.has(entry.baseName),
+            needsXdotool: XDOTOOL_SPECS.has(entry.baseName),
+            needsFfmpeg: FFMPEG_SPECS.has(entry.baseName),
+            needsTessdata: TESSDATA_SPECS.has(entry.baseName),
+            heavyScanCleanup: HEAVY_SCAN_CLEANUP_SPECS.has(entry.baseName),
+        };
+        if (shouldSplit) {
+            units.push(
+                {
+                    ...sharedFlags,
+                    seconds: splitConfig.partOneSeconds,
+                    caseSplitPart: {suite: splitConfig.suite, cases: splitConfig.cases, part: 1},
+                },
+                {
+                    ...sharedFlags,
+                    seconds: splitConfig.partTwoSeconds,
+                    caseSplitPart: {suite: splitConfig.suite, cases: splitConfig.cases, part: 2},
+                },
+            );
+        } else {
+            units.push({
+                ...sharedFlags,
+                seconds: entry.seconds,
+            });
+        }
+    }
+
+    const buckets = Array.from({length: shardCount}, () => ({
+        units: /** @type {IElectronE2EWorkUnit[]} */ ([]),
+        seconds: 0,
+        hasCaseSplit: false,
+        hasImageMagick: false,
+        hasXdotool: false,
+        hasFfmpeg: false,
+        heavyScanCount: 0,
+    }));
+
+    /** @param {number} index @param {IElectronE2EWorkUnit} unit */
+    const assign = (index, unit) => {
+        const bucket = buckets[index];
+        if (!bucket) {
+            throw new Error(`Invalid shard bucket index ${String(index)}`);
+        }
+        bucket.units.push(unit);
+        bucket.seconds += unit.seconds;
+        if (unit.caseSplitPart) {
+            bucket.hasCaseSplit = true;
+        }
+        if (unit.needsImageMagick) {
+            bucket.hasImageMagick = true;
+        }
+        if (unit.needsXdotool) {
+            bucket.hasXdotool = true;
+        }
+        if (unit.needsFfmpeg) {
+            bucket.hasFfmpeg = true;
+        }
+        if (unit.heavyScanCleanup) {
+            bucket.heavyScanCount += 1;
+        }
+    };
+
+    /** @type {Set<IElectronE2EWorkUnit>} */
+    const placed = new Set();
+    const xdotoolBucketIndex = shardCount >= 3 ? 2 : shardCount - 1;
+    const ffmpegBucketIndex = hasImageMagick
+        ? hasXdotool
+            ? shardCount >= 4
+                ? 3
+                : 1
+            : shardCount >= 2
+              ? 1
+              : 0
+        : hasXdotool && xdotoolBucketIndex === 0 && shardCount >= 2
+          ? 1
+          : 0;
+
+    // 1. Pin imagemagick, xdotool, and ffmpeg specs onto distinct buckets so
+    // each apt group installs only the single extra tool its shard uses.
+    for (const unit of units) {
+        if (unit.needsImageMagick) {
+            assign(0, unit);
+            placed.add(unit);
+        } else if (unit.needsXdotool) {
+            assign(xdotoolBucketIndex, unit);
+            placed.add(unit);
+        } else if (unit.needsFfmpeg) {
+            assign(ffmpegBucketIndex, unit);
+            placed.add(unit);
+        }
+    }
+
+    /** @param {number} index */
+    const bucketSeconds = (index) => buckets[index]?.seconds ?? Number.POSITIVE_INFINITY;
+    /** @param {number} index */
+    const bucketHeavyScanCount = (index) => buckets[index]?.heavyScanCount ?? Number.POSITIVE_INFINITY;
+
+    // 2. Pin tessdata specs onto buckets 0 and 1 (so at most 2 shards stage tessdata).
+    const tessdataBucketIndices = shardCount >= 2 ? [0, 1] : [0];
+    const tessdataUnits = units
+        .filter((unit) => unit.needsTessdata && !placed.has(unit))
+        .sort((left, right) => right.seconds - left.seconds || left.file.localeCompare(right.file));
+    for (const unit of tessdataUnits) {
+        const candidateIndices = unit.caseSplitPart
+            ? tessdataBucketIndices.filter((index) => !buckets[index]?.hasCaseSplit)
+            : tessdataBucketIndices;
+        const targetIndex = (candidateIndices.length > 0 ? candidateIndices : tessdataBucketIndices).reduce((best, index) =>
+            bucketSeconds(index) < bucketSeconds(best) ? index : best,
+        );
+        assign(targetIndex, unit);
+        placed.add(unit);
+    }
+
+    // 3. Pin remaining case-split halves (e.g. annotationLifecycle) onto distinct non-case-split buckets.
+    const remainingSplitUnits = units
+        .filter((unit) => unit.caseSplitPart && !placed.has(unit))
+        .sort((left, right) => right.seconds - left.seconds || left.file.localeCompare(right.file));
+    for (const unit of remainingSplitUnits) {
+        const eligible = buckets
+            .map((_, index) => index)
+            .filter((index) => !buckets[index]?.hasCaseSplit)
+            .sort((left, right) => {
+                // Prefer non-tessdata buckets so tessdata shards don't overload.
+                const leftPreferred = tessdataBucketIndices.includes(left) ? 1 : 0;
+                const rightPreferred = tessdataBucketIndices.includes(right) ? 1 : 0;
+                return leftPreferred - rightPreferred || bucketSeconds(left) - bucketSeconds(right);
+            });
+        assign(eligible[0] ?? 0, unit);
+        placed.add(unit);
+    }
+
+    // 4. Spread heavy scan-cleanup files across distinct buckets so two heavy
+    // scan-cleanup pipelines never contend on the same 4-vCPU runner.
+    const heavyScanUnits = units
+        .filter((unit) => unit.heavyScanCleanup && !placed.has(unit))
+        .sort((left, right) => right.seconds - left.seconds || left.file.localeCompare(right.file));
+    for (const unit of heavyScanUnits) {
+        const eligible = buckets
+            .map((_, index) => index)
+            .sort((left, right) => bucketHeavyScanCount(left) - bucketHeavyScanCount(right) || bucketSeconds(left) - bucketSeconds(right));
+        assign(eligible[0] ?? 0, unit);
+        placed.add(unit);
+    }
+
+    // 5. Pack remaining work units with longest-processing-time-first greedy balance.
+    const remainingUnits = units
+        .filter((unit) => !placed.has(unit))
+        .sort((left, right) => right.seconds - left.seconds || left.file.localeCompare(right.file));
+    for (const unit of remainingUnits) {
+        const targetIndex = buckets
+            .map((_, index) => index)
+            .reduce((best, index) => (bucketSeconds(index) < bucketSeconds(best) ? index : best));
+        assign(targetIndex, unit);
+    }
+
+    const activeBuckets = buckets.filter((bucket) => bucket.units.length > 0);
+    const activeCount = activeBuckets.length;
+    const laneSetSpec = sortedLanes.join(',');
+
+    return activeBuckets.map((bucket, index) => {
+        const lanes = [...new Set(bucket.units.map((unit) => unit.lane))].sort();
+        const files = [...new Set(bucket.units.map((unit) => unit.file))].sort();
+        const splitUnit = bucket.units.find((unit) => unit.caseSplitPart);
+        /** @type {'pdf' | 'pdf-ffmpeg' | 'pdf-imagemagick' | 'pdf-xdotool'} */
+        const aptGroup = bucket.hasImageMagick
+            ? 'pdf-imagemagick'
+            : bucket.hasXdotool
+              ? 'pdf-xdotool'
+              : bucket.hasFfmpeg
+                ? 'pdf-ffmpeg'
+                : 'pdf';
+        const needsTessdata = bucket.units.some((unit) => unit.needsTessdata);
+        const shardIndex = index + 1;
+        return {
+            id: `shard-${String(shardIndex)}`,
+            label: `${String(shardIndex)}/${String(activeCount)}`,
+            shardIndex,
+            shardCount: activeCount,
+            primaryLane: lanes[0] ?? sortedLanes[0] ?? 'e2e-smoke',
+            lanes,
+            aptGroup,
+            needsTessdata,
+            shardSpec: `plan:${String(shardIndex)}/${String(activeCount)}:${laneSetSpec}`,
+            estimatedSeconds: bucket.seconds,
+            files,
+            testNamePattern: splitUnit?.caseSplitPart
+                ? buildCaseSplitTestNamePattern(splitUnit.caseSplitPart, splitUnit.caseSplitPart.part)
+                : null,
+        };
+    });
+}
+
+/**
+ * Compact CI matrix payload for `.github/workflows/ci.yml` `electron_e2e`.
+ * @param {readonly string[]} lanes
+ * @returns {IElectronE2EMatrixShard[]}
+ */
 export function expandElectronE2ELaneMatrix(lanes) {
-    return lanes.flatMap((lane) => (SHARD_TWO_FILES.has(lane) ? [1, 2] : [0]).map((shard) => ({lane, shard})));
+    return planElectronE2EShards(lanes).map(({id, label, primaryLane, lanes: shardLanes, aptGroup, needsTessdata, shardSpec}) => ({
+        id,
+        label,
+        primaryLane,
+        lanes: shardLanes,
+        aptGroup,
+        needsTessdata,
+        shardSpec,
+    }));
+}
+
+/** @param {string} primaryLane @param {string} shardSpec */
+export function resolveElectronE2EPlanArguments(primaryLane, shardSpec) {
+    const match = /^plan:([1-9][0-9]*)\/([1-9][0-9]*):([a-z0-9,-]+)$/u.exec(shardSpec);
+    if (!match) {
+        throw new Error(`Invalid Electron E2E shard plan spec: ${shardSpec}`);
+    }
+    const shardIndex = Number(match[1]);
+    const expectedCount = Number(match[2]);
+    const selectedLanes = (match[3] ?? '').split(',').filter(Boolean);
+    const plan = planElectronE2EShards(selectedLanes);
+    if (plan.length !== expectedCount || shardIndex < 1 || shardIndex > plan.length) {
+        throw new Error(`Electron E2E shard plan mismatch for ${shardSpec}: planned ${String(plan.length)} shard(s)`);
+    }
+    const target = plan[shardIndex - 1];
+    if (!target || target.primaryLane !== primaryLane) {
+        throw new Error(`Electron E2E shard primary lane mismatch: expected ${target?.primaryLane ?? 'none'}, got ${primaryLane}`);
+    }
+    /** @type {string[]} */
+    const args = [];
+    for (const lane of target.lanes) {
+        if (lane !== primaryLane) {
+            args.push('--project', lane);
+        }
+    }
+    args.push(...target.files);
+    if (target.testNamePattern) {
+        args.push('--testNamePattern', target.testNamePattern);
+    }
+    return args;
 }
 
 /** @param {string} lane @param {string} shard */
 export function resolveElectronE2EShardArguments(lane, shard) {
+    if (shard.startsWith('plan:')) {
+        return resolveElectronE2EPlanArguments(lane, shard);
+    }
     const shardTwo = SHARD_TWO_FILES.get(lane);
     if (!shardTwo || (shard !== '1' && shard !== '2')) {
         throw new Error(`Invalid Electron E2E lane shard ${lane}:${shard}. Expected shard 1 or 2 of a sharded lane.`);
@@ -72,12 +510,7 @@ export function resolveElectronE2EShardArguments(lane, shard) {
         if (shard === '2') {
             args.push(`${directory}/${caseSplit.file}.e2e.test.ts`);
         }
-        const suite = RegExp.escape(caseSplit.suite);
-        const cases = caseSplit.cases.map((name) => RegExp.escape(name)).join('|');
-        const suitePrefix = `${suite} > `;
-        const movedCases = `${suitePrefix}(?:${cases})$`;
-        const pattern = shard === '1' ? `^(?!${movedCases})` : `^(?:(?!${suitePrefix})|${movedCases})`;
-        args.push('--testNamePattern', pattern);
+        args.push('--testNamePattern', buildCaseSplitTestNamePattern(caseSplit, shard === '1' ? 1 : 2));
     }
     return args;
 }

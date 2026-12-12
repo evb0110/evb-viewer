@@ -1,5 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {verify, verifyMirrorObjects} from '@scripts/release/verifyReleaseMirror.mjs';
+import {ASSET_VERIFY_CONCURRENCY, verify, verifyMirrorObjects} from '@scripts/release/verifyReleaseMirror.mjs';
+import {GetObjectCommand, HeadObjectCommand} from '@scripts/release/s3-sigv4-client.mjs';
 
 function response(body: unknown, status = 200) {
     return new Response(JSON.stringify(body), {status});
@@ -178,5 +179,75 @@ describe('public release mirror verification', () => {
         expect(requests).toHaveLength(1);
         expect(delays).toEqual([]);
         expect(stderr).not.toHaveBeenCalled();
+    });
+
+    it('parallelizes public asset HEAD checks up to ASSET_VERIFY_CONCURRENCY', async () => {
+        const assetNames = Array.from({length: 16}, (_, index) => `asset-${String(index).padStart(2, '0')}.bin`);
+        let activeHeadRequests = 0;
+        let maxActiveHeadRequests = 0;
+        const firstBatchGate = Promise.withResolvers<void>();
+        const fetchFn: typeof fetch = async (url, init) => {
+            const requestUrl = String(url);
+            if (requestUrl.endsWith('stable.json')) {
+                return response({release: {tag: 'v1.2.3'}});
+            }
+            if (requestUrl.endsWith('manifest.json')) {
+                return response({
+                    release: {tag: 'v1.2.3'},
+                    assets: assetNames.map((name) => ({name})),
+                });
+            }
+            expect(init?.method).toBe('HEAD');
+            activeHeadRequests += 1;
+            maxActiveHeadRequests = Math.max(maxActiveHeadRequests, activeHeadRequests);
+            if (activeHeadRequests === ASSET_VERIFY_CONCURRENCY) {
+                firstBatchGate.resolve();
+            }
+            await firstBatchGate.promise;
+            activeHeadRequests -= 1;
+            return response({}, 200);
+        };
+
+        await expect(verifyMirrorObjects({tag: 'v1.2.3', fetchFn})).resolves.toMatchObject({publicRoute: true, tag: 'v1.2.3'});
+        expect(ASSET_VERIFY_CONCURRENCY).toBe(8);
+        expect(maxActiveHeadRequests).toBe(ASSET_VERIFY_CONCURRENCY);
+    });
+
+    it('falls back to the zero-dependency S3 mirror client in drill mode when public HTTP is unavailable', async () => {
+        const commands: unknown[] = [];
+        const fetchFn: typeof fetch = async () => response({}, 404);
+        const manifest = {
+            release: {tag: 'v0.0.0-drill.99'},
+            assets: [{name: 'a.deb'}, {name: 'b.dmg'}],
+        };
+        const createMirrorClientFn = vi.fn(() => ({
+            bucket: 'releases',
+            client: {
+                send: vi.fn(async (command: unknown) => {
+                    commands.push(command);
+                    if (command instanceof GetObjectCommand) {
+                        return {
+                            Body: {
+                                transformToString: async () => JSON.stringify(manifest),
+                            },
+                        };
+                    }
+                    if (command instanceof HeadObjectCommand) {
+                        return {ContentLength: 10};
+                    }
+                    throw new Error(`Unexpected drill command: ${String(command)}`);
+                }),
+            },
+        }));
+
+        await expect(
+            verifyMirrorObjects({
+                tag: 'v0.0.0-drill.99',
+                drillRunId: '99',
+                fetchFn,
+                createMirrorClientFn: createMirrorClientFn as never,
+            }),
+        ).resolves.toEqual({publicRoute: false, tag: 'v0.0.0-drill.99'});
+        expect(commands.filter((command) => command instanceof HeadObjectCommand)).toHaveLength(2);
     });
 });

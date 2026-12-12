@@ -8,15 +8,15 @@ import {
     AbortMultipartUploadCommand,
     CompleteMultipartUploadCommand,
     CreateMultipartUploadCommand,
-    DeleteObjectsCommand,
     DeleteObjectCommand,
+    DeleteObjectsCommand,
     GetObjectCommand,
     HeadObjectCommand,
     ListObjectsV2Command,
     PutObjectCommand,
     S3Client,
     UploadPartCommand,
-} from '@aws-sdk/client-s3';
+} from './s3-sigv4-client.mjs';
 import {hashFile} from './release-hash.mjs';
 import {DRILL_TAG_PATTERN, RELEASE_TAG_PATTERN} from './releaseTag.mjs';
 
@@ -37,7 +37,16 @@ export const MIRROR_TRANSFER_TIMEOUTS = Object.freeze({
 });
 // Yandex Object Storage rejects multipart parts below 5 MiB except the last.
 export const MULTIPART_PART_BYTES = 8 * 1024 * 1024;
-export const FILE_UPLOAD_CONCURRENCY = 4;
+export const FILE_UPLOAD_CONCURRENCY = 6;
+// Objects at or above 1 MiB are verified on ingest via ContentMD5 + part/composite
+// ETag + HeadObject instead of downloading 790 MB back across continents. Small
+// control-plane files (< 1 MiB) keep full GetObject byte read-back with explicit
+// stream deadlines.
+export const LARGE_ASSET_READ_BACK_THRESHOLD_BYTES = 1024 * 1024;
+export const MIRROR_BODY_READ_TIMEOUTS = Object.freeze({
+    idleTimeoutMs: 20_000,
+    totalTimeoutMs: 180_000,
+});
 const MULTIPART_CONCURRENCY = 4;
 // Internal Store packaging input stays on GitHub Releases (consumed by
 // store-appx.yml via restore-store-inputs.mjs) and is not served to desktop
@@ -45,22 +54,37 @@ const MULTIPART_CONCURRENCY = 4;
 export const MIRROR_EXCLUDED_ASSETS = Object.freeze(new Set(['release-shared-build.tar']));
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const UPLOAD_ATTEMPTS = 3;
-const TRANSIENT_TRANSFER_ERROR_CODES = new Set(['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ECONNREFUSED', 'EAI_AGAIN', 'EHOSTUNREACH']);
+const TRANSIENT_TRANSFER_ERROR_CODES = new Set([
+    'ECONNRESET',
+    'ETIMEDOUT',
+    'EPIPE',
+    'ECONNREFUSED',
+    'EAI_AGAIN',
+    'EHOSTUNREACH',
+    'UND_ERR_SOCKET',
+    'UND_ERR_CONNECT_TIMEOUT',
+    'UND_ERR_HEADERS_TIMEOUT',
+    'UND_ERR_BODY_TIMEOUT',
+    'UND_ERR_ABORTED',
+    'UND_ERR_CLOSED',
+]);
 
-/** @typedef {Pick<import('@aws-sdk/client-s3').S3Client, 'send'>} TMirrorClient */
+/** @typedef {Pick<S3Client, 'send'>} TMirrorClient */
 /** @typedef {{name: string, size: number, sha256: string}} IMirrorAsset */
 /** @typedef {{schemaVersion: number, release: {tag: string}, assets: IMirrorAsset[]}} IMirrorManifest */
 /** @typedef {{channelKey: string, releasePrefix: string}} IMirrorPaths */
 /** @typedef {{sha256: string, size: number}} IObjectDigest */
 /** @typedef {{body: string, etag?: string | undefined, sha256: string, size: number, tag: string}} IStableChannel */
 /** @typedef {{schemaVersion: 1, releaseTag: string, artifactIdentity: string, previousChannel: IStableChannel | null, activatedChannel: IStableChannel | null, promotion: 'pending' | 'public'}} IReleaseTransaction */
-/** @typedef {{Key?: string | undefined}} IMirrorObject */
-/** @typedef {{artifactDirectory?: string | undefined, drill?: boolean | undefined, releaseTag?: string | undefined, publishChannel?: boolean | undefined, durableTransaction?: boolean | undefined, environment?: NodeJS.ProcessEnv | undefined, client?: TMirrorClient | undefined, uploadRetryDelayMs?: number | undefined, partBytes?: number | undefined, fileConcurrency?: number | undefined}} IPublishMirrorOptions */
+/** @typedef {{Key?: string | undefined, ETag?: string | undefined, Size?: number | undefined}} IMirrorObject */
+/** @typedef {{idleTimeoutMs?: number | undefined, totalTimeoutMs?: number | undefined}} IBodyReadTimeouts */
+/** @typedef {{artifactDirectory?: string | undefined, drill?: boolean | undefined, releaseTag?: string | undefined, publishChannel?: boolean | undefined, activateOnly?: boolean | undefined, durableTransaction?: boolean | undefined, environment?: NodeJS.ProcessEnv | undefined, client?: TMirrorClient | undefined, uploadRetryDelayMs?: number | undefined, partBytes?: number | undefined, fileConcurrency?: number | undefined, readBackThresholdBytes?: number | undefined, bodyReadTimeouts?: IBodyReadTimeouts | undefined}} IPublishMirrorOptions */
 /** @typedef {{drill?: boolean | undefined, files?: string[] | undefined, releaseTag?: string | undefined, environment?: NodeJS.ProcessEnv | undefined, client?: TMirrorClient | undefined, uploadRetryDelayMs?: number | undefined, partBytes?: number | undefined}} IPublishSupplementalMirrorOptions */
 /** @typedef {{environment?: NodeJS.ProcessEnv | undefined, prefix?: string | undefined, client?: TMirrorClient | undefined}} ICleanupMirrorOptions */
 /** @typedef {{[Symbol.asyncIterator]?: () => AsyncIterator<unknown>, transformToByteArray?: () => Promise<Uint8Array>, transformToString?: () => Promise<string>}} IMirrorBody */
 /** @typedef {{[Symbol.asyncIterator]: () => AsyncIterator<unknown>}} IAsyncMirrorBody */
 /** @typedef {{name?: unknown, code?: unknown, $metadata?: {httpStatusCode?: unknown}, stableChannelMutationAttempted?: unknown}} IMirrorError */
+/** @typedef {{expectedEtag: string, putEtag?: string | undefined}} IUploadReceipt */
 
 /** @param {unknown} error @returns {error is IMirrorError} */
 function isMirrorError(error) {
@@ -73,14 +97,20 @@ export async function publishReleaseMirror({
     drill = false,
     releaseTag,
     publishChannel = true,
+    activateOnly = false,
     durableTransaction = false,
     environment = process.env,
     client: providedClient,
     uploadRetryDelayMs = 5_000,
     partBytes = MULTIPART_PART_BYTES,
     fileConcurrency = FILE_UPLOAD_CONCURRENCY,
+    readBackThresholdBytes = LARGE_ASSET_READ_BACK_THRESHOLD_BYTES,
+    bodyReadTimeouts = MIRROR_BODY_READ_TIMEOUTS,
 }) {
-    if (!artifactDirectory || !releaseTag) {
+    if (activateOnly && !publishChannel) {
+        throw new Error('Cannot combine --stage and --activate-only');
+    }
+    if (!releaseTag || (!activateOnly && !artifactDirectory)) {
         throw new Error('Usage: publish-release-mirror.mjs <artifact-directory> <release-tag>');
     }
     const mirrorPaths = resolveMirrorPaths(environment, {drill});
@@ -90,86 +120,85 @@ export async function publishReleaseMirror({
     }
 
     const {bucket, client} = createMirrorClient(environment, providedClient);
-
-    const artifactNames = (await readdir(artifactDirectory))
-        .filter((name) => !name.startsWith('.') && !MIRROR_EXCLUDED_ASSETS.has(name))
-        .sort((left, right) => left.localeCompare(right));
-
-    if (artifactNames.length === 0) {
-        throw new Error(`No release artifacts found in ${artifactDirectory}`);
-    }
-
-    /** @type {{filePath: string, name: string, size: number}[]} */
-    const regularFiles = [];
-    for (const name of artifactNames) {
-        const filePath = join(artifactDirectory, name);
-        const fileStat = await stat(filePath);
-        if (!fileStat.isFile()) {
-            continue;
-        }
-        regularFiles.push({
-            filePath,
-            name,
-            size: fileStat.size,
-        });
-    }
-
-    if (regularFiles.length === 0) {
-        throw new Error(`No regular release artifact files found in ${artifactDirectory}`);
-    }
+    const releaseTagPrefix = `${mirrorPaths.releasePrefix}${releaseTag}/`;
 
     /** @type {IMirrorAsset[]} */
-    const assets = new Array(regularFiles.length);
-    const workerCount = Math.max(1, Math.min(fileConcurrency, regularFiles.length));
-    let nextIndex = 0;
-    let failed = false;
-    const worker = async () => {
-        while (!failed && nextIndex < regularFiles.length) {
-            const index = nextIndex;
-            nextIndex += 1;
-            const file = regularFiles[index];
-            if (!file) {
-                continue;
-            }
-            // Write by original sorted index so manifest.json (and therefore
-            // prepareReleaseTransaction's artifactIdentity) stays deterministic
-            // regardless of upload completion order.
-            assets[index] = await mirrorImmutableAsset(client, bucket, `${mirrorPaths.releasePrefix}${releaseTag}/${file.name}`, file, {
-                partBytes,
-                retryDelayMs: uploadRetryDelayMs,
-            });
-        }
-    };
-    const outcomes = await Promise.allSettled(
-        Array.from({length: workerCount}, () =>
-            worker().catch((error) => {
-                failed = true;
-                throw error;
-            }),
-        ),
-    );
-    const firstFailure = outcomes.find((outcome) => outcome.status === 'rejected');
-    if (firstFailure) {
-        throw firstFailure.reason;
-    }
+    let assets;
+    /** @type {string} */
+    let manifest;
 
-    const manifest = JSON.stringify(
-        {
-            schemaVersion: 1,
-            release: {tag: releaseTag},
-            assets,
-        },
-        null,
-        2,
-    );
-    await putImmutableJson(
-        client,
-        bucket,
-        `${mirrorPaths.releasePrefix}${releaseTag}/manifest.json`,
-        manifest,
-        IMMUTABLE_CACHE_CONTROL,
-        uploadRetryDelayMs,
-    );
+    if (activateOnly) {
+        const staged = await loadStagedReleaseManifest(client, bucket, releaseTagPrefix, releaseTag, {
+            artifactDirectory,
+            bodyReadTimeouts,
+            retryDelayMs: uploadRetryDelayMs,
+        });
+        assets = staged.assets;
+        manifest = staged.manifest;
+    } else {
+        const regularFiles = await listLocalReleaseFiles(/** @type {string} */ (artifactDirectory));
+
+        // One upfront prefix listing replaces N per-file HeadObject pre-checks on
+        // fresh releases while still routing pre-existing keys through verification.
+        const existingReleaseKeys = await listExistingKeySet(client, bucket, releaseTagPrefix);
+
+        assets = new Array(regularFiles.length);
+        // Dispatch largest installers first (LPT) so 156 MB / 146 MB assets never
+        // start at the tail, while writing by original sorted index so manifest.json
+        // and prepareReleaseTransaction's artifactIdentity stay 100% deterministic.
+        const uploadOrder = regularFiles
+            .map((file, index) => ({file, index}))
+            .sort((left, right) => right.file.size - left.file.size || left.index - right.index);
+
+        const workerCount = Math.max(1, Math.min(fileConcurrency, uploadOrder.length));
+        let nextOrderIndex = 0;
+        let failed = false;
+        const worker = async () => {
+            while (!failed && nextOrderIndex < uploadOrder.length) {
+                const orderIndex = nextOrderIndex;
+                nextOrderIndex += 1;
+                const entry = uploadOrder[orderIndex];
+                if (!entry) {
+                    continue;
+                }
+                const key = `${releaseTagPrefix}${entry.file.name}`;
+                assets[entry.index] = await mirrorImmutableAsset(client, bucket, key, entry.file, {
+                    bodyReadTimeouts,
+                    keyPreExists: existingReleaseKeys.has(key),
+                    partBytes,
+                    readBackThresholdBytes,
+                    retryDelayMs: uploadRetryDelayMs,
+                });
+            }
+        };
+        const outcomes = await Promise.allSettled(
+            Array.from({length: workerCount}, () =>
+                worker().catch((error) => {
+                    failed = true;
+                    throw error;
+                }),
+            ),
+        );
+        const firstFailure = outcomes.find((outcome) => outcome.status === 'rejected');
+        if (firstFailure) {
+            throw firstFailure.reason;
+        }
+
+        manifest = JSON.stringify(
+            {
+                schemaVersion: 1,
+                release: {tag: releaseTag},
+                assets,
+            },
+            null,
+            2,
+        );
+        const manifestKey = `${releaseTagPrefix}manifest.json`;
+        await putImmutableJson(client, bucket, manifestKey, manifest, IMMUTABLE_CACHE_CONTROL, uploadRetryDelayMs, {
+            bodyReadTimeouts,
+            keyPreExists: existingReleaseKeys.has(manifestKey),
+        });
+    }
 
     let prunedTags = /** @type {string[]} */ ([]);
     if (publishChannel) {
@@ -190,6 +219,7 @@ export async function publishReleaseMirror({
                 mirrorPaths.channelKey,
                 releaseTagPattern,
                 uploadRetryDelayMs,
+                bodyReadTimeouts,
             );
             if (transaction) {
                 await updateReleaseTransaction(client, bucket, transaction, {
@@ -218,6 +248,7 @@ export async function publishReleaseMirror({
                         mirrorPaths.channelKey,
                         releaseTagPattern,
                         uploadRetryDelayMs,
+                        bodyReadTimeouts,
                     );
                 } catch (rollbackError) {
                     throw new Error(`Mirror publication failed and stable-channel rollback failed: ${getCliErrorMessage(rollbackError)}`, {
@@ -313,9 +344,6 @@ export function createMirrorClient(environment, providedClient) {
             new S3Client({
                 endpoint,
                 region: environment.MIRROR_S3_REGION || 'ru-central1',
-                // Yandex implements the S3 API but not every optional AWS checksum mode.
-                requestChecksumCalculation: 'WHEN_REQUIRED',
-                responseChecksumValidation: 'WHEN_REQUIRED',
                 // A single installer upload from a GitHub runner has stalled
                 // silently for the whole job. Without these limits nothing aborts
                 // it before GitHub's six-hour job cap, and the global release
@@ -332,6 +360,194 @@ export function createMirrorClient(environment, providedClient) {
     };
 }
 
+/** @param {string} artifactDirectory @returns {Promise<{filePath: string, name: string, size: number}[]>} */
+async function listLocalReleaseFiles(artifactDirectory) {
+    const artifactNames = (await readdir(artifactDirectory))
+        .filter((name) => !name.startsWith('.') && !MIRROR_EXCLUDED_ASSETS.has(name))
+        .sort((left, right) => left.localeCompare(right));
+
+    if (artifactNames.length === 0) {
+        throw new Error(`No release artifacts found in ${artifactDirectory}`);
+    }
+
+    /** @type {{filePath: string, name: string, size: number}[]} */
+    const regularFiles = [];
+    for (const name of artifactNames) {
+        const filePath = join(artifactDirectory, name);
+        const fileStat = await stat(filePath);
+        if (!fileStat.isFile()) {
+            continue;
+        }
+        regularFiles.push({
+            filePath,
+            name,
+            size: fileStat.size,
+        });
+    }
+
+    if (regularFiles.length === 0) {
+        throw new Error(`No regular release artifact files found in ${artifactDirectory}`);
+    }
+    return regularFiles;
+}
+
+/** @param {TMirrorClient} client @param {string} bucket @param {string} prefix @returns {Promise<Set<string>>} */
+async function listExistingKeySet(client, bucket, prefix) {
+    const objects = await listAllReleaseObjects(client, bucket, prefix);
+    return new Set(objects.flatMap((object) => (typeof object.Key === 'string' ? [object.Key] : [])));
+}
+
+/**
+ * @template T
+ * @param {readonly T[]} items
+ * @param {number} concurrency
+ * @param {(item: T) => Promise<void>} worker
+ * @returns {Promise<void>}
+ */
+async function runWithConcurrency(items, concurrency, worker) {
+    let nextIndex = 0;
+    const workerCount = Math.max(1, Math.min(concurrency, items.length));
+    const outcomes = await Promise.allSettled(
+        Array.from({length: workerCount}, async () => {
+            while (nextIndex < items.length) {
+                const index = nextIndex;
+                nextIndex += 1;
+                const item = items[index];
+                if (item !== undefined) {
+                    await worker(item);
+                }
+            }
+        }),
+    );
+    const firstFailure = outcomes.find((outcome) => outcome.status === 'rejected');
+    if (firstFailure) {
+        throw firstFailure.reason;
+    }
+}
+
+/** @param {TMirrorClient} client @param {string} bucket @param {string} releaseTagPrefix @param {string} releaseTag @param {{artifactDirectory?: string | undefined, bodyReadTimeouts: IBodyReadTimeouts, retryDelayMs: number}} options @returns {Promise<{assets: IMirrorAsset[], manifest: string}>} */
+async function loadStagedReleaseManifest(
+    client,
+    bucket,
+    releaseTagPrefix,
+    releaseTag,
+    {artifactDirectory, bodyReadTimeouts, retryDelayMs},
+) {
+    const manifestKey = `${releaseTagPrefix}manifest.json`;
+    const manifest = await retryTransient(
+        async () => {
+            const response = await client.send(
+                new GetObjectCommand({
+                    Bucket: bucket,
+                    Key: manifestKey,
+                }),
+            );
+            return readObjectBodyText(response.Body, bodyReadTimeouts);
+        },
+        {
+            label: `Staged manifest read of ${manifestKey}`,
+            retryDelayMs,
+            verb: 're-reading it',
+        },
+    );
+    /** @type {IMirrorManifest} */
+    let parsed;
+    try {
+        parsed = JSON.parse(manifest);
+    } catch (error) {
+        throw new Error(`Staged mirror manifest ${manifestKey} is not valid JSON`, {cause: error});
+    }
+    if (parsed?.schemaVersion !== 1 || parsed?.release?.tag !== releaseTag || !Array.isArray(parsed.assets) || parsed.assets.length === 0) {
+        throw new Error(`Staged mirror manifest ${manifestKey} is invalid for ${releaseTag}`);
+    }
+    const stagedObjects = await listAllReleaseObjects(client, bucket, releaseTagPrefix);
+    /** @type {Map<string, IMirrorObject>} */
+    const stagedByKey = new Map();
+    for (const object of stagedObjects) {
+        if (typeof object.Key === 'string') {
+            stagedByKey.set(object.Key, object);
+        }
+    }
+    for (const asset of parsed.assets) {
+        if (
+            !asset ||
+            typeof asset.name !== 'string' ||
+            asset.name.length === 0 ||
+            typeof asset.size !== 'number' ||
+            typeof asset.sha256 !== 'string'
+        ) {
+            throw new Error(`Staged mirror manifest ${manifestKey} has an invalid asset entry`);
+        }
+        const assetKey = `${releaseTagPrefix}${asset.name}`;
+        const listed = stagedByKey.get(assetKey);
+        if (!listed) {
+            throw new Error(`Staged mirror asset is missing before activation: ${assetKey}`);
+        }
+        if (typeof listed.Size === 'number' && listed.Size !== asset.size) {
+            throw new Error(`Staged mirror asset size mismatch for ${assetKey}: expected ${asset.size}, got ${listed.Size}`);
+        }
+    }
+    await runWithConcurrency(parsed.assets, FILE_UPLOAD_CONCURRENCY, async (asset) => {
+        const assetKey = `${releaseTagPrefix}${asset.name}`;
+        const head = await client.send(
+            new HeadObjectCommand({
+                Bucket: bucket,
+                Key: assetKey,
+            }),
+        );
+        if (head.ContentLength !== asset.size) {
+            throw new Error(`Staged mirror asset size mismatch for ${assetKey}: expected ${asset.size}, got ${String(head.ContentLength)}`);
+        }
+        const remoteSha256 = head.Metadata?.sha256?.toLowerCase();
+        if (remoteSha256 && remoteSha256 !== asset.sha256.toLowerCase()) {
+            throw new Error(`Staged mirror asset SHA-256 mismatch for ${assetKey}: expected ${asset.sha256}, got ${remoteSha256}`);
+        }
+    });
+    if (artifactDirectory) {
+        const localFiles = await listLocalReleaseFiles(artifactDirectory);
+        const localSha256ByName = new Map();
+        await runWithConcurrency(localFiles, FILE_UPLOAD_CONCURRENCY, async (file) => {
+            localSha256ByName.set(file.name, await hashFile(file.filePath));
+        });
+        if (
+            localFiles.length !== parsed.assets.length ||
+            localFiles.some((file, index) => {
+                const stagedAsset = parsed.assets[index];
+                return (
+                    !stagedAsset ||
+                    stagedAsset.name !== file.name ||
+                    stagedAsset.size !== file.size ||
+                    stagedAsset.sha256 !== localSha256ByName.get(file.name)
+                );
+            })
+        ) {
+            throw new Error(`Staged mirror manifest ${manifestKey} does not match local artifacts in ${artifactDirectory}`);
+        }
+    }
+    return {
+        assets: parsed.assets,
+        manifest,
+    };
+}
+
+/** @param {unknown} etag @returns {string} */
+export function normalizeEtag(etag) {
+    return typeof etag === 'string' ? etag.trim().replace(/^"|"$/gu, '').toLowerCase() : '';
+}
+
+/** @param {Buffer[]} partMd5Digests @returns {string} */
+export function computeCompositeEtag(partMd5Digests) {
+    const compositeMd5 = createHash('md5').update(Buffer.concat(partMd5Digests)).digest('hex');
+    return `${compositeMd5}-${partMd5Digests.length}`;
+}
+
+/** @param {string} message @returns {Error} */
+function createBodyTimeoutError(message) {
+    const error = new Error(message);
+    error.name = 'TimeoutError';
+    return error;
+}
+
 /** @param {string} prefix @returns {string} */
 function validateDrillCleanupPrefix(prefix) {
     if (typeof prefix !== 'string' || !prefix.startsWith(DRILL_PREFIX) || !MIRROR_PREFIX_PATTERN.test(prefix)) {
@@ -340,8 +556,16 @@ function validateDrillCleanupPrefix(prefix) {
     return prefix;
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {number} expectedSize @param {string} expectedSha256 @param {number} retryDelayMs @returns {Promise<boolean>} */
-async function objectMatches(client, bucket, key, expectedSize, expectedSha256, retryDelayMs) {
+/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {number} expectedSize @param {string} expectedSha256 @param {number} retryDelayMs @param {IBodyReadTimeouts} [bodyReadTimeouts] @returns {Promise<boolean>} */
+async function objectMatches(
+    client,
+    bucket,
+    key,
+    expectedSize,
+    expectedSha256,
+    retryDelayMs,
+    bodyReadTimeouts = MIRROR_BODY_READ_TIMEOUTS,
+) {
     const actual = await retryTransient(
         async () => {
             const result = await client.send(
@@ -350,7 +574,7 @@ async function objectMatches(client, bucket, key, expectedSize, expectedSha256, 
                     Key: key,
                 }),
             );
-            return hashObjectBody(result.Body);
+            return hashObjectBody(result.Body, bodyReadTimeouts);
         },
         {
             label: `Verification read of ${key}`,
@@ -361,76 +585,279 @@ async function objectMatches(client, bucket, key, expectedSize, expectedSha256, 
     return actual.size === expectedSize && actual.sha256 === expectedSha256;
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {number} expectedSize @param {string} expectedSha256 @param {number} retryDelayMs @returns {Promise<void>} */
-async function verifyUpload(client, bucket, key, expectedSize, expectedSha256, retryDelayMs) {
-    if (!(await objectMatches(client, bucket, key, expectedSize, expectedSha256, retryDelayMs))) {
+/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {number} expectedSize @param {string} expectedSha256 @param {number} retryDelayMs @param {IBodyReadTimeouts} [bodyReadTimeouts] @returns {Promise<void>} */
+async function verifyUpload(client, bucket, key, expectedSize, expectedSha256, retryDelayMs, bodyReadTimeouts = MIRROR_BODY_READ_TIMEOUTS) {
+    if (!(await objectMatches(client, bucket, key, expectedSize, expectedSha256, retryDelayMs, bodyReadTimeouts))) {
         throw new Error(`Mirror verification failed for ${key}`);
     }
 }
 
-/** @param {unknown} body @returns {Promise<IObjectDigest>} */
-async function hashObjectBody(body) {
+/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {{expectedSize: number, expectedEtag: string, expectedSha256: string, retryDelayMs: number}} expected @returns {Promise<void>} */
+async function verifyUploadedObjectHead(client, bucket, key, {expectedSize, expectedEtag, expectedSha256, retryDelayMs}) {
+    const head = await retryTransient(
+        () =>
+            client.send(
+                new HeadObjectCommand({
+                    Bucket: bucket,
+                    Key: key,
+                }),
+            ),
+        {
+            label: `Verification head of ${key}`,
+            retryDelayMs,
+            verb: 're-checking it',
+        },
+    );
+    const actualEtag = normalizeEtag(head.ETag);
+    const actualSha256 = head.Metadata?.sha256;
+    if (head.ContentLength !== expectedSize || actualEtag !== expectedEtag || actualSha256 !== expectedSha256) {
+        throw new Error(
+            `Mirror verification failed for ${key} ` +
+                `(length=${String(head.ContentLength)}/${expectedSize}, etag=${actualEtag || 'missing'}/${expectedEtag}, sha256=${actualSha256 ?? 'missing'}/${expectedSha256})`,
+        );
+    }
+}
+
+/**
+ * Reads an S3 body stream with an explicit AbortController total deadline and
+ * per-chunk idle timeout so stalled streams fail fast instead of hanging.
+ *
+ * @param {unknown} body
+ * @param {IBodyReadTimeouts} [timeouts]
+ * @returns {Promise<Buffer>}
+ */
+async function readBoundedObjectBodyBytes(body, timeouts = MIRROR_BODY_READ_TIMEOUTS) {
     if (!body) {
         throw new Error('Mirror object response has no body');
     }
-    const hash = createHash('sha256');
-    let size = 0;
+    if (typeof body === 'string' || Buffer.isBuffer(body) || ArrayBuffer.isView(body)) {
+        return typeof body === 'string' || Buffer.isBuffer(body)
+            ? Buffer.from(body)
+            : Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+    }
+    const objectBody = typeof body === 'object' && body !== null ? /** @type {IMirrorBody} */ (body) : null;
+    const totalTimeoutMs = timeouts.totalTimeoutMs ?? MIRROR_BODY_READ_TIMEOUTS.totalTimeoutMs;
+    const idleTimeoutMs = timeouts.idleTimeoutMs ?? MIRROR_BODY_READ_TIMEOUTS.idleTimeoutMs;
+
+    const controller = new AbortController();
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let totalTimer;
+    if (totalTimeoutMs > 0 && Number.isFinite(totalTimeoutMs)) {
+        totalTimer = setTimeout(() => {
+            controller.abort(createBodyTimeoutError(`Mirror object body read timed out after ${totalTimeoutMs}ms`));
+        }, totalTimeoutMs);
+        totalTimer.unref?.();
+    }
+
+    /** @template T @param {Promise<T>} promise @param {number} stepTimeoutMs @param {string} stepMessage @returns {Promise<T>} */
+    const raceBounded = async (promise, stepTimeoutMs, stepMessage) => {
+        if (controller.signal.aborted) {
+            throw controller.signal.reason instanceof Error ? controller.signal.reason : createBodyTimeoutError(stepMessage);
+        }
+        /** @type {ReturnType<typeof setTimeout> | undefined} */
+        let idleTimer;
+        /** @type {() => void} */
+        let onAbort = () => {};
+        const abortPromise = new Promise((_, reject) => {
+            onAbort = () => {
+                reject(controller.signal.reason instanceof Error ? controller.signal.reason : createBodyTimeoutError(stepMessage));
+            };
+            controller.signal.addEventListener('abort', onAbort, {once: true});
+        });
+        if (stepTimeoutMs > 0 && Number.isFinite(stepTimeoutMs)) {
+            idleTimer = setTimeout(() => {
+                controller.abort(createBodyTimeoutError(stepMessage));
+            }, stepTimeoutMs);
+            idleTimer.unref?.();
+        }
+        try {
+            return /** @type {T} */ (await Promise.race([promise, abortPromise]));
+        } catch (error) {
+            promise.catch(() => {});
+            throw error;
+        } finally {
+            if (idleTimer !== undefined) {
+                clearTimeout(idleTimer);
+            }
+            controller.signal.removeEventListener('abort', onAbort);
+        }
+    };
+
+    try {
+        if (objectBody && typeof objectBody[Symbol.asyncIterator] === 'function') {
+            const iterator = /** @type {IAsyncMirrorBody} */ (objectBody)[Symbol.asyncIterator]();
+            /** @type {Buffer[]} */
+            const chunks = [];
+            try {
+                while (true) {
+                    const next = await raceBounded(
+                        iterator.next(),
+                        idleTimeoutMs,
+                        `Mirror object body read stalled for ${idleTimeoutMs}ms`,
+                    );
+                    if (next.done) {
+                        break;
+                    }
+                    const chunk = next.value;
+                    const bytes =
+                        Buffer.isBuffer(chunk) || typeof chunk === 'string'
+                            ? Buffer.from(chunk)
+                            : Buffer.from(/** @type {Uint8Array} */ (chunk));
+                    chunks.push(bytes);
+                }
+            } catch (error) {
+                void iterator.return?.().catch(() => {});
+                throw error;
+            }
+            return Buffer.concat(chunks);
+        }
+        if (objectBody && typeof objectBody.transformToByteArray === 'function') {
+            const rawBytes = await raceBounded(
+                objectBody.transformToByteArray(),
+                totalTimeoutMs,
+                `Mirror object body read timed out after ${totalTimeoutMs}ms`,
+            );
+            return Buffer.from(rawBytes);
+        }
+        if (objectBody && typeof objectBody.transformToString === 'function') {
+            const rawString = await raceBounded(
+                objectBody.transformToString(),
+                totalTimeoutMs,
+                `Mirror object body read timed out after ${totalTimeoutMs}ms`,
+            );
+            return Buffer.from(rawString, 'utf8');
+        }
+        throw new Error('Mirror object response body cannot be read');
+    } finally {
+        if (totalTimer !== undefined) {
+            clearTimeout(totalTimer);
+        }
+    }
+}
+
+/** @param {unknown} body @param {IBodyReadTimeouts} [timeouts] @returns {Promise<string>} */
+async function readObjectBodyText(body, timeouts = MIRROR_BODY_READ_TIMEOUTS) {
+    const bytes = await readBoundedObjectBodyBytes(body, timeouts);
+    return bytes.toString('utf8');
+}
+
+/** @param {unknown} body @param {IBodyReadTimeouts} [timeouts] @returns {Promise<IObjectDigest>} */
+export async function hashObjectBody(body, timeouts = MIRROR_BODY_READ_TIMEOUTS) {
+    if (!body) {
+        throw new Error('Mirror object response has no body');
+    }
     const objectBody = typeof body === 'object' && body !== null ? /** @type {IMirrorBody} */ (body) : null;
     if (objectBody && typeof objectBody[Symbol.asyncIterator] === 'function') {
-        for await (const chunk of /** @type {IAsyncMirrorBody} */ (objectBody)) {
-            const bytes =
-                Buffer.isBuffer(chunk) || typeof chunk === 'string' ? Buffer.from(chunk) : Buffer.from(/** @type {Uint8Array} */ (chunk));
-            hash.update(bytes);
-            size += bytes.byteLength;
+        const totalTimeoutMs = timeouts.totalTimeoutMs ?? MIRROR_BODY_READ_TIMEOUTS.totalTimeoutMs;
+        const idleTimeoutMs = timeouts.idleTimeoutMs ?? MIRROR_BODY_READ_TIMEOUTS.idleTimeoutMs;
+        const controller = new AbortController();
+        /** @type {ReturnType<typeof setTimeout> | undefined} */
+        let totalTimer;
+        if (totalTimeoutMs > 0 && Number.isFinite(totalTimeoutMs)) {
+            totalTimer = setTimeout(() => {
+                controller.abort(createBodyTimeoutError(`Mirror object body read timed out after ${totalTimeoutMs}ms`));
+            }, totalTimeoutMs);
+            totalTimer.unref?.();
         }
-    } else if (objectBody && typeof objectBody.transformToByteArray === 'function') {
-        const bytes = Buffer.from(await objectBody.transformToByteArray());
-        hash.update(bytes);
-        size = bytes.byteLength;
-    } else if (typeof body === 'string' || Buffer.isBuffer(body) || ArrayBuffer.isView(body)) {
-        const bytes = typeof body === 'string' || Buffer.isBuffer(body) ? Buffer.from(body) : Buffer.from(/** @type {Uint8Array} */ (body));
-        hash.update(bytes);
-        size = bytes.byteLength;
-    } else {
-        throw new Error('Mirror object response body cannot be read');
+        const hash = createHash('sha256');
+        let size = 0;
+        const iterator = /** @type {IAsyncMirrorBody} */ (objectBody)[Symbol.asyncIterator]();
+        try {
+            while (true) {
+                if (controller.signal.aborted) {
+                    throw controller.signal.reason instanceof Error
+                        ? controller.signal.reason
+                        : createBodyTimeoutError(`Mirror object body read timed out after ${totalTimeoutMs}ms`);
+                }
+                /** @type {ReturnType<typeof setTimeout> | undefined} */
+                let idleTimer;
+                /** @type {() => void} */
+                let onAbort = () => {};
+                const abortPromise = new Promise((_, reject) => {
+                    onAbort = () => {
+                        reject(
+                            controller.signal.reason instanceof Error
+                                ? controller.signal.reason
+                                : createBodyTimeoutError(`Mirror object body read timed out after ${totalTimeoutMs}ms`),
+                        );
+                    };
+                    controller.signal.addEventListener('abort', onAbort, {once: true});
+                });
+                const nextPromise = iterator.next();
+                if (idleTimeoutMs > 0 && Number.isFinite(idleTimeoutMs)) {
+                    idleTimer = setTimeout(() => {
+                        controller.abort(createBodyTimeoutError(`Mirror object body read stalled for ${idleTimeoutMs}ms`));
+                    }, idleTimeoutMs);
+                    idleTimer.unref?.();
+                }
+                let next;
+                try {
+                    next = /** @type {IteratorResult<unknown>} */ (await Promise.race([nextPromise, abortPromise]));
+                } catch (error) {
+                    nextPromise.catch(() => {});
+                    throw error;
+                } finally {
+                    if (idleTimer !== undefined) {
+                        clearTimeout(idleTimer);
+                    }
+                    controller.signal.removeEventListener('abort', onAbort);
+                }
+                if (next.done) {
+                    break;
+                }
+                const chunk = next.value;
+                const bytes =
+                    Buffer.isBuffer(chunk) || typeof chunk === 'string'
+                        ? Buffer.from(chunk)
+                        : Buffer.from(/** @type {Uint8Array} */ (chunk));
+                hash.update(bytes);
+                size += bytes.byteLength;
+            }
+        } catch (error) {
+            void iterator.return?.().catch(() => {});
+            throw error;
+        } finally {
+            if (totalTimer !== undefined) {
+                clearTimeout(totalTimer);
+            }
+        }
+        return {
+            sha256: hash.digest('hex'),
+            size,
+        };
     }
+    const bytes = await readBoundedObjectBodyBytes(body, timeouts);
     return {
-        sha256: hash.digest('hex'),
-        size,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        size: bytes.byteLength,
     };
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {string} key @returns {Promise<boolean>} */
-async function objectExists(client, bucket, key) {
+/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {number} expectedSize @param {string} expectedSha256 @param {number} retryDelayMs @param {{bodyReadTimeouts: IBodyReadTimeouts, keyPreExists: boolean}} options @returns {Promise<'match' | 'mismatch' | 'missing'>} */
+async function immutableUploadState(client, bucket, key, expectedSize, expectedSha256, retryDelayMs, {bodyReadTimeouts, keyPreExists}) {
+    if (!keyPreExists) {
+        return 'missing';
+    }
     try {
-        const result = await client.send(
-            new HeadObjectCommand({
-                Bucket: bucket,
-                Key: key,
-            }),
-        );
-        return result.$metadata?.httpStatusCode !== 404 && result.ContentLength !== undefined;
+        return (await objectMatches(client, bucket, key, expectedSize, expectedSha256, retryDelayMs, bodyReadTimeouts))
+            ? 'match'
+            : 'mismatch';
     } catch (error) {
-        if (isMirrorError(error) && (error.$metadata?.httpStatusCode === 404 || error.name === 'NotFound')) {
-            return false;
+        if (isMirrorError(error) && (error.$metadata?.httpStatusCode === 404 || error.name === 'NoSuchKey' || error.name === 'NotFound')) {
+            return 'missing';
         }
         throw error;
     }
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {number} expectedSize @param {string} expectedSha256 @param {number} retryDelayMs @returns {Promise<'match' | 'mismatch' | 'missing'>} */
-async function immutableUploadState(client, bucket, key, expectedSize, expectedSha256, retryDelayMs) {
-    if (!(await objectExists(client, bucket, key))) {
-        return 'missing';
-    }
-    return (await objectMatches(client, bucket, key, expectedSize, expectedSha256, retryDelayMs)) ? 'match' : 'mismatch';
-}
-
-/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {{filePath: string, name: string, size: number}} file @param {{partBytes: number, retryDelayMs: number}} upload @returns {Promise<IMirrorAsset>} */
+/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {{filePath: string, name: string, size: number}} file @param {{bodyReadTimeouts: IBodyReadTimeouts, keyPreExists: boolean, partBytes: number, readBackThresholdBytes: number, retryDelayMs: number}} upload @returns {Promise<IMirrorAsset>} */
 async function mirrorImmutableAsset(client, bucket, key, {filePath, name, size}, upload) {
     const sha256 = await hashFile(filePath);
     const checkStartedAt = Date.now();
-    const existingState = await immutableUploadState(client, bucket, key, size, sha256, upload.retryDelayMs);
+    const existingState = await immutableUploadState(client, bucket, key, size, sha256, upload.retryDelayMs, {
+        bodyReadTimeouts: upload.bodyReadTimeouts,
+        keyPreExists: upload.keyPreExists,
+    });
     if (existingState === 'match') {
         console.log(`Already verified ${name} (${size} bytes, read-back ${elapsedSeconds(checkStartedAt)}s)`);
     } else if (existingState === 'mismatch') {
@@ -457,15 +884,26 @@ async function mirrorImmutableAsset(client, bucket, key, {filePath, name, size},
     };
 }
 
-// The upload and the read-back are timed apart so a stalled release log
+// The upload and the verification phase are timed apart so a stalled release log
 // names the phase that stalled.
-/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {() => Promise<unknown>} upload @param {number} expectedSize @param {string} expectedSha256 @param {number} retryDelayMs @returns {Promise<{uploadSeconds: string, readBackSeconds: string}>} */
-async function putImmutableObject(client, bucket, key, upload, expectedSize, expectedSha256, retryDelayMs) {
+/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {() => Promise<IUploadReceipt>} upload @param {number} expectedSize @param {string} expectedSha256 @param {number} retryDelayMs @param {{bodyReadTimeouts?: IBodyReadTimeouts | undefined, useHeadVerification?: boolean | undefined}} [options] @returns {Promise<{uploadSeconds: string, verifySeconds: string, verifyMode: 'head' | 'read-back'}>} */
+async function putImmutableObject(
+    client,
+    bucket,
+    key,
+    upload,
+    expectedSize,
+    expectedSha256,
+    retryDelayMs,
+    {bodyReadTimeouts = MIRROR_BODY_READ_TIMEOUTS, useHeadVerification = false} = {},
+) {
     const uploadStartedAt = Date.now();
     /** @type {unknown} */
     let conflict = null;
+    /** @type {IUploadReceipt | null} */
+    let receipt = null;
     try {
-        await upload();
+        receipt = await upload();
     } catch (error) {
         if (!isConditionalWriteConflict(error)) {
             throw error;
@@ -473,25 +911,51 @@ async function putImmutableObject(client, bucket, key, upload, expectedSize, exp
         conflict = error;
     }
     const uploadSeconds = elapsedSeconds(uploadStartedAt);
-    const readBackStartedAt = Date.now();
+    const verifyStartedAt = Date.now();
     if (conflict === null) {
-        await verifyUpload(client, bucket, key, expectedSize, expectedSha256, retryDelayMs);
-    } else if (!(await objectMatches(client, bucket, key, expectedSize, expectedSha256, retryDelayMs))) {
+        if (useHeadVerification) {
+            if (!receipt?.expectedEtag || normalizeEtag(receipt.putEtag) !== receipt.expectedEtag) {
+                throw new Error(
+                    `Mirror upload ETag mismatch for ${key}: expected ${receipt?.expectedEtag ?? 'unknown'}, got ${normalizeEtag(receipt?.putEtag) || 'missing'}`,
+                );
+            }
+            await verifyUploadedObjectHead(client, bucket, key, {
+                expectedEtag: receipt.expectedEtag,
+                expectedSha256,
+                expectedSize,
+                retryDelayMs,
+            });
+            return {
+                uploadSeconds,
+                verifySeconds: elapsedSeconds(verifyStartedAt),
+                verifyMode: 'head',
+            };
+        }
+        await verifyUpload(client, bucket, key, expectedSize, expectedSha256, retryDelayMs, bodyReadTimeouts);
+    } else if (!(await objectMatches(client, bucket, key, expectedSize, expectedSha256, retryDelayMs, bodyReadTimeouts))) {
         throw new Error(`Immutable mirror object mismatch for ${key}`, {cause: conflict});
     }
     return {
         uploadSeconds,
-        readBackSeconds: elapsedSeconds(readBackStartedAt),
+        verifySeconds: elapsedSeconds(verifyStartedAt),
+        verifyMode: 'read-back',
     };
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {{filePath: string, name: string, sha256: string, size: number}} file @param {{partBytes: number, retryDelayMs: number}} upload @returns {Promise<void>} */
-async function putImmutableFile(client, bucket, key, {filePath, name, sha256, size}, {partBytes, retryDelayMs}) {
+/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {{filePath: string, name: string, sha256: string, size: number}} file @param {{bodyReadTimeouts: IBodyReadTimeouts, partBytes: number, readBackThresholdBytes: number, retryDelayMs: number}} upload @returns {Promise<void>} */
+async function putImmutableFile(
+    client,
+    bucket,
+    key,
+    {filePath, name, sha256, size},
+    {bodyReadTimeouts, partBytes, readBackThresholdBytes, retryDelayMs},
+) {
     const partCount = Math.ceil(size / partBytes);
+    const useHeadVerification = size >= readBackThresholdBytes;
     for (let attempt = 1; attempt <= UPLOAD_ATTEMPTS; attempt += 1) {
         const startedAt = Date.now();
         try {
-            const {uploadSeconds, readBackSeconds} = await putImmutableObject(
+            const {uploadSeconds, verifySeconds, verifyMode} = await putImmutableObject(
                 client,
                 bucket,
                 key,
@@ -515,10 +979,14 @@ async function putImmutableFile(client, bucket, key, {filePath, name, sha256, si
                 size,
                 sha256,
                 retryDelayMs,
+                {
+                    bodyReadTimeouts,
+                    useHeadVerification,
+                },
             );
             console.log(
                 `Uploaded ${name} in ${elapsedSeconds(startedAt)}s ` +
-                    `(upload ${uploadSeconds}s, read-back ${readBackSeconds}s${partCount > 1 ? `, ${partCount} parts` : ''})`,
+                    `(upload ${uploadSeconds}s, ${verifyMode} ${verifySeconds}s${partCount > 1 ? `, ${partCount} parts` : ''})`,
             );
             return;
         } catch (error) {
@@ -535,26 +1003,44 @@ async function putImmutableFile(client, bucket, key, {filePath, name, sha256, si
     }
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {{filePath: string, name: string, sha256: string, size: number}} parameters @returns {Promise<void>} */
+/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {{filePath: string, name: string, sha256: string, size: number}} parameters @returns {Promise<IUploadReceipt>} */
 async function uploadWhole(client, bucket, key, {filePath, name, sha256, size}) {
-    await client.send(
+    const body = await readFile(filePath);
+    if (body.length !== size) {
+        throw new Error(`Mirror source file size changed during upload for ${key}: expected ${size}, got ${body.length}`);
+    }
+    const actualSha256 = createHash('sha256').update(body).digest('hex');
+    if (actualSha256 !== sha256) {
+        throw new Error(`Mirror source file SHA-256 changed during upload for ${key}: expected ${sha256}, got ${actualSha256}`);
+    }
+    const md5Digest = createHash('md5').update(body).digest();
+    const expectedEtag = md5Digest.toString('hex');
+    const response = await client.send(
         new PutObjectCommand({
             Bucket: bucket,
             Key: key,
-            Body: await readFile(filePath),
+            Body: body,
             ContentLength: size,
+            ContentMD5: md5Digest.toString('base64'),
             ContentType: contentTypeFor(name),
             CacheControl: IMMUTABLE_CACHE_CONTROL,
             Metadata: {sha256},
             IfNoneMatch: '*',
         }),
     );
+    if (response?.ETag && normalizeEtag(response.ETag) !== expectedEtag) {
+        throw new Error(`Mirror returned mismatched ETag for ${key}: expected ${expectedEtag}, got ${normalizeEtag(response.ETag)}`);
+    }
+    return {
+        expectedEtag,
+        putEtag: response?.ETag,
+    };
 }
 
 // One HTTP request per part keeps a stalled connection from costing more
 // than one part's timeout, and the conditional completion keeps the object
 // immutable exactly like the single-request path.
-/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {{filePath: string, name: string, partBytes: number, partCount: number, retryDelayMs: number, sha256: string, size: number}} parameters @returns {Promise<void>} */
+/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {{filePath: string, name: string, partBytes: number, partCount: number, retryDelayMs: number, sha256: string, size: number}} parameters @returns {Promise<IUploadReceipt>} */
 async function uploadMultipart(client, bucket, key, {filePath, name, partBytes, partCount, retryDelayMs, sha256, size}) {
     const {UploadId: uploadId} = await client.send(
         new CreateMultipartUploadCommand({
@@ -570,7 +1056,8 @@ async function uploadMultipart(client, bucket, key, {filePath, name, partBytes, 
     }
     const file = await open(filePath, 'r');
     try {
-        const parts = await uploadParts(client, bucket, key, uploadId, {
+        const beforeStat = await file.stat();
+        const {parts, partMd5Digests} = await uploadParts(client, bucket, key, uploadId, {
             file,
             name,
             partBytes,
@@ -578,7 +1065,17 @@ async function uploadMultipart(client, bucket, key, {filePath, name, partBytes, 
             retryDelayMs,
             size,
         });
-        await retryTransient(
+        const afterStat = await file.stat();
+        if (
+            beforeStat.size !== size ||
+            afterStat.size !== size ||
+            beforeStat.mtimeMs !== afterStat.mtimeMs ||
+            beforeStat.ino !== afterStat.ino
+        ) {
+            throw new Error(`Mirror source file changed during multipart upload for ${key}`);
+        }
+        const expectedEtag = computeCompositeEtag(partMd5Digests);
+        const completion = await retryTransient(
             () =>
                 client.send(
                     new CompleteMultipartUploadCommand({
@@ -595,6 +1092,15 @@ async function uploadMultipart(client, bucket, key, {filePath, name, partBytes, 
                 verb: 'repeating it',
             },
         );
+        if (completion?.ETag && normalizeEtag(completion.ETag) !== expectedEtag) {
+            throw new Error(
+                `Mirror returned mismatched composite ETag for ${key}: expected ${expectedEtag}, got ${normalizeEtag(completion.ETag)}`,
+            );
+        }
+        return {
+            expectedEtag,
+            putEtag: completion?.ETag,
+        };
     } catch (error) {
         await abortMultipartUpload(client, bucket, key, uploadId);
         throw error;
@@ -603,10 +1109,12 @@ async function uploadMultipart(client, bucket, key, {filePath, name, partBytes, 
     }
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {string} uploadId @param {{file: import('node:fs/promises').FileHandle, name: string, partBytes: number, partCount: number, retryDelayMs: number, size: number}} parameters @returns {Promise<{ETag: string, PartNumber: number}[]>} */
+/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {string} uploadId @param {{file: import('node:fs/promises').FileHandle, name: string, partBytes: number, partCount: number, retryDelayMs: number, size: number}} parameters @returns {Promise<{parts: {ETag: string, PartNumber: number}[], partMd5Digests: Buffer[]}>} */
 async function uploadParts(client, bucket, key, uploadId, {file, name, partBytes, partCount, retryDelayMs, size}) {
     /** @type {{ETag: string, PartNumber: number}[]} */
     const parts = new Array(partCount);
+    /** @type {Buffer[]} */
+    const partMd5Digests = new Array(partCount);
     let nextIndex = 0;
     let failed = false;
     const worker = async () => {
@@ -620,6 +1128,9 @@ async function uploadParts(client, bucket, key, uploadId, {file, name, partBytes
             if (bytesRead !== length) {
                 throw new Error(`Short read of ${key} at byte ${offset}: expected ${length}, got ${bytesRead}`);
             }
+            const partMd5Digest = createHash('md5').update(body).digest();
+            const expectedPartEtag = partMd5Digest.toString('hex');
+            const partContentMd5 = partMd5Digest.toString('base64');
             const {ETag} = await sendPart(
                 client,
                 () =>
@@ -630,6 +1141,7 @@ async function uploadParts(client, bucket, key, uploadId, {file, name, partBytes
                         PartNumber: index + 1,
                         Body: body,
                         ContentLength: length,
+                        ContentMD5: partContentMd5,
                     }),
                 {
                     name,
@@ -640,6 +1152,12 @@ async function uploadParts(client, bucket, key, uploadId, {file, name, partBytes
             if (!ETag) {
                 throw new Error(`Mirror returned no ETag for part ${index + 1} of ${key}`);
             }
+            if (normalizeEtag(ETag) !== expectedPartEtag) {
+                throw new Error(
+                    `Mirror returned mismatched ETag for part ${index + 1} of ${key}: expected ${expectedPartEtag}, got ${normalizeEtag(ETag)}`,
+                );
+            }
+            partMd5Digests[index] = partMd5Digest;
             parts[index] = {
                 ETag,
                 PartNumber: index + 1,
@@ -658,7 +1176,7 @@ async function uploadParts(client, bucket, key, uploadId, {file, name, partBytes
     if (failure) {
         throw failure.reason;
     }
-    return parts;
+    return {parts, partMd5Digests};
 }
 
 /** @param {TMirrorClient} client @param {() => UploadPartCommand} createCommand @param {{name: string, partNumber: number, retryDelayMs: number}} parameters @returns {Promise<{ETag?: string | undefined}>} */
@@ -739,11 +1257,25 @@ function isConditionalWriteConflict(error) {
     );
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {string} body @param {string} cacheControl @param {number} retryDelayMs @returns {Promise<void>} */
-async function putImmutableJson(client, bucket, key, body, cacheControl, retryDelayMs) {
-    const size = Buffer.byteLength(body);
-    const sha256 = createHash('sha256').update(body).digest('hex');
-    const existingState = await immutableUploadState(client, bucket, key, size, sha256, retryDelayMs);
+/** @param {TMirrorClient} client @param {string} bucket @param {string} key @param {string} body @param {string} cacheControl @param {number} retryDelayMs @param {{bodyReadTimeouts?: IBodyReadTimeouts | undefined, keyPreExists?: boolean | undefined}} [options] @returns {Promise<void>} */
+async function putImmutableJson(
+    client,
+    bucket,
+    key,
+    body,
+    cacheControl,
+    retryDelayMs,
+    {bodyReadTimeouts = MIRROR_BODY_READ_TIMEOUTS, keyPreExists = false} = {},
+) {
+    const bodyBytes = Buffer.from(body, 'utf8');
+    const size = bodyBytes.byteLength;
+    const sha256 = createHash('sha256').update(bodyBytes).digest('hex');
+    const md5Digest = createHash('md5').update(bodyBytes).digest();
+    const expectedEtag = md5Digest.toString('hex');
+    const existingState = await immutableUploadState(client, bucket, key, size, sha256, retryDelayMs, {
+        bodyReadTimeouts,
+        keyPreExists,
+    });
     if (existingState === 'match') {
         return;
     }
@@ -754,22 +1286,32 @@ async function putImmutableJson(client, bucket, key, body, cacheControl, retryDe
         client,
         bucket,
         key,
-        () =>
-            client.send(
+        async () => {
+            const response = await client.send(
                 new PutObjectCommand({
                     Bucket: bucket,
                     Key: key,
                     Body: body,
                     ContentLength: size,
+                    ContentMD5: md5Digest.toString('base64'),
                     ContentType: 'application/json; charset=utf-8',
                     CacheControl: cacheControl,
                     Metadata: {sha256},
                     IfNoneMatch: '*',
                 }),
-            ),
+            );
+            return {
+                expectedEtag,
+                putEtag: response?.ETag,
+            };
+        },
         size,
         sha256,
         retryDelayMs,
+        {
+            bodyReadTimeouts,
+            useHeadVerification: false,
+        },
     );
 }
 
@@ -997,10 +1539,22 @@ function transactionKey(releasePrefix, releaseTag) {
     return `${releasePrefix.replace(/releases\/$/u, 'transactions/')}${releaseTag}.json`;
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {string} body @param {string} releaseTag @param {NodeJS.ProcessEnv} environment @param {string} channelKey @param {RegExp} releaseTagPattern @param {number} retryDelayMs @returns {Promise<boolean>} */
-async function publishStableChannel(client, bucket, body, releaseTag, environment, channelKey, releaseTagPattern, retryDelayMs) {
-    const sha256 = createHash('sha256').update(body).digest('hex');
-    const size = Buffer.byteLength(body);
+/** @param {TMirrorClient} client @param {string} bucket @param {string} body @param {string} releaseTag @param {NodeJS.ProcessEnv} environment @param {string} channelKey @param {RegExp} releaseTagPattern @param {number} retryDelayMs @param {IBodyReadTimeouts} [bodyReadTimeouts] @returns {Promise<boolean>} */
+async function publishStableChannel(
+    client,
+    bucket,
+    body,
+    releaseTag,
+    environment,
+    channelKey,
+    releaseTagPattern,
+    retryDelayMs,
+    bodyReadTimeouts = MIRROR_BODY_READ_TIMEOUTS,
+) {
+    const bodyBytes = Buffer.from(body, 'utf8');
+    const sha256 = createHash('sha256').update(bodyBytes).digest('hex');
+    const contentMd5 = createHash('md5').update(bodyBytes).digest('base64');
+    const size = bodyBytes.byteLength;
     let stableChannelMutationAttempted = false;
     /** @param {unknown} error @returns {unknown} */
     const markStableChannelMutation = (error) => {
@@ -1032,6 +1586,7 @@ async function publishStableChannel(client, bucket, body, releaseTag, environmen
                     Key: channelKey,
                     Body: body,
                     ContentLength: size,
+                    ContentMD5: contentMd5,
                     ContentType: 'application/json; charset=utf-8',
                     CacheControl: 'no-cache, no-store, must-revalidate',
                     Metadata: {sha256},
@@ -1041,7 +1596,7 @@ async function publishStableChannel(client, bucket, body, releaseTag, environmen
             // The pointer may have changed even if verification fails. Keep
             // the outer transaction informed so it can restore the old value.
             stableChannelMutationAttempted = true;
-            await verifyUpload(client, bucket, channelKey, size, sha256, retryDelayMs);
+            await verifyUpload(client, bucket, channelKey, size, sha256, retryDelayMs, bodyReadTimeouts);
             return true;
         } catch (error) {
             if (!isConditionalWriteConflict(error)) {
@@ -1095,8 +1650,16 @@ async function readStableChannel(client, bucket, channelKey, releaseTagPattern) 
     };
 }
 
-/** @param {TMirrorClient} client @param {string} bucket @param {IStableChannel} previousChannel @param {string} channelKey @param {RegExp} releaseTagPattern @param {number} retryDelayMs @returns {Promise<void>} */
-async function restoreStableChannel(client, bucket, previousChannel, channelKey, releaseTagPattern, retryDelayMs) {
+/** @param {TMirrorClient} client @param {string} bucket @param {IStableChannel} previousChannel @param {string} channelKey @param {RegExp} releaseTagPattern @param {number} retryDelayMs @param {IBodyReadTimeouts} [bodyReadTimeouts] @returns {Promise<void>} */
+async function restoreStableChannel(
+    client,
+    bucket,
+    previousChannel,
+    channelKey,
+    releaseTagPattern,
+    retryDelayMs,
+    bodyReadTimeouts = MIRROR_BODY_READ_TIMEOUTS,
+) {
     const current = await readStableChannel(client, bucket, channelKey, releaseTagPattern);
     if (current?.sha256 === previousChannel.sha256) {
         return;
@@ -1105,19 +1668,21 @@ async function restoreStableChannel(client, bucket, previousChannel, channelKey,
         throw new Error('Stable mirror rollback found no guarded current channel object');
     }
 
+    const contentMd5 = createHash('md5').update(Buffer.from(previousChannel.body, 'utf8')).digest('base64');
     await client.send(
         new PutObjectCommand({
             Bucket: bucket,
             Key: channelKey,
             Body: previousChannel.body,
             ContentLength: previousChannel.size,
+            ContentMD5: contentMd5,
             ContentType: 'application/json; charset=utf-8',
             CacheControl: 'no-cache, no-store, must-revalidate',
             Metadata: {sha256: previousChannel.sha256},
             IfMatch: current.etag,
         }),
     );
-    await verifyUpload(client, bucket, channelKey, previousChannel.size, previousChannel.sha256, retryDelayMs);
+    await verifyUpload(client, bucket, channelKey, previousChannel.size, previousChannel.sha256, retryDelayMs, bodyReadTimeouts);
 }
 
 /** @param {TMirrorClient} client @param {string} bucket @param {string} protectedTag @param {string} releasePrefix @param {RegExp} releaseTagPattern @returns {Promise<string[]>} */
@@ -1159,6 +1724,7 @@ async function deleteMirrorObjects(client, bucket, keys, label) {
                 },
             }),
         );
+        /** @type {import('./s3-sigv4-client.mjs').IDeleteErrorEntry[]} */
         const errors = result.Errors ?? [];
         if (errors.length > 0) {
             throw new Error(`${label} failed for ${errors.map((error) => error.Key ?? 'unknown').join(', ')}`);
@@ -1171,7 +1737,7 @@ async function listAllReleaseObjects(client, bucket, releasePrefix) {
     const objects = /** @type {IMirrorObject[]} */ ([]);
     let continuationToken;
     do {
-        /** @type {import('@aws-sdk/client-s3').ListObjectsV2CommandOutput} */
+        /** @type {import('./s3-sigv4-client.mjs').IListObjectsV2Output} */
         const page = await client.send(
             new ListObjectsV2Command({
                 Bucket: bucket,
@@ -1282,13 +1848,24 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
             process.exitCode = 4;
         }
     } else {
-        const [artifactDirectory, releaseTag, ...modes] = args;
-        const allowedModes = new Set(['--drill', '--stage', '--transaction']);
+        const allowedModes = new Set(['--activate-only', '--drill', '--stage', '--transaction']);
+        const firstFlagIndex = args.findIndex((arg) => arg.startsWith('--'));
+        const positionals = firstFlagIndex === -1 ? args : args.slice(0, firstFlagIndex);
+        const modes = firstFlagIndex === -1 ? [] : args.slice(firstFlagIndex);
         if (modes.some((mode) => !allowedModes.has(mode))) {
             throw new Error(`Unknown mirror publish mode: ${modes.find((mode) => !allowedModes.has(mode))}`);
         }
+        const activateOnly = modes.includes('--activate-only');
+        const artifactDirectory = activateOnly && positionals.length === 1 ? undefined : positionals[0];
+        const releaseTag = activateOnly && positionals.length === 1 ? positionals[0] : positionals[1];
+        if (positionals.length > 2 || (!activateOnly && positionals.length !== 2) || (activateOnly && positionals.length === 0)) {
+            throw new Error(
+                'Usage: publish-release-mirror.mjs [<artifact-directory>] <release-tag> [--drill] [--stage|--activate-only] [--transaction]',
+            );
+        }
         await publishReleaseMirror({
             artifactDirectory,
+            activateOnly,
             drill: modes.includes('--drill'),
             releaseTag,
             publishChannel: !modes.includes('--stage'),

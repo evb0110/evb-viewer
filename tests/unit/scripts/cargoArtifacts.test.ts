@@ -4,6 +4,7 @@ import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {describe, expect, it} from 'vitest';
 import {createNativeToolBuildPlan} from '@scripts/build-native-tool.mjs';
+import {getCargoRustflags} from '@scripts/lib/build-environment.mjs';
 import {computeNativeBuildId, getNativeExternalBuildInputs} from '@scripts/native-build-id.mjs';
 import {createWasmToolBuildPlan} from '@scripts/build-wasm-tool.mjs';
 import {getGeneratedNativeToolResource} from '@scripts/nativeResourceManifest';
@@ -567,5 +568,27 @@ describe('browser WASM bulk memory lowering', () => {
         expect(() => exports.fill!(0xfffffff8, 0xaa, 16)).toThrow(/unreachable/u);
         expect(() => exports.fill!(0xffffffc0, 0xaa, 65)).toThrow(/unreachable/u);
         expect(Buffer.compare(new Uint8Array(memory.buffer), before)).toBe(0);
+    });
+
+    it('skips spawning rustc for rust-src path remapping when pinned rust-src is absent under RUSTUP_HOME', async () => {
+        const root = await mkdtemp(path.join(tmpdir(), 'evb-rust-src-remap-'));
+        try {
+            const rustupHome = path.join(root, 'rustup');
+            await mkdir(path.join(rustupHome, 'toolchains', '1.89.0-x86_64-unknown-linux-gnu', 'bin'), {recursive: true});
+            await writeFile(path.join(root, 'rust-toolchain.toml'), '[toolchain]\nchannel = "1.89.0"\n', 'utf8');
+            const flagsWithoutSrc = getCargoRustflags({
+                env: {
+                    CARGO_HOME: path.join(root, 'cargo'),
+                    HOME: root,
+                    PATH: path.join(root, 'empty-bin'),
+                    RUSTUP_HOME: rustupHome,
+                },
+                projectRoot: root,
+            });
+            expect(flagsWithoutSrc.join(' ')).not.toContain('=/rustc/');
+            expect(flagsWithoutSrc).toContain(`--remap-path-prefix=${root}=/evb-viewer`);
+        } finally {
+            await rm(root, {recursive: true, force: true});
+        }
     });
 });

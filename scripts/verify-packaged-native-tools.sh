@@ -131,11 +131,13 @@ check_no_absolute_symlinks() {
 }
 
 get_bundled_language_codes() {
-  pnpm exec tsx scripts/printOcrLanguageCodes.ts --bundled
+  node --import tsx scripts/printOcrLanguageCodes.ts --bundled
 }
 
 verify_tessdata_bundle_complete() {
   local tessdata_path="$1"
+  local bundled_codes
+  bundled_codes="$(get_bundled_language_codes)"
   local missing=0
   while IFS= read -r bundled_code; do
     [ -n "$bundled_code" ] || continue
@@ -143,13 +145,13 @@ verify_tessdata_bundle_complete() {
       echo "Error: Missing default packaged tessdata \"$bundled_code\" ($tessdata_path/$bundled_code.traineddata)"
       missing=1
     fi
-  done < <(get_bundled_language_codes)
+  done <<< "$bundled_codes"
 
   local traineddata_file
   while IFS= read -r -d '' traineddata_file; do
     local code
     code="$(basename "$traineddata_file" .traineddata)"
-    if ! get_bundled_language_codes | grep -Fxq "$code"; then
+    if ! printf '%s\n' "$bundled_codes" | grep -Fxq "$code"; then
       echo "Error: Packaged tessdata contains non-default language \"$code\" ($traineddata_file)"
       missing=1
     fi

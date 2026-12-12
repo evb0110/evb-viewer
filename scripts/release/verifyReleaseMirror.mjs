@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import {GetObjectCommand, HeadObjectCommand} from '@aws-sdk/client-s3';
+import {GetObjectCommand, HeadObjectCommand} from './s3-sigv4-client.mjs';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
@@ -22,6 +22,52 @@ function mirrorUrl(url, runId) {
 // already public. Any other status and every content check fails at once.
 const RETRY_DELAYS_MS = [5_000, 15_000];
 const RETRYABLE_STATUSES = new Set([502, 503, 504]);
+export const ASSET_VERIFY_CONCURRENCY = 8;
+
+/**
+ * Runs an async worker across items with bounded concurrency and throws the
+ * earliest error by manifest order so diagnostics remain deterministic.
+ *
+ * @template T
+ * @param {T[]} items
+ * @param {number} concurrency
+ * @param {(item: T) => Promise<void>} worker
+ * @returns {Promise<void>}
+ */
+async function runOrderedWithConcurrency(items, concurrency, worker) {
+    let nextIndex = 0;
+    let failedIndex = Number.POSITIVE_INFINITY;
+    /** @type {unknown} */
+    let firstError;
+    const width = Math.max(1, Math.min(concurrency, items.length));
+    await Promise.all(
+        Array.from({length: width}, async () => {
+            while (nextIndex < items.length) {
+                const index = nextIndex;
+                if (index >= failedIndex) {
+                    return;
+                }
+                nextIndex += 1;
+                const item = items[index];
+                if (item === undefined) {
+                    continue;
+                }
+                try {
+                    await worker(item);
+                } catch (error) {
+                    if (index < failedIndex) {
+                        failedIndex = index;
+                        firstError = error;
+                    }
+                    return;
+                }
+            }
+        }),
+    );
+    if (failedIndex !== Number.POSITIVE_INFINITY) {
+        throw firstError;
+    }
+}
 
 /** @typedef {(milliseconds: number) => Promise<unknown>} TDelay */
 /** @typedef {{fetchFn: typeof fetch, delayFn: TDelay}} IMirrorTransport */
@@ -97,7 +143,7 @@ async function verifyMirrorObjects({
         if (!Array.isArray(manifest.assets) || manifest.assets.length === 0) {
             throw new Error('Mirror channel has no release asset');
         }
-        for (const asset of manifest.assets) {
+        await runOrderedWithConcurrency(manifest.assets, ASSET_VERIFY_CONCURRENCY, async (asset) => {
             if (typeof asset?.name !== 'string' || asset.name.length === 0) {
                 throw new Error('Mirror release asset has no name');
             }
@@ -109,7 +155,7 @@ async function verifyMirrorObjects({
             if (!assetResponse.ok) {
                 throw new Error(`Mirror release asset ${asset.name} returned HTTP ${assetResponse.status}`);
             }
-        }
+        });
     } catch (error) {
         if (!drillRunId) {
             throw error;
@@ -147,7 +193,7 @@ async function verifyMirrorObjects({
         if (!Array.isArray(manifest.assets) || manifest.assets.length === 0) {
             throw new Error('Drill mirror release object has no asset');
         }
-        for (const asset of manifest.assets) {
+        await runOrderedWithConcurrency(manifest.assets, ASSET_VERIFY_CONCURRENCY, async (asset) => {
             if (typeof asset?.name !== 'string' || asset.name.length === 0) {
                 throw new Error('Drill mirror release asset has no name');
             }
@@ -157,7 +203,7 @@ async function verifyMirrorObjects({
                     Key: `${releaseKey}/${asset.name}`,
                 }),
             );
-        }
+        });
     }
     if (manifest?.release?.tag !== tag) {
         throw new Error(`Mirror release object does not name ${tag}`);

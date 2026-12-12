@@ -27,24 +27,6 @@ describe('browser document lifecycle UI', () => {
                     }),
                 );
             });
-            await page.route('**/*usePdfTextLayerRenderer.ts*', async (route) => {
-                const response = await route.fetch();
-                const source = await response.text();
-                const publication = 'setupTextLayer(textLayerDiv);';
-                if (!source.includes(publication)) {
-                    throw new Error('Initial text-layer publication seam was not found');
-                }
-                await route.fulfill({
-                    response,
-                    body: source.replace(
-                        publication,
-                        `document.body.dataset.textLayerPublication = 'held';
-                        await Reflect.get(window, '__heldTextLayerPublication');
-                        ${publication}
-                        document.body.dataset.textLayerPublication = 'published';`,
-                    ),
-                });
-            });
             await openPdfFromChooser(
                 page,
                 resolve(process.cwd(), 'tests/fixtures/electron/interop/synthetic-annotation-interoperability.pdf'),

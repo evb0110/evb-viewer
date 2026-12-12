@@ -414,8 +414,9 @@ if (STDOUT_LOG_ENABLED) {
  * gives worker threads and utility processes the same directory.
  */
 export function configureLogDirectory(defaultDirectory: string) {
-    if (getLogDirectory() === null) {
-        process.env.EVB_FILE_LOG_DIR = defaultDirectory;
+    const resolvedDirectory = getLogDirectory() ?? defaultDirectory;
+    if (!process.env.EVB_FILE_LOG_DIR?.trim()) {
+        process.env.EVB_FILE_LOG_DIR = resolvedDirectory;
     }
     void pruneLogDirectory(true).catch(() => undefined);
     void flushState(fileLogState);

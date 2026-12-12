@@ -241,4 +241,30 @@ describe('file logger write buffering', () => {
         expect(mocks.rename).not.toHaveBeenCalled();
         expect(mocks.statSync).not.toHaveBeenCalled();
     });
+
+    it('honors --evb-file-log-dir CLI argument when EVB_FILE_LOG_DIR is stripped by App Translocation', async () => {
+        const originalArgv = process.argv.slice();
+        delete process.env.EVB_FILE_LOG_DIR;
+        process.argv = [...originalArgv, '--evb-file-log-dir=/translocated/logs'];
+        try {
+            const {runtimeConfig} = await import('@electron/runtimeConfig');
+            expect(runtimeConfig.fileLogDir).toBe('/translocated/logs');
+
+            const {configureLogDirectory, createLogger, flushPendingLogWrites} = await import('@electron/utils/createLogger');
+            configureLogDirectory('/default/logs');
+            expect(process.env.EVB_FILE_LOG_DIR).toBe('/translocated/logs');
+
+            const logger = createLogger('cli-log-dir-test', {broadcastToRenderers: false});
+            logger.info('translocated startup ready');
+            await flushPendingLogWrites();
+
+            expect(mocks.appended.join('')).toContain('translocated startup ready');
+
+            // Explicit EVB_FILE_LOG_DIR environment variable still takes precedence over CLI flag.
+            process.env.EVB_FILE_LOG_DIR = '/env/logs';
+            expect(runtimeConfig.fileLogDir).toBe('/env/logs');
+        } finally {
+            process.argv = originalArgv;
+        }
+    });
 });

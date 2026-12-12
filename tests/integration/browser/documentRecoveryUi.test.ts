@@ -42,31 +42,15 @@ describe('browser document lifecycle UI', () => {
                     const page = await context.newPage();
                     problems = collectConsoleProblems(page);
                     // Fault setup only; note input and restored Save As remain trusted.
-                    await page.route('**/composables/useWorkspaceAnnotationSession.ts*', async (route) => {
-                        const response = await route.fetch();
-                        const body = await response.text();
-                        const marker = 'const comment = resolveNoteComment(annotationId);';
-                        if (!body.includes(marker)) {
-                            throw new Error('Document note update fault seam was not found');
-                        }
-                        await route.fulfill({
-                            response,
-                            body: body.replace(
-                                marker,
-                                'if (Reflect.get(window, "__noteRecoveryFailure")) throw new Error("1108 sustained note update rejection"); ' +
-                                    marker,
-                            ),
-                        });
-                    });
                     await page.addInitScript(() => {
                         Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
-                        Reflect.set(window, '__noteRecoveryFailure', true);
+                        Reflect.set(window, '__evbAutomationNoteUpdateFailureMessage', '1108 sustained note update rejection');
                         Reflect.set(window, 'showSaveFilePicker', undefined);
                         sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
                     });
                     await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
                     await waitForOpenFileReady(page);
-                    await page.evaluate(() => Reflect.set(window, '__noteRecoveryFailure', false));
+                    await page.evaluate(() => Reflect.set(window, '__evbAutomationNoteUpdateFailureMessage', null));
                     keepFileChooserInterceptionEnabled(page);
                     const chooser = page.waitForEvent('filechooser');
                     await page
@@ -136,7 +120,9 @@ describe('browser document lifecycle UI', () => {
                             .click();
                     }
                     const draft = retained ? 'Protected newer draft over an older snapshot' : 'Protected draft without a previous snapshot';
-                    await page.evaluate(() => Reflect.set(window, '__noteRecoveryFailure', true));
+                    await page.evaluate(() =>
+                        Reflect.set(window, '__evbAutomationNoteUpdateFailureMessage', '1108 sustained note update rejection'),
+                    );
                     await input.fill(draft);
                     await page.waitForFunction(() =>
                         document.querySelector('.app-toast-failure')?.textContent?.includes('1108 sustained note update rejection'),
@@ -170,7 +156,7 @@ describe('browser document lifecycle UI', () => {
                     await page.locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
                     await expect.poll(() => input.inputValue()).toBe(draft);
                     await page.screenshot({path: resolve(evidenceDir, `restored-${String(retained)}.png`)});
-                    await page.evaluate(() => Reflect.set(window, '__noteRecoveryFailure', false));
+                    await page.evaluate(() => Reflect.set(window, '__evbAutomationNoteUpdateFailureMessage', null));
                     await page
                         .getByRole('button', {
                             name: 'Minimize note',

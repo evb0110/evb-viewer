@@ -15,14 +15,8 @@ export const RECEIPT_ARTIFACT_NAME = 'ci-exact-head-receipt';
 export const RECEIPT_FILE_NAME = 'ci-exact-head-receipt.json';
 export const BROWSER_WASM_ARTIFACT_NAME = 'browser-wasm';
 const CATASTROPHE_JOB_NAME = 'Scan Cleanup Catastrophe Oracle';
-export const REQUIRED_BASELINE_JOB_NAMES = Object.freeze([
-    'Lint',
-    'Typecheck',
-    'Unit App & Core (1/2)',
-    'Unit App & Core (2/2)',
-    'Unit Electron & Scripts',
-    'Build Browser WASM',
-]);
+export const REQUIRED_BASELINE_JOB_NAMES = Object.freeze(['Lint', 'Typecheck', 'Unit App & Core', 'Unit Electron & Scripts']);
+const BUILD_WASM_JOB_NAME = 'Build Browser WASM';
 
 const MAIN_PUSH_RERUN_JOBS = new Set(['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe']);
 const SHA_PATTERN = /^[a-f0-9]{40}$/u;
@@ -358,6 +352,12 @@ function verifyCandidateBaselineRun(run, options, deps) {
     if (!receipt) {
         return {valid: false, reason: 'invalid_receipt_schema'};
     }
+    const hasWasmProducer = receipt.wasmProducerRunId !== '';
+    const hasValidWasmMetadata = hasWasmProducer
+        ? receipt.wasmProducerRunId === runId &&
+          isPositiveInteger(receipt.wasmProducerAttempt) &&
+          Number(receipt.wasmProducerAttempt) <= Number(runAttempt)
+        : receipt.wasmProducerAttempt === '';
     if (
         !SUPPORTED_RECEIPT_SCHEMA_VERSIONS.has(receipt.schemaVersion) ||
         receipt.repository !== options.repo ||
@@ -369,33 +369,37 @@ function verifyCandidateBaselineRun(run, options, deps) {
         receipt.nodeVersion !== options.nodeVersion ||
         receipt.runId !== runId ||
         receipt.runAttempt !== runAttempt ||
-        receipt.wasmProducerRunId !== runId ||
-        !isPositiveInteger(receipt.wasmProducerAttempt) ||
-        Number(receipt.wasmProducerAttempt) > Number(runAttempt)
+        !hasValidWasmMetadata
     ) {
         return {valid: false, reason: 'receipt_metadata_mismatch'};
     }
     if (options.expectedTestedCommitSha && receipt.testedCommitSha !== options.expectedTestedCommitSha) {
         return {valid: false, reason: 'receipt_commit_mismatch'};
     }
-    if (options.expectedWasmProducerAttempt && receipt.wasmProducerAttempt !== options.expectedWasmProducerAttempt) {
+    if (options.expectedWasmProducerAttempt !== undefined && receipt.wasmProducerAttempt !== options.expectedWasmProducerAttempt) {
         return {valid: false, reason: 'receipt_wasm_attempt_mismatch'};
     }
 
-    const wasmArtifact = findUnexpiredArtifact(artifacts, BROWSER_WASM_ARTIFACT_NAME, receipt.wasmProducerRunId);
-    if (!wasmArtifact) {
-        return {valid: false, reason: 'missing_wasm_artifact'};
+    if (hasWasmProducer) {
+        const wasmArtifact = findUnexpiredArtifact(artifacts, BROWSER_WASM_ARTIFACT_NAME, receipt.wasmProducerRunId);
+        if (!wasmArtifact) {
+            return {valid: false, reason: 'missing_wasm_artifact'};
+        }
     }
 
     const jobs = listAttemptJobs(options.repo, runId, runAttempt, deps);
     const succeededJobs = new Set(jobs.filter((job) => job.conclusion === 'success').map((job) => job.name));
-    const requiredJobs = [...REQUIRED_BASELINE_JOB_NAMES, receipt.gateMode];
+    const requiredJobs = [
+        ...REQUIRED_BASELINE_JOB_NAMES,
+        ...(hasWasmProducer && receipt.wasmProducerAttempt === runAttempt ? [BUILD_WASM_JOB_NAME] : []),
+        receipt.gateMode,
+    ];
     if (requiredJobs.some((name) => !succeededJobs.has(name))) {
         return {valid: false, reason: 'missing_required_baseline_jobs'};
     }
-    if (receipt.wasmProducerAttempt !== runAttempt) {
+    if (hasWasmProducer && receipt.wasmProducerAttempt !== runAttempt) {
         const wasmAttemptJobs = listAttemptJobs(options.repo, runId, receipt.wasmProducerAttempt, deps);
-        const wasmSucceeded = wasmAttemptJobs.some((job) => job.name === 'Build Browser WASM' && job.conclusion === 'success');
+        const wasmSucceeded = wasmAttemptJobs.some((job) => job.name === BUILD_WASM_JOB_NAME && job.conclusion === 'success');
         if (!wasmSucceeded) {
             return {valid: false, reason: 'missing_wasm_producer_job'};
         }
@@ -495,6 +499,9 @@ export function verifyReusedBaseline(options, deps = {}) {
         if (!options.headRepoId || !options.repoId || String(options.headRepoId) !== String(options.repoId)) {
             return {valid: false, reason: 'fork_or_missing_repo_id'};
         }
+        const hasValidWasmAttempt =
+            options.wasmProducerAttempt === '' ||
+            (isPositiveInteger(options.wasmProducerAttempt) && Number(options.wasmProducerAttempt) <= Number(options.runAttempt));
         if (
             !options.repo ||
             !options.workflow ||
@@ -505,8 +512,7 @@ export function verifyReusedBaseline(options, deps = {}) {
             !options.nodeVersion ||
             !isPositiveInteger(options.runId) ||
             !isPositiveInteger(options.runAttempt) ||
-            !isPositiveInteger(options.wasmProducerAttempt) ||
-            Number(options.wasmProducerAttempt) > Number(options.runAttempt)
+            !hasValidWasmAttempt
         ) {
             return {valid: false, reason: 'invalid_verification_parameters'};
         }

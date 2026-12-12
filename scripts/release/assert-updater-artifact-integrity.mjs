@@ -5,8 +5,37 @@ import {getUpdaterMetadataFileNames} from './policy.mjs';
 
 const HASH_BUFFER_BYTES = 1024 * 1024;
 
+/** @typedef {{sha512: string, size: number}} IUpdaterArtifactInfo */
 /** @typedef {{url: string, sha512?: string | undefined, size?: number | undefined}} IUpdaterArtifactEntry */
-/** @typedef {{artifactNames: string[], artifactsDir: string, readArtifactInfo?: ((artifactName: string) => {sha512: string, size: number}) | undefined, readMetadataText: (metadataFileName: string) => string}} IUpdaterArtifactIntegrityOptions */
+/** @typedef {{artifactNames: string[], artifactsDir: string, readArtifactInfo?: ((artifactName: string) => IUpdaterArtifactInfo) | undefined, readMetadataText: (metadataFileName: string) => string}} IUpdaterArtifactIntegrityOptions */
+
+/**
+ * Returns a memoized artifact info reader so callers running multiple updater
+ * metadata checks (e.g. generic updater integrity + macOS metadata hashes) hash
+ * each large installer with SHA-512 at most once.
+ *
+ * @param {string} artifactsDir
+ * @param {(artifactName: string) => IUpdaterArtifactInfo} [readArtifactInfo]
+ * @returns {(artifactName: string) => IUpdaterArtifactInfo}
+ */
+export function createCachedArtifactInfoReader(artifactsDir, readArtifactInfo) {
+    /** @type {Map<string, IUpdaterArtifactInfo>} */
+    const cache = new Map();
+    return (artifactName) => {
+        const cached = cache.get(artifactName);
+        if (cached !== undefined) {
+            return cached;
+        }
+        const computed = readArtifactInfo
+            ? readArtifactInfo(artifactName)
+            : {
+                  sha512: calculateArtifactSha512(resolve(artifactsDir, artifactName)),
+                  size: statSync(resolve(artifactsDir, artifactName)).size,
+              };
+        cache.set(artifactName, computed);
+        return computed;
+    };
+}
 
 /** @param {string} path */
 export function calculateArtifactSha512(path) {
@@ -83,6 +112,7 @@ function readMetadataEntries(metadataFileName, metadataText) {
 
 /** @param {IUpdaterArtifactIntegrityOptions} options */
 export function assertUpdaterArtifactIntegrity({artifactNames, artifactsDir, readArtifactInfo, readMetadataText}) {
+    const readCachedArtifactInfo = createCachedArtifactInfoReader(artifactsDir, readArtifactInfo);
     for (const metadataFileName of getUpdaterMetadataFileNames(artifactNames)) {
         const {entries, topLevelEntry} = readMetadataEntries(metadataFileName, readMetadataText(metadataFileName));
         if (topLevelEntry) {
@@ -99,12 +129,7 @@ export function assertUpdaterArtifactIntegrity({artifactNames, artifactsDir, rea
             if (!entry || typeof entry !== 'object' || typeof entry.url !== 'string' || typeof entry.sha512 !== 'string') {
                 throw new Error(`Invalid updater artifact entry in ${metadataFileName}`);
             }
-            const info = readArtifactInfo
-                ? readArtifactInfo(entry.url)
-                : {
-                      sha512: calculateArtifactSha512(resolve(artifactsDir, entry.url)),
-                      size: statSync(resolve(artifactsDir, entry.url)).size,
-                  };
+            const info = readCachedArtifactInfo(entry.url);
             if (info.sha512 !== entry.sha512) {
                 throw new Error(`Updater SHA-512 mismatch in ${metadataFileName} for ${entry.url}`);
             }

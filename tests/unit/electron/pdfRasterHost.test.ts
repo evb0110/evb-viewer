@@ -53,6 +53,7 @@ interface IMockElectronState {
     nextWebContentsId: number;
     nextPid: number;
     sessionFromPathCalls: number;
+    sessionProxyConfigs: Array<{mode?: string}>;
     browserWindowCalls: number;
     destroyedWindows: number;
     loadUrlImpl: ((url: string) => Promise<void>) | null;
@@ -68,6 +69,7 @@ const mockState = vi.hoisted<IMockElectronState>(() => ({
     nextWebContentsId: 100,
     nextPid: 50_000,
     sessionFromPathCalls: 0,
+    sessionProxyConfigs: [],
     browserWindowCalls: 0,
     destroyedWindows: 0,
     loadUrlImpl: null,
@@ -134,6 +136,9 @@ vi.mock('electron', async () => {
     }
 
     class MockSession extends EventEmitter {
+        async setProxy(config: {mode?: string}) {
+            mockState.sessionProxyConfigs.push(config);
+        }
         setPermissionCheckHandler() {}
         setPermissionRequestHandler() {}
         webRequest = {
@@ -1672,5 +1677,38 @@ describe('single-write staged Netpbm tile stream (issue #2160)', () => {
         expect(existsSync(crashTargetPath)).toBe(false);
         await crashJob.close({keepStagedOutputs: false});
         expect(broker.getSnapshot().active).toBe(0);
+    });
+
+    it('sets direct proxy mode on the isolated raster session before loading the entry URL', async () => {
+        mockState.appReady = true;
+        mockState.sessionProxyConfigs = [];
+        const events: string[] = [];
+        mockState.loadUrlImpl = async (url) => {
+            events.push(`loadURL:${url}`);
+            expect(mockState.sessionProxyConfigs).toEqual([{mode: 'direct'}]);
+        };
+        const fixtures = await makeMockHostFixtures();
+        const broker = new JobBroker({
+            cpuTokens: 4,
+            estimatedResidentBytes: 2 * 1024 * 1024 * 1024,
+            nativeProcesses: 4,
+            ioWeight: 16,
+        });
+
+        const job = await openPdfRasterJob({
+            sourcePath: fixtures.pdfPath,
+            scratchRoot: fixtures.scratchRoot,
+            assetsDir: fixtures.assetsDir,
+            broker,
+            processOps: {
+                getAllWebContents: () => [],
+                readProcessStartTime: async () => '5000.0001',
+                isRecordedProcessRunning: async () => false,
+            },
+        });
+
+        expect(mockState.sessionProxyConfigs).toEqual([{mode: 'direct'}]);
+        expect(events).toEqual(['loadURL:https://pdf-raster.invalid/index.html']);
+        await job.close({keepStagedOutputs: false});
     });
 });

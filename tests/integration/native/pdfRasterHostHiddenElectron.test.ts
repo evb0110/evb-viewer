@@ -383,12 +383,13 @@ async function runHarnessSlice(sliceName: string, inputSpec: Record<string, unkn
     const userDataDir = join(workRoot, `electron-user-data-${sliceName}`);
     await writeFile(inputJsonPath, JSON.stringify(inputSpec), 'utf8');
 
+    const linuxSandboxArgs = process.platform === 'linux' ? ['--no-sandbox', '--disable-setuid-sandbox'] : [];
     const args =
         process.platform === 'darwin'
             ? [`--user-data-dir=${userDataDir}`, sharedAppPath]
             : process.platform === 'linux' && !process.env.DISPLAY
-              ? ['-a', sharedElectronBin, '--no-sandbox', '--disable-setuid-sandbox', `--user-data-dir=${userDataDir}`, sharedAppPath]
-              : [`--user-data-dir=${userDataDir}`, sharedAppPath];
+              ? ['-a', sharedElectronBin, ...linuxSandboxArgs, `--user-data-dir=${userDataDir}`, sharedAppPath]
+              : [...linuxSandboxArgs, `--user-data-dir=${userDataDir}`, sharedAppPath];
 
     const run = spawnSync(sharedCommand, args, {
         cwd: REPO_ROOT,

@@ -5,7 +5,6 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {describe, expect, it} from 'vitest';
 import type {Page} from 'puppeteer-core';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {startElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {activateWorkspaceTab} from '@tests/e2e/electron/helpers/workspaceTabs';
 import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
@@ -21,8 +20,6 @@ import {
 } from '@tests/e2e/electron/helpers/viewerCore';
 import {readWorkspaceStateValues, waitForWorkspaceToolbarIdle} from '@tests/e2e/electron/helpers/workspaceExpose';
 import {SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR} from '@contracts/scan-cleanup/toolbarSelectors';
-
-const sessionFixture = createElectronE2ESessionFixture({sessionName: () => `e2e-scan-cleanup-toolbar-contract-${Date.now()}`});
 
 describe('scan cleanup completion Save As', () => {
     const startCleanupSession = async (savedPath: string, sourcePath: string) => {
@@ -127,8 +124,6 @@ describe('scan cleanup completion Save As', () => {
     });
 
     it('saves the cleaned output, not the tab that is active when the toast is clicked', async () => {
-        // This case owns a configured session; release the file's shared one first.
-        await sessionFixture.stop();
         for (const leaveDuringSave of [false, true]) {
             const scratch = await mkdtemp(join(tmpdir(), 'scan-cleanup-save-as-'));
             const savedPath = join(scratch, 'saved-from-toast.pdf');

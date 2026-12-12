@@ -42,6 +42,7 @@ import {createPdfTextLayer, type IPdfTextLayer} from '@app/modules/pdf-viewer/ru
 import {isEligibleForStructTreeLinkOwnership} from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
 import {PDF_PAGE_SCALE_CSS_VARS} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import {coalesceMirroredRtlTextContent, createMirroredRtlTextContentTransformStream} from '@pdf-core/pdfTextItems';
+import {isAutomationSession} from '@app/utils/isAutomationSession';
 const HIGHLIGHT_REFRESH_BUDGET_MS = 8;
 const HIGHLIGHT_REFRESH_MAX_PAGES_PER_SLICE = 4;
 /** What a text-layer element holds; `textLayer` is set once its spans are complete. */
@@ -1103,12 +1104,45 @@ export const usePdfTextLayerRenderer = (deps: {
             attachStructTreeDom(record, textLayerDiv, structTreeResult.structTreeLayer, structTreeResult.structTreeDom);
         }
 
+        const heldTextLayerPublication = isAutomationSession()
+            ? (Reflect.get(window, '__heldTextLayerPublication') as Promise<unknown> | undefined)
+            : undefined;
+        if (heldTextLayerPublication) {
+            document.body.dataset.textLayerPublication = 'held';
+            await new Promise<void>((resolveHold, rejectHold) => {
+                if (signal?.aborted) {
+                    rejectHold(createAbortError());
+                    return;
+                }
+                const onAbort = () => {
+                    rejectHold(createAbortError());
+                };
+                signal?.addEventListener('abort', onAbort, {once: true});
+                void heldTextLayerPublication.then(
+                    () => {
+                        signal?.removeEventListener('abort', onAbort);
+                        resolveHold();
+                    },
+                    (error) => {
+                        signal?.removeEventListener('abort', onAbort);
+                        rejectHold(error);
+                    },
+                );
+            });
+            if (!isTextLayerRecordCurrent(record, textLayerDiv, wasConnected)) {
+                throw createAbortError();
+            }
+            throwIfAborted(signal);
+        }
         registerTextLayerTextMapping(textLayerDiv, {
             textDivs: textLayer.textDivs,
             textContentItemsStr: textLayer.textContentItemsStr,
         });
         record.textLayer = textLayer;
         setupTextLayer(textLayerDiv);
+        if (heldTextLayerPublication) {
+            document.body.dataset.textLayerPublication = 'published';
+        }
 
         if (deferStructTree) {
             scheduleDeferredStructTreeHydration(record, textLayerDiv);

@@ -3,6 +3,7 @@ import {readFileSync, writeFileSync, mkdirSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {PDFDocument, PDFDict, PDFHexString, PDFName, PDFArray, PDFString} from 'pdf-lib';
 import {spawnSync} from 'node:child_process';
+import {build} from 'esbuild';
 import type {Page} from 'playwright';
 import {createPdfConformanceFixture} from '@tests/helpers/createPdfConformanceFixture';
 import type {createFileSystemFileHandle as createFixtureFileHandle} from '@tests/unit/app/platform/browserPlatformTestDoubles';
@@ -187,10 +188,23 @@ describe('browser document lifecycle UI', () => {
                         body: Buffer.from(bytes),
                     }),
                 );
-                await page.evaluate(`(async () => {
-                const {createFileSystemFileHandle} = await import(${JSON.stringify(`${lifecycle.origin}/_nuxt/@fs${process.cwd()}/tests/unit/app/platform/browserPlatformTestDoubles.ts`)});
-                window.__createSignatureFileHandle = createFileSystemFileHandle;
-            })()`);
+                const doublesBundle = await build({
+                    bundle: true,
+                    entryPoints: [resolve(process.cwd(), 'tests/unit/app/platform/browserPlatformTestDoubles.ts')],
+                    format: 'iife',
+                    globalName: '__evbBrowserPlatformTestDoubles',
+                    platform: 'browser',
+                    sourcemap: false,
+                    tsconfig: resolve(process.cwd(), 'tsconfig.json'),
+                    write: false,
+                });
+                await page.addScriptTag({content: doublesBundle.outputFiles[0]!.text});
+                await page.evaluate(() => {
+                    const doubles = Reflect.get(window, '__evbBrowserPlatformTestDoubles') as {
+                        createFileSystemFileHandle: typeof createFixtureFileHandle;
+                    };
+                    Reflect.set(window, '__createSignatureFileHandle', doubles.createFileSystemFileHandle);
+                });
                 await page.evaluate(async (fixtureUrl) => {
                     const createFileSystemFileHandle = Reflect.get(window, '__createSignatureFileHandle') as typeof createFixtureFileHandle;
                     const directory = await navigator.storage.getDirectory();

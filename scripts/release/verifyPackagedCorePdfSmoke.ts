@@ -9,6 +9,7 @@ import {PDFDocument} from 'pdf-lib';
 import puppeteer from 'puppeteer-core';
 import type {Page} from 'puppeteer-core';
 import {APP_LOG_FILE_NAME} from '@contracts/logRecord';
+import {PACKAGED_STARTUP_READY_MARKER} from '@contracts/packagedStartupReadyMarker';
 import type {IPageOpsMetadataSnapshot} from '@contracts/electronApiPageOps';
 import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
 import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
@@ -228,25 +229,44 @@ async function waitForProcessExit(pid: number, timeoutMs: number) {
     return !isProcessAlive(pid);
 }
 
-async function quitAppGracefully(page: Page | null) {
+export function assertPackagedStartupReadyMarker(appLogContents: string, appLogPath: string): void {
+    if (!appLogContents.includes(PACKAGED_STARTUP_READY_MARKER)) {
+        throw new Error(`Packaged smoke did not record ${PACKAGED_STARTUP_READY_MARKER} in ${appLogPath}`);
+    }
+}
+
+export async function quitAppGracefully(page: {evaluate: (fn: () => Promise<void>) => Promise<unknown>} | null, exited?: Promise<unknown>) {
     if (!page) {
         return;
     }
     // Browser.close reaches Electron as a person's Quit, which asks each window
     // with unsaved work for a close decision that this hidden session never
     // answers. The automation hook requests the coordinated quit instead.
-    await Promise.race([
-        page
-            .evaluate(() => {
-                const quit = (window as {__quitForAutomation?: () => Promise<void>}).__quitForAutomation;
-                if (typeof quit !== 'function') {
-                    throw new Error('Packaged smoke session does not expose quit automation');
-                }
-                return quit();
-            })
-            .catch(() => {}),
-        delay(SHUTDOWN_TIMEOUT_MS),
-    ]);
+    const timeoutController = new AbortController();
+    const shutdownTimeout = delay(SHUTDOWN_TIMEOUT_MS, undefined, {
+        ref: false,
+        signal: timeoutController.signal,
+    }).catch(() => {});
+    try {
+        const racers: Promise<unknown>[] = [
+            page
+                .evaluate(() => {
+                    const quit = (window as {__quitForAutomation?: () => Promise<void>}).__quitForAutomation;
+                    if (typeof quit !== 'function') {
+                        throw new Error('Packaged smoke session does not expose quit automation');
+                    }
+                    return quit();
+                })
+                .catch(() => {}),
+            shutdownTimeout,
+        ];
+        if (exited) {
+            racers.push(exited.catch(() => {}));
+        }
+        await Promise.race(racers);
+    } finally {
+        timeoutController.abort();
+    }
 }
 
 async function assertPathAbsent(pathToCheck: string, description: string): Promise<void> {
@@ -377,6 +397,7 @@ async function run() {
                 ELECTRON_FILE_LOG_LEVEL: 'debug',
                 EVB_E2E_SAVE_DIALOG_PATH: exportedImagePath,
                 EVB_ENABLE_RENDERER_FILE_OPEN_HELPER: '1',
+                EVB_STARTUP_TRACE: '1',
             },
             stdio: ['ignore', 'pipe', 'pipe'],
         });
@@ -577,6 +598,24 @@ async function run() {
         }
         await assertOcrPdfSemanticOutput(ocr.pdfPath, 'lantern');
 
+        // Run scan-cleanup detection and preview against the 1-page scanned PDF
+        // while it is active so the worker, UI surface, and preview rendering
+        // run without paying the 3-page hybrid fixture raster cost.
+        phaseTracker.setPhase('run scan-cleanup detection and preview');
+        await clickVisibleToolbarButton(page, 'Scan cleanup');
+        await page.waitForSelector('.scan-cleanup-surface', {
+            timeout: OPERATION_TIMEOUT_MS,
+            visible: true,
+        });
+        await page.waitForFunction(
+            () =>
+                document.querySelector('.scan-cleanup-surface')?.getAttribute('data-detection-status') === 'completed' &&
+                [...document.querySelectorAll<HTMLImageElement>('.preview-pane img.preview-pixel')].some(
+                    (img) => img.complete && img.naturalWidth > 0,
+                ),
+            {timeout: STARTUP_TIMEOUT_MS},
+        );
+
         // Hybrid pages keep their painted folio and footnote. The OCR job first
         // probes that existing text through the pdf-text worker backed by the
         // packaged evb-pdf-page-ops.wasm module; any module or probe failure
@@ -604,28 +643,15 @@ async function run() {
             );
         }
 
-        phaseTracker.setPhase('run scan-cleanup detection and preview');
-        await clickVisibleToolbarButton(page, 'Scan cleanup');
-        await page.waitForSelector('.scan-cleanup-surface', {
-            timeout: OPERATION_TIMEOUT_MS,
-            visible: true,
-        });
-        await page.waitForFunction(
-            () =>
-                document.querySelector('.scan-cleanup-surface')?.getAttribute('data-detection-status') === 'completed' &&
-                [...document.querySelectorAll<HTMLImageElement>('.preview-pane img.preview-pixel')].some(
-                    (img) => img.complete && img.naturalWidth > 0,
-                ),
-            {timeout: STARTUP_TIMEOUT_MS},
-        );
-
         // Give errors queued by the final renderer operation a chance to reach
         // CDP before deciding that the packaged journey passed.
         phaseTracker.setPhase('verify renderer and main logs');
         await delay(250);
         collectDeprecations('\n');
         assertNoPackagedRendererFailures([...rendererFailures, ...mainProcessDeprecations]);
-        const appLogContents = await readFile(path.join(owned.logDirectory, APP_LOG_FILE_NAME), 'utf8').catch(() => '');
+        const appLogPath = path.join(owned.logDirectory, APP_LOG_FILE_NAME);
+        const appLogContents = await readFile(appLogPath, 'utf8').catch(() => '');
+        assertPackagedStartupReadyMarker(appLogContents, appLogPath);
         assertNoRetiredNativeToolRequests([appLogContents, mainProcessStderrChunks.join('')]);
         assertNoPackagedTextProbeFailures([appLogContents, mainProcessStderrChunks.join('')]);
 
@@ -645,7 +671,7 @@ async function run() {
         }
     } finally {
         phaseTracker.setPhase('teardown');
-        await quitAppGracefully(page);
+        await quitAppGracefully(page, owned?.exited);
         let launchStopped = true;
         if (owned) {
             // A quit normally exits the app by itself. The owner stops anything left

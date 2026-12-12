@@ -8,7 +8,7 @@
                 :disabled="disabled || normalizedEffectiveZoom <= ZOOM.MIN"
                 grouped
                 variant="segmented"
-                @click="handleZoomOut"
+                @click="stepZoom(-1)"
             />
         </div>
 
@@ -189,14 +189,14 @@
                 :disabled="disabled || normalizedEffectiveZoom >= ZOOM.MAX"
                 grouped
                 variant="segmented"
-                @click="handleZoomIn"
+                @click="stepZoom(1)"
             />
         </div>
     </div>
 </template>
 
 <script setup lang="ts">
-import {clamp} from 'es-toolkit/math';
+import {stepDocumentZoom} from '@app/modules/document-viewer/public';
 import type {TFitMode, TZoomMode, TPdfViewMode} from '@contracts/shared';
 import {ZOOM} from '@app/constants/pdfLayout';
 import {clampPdfManualZoom} from '@app/modules/pdf-viewer/runtime/zoom/resolvePdfZoomScale';
@@ -261,7 +261,7 @@ function normalizeDisplayZoomLevel(value: number) {
     if (!Number.isFinite(value) || value <= 0) {
         return 1;
     }
-    return clamp(value, ZOOM.FIT_MIN, ZOOM.MAX);
+    return normalizeZoomLevel(value);
 }
 
 const normalizedZoom = computed(() => normalizeZoomLevel(zoom));
@@ -312,15 +312,8 @@ const zoomDisplay = computed(() => {
 
 const zoomPresets = ZOOM.PRESETS;
 
-function handleZoomIn() {
-    setCustomZoomFromDisplay(Math.min(normalizedEffectiveZoom.value + ZOOM.STEP, ZOOM.MAX));
-}
-
-function handleZoomOut() {
-    if (normalizedEffectiveZoom.value <= ZOOM.MIN) {
-        return;
-    }
-    setCustomZoomFromDisplay(Math.max(normalizedEffectiveZoom.value - ZOOM.STEP, ZOOM.MIN));
+function stepZoom(direction: -1 | 1) {
+    setCustomZoomFromDisplay(stepDocumentZoom(normalizedEffectiveZoom.value, direction));
 }
 
 function isPresetActive(presetValue: number) {

@@ -54,7 +54,12 @@ export {
     type ILocalRect,
     type IOverlayRect,
 } from '@app/modules/document-viewer/regionGeometry';
-export {clampDocumentFitScale, clampDocumentManualZoom, type IDocumentZoomLimits} from '@app/modules/document-viewer/zoomPolicy';
+export {
+    clampDocumentFitScale,
+    clampDocumentManualZoom,
+    stepDocumentZoom,
+    type IDocumentZoomLimits,
+} from '@app/modules/document-viewer/zoomPolicy';
 export {
     createDocumentOpenSurfaceSession,
     documentOpenSurfaceSessionKey,
