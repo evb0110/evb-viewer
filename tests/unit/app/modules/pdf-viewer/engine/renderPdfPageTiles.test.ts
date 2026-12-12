@@ -236,6 +236,7 @@ describe('renderPdfPageTiles', () => {
             const fixture = createCanvasFixture(width, height, {retainPixels: false});
             const reusableBuffer = new Uint8Array(PDF_PAGE_IMAGE_MAX_PIXELS * 4);
             const requests: TPdfPageTileRequest[] = [];
+            const signals = new Set<AbortSignal>();
 
             const task = renderPdfPageTiles(
                 2,
@@ -245,7 +246,10 @@ describe('renderPdfPageTiles', () => {
                     viewport,
                     transform: [1, 0, 0, 1, -12, -34],
                 },
-                async (request) => {
+                async (request, signal, multiRegion) => {
+                    expect(multiRegion).toBe(true);
+                    expect(signal.aborted).toBe(false);
+                    signals.add(signal);
                     assertValidTileRequest(request);
                     requests.push(request);
                     return {pixels: reusableBuffer.subarray(0, request.width * request.height * 4)};
@@ -254,6 +258,8 @@ describe('renderPdfPageTiles', () => {
             );
 
             await task.promise;
+            expect(signals.size).toBe(1);
+            expect([...signals][0]!.aborted).toBe(true);
 
             const expectedRowHeight = Math.floor(PDF_PAGE_IMAGE_MAX_PIXELS / width);
             expect(expectedRowHeight).toBe(2_796);
@@ -952,14 +958,16 @@ describe('renderPdfPageTiles', () => {
             const fixture = createCanvasFixture(40_000, 600, {retainPixels: false});
             const reusableBuffer = new Uint8Array(PDF_PAGE_IMAGE_MAX_PIXELS * 4);
             let calls = 0;
+            const release = vi.fn();
 
             await expect(
                 renderPdfPageTiles(
                     1,
                     {canvas: fixture.canvas, canvasContext: fixture.context, viewport},
-                    async (request) => {
+                    async (request, signal) => {
                         calls += 1;
                         if (calls === 1) {
+                            signal.addEventListener('abort', release, {once: true});
                             return {pixels: reusableBuffer.subarray(0, request.width * request.height * 4)};
                         }
                         return {pixels: null};
@@ -969,6 +977,7 @@ describe('renderPdfPageTiles', () => {
             ).rejects.toThrow('Incomplete PDF page tile');
 
             expect(calls).toBe(2);
+            expect(release).toHaveBeenCalledOnce();
             expect(fixture.puts).toHaveLength(1);
 
             const workerError = new Error('Worker crashed');

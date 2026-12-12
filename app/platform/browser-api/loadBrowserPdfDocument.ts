@@ -58,9 +58,13 @@ export async function loadBrowserPdfDocument(stored: string | Blob | TBrowserPdf
                 withSource(signal, (blob) =>
                     runBrowserPageOpsWorkerRequest('readViewerData', {source: blob, query}, {requireWorker: true, signal}),
                 ),
-            readTile: (request, active) =>
+            readTile: (request, active, multiRegion) =>
                 withSource(active, (blob) =>
-                    runBrowserPageOpsWorkerRequest('decodePageImage', {source: blob, request}, {requireWorker: true, signal: active}),
+                    runBrowserPageOpsWorkerRequest(
+                        'decodePageImage',
+                        {source: blob, request},
+                        {requireWorker: true, signal: active, ...(multiRegion ? {multiRegion} : {})},
+                    ),
                 ),
         });
     } catch (error) {

@@ -1,3 +1,4 @@
+import {readFile} from 'node:fs/promises';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {
     BYTES_HEADER,
@@ -210,6 +211,106 @@ describe('browserPageOps decodePageImage tile branch', () => {
         vi.doUnmock('@app/platform/browser/browserWasmAssets');
         vi.doUnmock('@wasm-runtime/pdfPageTile');
         vi.unstubAllGlobals();
+    });
+
+    it('uses one range read pass for a multi-region print and releases it before a later render', async () => {
+        const source = new RangeTrackingBlob(await readFile('tests/fixtures/optimize-typeset-photo.pdf'));
+        const pageOps = await readFile('public/wasm/evb-pdf-page-ops.wasm');
+        const tile = await readFile('public/wasm/evb-pdf-tile.wasm');
+        vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+        vi.stubGlobal(
+            'fetch',
+            async (url: string) => new Response(new Uint8Array(String(url).includes('evb-pdf-tile.wasm') ? tile : pageOps)),
+        );
+        vi.stubGlobal(
+            'FileReaderSync',
+            class {
+                public readAsArrayBuffer(part: RangeTrackingBlob) {
+                    const bytes = part.read();
+                    return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+                }
+            },
+        );
+        const {tryRunBrowserPageOpsWithWasm, releaseTileRender} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const read = async (y: number, id?: number) => {
+            const request: TPdfPageTileRequest = {
+                pageNumber: 1,
+                width: 612,
+                height: 264,
+                matrix: [1, 0, 0, -1, 0, 792 - y],
+                opaque: true,
+                intent: 'print',
+            };
+            const result = await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request}, undefined, undefined, id);
+            if ('status' in result || !result.pixels) {
+                throw new Error('Failed to paint public print fixture');
+            }
+            return Buffer.from(result.pixels);
+        };
+        const rows = [0, 264, 528];
+        const expected = [];
+        for (const y of rows) {
+            expected.push(await read(y));
+        }
+        const separateReads = source.log.slices.length;
+        source.log.slices.length = 0;
+        for (const [index, y] of rows.entries()) {
+            expect((await read(y, 42)).equals(expected[index]!)).toBe(true);
+        }
+        expect(source.log.slices.length * rows.length).toBe(separateReads);
+        expect(source.log.wholeReads).toBe(0);
+        releaseTileRender(42);
+        await read(0, 43);
+        releaseTileRender(42);
+        await read(264, 43);
+        expect(source.log.slices.length * rows.length).toBe(2 * separateReads);
+        releaseTileRender(43);
+    });
+
+    it('never keeps a prepared page after release during load or after a render error', async () => {
+        const source = new RangeTrackingBlob(new TextEncoder().encode('%PDF-1.7'));
+        const frame = encodeSliceFrame(new Uint8Array([1, 2, 3]));
+        const requested = Promise.withResolvers<void>();
+        const module = Promise.withResolvers<Response>();
+        let slices = 0;
+        installFakeWasmEnvironment(
+            () => {
+                slices++;
+                return {status: 'ok', output: frame};
+            },
+            {
+                tileFetch: () => {
+                    requested.resolve();
+                    return module.promise;
+                },
+            },
+        );
+        const pixels = new Uint8Array(16);
+        const close = vi.fn();
+        const render = vi.fn(() => pixels.slice());
+        vi.doMock('@wasm-runtime/pdfPageTile', async (importOriginal) => ({
+            ...(await importOriginal<typeof import('@wasm-runtime/pdfPageTile')>()),
+            renderPdfPageTile: render,
+            openPdfPageTileSession: () => ({render, close}),
+        }));
+        const {tryRunBrowserPageOpsWithWasm, releaseTileRender} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const read = () =>
+            tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request: SAMPLE_TILE_REQUEST}, undefined, undefined, 12);
+        const first = read();
+        await requested.promise;
+        releaseTileRender(12);
+        module.resolve(new Response(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1])));
+        await expect(first).resolves.toEqual({pixels});
+        await expect(read()).resolves.toEqual({pixels});
+        expect(slices).toBe(2);
+        render.mockImplementationOnce(() => {
+            throw new NativeWebAssembly.RuntimeError('trap');
+        });
+        await expect(read()).resolves.toMatchObject({status: 'failed', error: {code: 'too-large'}});
+        expect(close).toHaveBeenCalledOnce();
+        await expect(read()).resolves.toEqual({pixels});
+        expect(slices).toBe(3);
+        releaseTileRender(12);
     });
 
     it('frames op55 with positional range Blob reads and no sink, lazily loads evb-pdf-tile.wasm once, and returns straight RGBA8 pixels', async () => {

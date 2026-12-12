@@ -2,7 +2,7 @@ import type {IPdfRenderTask, TPdfPageRenderOptions} from '@app/types/pdfDocument
 import {PDF_PAGE_IMAGE_MAX_PIXELS, type TPdfPageImageResult, type TPdfPageTileRequest} from '@contracts/pdfPageImage';
 import {awaitWithAbort} from '@app/utils/asyncHelpers';
 
-export type TPdfTileReader = (request: TPdfPageTileRequest, signal: AbortSignal) => Promise<TPdfPageImageResult>;
+export type TPdfTileReader = (request: TPdfPageTileRequest, signal: AbortSignal, multiRegion?: boolean) => Promise<TPdfPageImageResult>;
 type TMatrix = TPdfPageTileRequest['matrix'];
 type TEdits = NonNullable<TPdfPageTileRequest['edits']>;
 
@@ -73,7 +73,8 @@ export function renderPdfPageTiles(
         }
         const regionWidth = Math.min(width, 32_768);
         const regionHeight = Math.min(32_768, Math.floor(PDF_PAGE_IMAGE_MAX_PIXELS / regionWidth));
-        if (rasterTarget && (width > regionWidth || height > regionHeight)) {
+        const multiRegion = width > regionWidth || height > regionHeight;
+        if (rasterTarget && multiRegion) {
             throw new RangeError('PDF raster target exceeds the tile transfer limit');
         }
         for (let y = 0; y < height; y += regionHeight) {
@@ -97,7 +98,7 @@ export function renderPdfPageTiles(
                     ...(hiddenAnnotationIds?.length ? {hiddenAnnotationIds} : {}),
                     ...(edits ? {edits} : {}),
                 };
-                const {pixels} = await awaitWithAbort(read(request, signal), signal);
+                const {pixels} = await awaitWithAbort(read(request, signal, multiRegion), signal);
                 signal.throwIfAborted();
                 if (!pixels || !(pixels.buffer instanceof ArrayBuffer) || pixels.length !== request.width * request.height * 4) {
                     throw new Error('Incomplete PDF page tile');
@@ -113,7 +114,11 @@ export function renderPdfPageTiles(
         }
     }
     const task: IPdfRenderTask = {
-        promise: Promise.resolve().then(paint),
+        // One signal scopes every transfer of this immutable render, including
+        // any prepared page held between regions in the Blob worker.
+        promise: Promise.resolve()
+            .then(paint)
+            .finally(() => cancelled.abort()),
         separateAnnots: false,
         cancel() {
             cancelled.abort();

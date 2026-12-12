@@ -48,6 +48,8 @@ import {
     createSyncBlobSource,
     createWasmFailure,
     createWasmLoadFailure,
+    discardPdfPageOpsWasm,
+    PAGE_OPS_SLICE_RETAIN_BYTES,
     loadPdfPageOpsWasm,
     runFileRequest,
     toWasmU32,
@@ -60,7 +62,13 @@ import {
 import {loadPdfTileWasm} from '@app/platform/browser-api/loadPdfTileWasm';
 import {runBrowserDecryptFileWasm} from '@app/platform/browser-api/runBrowserDecryptFileWasm';
 import {isWasmRuntimeError} from '@wasm-runtime/nativeWasmTool';
-import {decodePdfViewerSliceResponse, encodePdfViewerSliceOptions, renderPdfPageTile} from '@wasm-runtime/pdfPageTile';
+import {
+    decodePdfViewerSliceResponse,
+    encodePdfViewerSliceOptions,
+    renderPdfPageTile,
+    openPdfPageTileSession,
+    type IPdfPageTileSession,
+} from '@wasm-runtime/pdfPageTile';
 import * as v from 'valibot';
 export {isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 
@@ -601,6 +609,21 @@ async function runExtractMrcDecodedFile(tool: IPdfPageOpsWasmExports, payload: I
 
 const VIEWER_SLICE_MAX_RESPONSE_BYTES = PDF_VIEWER_SLICE_MAX_BYTES + BYTES_HEADER.bytes;
 
+// A worker owns at most one prepared page. The id belongs to a single
+// immutable render, so only its transfer dimensions and matrix can vary.
+interface ITileRender {
+    id: number;
+    session?: IPdfPageTileSession;
+}
+let activeTileRender: ITileRender | undefined;
+
+export function releaseTileRender(id?: number) {
+    if (id === undefined || id === activeTileRender?.id) {
+        activeTileRender?.session?.close();
+        activeTileRender = undefined;
+    }
+}
+
 /**
  * Renders one PDF page tile by reading its single-page slice with `readViewerSlice` (op 55)
  * over positional Blob ranges and no sink, then lazily loading `evb-pdf-tile.wasm` to paint
@@ -610,6 +633,7 @@ async function runRenderPageTileFile(
     tool: IPdfPageOpsWasmExports,
     source: Blob,
     request: TPdfPageTileRequest,
+    render?: ITileRender,
 ): Promise<IBrowserPageOpsWasmResultMap['decodePageImage'] | IBrowserPageOpsWasmFailure> {
     const {FileReaderSync} = globalThis as {FileReaderSync?: new () => {readAsArrayBuffer(blob: Blob): ArrayBuffer}};
     if (!FileReaderSync) {
@@ -635,6 +659,9 @@ async function runRenderPageTileFile(
             payload: tail,
         }),
     );
+    if (tool.memory.buffer.byteLength > PAGE_OPS_SLICE_RETAIN_BYTES) {
+        discardPdfPageOpsWasm(tool);
+    }
     if (isBrowserPageOpsWasmFailure(output)) {
         return output;
     }
@@ -659,9 +686,20 @@ async function runRenderPageTileFile(
             `The browser PDF tile renderer could not be loaded: ${getErrorMessage(error)}`,
         );
     }
+    return paintRegion(request, () => {
+        // A release can arrive while the tile module is loading.
+        if (!render || activeTileRender !== render) {
+            return renderPdfPageTile(tileModule, slice, request);
+        }
+        render.session = openPdfPageTileSession(tileModule, slice);
+        return render.session.render(request);
+    });
+}
+
+function paintRegion(request: TPdfPageTileRequest, paint: () => Uint8Array<ArrayBuffer>) {
     let pixels: Uint8Array<ArrayBuffer>;
     try {
-        pixels = renderPdfPageTile(tileModule, slice, request);
+        pixels = paint();
     } catch (error) {
         return createWasmFailure(
             isWasmRuntimeError(error) ? 'too-large' : 'native-failure',
@@ -684,17 +722,42 @@ async function runRenderPageTileFile(
  * `readViewerSlice` (op 55) and `evb-pdf-tile.wasm`.
  */
 async function runDecodePageImageFile(
-    tool: IPdfPageOpsWasmExports,
     payload: IBrowserPageOpsWasmRequestMap['decodePageImage'],
+    beforeRun?: () => Promise<void>,
+    observeIdentity?: TObserveWasmIdentity,
+    renderId?: number,
 ): Promise<IBrowserPageOpsWasmResultMap['decodePageImage'] | IBrowserPageOpsWasmFailure> {
     const parsedRequest = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, payload.request, {abortEarly: true});
     if (!parsedRequest.success) {
         return createWasmFailure('invalid-request', 'Invalid decodePageImage request');
     }
-    if (!('resource' in parsedRequest.output)) {
-        return runRenderPageTileFile(tool, payload.source, parsedRequest.output);
+    const request = parsedRequest.output;
+    const session = activeTileRender?.session;
+    if (session && renderId === activeTileRender?.id && !beforeRun && !observeIdentity && !('resource' in request)) {
+        const result = paintRegion(request, () => session.render(request));
+        if (isBrowserPageOpsWasmFailure(result)) {
+            releaseTileRender();
+        }
+        return result;
     }
-    const {pageNumber, resource, width, height} = parsedRequest.output;
+    releaseTileRender();
+    const render = renderId === undefined || 'resource' in request ? undefined : {id: renderId};
+    activeTileRender = render;
+    let tool: IPdfPageOpsWasmExports;
+    try {
+        tool = await loadPdfPageOpsWasm(observeIdentity);
+    } catch (error) {
+        return createWasmLoadFailure(error);
+    }
+    await beforeRun?.();
+    if (!('resource' in request)) {
+        const result = await runRenderPageTileFile(tool, payload.source, request, render);
+        if (isBrowserPageOpsWasmFailure(result) && render === activeTileRender) {
+            releaseTileRender();
+        }
+        return result;
+    }
+    const {pageNumber, resource, width, height} = request;
     const maxPixels = width * height;
     const expectedBytes = maxPixels * 4;
     const result = await runBoundedSinkFileRequest(tool, {
@@ -987,7 +1050,16 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
     payload: IBrowserPageOpsWasmRequestMap[K],
     beforeRun?: () => Promise<void>,
     observeIdentity?: TObserveWasmIdentity,
+    tileRenderId?: number,
 ): Promise<IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure> {
+    if (type === 'decodePageImage') {
+        return runDecodePageImageFile(
+            payload as IBrowserPageOpsWasmRequestMap['decodePageImage'],
+            beforeRun,
+            observeIdentity,
+            tileRenderId,
+        ) as Promise<IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure>;
+    }
     let tool: IPdfPageOpsWasmExports;
     try {
         tool = await loadPdfPageOpsWasm(observeIdentity);
@@ -1040,11 +1112,6 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
     }
     if (type === 'extractMrcDecoded') {
         return runExtractMrcDecodedFile(tool, payload as IBrowserPageOpsWasmRequestMap['extractMrcDecoded']) as Promise<
-            IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
-        >;
-    }
-    if (type === 'decodePageImage') {
-        return runDecodePageImageFile(tool, payload as IBrowserPageOpsWasmRequestMap['decodePageImage']) as Promise<
             IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
         >;
     }

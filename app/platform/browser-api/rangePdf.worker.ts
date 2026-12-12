@@ -11,7 +11,14 @@ import {
 } from '@app/platform/browser-api/rangePdfProtocol';
 import {exceedsWasmMemoryHighWater, handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
 import {createNativeWasmToolLoader, type INativeWasmTool} from '@app/platform/browser/nativeWasmTool';
-import {PDF_PAGE_OPS_WASM_PATH, toWasmU32, writeMagic, writeU32, type IFileRequest} from '@app/platform/browser/pdfPageEngine';
+import {
+    PAGE_OPS_SLICE_RETAIN_BYTES,
+    PDF_PAGE_OPS_WASM_PATH,
+    toWasmU32,
+    writeMagic,
+    writeU32,
+    type IFileRequest,
+} from '@app/platform/browser/pdfPageEngine';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {getErrorMessage} from '@app/utils/error';
 import {BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES, BROWSER_PAGE_OPS_MAX_REQUEST_BYTES} from '@contracts/browserPageOpsLimits';
@@ -44,9 +51,6 @@ import * as v from 'valibot';
 const VIEWER_SLICE_MAX_RESPONSE_BYTES = PDF_VIEWER_SLICE_MAX_BYTES + BYTES_HEADER.bytes;
 const TOOL_LABEL = 'range PDF page tool';
 const INLINE_SLICE_OPTIONS_KEY_MAX_BYTES = 64 * 1024;
-// Release oversized slice builders before opening the rendering instance.
-// Small tools stay warm for subsequent page metadata and text queries.
-const PAGE_OPS_SLICE_RETAIN_BYTES = 16 * 1024 * 1024;
 const DEFAULT_PAGE_SESSION_IDLE_MS = 30_000;
 const DEFAULT_HIGH_WATER_PAGE_SESSION_IDLE_MS = 5_000;
 

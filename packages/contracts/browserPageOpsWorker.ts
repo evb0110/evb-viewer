@@ -431,6 +431,11 @@ const workerRequestPayloadSchemas = {
     }),
 };
 
+export const TILE_RENDER_RELEASE_SCHEMA = v.strictObject({
+    type: v.literal('releaseTileRender'),
+    id: positiveIntegerSchema,
+});
+
 const workerRequestSchema = v.variant(
     'type',
     (Object.keys(workerRequestPayloadSchemas) as TBrowserPageOpsWorkerRequestType[]).map((type) =>
@@ -438,6 +443,7 @@ const workerRequestSchema = v.variant(
             id: workerRequestIdSchema,
             type: v.literal(type),
             requireEngineIdentity: v.optional(v.boolean()),
+            tileRenderId: v.optional(positiveIntegerSchema),
             payload: workerRequestPayloadSchemas[type],
         }),
     ),
@@ -694,6 +700,7 @@ type TBrowserPageOpsWorkerRequest = {
         type: K;
         payload: IBrowserPageOpsWorkerRequestMap[K];
         requireEngineIdentity?: boolean | undefined;
+        tileRenderId?: number | undefined;
     };
 }[TBrowserPageOpsWorkerRequestType];
 type IBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerRequestType = TBrowserPageOpsWorkerRequestType> = Extract<
@@ -724,7 +731,14 @@ export function getBrowserPageOpsWorkerRequestId(value: unknown) {
 export function parseBrowserPageOpsWorkerRequest(value: unknown): TBrowserPageOpsWorkerRequest | null {
     try {
         const result = v.safeParse(workerRequestSchema, value, {abortEarly: true});
-        return result.success ? (result.output as TBrowserPageOpsWorkerRequest) : null;
+        if (!result.success) {
+            return null;
+        }
+        const request = result.output as TBrowserPageOpsWorkerRequest;
+        if (request.tileRenderId !== undefined && (request.type !== 'decodePageImage' || 'resource' in request.payload.request)) {
+            return null;
+        }
+        return request;
     } catch {
         // Native mutation normalizers reject cross-field semantics at this wire boundary.
         return null;

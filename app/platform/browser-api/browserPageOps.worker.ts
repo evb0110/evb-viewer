@@ -15,8 +15,13 @@ import {
     BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS,
     getBrowserPageOpsWorkerRequestId,
     parseBrowserPageOpsWorkerRequest,
+    TILE_RENDER_RELEASE_SCHEMA,
 } from '@contracts/browserPageOpsWorker';
-import {tryRunBrowserPageOpsWithWasm, isBrowserPageOpsWasmFailure} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
+import {
+    tryRunBrowserPageOpsWithWasm,
+    isBrowserPageOpsWasmFailure,
+    releaseTileRender,
+} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import {
     beginPdfPageOpsRequestTelemetry,
     countPdfPageOpsPhysicalRead,
@@ -245,6 +250,9 @@ function handleScanCleanupPageOpsFileRequest(
 }
 
 async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdentity?: TObserveWasmIdentity) {
+    if (request.type !== 'decodePageImage') {
+        releaseTileRender();
+    }
     switch (request.type) {
         case 'printAppearances':
             return runPrintAppearances(request.payload.source, observeIdentity);
@@ -260,7 +268,6 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdent
         case 'readPageSizes':
         case 'readPageCropStatuses':
         case 'readPageDisplayList':
-        case 'decodePageImage':
         case 'readViewerData':
         case 'appendAdmission':
         case 'ocrTextVisibility':
@@ -268,6 +275,8 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdent
         case 'inspectPdfOptimize':
         case 'sha256SourceFile':
             return tryRunBrowserPageOpsWithWasm(request.type, request.payload as never, undefined, observeIdentity);
+        case 'decodePageImage':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity, request.tileRenderId);
         case 'inspectScanCleanupPdf':
             if (request.payload.source !== undefined || request.payload.closeSession !== undefined) {
                 return inspectScanCleanupPdfFile(
@@ -305,6 +314,10 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdent
 
 self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     if (handlePrecompiledWasmModuleMessage(event.data)) {
+        return;
+    }
+    if (v.is(TILE_RENDER_RELEASE_SCHEMA, event.data)) {
+        releaseTileRender(event.data.id);
         return;
     }
     const request = parseBrowserPageOpsWorkerRequest(event.data);

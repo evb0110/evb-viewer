@@ -534,6 +534,20 @@ describe('browser worker request parsers', () => {
             },
         };
         expect(parseBrowserPageOpsWorkerRequest(validDecodeRequest)).toEqual(validDecodeRequest);
+        // Resource decodes never participate in a page tile render.
+        expect(parseBrowserPageOpsWorkerRequest({...validDecodeRequest, tileRenderId: 1})).toBeNull();
+        const tile = {
+            ...validDecodeRequest,
+            tileRenderId: 7,
+            payload: {
+                source: catalogSource,
+                request: {pageNumber: 2, width: 16, height: 8, matrix: [1, 0, 0, 1, 0, 0], opaque: true, intent: 'print'},
+            },
+        };
+        expect(parseBrowserPageOpsWorkerRequest(tile)).toEqual(tile);
+        for (const tileRenderId of [0, 1.5, -1, Number.NaN, '7']) {
+            expect(parseBrowserPageOpsWorkerRequest({...tile, tileRenderId})).toBeNull();
+        }
         for (const badPayload of [
             {data, request: {pageNumber: 2, resource: 'Im0', width: 16, height: 8}},
             {source: data, request: {pageNumber: 2, resource: 'Im0', width: 16, height: 8}},

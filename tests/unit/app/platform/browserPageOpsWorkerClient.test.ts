@@ -1,6 +1,6 @@
 import {wasmJobTelemetryRing} from '@wasm-runtime/wasmJobTelemetry';
 import {Window} from 'happy-dom';
-import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker';
+import {getBrowserPageOpsWorkerRequestId, parseBrowserPageOpsWorkerRequest} from '@contracts/browserPageOpsWorker';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {effectScope, ref} from 'vue';
 import {BrowserPageOpsWorkerUnavailableError, runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
@@ -168,6 +168,48 @@ describe('browserPageOpsWorkerClient', () => {
         await vi.runOnlyPendingTimersAsync();
         vi.useRealTimers();
         vi.unstubAllGlobals();
+    });
+
+    it('shares a tile only for the exact Blob and active render, releasing each session at its boundary', async () => {
+        FakeWorker.autoRespond = false;
+        const wires: Array<number | undefined> = [];
+        const releases: number[] = [];
+        FakeWorker.onPostMessage = (worker) => {
+            const raw = worker.postMessageCalls.at(-1)!.message;
+            const request = parseBrowserPageOpsWorkerRequest(raw);
+            if (request?.type === 'decodePageImage') {
+                wires.push(request.tileRenderId);
+                worker.dispatchMessage({id: request.id, type: request.type, ok: true, data: {pixels: new Uint8Array(4)}});
+            } else if (raw && typeof raw === 'object' && 'type' in raw && raw.type === 'releaseTileRender' && 'id' in raw) {
+                releases.push(Number(raw.id));
+            }
+        };
+        const first = new AbortController();
+        const second = new AbortController();
+        const blob = new Blob(['A']);
+        const read = (source: Blob, {signal}: AbortController, multiRegion = true) =>
+            runBrowserPageOpsWorkerRequest(
+                'decodePageImage',
+                {
+                    source,
+                    request: {pageNumber: 1, width: 1, height: 1, matrix: [1, 0, 0, 1, 0, 0], opaque: true, intent: 'print'},
+                },
+                {requireWorker: true, signal, multiRegion},
+            );
+        await read(blob, first);
+        await read(blob, first);
+        await read(new Blob(['B']), first);
+        expect(wires[0]).toEqual(expect.any(Number));
+        expect(wires[1]).toBe(wires[0]);
+        expect(wires[2]).not.toBe(wires[0]);
+        expect(releases).toEqual([wires[0]]);
+        first.abort();
+        await read(blob, second);
+        await read(blob, new AbortController(), false);
+        second.abort();
+        expect(wires[3]).not.toBe(wires[0]);
+        expect(wires[4]).toBeUndefined();
+        expect(releases).toEqual([wires[0], wires[2], wires[3]]);
     });
 
     it.each([true, false])('classifies a typed PageOps failure with trapped=%s without changing its data', async (trapped) => {
