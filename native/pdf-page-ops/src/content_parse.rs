@@ -98,8 +98,7 @@ pub(crate) type TInlineImageFacts = Option<(u32, u32, u32, bool)>;
 pub(crate) fn parse_content_with_completeness(
     bytes: &[u8],
 ) -> Result<lopdf::Result<(Content, bool)>> {
-    let _ = walk_inline_images(bytes)?;
-    match Content::decode_strict(bytes) {
+    match parse_complete_content_with_inline_images(bytes)?.0 {
         Ok(content) => Ok(Ok((content, true))),
         Err(_) => {
             // SAFETY(bounds): `walk_inline_images` validated inline-image bounds above;
@@ -108,6 +107,15 @@ pub(crate) fn parse_content_with_completeness(
             Ok(Content::decode(bytes).map(|content| (content, false)))
         }
     }
+}
+
+/// A renderer cannot treat a parsed prefix as the whole page. Keep the inline
+/// image preflight and its findings even when strict decoding fails.
+pub(crate) fn parse_complete_content_with_inline_images(
+    bytes: &[u8],
+) -> Result<(lopdf::Result<Content>, Vec<TInlineImageFacts>)> {
+    let inline_images = walk_inline_images(bytes)?;
+    Ok((Content::decode_strict(bytes), inline_images))
 }
 
 /// [`parse_content`], with each read inline image's declared facts in order.

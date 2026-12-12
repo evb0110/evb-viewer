@@ -2412,7 +2412,7 @@ fn scan_paint_program_read<'d>(
         &read_stream,
     )?;
     let (content, inline_images) =
-        match crate::content_parse::parse_content_with_inline_images(&content_bytes) {
+        match crate::content_parse::parse_complete_content_with_inline_images(&content_bytes) {
             Ok((Ok(content), inline_images)) => (content, inline_images),
             _ => return Ok(Err("unparseable page content stream")),
         };
@@ -5690,6 +5690,30 @@ mod tests {
         }
         out.push(b'>');
         out
+    }
+
+    #[test]
+    fn declines_truncated_scan_programs_before_copying_native_pixels() {
+        let (doc, _) = single_image_document(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 200,
+                "Height" => 200, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+            },
+            vec![0; 200 * 200],
+            // The permissive parser stops at @. PDF.js recovers and paints the red overlay.
+            b"q 200 0 0 200 0 0 cm /Scan Do Q @ 1 0 0 rg 0 0 200 200 re f",
+            Dictionary::new(),
+        );
+        for native_samples_only in [false, true] {
+            let request = ScanRasterRequest {
+                native_samples_only,
+                ..scan_request_72()
+            };
+            assert!(matches!(
+                render_scan_cleanup_raster(&doc, request).unwrap(),
+                ScanRaster::Unsupported("unparseable page content stream")
+            ));
+        }
     }
 
     #[test]
