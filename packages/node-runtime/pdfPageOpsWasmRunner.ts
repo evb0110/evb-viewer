@@ -58,7 +58,12 @@ import {
     type TPdfPageImageRequest,
     type TPdfPageTileRequest,
 } from '@contracts/pdfPageImage';
-import {PDF_VIEWER_DATA_MAX_JSON_BYTES, PDF_VIEWER_DATA_SCHEMA, PDF_VIEWER_QUERY_SCHEMA} from '@contracts/pdfViewerData';
+import {
+    PDF_VIEWER_DATA_MAX_JSON_BYTES,
+    PDF_VIEWER_DATA_SCHEMA,
+    PDF_VIEWER_QUERY_SCHEMA,
+    type TPdfViewerQuery,
+} from '@contracts/pdfViewerData';
 import {
     PDF_DECRYPT_OUTCOME_FORMAT,
     PDF_DECRYPT_OUTCOME_SCHEMA_VERSION,
@@ -2316,25 +2321,75 @@ function resolveBoundedJsonMaxBytes(host: IDesktopPageOpsHostOptions, ceilingByt
     return Math.min(ceilingBytes, host.maxResponseBytes);
 }
 
-function runBoundedJsonFileRequest<TSchema extends v.GenericSchema>(
-    runner: IPdfPageOpsWasmRunner,
-    frame: Uint8Array,
-    io: IHostIoContext,
-    host: IDesktopPageOpsHostOptions,
-    maxJsonBytes: number,
-    schema: TSchema,
-    label: string,
-): v.InferOutput<TSchema> {
-    const maxOutputBytes = maxJsonBytes + BYTES_HEADER.bytes;
-    const rawResponse = runner.runFileRequest(frame, io, {maxOutputBytes});
-    if (rawResponse.byteLength > maxOutputBytes) {
-        throw new PdfPageOpsNativeError('too-large', `evb-pdf-page-ops ${label} response exceeded ${maxOutputBytes} bytes`);
+function checkViewerQuery(query: unknown): TPdfViewerQuery {
+    const parsedQuery = v.safeParse(PDF_VIEWER_QUERY_SCHEMA, query, {abortEarly: true});
+    if (!parsedQuery.success) {
+        invalidRequest('Invalid read-viewer-data query');
     }
-    return decodeGuestOutput(
-        schema,
-        parseGuestJson(readJsonResponseBytes(rawResponse), {...host, maxResponseBytes: maxJsonBytes}, label),
-        label,
-    );
+    return parsedQuery.output;
+}
+
+/** A viewer read's JSON reply as text: bounded and valid UTF-8, not yet parsed. */
+function runViewerJsonText(
+    runner: IPdfPageOpsWasmRunner,
+    request: TDesktopPageOpsRequest<'readViewerData'> | TDesktopPageOpsRequest<'readPageDisplayList'>,
+    host: IDesktopPageOpsHostOptions,
+): string {
+    const isData = request.kind === 'readViewerData';
+    const label = isData ? 'read-viewer-data' : 'read-page-display-list';
+    const maxJsonBytes = resolveBoundedJsonMaxBytes(host, isData ? PDF_VIEWER_DATA_MAX_JSON_BYTES : PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES);
+    const maxOutputBytes = maxJsonBytes + BYTES_HEADER.bytes;
+    const pages = isData ? [] : [checkU32(request.pageNumber, 'Page number', 1)];
+    const tail = isData ? encodeJsonTail(checkViewerQuery(request.query)) : undefined;
+    return withHostFiles({sourcePaths: [request.inputPath]}, (io) => {
+        const rawResponse = runner.runFileRequest(
+            encodeFileRequest({
+                operation: isData ? OPERATION_CODES.readViewerData : OPERATION_CODES.readPageDisplayList,
+                sourceCount: 1,
+                afterPage: runner.viewerSessionId(io),
+                pages,
+                ...(tail === undefined ? {} : {tail}),
+            }),
+            io,
+            {maxOutputBytes},
+        );
+        const json = readJsonResponseBytes(rawResponse);
+        if (rawResponse.byteLength > maxOutputBytes || json.byteLength > maxJsonBytes) {
+            throw new PdfPageOpsNativeError('too-large', `evb-pdf-page-ops ${label} response exceeded ${maxJsonBytes} bytes`);
+        }
+        try {
+            return {result: utf8FatalDecoder.decode(json), commitOutput: false};
+        } catch {
+            throw new PdfPageOpsNativeError('invalid-request', `evb-pdf-page-ops returned invalid UTF-8 for ${label}`);
+        }
+    });
+}
+
+function parseViewerJsonText(text: string, label: string): unknown {
+    try {
+        return JSON.parse(text) as unknown;
+    } catch (error) {
+        throw new PdfPageOpsNativeError(
+            'invalid-request',
+            `evb-pdf-page-ops returned an invalid ${label} response: ${error instanceof Error ? error.message : String(error)}`,
+        );
+    }
+}
+
+/**
+ * Runs a viewer read and returns its JSON reply text unparsed, for a worker
+ * that forwards it to an owner which parses and validates it once.
+ */
+export function executeDesktopPageOpsViewerJson(
+    runner: IPdfPageOpsWasmRunner,
+    request: TDesktopPageOpsRequest<'readViewerData'> | TDesktopPageOpsRequest<'readPageDisplayList'>,
+    host: IDesktopPageOpsHostOptions = {},
+): string {
+    try {
+        return runViewerJsonText(runner, request, host);
+    } finally {
+        runner.maybeRecycle();
+    }
 }
 
 const DECRYPT_OUTCOME_SCHEMA = v.variant('outcome', [
@@ -3206,61 +3261,26 @@ function dispatchDesktopPageOpsRequest(
             });
         }
 
-        case 'readPageDisplayList': {
-            const pageNumber = checkU32(request.pageNumber, 'Page number', 1);
-            const maxJsonBytes = resolveBoundedJsonMaxBytes(host, PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES);
-            return withHostFiles({sourcePaths: [request.inputPath]}, (io) => ({
-                result: {
-                    commands: runBoundedJsonFileRequest(
-                        runner,
-                        encodeFileRequest({
-                            operation: OPERATION_CODES.readPageDisplayList,
-                            sourceCount: 1,
-                            afterPage: runner.viewerSessionId(io),
-                            pages: [pageNumber],
-                        }),
-                        io,
-                        host,
-                        maxJsonBytes,
-                        PDF_PAGE_DISPLAY_LIST_RESPONSE_SCHEMA,
-                        'read-page-display-list',
-                    ),
-                },
-                commitOutput: false,
-            }));
-        }
+        case 'readPageDisplayList':
+            return {
+                commands: decodeGuestOutput(
+                    PDF_PAGE_DISPLAY_LIST_RESPONSE_SCHEMA,
+                    parseViewerJsonText(runViewerJsonText(runner, request, host), 'read-page-display-list'),
+                    'read-page-display-list',
+                ),
+            };
 
         case 'readViewerData': {
-            const parsedQuery = v.safeParse(PDF_VIEWER_QUERY_SCHEMA, request.query, {abortEarly: true});
-            if (!parsedQuery.success) {
-                invalidRequest('Invalid read-viewer-data query');
-            }
-            const query = parsedQuery.output;
-            const maxJsonBytes = resolveBoundedJsonMaxBytes(host, PDF_VIEWER_DATA_MAX_JSON_BYTES);
-            const tail = encodeJsonTail(query);
-            return withHostFiles({sourcePaths: [request.inputPath]}, (io) => ({
-                result: assertPdfViewerDataMatchesQuery(
-                    query,
-                    runBoundedJsonFileRequest(
-                        runner,
-                        encodeFileRequest({
-                            operation: OPERATION_CODES.readViewerData,
-                            sourceCount: 1,
-                            afterPage: runner.viewerSessionId(io),
-                            pages: [],
-                            tail,
-                        }),
-                        io,
-                        host,
-                        maxJsonBytes,
-                        PDF_VIEWER_DATA_SCHEMA,
-                        'read-viewer-data',
-                    ),
+            const query = checkViewerQuery(request.query);
+            return assertPdfViewerDataMatchesQuery(
+                query,
+                decodeGuestOutput(
+                    PDF_VIEWER_DATA_SCHEMA,
+                    parseViewerJsonText(runViewerJsonText(runner, {...request, query}, host), 'read-viewer-data'),
+                    'read-viewer-data',
                 ),
-                commitOutput: false,
-            }));
+            );
         }
-
         case 'decodePageImage': {
             const {request: validated, expectedByteLength} = parseDecodePageImageRequest(request.request);
             if (!('resource' in validated)) {

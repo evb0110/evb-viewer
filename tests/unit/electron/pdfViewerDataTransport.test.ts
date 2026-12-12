@@ -604,7 +604,7 @@ describe('desktop PageOps worker client readViewerData transport', () => {
         expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
     });
 
-    it('propagates worker native errors and rejects reserialized viewer data exceeding 2 MiB chars', async () => {
+    it('propagates worker native errors and forwards the guest reply text verbatim within its byte bound', async () => {
         mocks.workerRunFileRequest = () => {
             throw new PdfPageOpsNativeError('encrypted', 'Encrypted PDF');
         };
@@ -615,13 +615,23 @@ describe('desktop PageOps worker client readViewerData transport', () => {
             runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', {kind: 'readViewerData', inputPath, query: {kind: 'document'}}),
         ).rejects.toMatchObject({code: 'encrypted'});
 
-        // Scientific-notation floats in explicit destination expand from 4 bytes (`1e20`) to 21 chars on JSON.stringify.
+        // Scientific-notation floats would expand past the character bound if re-serialized; the
+        // worker forwards the guest's text, so the reply stays within the bound it was admitted under.
         const argsJson = Array.from({length: 120_000}, () => '1e20').join(',');
         const expandingJson = `{"kind":"destination","destination":[0,{"name":"XYZ"},${argsJson}]}`;
         expect(Buffer.byteLength(expandingJson, 'utf8')).toBeLessThan(PDF_VIEWER_DATA_MAX_JSON_BYTES);
         expect(JSON.stringify(JSON.parse(expandingJson)).length).toBeGreaterThan(TOTAL_MAX_CHARS);
-
         mocks.workerRunFileRequest = () => encodeJsonReply(expandingJson);
+        const reply = await runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', {
+            kind: 'readViewerData',
+            inputPath,
+            query: {kind: 'destination', name: 'd'},
+        });
+        expect(reply).toMatchObject({kind: 'destination'});
+
+        // A guest reply over its byte bound is refused before it is forwarded.
+        const oversizedJson = `{"kind":"destination","destination":[0,{"name":"XYZ"},${'0,'.repeat(PDF_VIEWER_DATA_MAX_JSON_BYTES / 2)}0]}`;
+        mocks.workerRunFileRequest = () => encodeJsonReply(oversizedJson);
         await expect(
             runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', {
                 kind: 'readViewerData',
