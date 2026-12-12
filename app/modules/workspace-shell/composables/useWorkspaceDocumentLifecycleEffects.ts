@@ -1,3 +1,5 @@
+import type { IPdfNativeMutationSet } from '@contracts/electronApiDocuments';
+import { consumeNativePdfMutationProjection } from '@app/modules/workspace-shell/composables/consumeNativePdfMutationProjection';
 import type { Ref } from 'vue';
 import { tryOnScopeDispose } from '@vueuse/core';
 import { useDocumentTransitions } from '@app/modules/workspace-shell/composables/useDocumentTransitions';
@@ -275,25 +277,27 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
         }
     }
 
-    async function replaceOcrWorkingCopy(payload: IOcrCompletePayload, onCommitted?: (revision: TDocumentRevisionToken) => void) {
-        if (workingCopyPath.value !== payload.sourceWorkingCopyPath) {
+    async function replaceTextLayer(
+        path: TDocumentRef,
+        replace: () => Promise<void>,
+        onCommitted?: (revision: TDocumentRevisionToken) => void,
+    ) {
+        if (workingCopyPath.value !== path) {
             return null;
         }
-        clearOcrCache(payload.sourceWorkingCopyPath);
+        clearOcrCache(path);
         resetSearchCache();
         if (!(await ensureHistoryBaselineForMutation())) {
             throw new Error('Failed to prime OCR history before applying searchable PDF result');
         }
-        if (workingCopyPath.value !== payload.sourceWorkingCopyPath) {
+        if (workingCopyPath.value !== path) {
             return null;
         }
-        await documentFiles.replaceWorkingCopyFromPath(payload.sourceWorkingCopyPath, payload.pdfPath, {
-            expectedDocumentRevisionToken: payload.sourceDocumentRevisionToken,
-        });
-        if (workingCopyPath.value !== payload.sourceWorkingCopyPath) {
+        await replace();
+        if (workingCopyPath.value !== path) {
             return null;
         }
-        if (!(await refreshDocumentRevision(payload.sourceWorkingCopyPath))) {
+        if (!(await refreshDocumentRevision(path))) {
             throw new Error('Failed to refresh the working-copy revision after OCR apply');
         }
         if (documentRevisionToken.value !== null) {
@@ -313,6 +317,42 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
         return reloadWorkingCopyIntoHistory();
     }
 
+    async function applyCorrection(
+        prepareWorkingCopy: () => Promise<boolean>,
+        path: TDocumentRef,
+        revision: TDocumentRevisionToken,
+        correction: NonNullable<IPdfNativeMutationSet['ocrCorrection']>,
+    ) {
+        const operation = async () => {
+            if (workingCopyPath.value !== path || documentRevisionToken.value !== revision || !(await prepareWorkingCopy())) {
+                return false;
+            }
+            // The annotation writer can advance the working revision under this lease.
+            const preparedRevision = documentRevisionToken.value;
+            return metadata.runWithPreservedMetadataReload(
+                async () => {
+                    const job = await replaceTextLayer(path, async () => {
+                        await consumeNativePdfMutationProjection({
+                            workingPath: path,
+                            expectedDocumentRevisionToken: preparedRevision,
+                            operation: 'replace',
+                            projection: { mutations: { ocrCorrection: correction } },
+                        });
+                    });
+                    if (!job) {
+                        return false;
+                    }
+                    if (views.viewPorts.value.size) {
+                        await job.finished;
+                    }
+                    return true;
+                },
+                () => views.prepareReload(),
+            );
+        };
+        return runWithDocumentOperationLease ? runWithDocumentOperationLease('ocr-apply', operation) : operation();
+    }
+
     async function applyOcrCompleteResult(
         payload: IOcrCompletePayload,
         onCommitted?: (revision: TDocumentRevisionToken) => void,
@@ -321,7 +361,15 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
         const applyReload = () =>
             metadata.runWithPreservedMetadataReload(
                 async () => {
-                    const job = await replaceOcrWorkingCopy(payload, onCommitted);
+                    const job = await replaceTextLayer(
+                        payload.sourceWorkingCopyPath,
+                        async () => {
+                            await documentFiles.replaceWorkingCopyFromPath(payload.sourceWorkingCopyPath, payload.pdfPath, {
+                                expectedDocumentRevisionToken: payload.sourceDocumentRevisionToken,
+                            });
+                        },
+                        onCommitted,
+                    );
                     return job && { outcome: views.viewPorts.value.size ? await job.finished : null };
                 },
                 () => views.prepareReload(),
@@ -414,6 +462,7 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
 
     return {
         ocr,
+        applyCorrection,
         resetDocumentPresentation,
     };
 };

@@ -199,6 +199,7 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
         },
     ],
     'window:setTitle': ['fixture.pdf'],
+    'shell:openExport': ['/tmp/fixture.docx'],
     'shell:showItemInFolder': ['/tmp/fixture.pdf'],
     'menu:setDocumentState': [true],
     'menu:setTabCount': [1],

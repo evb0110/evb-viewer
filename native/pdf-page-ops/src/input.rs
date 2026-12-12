@@ -550,6 +550,7 @@ pub(crate) fn validate_native_mutations(
         && parsed.text_boxes.is_empty()
         && parsed.deletes.is_empty()
         && parsed.page_rotations.is_empty()
+        && parsed.ocr_correction.is_none()
         && parsed.page_crops.is_empty()
         && parsed.page_crop_removals.is_empty()
         && parsed.page_labels.is_none()
@@ -676,6 +677,9 @@ fn count_native_mutation_items(mutations: &NativeMutationsFile) -> usize {
     add(mutations.text_boxes.len());
     add(mutations.deletes.len());
     add(mutations.page_rotations.len());
+    if let Some(edit) = &mutations.ocr_correction {
+        add(edit.words.len());
+    }
     add(mutations.page_crops.len());
     add(mutations.page_crop_removals.len());
     if let Some(page_labels) = &mutations.page_labels {

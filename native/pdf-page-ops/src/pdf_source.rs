@@ -2481,6 +2481,13 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
             (resolver, Some(pages))
         };
 
+        if let Some(edit) = &mutations.ocr_correction {
+            let page_id = resolver.page_id(
+                &self.document,
+                edit.page_index.checked_add(1).ok_or("Invalid OCR page")?,
+            )?;
+            self.load_page_contents_and_resources(page_id)?;
+        }
         if plan.needs_page_labels_continuation {
             self.load_page_labels_continuation()?;
         }
@@ -2655,6 +2662,9 @@ impl<'a> MutationLoadPlan<'a> {
         }
         for rotation in &mutations.page_rotations {
             touched_pages.insert(rotation.page_index);
+        }
+        if let Some(edit) = &mutations.ocr_correction {
+            touched_pages.insert(edit.page_index);
         }
         for crop in &mutations.page_crops {
             touched_pages.insert(crop.page_index);

@@ -105,7 +105,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         capabilities: computed(() => {
             const source = view.documentPageSource.value;
             return renderedSidebar.value === 'pdf'
-                ? { annotations: !file.isDjvuMode.value, bookmarks: true, pages: true, search: true }
+                ? { annotations: !file.isDjvuMode.value, bookmarks: true, pages: true, search: true, text: !file.isDjvuMode.value }
                 : {
                       annotations: false,
                       bookmarks: Boolean(source?.outlineProvider),
@@ -401,7 +401,16 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         openSurface,
         ensureProjection: file.ensureDjvuPdfProjection,
         saveAs: save.handleSaveAs,
-        exportDocx: (languages) => document.docxExport.handleExportDocx(languages, () => view.openDropdown('ocr')),
+        exportDocx: async (languages) => {
+            const revision = file.documentRevisionToken.value;
+            const selection =
+                view.totalPages.value > 1
+                    ? await document.exportWorkflow.openExportScopeDialog('docx', view.selectedPageSelection.value)
+                    : undefined;
+            if (selection !== null && revision === file.documentRevisionToken.value) {
+                await document.docxExport.handleExportDocx(languages, () => view.openDropdown('ocr'), selection);
+            }
+        },
         isExportingDocx: document.docxExport.isExporting,
         cancelExportDocx: document.docxExport.cancel,
         handleDropdownOpen,

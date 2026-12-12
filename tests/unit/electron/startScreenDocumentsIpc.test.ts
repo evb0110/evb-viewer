@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
     setMenuDocumentState: vi.fn(),
     setMenuTabCount: vi.fn(),
     showItemInFolder: vi.fn(),
+    openPath: vi.fn(async (_path: string) => ''),
     updateRecentFilesMenu: vi.fn(),
 }));
 
@@ -37,7 +38,7 @@ vi.mock('electron', () => ({
         getAllWindows: vi.fn(() => []),
         getFocusedWindow: vi.fn(() => null),
     },
-    shell: { showItemInFolder: (...args: unknown[]) => mocks.showItemInFolder(...args) },
+    shell: { openPath: mocks.openPath, showItemInFolder: (...args: unknown[]) => mocks.showItemInFolder(...args) },
 }));
 
 vi.mock('@electron/platform-ipc/trustedIpcSender', () => ({
@@ -115,6 +116,30 @@ describe('Start-screen document IPC split and prewarm', () => {
             senderFrame: { url: 'evb-viewer://app/electron' },
         } as unknown as IpcMainInvokeEvent;
     }
+
+    it('opens only a completed export from its owning window and reports application errors', async () => {
+        const { registerFeatureIpcAdapters } = await import('@electron/platform-ipc/registerFeatureIpcAdapters');
+        const { allowExportPath, allowRevealPath } = await import('@electron/file-access/openPathCapabilities');
+        const { handlers, ipcMain, onSubsystemLoaded } = createHarness();
+        const runtime = registerFeatureIpcAdapters(ipcMain, { onSubsystemLoaded });
+        try {
+            const event = createEvent();
+            const path = join(tempRoot, 'page.docx');
+            writeFileSync(path, 'document');
+            const open = handlers.get(DOCUMENT_WINDOW_PLATFORM_FEATURE.methods.openExport.channel)!;
+            allowRevealPath(path, event.sender);
+            await expect(open(event, path)).resolves.toBe(false);
+            allowExportPath(path, event.sender);
+            await expect(open(createEvent(12), path)).resolves.toBe(false);
+            expect(mocks.openPath).not.toHaveBeenCalled();
+            await expect(open(event, path)).resolves.toBe(true);
+            expect(mocks.openPath).toHaveBeenCalledExactlyOnceWith(path);
+            mocks.openPath.mockResolvedValueOnce('No application available');
+            await expect(open(event, path)).resolves.toBe(false);
+        } finally {
+            await runtime.disposeAll();
+        }
+    });
 
     it('handles menu sync, window title, recent files, and Show in Folder without loading documentsMainBindings', async () => {
         const recentPath = join(tempRoot, 'recent-sample.pdf');

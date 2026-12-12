@@ -549,6 +549,7 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             syncBrowserWindowTitle();
             return Promise.resolve(undefined);
         },
+        openExport: async () => false,
         showItemInFolder: (path) => withFileCapability((capability) => capability.showItemInFolder(path)),
     } satisfies IDocumentsWindowCapability & TFeatureBrowserBindings<typeof DOCUMENT_WINDOW_PLATFORM_FEATURE>;
 

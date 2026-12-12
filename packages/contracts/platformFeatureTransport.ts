@@ -218,6 +218,7 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
     },
     documentWindow: {
         setWindowTitle: 'window:setTitle',
+        openExport: 'shell:openExport',
         showItemInFolder: 'shell:showItemInFolder',
     },
     documentWorkingCopy: {

@@ -14,7 +14,7 @@ import type {
     TImageExportProgressFormat,
 } from '@contracts/imageExportPlatformFeature';
 import { getDocumentWorkingCopyCapability, getImageExportCapability } from '@app/utils/platformDocuments';
-import { createRevealInFolderToastAction, REVEAL_TOAST_DURATION_MS } from '@app/utils/revealSavedFileInFolder';
+import { createSavedFileActions, REVEAL_TOAST_DURATION_MS } from '@app/utils/revealSavedFileInFolder';
 import { isBrowserDocumentRef } from '@app/utils/documentRef';
 import { getErrorMessage } from '@app/utils/error';
 import { stripIpcInvocationPrefix } from '@app/utils/stripIpcInvocationPrefix';
@@ -30,7 +30,7 @@ import {
     requirePageNumber,
 } from '@pdf-core/pdfPageSelection';
 
-type TExportDialogMode = 'images' | 'multipage-tiff';
+type TExportDialogMode = 'images' | 'multipage-tiff' | 'docx';
 type TPageSelectionInput = number[] | TPageSelection;
 const EXPORT_SELECTION_MATERIALIZATION_LIMIT = 100_000;
 
@@ -208,7 +208,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
 
     function showExportSuccess(kind: IWorkspaceRunningExport['kind'], pageCount: number, revealPath?: string | null) {
         runningExport.value = null;
-        const revealAction = createRevealInFolderToastAction(revealPath, {
+        const actions = createSavedFileActions(revealPath, {
             t,
             toast,
             presentFailureToast,
@@ -219,7 +219,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
             color: 'success',
             title: kind === 'images' ? t('export.successImages') : t('export.successTiff'),
             description: t('export.pageCount', { count: pageCount }),
-            ...(revealAction ? { duration: REVEAL_TOAST_DURATION_MS, actions: [revealAction] } : {}),
+            ...(actions ? { duration: REVEAL_TOAST_DURATION_MS, actions } : {}),
         });
     }
 
@@ -622,6 +622,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
         isExportInProgress,
         runningExport,
         cancelExport,
+        openExportScopeDialog,
         exportScopeDialogOpen,
         exportScopeDialogMode,
         exportScopeDialogSelectedPages,

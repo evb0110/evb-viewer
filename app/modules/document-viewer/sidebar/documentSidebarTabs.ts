@@ -1,10 +1,11 @@
-export type TDocumentSidebarTab = 'annotations' | 'thumbnails' | 'bookmarks' | 'search';
+export type TDocumentSidebarTab = 'annotations' | 'thumbnails' | 'bookmarks' | 'search' | 'text';
 
 export interface IDocumentSidebarCapabilities {
     annotations: boolean;
     bookmarks: boolean;
     pages: boolean;
     search: boolean;
+    text?: boolean;
 }
 
 export const DOCUMENT_SIDEBAR_TAB_ORDER = [
@@ -12,6 +13,7 @@ export const DOCUMENT_SIDEBAR_TAB_ORDER = [
     'thumbnails',
     'bookmarks',
     'search',
+    'text',
 ] as const satisfies readonly TDocumentSidebarTab[];
 
 export function resolveDocumentSidebarTabs(capabilities: IDocumentSidebarCapabilities): TDocumentSidebarTab[] {
@@ -22,6 +24,7 @@ export function resolveDocumentSidebarTabs(capabilities: IDocumentSidebarCapabil
                 thumbnails: capabilities.pages,
                 bookmarks: capabilities.bookmarks,
                 search: capabilities.search,
+                text: capabilities.text,
             })[tab],
     );
 }

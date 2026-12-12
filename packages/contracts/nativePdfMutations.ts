@@ -1222,6 +1222,22 @@ function normalizePageCropRemovals(value: unknown, label: string, options: IPdfN
     });
 }
 
+const correctionWord = v.pipe(v.string(), v.minLength(1), v.maxLength(4096), v.regex(/^[^\s\p{Cc}\p{Cs}]+$/u));
+const correctionSchema = v.strictObject({
+    pageIndex: v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.transform(requirePageIndex)),
+    words: v.pipe(
+        v.array(
+            v.strictObject({
+                index: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+                before: correctionWord,
+                after: correctionWord,
+            }),
+        ),
+        v.minLength(1),
+        v.maxLength(PDF_NATIVE_MUTATION_LIMITS.collectionItems),
+    ),
+});
+
 export function normalizePdfNativeMutationSet(
     value: unknown,
     label: string,
@@ -1239,6 +1255,10 @@ export function normalizePdfNativeMutationSet(
     const textBoxes = normalizeTextBoxes(value.textBoxes ?? value.freeTextEditors, `${label}.textBoxes`, options);
     const deletes = normalizeAnnotationDeletes(value.deletes, `${label}.deletes`, options);
     const pageRotations = normalizePageRotations(value.pageRotations, `${label}.pageRotations`, options);
+    const correction = v.safeParse(v.optional(correctionSchema), value.ocrCorrection, { abortEarly: true });
+    if (!correction.success) {
+        fail(`${label}.ocrCorrection must contain word substitutions on one page`, options);
+    }
     const pageCrops = normalizePageCrops(value.pageCrops, `${label}.pageCrops`, options);
     const pageCropRemovals = normalizePageCropRemovals(value.pageCropRemovals, `${label}.pageCropRemovals`, options);
     if (pageCrops.length > 0 && pageCropRemovals.length > 0) {
@@ -1267,6 +1287,7 @@ export function normalizePdfNativeMutationSet(
             deletes.length +
             textBoxes.length +
             pageRotations.length +
+            (correction.output?.words.length ?? 0) +
             pageCrops.length +
             pageCropRemovals.length ===
             0 &&
@@ -1292,6 +1313,7 @@ export function normalizePdfNativeMutationSet(
         ...(textBoxes.length > 0 ? { textBoxes } : {}),
         ...(deletes.length > 0 ? { deletes } : {}),
         ...(pageRotations.length > 0 ? { pageRotations } : {}),
+        ...(correction.output ? { ocrCorrection: correction.output } : {}),
         ...(pageCrops.length > 0 ? { pageCrops } : {}),
         ...(pageCropRemovals.length > 0 ? { pageCropRemovals } : {}),
         ...(pageLabels ? { pageLabels } : {}),
@@ -1323,6 +1345,7 @@ function countNativeMutationItems(mutations: IPdfNativeMutationSet): number {
     add((mutations.textBoxes ?? mutations.freeTextEditors)?.length ?? 0);
     add(mutations.deletes?.length ?? 0);
     add(mutations.pageRotations?.length ?? 0);
+    add(mutations.ocrCorrection?.words.length ?? 0);
     add(mutations.pageCrops?.length ?? 0);
     add(mutations.pageCropRemovals?.length ?? 0);
     add(mutations.pageLabels?.ranges.length ?? 0);

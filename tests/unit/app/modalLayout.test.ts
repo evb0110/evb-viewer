@@ -2,6 +2,7 @@
 
 import { createApp, defineComponent, h, nextTick, type Component } from 'vue';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { materializePageSelection } from '@pdf-core/pdfPageSelection';
 import PdfCropDialog from '@app/modules/pdf-viewer/components/PdfCropDialog.vue';
 import PdfExportScopeDialog from '@app/modules/pdf-viewer/components/PdfExportScopeDialog.vue';
 import PdfPrintDialog from '@app/modules/pdf-viewer/components/PdfPrintDialog.vue';
@@ -107,6 +108,19 @@ it.each([
     expect(rangeField.getAttribute('aria-invalid')).toBe('true');
     expect(rangeField.getAttribute('aria-describedby')).toBe(summaryId);
     expect(summary?.textContent).toBe('Enter a valid page range.');
+});
+
+it('submits a list of pages and ranges for DOCX in document order', async () => {
+    const onSubmit = vi.fn();
+    const host = mountDialog(PdfExportScopeDialog, { ...pageProps, totalPages: 7, mode: 'docx', onSubmit });
+    const field = host.querySelector<HTMLInputElement>('input[aria-describedby]')!;
+    field.dispatchEvent(new Event('focus'));
+    field.value = '5, 1-2, 5';
+    field.dispatchEvent(new Event('input'));
+    await nextTick();
+    host.querySelector<HTMLButtonElement>('footer button:last-child')!.click();
+    expect(onSubmit).toHaveBeenCalledOnce();
+    expect(materializePageSelection(onSubmit.mock.calls[0]![0].pageSelection)).toEqual([1, 2, 5]);
 });
 
 it('allows an unbroken filename to wrap in the password prompt', () => {

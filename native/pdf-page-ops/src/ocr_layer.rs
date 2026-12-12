@@ -21,6 +21,8 @@ use std::fmt::Write as _;
 #[cfg(test)]
 use std::path::{Path, PathBuf};
 
+#[path = "ocr_correction.rs"]
+pub(crate) mod correction;
 #[path = "ocr_layer_layout.rs"]
 pub(crate) mod layout;
 #[path = "ocr_layer_visibility.rs"]
@@ -3532,6 +3534,43 @@ BT\n/F 34 Tf\n1 0 0 1 1000 2863 Tm\n<017F0069> Tj\nET\nQ\n% EVB_VIEWER_OCR_LAYER
             }]}],
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn corrects_ocr_words_in_place_without_changing_other_pages() {
+        for (before, after) in [("Misred", "Misread"), ("ܟܕ", "ܕܝܢ")] {
+            let base = write_layers(
+                &blank_target_pdf(2),
+                &[(1, word_layer(before)), (2, word_layer(before))],
+            );
+            let payload = serde_json::json!({"ocrCorrection":{"pageIndex":0,"words":[{"index":0,"before":before,"after":after}]}});
+            let mutations = read_native_mutations_bytes(payload.to_string().as_bytes()).unwrap();
+            let mut saved = base.clone();
+            let append = |input: &[u8], out: &mut Vec<u8>| {
+                append_native_mutations_to_source(
+                    input,
+                    input.len() as u64,
+                    &mutations,
+                    "D:20261213000000Z",
+                    |bytes| {
+                        out.extend_from_slice(bytes);
+                        Ok(bytes.to_vec())
+                    },
+                )
+            };
+            append(&base, &mut saved).unwrap();
+            let lines = visibility_lines(&saved, &[1, 2]);
+            assert_eq!(lines[0][0].1, after);
+            assert_eq!(lines[1][0].1, before);
+            assert!(append(&saved, &mut Vec::new()).is_err());
+            if before == "Misred" {
+                let a = page_bounds_of_words(&base, 1);
+                let b = page_bounds_of_words(&saved, 1);
+                for (old, new) in a[0].iter().zip(b[0]) {
+                    assert!((old - new).abs() < 0.01);
+                }
+            }
+        }
     }
 
     fn zero_word_layer() -> Vec<u8> {

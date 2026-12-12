@@ -6,6 +6,7 @@
         <PdfExportScopeDialog
             :open="presentsDocumentDialogs && exportWorkflow.exportScopeDialogOpen.value"
             :mode="exportWorkflow.exportScopeDialogMode.value"
+            :page-labels="metadata.pageLabelState.pageLabels.value"
             :total-pages="totalPages"
             :current-page="currentPage"
             :selected-pages="exportWorkflow.exportScopeDialogSelectedPages.value"
@@ -101,6 +102,7 @@ const { visible } = defineProps<{
 
 const {
     exportWorkflow,
+    metadata,
     print,
     file,
     save: { optimizeDialog: optimize },
