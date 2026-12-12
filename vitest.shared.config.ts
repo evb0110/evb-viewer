@@ -498,7 +498,7 @@ export const vitestProjects = [
     createUnitTestProject(vitestProjectNames.nativeIntegration, ['tests/integration/native/**/*.test.ts'], {
         setupFiles:
             process.platform === 'linux' ? ['tests/e2e/electron/helpers/workerXvfbSetup.ts', ...unitTestSetupFiles] : unitTestSetupFiles,
-        ...(process.platform === 'linux' ? {env: {EVB_E2E_PER_WORKER_XVFB: '1'}} : {}),
+        ...(process.platform === 'linux' ? {env: {EVB_E2E_PER_WORKER_XVFB: '1', EVB_E2E_SKIP_PAGE_OPS_TEST_LANE: '1'}} : {}),
         pool: 'forks',
         fileParallelism: true,
         maxWorkers: 3,

@@ -524,12 +524,13 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
         baseArgs = [];
     } else {
         const electronBin = buildElectronExecutablePath({rootDir: REPO_ROOT});
+        const linuxSandboxArgs = process.platform === 'linux' ? ['--no-sandbox', '--disable-setuid-sandbox'] : [];
         if (process.platform === 'linux' && !process.env.DISPLAY) {
             command = 'xvfb-run';
-            baseArgs = ['-a', electronBin, '--no-sandbox', '--disable-setuid-sandbox'];
+            baseArgs = ['-a', electronBin, ...linuxSandboxArgs];
         } else {
             command = electronBin;
-            baseArgs = [];
+            baseArgs = [...linuxSandboxArgs];
         }
     }
 
