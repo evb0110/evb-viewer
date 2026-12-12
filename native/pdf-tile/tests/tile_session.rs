@@ -848,8 +848,30 @@ fn bounds_malformed_abi_and_clear_old_first() {
         NativeErrorCode::InvalidRequest
     );
 
-    // Invalid dimensions
-    for (w, h) in [(0, 64), (64, 0), (65_536, 1), (1, 65_536)] {
+    // Paint all the way to each rasterizer boundary, including the valid
+    // taller-than-wide range, before checking the first unsupported sizes.
+    for (w, h) in [(65_408, 4), (4, 65_532)] {
+        let matrix = [
+            f64::from(w) / 200.,
+            0.,
+            0.,
+            -f64::from(h) / 100.,
+            0.,
+            f64::from(h),
+        ];
+        let pixels = session
+            .handle_request(&encode_render(w, h, 0, matrix))
+            .unwrap();
+        assert_eq!(pixel_at(&pixels, w, w - 1, h - 1), [0, 255, 0, 255]);
+    }
+    for (w, h) in [
+        (0, 64),
+        (64, 0),
+        (65_409, 4),
+        (4, 65_533),
+        (65_536, 1),
+        (1, 65_536),
+    ] {
         assert_eq!(
             session
                 .handle_request(&encode_render(w, h, 0, valid_m))

@@ -11,7 +11,8 @@ use miniz_oxide::inflate::TINFLStatus;
 use crate::{
     MAX_CONTENT_STREAMS, MAX_CONTENT_STREAM_BYTES, MAX_FAX_PIXELS, MAX_IMAGE_DECODED_BYTES,
     MAX_IMAGE_PIXELS, MAX_RESOURCE_DEPTH, MAX_RESOURCE_OBJECTS, MAX_STREAM_FILTERS,
-    MAX_TILE_DIMENSION, MAX_TILE_PIXELS, MAX_TOTAL_DECODED_BYTES, MAX_TOTAL_IMAGE_DECODED_BYTES,
+    MAX_TILE_HEIGHT, MAX_TILE_PIXELS, MAX_TILE_WIDTH, MAX_TOTAL_DECODED_BYTES,
+    MAX_TOTAL_IMAGE_DECODED_BYTES,
 };
 
 const MIN_ABS_DETERMINANT: f64 = 1e-18;
@@ -26,9 +27,9 @@ pub(crate) fn too_large(message: impl Into<String>) -> NativeError {
 }
 
 pub(crate) fn validate_dimensions(width: u32, height: u32) -> Result<(u16, u16), NativeError> {
-    if width == 0 || height == 0 || width > MAX_TILE_DIMENSION || height > MAX_TILE_DIMENSION {
+    if width == 0 || height == 0 || width > MAX_TILE_WIDTH || height > MAX_TILE_HEIGHT {
         return Err(invalid_request(format!(
-            "Invalid tile dimensions {width}x{height} (each axis must be in 1..={MAX_TILE_DIMENSION})"
+            "Invalid tile dimensions {width}x{height} (expected 1..={MAX_TILE_WIDTH} by 1..={MAX_TILE_HEIGHT})"
         )));
     }
 
@@ -590,8 +591,8 @@ fn check_image_dict(dict: &Dict<'_>, depth: u32) -> Result<u64, NativeError> {
     if pixels > MAX_IMAGE_PIXELS
         && (depth != 1
             || pixels > MAX_FAX_PIXELS
-            || width > MAX_TILE_DIMENSION
-            || height > MAX_TILE_DIMENSION
+            || width > u32::from(u16::MAX)
+            || height > u32::from(u16::MAX)
             || !is_grayscale_fax(dict))
     {
         return Err(too_large(format!(

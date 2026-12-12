@@ -44,8 +44,10 @@ pub const RENDER_REQUEST_BYTES: usize = 72;
 pub const MAX_PDF_BYTES: usize = 64 * 1024 * 1024;
 /// Hard maximum pixels per tile (4,000,000 px = 16,000,000 RGBA8 bytes).
 pub const MAX_TILE_PIXELS: u32 = 4_000_000;
-/// Hard maximum width or height per tile (`u16::MAX` = 65,535).
-pub const MAX_TILE_DIMENSION: u32 = u16::MAX as u32;
+/// Vello rounds output spans up to 128-pixel depth buckets in a u16.
+pub const MAX_TILE_WIDTH: u32 = 65_408;
+/// The vertical span only needs rounding to a four-pixel tile in a u16.
+pub const MAX_TILE_HEIGHT: u32 = 65_532;
 
 /// General pixel limit for an Image XObject or mask. See MAX_FAX_PIXELS for single scans.
 pub const MAX_IMAGE_PIXELS: u64 = 64_000_000;
