@@ -6,7 +6,6 @@ import {
     PAGE_WIDTH_EQUALIZATION_MIN_FACTOR,
     isSparsePageMetricCollection,
 } from '@app/modules/document-viewer/layout/normalizePageMetrics';
-import { resolveEqualizedFitHeightBaseDimension } from '@app/modules/document-viewer/layout/resolveFitLayout';
 import {
     buildPageLayoutMetrics,
     createPdfViewportGeometryFromLayout,
@@ -395,7 +394,7 @@ describe('normalizePageMetrics width equalization', () => {
         expect(normalized.estimateRange(0, 10, 'height')).toBe(800 * 3 + 500 * 5 + 400 * 2);
     });
 
-    it('resolves upper median row height for equalized Fit Height on dense and sparse mixed-orientation docs', () => {
+    it('computes exact per-row Fit Height overflow summary on equalized mixed-orientation docs', () => {
         const dense = normalizePageMetrics({
             pageMetrics: [
                 { width: 595, height: 842 },
@@ -406,35 +405,17 @@ describe('normalizePageMetrics width equalization', () => {
             fallbackHeight: null,
             equalizeWidths: true,
         });
-        // Equalized to 595: [595x842, 595x420.5] -> upper median row height is 842 (portrait fits height, landscape aligns width).
-        expect(
-            resolveEqualizedFitHeightBaseDimension({
-                metrics: dense,
-                viewMode: 'single',
-                totalPages: 2,
-                fallbackHeight: 842,
-            }),
-        ).toBeCloseTo(842, 6);
-
-        // Extreme tall outlier cannot crush the Fit Height scale for standard portrait pages.
-        const withOutlier = normalizePageMetrics({
-            pageMetrics: [
-                { width: 595, height: 842 },
-                { width: 595, height: 842 },
-                { width: 595, height: 3_000 },
-            ],
-            totalPages: 3,
-            fallbackWidth: null,
-            fallbackHeight: null,
-            equalizeWidths: true,
+        // Equalized to 595: [595x842, 595x420.5]. At rawWidth=960 (availableWidth=920),
+        // page 2's per-row Fit Height overflows horizontally once availableHeight > 920 * 595 / 842 (~650.12).
+        const summary = resolvePdfFitHeightTrackOverflowSummary({
+            metrics: dense,
+            viewMode: 'single',
+            totalPages: 2,
+            rawWidth: 960,
         });
-        expect(
-            resolveEqualizedFitHeightBaseDimension({
-                metrics: withOutlier,
-                viewMode: 'single',
-                totalPages: 3,
-                fallbackHeight: 842,
-            }),
-        ).toBeCloseTo(842, 6);
+        expect(summary.alwaysOverflows).toBe(false);
+        expect(summary.minCriticalAvailableHeight).toBeCloseTo((920 * 595) / 842, 6);
+        expect(doesPdfFitHeightReserveHorizontalScrollbar(summary, 640)).toBe(false);
+        expect(doesPdfFitHeightReserveHorizontalScrollbar(summary, 700)).toBe(true);
     });
 });
