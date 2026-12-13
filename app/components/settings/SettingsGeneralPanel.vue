@@ -1,51 +1,53 @@
 <template>
-    <fieldset class="settings-section flex flex-col gap-2.5">
-        <legend class="settings-section-title">{{ t('settings.general') }}</legend>
+    <fieldset class="settings-section">
+        <legend class="settings-section-title app-inspector-title">{{ t('settings.general') }}</legend>
 
-        <UFormField
+        <SettingsFormField
             :label="t('settings.author')"
             :help="t('settings.authorDescription')"
-            :ui="settingsFormFieldUi"
         >
             <UInput
                 id="settings-author"
-                class="w-full"
+                class="settings-text-input"
                 :model-value="settings.authorName"
                 :placeholder="t('settings.authorPlaceholder')"
                 icon="i-ph-user"
                 @update:model-value="updateAuthorName"
             />
-        </UFormField>
+        </SettingsFormField>
 
-        <div class="settings-field flex flex-col gap-1">
-            <UCheckbox
-                id="settings-suppress-unencrypted-save-notice"
-                :model-value="settings.suppressUnencryptedSaveNotice === true"
-                :label="t('settings.suppressUnencryptedSaveNotice')"
-                :ui="settingsControlUi"
-                @update:model-value="emit('update:suppress-unencrypted-save-notice', $event === true)"
-            />
-            <p class="settings-field-hint">{{ t('settings.suppressUnencryptedSaveNoticeDescription') }}</p>
+        <div class="settings-field-row settings-field-row--offset app-inspector-row">
+            <div class="settings-field-control-col">
+                <USwitch
+                    id="settings-suppress-unencrypted-save-notice"
+                    :model-value="settings.suppressUnencryptedSaveNotice === true"
+                    :label="t('settings.suppressUnencryptedSaveNotice')"
+                    size="sm"
+                    :ui="settingsControlUi"
+                    @update:model-value="emit('update:suppress-unencrypted-save-notice', $event === true)"
+                />
+                <p class="settings-field-hint app-inspector-note">{{ t('settings.suppressUnencryptedSaveNoticeDescription') }}</p>
+            </div>
         </div>
 
-        <URadioGroup
-            class="settings-field"
-            :model-value="settings.theme"
-            :legend="t('settings.theme')"
-            :items="themeOptions"
-            value-key="value"
-            variant="table"
-            orientation="horizontal"
-            indicator="hidden"
-            :ui="settingsRadioGroupUi"
-            @update:model-value="updateTheme"
-        />
+        <SettingsFormField :label="t('settings.theme')">
+            <URadioGroup
+                class="settings-choice-group settings-theme-options"
+                :aria-label="t('settings.theme')"
+                :model-value="settings.theme"
+                :items="themeOptions"
+                value-key="value"
+                variant="table"
+                orientation="horizontal"
+                indicator="hidden"
+                :ui="settingsRadioGroupUi"
+                @update:model-value="updateTheme"
+            />
+        </SettingsFormField>
 
-        <UFormField
-            :label="t('settings.language')"
-            :ui="settingsFormFieldUi"
-        >
+        <SettingsFormField :label="t('settings.language')">
             <USelectMenu
+                class="settings-select-trigger"
                 :model-value="settings.locale"
                 :items="localeItems"
                 value-key="value"
@@ -54,28 +56,31 @@
                 :ui="localeSelectUi"
                 @update:model-value="emit('update:locale', $event)"
             />
-        </UFormField>
+        </SettingsFormField>
 
-        <div class="settings-field flex flex-col gap-1">
+        <SettingsFormField
+            :label="t('settings.uiScale')"
+            :help="t('settings.uiScaleDescription')"
+        >
             <URadioGroup
-                class="settings-scale-options"
+                class="settings-choice-group settings-scale-options"
+                :aria-label="t('settings.uiScale')"
                 :model-value="settings.uiScale"
-                :legend="t('settings.uiScale')"
                 :items="uiScaleOptions"
                 value-key="value"
-                variant="card"
+                variant="table"
                 orientation="horizontal"
                 indicator="hidden"
                 :ui="settingsRadioGroupUi"
                 @update:model-value="updateUiScale"
             />
-            <p class="settings-field-hint">{{ t('settings.uiScaleDescription') }}</p>
-        </div>
+        </SettingsFormField>
     </fieldset>
 </template>
 
 <script setup lang="ts">
 import type { ISettingsData, TAppTheme, TUiScalePreference } from '@contracts/shared';
+import SettingsFormField from './SettingsFormField.vue';
 
 interface ILocaleItem {
     value: string;
@@ -110,14 +115,9 @@ const emit = defineEmits<{
 
 const { t } = useTypedI18n();
 
-const settingsFormFieldUi = {
-    label: 'settings-field-label',
-    help: 'settings-field-hint mt-1',
-};
-const settingsControlUi = { label: 'settings-control-label' };
+const settingsControlUi = { label: 'settings-control-label' } as const;
 const settingsRadioGroupUi = {
-    fieldset: 'w-full',
-    legend: 'settings-field-label',
+    fieldset: 'settings-radio-fieldset w-full',
     item: 'settings-radio-item',
     wrapper: 'settings-radio-wrapper',
     label: 'settings-radio-label',
@@ -173,35 +173,53 @@ function updateUiScale(value: TUiScalePreference) {
 </script>
 
 <style lang="scss" scoped>
+.settings-choice-group {
+    inline-size: 100%;
+    max-inline-size: 100%;
+}
+
+:deep(.settings-radio-fieldset) {
+    flex-wrap: wrap;
+    gap: 0;
+    padding-block-start: var(--app-hairline-height);
+}
+
 :deep(.settings-radio-item) {
-    flex: 1 1 0%;
-    min-width: fit-content;
-    min-height: var(--app-control-height-lg);
-    cursor: pointer;
+    flex: 1 0 auto;
+    max-inline-size: 100%;
+    min-block-size: var(--app-control-height-sm);
+    margin-block-start: calc(var(--app-hairline-height) * -1);
     align-items: center;
     justify-content: center;
-    padding: var(--app-space-lg) var(--app-space-3xl);
+    padding: var(--app-space-sm) var(--app-space-6xl);
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+
+.settings-theme-options :deep(.settings-radio-item) {
+    flex: 1 1 0%;
+}
+
+.settings-scale-options :deep(.settings-radio-item) {
+    padding-inline: var(--app-space-3xl);
 }
 
 :deep(.settings-radio-wrapper) {
     flex-direction: row;
+    align-items: center;
     justify-content: center;
-    gap: var(--app-space-3xl);
+    gap: var(--app-space-lg);
 }
 
 :deep(.settings-radio-label) {
     text-align: center;
-    font-size: var(--app-text-size-kicker);
-    font-weight: var(--app-font-weight-medium);
+    font-size: var(--app-text-size-body-sm);
+    line-height: var(--app-line-height-text);
 }
 
-@container (max-width: 520px) {
-    .settings-scale-options :deep([data-slot='item']) {
-        flex-basis: calc(50% - var(--app-space-sm));
-    }
-
-    .settings-scale-options :deep([data-slot='item']:first-of-type) {
-        flex-basis: 100%;
+@media (pointer: coarse) {
+    :deep(.settings-radio-item) {
+        min-block-size: var(--app-control-height-lg);
     }
 }
 </style>

@@ -9,6 +9,7 @@
         <header class="preview-header">
             <ScanCleanupStableWidthText
                 class="page-label"
+                align="start"
                 :text="t('scanCleanup.preview.page', { page: pageNumber, total: totalPages })"
                 :widest="t('scanCleanup.preview.page', { page: totalPages, total: totalPages })"
             />
@@ -95,7 +96,7 @@
                         :text="t('scanCleanup.preview.comparisonHint')"
                         usefulness="always"
                     >
-                        <ScanCleanupSegmented
+                        <AppSegmentedControl
                             :aria-describedby="comparisonHintId"
                             :model-value="effectiveViewMode"
                             :items="viewModes"
@@ -319,10 +320,11 @@
                 <div
                     v-else-if="loading"
                     class="refresh-indicator"
+                    role="status"
                 >
-                    <UIcon
-                        name="i-ph-circle-notch"
-                        class="size-4 is-spinning"
+                    <AppProgressBar
+                        variant="edge"
+                        aria-hidden="true"
                     />
                     <span class="sr-only">{{ t('scanCleanup.preview.refreshing') }}</span>
                 </div>
@@ -530,7 +532,8 @@ import type {
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type { CSSProperties, MaybeRefOrGetter } from 'vue';
 import type { IDocumentPageSource } from '@app/modules/document-viewer/public';
-import ScanCleanupSegmented from '@app/modules/scan-cleanup/components/ScanCleanupSegmented.vue';
+import AppProgressBar from '@app/components/AppProgressBar.vue';
+import AppSegmentedControl from '@app/components/AppSegmentedControl.vue';
 import ScanCleanupStableWidthText from '@app/modules/scan-cleanup/components/ScanCleanupStableWidthText.vue';
 import CleanedCanvas from '@app/modules/scan-cleanup/components/preview/CleanedCanvas.vue';
 import ContentBoxOverlay from '@app/modules/scan-cleanup/components/preview/ContentBoxOverlay.vue';
@@ -2381,6 +2384,7 @@ watch(
     display: block;
     max-width: 100%;
     max-height: 100%;
+    border-radius: var(--app-document-page-radius);
     object-fit: contain;
     box-shadow: var(--app-document-page-shadow);
 }
@@ -2411,43 +2415,22 @@ watch(
     place-items: center;
 }
 
+/* Cleaned output pages are always composed on white paper in the final PDF,
+   so keep the cleaned canvas paper white in dark mode too; the loading
+   skeleton below overrides this back to the themed page surface. */
 :deep(.uniform-canvas) {
     position: relative;
     min-height: 0;
     flex: none;
     border: 0;
-    border-radius: var(--app-radius-md);
-    background: var(--ui-bg);
+    border-radius: var(--app-document-page-radius);
+    background: var(--color-white);
     box-shadow: var(--app-document-page-shadow);
     overflow: hidden;
 }
 
-:deep(.uniform-canvas::after) {
-    position: absolute;
-    z-index: var(--app-z-local-raised);
-    inset: 0;
-    box-sizing: border-box;
-    border: var(--app-hairline-height) dashed transparent;
-    border-radius: inherit;
-    content: '';
-    pointer-events: none;
-}
-
-:deep(.uniform-canvas.has-uniform-canvas) {
-    background: var(--ui-bg-elevated);
-}
-
-:deep(.uniform-canvas.has-uniform-canvas::after) {
-    border-color: var(--ui-border);
-}
-
 .preview-skeleton-page {
-    background: var(--ui-bg);
-}
-
-.preview-skeleton-page::after {
-    border-style: solid;
-    border-color: var(--ui-border);
+    background: var(--app-document-page-bg);
 }
 
 .preview-skeleton-page .preview-skeleton-fill {
@@ -2564,7 +2547,7 @@ watch(
 
 :deep(.margin-boundary-overlay) {
     z-index: var(--app-z-local-raised);
-    border-radius: max(0px, calc(var(--app-radius-md) - var(--app-space-xs)));
+    border-radius: max(0px, calc(var(--app-document-page-radius) - var(--app-hairline-height)));
 }
 
 :deep(.content-overlay) {

@@ -58,4 +58,46 @@ const normalizedValue = computed(() => {
 .app-progress-bar--edge :deep(.app-progress-bar__indicator[data-state='indeterminate']) {
     background: var(--app-progress-edge-sweep);
 }
+
+@media (prefers-reduced-motion: reduce) {
+    .app-progress-bar :deep(.app-progress-bar__indicator) {
+        transition: none;
+    }
+
+    .app-progress-bar :deep(.app-progress-bar__indicator[data-state='indeterminate']) {
+        background: var(--app-progress-indicator);
+        animation: none;
+        opacity: var(--app-opacity-muted);
+    }
+}
+
+@media (forced-colors: active) {
+    .app-progress-bar :deep(.app-progress-bar__track) {
+        border: var(--app-hairline-height) solid CanvasText;
+        background: Canvas;
+        forced-color-adjust: none;
+    }
+
+    .app-progress-bar--edge :deep(.app-progress-bar__track) {
+        border: 0;
+        background: linear-gradient(to bottom, Canvas 50%, CanvasText 50%);
+    }
+
+    .app-progress-bar :deep(.app-progress-bar__indicator),
+    .app-progress-bar--edge :deep(.app-progress-bar__indicator[data-state='indeterminate']) {
+        background: Highlight;
+        forced-color-adjust: none;
+    }
+}
+
+@media (forced-colors: active) and (prefers-reduced-motion: reduce) {
+    .app-progress-bar :deep(.app-progress-bar__indicator[data-state='indeterminate']) {
+        background: repeating-linear-gradient(
+            90deg,
+            Highlight 0 var(--app-space-3xl),
+            transparent var(--app-space-3xl) calc(var(--app-space-3xl) + var(--app-space-sm))
+        );
+        opacity: 1;
+    }
+}
 </style>

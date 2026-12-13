@@ -210,7 +210,7 @@ describe('Electron E2E - Scan cleanup tonal preservation (AP-17d)', () => {
             page,
             () =>
                 [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
-                    (option) => option.checkVisibility() && option.textContent?.trim() === 'Auto — recommended per page',
+                    (option) => option.checkVisibility() && option.textContent?.trim() === 'Auto per page',
                 ),
             undefined,
             { description: 'Auto output option' },

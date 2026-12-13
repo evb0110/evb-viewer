@@ -4,7 +4,7 @@
         role="group"
         :aria-label="t('scanCleanup.zones.controlsLabel')"
     >
-        <ScanCleanupSegmented
+        <AppSegmentedControl
             class="zone-editor-kind"
             :model-value="zoneKind"
             :items="kindItems"
@@ -54,7 +54,7 @@
 
 <script setup lang="ts">
 import type { TScanCleanupOutputMode, TScanCleanupPictureZoneLayer } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import ScanCleanupSegmented from '@app/modules/scan-cleanup/components/ScanCleanupSegmented.vue';
+import AppSegmentedControl from '@app/components/AppSegmentedControl.vue';
 import type { TScanCleanupZoneKind } from '@app/modules/scan-cleanup/geometry/zoneGeometry';
 
 const { outputMode, selectedLayer, zoneCount, zoneKind } = defineProps<{
@@ -111,6 +111,7 @@ function updateLayer(value: string | number) {
     align-items: center;
     gap: var(--app-space-sm) var(--app-space-7xl);
     border-block-end: var(--app-hairline-height) solid var(--ui-border);
+    background: var(--ui-bg);
     padding: var(--app-space-sm) var(--app-space-12xl);
 }
 
@@ -141,12 +142,20 @@ function updateLayer(value: string | number) {
     visibility: hidden;
 }
 
-@container (width <= 34rem) {
+/* Stack the message below the controls once the reserved pass slot would
+   squeeze the note into a narrow column; the pass slot stays reserved in row 1. */
+@container (width <= 48rem) {
     .zone-editor-controls {
         grid-template-areas:
             'kind layer'
             'message message';
         grid-template-columns: auto minmax(0, 1fr);
+    }
+}
+
+@container (width <= 34rem) {
+    .zone-editor-controls {
+        padding-inline: var(--app-space-lg);
     }
 }
 </style>

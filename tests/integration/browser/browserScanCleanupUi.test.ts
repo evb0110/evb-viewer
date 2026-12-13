@@ -298,6 +298,131 @@ async function exercisePageListResize(page: Page) {
     await expect.poll(() => width(rail)).toBeCloseTo(railBefore, 0);
 }
 
+// Content placement stays behind a compact trigger until opened: real pointer
+// and keyboard input opens the popover, moves with arrow keys, dismisses with
+// Escape back to the trigger, reopens from the keyboard, and restores Follow
+// ink before the facing alignment oracle reads the settled preview.
+async function exercisePlacementPopover(page: Page) {
+    const trigger = page.locator('[data-placement-trigger]');
+    const popover = page.getByRole('radiogroup', {
+        name: 'Content placement',
+        exact: true,
+    });
+    const option = (name: string) =>
+        popover.getByRole('radio', {
+            name,
+            exact: true,
+        });
+    expect(await trigger.getAttribute('aria-expanded')).toBe('false');
+    expect((await trigger.textContent())?.trim()).toBe('Follow ink');
+    expect(await popover.count()).toBe(0);
+
+    await trigger.click();
+    await popover.waitFor({ state: 'visible' });
+    expect(await trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(await popover.locator('[data-placement-anchor]').count()).toBe(9);
+    await expect.poll(() => option('Follow ink').evaluate((element) => element === document.activeElement)).toBe(true);
+
+    await page.keyboard.press('ArrowDown');
+    await expect.poll(() => option('Top center').getAttribute('aria-checked')).toBe('true');
+    await expect.poll(() => option('Top center').evaluate((element) => element === document.activeElement)).toBe(true);
+    await page.keyboard.press('ArrowDown');
+    await expect.poll(() => option('Center').getAttribute('aria-checked')).toBe('true');
+    await expect.poll(() => option('Center').evaluate((element) => element === document.activeElement)).toBe(true);
+    await expect.poll(() => trigger.textContent().then((text) => text?.trim())).toBe('Center');
+
+    await page.keyboard.press('Escape');
+    await popover.waitFor({ state: 'hidden' });
+    expect(await trigger.getAttribute('aria-expanded')).toBe('false');
+    await expect.poll(() => trigger.evaluate((element) => element === document.activeElement)).toBe(true);
+    await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, { timeout: 30_000 });
+
+    await page.keyboard.press('Enter');
+    await popover.waitFor({ state: 'visible' });
+    expect(await trigger.getAttribute('aria-expanded')).toBe('true');
+    await expect.poll(() => option('Center').evaluate((element) => element === document.activeElement)).toBe(true);
+    await option('Follow ink').click();
+    await popover.waitFor({ state: 'hidden' });
+    expect(await trigger.getAttribute('aria-expanded')).toBe('false');
+    await expect.poll(() => trigger.textContent().then((text) => text?.trim())).toBe('Follow ink');
+    await expect.poll(() => trigger.evaluate((element) => element === document.activeElement)).toBe(true);
+    await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, { timeout: 30_000 });
+    await expect
+        .poll(() =>
+            page
+                .locator('.placement-control')
+                .first()
+                .evaluate((element) => element.closest('[inert]') === null),
+        )
+        .toBe(true);
+}
+
+// Cleaned output pages are always composed on white paper in the saved PDF, so
+// their margin canvas stays white even after switching the app to dark theme.
+async function exerciseDarkThemeCleanedPaper(page: Page) {
+    const sourceTabId = (await page.locator('.tab.is-active[data-tab-id]').getAttribute('data-tab-id'))!;
+    await page
+        .getByRole('button', {
+            name: 'New Tab',
+            exact: true,
+        })
+        .click();
+    await expect.poll(() => page.locator('.tab.is-active[data-tab-id]').getAttribute('data-tab-id')).not.toBe(sourceTabId);
+    const settingsTabId = (await page.locator('.tab.is-active[data-tab-id]').getAttribute('data-tab-id'))!;
+    await page
+        .getByRole('button', {
+            name: 'Settings',
+            exact: true,
+        })
+        .filter({ visible: true })
+        .first()
+        .click();
+    const themeGroup = page.locator('.settings-grid:not([inert])').getByRole('radiogroup', {
+        name: 'Theme',
+        exact: true,
+    });
+    await themeGroup.locator('label').filter({ hasText: 'Dark' }).click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark'))).toBe(true);
+    await page.locator(`.tab[data-tab-id="${settingsTabId}"] .tab-close`).click();
+    await expect.poll(() => page.locator('.tab.is-active[data-tab-id]').getAttribute('data-tab-id')).toBe(sourceTabId);
+    await page.locator('.scan-cleanup-surface').waitFor({ state: 'visible' });
+    await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, { timeout: 30_000 });
+
+    const appearance = await page.evaluate(() => {
+        const toRgba = (color: string) => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 1;
+            canvas.height = 1;
+            const context = canvas.getContext('2d')!;
+            context.fillStyle = color;
+            context.fillRect(0, 0, 1, 1);
+            return Array.from(context.getImageData(0, 0, 1, 1).data);
+        };
+        const surface = document.querySelector<HTMLElement>('.scan-cleanup-surface .preview-surface')!;
+        const pages = [...document.querySelectorAll<HTMLElement>('.cleaned-outputs .uniform-canvas')].map((frame) => {
+            const frameRect = frame.getBoundingClientRect();
+            const imageRect = frame.querySelector<HTMLElement>('.placed-image')!.getBoundingClientRect();
+            return {
+                rgba: toRgba(getComputedStyle(frame).backgroundColor),
+                hasExposedMargin: frameRect.width > imageRect.width + 1 || frameRect.height > imageRect.height + 1,
+            };
+        });
+        return {
+            dark: document.documentElement.classList.contains('dark'),
+            surfaceRgba: toRgba(getComputedStyle(surface).backgroundColor),
+            pages,
+        };
+    });
+    expect(appearance.dark).toBe(true);
+    expect(appearance.surfaceRgba[3]).toBe(255);
+    expect(Math.max(...appearance.surfaceRgba.slice(0, 3))).toBeLessThan(128);
+    expect(appearance.pages).toHaveLength(2);
+    for (const cleanedPage of appearance.pages) {
+        expect(cleanedPage.rgba).toEqual([255, 255, 255, 255]);
+        expect(cleanedPage.hasExposedMargin).toBe(true);
+    }
+}
+
 describe('browser Scan Cleanup workspace', () => {
     it('aligns a narrow index in Auto/Ink and saves the facing order and per-half placement', async () => {
         const context = await lifecycle.browser.newContext({ viewport: { width: 1440, height: 950 } });
@@ -316,6 +441,8 @@ describe('browser Scan Cleanup workspace', () => {
 
             await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, { timeout: 30_000 });
             await exercisePageListResize(page);
+            await exercisePlacementPopover(page);
+            await exerciseDarkThemeCleanedPaper(page);
             const preview = async () =>
                 (await page.evaluate(readScanCleanupFacingPreview)).map(({ half, png, dpi }) => ({
                     half,

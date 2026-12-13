@@ -90,15 +90,26 @@ const SlotPassthroughStub = defineComponent({
 const RadioGroupStub = defineComponent({
     props: {
         name: { type: String, required: true },
+        legend: { type: String, default: undefined },
+        variant: { type: String, default: undefined },
         items: { type: Array<{ label: string }>, required: true },
         ui: { type: Object, required: true },
     },
-    setup: (props) => () =>
-        h(
-            'fieldset',
-            { 'data-name': props.name },
-            props.items.map((item) => h('label', { class: props.ui.label }, item.label)),
-        ),
+    setup:
+        (props, { slots }) =>
+        () =>
+            h(
+                'fieldset',
+                {
+                    'data-name': props.name,
+                    'data-variant': props.variant,
+                    class: props.ui.fieldset,
+                },
+                [
+                    props.legend || slots.legend ? h('legend', { class: props.ui.legend }, slots.legend?.() ?? props.legend) : null,
+                    ...props.items.map((item) => h('label', { class: props.ui.label }, item.label)),
+                ],
+            ),
 });
 
 const ButtonStub = defineComponent({
@@ -372,6 +383,30 @@ describe('OcrPopup layout', () => {
         expect(popupSource).toMatch(
             /@media \(width <= 30rem\) \{\s*:global\(\.ocr-dialog-content\) \{\s*width: var\(--app-overlay-viewport-width\)/u,
         );
+    });
+
+    it('uses unified segmented tables without gap or truncation, sentence-case titles, and shared disclosure and note roles', async () => {
+        const { host, chipToggle } = mountPopup();
+        await nextTick();
+
+        const segmentedFieldsets = Array.from(host.querySelectorAll<HTMLFieldSetElement>('fieldset[data-variant="table"]'));
+        expect(segmentedFieldsets).toHaveLength(3);
+        for (const fieldset of segmentedFieldsets) {
+            expect(fieldset.classList.contains('gap-x-1')).toBe(false);
+            const legend = fieldset.querySelector('legend');
+            expect(legend?.classList.contains('app-inspector-title')).toBe(true);
+            for (const label of fieldset.querySelectorAll('.ocr-segmented-label')) {
+                expect(label.classList.contains('truncate')).toBe(false);
+            }
+        }
+
+        const disclosure = host.querySelector<HTMLButtonElement>('.supersession-advanced-toggle');
+        expect(disclosure?.classList.contains('app-disclosure')).toBe(true);
+
+        chipToggle('heb')!.click();
+        await nextTick();
+        const note = host.querySelector<HTMLElement>('.language-multilingual-note[role="note"]');
+        expect(note?.classList.contains('app-inspector-note')).toBe(true);
     });
 
     it('announces the complete progress phrase and preserves the counter width through a digit boundary', async () => {

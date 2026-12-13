@@ -255,7 +255,7 @@ export const conversionModes = [
     },
     {
         name: 'Auto',
-        radio: 'Auto — recommended per page',
+        radio: 'Auto per page',
         outputMode: 'auto',
     },
     {
@@ -269,7 +269,7 @@ type TConversionMode = (typeof conversionModes)[number];
 
 /** Pin geometry through the controls, including the lossless no-resample path. */
 export async function prepareConversionSource(page: Page) {
-    for (const name of ['Crop each output page to its content', 'Match page size with other pages', 'Skip blank pages']) {
+    for (const name of ['Crop each page to its content', 'Match page sizes', 'Skip blank pages']) {
         await page
             .getByRole('checkbox', {
                 name,
@@ -277,7 +277,7 @@ export async function prepareConversionSource(page: Page) {
             })
             .setChecked(false);
     }
-    await select(page, 'Page layout', 'Force single pages');
+    await select(page, 'Page layout', 'Keep each scan whole');
     const linked = page.getByRole('switch', {
         name: 'Link margins',
         exact: true,

@@ -12,7 +12,7 @@
             size="xs"
             square
             icon="i-ph-info"
-            :ui="{ leadingIcon: 'size-3.5' }"
+            :ui="triggerUi"
             :aria-label="triggerLabel"
             @click.stop.prevent
         />
@@ -21,11 +21,11 @@
             <dl class="ocr-setting-help-options">
                 <div
                     v-for="option in options"
-                    :key="option.label"
+                    :key="option.id"
                     class="ocr-setting-help-option"
                 >
                     <dt class="ocr-setting-help-term">{{ option.label }}</dt>
-                    <dd class="ocr-setting-help-description">{{ option.description }}</dd>
+                    <dd class="app-inspector-note ocr-setting-help-description">{{ option.description }}</dd>
                 </div>
             </dl>
         </template>
@@ -34,6 +34,7 @@
 
 <script setup lang="ts">
 interface IOcrSettingHelpOption {
+    id: string;
     label: string;
     description: string;
 }
@@ -43,12 +44,18 @@ interface IProps {
     options: IOcrSettingHelpOption[];
 }
 
+const triggerUi = { leadingIcon: 'size-3.5' } as const;
 const { triggerLabel, options } = defineProps<IProps>();
 </script>
 
 <style scoped>
 .ocr-setting-help-trigger {
-    cursor: help;
+    color: var(--ui-text-muted);
+}
+
+.ocr-setting-help-trigger:hover,
+.ocr-setting-help-trigger:focus-visible {
+    color: var(--ui-text-highlighted);
 }
 
 .ocr-setting-help-options {
@@ -72,8 +79,6 @@ const { triggerLabel, options } = defineProps<IProps>();
 }
 
 .ocr-setting-help-description {
-    font-size: var(--app-text-size-kicker);
-    line-height: var(--app-line-height-text);
-    color: var(--ui-text-muted);
+    margin: 0;
 }
 </style>

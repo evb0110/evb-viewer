@@ -1,7 +1,16 @@
 <template>
-    <div class="scan-cleanup-auto-value-row">
-        <div class="scan-cleanup-auto-value-header">
-            <span>{{ label }}</span>
+    <div
+        class="scan-cleanup-auto-value-row"
+        :class="slots.entry ? 'is-editable' : 'scan-cleanup-auto-value-summary'"
+    >
+        <span class="scan-cleanup-auto-value-label">{{ label }}</span>
+        <div class="scan-cleanup-auto-value-controls">
+            <div
+                v-if="slots.entry"
+                class="scan-cleanup-auto-value-entry"
+            >
+                <slot name="entry" />
+            </div>
             <span
                 v-if="state === 'auto'"
                 class="scan-cleanup-auto-value-state is-auto"
@@ -35,17 +44,11 @@
                 </AppTooltip>
             </span>
         </div>
-        <div
-            v-if="slots.entry"
-            class="scan-cleanup-auto-value-entry"
-        >
-            <slot name="entry" />
-        </div>
     </div>
 </template>
 
 <script setup lang="ts">
-defineProps<{
+const { label, state, valueText } = defineProps<{
     label: string;
     state: 'auto' | 'manual' | 'mixed';
     valueText?: string | undefined;
@@ -56,24 +59,43 @@ const { t } = useTypedI18n();
 const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\s*/, ''));
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 .scan-cleanup-auto-value-row {
-    display: grid;
-    gap: var(--app-space-sm);
+    min-width: 0;
 }
 
-.scan-cleanup-auto-value-header {
+.scan-cleanup-auto-value-row.is-editable {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--app-space-md);
+}
+
+.scan-cleanup-auto-value-summary {
     display: flex;
     box-sizing: border-box;
-    min-width: 0;
     min-height: var(--app-scan-settings-affordance-height);
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: var(--app-space-sm);
+}
+
+.scan-cleanup-auto-value-label {
+    min-width: 0;
     color: var(--ui-text-toned);
     font-size: var(--app-text-size-secondary);
     font-weight: var(--app-font-weight-medium);
     line-height: var(--app-line-height-text);
+    overflow-wrap: break-word;
+}
+
+.scan-cleanup-auto-value-controls {
+    display: flex;
+    min-width: 0;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--app-space-sm) var(--app-space-3xl);
 }
 
 /* The automatic and manual tags are the same box: only the manual one carries a
@@ -124,11 +146,15 @@ const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\
     border-radius: var(--app-radius-full);
     outline: var(--app-hairline-height) solid var(--ui-primary);
     outline-offset: var(--app-space-xs);
+
+    @include app.focus-ring-forced-colors(var(--app-space-xs));
 }
 
-/* The entry spans the row, like every other control in the rail. */
+/* Compact stepper that shares the row with its state tag when space permits. */
 .scan-cleanup-auto-value-entry {
     display: grid;
-    min-width: 0;
+    min-width: min(100%, var(--app-crop-dialog-input-width));
+    max-width: calc(var(--app-control-height-sm) * 5);
+    flex: 1 1 var(--app-crop-dialog-input-width);
 }
 </style>

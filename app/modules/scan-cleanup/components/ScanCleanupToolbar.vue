@@ -291,10 +291,11 @@ const detectionCancelLabel = computed(() =>
 
     /* One row, as tall as the reader's, so switching tabs leaves the tab
        strip in place. The sides never shrink below Done and the primary
-       action (#967, #976); the meter takes the rest and its text yields. */
+       action (#967, #976), and bounding the center track leaves room for the
+       title at compact desktop widths without shifting across states. */
     grid-template-columns:
         minmax(min-content, 1fr)
-        minmax(0, var(--app-scan-toolbar-meter-width))
+        minmax(0, min(var(--app-scan-toolbar-meter-width), 46%))
         minmax(min-content, 1fr);
     gap: var(--app-space-7xl);
     overflow: hidden;
@@ -331,6 +332,32 @@ const detectionCancelLabel = computed(() =>
 
 .scan-cleanup-toolbar-done {
     flex: none;
+    border-radius: var(--app-toolbar-button-radius);
+    color: var(--app-toolbar-control-inactive-fg);
+}
+
+.scan-cleanup-toolbar-done:hover:not(:disabled),
+.scan-cleanup-toolbar-cancel-detection:hover:not(:disabled),
+.scan-cleanup-toolbar-dismiss-error:hover:not(:disabled) {
+    background: var(--app-toolbar-control-hover-bg);
+    color: var(--app-toolbar-control-hover-fg);
+}
+
+.scan-cleanup-toolbar-done:focus-visible,
+.scan-cleanup-toolbar-cancel-detection:focus-visible,
+.scan-cleanup-toolbar-dismiss-error:focus-visible,
+.scan-cleanup-toolbar-error:focus-visible {
+    @include app.focus-ring-inset;
+}
+
+.scan-cleanup-toolbar-cancel-detection,
+.scan-cleanup-toolbar-dismiss-error {
+    border-radius: var(--app-toolbar-button-radius);
+    color: var(--app-toolbar-control-inactive-fg);
+}
+
+.scan-cleanup-toolbar-cancel-detection:disabled {
+    color: var(--ui-text-dimmed);
 }
 
 /* The title adds nothing to the side's minimum, so it is the first text
@@ -339,9 +366,9 @@ const detectionCancelLabel = computed(() =>
     width: 0;
     min-width: 0;
     flex-grow: 1;
-    color: var(--ui-text-highlighted);
+    color: var(--ui-text);
     font-size: var(--app-text-size-body);
-    font-weight: var(--app-font-weight-heading);
+    font-weight: var(--app-font-weight-semibold);
 
     @include app.truncate-single-line;
 }
@@ -395,15 +422,26 @@ const detectionCancelLabel = computed(() =>
     display: none;
 }
 
+/* Below tablet width, hide the title before it collapses to a stub and let
+   the center meter reclaim the freed width. */
+@media (width < 48rem) {
+    .scan-cleanup-toolbar {
+        grid-template-columns:
+            minmax(min-content, 1fr)
+            minmax(0, var(--app-scan-toolbar-meter-width))
+            minmax(min-content, 1fr);
+    }
+
+    .scan-cleanup-toolbar-title {
+        display: none;
+    }
+}
+
 /* On a phone the buttons keep their icons and give the meter the width, so
    the bar stays one row, as tall as the reader's. */
 @media (width < 37.5rem) {
     .scan-cleanup-toolbar {
         gap: var(--app-space-sm);
-    }
-
-    .scan-cleanup-toolbar-title {
-        display: none;
     }
 
     /* The detection Cancel keeps a compact slot of its own, so it never takes
@@ -438,6 +476,7 @@ const detectionCancelLabel = computed(() =>
 }
 
 .scan-cleanup-toolbar-error {
+    border-radius: var(--app-radius-xs);
     color: var(--ui-error);
 }
 

@@ -16,7 +16,6 @@
                 <div
                     :ref="(element) => emit('set-canvas', output.metadata.half, element)"
                     class="uniform-canvas"
-                    :class="{ 'has-uniform-canvas': matchPageSize }"
                     :style="output.canvasStyle"
                     :data-frame-width="output.placement.canvasWidthPx"
                     :data-frame-height="output.placement.canvasHeightPx"

@@ -229,7 +229,7 @@ const steps = computed(() =>
 );
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 .scan-cleanup-activity {
     display: flex;
     width: 100%;
@@ -246,7 +246,7 @@ const steps = computed(() =>
     align-items: center;
     padding: 0 var(--app-space-xs);
     border: 0;
-    border-radius: var(--app-radius-sm);
+    border-radius: var(--app-toolbar-button-radius);
     margin: 0 calc(var(--app-space-xs) * -1);
     background: transparent;
     color: var(--ui-text-muted);
@@ -256,15 +256,17 @@ const steps = computed(() =>
     gap: var(--app-space-md);
     text-align: start;
     white-space: nowrap;
+    transition:
+        background-color var(--app-transition-fast),
+        color var(--app-transition-fast);
 }
 
 .scan-cleanup-activity-trigger:hover {
-    background: var(--ui-bg-elevated);
+    background: var(--app-toolbar-control-hover-bg);
 }
 
 .scan-cleanup-activity-trigger:focus-visible {
-    outline: 2px solid var(--ui-primary);
-    outline-offset: 1px;
+    @include app.focus-ring-inset;
 }
 
 /* A part that does not fit wraps onto a hidden second row as a whole, so the
@@ -289,8 +291,8 @@ const steps = computed(() =>
     max-width: max-content;
     flex: 1 1 0;
     overflow: hidden;
-    color: var(--ui-text-highlighted);
-    font-weight: var(--app-font-weight-heading);
+    color: var(--ui-text);
+    font-weight: var(--app-font-weight-medium);
     text-overflow: ellipsis;
 }
 
@@ -341,27 +343,28 @@ const steps = computed(() =>
     transform: rotate(180deg);
 }
 
-/* One bar for the current job: it fills with the counted work, and sweeps
+/* One flat bar for the current job: it fills with the counted work, and sweeps
    while the work has no measured size. */
 .scan-cleanup-activity-track {
     position: relative;
     display: block;
     overflow: hidden;
-    height: var(--app-scan-toolbar-progress-height);
-    border-radius: var(--app-radius-full);
-    background: var(--ui-border);
+    height: var(--app-activity-progress-block-size);
+    border-radius: 0;
+    background: var(--app-progress-track);
 }
 
 .scan-cleanup-activity-fill {
     position: absolute;
     inset: 0 auto 0 0;
     display: block;
-    background: var(--ui-primary);
+    background: var(--app-progress-indicator);
     transition: width var(--app-transition-standard);
 }
 
 .scan-cleanup-activity-fill.is-indeterminate {
     width: 40%;
+    background: var(--app-progress-edge-sweep);
     animation: scan-cleanup-activity-indeterminate 1.5s ease-in-out infinite;
 }
 
@@ -376,10 +379,39 @@ const steps = computed(() =>
 }
 
 @media (prefers-reduced-motion: reduce) {
+    .scan-cleanup-activity-fill {
+        transition: none;
+    }
+
     .scan-cleanup-activity-fill.is-indeterminate {
         width: 100%;
+        background: var(--app-progress-indicator);
         animation: none;
         opacity: var(--app-scan-toolbar-indeterminate-opacity);
+    }
+}
+
+@media (forced-colors: active) {
+    .scan-cleanup-activity-track {
+        background: linear-gradient(to bottom, Canvas 50%, CanvasText 50%);
+        forced-color-adjust: none;
+    }
+
+    .scan-cleanup-activity-fill,
+    .scan-cleanup-activity-fill.is-indeterminate {
+        background: Highlight;
+        forced-color-adjust: none;
+    }
+}
+
+@media (forced-colors: active) and (prefers-reduced-motion: reduce) {
+    .scan-cleanup-activity-fill.is-indeterminate {
+        background: repeating-linear-gradient(
+            90deg,
+            Highlight 0 var(--app-space-3xl),
+            transparent var(--app-space-3xl) calc(var(--app-space-3xl) + var(--app-space-sm))
+        );
+        opacity: 1;
     }
 }
 
@@ -461,7 +493,7 @@ const steps = computed(() =>
 
 .scan-cleanup-activity-step[aria-current='step'] .scan-cleanup-activity-step-label {
     color: var(--ui-text-highlighted);
-    font-weight: var(--app-font-weight-heading);
+    font-weight: var(--app-font-weight-semibold);
 }
 
 .scan-cleanup-activity-step-count,

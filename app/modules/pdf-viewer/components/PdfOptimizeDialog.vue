@@ -14,22 +14,24 @@
 
         <template #body>
             <div
-                class="flex flex-col gap-4"
+                class="optimize-dialog-body"
                 data-testid="optimize-pdf-dialog"
             >
                 <div
                     class="optimize-summary"
                     data-testid="optimize-pdf-summary"
                 >
-                    <span class="optimize-summary-name">{{ fileName }}</span>
+                    <div class="optimize-summary-header">
+                        <span class="app-inspector-title optimize-summary-name">{{ fileName }}</span>
+                        <span
+                            v-if="inspection.data"
+                            class="app-inspector-note optimize-summary-meta"
+                        >
+                            {{ documentFacts }}
+                        </span>
+                    </div>
                     <span
-                        v-if="inspection.data"
-                        class="optimize-summary-meta"
-                    >
-                        {{ documentFacts }}
-                    </span>
-                    <span
-                        class="optimize-summary-composition"
+                        class="app-inspector-note optimize-summary-composition"
                         data-testid="optimize-pdf-composition"
                     >
                         <UIcon
@@ -63,7 +65,7 @@
 
                 <p
                     v-if="hasUnsavedChanges && !candidate"
-                    class="optimize-dirty-note"
+                    class="app-inspector-note optimize-dirty-note"
                     data-testid="optimize-pdf-dirty-note"
                 >
                     <UIcon
@@ -79,47 +81,49 @@
                     class="optimize-ready"
                     data-testid="optimize-pdf-ready"
                 >
-                    <div class="optimize-ready-heading">
-                        <UIcon
-                            name="i-ph-check-circle"
-                            class="optimize-ready-icon"
-                            aria-hidden="true"
-                        />
-                        <span>{{ t('optimizePdf.ready.title') }}</span>
-                    </div>
-                    <div
-                        v-if="readySizes"
-                        class="optimize-ready-sizes"
-                        data-testid="optimize-pdf-ready-sizes"
-                    >
-                        <span class="optimize-ready-size-values">
-                            {{ t('optimizePdf.ready.sizes', readySizes) }}
-                        </span>
-                        <UBadge
-                            color="success"
-                            variant="subtle"
+                    <div class="optimize-ready-summary">
+                        <div class="app-inspector-title optimize-ready-heading">
+                            <UIcon
+                                name="i-ph-check-circle"
+                                class="optimize-ready-icon"
+                                aria-hidden="true"
+                            />
+                            <span>{{ t('optimizePdf.ready.title') }}</span>
+                        </div>
+                        <div
+                            v-if="readySizes"
+                            class="optimize-ready-sizes"
+                            data-testid="optimize-pdf-ready-sizes"
                         >
-                            {{ t('optimizePdf.ready.reduction', { percent: readySizes.percent }) }}
-                        </UBadge>
-                    </div>
-                    <div
-                        v-if="diagnosticChips.length > 0"
-                        class="optimize-ready-chips"
-                        data-testid="optimize-pdf-diagnostics"
-                    >
-                        <UBadge
-                            v-for="chip in diagnosticChips"
-                            :key="chip"
-                            size="sm"
-                            color="neutral"
-                            variant="subtle"
+                            <span class="optimize-ready-size-values">
+                                {{ t('optimizePdf.ready.sizes', readySizes) }}
+                            </span>
+                            <UBadge
+                                color="success"
+                                variant="subtle"
+                            >
+                                {{ t('optimizePdf.ready.reduction', { percent: readySizes.percent }) }}
+                            </UBadge>
+                        </div>
+                        <div
+                            v-if="diagnosticChips.length > 0"
+                            class="optimize-ready-chips"
+                            data-testid="optimize-pdf-diagnostics"
                         >
-                            {{ chip }}
-                        </UBadge>
+                            <UBadge
+                                v-for="chip in diagnosticChips"
+                                :key="chip"
+                                size="xs"
+                                color="neutral"
+                                variant="subtle"
+                            >
+                                {{ chip }}
+                            </UBadge>
+                        </div>
+                        <p class="app-inspector-note optimize-ready-note">
+                            {{ t('optimizePdf.ready.switchNote') }}
+                        </p>
                     </div>
-                    <p class="optimize-ready-note">
-                        {{ t('optimizePdf.ready.switchNote') }}
-                    </p>
 
                     <UAlert
                         v-if="minimalLossySavings"
@@ -150,28 +154,31 @@
                         class="optimize-compare-bar"
                         data-testid="optimize-pdf-compare-presets"
                     >
-                        <span class="optimize-field-label">{{ t('optimizePdf.ready.comparePresets') }}</span>
-                        <div class="optimize-choice-row">
-                            <UButton
+                        <span class="app-inspector-note optimize-compare-label">{{ t('optimizePdf.ready.comparePresets') }}</span>
+                        <div
+                            class="app-segmented optimize-compare-strip"
+                            role="group"
+                            :aria-label="t('optimizePdf.ready.comparePresets')"
+                        >
+                            <button
                                 v-for="option in comparePresetOptions"
                                 :key="option.value"
-                                class="app-choice-toggle"
-                                size="xs"
-                                color="neutral"
-                                variant="outline"
-                                :aria-pressed="candidate.preset === option.value"
-                                :disabled="isRunning || isSaving || candidate.preset === option.value"
+                                type="button"
+                                class="app-segmented-option optimize-compare-action"
+                                :class="{ 'is-current': candidate.preset === option.value }"
+                                :aria-current="candidate.preset === option.value ? 'true' : undefined"
+                                :disabled="isRunning || isSaving"
                                 :data-testid="`optimize-pdf-switch-${option.value}`"
                                 @click="switchAndRunPreset(option.value)"
                             >
-                                {{ option.label }}
+                                <span class="optimize-compare-action-label">{{ option.label }}</span>
                                 <span
                                     v-if="presetReductionLabel(option.value)"
                                     class="optimize-preset-result-tag"
                                 >
                                     {{ presetReductionLabel(option.value) }}
                                 </span>
-                            </UButton>
+                            </button>
                         </div>
                     </div>
 
@@ -183,13 +190,14 @@
                         <template #default="{ open: isInspectOpen }">
                             <button
                                 type="button"
-                                class="optimize-toggle"
+                                class="app-disclosure optimize-toggle"
                                 :aria-expanded="isInspectOpen ? 'true' : 'false'"
                                 data-testid="optimize-pdf-inspect-toggle"
                             >
                                 <UIcon
                                     :name="isInspectOpen ? 'i-ph-caret-down' : 'i-ph-caret-right'"
                                     class="optimize-toggle-icon"
+                                    aria-hidden="true"
                                 />
                                 <span>{{ t('optimizePdf.ready.inspectSample') }}</span>
                             </button>
@@ -209,10 +217,12 @@
                 <template v-else>
                     <URadioGroup
                         v-model="presetSelection"
+                        class="optimize-presets"
                         :legend="t('optimizePdf.presetLabel')"
                         :items="presetOptions"
                         value-key="value"
-                        variant="card"
+                        variant="table"
+                        size="sm"
                         :ui="radioGroupUi"
                         :disabled="isRunning"
                         data-testid="optimize-pdf-presets"
@@ -237,7 +247,7 @@
                         </template>
                     </URadioGroup>
 
-                    <p class="optimize-guarantee">
+                    <p class="app-inspector-note optimize-guarantee">
                         <UIcon
                             name="i-ph-check"
                             class="optimize-summary-icon"
@@ -254,7 +264,7 @@
                         <template #default="{ open: isCustomOpen }">
                             <button
                                 type="button"
-                                class="optimize-toggle"
+                                class="app-disclosure optimize-toggle"
                                 :aria-expanded="isCustomOpen ? 'true' : 'false'"
                                 :disabled="isRunning"
                                 data-testid="optimize-pdf-custom-toggle"
@@ -262,6 +272,7 @@
                                 <UIcon
                                     :name="isCustomOpen ? 'i-ph-caret-down' : 'i-ph-caret-right'"
                                     class="optimize-toggle-icon"
+                                    aria-hidden="true"
                                 />
                                 <span>{{ t('optimizePdf.custom.toggle') }}</span>
                                 <UBadge
@@ -278,34 +289,25 @@
 
                         <template #content>
                             <div
-                                class="optimize-section-content"
+                                class="optimize-section-content optimize-custom-settings"
                                 data-testid="optimize-pdf-custom-settings"
                             >
                                 <div
                                     v-for="group in choiceGroups"
                                     :key="group.id"
-                                    class="optimize-field"
+                                    class="app-inspector-row optimize-inspector-row"
                                 >
-                                    <span class="optimize-field-label">{{ group.label }}</span>
-                                    <div
-                                        class="optimize-choice-row"
-                                        role="group"
-                                        :aria-label="group.label"
-                                    >
-                                        <UButton
-                                            v-for="option in group.options"
-                                            :key="option.id"
-                                            class="app-choice-toggle"
-                                            size="xs"
-                                            color="neutral"
-                                            variant="outline"
-                                            :aria-pressed="option.selected"
+                                    <span class="optimize-row-label">{{ group.label }}</span>
+                                    <div class="optimize-row-control">
+                                        <AppSegmentedControl
+                                            class="optimize-segmented"
+                                            :class="`optimize-segmented--${group.density}`"
+                                            :model-value="group.modelValue"
+                                            :items="group.items"
+                                            :group-label="group.label"
                                             :disabled="isRunning || group.disabled"
-                                            :data-testid="`optimize-pdf-${group.id}-${option.id}`"
-                                            @click="option.select"
-                                        >
-                                            {{ option.label }}
-                                        </UButton>
+                                            @update:model-value="group.onSelect"
+                                        />
                                         <UInputNumber
                                             v-if="group.id === 'dpi' && dpiChoice === 'custom'"
                                             :model-value="settings.maxDpi ?? DEFAULT_CUSTOM_DPI"
@@ -313,43 +315,43 @@
                                             :max="PDF_OPTIMIZE_DPI_BOUNDS.max"
                                             :step="1"
                                             size="xs"
-                                            class="w-24"
+                                            class="optimize-dpi-input"
                                             :disabled="isRunning || isLosslessMode"
                                             :aria-label="t('optimizePdf.custom.customDpiInput')"
                                             data-testid="optimize-pdf-dpi-input"
                                             @update:model-value="updateCustomDpi"
                                         />
+                                        <p
+                                            v-if="group.caption"
+                                            class="app-inspector-note optimize-row-caption"
+                                        >
+                                            {{ group.caption }}
+                                        </p>
                                     </div>
-                                    <span
-                                        v-if="group.caption"
-                                        class="optimize-field-caption"
-                                    >
-                                        {{ group.caption }}
-                                    </span>
                                 </div>
 
-                                <div class="optimize-field">
-                                    <span class="optimize-field-label">
-                                        {{ t('optimizePdf.custom.quality') }}
+                                <div class="app-inspector-row optimize-inspector-row optimize-inspector-row--centered">
+                                    <span class="optimize-row-label">{{ t('optimizePdf.custom.quality') }}</span>
+                                    <div class="optimize-quality-control">
+                                        <AppSlider
+                                            class="optimize-quality-slider"
+                                            :min="PDF_OPTIMIZE_QUALITY_BOUNDS.min"
+                                            :max="PDF_OPTIMIZE_QUALITY_BOUNDS.max"
+                                            :step="1"
+                                            :model-value="settings.jpegQuality"
+                                            :disabled="isRunning || isQualityDisabled"
+                                            :aria-label="t('optimizePdf.custom.quality')"
+                                            data-testid="optimize-pdf-quality"
+                                            @update:model-value="updateQuality"
+                                        />
                                         <span
                                             class="optimize-quality-value"
+                                            :class="{ 'is-disabled': isRunning || isQualityDisabled }"
                                             data-testid="optimize-pdf-quality-value"
                                         >
                                             {{ settings.jpegQuality }}
                                         </span>
-                                    </span>
-                                    <USlider
-                                        color="primary"
-                                        size="sm"
-                                        :min="PDF_OPTIMIZE_QUALITY_BOUNDS.min"
-                                        :max="PDF_OPTIMIZE_QUALITY_BOUNDS.max"
-                                        :step="1"
-                                        :model-value="settings.jpegQuality"
-                                        :disabled="isRunning || isQualityDisabled"
-                                        :aria-label="t('optimizePdf.custom.quality')"
-                                        data-testid="optimize-pdf-quality"
-                                        @update:model-value="updateQuality"
-                                    />
+                                    </div>
                                 </div>
 
                                 <PdfOptimizePreviewCompare
@@ -359,18 +361,20 @@
                                     data-testid="optimize-pdf-draft"
                                 />
 
-                                <div class="optimize-field">
-                                    <span class="optimize-field-label">{{ t('optimizePdf.custom.advanced') }}</span>
-                                    <UCheckbox
-                                        v-for="option in advancedOptions"
-                                        :key="option.key"
-                                        size="sm"
-                                        :model-value="settings[option.key]"
-                                        :label="option.label"
-                                        :disabled="isRunning || option.disabled"
-                                        :data-testid="`optimize-pdf-${option.key}`"
-                                        @update:model-value="updateSetting(option.key, $event === true)"
-                                    />
+                                <div class="app-inspector-row optimize-inspector-row">
+                                    <span class="optimize-row-label">{{ t('optimizePdf.custom.advanced') }}</span>
+                                    <div class="optimize-advanced-list">
+                                        <UCheckbox
+                                            v-for="option in advancedOptions"
+                                            :key="option.key"
+                                            size="sm"
+                                            :model-value="settings[option.key]"
+                                            :label="option.label"
+                                            :disabled="isRunning || option.disabled"
+                                            :data-testid="`optimize-pdf-${option.key}`"
+                                            @update:model-value="updateSetting(option.key, $event === true)"
+                                        />
+                                    </div>
                                 </div>
                             </div>
                         </template>
@@ -378,10 +382,10 @@
 
                     <div
                         v-if="isRunning"
-                        class="flex flex-col gap-2"
+                        class="optimize-progress"
                         data-testid="optimize-pdf-progress"
                     >
-                        <div class="flex items-center justify-between gap-3 text-xs text-muted">
+                        <div class="app-inspector-note optimize-progress-header">
                             <span>
                                 {{ progressStatus }}
                                 <span
@@ -390,7 +394,7 @@
                                     >{{ phaseClock }}</span
                                 >
                             </span>
-                            <span>{{ progressPercentLabel }}</span>
+                            <span class="tabular-nums">{{ progressPercentLabel }}</span>
                         </div>
                         <AppProgressBar :value="progressPercent" />
                     </div>
@@ -494,6 +498,8 @@
 <script setup lang="ts">
 import { assertNever } from '@contracts/assertNever';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
+import AppSegmentedControl from '@app/components/AppSegmentedControl.vue';
+import AppSlider from '@app/components/AppSlider.vue';
 import type { IPdfOptimizeDraft, TPdfOptimizeDraftOptions } from '@app/types/pdfOptimizeDraft';
 import PdfOptimizePreviewCompare from '@app/modules/pdf-viewer/components/PdfOptimizePreviewCompare.vue';
 import { useStageElapsedClock } from '@app/composables/useStageElapsedClock';
@@ -531,11 +537,10 @@ interface IOptimizeDialogNotice {
     options: IPdfOptimizeOptions | null;
 }
 
-interface IChoiceOption {
-    id: string;
+interface IChoiceSegmentedItem {
+    value: string;
     label: string;
-    selected: boolean;
-    select: () => void;
+    attrs: Record<string, string>;
 }
 
 interface IChoiceGroup {
@@ -543,7 +548,10 @@ interface IChoiceGroup {
     label: string;
     caption?: string;
     disabled: boolean;
-    options: IChoiceOption[];
+    modelValue: string;
+    density: 'compact' | 'fluid' | 'wide';
+    items: readonly IChoiceSegmentedItem[];
+    onSelect: (value: string) => void;
 }
 
 const open = defineModel<boolean>('open', { required: true });
@@ -622,9 +630,8 @@ const inspectSampleOpen = ref(false);
 const presetResults = shallowRef<Partial<Record<TNamedPreset, string>>>({});
 
 const radioGroupUi = {
-    fieldset: 'gap-y-2',
-    legend: 'mb-0.5 text-xs text-muted font-normal',
-    item: 'cursor-pointer items-start',
+    legend: 'app-inspector-note mb-1.5',
+    item: 'items-start px-3 py-2.5',
     label: 'font-normal',
     description: 'text-xs',
 } as const;
@@ -682,7 +689,7 @@ function applyPreset(value: TNamedPreset) {
 }
 
 function switchAndRunPreset(value: TNamedPreset) {
-    if (isRunning || isSaving || isIneligible.value) {
+    if (isRunning || isSaving || isIneligible.value || candidate?.preset === value) {
         return;
     }
     userSelectedPreset = true;
@@ -773,72 +780,130 @@ function selectDpi(choice: TDpiChoice) {
 const choiceGroups = computed<IChoiceGroup[]>(() => {
     const current = settings.value;
     const lossless = isLosslessMode.value;
-    const option = (id: string, label: string, selected: boolean, select: () => void): IChoiceOption => ({
-        id,
+    const item = (groupId: IChoiceGroup['id'], value: string, label: string): IChoiceSegmentedItem => ({
+        value,
         label,
-        selected,
-        select,
+        attrs: { 'data-testid': `optimize-pdf-${groupId}-${value}` },
     });
-    const colorOption = (value: TPdfOptimizeColorMode, label: string) =>
-        option(value, label, current.colorMode === value, () => updateSetting('colorMode', value));
-    const scopeOption = (value: TPdfOptimizeScope, label: string) =>
-        option(value, label, current.scope === value, () => updateSetting('scope', value));
+    const matchedScale = SCALE_PRESET_CHOICES.find((scale) => Math.abs(current.imageScale - scale) < 0.005);
+    const scaleModelValue = matchedScale !== undefined ? String(Math.round(matchedScale * 100)) : '';
+    const dpiModelValue = String(dpiChoice.value);
+
     return [
         {
             id: 'mode',
             label: t('optimizePdf.custom.compression'),
             disabled: false,
-            options: [
-                option('lossless', t('optimizePdf.custom.modeLossless'), lossless, () => updateSetting('mode', 'lossless')),
-                option('lossy', t('optimizePdf.custom.modeLossy'), !lossless, () => updateSetting('mode', 'lossy')),
+            modelValue: current.mode,
+            density: 'compact',
+            items: [
+                item('mode', 'lossless', t('optimizePdf.custom.modeLossless')),
+                item('mode', 'lossy', t('optimizePdf.custom.modeLossy')),
             ],
+            onSelect: (value: string) => {
+                if (value === current.mode) {
+                    return;
+                }
+                if (value === 'lossless' || value === 'lossy') {
+                    updateSetting('mode', value);
+                }
+            },
         },
         {
             id: 'dpi',
             label: t('optimizePdf.custom.maxDpi'),
             caption: t('optimizePdf.custom.dpiCaption'),
             disabled: lossless,
-            options: [
-                option('original', t('optimizePdf.custom.keepOriginal'), dpiChoice.value === 'original', () => selectDpi('original')),
-                ...DPI_PRESET_CHOICES.map((dpi) =>
-                    option(String(dpi), t('optimizePdf.custom.dpiOption', { dpi }), dpiChoice.value === dpi, () => selectDpi(dpi)),
-                ),
-                option('custom', t('optimizePdf.custom.customDpi'), dpiChoice.value === 'custom', () => selectDpi('custom')),
+            modelValue: dpiModelValue,
+            density: 'fluid',
+            items: [
+                item('dpi', 'original', t('optimizePdf.custom.keepOriginal')),
+                ...DPI_PRESET_CHOICES.map((dpi) => item('dpi', String(dpi), t('optimizePdf.custom.dpiOption', { dpi }))),
+                item('dpi', 'custom', t('optimizePdf.custom.customDpi')),
             ],
+            onSelect: (value: string) => {
+                if (value === dpiModelValue) {
+                    return;
+                }
+                if (value === 'original' || value === 'custom') {
+                    selectDpi(value);
+                    return;
+                }
+                const parsed = Number(value);
+                const matchedDpi = DPI_PRESET_CHOICES.find((choice) => choice === parsed);
+                if (matchedDpi !== undefined) {
+                    selectDpi(matchedDpi);
+                }
+            },
         },
         {
             id: 'scale',
             label: t('optimizePdf.custom.imageScale'),
             caption: t('optimizePdf.custom.scaleCaption'),
             disabled: lossless,
-            options: SCALE_PRESET_CHOICES.map((scale) => {
+            modelValue: scaleModelValue,
+            density: 'fluid',
+            items: SCALE_PRESET_CHOICES.map((scale) => {
                 const percent = Math.round(scale * 100);
-                return option(
+                return item(
+                    'scale',
                     String(percent),
                     scale === 1 ? t('optimizePdf.custom.scaleOriginal') : t('optimizePdf.custom.scaleOption', { percent }),
-                    Math.abs(current.imageScale - scale) < 0.005,
-                    () => updateSetting('imageScale', scale),
                 );
             }),
+            onSelect: (value: string) => {
+                if (value === scaleModelValue) {
+                    return;
+                }
+                const parsed = Number(value);
+                const matched = SCALE_PRESET_CHOICES.find((scale) => Math.round(scale * 100) === parsed);
+                if (matched !== undefined) {
+                    updateSetting('imageScale', matched);
+                }
+            },
         },
         {
             id: 'color',
             label: t('optimizePdf.custom.color'),
             disabled: lossless,
-            options: [
-                colorOption('original', t('optimizePdf.custom.colorOriginal')),
-                colorOption('grayscale', t('optimizePdf.custom.colorGrayscale')),
-                colorOption('blackAndWhite', t('optimizePdf.custom.colorBlackAndWhite')),
+            modelValue: current.colorMode,
+            density: 'fluid',
+            items: [
+                item('color', 'original', t('optimizePdf.custom.colorOriginal')),
+                item('color', 'grayscale', t('optimizePdf.custom.colorGrayscale')),
+                item('color', 'blackAndWhite', t('optimizePdf.custom.colorBlackAndWhite')),
             ],
+            onSelect: (value: string) => {
+                if (value === current.colorMode) {
+                    return;
+                }
+                const colorModes: readonly TPdfOptimizeColorMode[] = ['original', 'grayscale', 'blackAndWhite'];
+                const matched = colorModes.find((mode) => mode === value);
+                if (matched !== undefined) {
+                    updateSetting('colorMode', matched);
+                }
+            },
         },
         {
             id: 'scope',
             label: t('optimizePdf.custom.scope'),
             disabled: lossless,
-            options: [
-                scopeOption('all', t('optimizePdf.custom.scopeAll')),
-                scopeOption('embeddedImagesOnly', t('optimizePdf.custom.scopeEmbeddedImagesOnly')),
+            modelValue: current.scope,
+            density: 'wide',
+            items: [
+                item('scope', 'all', t('optimizePdf.custom.scopeAll')),
+                item('scope', 'embeddedImagesOnly', t('optimizePdf.custom.scopeEmbeddedImagesOnly')),
             ],
+            onSelect: (value: string) => {
+                if (value === current.scope) {
+                    return;
+                }
+                const scopes: readonly TPdfOptimizeScope[] = ['all', 'embeddedImagesOnly'];
+                const matched = scopes.find((scopeValue) => scopeValue === value);
+                if (matched !== undefined) {
+                    updateSetting('scope', matched);
+                }
+            },
         },
     ];
 });
@@ -1168,23 +1233,39 @@ function handleSaveCopy() {
 }
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
+.optimize-dialog-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-12xl);
+    min-inline-size: 0;
+}
+
 .optimize-summary {
     display: flex;
     flex-direction: column;
-    gap: var(--app-space-2xs);
+    gap: var(--app-space-xs);
+    padding-block-end: var(--app-space-9xl);
+    border-block-end: var(--app-hairline-height) solid var(--ui-border);
+}
+
+.optimize-summary-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--app-space-xs) var(--app-space-9xl);
+    min-inline-size: 0;
 }
 
 .optimize-summary-name {
-    font-size: var(--app-text-size-body-sm);
-    font-weight: var(--app-font-weight-semibold);
-    color: var(--ui-text);
+    min-inline-size: 0;
     overflow-wrap: anywhere;
 }
 
 .optimize-summary-meta {
-    font-size: var(--app-text-size-kicker);
-    color: var(--ui-text-muted);
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
 }
 
 .optimize-summary-composition {
@@ -1192,14 +1273,14 @@ function handleSaveCopy() {
     flex-wrap: wrap;
     align-items: center;
     gap: var(--app-space-sm);
-    font-size: var(--app-text-size-kicker);
-    color: var(--ui-text-dimmed);
+    font-variant-numeric: tabular-nums;
 }
 
 .optimize-summary-icon {
     width: var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);
     flex-shrink: 0;
+    color: var(--ui-text-dimmed);
 }
 
 .optimize-dirty-note {
@@ -1207,17 +1288,22 @@ function handleSaveCopy() {
     align-items: center;
     gap: var(--app-space-sm);
     margin: 0;
-    font-size: var(--app-text-size-kicker);
-    color: var(--ui-text-muted);
+}
+
+.optimize-presets :deep(.app-choice:has([data-state='checked'])) .optimize-preset-label {
+    color: var(--ui-text-highlighted);
+    font-weight: var(--app-font-weight-semibold);
 }
 
 .optimize-preset-label {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    min-width: 0;
-    gap: var(--app-space-lg);
+    min-inline-size: 0;
+    gap: var(--app-space-xs) var(--app-space-lg);
     font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-medium);
+    line-height: var(--app-line-height-text);
     color: var(--ui-text);
 }
 
@@ -1226,7 +1312,9 @@ function handleSaveCopy() {
 }
 
 .optimize-preset-description {
+    display: block;
     font-size: var(--app-text-size-kicker);
+    line-height: var(--app-line-height-text);
     color: var(--ui-text-muted);
 }
 
@@ -1235,26 +1323,15 @@ function handleSaveCopy() {
     align-items: center;
     gap: var(--app-space-sm);
     margin: 0;
-    font-size: var(--app-text-size-kicker);
-    color: var(--ui-text-muted);
 }
 
 .optimize-toggle {
-    display: flex;
-    align-items: center;
-    gap: var(--app-space-lg);
-    border: none;
-    background: transparent;
-    padding: var(--app-space-sm) 0;
-    color: var(--ui-text);
-    cursor: pointer;
-    font-size: var(--app-text-size-body-sm);
-    font-weight: var(--app-font-weight-medium);
+    align-self: flex-start;
 }
 
 .optimize-toggle:disabled {
-    cursor: default;
-    opacity: 0.6;
+    cursor: not-allowed;
+    opacity: var(--app-opacity-subtle);
 }
 
 .optimize-toggle-icon {
@@ -1267,59 +1344,138 @@ function handleSaveCopy() {
 .optimize-section-content {
     display: flex;
     flex-direction: column;
-    gap: var(--app-space-xl);
-    padding-top: var(--app-space-sm);
+    gap: var(--app-space-9xl);
+    padding-block-start: var(--app-space-9xl);
 }
 
-.optimize-field {
+.optimize-custom-settings {
+    container-type: inline-size;
+    border-block-start: var(--app-hairline-height) solid var(--ui-border);
+}
+
+.optimize-inspector-row {
+    align-items: start;
+    min-inline-size: 0;
+}
+
+.optimize-inspector-row--centered {
+    align-items: center;
+}
+
+.optimize-row-label {
+    min-inline-size: 0;
+    padding-block-start: var(--app-space-sm);
+    color: var(--ui-text-toned);
+    font-size: var(--app-text-size-body-sm);
+    font-weight: var(--app-font-weight-medium);
+    line-height: var(--app-line-height-text);
+}
+
+.optimize-inspector-row--centered .optimize-row-label {
+    padding-block-start: 0;
+}
+
+.optimize-row-control {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: var(--app-space-sm);
+    min-inline-size: 0;
 }
 
-.optimize-field-label {
+.optimize-segmented {
+    inline-size: 100%;
+}
+
+.optimize-segmented--fluid,
+.optimize-segmented--wide {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: var(--app-text-size-kicker);
-    color: var(--ui-text-muted);
 }
 
-.optimize-field-caption {
-    font-size: var(--app-text-size-kicker);
-    color: var(--ui-text-dimmed);
+.optimize-segmented--fluid :deep(.app-segmented-option),
+.optimize-segmented--wide :deep(.app-segmented-option) {
+    flex: 1 1 auto;
+    overflow-wrap: break-word;
 }
 
-.optimize-choice-row {
-    display: flex;
-    flex-wrap: wrap;
+.optimize-dpi-input {
+    inline-size: var(--app-crop-dialog-input-width);
+    max-inline-size: 100%;
+}
+
+.optimize-row-caption {
+    margin: 0;
+}
+
+.optimize-quality-control {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    gap: var(--app-space-sm);
+    gap: var(--app-space-9xl);
+    min-inline-size: 0;
+}
+
+.optimize-quality-slider {
+    inline-size: 100%;
 }
 
 .optimize-quality-value {
+    min-inline-size: var(--app-space-16xl);
+    text-align: end;
+    font-size: var(--app-text-size-body-sm);
+    font-weight: var(--app-font-weight-medium);
     font-variant-numeric: tabular-nums;
     color: var(--ui-text);
+}
+
+.optimize-quality-value.is-disabled {
+    color: var(--ui-text-toned);
+}
+
+.optimize-advanced-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-3xl);
+    padding-block-start: var(--app-space-3xs);
+    min-inline-size: 0;
+}
+
+.optimize-progress {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-3xl);
+}
+
+.optimize-progress-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--app-space-9xl);
 }
 
 .optimize-ready {
     display: flex;
     flex-direction: column;
-    gap: var(--app-space-lg);
+    gap: var(--app-space-12xl);
+    min-inline-size: 0;
+}
+
+.optimize-ready-summary {
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-3xl);
 }
 
 .optimize-ready-heading {
     display: flex;
     align-items: center;
     gap: var(--app-space-sm);
-    font-size: var(--app-text-size-body-sm);
-    font-weight: var(--app-font-weight-semibold);
-    color: var(--ui-text);
 }
 
 .optimize-ready-icon {
     width: var(--app-icon-size-sm);
     height: var(--app-icon-size-sm);
+    flex-shrink: 0;
     color: var(--ui-success);
 }
 
@@ -1327,7 +1483,7 @@ function handleSaveCopy() {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--app-space-lg);
+    gap: var(--app-space-3xl);
 }
 
 .optimize-ready-size-values {
@@ -1345,19 +1501,99 @@ function handleSaveCopy() {
 
 .optimize-ready-note {
     margin: 0;
-    font-size: var(--app-text-size-kicker);
-    color: var(--ui-text-muted);
 }
 
 .optimize-compare-bar {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
-    gap: var(--app-space-xs);
+    gap: var(--app-space-sm);
+    min-inline-size: 0;
+}
+
+.optimize-compare-label {
+    font-weight: var(--app-font-weight-medium);
+}
+
+.optimize-compare-strip {
+    display: flex;
+}
+
+.optimize-compare-action {
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    column-gap: var(--app-space-sm);
+    overflow-wrap: break-word;
+}
+
+.optimize-compare-action-label {
+    min-inline-size: 0;
 }
 
 .optimize-preset-result-tag {
-    margin-inline-start: var(--app-space-2xs);
+    font-size: var(--app-text-size-kicker);
+    font-weight: var(--app-font-weight-medium);
     font-variant-numeric: tabular-nums;
     color: var(--ui-text-muted);
+}
+
+.optimize-compare-action.is-current .optimize-preset-result-tag {
+    color: var(--ui-text-toned);
+}
+
+@container (max-width: 24rem) {
+    .optimize-segmented--fluid,
+    .optimize-segmented--wide {
+        flex-direction: column;
+    }
+
+    .optimize-segmented--fluid :deep(.app-segmented-option),
+    .optimize-segmented--wide :deep(.app-segmented-option) {
+        text-align: start;
+    }
+
+    .optimize-segmented--fluid :deep(.app-segmented-option:first-child),
+    .optimize-segmented--wide :deep(.app-segmented-option:first-child) {
+        border-start-end-radius: calc(var(--app-control-radius) - var(--app-hairline-height));
+        border-end-start-radius: 0;
+    }
+
+    .optimize-segmented--fluid :deep(.app-segmented-option:last-child),
+    .optimize-segmented--wide :deep(.app-segmented-option:last-child) {
+        border-start-end-radius: 0;
+        border-end-start-radius: calc(var(--app-control-radius) - var(--app-hairline-height));
+    }
+
+    .optimize-segmented--fluid :deep(.app-segmented-option + .app-segmented-option),
+    .optimize-segmented--wide :deep(.app-segmented-option + .app-segmented-option) {
+        border-inline-start: 0;
+        border-block-start: var(--app-hairline-height) solid var(--app-field-border);
+    }
+}
+
+@container (max-width: 34rem) {
+    .optimize-compare-strip {
+        flex-direction: column;
+    }
+
+    .optimize-compare-action {
+        justify-content: space-between;
+        text-align: start;
+    }
+
+    .optimize-compare-action:first-child {
+        border-start-end-radius: calc(var(--app-control-radius) - var(--app-hairline-height));
+        border-end-start-radius: 0;
+    }
+
+    .optimize-compare-action:last-child {
+        border-start-end-radius: 0;
+        border-end-start-radius: calc(var(--app-control-radius) - var(--app-hairline-height));
+    }
+
+    .optimize-compare-action + .optimize-compare-action {
+        border-inline-start: 0;
+        border-block-start: var(--app-hairline-height) solid var(--app-field-border);
+    }
 }
 </style>

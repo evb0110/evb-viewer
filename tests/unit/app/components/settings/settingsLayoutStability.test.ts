@@ -11,6 +11,7 @@ import { DEFAULT_SETTINGS } from '@contracts/settings';
 import { createAssistantInstance, createAssistantState } from '@tests/helpers/createAgentAssistantStatus';
 import SettingsAgentAddProviderModal from '@app/components/settings/SettingsAgentAddProviderModal.vue';
 import SettingsAgentPanel from '@app/components/settings/SettingsAgentPanel.vue';
+import SettingsGeneralPanel from '@app/components/settings/SettingsGeneralPanel.vue';
 import SettingsUpdatesPanel from '@app/components/settings/SettingsUpdatesPanel.vue';
 import SettingsViewerDefaultsPanel from '@app/components/settings/SettingsViewerDefaultsPanel.vue';
 
@@ -96,6 +97,42 @@ const SelectMenu = defineComponent({
         () =>
             h('button', { class: attrs.class, 'aria-haspopup': 'listbox' }),
 });
+const RadioGroup = defineComponent({
+    inheritAttrs: false,
+    props: {
+        modelValue: String,
+        items: { type: Array, default: () => [] },
+        variant: String,
+        orientation: String,
+        indicator: String,
+    },
+    emits: ['update:modelValue'],
+    setup:
+        (props, { attrs, emit }) =>
+        () =>
+            h(
+                'div',
+                {
+                    ...attrs,
+                    role: 'radiogroup',
+                    'data-variant': props.variant,
+                    'data-orientation': props.orientation,
+                    'data-indicator': props.indicator,
+                },
+                (props.items as Array<{ value: string; label: string }>).map((item) =>
+                    h(
+                        'button',
+                        {
+                            type: 'button',
+                            role: 'radio',
+                            'aria-checked': String(props.modelValue === item.value),
+                            onClick: () => emit('update:modelValue', item.value),
+                        },
+                        item.label,
+                    ),
+                ),
+            ),
+});
 const Passthrough = defineComponent({
     setup:
         (_props, { slots }) =>
@@ -115,6 +152,8 @@ function mount(component: Component, props: Record<string, unknown>) {
     app.component('UFormField', FormField);
     app.component('UModal', Modal);
     app.component('USelectMenu', SelectMenu);
+    app.component('URadioGroup', RadioGroup);
+    app.component('UCheckbox', Passthrough);
     app.component('USwitch', Passthrough);
     app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
     app.component('UProgress', defineComponent({ setup: () => () => h('div', { role: 'progressbar' }) }));
@@ -430,5 +469,99 @@ describe('UI-68 Reset clears stale environment-variable validation errors', () =
         claudeTab!.click();
         await nextTick();
         expect(host.querySelector('.environment-error')?.textContent).toBe('assistant.duplicateEnvironmentName');
+    });
+});
+
+describe('Refined flat Settings layout invariants', () => {
+    it('unifies Theme and UI scale as contiguous table radio groups with all choices interactive', () => {
+        const themes: string[] = [];
+        const scales: string[] = [];
+        const host = mount(SettingsGeneralPanel, {
+            settings: DEFAULT_SETTINGS,
+            localeItems: [{ value: 'en', label: 'English', icon: 'i-circle-flags-gb' }],
+            selectedFlagIcon: 'i-circle-flags-gb',
+            'onUpdate:theme': (value: string) => themes.push(value),
+            'onUpdate:uiScale': (value: string) => scales.push(value),
+        });
+
+        const groups = [...host.querySelectorAll<HTMLElement>('[role="radiogroup"]')];
+        expect(groups).toHaveLength(2);
+        expect(groups.every((group) => group.dataset.variant === 'table')).toBe(true);
+        expect(groups.every((group) => group.dataset.orientation === 'horizontal')).toBe(true);
+        expect(groups.every((group) => group.dataset.indicator === 'hidden')).toBe(true);
+
+        const themeRadios = [...groups[0]!.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+        const scaleRadios = [...groups[1]!.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+        expect(themeRadios).toHaveLength(2);
+        expect(scaleRadios).toHaveLength(5);
+
+        themeRadios[1]!.click();
+        scaleRadios[4]!.click();
+        expect(themes).toEqual(['dark']);
+        expect(scales).toEqual(['large']);
+    });
+
+    it('keeps section titles sentence case and removes card-in-card framing from Settings', () => {
+        const sharedRule = cssRule('app/assets/css/_settings-panel-shared.scss', '.settings-section-title');
+        expect(sharedRule).toContain('text-transform: none;');
+        expect(sharedRule).not.toContain('text-transform: uppercase');
+
+        const modelsLabelRule = cssRule('app/components/settings/SettingsAgentInstanceCard.vue', '.models-group-label');
+        expect(modelsLabelRule).toContain('text-transform: none;');
+        expect(modelsLabelRule).not.toContain('text-transform: uppercase');
+
+        const swatchTrackRule = cssRule('app/components/settings/SettingsViewerDefaultsPanel.vue', '.settings-swatch-track');
+        expect(swatchTrackRule).not.toContain('background:');
+        expect(swatchTrackRule).not.toContain('border-radius:');
+
+        const agentCardRule = cssRule('app/components/settings/SettingsAgentPanel.vue', '.settings-agent-card');
+        expect(agentCardRule).not.toContain('border:');
+        expect(agentCardRule).not.toContain('background:');
+
+        const settingsContentSource = readFileSync('app/components/settings/SettingsContent.vue', 'utf8');
+        expect(settingsContentSource).toContain('class="app-inspector-section settings-band"');
+        expect(settingsContentSource).not.toContain('settings-card');
+    });
+
+    it('keeps SettingsAgentPanel MCP separator outside fieldset legend, aligns card/actions stacking, and avoids negative rail inset', () => {
+        agentApi.onAssistantEvent.mockReturnValue(() => undefined);
+        agentApi.getAssistantInstances.mockResolvedValue({ ok: true, instances: [] });
+        agentApi.getAssistantState.mockResolvedValue(createAssistantState({ instances: [] }));
+
+        const host = mount(SettingsAgentPanel, {
+            assistantPanelEnabled: true,
+            status: null,
+            isBusy: false,
+        });
+        const mcpSeparator = host.querySelector('.settings-agent-mcp-section');
+        expect(mcpSeparator?.tagName).toBe('DIV');
+        expect(mcpSeparator?.querySelector(':scope > fieldset > legend')).toBeTruthy();
+
+        const panelFile = 'app/components/settings/SettingsAgentPanel.vue';
+        const panelSource = readFileSync(panelFile, 'utf8');
+        const mcpSectionRule = cssRule(panelFile, '.settings-agent-mcp-section');
+        expect(mcpSectionRule).toContain('border-block-start:');
+        expect(mcpSectionRule).not.toContain('background:');
+        expect(mcpSectionRule).not.toContain('border-radius:');
+
+        const actionsRule = cssRule(panelFile, '.settings-agent-actions');
+        expect(actionsRule).toContain('flex-wrap: wrap;');
+        expect(actionsRule).not.toContain('flex-shrink: 0;');
+
+        const wideStackStart = panelSource.indexOf('\n@container (max-width: 42rem) {\n');
+        expect(wideStackStart).toBeGreaterThan(-1);
+        const wideStackBlock = panelSource.slice(wideStackStart, panelSource.indexOf('\n}\n', wideStackStart + 1));
+        expect(wideStackBlock).toContain('.settings-agent-card,');
+        expect(wideStackBlock).toContain('flex-direction: column;');
+        expect(wideStackBlock).toContain('.settings-agent-actions,');
+
+        const railMainRule = cssRule(panelFile, '.provider-rail-main');
+        expect(railMainRule).not.toContain('overflow: hidden');
+        expect(railMainRule).toContain('padding-block:');
+        expect(railMainRule).toContain('padding-inline:');
+
+        const railSelectRule = cssRule(panelFile, '.provider-rail-select');
+        expect(railSelectRule).toContain('inset: 0;');
+        expect(railSelectRule).not.toContain('-1');
     });
 });
