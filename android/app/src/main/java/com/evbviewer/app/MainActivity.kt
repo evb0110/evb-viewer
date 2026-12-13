@@ -1,0 +1,147 @@
+package com.evbviewer.app
+
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.Gravity
+import android.view.ViewGroup
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.webkit.WebViewCompat
+import com.evbviewer.app.documents.AndroidSafDocuments
+import com.evbviewer.app.ota.Ota
+import com.getcapacitor.BridgeActivity
+import com.getcapacitor.CapConfig
+import com.getcapacitor.ServerPath
+
+class MainActivity : BridgeActivity() {
+    internal lateinit var documents: AndroidSafDocuments
+        private set
+    private val timer = Handler(Looper.getMainLooper())
+    private var healthy = false
+    private var retired = false
+    private var cameraRequest: PermissionRequest? = null
+    private val camera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val request = cameraRequest ?: return@registerForActivityResult
+        cameraRequest = null
+        if (granted && !retired) request.grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+        else request.deny()
+    }
+    private val timeout = Runnable {
+        if (!retired && !healthy && Ota.failed(this)) {
+            retired = true
+            recreate()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (::documents.isInitialized && savedInstanceState == null) documents.acceptIntent(intent)
+    }
+
+    override fun load() {
+        val major = WebViewCompat.getCurrentWebViewPackage(this)?.versionName
+            ?.substringBefore('.')?.toIntOrNull() ?: 0
+        if (major < BridgeAbi.MIN_WEBVIEW_MAJOR) {
+            setContentView(TextView(this).apply {
+                gravity = Gravity.CENTER
+                setText(R.string.unsupported_webview)
+            })
+            return
+        }
+
+        val slot = try {
+            Ota.boot(this, major)
+        } catch (_: Ota.RecoveryRequired) {
+            Ota.recover(this)
+            return
+        }
+        val cfg = CapConfig.loadDefault(this)
+        check("${cfg.androidScheme}://${cfg.hostname}" == ShellPolicy.ORIGIN)
+        check(cfg.serverUrl.isNullOrEmpty() && cfg.allowNavigation.isNullOrEmpty())
+        // Explicit ServerPath makes Capacitor post the initial loadUrl. Install
+        // interception, permissions and isolation before that first navigation.
+        val server = if (slot == null) ServerPath(ServerPath.PathType.ASSET_PATH, "public")
+            else ServerPath(ServerPath.PathType.BASE_PATH, slot.absolutePath)
+        bridge = bridgeBuilder.setServerPath(server).setConfig(cfg).addPlugin(EvbShell::class.java).create()
+        keepRunning = bridge.shouldKeepRunning()
+        val view = bridge.webView
+        view.settings.apply {
+            setSupportZoom(false)
+            builtInZoomControls = false
+            displayZoomControls = false
+            allowContentAccess = false
+            allowFileAccess = false
+        }
+        view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+        documents = AndroidSafDocuments(this, view)
+        bridge.setWebViewClient(EvbWebViewClient(bridge, major, documents::intercept, ::rendererGone))
+        view.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams,
+            ) = documents.showFileChooser(callback, params)
+
+            override fun onPermissionRequest(request: PermissionRequest) {
+                if (retired || cameraRequest != null || !ShellPolicy.isLocal(request.origin.toString()) ||
+                    !request.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
+                ) {
+                    request.deny()
+                    return
+                }
+                cameraRequest = request
+                camera.launch(Manifest.permission.CAMERA)
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                if (cameraRequest === request) cameraRequest = null
+            }
+        }
+        timer.postDelayed(timeout, 30_000L)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (::documents.isInitialized && !retired) documents.acceptIntent(intent)
+    }
+
+    internal fun markHealthy(): Boolean {
+        if (retired) return false
+        if (!healthy) {
+            Ota.markHealthy(this)
+            healthy = true
+            timer.removeCallbacks(timeout)
+            if (BuildConfig.DEBUG) Log.i("EvbShell", "markBundleHealthy")
+        }
+        return true
+    }
+
+    private fun rendererGone(view: WebView) {
+        timer.removeCallbacks(timeout)
+        if (!retired && !healthy) Ota.failed(this)
+        retired = true
+        (view.parent as? ViewGroup)?.removeView(view)
+        documents.close()
+        bridge.onDestroy()
+        bridge = null
+        view.destroy()
+        // Start a fresh renderer at the same origin/profile. Browser workspace
+        // recovery reopens persisted OPFS checkpoints on its normal cold path.
+        if (!isFinishing && !isDestroyed) recreate()
+    }
+
+    override fun onDestroy() {
+        retired = true
+        timer.removeCallbacks(timeout)
+        cameraRequest = null
+        if (bridge != null && ::documents.isInitialized) documents.close()
+        super.onDestroy()
+    }
+}
