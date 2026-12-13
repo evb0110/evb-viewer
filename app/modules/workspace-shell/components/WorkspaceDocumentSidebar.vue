@@ -153,6 +153,11 @@ function handleDeleteAnnotationComment(comment: IAnnotationCommentSummary) {
 }
 
 async function handleSidebarAnnotationToolChange(tool: Parameters<typeof annotationToolState.handleAnnotationToolChange>[0]) {
+    if (context.isCompactViewport.value && tool !== 'none' && tool !== 'select') {
+        view.showTextReview.value = false;
+        pdfViewer.value?.cancelCropSelection?.();
+        pdfViewer.value?.cancelRegionCapture?.();
+    }
     await annotationToolState.handleAnnotationToolChange(tool);
     if (search.isSidebarOverlay.value && tool !== 'none' && tool !== 'select' && annotationTool.value === tool) {
         view.showSidebar.value = false;

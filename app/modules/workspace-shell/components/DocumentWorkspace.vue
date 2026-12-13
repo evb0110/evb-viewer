@@ -487,6 +487,14 @@ async function handleCaptureAction() {
         handleCaptureRegion();
     }
 }
+async function handleQuickNoteToolbarAction() {
+    if (context.isCompactViewport.value) {
+        const nextTool = context.annotationTool.value === 'note' ? 'select' : 'note';
+        await runPdfEditAction(() => compactMode.pickTool(nextTool));
+        return;
+    }
+    await handleQuickNoteAction();
+}
 // A toolbar action closes the open menus and logs its failure.
 function runToolbarAction(action: () => unknown) {
     if (documentContext.isMoving.value) {
@@ -578,7 +586,7 @@ const readerToolbar: IReaderToolbarBinding = {
         'disable-drag': () => runToolbarAction(workspaceExpose.handleDisableDragMode),
         'capture-region': () => runToolbarAction(handleCaptureAction),
         crop: () => runToolbarAction(handleCropAction),
-        'quick-note': () => runToolbarAction(handleQuickNoteAction),
+        'quick-note': () => runToolbarAction(handleQuickNoteToolbarAction),
         'go-to-page': navigation.handleGoToPage,
     },
 };

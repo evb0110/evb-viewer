@@ -1174,8 +1174,16 @@ it.each([
             await cropOverlay.waitFor();
             await cropOverlay.getByRole('button', { name: 'Cancel' }).click();
             await cropOverlay.waitFor({ state: 'hidden' });
-            await page.getByRole('button', { name: 'Done', exact: true }).click();
+            await page.getByRole('radio', { name: 'Text', exact: true }).click();
+            await page.locator('.review').waitFor();
+            await page.getByRole('button', { name: 'More tools' }).click();
+            await page.getByRole('menuitem', { name: 'Annotate' }).click();
+            await page.getByRole('button', { name: 'Draw', exact: true }).click();
             await page.locator('.review').waitFor({ state: 'hidden' });
+            await reader.waitFor();
+            await page.locator('#compact-bottom-modebar-host').getByRole('button', { name: 'Draw' }).waitFor();
+            await page.getByRole('button', { name: 'Done', exact: true }).click();
+            await page.locator('#compact-bottom-modebar-host .compact-mode-bar').waitFor({ state: 'hidden' });
         }
     } finally {
         await context.close();

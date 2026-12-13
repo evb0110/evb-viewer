@@ -53,7 +53,10 @@ it('selects the highest-priority surface and cancels conflicting creation modes'
     expect(mode.activeMode.value).toBe('crop');
     await mode.pickTool('highlight');
     expect(crop.value).toBe(false);
+    expect(review.value).toBe(false);
     expect(tool.value).toBe('highlight');
+    expect(mode.activeMode.value).toBe('annotation');
+    review.value = true;
     expect(mode.activeMode.value).toBe('text-review');
     await mode.exitCurrentMode();
     expect(mode.activeMode.value).toBe('annotation');

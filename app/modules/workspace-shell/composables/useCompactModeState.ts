@@ -85,6 +85,9 @@ export function useCompactModeState(owners: ICompactModeOwners) {
         if (owners.isLocked()) {
             return;
         }
+        if (owners.isCompact() && tool !== 'none' && tool !== 'select') {
+            owners.exitReview();
+        }
         owners.cancelCrop();
         owners.cancelCapture();
         if ((await owners.changeTool(tool)) !== false) {
