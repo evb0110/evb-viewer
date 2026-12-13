@@ -109,6 +109,7 @@ export const scanCleanupRun = shallowReactive({
     ownerDocumentRef: null as string | null,
     ownerDocumentRevision: null as string | null,
     ownerId: null as string | null,
+    pendingDocumentRef: null as string | null,
 });
 
 export const isScanCleanupRunning = computed(
@@ -117,13 +118,22 @@ export const isScanCleanupRunning = computed(
         Boolean(scanCleanupRun.activeJobId && scanCleanupRun.jobState && isLiveScanCleanupJobState(scanCleanupRun.jobState)),
 );
 
+/** Whether the window's active or starting cleanup run belongs to `documentRef`. */
+export function isScanCleanupRunningForDocument(documentRef: string | null | undefined) {
+    return (
+        Boolean(documentRef) &&
+        isScanCleanupRunning.value &&
+        (scanCleanupRun.pendingDocumentRef ?? scanCleanupRun.ownerDocumentRef) === documentRef
+    );
+}
+
 /**
  * The scan cleanup trigger of one document's toolbar or menu. The window holds
  * one run; a document shows it only when it owns it, never another
  * document's run as its own activity.
  */
 export function describeScanCleanupTrigger(documentRef: string | null, totalPages: number, t: TTranslateFn) {
-    const running = Boolean(documentRef) && isScanCleanupRunning.value && scanCleanupRun.ownerDocumentRef === documentRef;
+    const running = isScanCleanupRunningForDocument(documentRef);
     if (!documentRef) {
         return {
             running,
@@ -478,6 +488,7 @@ function isTerminalScanCleanupJobState(state: TScanCleanupJobState | null) {
 
 function clearRunGuard() {
     scanCleanupRun.inFlight = false;
+    scanCleanupRun.pendingDocumentRef = null;
     pendingStart = null;
     startRequestPromise = null;
     activeStartResult = null;
@@ -840,6 +851,7 @@ function acceptScanCleanupJobState(state: TScanCleanupJobState | IScanCleanupJob
         scanCleanupRun.ownerDocumentRef = pendingStart.sourcePdfPath;
         scanCleanupRun.ownerId = pendingStart.ownerId;
         scanCleanupRun.ownerDocumentRevision = pendingStart.documentRevision;
+        scanCleanupRun.pendingDocumentRef = null;
         persistActiveJob(state.jobId, pendingStart.sourcePdfPath);
     }
     // Replies, streamed events and reconciliation reach this acceptor in any
@@ -918,6 +930,7 @@ async function startScanCleanupRequest(
     scanCleanupRun.ownerDocumentRef = request.sourcePdfPath;
     scanCleanupRun.ownerId = request.ownerId;
     scanCleanupRun.ownerDocumentRevision = request.documentRevision;
+    scanCleanupRun.pendingDocumentRef = null;
     pendingStart = null;
     persistActiveJob(result.jobId, request.sourcePdfPath);
     const owner = {
@@ -1019,6 +1032,7 @@ export function startScanCleanup(request: IScanCleanupStartRequest): Promise<TSc
     }
     scanCleanupRun.lastError = null;
     scanCleanupRun.inFlight = true;
+    scanCleanupRun.pendingDocumentRef = request.sourcePdfPath;
     pendingStart = {
         ownerId: request.ownerId,
         documentRevision: request.documentRevision,

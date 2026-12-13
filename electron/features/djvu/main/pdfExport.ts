@@ -622,6 +622,7 @@ function startDjvuJob(
         operation: {
             kind: 'abortable-work',
             workingCopyPath: options.workingCopyPath,
+            keepsAppAwake: true,
         },
         initialProgress: options.initialProgress,
         duplicate: options.durable ? 'join' : 'reject',

@@ -15,10 +15,12 @@
             :current-page="view.currentPage.value"
             :total-pages="totalPages"
             :session-state="scanCleanup.scanCleanupSessionState.value"
+            :active="isShown"
             :toolbar-active="isActive"
             :can-teleport-toolbar="canTeleportToolbar"
             @done="scanCleanup.closeScanCleanup"
             @ready="scanCleanup.workspaceMounted.value = true"
+            @update:busy="setMountHold"
             @update:session-state="scanCleanup.updateScanCleanupSessionState"
         />
     </div>
@@ -45,7 +47,25 @@ defineProps<{ canTeleportToolbar: boolean }>();
 
 const { controller, file, metadata, pdfDocumentSessionSlot } = useDocumentContext();
 provide(workspaceCommandSinkKey, metadata.workspaceCommandSink);
-const { scanCleanup, scanCleanupSourceSha256, view, isActive } = useDocumentViewContext();
+const { documentView, scanCleanup, scanCleanupSourceSha256, view, isActive, isShown } = useDocumentViewContext();
+let releaseMountHold: (() => void) | null = null;
+function setMountHold(busy: boolean) {
+    if (busy) {
+        releaseMountHold ??= documentView.holdMounted('scan-cleanup');
+        return;
+    }
+    releaseMountHold?.();
+    releaseMountHold = null;
+}
+watch(
+    () => scanCleanup.surfaceMode.value === 'scan-cleanup',
+    (inScanCleanup) => {
+        if (!inScanCleanup) {
+            setMountHold(false);
+        }
+    },
+);
+onScopeDispose(() => setMountHold(false));
 const pdfPageBorrow: IScanCleanupPdfPageBorrow = {
     borrowPage(sourcePath, documentRevision, pageNumber, signal) {
         const session = pdfDocumentSessionSlot.session.value;

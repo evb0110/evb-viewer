@@ -9,6 +9,7 @@ import {
     cancelUserCancellableMainOperations,
     drainCriticalMainOperations,
     isMainOperationUserCanceled,
+    observeKeepAppAwakeCount,
     registerMainOperation,
     runWithMainOperationCancellationSignal,
     resetMainOperationLifecycleForTests,
@@ -372,5 +373,30 @@ describe('mainOperationLifecycle', () => {
             expect((op.signal.reason as Error).message).toBe(expectedMessage);
             expect(isMainOperationUserCanceled(op.signal)).toBe(expectedUserCancel);
         }
+    });
+
+    it('tracks keep-app-awake count only for critical writes and opted-in work', () => {
+        const counts: number[] = [];
+        const stop = observeKeepAppAwakeCount((count) => counts.push(count));
+        expect(counts).toEqual([0]);
+
+        const passiveWork = registerMainOperation({ kind: 'abortable-work' });
+        const resourceCleanup = registerMainOperation({ kind: 'resource-cleanup' });
+        expect(counts).toEqual([0]);
+
+        const bgJob = registerMainOperation({ kind: 'abortable-work', keepsAppAwake: true });
+        const criticalWrite = registerMainOperation({ kind: 'critical-write' });
+        expect(counts).toEqual([0, 1, 2]);
+
+        bgJob.complete();
+        bgJob.complete();
+        expect(counts).toEqual([0, 1, 2, 1]);
+
+        passiveWork.complete();
+        resourceCleanup.complete();
+        criticalWrite.complete();
+        expect(counts).toEqual([0, 1, 2, 1, 0]);
+
+        stop();
     });
 });

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, powerMonitor } from 'electron';
+import { app, BrowserWindow, powerMonitor, powerSaveBlocker } from 'electron';
 import { parseDocumentRef } from '@contracts/documentRef';
 import { initializeUsagePing, shutdownUsagePing } from '@electron/features/usage/public';
 import { UPDATES_PLATFORM_FEATURE } from '@contracts/updatesPlatformFeature';
@@ -59,6 +59,7 @@ import {
     beginMainOperationShutdown,
     cancelAllMainOperations,
     drainCriticalMainOperations,
+    observeKeepAppAwakeCount,
 } from '@electron/operation-lifecycle/mainOperationLifecycle';
 import type { IMainOperationSnapshot } from '@electron/operation-lifecycle/mainOperationLifecycle';
 import { getAppTempDir, initializeAppTempNamespace } from '@electron/utils/appTempDir';
@@ -98,6 +99,28 @@ const logger = createLogger('main');
 let shutdownCoordinator: ReturnType<typeof createShutdownCoordinator> | null = null;
 let featureRegistrationRuntime: ReturnType<typeof registerIpcHandlers> | null = null;
 let pendingSafeModeRelaunchArgs = null as string[] | null;
+let activePowerSaveBlockerId: number | null = null;
+
+function releaseAppSuspensionBlocker() {
+    if (activePowerSaveBlockerId === null) {
+        return;
+    }
+    const id = activePowerSaveBlockerId;
+    activePowerSaveBlockerId = null;
+    if (powerSaveBlocker.isStarted(id)) {
+        powerSaveBlocker.stop(id);
+    }
+}
+
+observeKeepAppAwakeCount((activeCount) => {
+    if (activeCount > 0 && !isShutdownActive()) {
+        if (activePowerSaveBlockerId === null) {
+            activePowerSaveBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+        }
+        return;
+    }
+    releaseAppSuspensionBlocker();
+});
 let pendingFatalFailure: {
     reason: string;
     receipt: IFailureReceipt;
@@ -473,6 +496,7 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
                 label: 'main-operation-shutdown',
                 run: () => {
                     beginMainOperationShutdown('Main process is shutting down');
+                    releaseAppSuspensionBlocker();
                 },
             },
             {

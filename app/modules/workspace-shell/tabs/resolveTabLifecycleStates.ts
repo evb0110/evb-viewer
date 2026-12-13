@@ -15,6 +15,8 @@ export function resolveTabLifecycleStates(options: {
     startBusyTabIds?: ReadonlySet<string>;
     /** Tabs with an active assistant turn stay mounted so background document tools work without switching focus. */
     assistantBusyTabIds?: ReadonlySet<string>;
+    /** Tabs whose mounted view holds live background work (such as Scan Cleanup detection) stay mounted. */
+    viewHeldTabIds?: ReadonlySet<string>;
     documentTabIds: ReadonlySet<string>;
     panes: IEditorPaneState[];
     /** Tabs staged behind their pane's shown tab are laid out and painting, as shown tabs are. */
@@ -52,7 +54,8 @@ export function resolveTabLifecycleStates(options: {
         const isOpenProtected = options.openingTabIds?.has(tab.id) === true;
         const isStartProtected = options.startBusyTabIds?.has(tab.id) === true;
         const isAssistantProtected = options.assistantBusyTabIds?.has(tab.id) === true;
-        const isProtected = isSaveProtected || isOpenProtected || isStartProtected || isAssistantProtected;
+        const isViewHeldProtected = options.viewHeldTabIds?.has(tab.id) === true;
+        const isProtected = isSaveProtected || isOpenProtected || isStartProtected || isAssistantProtected || isViewHeldProtected;
         const isWarm = !isHot && ((tabId !== null && warmTabIds.has(tabId)) || isProtected);
         const temperature: TTabTemperature = isHot ? 'hot' : isWarm ? 'warm' : 'cold';
 

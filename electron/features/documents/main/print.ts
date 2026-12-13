@@ -178,6 +178,7 @@ function getPdfPrintAborterKey(senderId: number | undefined, requestId: string) 
 function registerPdfPrintOperation(context: IDocumentsSenderIdContext, requestId: string | undefined, cancel?: (reason: string) => void) {
     const mainOperation = registerMainOperation({
         kind: 'abortable-work',
+        keepsAppAwake: true,
         ...(context.senderId === undefined ? {} : { ownerWebContentsId: context.senderId }),
         cancel,
     });

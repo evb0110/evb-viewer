@@ -259,7 +259,12 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
     const i18n = useTypedI18n();
     const { t } = i18n;
     const starting = ref(false);
-    const autoPending = ref(Boolean(options.active() && options.sourcePath.value && options.documentSettingsReady.value));
+    // Once a document's cleanup workspace has been shown (or a detection has
+    // started for it), automatic detection may start or restart even while the
+    // tab is hidden in the background. Unvisited warm/restored tabs still wait
+    // until shown so they do not all analyze on launch.
+    let engaged = Boolean(options.active() && options.sourcePath.value);
+    const autoPending = ref(Boolean(engaged && options.documentSettingsReady.value));
     // The job this session follows. Its id, canvas plan and completeness are
     // read from it; nothing else holds a copy. It belongs to the current
     // source, revision and lifecycle key: an identity change detaches it.
@@ -1014,6 +1019,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         if (!options.sourcePath.value || !canStartDetection.value) {
             return;
         }
+        engaged = true;
         const capability = getScanCleanupCapability();
         if (!capability) {
             return;
@@ -1247,28 +1253,19 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         }
     }
 
-    async function settleCurrentDetection(cancelCurrent: boolean) {
+    async function settleCurrentDetection() {
         // Reactive so the wait for `starting` also ends when this wait is
-        // finished from outside (unmount, timeout).
+        // finished from outside (unmount).
         const settled = ref(false);
         let targetJobId: TJobId | null = null;
         let terminalWaiter: (() => void) | null = null;
         await new Promise<void>((resolve, reject) => {
-            const timeout = cancelCurrent
-                ? setTimeout(() => {
-                      finish(new Error(t('scanCleanup.detectAll.cancelTimeout')));
-                  }, DETECTION_CANCELLATION_TIMEOUT_MS)
-                : null;
-
             function finish(caught?: unknown) {
                 if (settled.value) {
                     return;
                 }
                 settled.value = true;
                 detectionWaitResolvers.delete(finish);
-                if (timeout !== null) {
-                    clearTimeout(timeout);
-                }
                 if (targetJobId && terminalWaiter) {
                     const waiters = terminalWaiters.get(targetJobId);
                     waiters?.delete(terminalWaiter);
@@ -1307,15 +1304,6 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
                 const waiters = terminalWaiters.get(targetJobId) ?? new Set<() => void>();
                 waiters.add(terminalWaiter);
                 terminalWaiters.set(targetJobId, waiters);
-                if (cancelCurrent && !cancelRequested.value) {
-                    await capability.cancelDetection(targetJobId, {
-                        ownerId: options.ownerId,
-                        documentRevision: targetJobRevision,
-                    });
-                    if (settled.value) {
-                        return;
-                    }
-                }
                 const latest = await capability.getDetectionJobState(targetJobId, {
                     ownerId: options.ownerId,
                     documentRevision: targetJobRevision,
@@ -1325,22 +1313,13 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
                 }
                 if (!latest) {
                     // A subscribed job can briefly be absent from a direct
-                    // reconciliation read while its start is publishing. A
-                    // run waiting for evidence must keep its event waiter in
-                    // place; cancellation, conversely, may treat absence as
-                    // terminal because there is no remaining work to stop.
-                    if (cancelCurrent) {
-                        finish();
-                    }
+                    // reconciliation read while its start is publishing; keep
+                    // the event waiter in place.
                     return;
                 }
                 applyState(latest);
             })().catch(finish);
         });
-    }
-
-    async function cancelAndWaitForTerminal() {
-        await settleCurrentDetection(true);
     }
 
     async function waitForTerminal() {
@@ -1398,7 +1377,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
                     continue;
                 }
             }
-            await settleCurrentDetection(false);
+            await settleCurrentDetection();
             if (!belongsToWaitedDocument() || Boolean(terminalStatus.value)) {
                 return;
             }
@@ -1451,9 +1430,12 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
 
     async function maybeAutoDetect() {
         const key = options.lifecycleDocumentKey.value;
+        if (options.active() && options.sourcePath.value) {
+            engaged = true;
+        }
         if (
             lifecycle.isDisposed() ||
-            !options.active() ||
+            !(options.active() || engaged) ||
             !options.sourcePath.value ||
             !canStart.value ||
             terminalStatus.value === 'completed' ||
@@ -1511,6 +1493,11 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
                 documentRevision,
             });
             if (!promoted) {
+                const sameSourceRevision =
+                    sourcePath !== null && sourcePath === previousSourcePath && documentRevision === previousDocumentRevision;
+                if (!sameSourceRevision) {
+                    engaged = Boolean(options.active() && sourcePath);
+                }
                 detachDetectionJob(previousDocumentRevision);
                 // The workspace can stay mounted while its document is closed,
                 // and closing can clear the path before the legacy key. A panel
@@ -1525,7 +1512,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
                 }
             }
             if (!promoted || jobState.value === null) {
-                autoPending.value = Boolean(options.active() && sourcePath && options.documentSettingsReady.value);
+                autoPending.value = Boolean((options.active() || engaged) && sourcePath && options.documentSettingsReady.value);
                 scheduleAutoDetect();
             }
         },
@@ -1577,19 +1564,24 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         [
             options.active,
             options.documentSettingsReady,
+            options.isRunning,
             () => options.settings.outputMode === 'auto' && options.settings.preserveOriginalQuality !== true,
         ],
-        ([active, settingsReady, automaticMode], [wasActive, wasSettingsReady, wasAutomaticMode]) => {
+        ([active, settingsReady, running, automaticMode], [wasActive, wasSettingsReady, wasRunning, wasAutomaticMode]) => {
             const becameActive = active && !wasActive;
             const settingsBecameReady = settingsReady && !wasSettingsReady;
+            const runEnded = !running && wasRunning;
             const enteredAutomaticMode = automaticMode && !wasAutomaticMode;
+            if (active && options.sourcePath.value) {
+                engaged = true;
+            }
             if (enteredAutomaticMode) {
                 const key = options.lifecycleDocumentKey.value;
                 if (key !== null) {
                     autoDetectionCanceledDocuments.delete(key);
                 }
             }
-            if (becameActive || settingsBecameReady || enteredAutomaticMode) {
+            if (becameActive || settingsBecameReady || runEnded || enteredAutomaticMode) {
                 scheduleAutoDetect();
             }
         },
@@ -1794,7 +1786,6 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         blankPageCount,
         canDetectAll,
         cancel,
-        cancelAndWaitForTerminal,
         cancelRequested,
         confidenceByPage,
         detectAllPages,

@@ -114,4 +114,49 @@ describe('scan cleanup source SHA-256 bridge', () => {
         app.unmount();
         host.remove();
     });
+
+    it('accepts an in-flight hash for the same document and revision even if enabled flips false mid-read', async () => {
+        let resolveHandle!: (handle: unknown) => void;
+        files.createManagedTempFileHandle.mockReturnValueOnce(
+            new Promise((resolve) => {
+                resolveHandle = resolve;
+            }),
+        );
+        const enabled = ref(true);
+        const sha256 = ref<string | null>(null);
+        let sourceSha256: ReturnType<typeof useScanCleanupSourceSha256> | null = null;
+        const host = document.createElement('div');
+        const app = createApp(
+            defineComponent({
+                setup() {
+                    sourceSha256 = useScanCleanupSourceSha256({
+                        enabled,
+                        sourcePath: ref(requireDocumentRef('/working/book.pdf')),
+                        documentRevision: ref('revision-1'),
+                        sha256,
+                    });
+                    return () => h('div');
+                },
+            }),
+        );
+        app.mount(host);
+
+        await vi.waitFor(() => expect(sourceSha256?.identity.state.value).toBe('pending'));
+        enabled.value = false;
+        await Promise.resolve();
+
+        resolveHandle({
+            path: '/working/book.pdf',
+            size: 1,
+            sha256: 'B'.repeat(64),
+            leaseId: 'scan-cleanup-hash-lease',
+            revision: null,
+        });
+        await vi.waitFor(() => expect(sourceSha256?.identity.state.value).toBe('ready'));
+        expect(sha256.value).toBe('b'.repeat(64));
+        expect(files.releaseManagedTempFileHandle).toHaveBeenCalledWith('scan-cleanup-hash-lease');
+
+        app.unmount();
+        host.remove();
+    });
 });

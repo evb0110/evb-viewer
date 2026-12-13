@@ -31,6 +31,10 @@ export interface IWorkspaceDocumentView {
     readonly readingAnchor: Readonly<ShallowRef<IPdfSemanticAnchor | null>>;
     readonly navigationHistory: ShallowRef<IViewNavigationHistoryState>;
     readonly mountedWorkspace: Readonly<ShallowRef<IWorkspaceExpose | null>>;
+    /** Whether a mounted surface in this view holds it against cold-tab eviction. */
+    readonly isMountHeld: Readonly<Ref<boolean>>;
+    /** Acquires a mount hold until the returned disposer runs (or the view retires). */
+    holdMounted(reason?: string): () => void;
     /** Sets the toolbar an unmounted view shows: a checkpoint's or a remapped page's. */
     publishToolbarSnapshot(snapshot: IWorkspaceToolbarSnapshot): void;
     applyViewState(state: ITabViewSessionState, anchor?: IPdfSemanticAnchor | null): void;
@@ -85,9 +89,31 @@ export function createWorkspaceDocumentView(
     const viewState = shallowRef(options.seed?.viewState ?? createTabViewSessionState(toolbarSnapshot.value));
     const readingAnchor = shallowRef<IPdfSemanticAnchor | null>(options.seed?.readingAnchor ?? null);
     const navigationHistory = shallowRef<IViewNavigationHistoryState>(createEmptyViewNavigationHistoryState());
+    const mountHolds = shallowRef<ReadonlySet<symbol>>(new Set());
+    const isMountHeld = computed(() => mountHolds.value.size > 0);
     const mountWaiters = new Set<(workspace: IWorkspaceExpose | null) => void>();
     let retired = false;
     let restored = false;
+
+    function holdMounted(reason = 'view-work') {
+        if (retired) {
+            return () => undefined;
+        }
+        const token = Symbol(reason);
+        const next = new Set(mountHolds.value);
+        next.add(token);
+        mountHolds.value = next;
+        let released = false;
+        return () => {
+            if (released || !mountHolds.value.has(token)) {
+                return;
+            }
+            released = true;
+            const remaining = new Set(mountHolds.value);
+            remaining.delete(token);
+            mountHolds.value = remaining;
+        };
+    }
 
     function captureReadingAnchor() {
         if (mountedWorkspace.value) {
@@ -124,6 +150,8 @@ export function createWorkspaceDocumentView(
         navigationHistory,
         captureReadingAnchor,
         mountedWorkspace,
+        isMountHeld,
+        holdMounted,
         publishToolbarSnapshot,
         applyViewState,
         restoreView(seed) {
@@ -165,6 +193,7 @@ export function createWorkspaceDocumentView(
         settleMountWaiters,
         retire() {
             retired = true;
+            mountHolds.value = new Set();
             readingAnchor.value = null;
             navigationHistory.value = createEmptyViewNavigationHistoryState();
             mountedWorkspace.value = null;

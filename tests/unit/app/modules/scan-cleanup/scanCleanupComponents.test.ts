@@ -235,6 +235,7 @@ vi.mock('@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession', 
                 runLabel: session.runLabel ?? ref('Clean up'),
                 runDisabledReason: session.runDisabledReason ?? ref(''),
                 run: session.run,
+                starting: session.starting ?? computed(() => false),
                 waitingForDetection: session.waitingForDetection ?? computed(() => false),
             },
             // The real activity model over the mocked jobs, so these tests see the

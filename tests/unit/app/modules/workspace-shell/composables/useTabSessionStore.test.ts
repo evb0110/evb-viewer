@@ -122,6 +122,24 @@ describe('tab session memory policy', () => {
         expect(resolve(new Set())).toMatchObject({ temperature: 'cold', shouldMountHost: false });
     });
 
+    it('keeps an inactive tab mounted under aggressive policy while a view hold is active', () => {
+        const resolve = (viewHeldTabIds: ReadonlySet<string>) =>
+            resolveTabLifecycleStates({
+                tabs: [tab('cleanup'), tab('reader')],
+                dirtyTabIds: new Set(),
+                viewHeldTabIds,
+                documentTabIds: new Set(['cleanup', 'reader']),
+                panes: [pane('pane-1', 'reader', ['cleanup', 'reader'])],
+                activationOrder: ['reader', 'cleanup'],
+                policy: 'aggressive',
+                tier: 'low',
+                targetWarmViewers: 0,
+            }).find((state) => state.tabId === 'cleanup');
+
+        expect(resolve(new Set(['cleanup']))).toMatchObject({ temperature: 'warm', shouldMountHost: true });
+        expect(resolve(new Set())).toMatchObject({ temperature: 'cold', shouldMountHost: false });
+    });
+
     it('retains the document host under aggressive policy while live jobs or pending Optimize results exist, while evicting viewer presentation', () => {
         const states = resolveTabLifecycleStates({
             tabs: [tab('bg'), tab('active')],

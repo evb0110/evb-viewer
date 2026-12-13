@@ -287,6 +287,7 @@ export async function handleOcrCreateSearchablePdfAsync(
                 kind: 'abortable-work',
                 // The document, not the file it reads, so closing the document stops the job.
                 workingCopyPath: documentRevision.documentRef,
+                keepsAppAwake: true,
             },
             ownerLifecycle: {
                 destroyed: 'detach',

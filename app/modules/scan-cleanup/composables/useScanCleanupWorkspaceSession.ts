@@ -11,7 +11,7 @@ import type {
 import { getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { selectScanCleanupPrincipalSizeEntry } from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
-import { isScanCleanupRunning } from '@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator';
+import { isScanCleanupRunningForDocument } from '@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator';
 import { isScanCleanupLifecycleIdentityPromotion } from '@app/modules/scan-cleanup/runtime/scanCleanupDetectionSessionCache';
 import { useScanCleanupSelection } from '@app/modules/scan-cleanup/composables/useScanCleanupSelection';
 import { useScanCleanupDocumentSettings } from '@app/modules/scan-cleanup/composables/useScanCleanupDocumentSettings';
@@ -123,11 +123,12 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
         { immediate: true },
     );
     const documentSettingsReady = computed(() => settings.documentSettingsReady.value);
+    const isDocumentRunRunning = computed(() => isScanCleanupRunningForDocument(sourcePath.value));
     const detection = useScanCleanupDetectionSession({
         active: options.active,
         documentRevision,
         documentSettingsReady,
-        isRunning: isScanCleanupRunning,
+        isRunning: isDocumentRunRunning,
         lifecycleDocumentKey,
         ownerId,
         settings: settings.values,
@@ -222,33 +223,10 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
             }
         },
     );
-    // Preview has its own immediate activity watcher. Detection is a main-side
-    // job, so ordinarily cancel it and wait for its terminal snapshot when the
-    // tab becomes inactive. Once Clean Up owns that pass, however, detection is
-    // part of the user's engaged run: keep it alive across tab switches so the
-    // run can start instead of misreporting its deliberate cancellation as
-    // missing evidence. If an ordinary hidden tab returns while cancellation
-    // is crossing the bridge, resume only after that old job has settled.
-    let deactivationGeneration = 0;
-    let disposed = false;
-    onScopeDispose(() => {
-        disposed = true;
-        deactivationGeneration += 1;
-    });
-    watch(options.active, (active) => {
-        if (active || run.waitingForDetection.value) {
-            return;
-        }
-        const generation = ++deactivationGeneration;
-        void detection
-            .cancelAndWaitForTerminal()
-            .catch(() => undefined)
-            .then(() => {
-                if (!disposed && generation === deactivationGeneration && options.active()) {
-                    void detection.maybeAutoDetect();
-                }
-            });
-    });
+    // Preview has its own immediate activity watcher (cancel(false) on hide).
+    // Detection stays alive in the background across tab switches so progress
+    // is never lost; explicit unmount (Back/Done or close) and source changes
+    // still cancel it in `useScanCleanupDetectionSession`.
 
     // What causes the matched page size. The completed detection job and the
     // current base preview each report it for the inputs they planned; a

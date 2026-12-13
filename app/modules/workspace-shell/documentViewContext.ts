@@ -691,6 +691,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         preserveInitialStateForFirstSource,
         openSurface,
         isActive,
+        isShown: deps.isShown,
         whenLayoutPlaced,
         runDocumentOpen: deps.runDocumentOpen,
         emitOpenInNewTab: deps.emitOpenInNewTab,

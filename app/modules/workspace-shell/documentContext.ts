@@ -142,11 +142,11 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         const leaseKind = controller.operationLease.activeKind.value;
         return ocr.isActive.value || file.conversionState.value.isConverting || (leaseKind !== null && LONG_LEASE_KINDS.has(leaseKind));
     });
-    // Scan Cleanup's source hash, acquired while a view shows it and kept until the revision changes.
+    // Scan Cleanup's source hash, acquired while any mounted view is in Scan Cleanup and kept until the revision changes.
     const scanCleanupSource = useScanCleanupSourceSha256({
         enabled: computed(() =>
             [...views.viewPorts.value.values()].some(
-                (port) => port.isActive.value && controller.getView(port.tabId)?.viewState.value.surfaceMode === 'scan-cleanup',
+                (port) => controller.getView(port.tabId)?.viewState.value.surfaceMode === 'scan-cleanup',
             ),
         ),
         sourcePath: file.workingCopyPath,

@@ -137,7 +137,8 @@ const visibleTabs = computed<TTabView[]>(() =>
                 zenActiveTabId !== tab.id &&
                 stagedTabId.value !== tab.id &&
                 !startBusyTabIds?.has(tab.id) &&
-                !assistantBusyTabIds?.has(tab.id))
+                !assistantBusyTabIds?.has(tab.id) &&
+                session.getView?.(tab.id)?.isMountHeld.value !== true)
         ) {
             return [];
         }
@@ -146,10 +147,11 @@ const visibleTabs = computed<TTabView[]>(() =>
                 ...describeTabDocument(session.snapshot.value),
                 id: tab.id,
                 // Linked views share the document, so each of its tabs shows its jobs.
-                // A tab also shows busy while its own assistant turn is running.
+                // A tab also shows busy while its own assistant turn or mounted view work is running.
                 isBusy:
                     hasRunningDocumentActivity(documentContexts.get(session)?.documentActivity.value ?? []) ||
-                    assistantBusyTabIds?.has(tab.id) === true,
+                    assistantBusyTabIds?.has(tab.id) === true ||
+                    session.getView?.(tab.id)?.isMountHeld.value === true,
             },
         ];
     }),
