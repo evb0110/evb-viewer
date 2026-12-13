@@ -5,6 +5,7 @@
 set -euo pipefail
 umask 077
 root="$PWD"
+source_commit="$(git rev-parse HEAD)"
 : "${ANDROID_SERIAL:?Set ANDROID_SERIAL to a disposable EvbOta AVD}"
 : "${ANDROID_HOME:?Set ANDROID_HOME to the local build SDK}"
 adb="$ANDROID_HOME/platform-tools/adb"
@@ -70,7 +71,7 @@ cp "$assets/public/index.html" "$work/index.html"
 echo '<!-- local OTA N+1 -->' >> "$assets/public/index.html"
 build 0.1.611 106110
 cp "$apk" "$work/feed/EVB-Viewer-0.1.611-android-arm64.apk"
-node --input-type=module - "$work" "$assets" "$(git rev-parse HEAD)" <<'NODE'
+node --input-type=module - "$work" "$assets" "$source_commit" <<'NODE'
 import { createAndroidReleaseArtifacts } from './scripts/release/androidReleaseArtifacts.mjs';
 const [work,assets,commitSha] = process.argv.slice(2);
 await createAndroidReleaseArtifacts({
@@ -84,7 +85,7 @@ NODE
 cp "$work/feed/"*.{apk,json,json.sig,zip} "$work/android/app/src/androidTest/assets/"
 cp "$work/index.html" "$assets/public/index.html"
 build 0.1.610 106100 :app:assembleReleaseAndroidTest
-echo "QA APK SHA-256 (106100 followed by 106110)"
+echo "QA source $source_commit; APK SHA-256 (106100 followed by 106110)"
 openssl dgst -sha256 "$apk" "$work/feed/EVB-Viewer-0.1.611-android-arm64.apk"
 "$adb" install "$apk"
 "$adb" install "$work/android/app/build/outputs/apk/androidTest/release/app-release-androidTest.apk"
