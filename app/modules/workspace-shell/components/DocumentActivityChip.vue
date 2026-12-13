@@ -233,7 +233,7 @@ watch(
 );
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 .document-activity-chip {
     @include app.compact-browser {
         inset-block-end: calc(var(--app-activity-chip-gutter) + var(--app-bottom-lane-inset));
