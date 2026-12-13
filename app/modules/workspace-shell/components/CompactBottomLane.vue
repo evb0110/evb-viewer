@@ -47,7 +47,8 @@ onScopeDispose(() => style?.removeProperty(inset));
     @include app.compact-browser {
         position: absolute;
         z-index: var(--app-z-floating-chrome);
-        inset-inline: 0;
+        left: env(safe-area-inset-left, 0);
+        right: env(safe-area-inset-right, 0);
         inset-block-end: 0;
         display: flex;
         flex-direction: column;

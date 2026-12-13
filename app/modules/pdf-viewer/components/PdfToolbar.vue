@@ -765,8 +765,11 @@ $toolbar-nav-history-collapse-widths: (
     'desktop-assistant': 85.75rem,
 );
 
-@each $layout, $width in $toolbar-nav-history-collapse-widths {
-    @container (#{list.nth(map.get($toolbar-collapse-thresholds, $layout), 1)} < width <= #{$width}) {
+@mixin toolbar-collapse($layout, $scale: 1) {
+    $widths: map.get($toolbar-collapse-thresholds, $layout);
+    $width: map.get($toolbar-nav-history-collapse-widths, $layout) * $scale;
+
+    @container (#{list.nth($widths, 1) * $scale} < width <= #{$width}) {
         .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-center {
             --pdf-toolbar-page-field-width: 5.75rem;
             --pdf-toolbar-zoom-display-width: 5.25rem;
@@ -782,11 +785,9 @@ $toolbar-nav-history-collapse-widths: (
             display: none;
         }
     }
-}
 
-@each $layout, $widths in $toolbar-collapse-thresholds {
     @for $tier from 1 through 8 {
-        @container (width <= #{list.nth($widths, $tier)}) {
+        @container (width <= #{list.nth($widths, $tier) * $scale}) {
             .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-collapse-probe {
                 --toolbar-collapse-tier: #{$tier};
             }
@@ -825,5 +826,15 @@ $toolbar-nav-history-collapse-widths: (
             }
         }
     }
+}
+
+@each $layout in map.keys($toolbar-collapse-thresholds) {
+    @include toolbar-collapse($layout);
+}
+
+/* 44 px targets replace 36 px controls. Keep collapsed commands in More
+   tools using the same probe and tier definitions as the fine-pointer UI. */
+@media (pointer: coarse) and (width > 640px) and (height > 500px) {
+    @include toolbar-collapse('browser', calc(44 / 36));
 }
 </style>

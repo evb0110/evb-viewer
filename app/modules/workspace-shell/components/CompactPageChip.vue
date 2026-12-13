@@ -83,6 +83,7 @@
 </template>
 
 <script setup lang="ts">
+import { useBackDismissal } from '@app/modules/workspace-shell/composables/androidBackStack';
 import type { IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
 import { findPageByPageLabelInput, isImplicitDefaultPageLabels, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
 import { getPdfPageDropdownDisplayState, stepPdfPageDropdownCommand } from '@app/modules/pdf-viewer/public';
@@ -99,6 +100,9 @@ const {
 const emit = defineEmits<{ jump: [page: number]; 'fit-width': []; 'update:jump-open': [open: boolean] }>();
 const { t } = useTypedI18n();
 const jumpOpen = ref(false);
+useBackDismissal(jumpOpen, () => {
+    jumpOpen.value = false;
+});
 const query = ref('');
 const invalid = ref(false);
 const display = computed(() =>

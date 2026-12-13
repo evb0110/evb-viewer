@@ -457,7 +457,7 @@ export function finishDrawingShape(shape: IShapeAnnotation): IShapeAnnotation | 
  * where the pointer crossed the page edge.
  */
 export interface IShapeDrawing {
-    extend(rawX: number, rawY: number): void;
+    extend(rawX: number, rawY: number, pressure?: number): void;
     /**
      * The shape as drawn so far. For a freehand stroke the returned point
      * arrays are the live stroke's own and keep growing with later samples,
@@ -504,13 +504,22 @@ function beginInkDrawing(initial: IShapeAnnotation, rawOrigin: IShapeDrawingOrig
     };
     let previous = rawOrigin;
     let hasExtended = false;
+    // A PDF Ink annotation has one border width. Track mean contact
+    // pressure so preview and persisted geometry use exactly the same
+    // width; neutral pressure (0.5) and non-pen strokes keep the preset.
+    let pressureSum = 0;
+    let pressureCount = 0;
     return {
-        extend(rawX, rawY) {
+        extend(rawX, rawY, pressure) {
             const current = {
                 x: rawX,
                 y: rawY,
             };
             if (Number.isFinite(rawX) && Number.isFinite(rawY)) {
+                if (pressure !== undefined && pressure > 0 && pressure <= 1 && isInsidePage(current)) {
+                    pressureSum += pressure;
+                    pressureCount++;
+                }
                 extendInkStrokes(buffer, previous, current);
                 hasExtended = true;
             }
@@ -523,6 +532,7 @@ function beginInkDrawing(initial: IShapeAnnotation, rawOrigin: IShapeDrawingOrig
             const rect = toShapeRect(buffer.bounds, 0.0001);
             return {
                 ...initial,
+                strokeWidth: pressureCount ? initial.strokeWidth * (0.5 + pressureSum / pressureCount) : initial.strokeWidth,
                 x: rect.minX,
                 y: rect.minY,
                 width: rect.maxX - rect.minX,

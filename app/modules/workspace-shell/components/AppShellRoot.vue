@@ -304,6 +304,7 @@ const AgentAssistantPanel = defineAsyncComponent(() =>
 </script>
 
 <script setup lang="ts">
+import { provideBackStack } from '@app/modules/workspace-shell/composables/androidBackStack';
 import { rememberReadingView } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import { useEventListener } from '@vueuse/core';
 import { guardAsync } from '@app/utils/asyncGuard';
@@ -810,6 +811,18 @@ const {
     assistantToggleShown,
     isToolbarHidden: () => !isShellActive.value || isFullscreen.value,
 });
+const backStack = provideBackStack(() => isShellActive.value);
+backStack.register(isFullscreen, () => setZenMode(false));
+backStack.register(shellToolbarAppMenuOpen, () => {
+    shellToolbarAppMenuOpen.value = false;
+});
+backStack.register(shellToolbarOverflowMenuOpen, () => {
+    shellToolbarOverflowMenuOpen.value = false;
+});
+backStack.register(dirtyTabCloseDialogOpen, () => handleDirtyTabCloseDialogOpenUpdate(false));
+backStack.register(unencryptedSaveNoticeOpen, cancelUnencryptedSaveNotice);
+backStack.register(updatesDialogOpen, closeUpdatesDialog);
+
 const readerToolbarSurface = useReaderToolbarSurface(isDesktopRuntime);
 const shellScanCleanupTrigger = computed(() =>
     describeScanCleanupTrigger(shellToolbarOcrWorkingCopyPath.value, shellToolbarSnapshot.value.totalPages, t),

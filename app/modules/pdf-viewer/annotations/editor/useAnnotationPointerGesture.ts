@@ -29,6 +29,25 @@ interface IAnnotationPointerEvent {
     pointerType?: string;
 }
 
+interface IInkPointerSample extends IAnnotationPointerEvent {
+    pressure?: number;
+    getCoalescedEvents?: () => readonly IInkPointerSample[];
+}
+
+// A coalesced pen event usually repeats its final sample. Some WebViews
+// expose only earlier points, so retain a distinct terminal position too.
+export function annotationInkSamples(event: IInkPointerSample) {
+    if (event.pointerType !== 'pen') {
+        return [event];
+    }
+    const samples = event.getCoalescedEvents?.().filter((sample) => sample.pointerId === event.pointerId) ?? [];
+    const last = samples.at(-1);
+    if (!last || last.clientX !== event.clientX || last.clientY !== event.clientY) {
+        samples.push(event);
+    }
+    return samples;
+}
+
 type TAnnotationPointerGestureMode = 'create' | 'move' | 'resize';
 
 interface IActiveAnnotationPointerGesture {
@@ -66,6 +85,7 @@ export interface ITextSelectionPointerGesture {
 
 export interface IAnnotationPointerGesture {
     readonly isActive: ComputedRef<boolean>;
+    readonly activePointerType: ComputedRef<string | undefined>;
     readonly isTextSelecting: ComputedRef<boolean>;
     readonly textSelectionTouchAction: ComputedRef<'auto' | 'pan-x pinch-zoom' | 'pan-y pinch-zoom'>;
     readonly mode: ComputedRef<TAnnotationPointerGestureMode | null>;
@@ -131,6 +151,9 @@ export const useAnnotationPointerGesture = (options: IUseAnnotationPointerGestur
         options.surface.activeTool.value === 'none' ? (isVerticalText.value ? 'pan-x pinch-zoom' : 'pan-y pinch-zoom') : 'auto',
     );
     const isActive = computed(() => active.value?.pointerId != null);
+    const activePointerType = computed(() =>
+        isActive.value ? active.value?.startClient.pointerType : textSelection.value?.start.pointerType,
+    );
     const mode = computed(() => active.value?.mode ?? null);
     const resizeHandle = computed(() => active.value?.handle ?? null);
     const start = computed(() => active.value?.start ?? null);
@@ -370,6 +393,7 @@ export const useAnnotationPointerGesture = (options: IUseAnnotationPointerGestur
 
     return {
         isActive,
+        activePointerType,
         isTextSelecting,
         textSelectionTouchAction,
         mode,
