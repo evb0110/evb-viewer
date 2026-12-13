@@ -250,6 +250,44 @@ export function getCachedTextLayerIndex(textLayerDiv: HTMLElement): ITextLayerIn
     return cacheEntry;
 }
 
+export interface ITextLayerSearchMatchRanges {
+    readonly ranges: readonly Range[];
+    readonly matchedText: string;
+}
+
+function resolveSpanTextBoundary(span: HTMLSpanElement, localOffset: number, preferEnd: boolean) {
+    const textNodes: Text[] = [];
+    const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+        textNodes.push(node as Text);
+        node = walker.nextNode();
+    }
+    if (textNodes.length === 0) {
+        return null;
+    }
+
+    let remaining = localOffset;
+    for (const textNode of textNodes) {
+        if (remaining < textNode.length || (!preferEnd && remaining === 0)) {
+            return {
+                node: textNode,
+                offset: Math.max(0, Math.min(textNode.length, remaining)),
+            };
+        }
+        remaining -= textNode.length;
+    }
+
+    const lastTextNode = textNodes.at(-1);
+    if (!lastTextNode) {
+        return null;
+    }
+    return {
+        node: lastTextNode,
+        offset: lastTextNode.length,
+    };
+}
+
 function createTextLayerRangeForSearchMatchFromIndex(
     index: ITextLayerIndexCacheEntry,
     assembled: IAssembledSearchablePageText,
@@ -258,39 +296,6 @@ function createTextLayerRangeForSearchMatchFromIndex(
     const mapped = mapAssembledSearchablePageTextRange(assembled, searchRange);
     if (!mapped) {
         return null;
-    }
-
-    function resolveBoundary(span: HTMLSpanElement, localOffset: number, preferEnd: boolean) {
-        const textNodes: Text[] = [];
-        const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
-        let node = walker.nextNode();
-        while (node) {
-            textNodes.push(node as Text);
-            node = walker.nextNode();
-        }
-        if (textNodes.length === 0) {
-            return null;
-        }
-
-        let remaining = localOffset;
-        for (const textNode of textNodes) {
-            if (remaining < textNode.length || (!preferEnd && remaining === 0)) {
-                return {
-                    node: textNode,
-                    offset: Math.max(0, Math.min(textNode.length, remaining)),
-                };
-            }
-            remaining -= textNode.length;
-        }
-
-        const lastTextNode = textNodes.at(-1);
-        if (!lastTextNode) {
-            return null;
-        }
-        return {
-            node: lastTextNode,
-            offset: lastTextNode.length,
-        };
     }
 
     let start: {
@@ -306,10 +311,10 @@ function createTextLayerRangeForSearchMatchFromIndex(
             continue;
         }
         if (!start && mapped.startOffset >= run.startOffset && mapped.startOffset < run.endOffset) {
-            start = resolveBoundary(run.span, mapped.startOffset - run.startOffset, false);
+            start = resolveSpanTextBoundary(run.span, mapped.startOffset - run.startOffset, false);
         }
         if (mapped.endOffset > run.startOffset && mapped.endOffset <= run.endOffset) {
-            end = resolveBoundary(run.span, mapped.endOffset - run.startOffset, true);
+            end = resolveSpanTextBoundary(run.span, mapped.endOffset - run.startOffset, true);
             break;
         }
     }
@@ -324,21 +329,58 @@ function createTextLayerRangeForSearchMatchFromIndex(
 }
 
 /**
- * Convert a canonical PDF search range into a DOM Range in the rendered text
- * layer. The canonical search text may contain generated separators or
- * normalization changes, so map through the same assembly used by highlights.
+ * Build per-span DOM ranges for a search match so cross-line matches never
+ * sweep across `<br role="presentation">` elements (whose static absolute
+ * position sits at the top-left of the text layer).
  */
-export function createTextLayerRangeForSearchMatch(textLayerDiv: HTMLElement, searchRange: IPdfSearchUtf16Range): Range | null {
-    const index = getCachedTextLayerIndex(textLayerDiv);
-    return createTextLayerRangeForSearchMatchFromIndex(index, assembleTextLayerSearchText(index), searchRange);
+function createTextLayerRangesForSearchMatchFromIndex(
+    index: ITextLayerIndexCacheEntry,
+    assembled: IAssembledSearchablePageText,
+    searchRange: IPdfSearchUtf16Range,
+): ITextLayerSearchMatchRanges | null {
+    const mapped = mapAssembledSearchablePageTextRange(assembled, searchRange);
+    if (!mapped) {
+        return null;
+    }
+
+    const ranges: Range[] = [];
+    for (const run of index.runs) {
+        if (run.kind !== 'span') {
+            continue;
+        }
+        if (run.endOffset <= mapped.startOffset) {
+            continue;
+        }
+        if (run.startOffset >= mapped.endOffset) {
+            break;
+        }
+        const localStart = Math.max(0, mapped.startOffset - run.startOffset);
+        const localEnd = Math.min(run.text.length, mapped.endOffset - run.startOffset);
+        if (localEnd <= localStart) {
+            continue;
+        }
+        const start = resolveSpanTextBoundary(run.span, localStart, false);
+        const end = resolveSpanTextBoundary(run.span, localEnd, true);
+        if (!start || !end || (start.node === end.node && start.offset >= end.offset)) {
+            continue;
+        }
+        const range = document.createRange();
+        range.setStart(start.node, start.offset);
+        range.setEnd(end.node, end.offset);
+        ranges.push(range);
+    }
+
+    if (ranges.length === 0) {
+        return null;
+    }
+
+    return {
+        ranges,
+        matchedText: assembled.text.slice(searchRange.startOffset, searchRange.endOffset),
+    };
 }
 
-/**
- * Find a result in the rendered layer when the search index and text layer used
- * different whitespace or line-break extraction. The page-local result index
- * keeps duplicate occurrences tied to the clicked sidebar row.
- */
-export function createTextLayerRangeForSearchOccurrence(
+function findSearchOccurrenceInTextLayer(
     textLayerDiv: HTMLElement,
     options: {
         text: string;
@@ -347,7 +389,7 @@ export function createTextLayerRangeForSearchOccurrence(
         searchOptions?: ISearchMatchOptions | undefined;
         expectedPageMatchCount?: number | undefined;
     },
-): Range | null {
+) {
     const index = getCachedTextLayerIndex(textLayerDiv);
     if (options.searchOptions?.useRegex) {
         return null;
@@ -380,7 +422,146 @@ export function createTextLayerRangeForSearchOccurrence(
         return null;
     }
 
-    return createTextLayerRangeForSearchMatchFromIndex(index, assembled, occurrence);
+    return {
+        index,
+        assembled,
+        occurrence,
+    };
+}
+
+/**
+ * Convert a canonical PDF search range into a DOM Range in the rendered text
+ * layer. The canonical search text may contain generated separators or
+ * normalization changes, so map through the same assembly used by highlights.
+ */
+export function createTextLayerRangeForSearchMatch(textLayerDiv: HTMLElement, searchRange: IPdfSearchUtf16Range): Range | null {
+    const index = getCachedTextLayerIndex(textLayerDiv);
+    return createTextLayerRangeForSearchMatchFromIndex(index, assembleTextLayerSearchText(index), searchRange);
+}
+
+/**
+ * Convert a canonical PDF search range into per-span DOM Ranges and the
+ * assembled matched text for geometry resolution.
+ */
+export function createTextLayerRangesForSearchMatch(
+    textLayerDiv: HTMLElement,
+    searchRange: IPdfSearchUtf16Range,
+): ITextLayerSearchMatchRanges | null {
+    const index = getCachedTextLayerIndex(textLayerDiv);
+    return createTextLayerRangesForSearchMatchFromIndex(index, assembleTextLayerSearchText(index), searchRange);
+}
+
+/**
+ * Find a result in the rendered layer when the search index and text layer used
+ * different whitespace or line-break extraction. The page-local result index
+ * keeps duplicate occurrences tied to the clicked sidebar row.
+ */
+export function createTextLayerRangeForSearchOccurrence(
+    textLayerDiv: HTMLElement,
+    options: {
+        text: string;
+        pageMatchIndex?: number | undefined;
+        searchQuery?: string | undefined;
+        searchOptions?: ISearchMatchOptions | undefined;
+        expectedPageMatchCount?: number | undefined;
+    },
+): Range | null {
+    const found = findSearchOccurrenceInTextLayer(textLayerDiv, options);
+    return found ? createTextLayerRangeForSearchMatchFromIndex(found.index, found.assembled, found.occurrence) : null;
+}
+
+/**
+ * Find a page-local search occurrence and return per-span DOM Ranges along
+ * with the assembled matched text.
+ */
+export function createTextLayerRangesForSearchOccurrence(
+    textLayerDiv: HTMLElement,
+    options: {
+        text: string;
+        pageMatchIndex?: number | undefined;
+        searchQuery?: string | undefined;
+        searchOptions?: ISearchMatchOptions | undefined;
+        expectedPageMatchCount?: number | undefined;
+    },
+): ITextLayerSearchMatchRanges | null {
+    const found = findSearchOccurrenceInTextLayer(textLayerDiv, options);
+    return found ? createTextLayerRangesForSearchMatchFromIndex(found.index, found.assembled, found.occurrence) : null;
+}
+
+function normalizeContextSnippet(value: string, matchCase: boolean) {
+    const collapsed = value.normalize('NFC').replace(/\p{White_Space}+/gu, '');
+    return matchCase ? collapsed : collapsed.toLocaleLowerCase();
+}
+
+/**
+ * Fallback for regex results whose canonical search offsets drifted from the
+ * rendered text layer: locates the matched literal text without executing a
+ * user regex on the main thread, and resolves only when unambiguous.
+ */
+export function createTextLayerRangesForUniqueLiteralSearchTarget(
+    textLayerDiv: HTMLElement,
+    options: {
+        text: string;
+        prefix?: string | undefined;
+        suffix?: string | undefined;
+        matchCase?: boolean | undefined;
+    },
+): ITextLayerSearchMatchRanges | null {
+    if (!options.text) {
+        return null;
+    }
+    const index = getCachedTextLayerIndex(textLayerDiv);
+    const matchCase = options.matchCase ?? false;
+    const searchOptions: ISearchMatchOptions = {
+        matchCase,
+        wholeWord: false,
+        useRegex: false,
+    };
+    const assembled = assembleTextLayerSearchText(index, options.text, searchOptions);
+    let occurrences: ReturnType<typeof findPdfSearchMatches>;
+    try {
+        occurrences = findPdfSearchMatches(assembled.text, options.text, searchOptions);
+    } catch {
+        return null;
+    }
+    if (occurrences.length === 0) {
+        return null;
+    }
+    if (occurrences.length === 1) {
+        return createTextLayerRangesForSearchMatchFromIndex(index, assembled, occurrences[0]!);
+    }
+
+    const prefix = options.prefix ? normalizeContextSnippet(options.prefix, matchCase) : '';
+    const suffix = options.suffix ? normalizeContextSnippet(options.suffix, matchCase) : '';
+    if (!prefix && !suffix) {
+        return null;
+    }
+    const contextWindow = Math.max(prefix.length, suffix.length, 32) * 3;
+    const contextMatches = occurrences.filter((occurrence) => {
+        if (prefix) {
+            const before = normalizeContextSnippet(
+                assembled.text.slice(Math.max(0, occurrence.startOffset - contextWindow), occurrence.startOffset),
+                matchCase,
+            );
+            if (!before.endsWith(prefix)) {
+                return false;
+            }
+        }
+        if (suffix) {
+            const after = normalizeContextSnippet(
+                assembled.text.slice(occurrence.endOffset, Math.min(assembled.text.length, occurrence.endOffset + contextWindow)),
+                matchCase,
+            );
+            if (!after.startsWith(suffix)) {
+                return false;
+            }
+        }
+        return true;
+    });
+    if (contextMatches.length !== 1) {
+        return null;
+    }
+    return createTextLayerRangesForSearchMatchFromIndex(index, assembled, contextMatches[0]!);
 }
 
 export function clearTextLayerIndexCache(textLayerDiv: HTMLElement) {
