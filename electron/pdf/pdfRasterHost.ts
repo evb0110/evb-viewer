@@ -219,6 +219,8 @@ export interface IOpenPdfRasterJobOptions {
     assetsDir?: string;
     /** Optional hook invoked right before renderer open (testing/diagnostics). */
     onRendererReady?: (info: { jobId: string; rendererPid: number; rendererStartTime: string; webContents: WebContents }) => void;
+    /** Optional hook invoked right after main dispatches a render request to the renderer (testing/diagnostics). */
+    onPageRenderDispatched?: (info: { jobId: string; seq: number; page: number }) => void;
     /** Optional hook invoked right after main writes a streamed tile to the staged file (testing/diagnostics). */
     onPageTileWritten?: (info: { jobId: string; seq: number; page: number; tileIndex: number; targetPath: string }) => void;
     /** Optional test injection for OS process inspection/signaling. */
@@ -2787,6 +2789,7 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
                     channels,
                     deadline,
                 });
+                options.onPageRenderDispatched?.({ jobId, seq, page: request.page });
 
                 const pageComplete = await pageCompletePromise;
                 recordWorkingSetSample();

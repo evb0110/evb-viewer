@@ -598,6 +598,8 @@ export default {
         interrupted: 'Onderbroken',
         conversation: 'Gesprek',
         workingFor: 'Bezig sinds {seconds}s',
+        retryingConnection: 'Verbinding opnieuw proberen ({attempt}/{max})',
+        retryingStatus: 'Opnieuw proberen na HTTP {status} ({attempt}/{max})',
         scrollToEnd: 'Naar het einde',
         searchModels: 'Modellen zoeken',
         favorites: 'Favorieten',

@@ -138,11 +138,20 @@ const itemSchema = v.object({
     errorEnvelope: v.optional(AGENT_ASSISTANT_ERROR_ENVELOPE_SCHEMA),
 });
 
+const turnRetrySchema = v.object({
+    attempt: v.pipe(v.number(), v.integer(), v.minValue(1)),
+    maxRetries: v.pipe(v.number(), v.integer(), v.minValue(1)),
+    delayMs: v.pipe(v.number(), v.finite(), v.minValue(0)),
+    errorStatus: v.nullable(v.pipe(v.number(), v.integer())),
+    error: v.string(),
+});
+
 const turnSchema = v.object({
     id: nonBlankString,
     phase: AGENT_ASSISTANT_TURN_PHASE_SCHEMA,
     startedAtMs: v.pipe(v.number(), v.finite()),
     usage: v.nullable(AGENT_ASSISTANT_TOKEN_USAGE_SCHEMA),
+    retry: v.optional(v.nullable(turnRetrySchema)),
 });
 
 const chatSchema = v.object({
@@ -257,6 +266,7 @@ export type IAssistantInstanceConfig = v.InferOutput<typeof instanceConfigSchema
 export type IAssistantInstanceStatus = v.InferOutput<typeof instanceStatusSchema>;
 export type IAssistantSelection = v.InferOutput<typeof selectionSchema>;
 export type IAssistantItem = v.InferOutput<typeof itemSchema>;
+export type IAssistantTurnRetry = v.InferOutput<typeof turnRetrySchema>;
 export type IAssistantTurn = v.InferOutput<typeof turnSchema>;
 export type IAssistantChat = v.InferOutput<typeof chatSchema>;
 export type IAssistantState = v.InferOutput<typeof stateSchema>;

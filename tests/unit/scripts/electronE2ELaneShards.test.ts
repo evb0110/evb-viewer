@@ -6,6 +6,7 @@ import {
     expandElectronE2ELaneMatrix,
     listRequiredElectronE2ELanes,
     planElectronE2EShards,
+    resolveElectronE2EMacosBrewPackages,
     resolveElectronE2EShardArguments,
 } from '@scripts/electron-e2e-lanes.mjs';
 
@@ -230,5 +231,12 @@ describe('Electron E2E lane shards', () => {
         const combined = shardCaseLists.flat();
         expect(combined.map(caseId).sort()).toEqual(fullCases!.map(caseId).sort());
         expect(new Set(combined.map(caseId)).size).toBe(fullCases!.length);
+    });
+
+    it('derives macOS Homebrew packages from the same per-spec tool requirements as Linux shards', () => {
+        expect(resolveElectronE2EMacosBrewPackages('e2e-annotations')).toEqual(['poppler', 'qpdf', 'imagemagick']);
+        expect(resolveElectronE2EMacosBrewPackages('e2e-drawing')).toEqual(['poppler', 'qpdf', 'ffmpeg']);
+        expect(resolveElectronE2EMacosBrewPackages('e2e-save')).toEqual(['poppler', 'qpdf', 'ffmpeg']);
+        expect(resolveElectronE2EMacosBrewPackages('e2e-smoke')).toEqual(['poppler', 'qpdf']);
     });
 });

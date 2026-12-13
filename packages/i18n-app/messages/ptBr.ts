@@ -597,6 +597,8 @@ export default {
         interrupted: 'Interrompido',
         conversation: 'Conversa',
         workingFor: 'Trabalhando há {seconds}s',
+        retryingConnection: 'Tentando reconectar ({attempt}/{max})',
+        retryingStatus: 'Tentando novamente após HTTP {status} ({attempt}/{max})',
         scrollToEnd: 'Ir para o fim',
         searchModels: 'Buscar modelos',
         favorites: 'Favoritos',

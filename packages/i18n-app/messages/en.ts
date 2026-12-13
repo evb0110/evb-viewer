@@ -35,6 +35,8 @@ export default {
         interrupted: 'Interrupted',
         conversation: 'Conversation',
         workingFor: 'Working for {seconds}s',
+        retryingConnection: 'Retrying connection ({attempt}/{max})',
+        retryingStatus: 'Retrying after HTTP {status} ({attempt}/{max})',
         scrollToEnd: 'Scroll to end',
         searchModels: 'Search models',
         favorites: 'Favorites',

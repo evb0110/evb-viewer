@@ -593,6 +593,8 @@ export default {
         interrupted: 'Interrumpido',
         conversation: 'Conversación',
         workingFor: 'Trabajando durante {seconds}s',
+        retryingConnection: 'Reintentando conexión ({attempt}/{max})',
+        retryingStatus: 'Reintentando tras HTTP {status} ({attempt}/{max})',
         scrollToEnd: 'Ir al final',
         searchModels: 'Buscar modelos',
         favorites: 'Favoritos',
