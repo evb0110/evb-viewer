@@ -410,3 +410,187 @@ fn padded_pdf_canvas_binding_tail_wedge_is_owned() {
     assert!(mask.get(599, HEIGHT - 50));
     assert!(!covers_any(&mask, 100, 80, 400, 640));
 }
+
+#[test]
+fn a_variable_width_binding_shadow_with_embedded_specks_is_owned_continuously() {
+    let mut sheet = Sheet::new().text_blocks();
+    // Simulate a curved book-binding shadow (26..44 px wide) with hard black
+    // JBIG2 specks embedded inside the shadow and pale gray shoulder variation.
+    for y in 0..HEIGHT {
+        let swell = ((y as f64 / HEIGHT as f64) * std::f64::consts::PI).sin();
+        let half_w = (13.0 + 9.0 * swell).round() as usize;
+        let left = 600 - half_w;
+        let right = 600 + half_w;
+        for x in left..=right {
+            let dist = (x as isize - 600).unsigned_abs();
+            let shade = if dist + 3 >= half_w { 218 } else { 196 };
+            sheet.image.set(x, y, shade);
+        }
+        // Dark JBIG2-like speckles embedded inside the spine band.
+        if (y % 17) < 6 {
+            let sx = 592 + ((y * 7) % 16);
+            sheet.fill(sx, y, 2, 1, 0);
+        }
+    }
+    // Detached 2x6 dark speck sitting inside the shadow envelope behind a
+    // white moat so it is its own non-leading component (tests enclosed_in_envelope).
+    sheet.fill(610, 218, 6, 10, 255);
+    sheet.fill(612, 220, 2, 6, 0);
+    // Abrupt sustained pale tonal shoulder bump (+7 px wide for 14 rows at
+    // gray 218 on the 196 shadow) to exercise the pale-shoulder exemption.
+    sheet.fill(600 + 21, 500, 7, 14, 218);
+
+    let (ownership, mask) = sheet.ownership(&[600.0]);
+    assert!(!ownership.is_empty());
+    assert!(
+        ownership.ribbons.len() <= MAX_OWNERSHIP_RIBBONS,
+        "ribbon count {} exceeded cap",
+        ownership.ribbons.len()
+    );
+    for y in [40, 222, 350, 400, 505, 740] {
+        assert!(
+            mask.get(600, y),
+            "spine shadow centre was left unowned at row {y}"
+        );
+    }
+    assert!(
+        mask.get(612, 222),
+        "detached speck inside the shadow envelope was not owned"
+    );
+    let support = ownership.cutter_support_mask(WIDTH, HEIGHT);
+    let supported_rows = (0..HEIGHT).filter(|&y| support.get(600, y)).count();
+    assert!(
+        supported_rows * 100 >= HEIGHT * 95,
+        "cutter support covered only {supported_rows}/{HEIGHT} rows"
+    );
+    assert!(!covers_any(&mask, 100, 80, 400, 640));
+    assert!(!covers_any(&mask, 700, 80, 400, 640));
+}
+
+#[test]
+fn a_paragraph_of_glyphs_joined_to_a_thin_rail_stays_protected() {
+    let mut sheet = Sheet::new().text_blocks().trunk(600.0, 600.0, 0..HEIGHT);
+    // Twelve consecutive text lines touching the right edge of a thin rail:
+    // more than half the rows in a local median window protrude, so only an
+    // inner-quantile envelope keeps all 12 glyphs protected.
+    for line in 0..12 {
+        let y = 200 + line * 26;
+        sheet.fill(603, y, 6, 16, 0);
+    }
+    let (_, mask) = sheet.ownership(&[600.0]);
+    for line in 0..12 {
+        let y = 200 + line * 26;
+        assert!(
+            !covers_any(&mask, 603, y, 6, 16),
+            "joined paragraph glyph on line {line} (y={y}) was owned"
+        );
+    }
+}
+
+#[test]
+fn faint_glyphs_joined_to_a_dark_rail_stay_protected() {
+    let mut sheet = Sheet::new().text_blocks().trunk(600.0, 600.0, 0..HEIGHT);
+    // Faint/pencil/colored glyphs joined to a solid dark rail must stay
+    // protected even when lighter than gray 160.
+    let shades: [u8; 5] = [120, 150, 170, 185, 200];
+    for (idx, &shade) in shades.iter().enumerate() {
+        let y = 160 + idx * 90;
+        sheet.fill(603, y, 7, 11, shade);
+    }
+    let (_, mask) = sheet.ownership(&[600.0]);
+    for (idx, &shade) in shades.iter().enumerate() {
+        let y = 160 + idx * 90;
+        assert!(
+            !covers_any(&mask, 603, y, 7, 11),
+            "faint glyph (gray={shade}) joined to a dark rail was owned"
+        );
+    }
+}
+
+#[test]
+fn a_ragged_dark_rail_is_still_owned() {
+    let mut sheet = Sheet::new().text_blocks();
+    // A 12 px dark rail (gray 30) whose left and right edges jitter outward
+    // by 0..=6 px every row (deterministic LCG) must stay owned just as on
+    // solid-rail baseline.
+    let mut state = 0x5eed_cafe_u64;
+    let mut next_jitter = || -> usize {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        ((state >> 33) as usize) % 7
+    };
+    for y in 0..HEIGHT {
+        let left = 594 - next_jitter();
+        let right = 605 + next_jitter();
+        sheet.fill(left, y, right + 1 - left, 1, 30);
+    }
+    let (_, mask) = sheet.ownership(&[600.0]);
+    let owned_rows = (0..HEIGHT).filter(|&y| mask.get(600, y)).count();
+    assert!(
+        owned_rows * 100 >= HEIGHT * 90,
+        "ragged dark rail owned only {owned_rows}/{HEIGHT} rows"
+    );
+    assert!(!covers_any(&mask, 100, 80, 400, 640));
+    assert!(!covers_any(&mask, 700, 80, 400, 640));
+}
+
+#[test]
+fn densely_set_text_crossing_a_thin_rail_stays_protected() {
+    let mut sheet = Sheet::new().text_blocks().trunk(600.0, 600.0, 0..HEIGHT);
+    // Twelve consecutive lines of 4x22 black glyphs at pitch 24 px (~92% of
+    // rows occupied) touching a 3 px black rail: none of the glyphs may be
+    // owned.
+    for line in 0..12 {
+        let y = 160 + line * 24;
+        sheet.fill(603, y, 4, 22, 0);
+    }
+    let (_, mask) = sheet.ownership(&[600.0]);
+    for line in 0..12 {
+        let y = 160 + line * 24;
+        assert!(
+            !covers_any(&mask, 603, y, 4, 22),
+            "densely set glyph on line {line} (y={y}) was owned"
+        );
+    }
+}
+
+#[test]
+fn a_glyph_joined_to_a_wide_binding_shadow_stays_protected() {
+    let mut sheet = Sheet::new().text_blocks();
+    // Wide 32 px binding shadow along the centre with dark core ink.
+    sheet.fill(584, 0, 32, HEIGHT, 190);
+    for y in (0..HEIGHT).step_by(8) {
+        sheet.fill(598, y, 4, 4, 0);
+    }
+    // A real dark 7x11 glyph touching the right edge of the wide shadow.
+    sheet.fill(616, 360, 7, 11, 0);
+
+    let (_, mask) = sheet.ownership(&[600.0]);
+    assert!(
+        !covers_any(&mask, 616, 360, 7, 11),
+        "glyph joined to a wide binding shadow was owned"
+    );
+    assert!(mask.get(600, 150) && mask.get(600, 600));
+}
+
+#[test]
+fn an_embedded_mark_on_a_textual_row_inside_the_envelope_stays_authored() {
+    let mut sheet = Sheet::new();
+    // Wide 30 px binding shadow with a detached glyph-scale mark inside its
+    // envelope on a textual row that continues right outside the envelope.
+    sheet.fill(585, 0, 30, HEIGHT, 195);
+    // Clear a narrow white moat inside the shadow so the mark is its own component.
+    sheet.fill(606, 396, 8, 17, 255);
+    sheet.fill(608, 399, 5, 11, 0);
+    // Textual row continuing just outside the envelope.
+    sheet.fill(620, 399, 6, 11, 0);
+    sheet.fill(630, 399, 6, 11, 0);
+
+    let (_, mask) = sheet.ownership(&[600.0]);
+    assert!(
+        !covers_any(&mask, 608, 399, 5, 11),
+        "textual-row glyph inside the shadow envelope was owned"
+    );
+    assert!(!covers_any(&mask, 620, 399, 16, 11));
+}

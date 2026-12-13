@@ -545,3 +545,63 @@ fn tonal_and_mixed_rendering_resample_owned_taps_as_local_paper() {
         }
     }
 }
+
+#[test]
+fn a_variable_width_binding_shadow_with_specks_keeps_the_certified_cut_on_the_fold() {
+    let mut image = GrayImage::new(WIDTH, HEIGHT, 255);
+    let mut fill = |x0: usize, y0: usize, width: usize, height: usize, value: u8| {
+        for y in y0..(y0 + height).min(HEIGHT) {
+            for x in x0..(x0 + width).min(WIDTH) {
+                image.set(x, y, value);
+            }
+        }
+    };
+    for row in 0..26 {
+        let y = 110 + row * 26;
+        for glyph in 0..40 {
+            fill(120 + glyph * 11, y, 6, 11, 0);
+            fill(840 + glyph * 11, y, 6, 11, 0);
+        }
+    }
+    // Smoothly varying curved binding shadow (24..44 px wide) with hard black
+    // JBIG2-like speckles embedded across the full page height.
+    for y in 0..HEIGHT {
+        let swell = ((y as f64 / HEIGHT as f64) * std::f64::consts::PI).sin();
+        let half_w = (12.0 + 10.0 * swell).round() as usize;
+        fill(RAIL_X - half_w, y, half_w * 2 + 1, 1, 198);
+        if (y % 13) < 5 {
+            fill(RAIL_X - 6 + ((y * 5) % 12), y, 3, 1, 0);
+        }
+    }
+
+    let result = analyze_page(&image, &options(Some(RAIL_X as f64), None)).unwrap();
+    assert_eq!(result.classification, LayoutClassification::TwoPageSpread);
+    let geometry = result.source_cleanup_geometry.expect("measured geometry");
+    assert!(!geometry.vertical_ownership.is_empty());
+    assert_ne!(
+        geometry.leaf_boundaries.map(|bounds| bounds.certification),
+        Some(CutterCertification::Repaired),
+        "spine shadow speckles pushed the cut off the fold: {:?}",
+        result.cutter_x
+    );
+    let left = result
+        .outputs
+        .iter()
+        .find(|output| output.half == PageHalf::Left)
+        .unwrap();
+    let right = result
+        .outputs
+        .iter()
+        .find(|output| output.half == PageHalf::Right)
+        .unwrap();
+    assert!(
+        left.content_box.unwrap().right() < (RAIL_X - 40) as f64,
+        "left content box swallowed the spine shadow: {:?}",
+        left.content_box
+    );
+    assert!(
+        right.content_box.unwrap().x > 80.0,
+        "right content box swallowed the spine shadow: {:?}",
+        right.content_box
+    );
+}

@@ -1056,7 +1056,7 @@ fn fragmented_edge_continuation_sides(
     let attached_to_horizontal_frame = block.top == 0 || block.bottom + 1 == page_height;
     let attached_to_vertical_frame = block.left == 0 || block.right + 1 == page_width;
     let nominal_height = calibration.nominal_text_height();
-    let maximum_fragment_area = (0.025 * nominal_height * nominal_height).round().max(4.0) as usize;
+    let maximum_fragment_area = (0.06 * nominal_height * nominal_height).round().max(4.0) as usize;
     if block.ink_area > block.component_count.saturating_mul(maximum_fragment_area) {
         return 0;
     }
@@ -4189,6 +4189,94 @@ mod tests {
         assert!(
             bounds.right() < 920.0,
             "isolated dark margin speck widened content box: {bounds:?}"
+        );
+    }
+
+    #[test]
+    fn corner_edge_speckle_cluster_does_not_expand_the_content_box() {
+        let mut image = GrayImage::new(880, 1180, 255);
+        // Title-page display text with large x_height (~20 px).
+        for row in 0..4 {
+            draw_glyph_line(&mut image, 140, 120 + row * 60, 22, 10, 20, 14);
+        }
+        draw_glyph_line(&mut image, 220, 1080, 18, 10, 20, 14);
+        // Scattered small JBIG2 corner specks hugging the bottom-left frame
+        // (mean component area ~14 px at nominal_height=20 -> < 0.06 * 20^2).
+        for &(x, y, w, h) in &[
+            (10usize, 1168usize, 3usize, 4usize),
+            (18, 1174, 4, 4),
+            (26, 1164, 3, 5),
+            (32, 1175, 4, 5),
+            (40, 1176, 3, 4),
+            (48, 1172, 4, 4),
+            (55, 1176, 3, 4),
+            (62, 1162, 3, 5),
+        ] {
+            for py in y..(y + h).min(1180) {
+                for px in x..x + w {
+                    image.set(px, py, 0);
+                }
+            }
+        }
+        let calibration = PageCalibration {
+            effective_dpi: 150.0,
+            stroke_width_px: 3.0,
+            x_height_px: 20.0,
+            valid: true,
+            config: CalibrationConfig::default(),
+        };
+        let bounds = detect_content_and_margins_calibrated(
+            &image,
+            None,
+            150.0,
+            None,
+            Some([0.0; 4]),
+            calibration,
+        )
+        .content
+        .expect("title page text produces a content box");
+
+        assert!(
+            bounds.x >= 120.0,
+            "bottom-left corner speckles pulled content box left: {bounds:?}"
+        );
+        assert!(
+            bounds.bottom() <= 1120.0,
+            "bottom-left corner speckles pulled content box to bottom edge: {bounds:?}"
+        );
+    }
+
+    #[test]
+    fn a_folio_touching_the_bottom_corner_stays_in_the_crop() {
+        let mut image = GrayImage::new(880, 1180, 255);
+        for row in 0..20 {
+            draw_glyph_line(&mut image, 160, 140 + row * 40, 32, 6, 12, 10);
+        }
+        // A real 3-digit folio whose descender/bottom stroke touches the bottom
+        // raster edge inside the left 1/8 corridor.
+        draw_glyph_line(&mut image, 24, 1166, 3, 6, 14, 10);
+
+        let calibration = PageCalibration {
+            effective_dpi: 150.0,
+            stroke_width_px: 2.0,
+            x_height_px: 12.0,
+            valid: true,
+            config: CalibrationConfig::default(),
+        };
+        let bounds = detect_content_and_margins_calibrated(
+            &image,
+            None,
+            150.0,
+            None,
+            Some([0.0; 4]),
+            calibration,
+        )
+        .content
+        .expect("body text plus corner folio produces a content box");
+
+        assert!(
+            bounds.x <= 30.0 && bounds.bottom() >= 1175.0,
+            "glyph-sized corner folio was clipped: {bounds:?}"
         );
     }
 }
