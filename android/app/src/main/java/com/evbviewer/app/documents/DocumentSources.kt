@@ -19,7 +19,7 @@ internal class DocumentSources(private val resolver: ContentResolver) {
     private data class Source(val uri: Uri, val size: Long)
     private val sources = ConcurrentHashMap<String, Source>()
 
-    fun register(uri: Uri, route: String, persisted: Boolean): JSObject {
+    fun register(uri: Uri, route: String): JSObject {
         require(uri.scheme == ContentResolver.SCHEME_CONTENT)
         val mime = resolver.getType(uri) ?: "application/octet-stream"
         var name = ""
@@ -46,7 +46,7 @@ internal class DocumentSources(private val resolver: ContentResolver) {
             put("mime", mime)
             put("size", size)
             put("modified", modified)
-            put("persisted", persisted)
+            put("persisted", false)
         }
     }
 

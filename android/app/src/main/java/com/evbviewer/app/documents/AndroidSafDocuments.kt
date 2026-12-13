@@ -17,7 +17,6 @@ import org.json.JSONArray
 import java.util.concurrent.Executors
 
 private const val READ = Intent.FLAG_GRANT_READ_URI_PERMISSION
-private const val PERSIST = Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
 private const val MAX_FILES = 128
 
 private fun Intent.uris(): List<Uri> = buildList {
@@ -28,8 +27,7 @@ private fun Intent.uris(): List<Uri> = buildList {
 }.distinct().filter { it.scheme == ContentResolver.SCHEME_CONTENT }
 
 class AndroidSafDocuments(private val activity: ComponentActivity, private val webView: WebView) {
-    private val resolver = activity.contentResolver
-    private val sources = DocumentSources(resolver)
+    private val sources = DocumentSources(activity.contentResolver)
     private val worker = Executors.newSingleThreadExecutor()
     private val intents = ArrayDeque<List<Uri>>()
     private var awaiting: ((Intent?) -> Unit)? = null
@@ -59,7 +57,9 @@ class AndroidSafDocuments(private val activity: ComponentActivity, private val w
         addCategory(Intent.CATEGORY_OPENABLE)
         type = if (accept.contains("image/") && !accept.contains("pdf", true) && !accept.contains("djv", true)) "image/*" else "*/*"
         putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
-        addFlags(READ or PERSIST)
+        // OPFS owns the durable snapshot. Never retain access to the original,
+        // even when DocumentsUI offers a persistable grant in the result.
+        addFlags(READ)
     }
 
     // HTML inputs only. A WebView file picker may not turn a read grant
@@ -83,23 +83,20 @@ class AndroidSafDocuments(private val activity: ComponentActivity, private val w
         val multiple = call.getBoolean("multiple") == true
         try {
             launch(open(multiple, call.getString("accept").orEmpty())) { result ->
-                val uris = result?.uris().orEmpty()
-                val flags = result?.flags ?: 0
-                deliver(call, uris, "saf", flags and (READ or PERSIST) == (READ or PERSIST))
+                deliver(call, result?.uris().orEmpty(), "saf")
             }
         } catch (_: Exception) {
             call.reject("Document picker unavailable")
         }
     }
 
-    private fun deliver(call: PluginCall, uris: List<Uri>, route: String, persist: Boolean) {
+    private fun deliver(call: PluginCall, uris: List<Uri>, route: String) {
         worker.execute {
             try {
                 require(uris.size <= MAX_FILES)
                 val files = JSONArray()
                 for (uri in uris) {
-                    val persisted = persist && runCatching { resolver.takePersistableUriPermission(uri, READ) }.isSuccess
-                    files.put(sources.register(uri, route, persisted))
+                    files.put(sources.register(uri, route))
                 }
                 call.resolve(JSObject().apply { put("files", files) })
             } catch (_: Exception) {
@@ -124,7 +121,7 @@ class AndroidSafDocuments(private val activity: ComponentActivity, private val w
         webView.evaluateJavascript("window.dispatchEvent(new Event('evb-document-intent'))", null)
     }
 
-    fun takeIntent(call: PluginCall) = deliver(call, intents.removeFirstOrNull().orEmpty(), "intent", false)
+    fun takeIntent(call: PluginCall) = deliver(call, intents.removeFirstOrNull().orEmpty(), "intent")
 
     fun begin(call: PluginCall) {
         try {
