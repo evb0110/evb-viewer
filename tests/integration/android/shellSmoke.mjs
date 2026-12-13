@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { _android as android } from 'playwright';
+import { runDocumentSmoke } from './documentSmoke.mjs';
 
 const packageName = 'com.evbviewer.app';
 const serial = process.env.EVB_ANDROID_SERIAL;
@@ -26,6 +27,7 @@ try {
     });
     assert.deepEqual(state, { origin: 'https://localhost', path: '/', content: 'android-offline-opfs-ok' });
     console.log('Android APK mounted the browser shell on the pinned origin and round-tripped OPFS data.');
+    await runDocumentSmoke(page, serial);
 } finally {
     await Promise.all(devices.map((candidate) => candidate.close()));
 }
