@@ -506,6 +506,7 @@ const {
     documentSettingsLoadFailure,
     handleThicknessInput,
     layoutItems,
+    loadingDocument: documentSettingsLoading,
     marginsLinked: documentMarginsLinked,
     outputItems,
     readingOrderItems,
@@ -568,6 +569,7 @@ const {
     layoutDetectionComplete,
     outputEstimate,
     pending: detectionPending,
+    scheduledPending: detectionScheduledPending,
     terminalStatus: detectionTerminalStatus,
     settledPages: detectionSettledPages,
     recommendedOutputModeByPage,
@@ -619,7 +621,14 @@ const {
     starting: runStarting,
     waitingForDetection,
 } = workspaceSession.run;
-const hasBackgroundWork = computed(() => detectionPending.value || waitingForDetection.value || runStarting.value);
+const hasBackgroundWork = computed(
+    () =>
+        detectionPending.value ||
+        detectionScheduledPending.value ||
+        waitingForDetection.value ||
+        runStarting.value ||
+        (sourcePath !== null && documentSettingsLoading.value),
+);
 watch(hasBackgroundWork, (busy) => emit('update:busy', busy), { immediate: true });
 onBeforeUnmount(() => emit('update:busy', false));
 // A failed analysis is told once, when this workspace is the one on screen: an

@@ -280,6 +280,23 @@ describe('the tab busy mark', () => {
         await nextTick();
         expect(readBusy()).toEqual({ 'tab-cleanup': 'false', 'tab-reader': 'false' });
     });
+
+    it('keeps a view-held tab mounted in Zen mode while marking a Zen-hidden split pane render-inactive', async () => {
+        const { host, documentSessionsByTabId } = await mountEditorPane({
+            activePaneId: 'pane-2',
+            activeTabId: 'tab-cleanup',
+            paneCount: 2,
+            tabIds: ['tab-cleanup'],
+            zenMode: true,
+            zenActiveTabId: 'tab-other-pane',
+        });
+        const view = documentSessionsByTabId['tab-cleanup']!.getView('tab-cleanup')!;
+        const release = view.holdMounted('scan-cleanup');
+        await nextTick();
+
+        expect(readHost(host, 'tab-cleanup').dataset.renderActive).toBe('false');
+        release();
+    });
 });
 
 describe('#1608 desktop window transfer target feedback', () => {

@@ -265,6 +265,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
     // until shown so they do not all analyze on launch.
     let engaged = Boolean(options.active() && options.sourcePath.value);
     const autoPending = ref(Boolean(engaged && options.documentSettingsReady.value));
+    const scheduledAutoDetectionPending = ref(false);
     // The job this session follows. Its id, canvas plan and completeness are
     // read from it; nothing else holds a copy. It belongs to the current
     // source, revision and lifecycle key: an identity change detaches it.
@@ -517,6 +518,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             placementAnchorCalibrationPending.value ||
             (autoPending.value && terminalStatus.value === null),
     );
+    const scheduledPending = computed(() => scheduledAutoDetectionPending.value && terminalStatus.value === null);
     const canStartDetection = computed(
         () =>
             Boolean(options.sourcePath.value) &&
@@ -814,6 +816,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             clearTimeout(scheduledAutoDetection);
             scheduledAutoDetection = null;
         }
+        scheduledAutoDetectionPending.value = false;
         autoPending.value = false;
         const key = options.lifecycleDocumentKey.value;
         if (key !== null) {
@@ -1356,6 +1359,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
                 if (scheduledAutoDetection !== null) {
                     clearTimeout(scheduledAutoDetection);
                     scheduledAutoDetection = null;
+                    scheduledAutoDetectionPending.value = false;
                     autoPending.value = false;
                 }
                 await waitForDetectionRetirements();
@@ -1457,6 +1461,13 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         if (lifecycle.isDisposed() || scheduledAutoDetection !== null) {
             return;
         }
+        const key = options.lifecycleDocumentKey.value;
+        scheduledAutoDetectionPending.value =
+            (options.active() || engaged) &&
+            Boolean(options.sourcePath.value) &&
+            canStart.value &&
+            terminalStatus.value !== 'completed' &&
+            (key === null || !autoDetectionCanceledDocuments.has(key));
         const generation = requestGeneration;
         const scheduled = setTimeout(async () => {
             await waitForDetectionRetirements();
@@ -1465,10 +1476,12 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             }
             scheduledAutoDetection = null;
             if (generation !== requestGeneration) {
+                scheduledAutoDetectionPending.value = false;
                 scheduleAutoDetect();
                 return;
             }
             void maybeAutoDetect();
+            scheduledAutoDetectionPending.value = false;
         }, 0);
         scheduledAutoDetection = scheduled;
     }
@@ -1665,6 +1678,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             clearTimeout(scheduledAutoDetection);
             scheduledAutoDetection = null;
         }
+        scheduledAutoDetectionPending.value = false;
         stopSubscription?.();
         const jobId = currentJobId();
         if (jobId && isDetecting.value) {
@@ -1806,6 +1820,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         maybeAutoDetect,
         outputEstimate,
         pending,
+        scheduledPending,
         jobProgress,
         analyzedPages,
         refreshDetection,

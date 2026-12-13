@@ -36,7 +36,11 @@
                 :tab-id="tab.id"
                 :document-session="session"
                 :is-active="pane.paneId === activePaneId && tab.id === pane.activeTabId"
-                :is-render-active="isShellActive && (tab.id === pane.activeTabId || tab.id === stagedTabId)"
+                :is-render-active="
+                    isShellActive &&
+                    (!zenMode || tab.id === zenActiveTabId || tab.id === stagedTabId) &&
+                    (tab.id === pane.activeTabId || tab.id === stagedTabId)
+                "
                 :is-tab-transition-busy="isTabTransitionBusy"
                 :is-workspace-layout-resizing="isWorkspaceLayoutResizing"
                 :start-section="startPresentationByTabId[tab.id]?.section ?? 'recent'"

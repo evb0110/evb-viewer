@@ -100,6 +100,7 @@ let shutdownCoordinator: ReturnType<typeof createShutdownCoordinator> | null = n
 let featureRegistrationRuntime: ReturnType<typeof registerIpcHandlers> | null = null;
 let pendingSafeModeRelaunchArgs = null as string[] | null;
 let activePowerSaveBlockerId: number | null = null;
+let mainOperationShutdownStarted = false;
 
 function releaseAppSuspensionBlocker() {
     if (activePowerSaveBlockerId === null) {
@@ -113,7 +114,7 @@ function releaseAppSuspensionBlocker() {
 }
 
 observeKeepAppAwakeCount((activeCount) => {
-    if (activeCount > 0 && !isShutdownActive()) {
+    if (activeCount > 0 && !mainOperationShutdownStarted) {
         if (activePowerSaveBlockerId === null) {
             activePowerSaveBlockerId = powerSaveBlocker.start('prevent-app-suspension');
         }
@@ -495,6 +496,7 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
             {
                 label: 'main-operation-shutdown',
                 run: () => {
+                    mainOperationShutdownStarted = true;
                     beginMainOperationShutdown('Main process is shutting down');
                     releaseAppSuspensionBlocker();
                 },
