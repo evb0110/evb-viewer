@@ -365,6 +365,7 @@ export default defineNuxtConfig({
         '@contracts': fileURLToPath(new URL('./packages/contracts', import.meta.url)),
         '@document-store': fileURLToPath(new URL('./packages/document-store', import.meta.url)),
         '@pdf-core': fileURLToPath(new URL('./packages/pdf-core', import.meta.url)),
+        '@pdf-engine': fileURLToPath(new URL('./packages/pdf-engine', import.meta.url)),
         '@djvu-core': fileURLToPath(new URL('./packages/djvu-core', import.meta.url)),
         '@ocr-core': fileURLToPath(new URL('./packages/ocr-core', import.meta.url)),
         '@wasm-runtime': fileURLToPath(new URL('./packages/wasm-runtime', import.meta.url)),

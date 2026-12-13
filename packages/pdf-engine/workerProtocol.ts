@@ -31,6 +31,7 @@ const wasmBinarySourceSchema = v.custom<TWasmBinarySource>(
 const wasmInitFields = {
     readerWasm: wasmBinarySourceSchema,
     tileWasm: wasmBinarySourceSchema,
+    password: v.exactOptional(v.pipe(v.string(), v.maxLength(4096))),
     wasmHighWaterBytes: v.exactOptional(positiveSafeInteger),
 };
 

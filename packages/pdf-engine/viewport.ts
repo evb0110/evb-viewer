@@ -1,6 +1,8 @@
 import { assertNever } from './errors';
 import type { IPdfPageViewport, IPdfPageViewportCloneOptions, IPdfPageViewportOptions, IPdfPageViewportRawDims, TPdfMatrix } from './types';
 
+export type { IPdfPageViewport, IPdfPageViewportCloneOptions, IPdfPageViewportOptions, IPdfPageViewportRawDims };
+
 type TNormalizedQuarterRotation = 0 | 90 | 180 | 270;
 
 function normalizeZero(value: number): number {
@@ -117,7 +119,7 @@ export function createPdfPageViewport(options: IPdfPageViewportOptions): IPdfPag
                 rotation: overrides.rotation ?? rotation,
                 offsetX: overrides.offsetX ?? offsetX,
                 offsetY: overrides.offsetY ?? offsetY,
-                dontFlip: overrides.dontFlip ?? dontFlip,
+                dontFlip: overrides.dontFlip ?? false,
             });
         },
     };

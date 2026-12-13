@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 import { PDF_ENGINE_ERROR_CODES, type IPdfEngineErrorEnvelope } from './errors';
+import type { IPdfOutlineAction, IPdfOutlineItem, TPdfOutlineActionValue } from './types';
 
 export const PDF_VIEWER_DATA_MAX_JSON_BYTES = 1024 * 1024;
 export const PDF_PAGE_IMAGE_MAX_PIXELS = 16_777_216;
@@ -204,6 +205,8 @@ export const PDF_VIEWER_QUERY_SCHEMA = v.variant('kind', [
     v.strictObject({ kind: v.literal('document') }),
     v.strictObject({ kind: v.literal('page'), pageNumber }),
     v.strictObject({ kind: v.literal('labels') }),
+    v.strictObject({ kind: v.literal('outline') }),
+    v.strictObject({ kind: v.literal('metadata') }),
     v.strictObject({
         kind: v.literal('annotations'),
         pageNumber,
@@ -323,6 +326,163 @@ const structureTreeSchema = v.custom<TPdfStructureTree>((tree) => {
     return true;
 });
 
+const OUTLINE_MAX_ITEMS = 5_000;
+const OUTLINE_MAX_DEPTH = 64;
+const OUTLINE_ACTION_MAX_SIZE = 65_536;
+const OUTLINE_ACTION_MAX_DEPTH = 64;
+
+const OUTLINE_DESTINATION_COORDINATE_COUNTS = {
+    XYZ: 3,
+    Fit: 0,
+    FitH: 1,
+    FitV: 1,
+    FitR: 4,
+    FitB: 0,
+    FitBH: 1,
+    FitBV: 1,
+} as const satisfies Readonly<Record<string, number>>;
+
+const outlineOriginalDestinationSchema = v.pipe(
+    v.strictObject({
+        kind: v.picklist(['XYZ', 'Fit', 'FitH', 'FitV', 'FitR', 'FitB', 'FitBH', 'FitBV']),
+        sourceTarget: v.union([u32Int, PDF_VIEWER_REFERENCE_SCHEMA]),
+        coordinates: v.pipe(
+            v.array(
+                v.nullable(
+                    v.pipe(
+                        finite,
+                        v.check((value) => Number.isFinite(Math.fround(value))),
+                    ),
+                ),
+            ),
+            v.maxLength(4),
+        ),
+    }),
+    v.check(
+        (value) => value.coordinates.length === OUTLINE_DESTINATION_COORDINATE_COUNTS[value.kind],
+        'outline destination coordinate count must match its kind',
+    ),
+);
+
+function isWithinOutlineActionCeilings(value: unknown): boolean {
+    let size = 0;
+    const pending: Array<[unknown, number]> = [[value, 0]];
+    for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
+        const [current, depth] = entry;
+        size += 1 + (typeof current === 'string' ? current.length : 0);
+        if (size > OUTLINE_ACTION_MAX_SIZE || depth > OUTLINE_ACTION_MAX_DEPTH) {
+            return false;
+        }
+        if (Array.isArray(current)) {
+            for (const item of current) {
+                pending.push([item, depth + 1]);
+            }
+        } else if (typeof current === 'object' && current !== null) {
+            for (const item of Object.values(current)) {
+                pending.push([item, depth]);
+            }
+        }
+    }
+    return true;
+}
+
+const outlineActionBytesSchema = v.pipe(v.array(rgbByte), v.maxLength(16_383));
+const outlineNameSchema = v.union([
+    v.strictObject({ name: v.pipe(v.string(), v.maxBytes(16_383)) }),
+    v.strictObject({ literal: outlineActionBytesSchema }),
+    v.strictObject({ hex: outlineActionBytesSchema }),
+]);
+const outlineActionDictSchema: v.GenericSchema<unknown, IPdfOutlineAction> = v.lazy(() =>
+    v.strictObject({ dict: v.array(v.strictTuple([v.string(), outlineActionValueSchema])) }),
+);
+const outlineActionValueSchema: v.GenericSchema<unknown, TPdfOutlineActionValue> = v.lazy(() =>
+    v.union([
+        v.null(),
+        v.boolean(),
+        v.pipe(v.number(), v.safeInteger()),
+        v.strictObject({
+            real: v.pipe(
+                finite,
+                v.check((value) => Number.isFinite(Math.fround(value))),
+            ),
+        }),
+        ...outlineNameSchema.options,
+        outlineActionDictSchema,
+        v.array(outlineActionValueSchema),
+    ]),
+);
+const outlineActionSchema = v.pipe(
+    v.unknown(),
+    v.check(isWithinOutlineActionCeilings, 'outline action exceeds size or nesting ceiling'),
+    outlineActionDictSchema,
+);
+
+const outlineNodeSchema = v.strictObject({
+    title: v.string(),
+    pageIndex: v.nullable(pageIndex),
+    pageYRatio: v.exactOptional(v.nullable(v.pipe(finite, v.minValue(0), v.maxValue(1)))),
+    namedDest: v.nullable(v.string()),
+    originalDestination: v.exactOptional(outlineOriginalDestinationSchema),
+    originalAction: v.exactOptional(outlineActionSchema),
+    originalNamedDest: v.exactOptional(outlineNameSchema),
+    bold: v.boolean(),
+    italic: v.boolean(),
+    color: v.nullable(v.string()),
+    items: v.array(v.unknown()),
+});
+
+/** Validates an outline tree iteratively within the native 5,000-item / 64-depth admission ceilings. */
+export const PDF_VIEWER_OUTLINE_ITEMS_SCHEMA = v.custom<readonly IPdfOutlineItem[]>((items) => {
+    if (!Array.isArray(items) || items.length > OUTLINE_MAX_ITEMS) {
+        return false;
+    }
+    const pending: Array<{ readonly value: unknown; readonly depth: number }> = [];
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+        pending.push({ value: items[index], depth: 0 });
+    }
+    let visited = 0;
+    while (pending.length > 0) {
+        const entry = pending.pop();
+        if (entry === undefined) {
+            break;
+        }
+        const { value, depth } = entry;
+        visited += 1;
+        if (visited > OUTLINE_MAX_ITEMS || depth >= OUTLINE_MAX_DEPTH) {
+            return false;
+        }
+        if (!v.is(outlineNodeSchema, value)) {
+            return false;
+        }
+        if (value.items.length + pending.length + visited > OUTLINE_MAX_ITEMS) {
+            return false;
+        }
+        for (let index = value.items.length - 1; index >= 0; index -= 1) {
+            pending.push({ value: value.items[index], depth: depth + 1 });
+        }
+    }
+    return true;
+});
+
+export const PDF_VIEWER_OUTLINE_SCHEMA = v.strictObject({
+    kind: v.literal('outline'),
+    items: PDF_VIEWER_OUTLINE_ITEMS_SCHEMA,
+});
+
+export const PDF_VIEWER_METADATA_SCHEMA = v.strictObject({
+    kind: v.literal('metadata'),
+    title: v.nullable(v.string()),
+    author: v.nullable(v.string()),
+    subject: v.nullable(v.string()),
+    keywords: v.nullable(v.string()),
+    creator: v.nullable(v.string()),
+    producer: v.nullable(v.string()),
+    creationDate: v.nullable(v.string()),
+    modDate: v.nullable(v.string()),
+    pdfVersion: v.string(),
+    isEncrypted: v.boolean(),
+});
+
 export const PDF_VIEWER_DATA_SCHEMA = v.variant('kind', [
     v.strictObject({
         kind: v.literal('document'),
@@ -345,6 +505,8 @@ export const PDF_VIEWER_DATA_SCHEMA = v.variant('kind', [
     v.strictObject({ kind: v.literal('sourceDpi'), dpi: v.nullable(nonNegativeFinite) }),
     v.strictObject({ kind: v.literal('stampSize'), width: pageNumber, height: pageNumber }),
     v.strictObject({ kind: v.literal('labels'), labels: v.nullable(v.array(v.string())) }),
+    PDF_VIEWER_OUTLINE_SCHEMA,
+    PDF_VIEWER_METADATA_SCHEMA,
     v.strictObject({ kind: v.literal('destination'), destination: v.nullable(explicitDestination) }),
     v.strictObject({ kind: v.literal('pageIndex'), pageIndex: v.nullable(pageIndex) }),
     v.strictObject({ kind: v.literal('text'), content: PDF_VIEWER_TEXT_CONTENT_SCHEMA }),
