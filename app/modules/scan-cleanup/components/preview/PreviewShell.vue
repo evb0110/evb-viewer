@@ -470,7 +470,7 @@
                     :hint="t('scanCleanup.preview.cutterHint')"
                     :label="t('scanCleanup.preview.cutter')"
                     :horizontal="originalCutterAxis.horizontal"
-                    :refreshing="loading && !cutterSourceUnderlayVisible"
+                    :refreshing="loading && !cutterSourceDraftActive"
                     :style="cutterStyle"
                     :visible="showCutter"
                     @abort="dragTransaction.abort"
@@ -1351,8 +1351,12 @@ const originalFitPlacement = computed(() =>
 const cutterSourceFitPlacement = computed(() =>
     resolvePreviewFitPlacement(dragOverlayBounds.width, dragOverlayBounds.height, analysisWidth.value, analysisHeight.value),
 );
-const cutterSourceUnderlayVisible = computed(() => activeCutterDraft.value !== null && effectiveViewMode.value === 'cleaned');
-const sourceUnderlayVisible = computed(() => zoneEditing === true || cutterSourceUnderlayVisible.value);
+const cutterSourceDraftActive = computed(() => activeCutterDraft.value !== null && effectiveViewMode.value === 'cleaned');
+const hasCurrentRawImage = computed(
+    () => previewEditsShown.value && !isStalePage.value && rawResult?.pageNumber === pageNumber && Boolean(rawPixelSwap.value.currentUrl),
+);
+const cutterSourceUnderlayVisible = computed(() => cutterSourceDraftActive.value && hasCurrentRawImage.value);
+const sourceUnderlayVisible = computed(() => hasCurrentRawImage.value && (zoneEditing === true || cutterSourceDraftActive.value));
 const dragOverlayStyle = computed<CSSProperties>(() => ({
     left: `${dragOverlayBounds.x}px`,
     top: `${dragOverlayBounds.y}px`,
@@ -1433,7 +1437,7 @@ const cutterStyle = computed(() => {
         readingOrder,
         sourcePlacement: cutterSourceFitPlacement.value,
         sourceRatio,
-        sourceUnderlayVisible: cutterSourceUnderlayVisible.value,
+        sourceUnderlayVisible: cutterSourceDraftActive.value,
     });
 });
 function navigateFromKeyboard(direction: 'previous' | 'next') {

@@ -2,8 +2,16 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, defineComponent, h, nextTick, shallowRef } from 'vue';
-import type { IScanCleanupPreviewResult, TScanCleanupOutputHalf } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import { useScanCleanupPreviewFrameOwner } from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewFrameOwner';
+import type {
+    IScanCleanupPreviewResult,
+    IScanCleanupRawPreviewResult,
+    TScanCleanupOutputHalf,
+} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import OriginalCanvas from '@app/modules/scan-cleanup/components/preview/OriginalCanvas.vue';
+import {
+    SCAN_CLEANUP_PREVIEW_IMAGE_SWAP_FALLBACK_MS,
+    useScanCleanupPreviewFrameOwner,
+} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewFrameOwner';
 import {
     createScanCleanupPreviewCache,
     SCAN_CLEANUP_PREVIEW_CACHE_KEY_SEPARATOR,
@@ -31,19 +39,21 @@ function splitResult(pageNumber: number, pixelByte = pageNumber): IScanCleanupPr
     } as unknown as IScanCleanupPreviewResult;
 }
 
-function mountOwner() {
+function mountOwner(options?: { renderOriginal?: boolean }) {
     const result = shallowRef<IScanCleanupPreviewResult | null>(null);
+    const rawResult = shallowRef<IScanCleanupRawPreviewResult | null>(null);
     const held = shallowRef(false);
     const transitionKey = shallowRef<string | undefined>(undefined);
     const resultCurrent = shallowRef(true);
     const settled = shallowRef(true);
     let owner!: ReturnType<typeof useScanCleanupPreviewFrameOwner<{ resultCurrent: boolean; settled: boolean }>>;
+    const host = document.createElement('div');
     const app = createApp(
         defineComponent({
             setup() {
                 owner = useScanCleanupPreviewFrameOwner({
                     result,
-                    rawResult: () => null,
+                    rawResult,
                     captureFramePresentation: () => ({
                         resultCurrent: resultCurrent.value,
                         settled: settled.value,
@@ -52,11 +62,20 @@ function mountOwner() {
                     frameIsSettled: (presentation) => presentation.resultCurrent && presentation.settled,
                     holdPresented: held,
                 });
-                return () => h('div');
+                return () =>
+                    options?.renderOriginal
+                        ? h(OriginalCanvas, {
+                              alt: 'Original page',
+                              cropOverlayStyles: [],
+                              pixelSwap: owner.rawPixelSwap.value,
+                              onComplete: owner.completeRawPixelSwap,
+                              onLoad: owner.loadRawPixelSwap,
+                          })
+                        : h('div');
             },
         }),
     );
-    app.mount(document.createElement('div'));
+    app.mount(host);
     const loadIncoming = () => {
         for (const { half, url } of owner.incomingPixels.value) {
             owner.loadIncomingPixel(half, url);
@@ -67,7 +86,20 @@ function mountOwner() {
         resultCurrent.value &&
         owner.presentedFrameCurrent.value &&
         (transitionKey.value === undefined || owner.presentedFrame.value?.transitionKey === transitionKey.value);
-    return { app, held, isEditableCurrent, loadIncoming, owner, presentedPage, result, resultCurrent, settled, transitionKey };
+    return {
+        app,
+        held,
+        host,
+        isEditableCurrent,
+        loadIncoming,
+        owner,
+        presentedPage,
+        rawResult,
+        result,
+        resultCurrent,
+        settled,
+        transitionKey,
+    };
 }
 
 function expectDisplayedFrame(
@@ -322,6 +354,75 @@ describe('scan cleanup preview frame owner', () => {
             expectDisplayedFrame(owner, resultZero, TRANSITION_ZERO);
         } finally {
             app.unmount();
+        }
+    });
+
+    it('ignores stale, empty, and detached OriginalCanvas swap events without breaking 250 ms URL retirement', async () => {
+        vi.useFakeTimers();
+        const { app, host, owner, rawResult } = mountOwner({ renderOriginal: true });
+        try {
+            rawResult.value = splitResult(2, 10);
+            await nextTick();
+            const initialUrl = owner.rawPixelSwap.value.currentUrl;
+            const initialCurrentImg = host.querySelector<HTMLImageElement>('img.preview-pixel:not(.is-incoming):not(.is-outgoing)')!;
+            expect(initialCurrentImg.getAttribute('src')).toBe(initialUrl);
+
+            // Rapid raw updates retain detached superseded incoming imgs, matching
+            // off-DOM decodes finishing after Vue unmounts them.
+            rawResult.value = splitResult(2, 11);
+            await nextTick();
+            const supersededImg1 = host.querySelector<HTMLImageElement>('img.is-incoming')!;
+
+            rawResult.value = splitResult(2, 12);
+            await nextTick();
+            const supersededImg2 = host.querySelector<HTMLImageElement>('img.is-incoming')!;
+
+            rawResult.value = splitResult(2, 13);
+            await nextTick();
+            const activeIncomingImg = host.querySelector<HTMLImageElement>('img.is-incoming')!;
+            const activeIncomingUrl = activeIncomingImg.getAttribute('src')!;
+
+            // Late stale load before activeIncomingImg decodes must not promote early.
+            supersededImg1.dispatchEvent(new Event('load'));
+            await nextTick();
+            expect(owner.rawPixelSwap.value.currentUrl).toBe(initialUrl);
+            expect(owner.rawPixelSwap.value.incomingUrl).toBe(activeIncomingUrl);
+
+            // Active incoming decodes and starts the 250 ms fallback retirement timer.
+            activeIncomingImg.dispatchEvent(new Event('load'));
+            await nextTick();
+            const enteringState = {
+                currentUrl: activeIncomingUrl,
+                entering: true,
+                incomingUrl: '',
+                outgoingUrl: initialUrl,
+            };
+            expect(owner.rawPixelSwap.value).toEqual(enteringState);
+
+            // Late detached loads, empty loads/completes, and stale transitioncancel
+            // must be no-ops and must leave the fallback timer running.
+            supersededImg2.dispatchEvent(new Event('load'));
+            supersededImg1.dispatchEvent(new Event('load'));
+            owner.loadRawPixelSwap('');
+            owner.completeRawPixelSwap('');
+            initialCurrentImg.dispatchEvent(new Event('transitioncancel'));
+            await nextTick();
+
+            expect(owner.rawPixelSwap.value).toEqual(enteringState);
+            expect([...liveUrls]).toEqual([initialUrl, activeIncomingUrl]);
+
+            vi.advanceTimersByTime(SCAN_CLEANUP_PREVIEW_IMAGE_SWAP_FALLBACK_MS);
+            await nextTick();
+            expect(owner.rawPixelSwap.value).toEqual({
+                currentUrl: activeIncomingUrl,
+                entering: false,
+                incomingUrl: '',
+                outgoingUrl: '',
+            });
+            expect([...liveUrls]).toEqual([activeIncomingUrl]);
+        } finally {
+            app.unmount();
+            vi.useRealTimers();
         }
     });
 });

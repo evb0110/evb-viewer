@@ -17,6 +17,7 @@ import type {
     IScanCleanupNormalizedSplit,
     TScanCleanupPageAlignment,
     IScanCleanupPreviewResult,
+    IScanCleanupRawPreviewResult,
     TScanCleanupProgress,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { requireDocumentRef } from '@contracts/documentRef';
@@ -2063,11 +2064,13 @@ describe('Scan cleanup components', () => {
         const commitCurrentManualSplit = vi.fn((value: IScanCleanupNormalizedSplit | null) => {
             sessionWrites.override(value);
         });
+        const previewResult = spreadPreviewResult();
         const harness = mount(
             defineComponent({
                 setup: () => () =>
                     h(ScanCleanupPreviewPane, {
-                        result: spreadPreviewResult(),
+                        result: previewResult,
+                        rawResult: previewResult,
                         resultCurrent: true,
                         loading: false,
                         error: '',
@@ -2110,8 +2113,14 @@ describe('Scan cleanup components', () => {
 
         expect(commitCurrentManualSplit).not.toHaveBeenCalled();
         expect(Object.values(sessionWrites).every((spy) => spy.mock.calls.length === 0)).toBe(true);
-        expect(harness.host.querySelector('.cutter-source-underlay')).not.toBeNull();
+        const originalImg = harness.host.querySelector<HTMLImageElement>('.raw-preview img')!;
+        const underlay = harness.host.querySelector('.cutter-source-underlay');
+        const underlayImg = underlay?.querySelector<HTMLImageElement>('img');
+        expect(underlay).not.toBeNull();
+        expect(underlayImg?.getAttribute('src')).toBe(originalImg.getAttribute('src'));
+        expect(underlayImg?.getAttribute('src')).toMatch(/^blob:/u);
         expect(resultLayer.classList.contains('is-cutter-source-dimmed')).toBe(true);
+        expect(resultLayer.classList.contains('is-source-underlay-dimmed')).toBe(true);
         expect(cutter.style.insetInlineStart).toBe('700px');
 
         cutter.dispatchEvent(
@@ -2132,6 +2141,81 @@ describe('Scan cleanup components', () => {
         expect(sessionWrites.previewCache).not.toHaveBeenCalled();
         expect(sessionWrites.classification).not.toHaveBeenCalled();
         expect(sessionWrites.ipc).not.toHaveBeenCalled();
+    });
+
+    it('keeps cutter-source-underlay valid through detached raw loads and removes opaque cover when raw is missing or stale', async () => {
+        const resultZero = spreadPreviewResult(2);
+        const resultPlusTwo = spreadPreviewResult(2);
+        const liveResult = shallowRef<IScanCleanupPreviewResult | null>(resultZero);
+        const liveRawResult = shallowRef<IScanCleanupRawPreviewResult | null>(resultZero);
+        const transitionKey = ref('page-2:threshold-0');
+
+        const harness = mount(
+            defineComponent({
+                setup: () => () =>
+                    h(ScanCleanupPreviewPane, {
+                        result: liveResult.value,
+                        resultCurrent: true,
+                        resultPresentationKey: transitionKey.value,
+                        rawResult: liveRawResult.value,
+                        loading: false,
+                        error: '',
+                        viewMode: 'cleaned',
+                        zoneEditing: true,
+                        matchPageSize: true,
+                        alignment: 'top-center',
+                        pageNumber: 2,
+                        totalPages: 4,
+                        manualSplit: null,
+                        readingOrder: 'ltr',
+                    }),
+            }),
+        );
+
+        const resultLayer = harness.host.querySelector<HTMLElement>('.preview-result-layer')!;
+        expect(harness.host.querySelector<HTMLImageElement>('.cutter-source-underlay img')?.getAttribute('src')).toMatch(/^blob:/u);
+        expect(resultLayer.classList.contains('is-source-underlay-dimmed')).toBe(true);
+
+        // Rapid threshold roundtrip queues superseded incoming raw imgs.
+        liveRawResult.value = { ...resultZero, rawImageData: new Uint8Array([10]) };
+        await nextTick();
+        const staleIncoming1 = harness.host.querySelector<HTMLImageElement>('.raw-preview img.is-incoming')!;
+
+        liveResult.value = resultPlusTwo;
+        liveRawResult.value = resultPlusTwo;
+        transitionKey.value = 'page-2:threshold-2';
+        await nextTick();
+        const staleIncoming2 = harness.host.querySelector<HTMLImageElement>('.raw-preview img.is-incoming')!;
+
+        liveResult.value = resultZero;
+        liveRawResult.value = resultZero;
+        transitionKey.value = 'page-2:threshold-0';
+        await nextTick();
+        const finalIncoming = harness.host.querySelector<HTMLImageElement>('.raw-preview img.is-incoming')!;
+        const finalIncomingUrl = finalIncoming.getAttribute('src')!;
+        expect(finalIncomingUrl).toMatch(/^blob:/u);
+
+        // Final incoming loads, then superseded detached incoming imgs fire late load events.
+        finalIncoming.dispatchEvent(new Event('load'));
+        await nextTick();
+        staleIncoming2.dispatchEvent(new Event('load'));
+        staleIncoming1.dispatchEvent(new Event('load'));
+        await nextTick();
+
+        expect(harness.host.querySelector<HTMLImageElement>('.cutter-source-underlay img')?.getAttribute('src')).toBe(finalIncomingUrl);
+        expect(resultLayer.classList.contains('is-source-underlay-dimmed')).toBe(true);
+
+        // Clearing rawResult or holding a stale-page rawResult must remove the
+        // opaque underlay container and stop dimming the cleaned page.
+        liveRawResult.value = null;
+        await nextTick();
+        expect(harness.host.querySelector('.cutter-source-underlay')).toBeNull();
+        expect(resultLayer.classList.contains('is-source-underlay-dimmed')).toBe(false);
+
+        liveRawResult.value = spreadPreviewResult(1);
+        await nextTick();
+        expect(harness.host.querySelector('.cutter-source-underlay')).toBeNull();
+        expect(resultLayer.classList.contains('is-source-underlay-dimmed')).toBe(false);
     });
 
     it('keeps an off-center Cleaned cut in place on a stationary handle click and moves it by the drag delta', async () => {
