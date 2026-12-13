@@ -463,6 +463,7 @@ onMounted(() => {
 }
 
 .workspace-host__loading {
+    padding-block-start: var(--app-compact-topbar-inset);
     position: absolute;
     inset: 0;
     z-index: var(--app-z-workspace-overlay);

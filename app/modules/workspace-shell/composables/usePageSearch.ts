@@ -14,6 +14,10 @@ import { isDesktopPlatformActive } from '@app/utils/platform';
  * the historical PDF fallback; once ready, an empty list means the active
  * format has no sidebar capability.
  */
+export interface IPageSearchOptions {
+    revealSidebar?: boolean;
+}
+
 export interface IPageSearchSidebarTabs {
     ready: Readonly<Ref<boolean>>;
     availableTabs: Readonly<Ref<readonly TPdfSidebarTab[]>>;
@@ -132,12 +136,14 @@ export const usePageSearch = (deps: IPageSearchDeps) => {
         }
     }
 
-    function openSearch() {
+    function openSearch(options?: IPageSearchOptions) {
         if (!canOpenSearchTab()) {
             return;
         }
-        showSidebar.value = true;
-        sidebarTab.value = 'search';
+        if (options?.revealSidebar !== false) {
+            showSidebar.value = true;
+            sidebarTab.value = 'search';
+        }
         searchFocusRequest.value += 1;
         warmPdfSearchIndexIfEligible();
     }
@@ -188,10 +194,12 @@ export const usePageSearch = (deps: IPageSearchDeps) => {
         { immediate: true },
     );
 
-    async function handleSearch() {
+    async function handleSearch(options?: IPageSearchOptions) {
         if (workingCopyPath.value) {
-            showSidebar.value = true;
-            sidebarTab.value = 'search';
+            if (options?.revealSidebar !== false) {
+                showSidebar.value = true;
+                sidebarTab.value = 'search';
+            }
             await search(
                 searchQuery.value,
                 workingCopyPath.value,

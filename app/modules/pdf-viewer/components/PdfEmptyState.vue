@@ -448,6 +448,10 @@ function openFile() {
    the page, which on a phone is a sliver with a second scrollbar. */
 @mixin start-single-scroll {
     .start-shell {
+        @include app.compact-browser {
+            padding-block-start: var(--app-compact-topbar-inset);
+        }
+
         height: auto;
         min-height: 100%;
     }
@@ -711,6 +715,11 @@ function openFile() {
     .start-shell {
         padding: var(--app-space-3xl);
         padding-bottom: max(var(--app-space-6xl), env(safe-area-inset-bottom));
+
+        @include app.compact-browser {
+            padding-bottom: max(var(--app-space-6xl), var(--app-bottom-lane-inset));
+        }
+
         gap: var(--app-space-4xl);
     }
 

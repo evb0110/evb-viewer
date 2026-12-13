@@ -179,3 +179,98 @@
         background: var(--app-status-bar-bg);
     }
 }
+
+.compact-shell-button,
+#editor-global-search-host {
+    display: none;
+}
+
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .app-shell-root {
+        isolation: isolate;
+    }
+
+    html[data-shell-runtime='browser'] .app-shell-root:has(> [data-shell-menus='true']) {
+        --app-compact-topbar-inset: calc(var(--app-compact-topbar-height) + env(safe-area-inset-top, 0px));
+    }
+
+    html[data-shell-runtime='browser'] .editor-global-status-row,
+    html[data-shell-runtime='browser'] .browser-install-hint,
+    html[data-shell-runtime='browser'] .editor-global-toolbar-shell[data-shell-document='false'] .shell-toolbar-menu--end,
+    html[data-shell-runtime='browser']
+        .editor-global-toolbar-shell[data-shell-menus='false']
+        > :is(.compact-document-identity, .compact-shell-button) {
+        display: none;
+    }
+
+    html[data-shell-runtime='browser'] .editor-global-toolbar-shell[data-shell-menus='true'] {
+        position: absolute;
+        z-index: var(--app-z-floating-chrome);
+        inset-block-start: 0;
+        inset-inline: 0;
+        transition: transform 160ms ease;
+        block-size: var(--app-compact-topbar-inset);
+        min-block-size: var(--app-compact-topbar-inset);
+        flex: none;
+        align-items: stretch;
+        padding-block-start: env(safe-area-inset-top, 0);
+        padding-inline: var(--app-compact-topbar-padding-inline);
+        background: var(--app-toolbar-bg);
+    }
+
+    html[data-shell-runtime='browser'] .editor-global-toolbar-shell.is-immersive-chrome-hidden {
+        transform: translateY(-100%);
+        pointer-events: none;
+    }
+
+    html[data-shell-runtime='browser'] .editor-global-toolbar-shell[data-shell-menus='true'] .editor-global-toolbar-host {
+        position: absolute;
+        inline-size: 0;
+        block-size: 0;
+        min-block-size: 0;
+        overflow: hidden;
+        visibility: hidden;
+    }
+
+    html[data-shell-runtime='browser'] .shell-toolbar-menu {
+        padding: 0;
+        border: 0;
+    }
+
+    html[data-shell-runtime='browser'] .editor-global-toolbar-shell[data-shell-menus='false'],
+    html[data-shell-runtime='browser'] .editor-global-toolbar-shell[data-shell-menus='false'] .editor-global-toolbar-host {
+        min-block-size: 0;
+    }
+
+    html[data-shell-runtime='browser'] .compact-shell-button {
+        display: grid;
+        place-items: center;
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+        font-size: var(--app-compact-topbar-icon-size);
+    }
+
+    html[data-shell-runtime='browser'] .compact-shell-button:focus-visible {
+        outline: var(--app-hairline-height) solid var(--ui-primary);
+        outline-offset: calc(-1 * var(--app-hairline-height));
+    }
+
+    html[data-shell-runtime='browser'] #editor-global-search-host[data-open='true'] {
+        display: flex;
+        flex: 1;
+        min-inline-size: 0;
+    }
+
+    html[data-shell-runtime='browser']
+        .editor-global-toolbar-shell:has(#editor-global-search-host[data-open='true'])
+        > :is(.shell-toolbar-menu, .compact-document-identity, .compact-shell-button) {
+        display: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    html[data-shell-runtime='browser'] .editor-global-toolbar-shell[data-shell-menus='true'] {
+        transition: none;
+    }
+}

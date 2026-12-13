@@ -29,7 +29,11 @@ type TPdfViewerRefBackedSource = {
 type TPdfViewerPublicApiSource = Merge<
     Omit<
         IPdfViewerExpose,
-        TPdfViewerPublicApiRefBackedKeys | 'captureRegionToClipboard' | 'captureVisibleRegionAsPng' | 'isCapturingRegion'
+        | TPdfViewerPublicApiRefBackedKeys
+        | 'captureRegionToClipboard'
+        | 'captureVisibleRegionAsPng'
+        | 'isCapturingRegion'
+        | 'cancelRegionCapture'
     >,
     TPdfViewerRefBackedSource
 >;

@@ -23,6 +23,13 @@
                     :disabled="!hasOverflowMenuCommands"
                 />
 
+                <template #compact-document-info>
+                    <div class="compact-document-info">
+                        <span class="font-semibold">{{ documentInfo?.documentTitle }}</span>
+                        <span class="text-muted">{{ compactDocumentDetails }}</span>
+                    </div>
+                </template>
+
                 <template #print-current-page-leading>
                     <PrintCurrentPageIcon class="overflow-menu-icon toolbar-menu-icon" />
                 </template>
@@ -60,6 +67,9 @@
 </template>
 
 <script setup lang="ts">
+import { useBrowserMenuItems } from '@app/composables/useBrowserMenuItems';
+import { COMPACT_MENU_PARTITION } from '@app/utils/compactMenuPartition';
+import type { IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
 import type { TPdfViewMode } from '@contracts/shared';
 import PrintCurrentPageIcon from '@app/components/icons/PrintCurrentPageIcon.vue';
 import { ScanCleanupScissorsIcon } from '@app/modules/scan-cleanup/public/runtime';
@@ -110,6 +120,7 @@ type TToolbarOverflowMenuItem =
     | {
           type: 'label';
           label: string;
+          slot?: string;
       }
     | IToolbarOverflowMenuCommandItem;
 
@@ -158,6 +169,7 @@ interface IProps {
     surface?: IReaderCommandSurface;
     triggerIcon: string;
     showDocumentSection?: boolean;
+    documentInfo?: IWorkspaceToolbarSnapshot;
     canCombineFiles?: boolean;
     canPrint?: boolean;
     canSave?: boolean;
@@ -178,6 +190,7 @@ interface IProps {
 }
 
 const {
+    documentInfo,
     canCombineFiles,
     canConvertToPdf,
     canPrint = true,
@@ -231,6 +244,7 @@ const {
 } = defineProps<IProps>();
 
 const emit = defineEmits<{
+    'open-annotate': [];
     'update:open': [value: boolean];
     'open-file': [];
     save: [];
@@ -373,16 +387,143 @@ const hasViewItems = computed(
 
 const hasShellItems = computed(() => (canUseAssistant && collapseTier >= 8) || shouldShowMenuCommand('settings', 8));
 
+const { isCompactViewport } = useCompactViewport();
+const compactDocumentMenu = computed(() => isCompactViewport.value && documentInfo !== undefined);
+const { createMenuEventItem, menuState } = useBrowserMenuItems(close);
+const compactDocumentDetails = computed(() => {
+    if (!documentInfo) {
+        return '';
+    }
+    return [
+        documentInfo.totalPages > 0 ? t('mobile.pageProgress', { current: documentInfo.currentPage, total: documentInfo.totalPages }) : '',
+        documentInfo.fileSizeLabel,
+        Math.round(documentInfo.effectiveZoom * 100) + '%',
+    ]
+        .filter(Boolean)
+        .join(' · ');
+});
+
+function buildCompactDocumentMenu(): TToolbarOverflowMenuItem[][] {
+    const info = documentInfo;
+    if (!info) {
+        return [];
+    }
+    const mutationDisabled = !hasMutableDocument.value || isAnySaving || isHistoryBusy;
+    const pageCount = info.selectedPageCount ?? 0;
+    const selected = menuState.value?.canMutatePages === true && pageCount > 0;
+    const save = createMenuEventItem('onMenuSave', t('toolbar.save'), 'i-ph-floppy-disk', { disabled: mutationDisabled || !canSave });
+    if (info.saveDotState === 'dirty' || info.saveDotState === 'failed') {
+        save.class = 'compact-save-primary';
+    }
+    const groups = {
+        file: [
+            save,
+            createMenuEventItem('onMenuSaveAs', t('toolbar.saveAs'), 'i-ph-download-simple', { disabled: mutationDisabled || !canSaveAs }),
+            ...(info.canRepairSave
+                ? [createMenuEventItem('onMenuRepairSave', t('menu.repairAndSave'), 'i-ph-magic-wand', { disabled: mutationDisabled })]
+                : []),
+            ...(info.canOptimizePdf
+                ? [
+                      createMenuEventItem('onMenuOptimizePdfForInteraction', t('menu.optimizePdfForInteraction'), 'i-ph-gauge', {
+                          disabled: mutationDisabled,
+                      }),
+                  ]
+                : []),
+            createMenuEventItem('onMenuPrint', t('toolbar.print'), 'i-ph-printer', { disabled: isPrintCommandDisabled.value }),
+            createMenuEventItem('onMenuPrintCurrentPage', t('menu.printCurrentPage'), undefined, {
+                disabled: isPrintCommandDisabled.value,
+                slot: 'print-current-page',
+            }),
+            createMenuEventItem('onMenuExportImages', t('menu.exportImages'), 'i-ph-image', { disabled: documentBusy === true }),
+            createMenuEventItem('onMenuExportMultiPageTiff', t('menu.exportMultiPageTiff'), 'i-ph-images', {
+                disabled: documentBusy === true,
+            }),
+            ...(canConvertToPdf
+                ? [createCommandItem('convert-to-pdf', t('menu.convertToPdf'), 'i-ph-arrows-clockwise', { disabled: mutationDisabled })]
+                : []),
+            createMenuEventItem('onMenuCloseTab', t('menu.closeTab'), 'i-ph-x', { disabled: menuState.value?.canCloseTab !== true }),
+        ],
+        edit: [
+            createMenuEventItem('onMenuUndo', t('toolbar.undo'), 'i-ph-arrow-u-up-left', { disabled: mutationDisabled || !canUndo }),
+            createMenuEventItem('onMenuRedo', t('toolbar.redo'), 'i-ph-arrow-u-up-right', { disabled: mutationDisabled || !canRedo }),
+            createMenuEventItem('onMenuInsertImageFromFile', t('menu.insertImageFromFile'), 'i-ph-image', {
+                disabled: mutationDisabled || !info.viewerCapabilities.pdfMutationActions,
+            }),
+            createMenuEventItem('onMenuPasteImageFromClipboard', t('menu.pasteImageFromClipboard'), 'i-ph-clipboard-text', {
+                disabled: mutationDisabled || !info.viewerCapabilities.pdfMutationActions,
+            }),
+        ],
+        tools: [
+            ...(info.viewerCapabilities.pdfMutationActions
+                ? [
+                      buildMenuItem(
+                          t('mobile.annotate'),
+                          () => {
+                              emit('open-annotate');
+                              close();
+                          },
+                          'i-ph-pen-nib',
+                          { disabled: mutationDisabled },
+                      ),
+                  ]
+                : []),
+            ...buildToolItems(),
+        ],
+        pages: info.viewerCapabilities.pdfMutationActions
+            ? [
+                  createMenuEventItem('onMenuDeletePages', t('menu.deleteSelectedPages'), 'i-ph-trash', {
+                      disabled: !selected || pageCount >= info.totalPages,
+                  }),
+                  createMenuEventItem('onMenuExtractPages', t('menu.extractSelectedPages'), 'i-ph-export', { disabled: !selected }),
+                  createMenuEventItem('onMenuRotateCw', t('menu.rotateClockwise'), 'i-ph-arrow-clockwise', { disabled: !selected }),
+                  createMenuEventItem('onMenuRotateCcw', t('menu.rotateCounterclockwise'), 'i-ph-arrow-counter-clockwise', {
+                      disabled: !selected,
+                  }),
+                  createMenuEventItem('onMenuInsertPages', t('menu.insertPages'), 'i-ph-file-plus', {
+                      disabled: menuState.value?.canMutatePages !== true,
+                  }),
+              ]
+            : [],
+        view: [
+            ...buildViewItems(),
+            createMenuEventItem('onMenuZoomIn', t('menu.zoomIn'), 'i-ph-plus', { disabled: documentBusy === true }),
+            createMenuEventItem('onMenuZoomOut', t('menu.zoomOut'), 'i-ph-minus', { disabled: documentBusy === true }),
+            createMenuEventItem('onMenuActualSize', t('menu.actualSize'), 'i-ph-corners-in', { disabled: documentBusy === true }),
+            createMenuEventItem('onMenuViewRotationCw', t('menu.rotateViewClockwise'), 'i-ph-arrow-clockwise', {
+                disabled: !info.viewerCapabilities.viewRotation,
+            }),
+            createMenuEventItem('onMenuViewRotationCcw', t('menu.rotateViewCounterclockwise'), 'i-ph-arrow-counter-clockwise', {
+                disabled: !info.viewerCapabilities.viewRotation,
+            }),
+        ],
+    };
+    const labels = {
+        file: t('menu.file'),
+        edit: t('menu.edit'),
+        tools: t('toolbar.annotations'),
+        pages: t('menu.pages'),
+        view: t('menu.view'),
+    };
+    return [
+        [{ type: 'label', label: t('mobile.documentInfo'), slot: 'compact-document-info' }],
+        ...COMPACT_MENU_PARTITION.document.map((kind) => createMenuSection(labels[kind], groups[kind])),
+    ];
+}
+
 // The dropdown keys its groups and entries by position, so each section is a
 // group of its own: one section's entries coming or going with the toolbar's
 // width or the document never moves another section's.
-const overflowMenuItems = computed(() => [
-    createMenuSection(t('menu.file'), buildDocumentItems()),
-    createMenuSection(t('menu.edit'), buildEditItems()),
-    createMenuSection(t('toolbar.annotations'), buildToolItems()),
-    createMenuSection(t('menu.view'), buildViewItems()),
-    createMenuSection(t('toolbar.moreTools'), buildShellItems()),
-]);
+const overflowMenuItems = computed(() =>
+    compactDocumentMenu.value
+        ? buildCompactDocumentMenu()
+        : [
+              createMenuSection(t('menu.file'), buildDocumentItems()),
+              createMenuSection(t('menu.edit'), buildEditItems()),
+              createMenuSection(t('toolbar.annotations'), buildToolItems()),
+              createMenuSection(t('menu.view'), buildViewItems()),
+              createMenuSection(t('toolbar.moreTools'), buildShellItems()),
+          ],
+);
 useMenuFocusPreservation(
     () => isOpen.value,
     () => overflowMenuItems.value,
@@ -834,5 +975,33 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
 
 .toolbar-popover-trigger {
     display: inline-flex;
+}
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    :global(html[data-shell-runtime='browser'] .overflow-menu.toolbar-menu-panel) {
+        inline-size: min(20rem, var(--app-floating-panel-viewport-width));
+        max-block-size: var(--reka-dropdown-menu-content-available-height);
+        overflow-y: auto;
+    }
+
+    :global(html[data-shell-runtime='browser'] .compact-save-primary) {
+        color: var(--ui-primary);
+        font-weight: var(--app-font-weight-semibold);
+    }
+}
+
+.toolbar-popover-trigger :deep(.toolbar-icon-button) {
+    @include app.compact-browser {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
+}
+
+.compact-document-info {
+    display: flex;
+    flex-direction: column;
+    overflow-wrap: anywhere;
+    padding: var(--app-space-md);
+    text-transform: none;
 }
 </style>

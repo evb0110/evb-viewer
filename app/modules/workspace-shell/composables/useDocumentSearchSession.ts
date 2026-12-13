@@ -33,6 +33,7 @@ export const useDocumentSearchSession = (options: IUseDocumentSearchSessionOptio
     const { t } = useTypedI18n();
     const query = ref('');
     const submittedQuery = ref('');
+    const submittedOptions = shallowRef<IResolvedSearchMatchOptions>();
     const searchOptions = shallowRef<IResolvedSearchMatchOptions>({ ...DEFAULT_DOCUMENT_SEARCH_OPTIONS });
     const results = shallowRef<IDocumentSearchMatch[]>([]);
     const currentResultIndex = ref(-1);
@@ -73,6 +74,7 @@ export const useDocumentSearchSession = (options: IUseDocumentSearchSessionOptio
         cancel();
         query.value = '';
         submittedQuery.value = '';
+        submittedOptions.value = undefined;
         resetResults();
     }
 
@@ -124,6 +126,7 @@ export const useDocumentSearchSession = (options: IUseDocumentSearchSessionOptio
         const normalizedQuery = direction ? (searchCommand?.query ?? '') : resolveDocumentSearchQuery(query.value);
         const matchOptions = direction ? searchCommand!.matchOptions : { ...searchOptions.value };
         submittedQuery.value = normalizedQuery;
+        submittedOptions.value = matchOptions;
         if (!direction) {
             resetResults();
         }
@@ -242,6 +245,7 @@ export const useDocumentSearchSession = (options: IUseDocumentSearchSessionOptio
     return {
         query,
         submittedQuery,
+        submittedOptions,
         options: searchOptions,
         results,
         currentResultIndex,

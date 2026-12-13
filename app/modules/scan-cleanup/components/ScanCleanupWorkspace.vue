@@ -5,6 +5,7 @@
         :disabled="!canTeleportToolbar"
     >
         <ScanCleanupToolbar
+            :compact="isCompactViewport"
             :activity="activity"
             :activity-timeline="activityTimeline"
             :can-run="canRun"
@@ -33,6 +34,7 @@
         ref="workspaceSurface"
         class="scan-cleanup-surface"
         :aria-label="t('scanCleanup.workspaceTitle')"
+        :data-compact-footer-teleported="toolbarActive && isCompactViewport && canTeleportToolbar"
         :data-detection-status="detectionTerminalStatus ?? (detectionPending ? 'pending' : 'idle')"
     >
         <div
@@ -58,116 +60,130 @@
                     @resize-start="startSettingsResize"
                     @resize-by="resizeSettingsBy"
                 />
-                <fieldset
-                    class="scan-cleanup-options-rail"
-                    :disabled="isRunning"
+                <Teleport
+                    :to="controlsTarget"
+                    :disabled="!isCompactViewport || !controlsTarget"
                 >
-                    <ScanCleanupSettingsPanel
-                        :alignment-items="alignmentItems"
-                        :apply-scope-items="applyScopeItems"
-                        :blank-page-count="blankPageCount"
-                        :can-run-selection="canRunSelection"
-                        :changed-settings="changedSettings"
-                        :content-boxes="scopeContentBoxes"
+                    <fieldset
+                        v-show="!isCompactViewport || (controlsOpen && controlsView === 'settings')"
+                        class="scan-cleanup-options-rail"
                         :disabled="isRunning"
-                        :has-document-overrides="hasDocumentOverrides"
-                        :has-page-overrides="hasPageTabOverrides"
-                        :layout="scopeLayout"
-                        :layout-items="scopeLayoutItems"
-                        :manual-split="scopeManualSplit"
-                        :manual-skew="scopeManualSkew"
-                        :detected-skew-degrees="scopeDetectedSkewDegrees"
-                        :margins="scopeMargins"
-                        :margins-linked="scopeMarginsLinked"
-                        :output-items="outputItems"
-                        :output-mode-override="scopeOutputModeOverride"
-                        :output-mode-override-items="scopeOutputModeOverrideItems"
-                        :override-counts="scopeOverrideCounts"
-                        :page-facts="pageFacts"
-                        :page-number="selectionLeader"
-                        :placement-alignment="scopePlacementAlignment"
-                        :preview-output-mode="previewOutputMode"
-                        :reading-order-items="readingOrderItems"
-                        :rotation="scopeRotation"
-                        :rotation-items="scopeRotationItems"
-                        :selected-count="selectedPages.size"
-                        :selection-run-disabled-reason="selectionRunDisabledReason"
-                        :selection-run-label="selectionRunLabel"
-                        :settings="settings"
-                        :show-reading-order="showReadingOrder"
-                        :tab="settingsTab"
-                        :total-pages="previewTotalPages"
-                        @reset-content-boxes="resetScopeContentBoxes"
-                        @reset-control-override="resetControlOverride"
-                        @reset-manual-split="resetScopeManualSplit"
-                        @reset-manual-skew="resetScopeManualSkew"
-                        @reset-page-overrides="resetPageTabOverrides"
-                        @reset-settings="resetSettingsToDefaults"
-                        @margin-interaction="marginBoundaryVisible = $event"
-                        @run-selection="runSelection"
-                        @thickness-input="handleThicknessInput"
-                        @update-document-output="updateDocumentOutput"
-                        @update-layout="handleScopeLayout"
-                        @update-margin="updateScopeMargins"
-                        @update-manual-skew="updateScopeManualSkew"
-                        @update-output-mode="handleScopeOutputMode"
-                        @update:margins-linked="setScopeMarginsLinked"
-                        @update-placement="updateScopePlacement"
-                        @update-rotation="handleScopeRotation"
-                        @update-setting="updateDocumentSetting"
-                        @update:tab="setSettingsTab"
-                        @check-crop="checkCrop"
-                        @keep-size="keepSize"
-                        @keep-half="keepSuggestedHalf"
-                    />
-                </fieldset>
+                    >
+                        <ScanCleanupSettingsPanel
+                            :alignment-items="alignmentItems"
+                            :apply-scope-items="applyScopeItems"
+                            :blank-page-count="blankPageCount"
+                            :can-run-selection="canRunSelection"
+                            :changed-settings="changedSettings"
+                            :content-boxes="scopeContentBoxes"
+                            :disabled="isRunning"
+                            :has-document-overrides="hasDocumentOverrides"
+                            :has-page-overrides="hasPageTabOverrides"
+                            :layout="scopeLayout"
+                            :layout-items="scopeLayoutItems"
+                            :manual-split="scopeManualSplit"
+                            :manual-skew="scopeManualSkew"
+                            :detected-skew-degrees="scopeDetectedSkewDegrees"
+                            :margins="scopeMargins"
+                            :margins-linked="scopeMarginsLinked"
+                            :output-items="outputItems"
+                            :output-mode-override="scopeOutputModeOverride"
+                            :output-mode-override-items="scopeOutputModeOverrideItems"
+                            :override-counts="scopeOverrideCounts"
+                            :page-facts="pageFacts"
+                            :page-number="selectionLeader"
+                            :placement-alignment="scopePlacementAlignment"
+                            :preview-output-mode="previewOutputMode"
+                            :reading-order-items="readingOrderItems"
+                            :rotation="scopeRotation"
+                            :rotation-items="scopeRotationItems"
+                            :selected-count="selectedPages.size"
+                            :selection-run-disabled-reason="selectionRunDisabledReason"
+                            :selection-run-label="selectionRunLabel"
+                            :settings="settings"
+                            :show-reading-order="showReadingOrder"
+                            :tab="settingsTab"
+                            :total-pages="previewTotalPages"
+                            @reset-content-boxes="resetScopeContentBoxes"
+                            @reset-control-override="resetControlOverride"
+                            @reset-manual-split="resetScopeManualSplit"
+                            @reset-manual-skew="resetScopeManualSkew"
+                            @reset-page-overrides="resetPageTabOverrides"
+                            @reset-settings="resetSettingsToDefaults"
+                            @margin-interaction="marginBoundaryVisible = $event"
+                            @run-selection="runSelection"
+                            @thickness-input="handleThicknessInput"
+                            @update-document-output="updateDocumentOutput"
+                            @update-layout="handleScopeLayout"
+                            @update-margin="updateScopeMargins"
+                            @update-manual-skew="updateScopeManualSkew"
+                            @update-output-mode="handleScopeOutputMode"
+                            @update:margins-linked="setScopeMarginsLinked"
+                            @update-placement="updateScopePlacement"
+                            @update-rotation="handleScopeRotation"
+                            @update-setting="updateDocumentSetting"
+                            @update:tab="setSettingsTab"
+                            @check-crop="checkCrop"
+                            @keep-size="keepSize"
+                            @keep-half="keepSuggestedHalf"
+                        />
+                    </fieldset>
+                </Teleport>
             </div>
 
-            <div class="scan-cleanup-page-list-host">
-                <ScanCleanupThumbnailRail
-                    ref="thumbnailRail"
-                    :active="workspaceActive"
-                    :source="pageSource"
-                    :source-pending="pageSourcePending"
-                    :total-pages="previewTotalPages"
-                    :selection-leader="selectionLeader"
-                    :selected-pages="selectedPages"
-                    :overrides="settings.pageOverrides"
-                    :page-override-defaults="settings.pageOverrideDefaults"
-                    :margins-mm="settings.marginsMm"
-                    :classifications="authoritativeLayoutByPage"
-                    :confidences="detectedLayoutConfidenceByPage"
-                    :document-output-mode="settings.outputMode"
-                    :preserve-original-quality="settings.preserveOriginalQuality === true"
-                    :recommended-output-modes="recommendedOutputModeByPage"
-                    :text-axes="detectedTextAxisByPage"
-                    :review-evidence="reviewEvidenceByPage"
-                    :layout-reviews="layoutReviewByPage"
-                    :size-reviews="sizeReviewByPage"
-                    :disabled="isRunning"
-                    :can-redetect="canDetectAll && !detectionPending"
-                    :processed-pages="processedPages"
-                    :active-pages="activePages"
-                    :detection-active="detectionPending"
-                    :settled-pages="detectionSettledPages"
-                    @inspect-page="inspectPage"
-                    @redetect="detectAllPages"
-                    @select-page="selectPage"
-                    @update:excluded="updatePagesExcluded"
-                />
-                <AppResizeSash
-                    class="scan-cleanup-page-list-sash"
-                    edge="end"
-                    data-scan-page-list-sash
-                    :active="isResizingPageList"
-                    :label="t('scanCleanup.pages.resize')"
-                    :value-min="SCAN_CLEANUP_PAGE_LIST_WIDTH.MIN_WIDTH"
-                    :value-max="pageListMaxWidth"
-                    :value-now="pageListPresentedWidth"
-                    @resize-start="startPageListResize"
-                    @resize-by="resizePageListBy"
-                />
-            </div>
+            <Teleport
+                :to="controlsTarget"
+                :disabled="!isCompactViewport || !controlsTarget"
+            >
+                <div
+                    v-show="!isCompactViewport || (controlsOpen && controlsView === 'pages')"
+                    class="scan-cleanup-page-list-host"
+                >
+                    <ScanCleanupThumbnailRail
+                        ref="thumbnailRail"
+                        :active="workspaceActive"
+                        :source="pageSource"
+                        :source-pending="pageSourcePending"
+                        :total-pages="previewTotalPages"
+                        :selection-leader="selectionLeader"
+                        :selected-pages="selectedPages"
+                        :overrides="settings.pageOverrides"
+                        :page-override-defaults="settings.pageOverrideDefaults"
+                        :margins-mm="settings.marginsMm"
+                        :classifications="authoritativeLayoutByPage"
+                        :confidences="detectedLayoutConfidenceByPage"
+                        :document-output-mode="settings.outputMode"
+                        :preserve-original-quality="settings.preserveOriginalQuality === true"
+                        :recommended-output-modes="recommendedOutputModeByPage"
+                        :text-axes="detectedTextAxisByPage"
+                        :review-evidence="reviewEvidenceByPage"
+                        :layout-reviews="layoutReviewByPage"
+                        :size-reviews="sizeReviewByPage"
+                        :disabled="isRunning"
+                        :can-redetect="canDetectAll && !detectionPending"
+                        :processed-pages="processedPages"
+                        :active-pages="activePages"
+                        :detection-active="detectionPending"
+                        :settled-pages="detectionSettledPages"
+                        @inspect-page="inspectPage"
+                        @redetect="detectAllPages"
+                        @select-page="selectPage"
+                        @update:excluded="updatePagesExcluded"
+                    />
+                    <AppResizeSash
+                        class="scan-cleanup-page-list-sash"
+                        edge="end"
+                        data-scan-page-list-sash
+                        :active="isResizingPageList"
+                        :label="t('scanCleanup.pages.resize')"
+                        :value-min="SCAN_CLEANUP_PAGE_LIST_WIDTH.MIN_WIDTH"
+                        :value-max="pageListMaxWidth"
+                        :value-now="pageListPresentedWidth"
+                        @resize-start="startPageListResize"
+                        @resize-by="resizePageListBy"
+                    />
+                </div>
+            </Teleport>
 
             <div class="scan-cleanup-preview-hero">
                 <ScanCleanupPreviewPane
@@ -218,6 +234,83 @@
                 />
             </div>
         </div>
+        <Teleport
+            v-if="toolbarActive && isCompactViewport"
+            to="#compact-bottom-modebar-host"
+            :disabled="!canTeleportToolbar"
+        >
+            <div
+                class="compact-scan-mode-bar"
+                role="group"
+                :aria-label="t('scanCleanup.workspaceTitle')"
+            >
+                <UButton
+                    variant="ghost"
+                    color="neutral"
+                    :label="t('mobile.cleanupControls')"
+                    icon="i-ph-sliders-horizontal"
+                    aria-haspopup="dialog"
+                    @click="controlsOpen = true"
+                />
+                <UButton
+                    v-if="isRunning"
+                    variant="outline"
+                    color="neutral"
+                    :label="t('common.cancel')"
+                    :disabled="cancelRequested || finishing"
+                    @click="cancel"
+                />
+                <UButton
+                    v-else
+                    color="primary"
+                    :label="runLabel"
+                    :disabled="!canRun"
+                    :title="runDisabledReason || undefined"
+                    @click="run"
+                />
+                <UButton
+                    variant="ghost"
+                    color="neutral"
+                    :label="t('mobile.modeDone')"
+                    @click="done"
+                />
+            </div>
+        </Teleport>
+        <UModal
+            v-if="isCompactViewport"
+            v-model:open="controlsOpen"
+            :title="t('mobile.cleanupControls')"
+            @after:enter="focusCompactSizeFindings"
+            @after:leave="focusCompactCropPreview"
+            :ui="{ content: 'top-auto bottom-0 translate-y-0 w-full max-w-lg rounded-b-none', body: 'min-h-0 flex flex-col' }"
+        >
+            <template #body>
+                <div
+                    class="compact-scan-controls-switch"
+                    role="group"
+                    :aria-label="t('mobile.cleanupControls')"
+                >
+                    <UButton
+                        color="neutral"
+                        variant="ghost"
+                        :aria-pressed="controlsView === 'settings'"
+                        :label="t('mobile.cleanupControls')"
+                        @click="controlsView = 'settings'"
+                    />
+                    <UButton
+                        color="neutral"
+                        variant="ghost"
+                        :aria-pressed="controlsView === 'pages'"
+                        :label="t('menu.pages')"
+                        @click="controlsView = 'pages'"
+                    />
+                </div>
+                <div
+                    ref="controlsTarget"
+                    class="compact-scan-controls-target"
+                />
+            </template>
+        </UModal>
     </section>
 </template>
 
@@ -312,6 +405,17 @@ const {
     edge: 'end',
 });
 const workspaceSurface = useTemplateRef<HTMLElement>('workspaceSurface');
+const { isCompactViewport } = useCompactViewport();
+const controlsOpen = ref(false);
+const controlsView = ref<'settings' | 'pages'>('settings');
+const controlsTarget = useTemplateRef<HTMLElement>('controlsTarget');
+let compactSizeFindingsPage: number | undefined;
+let compactCropPreviewHalf: TScanCleanupOutputHalf | undefined;
+watch(isCompactViewport, (compact) => {
+    if (!compact) {
+        controlsOpen.value = false;
+    }
+});
 const workspaceWidth = ref(0);
 useResizeObserver(workspaceSurface, (entries) => {
     const width = entries[0]?.contentRect.width;
@@ -995,15 +1099,45 @@ async function reviewSizePage(page: number) {
     }
     inspectPage(page);
     thumbnailRail.value?.showNeedsReview();
+    if (isCompactViewport.value) {
+        compactSizeFindingsPage = page;
+        controlsView.value = 'settings';
+        controlsOpen.value = true;
+        return;
+    }
     await nextTick();
-    const surface = workspaceSurface.value;
+    focusSizeFindings(workspaceSurface.value, page);
+}
+
+function focusSizeFindings(surface: HTMLElement | null, page: number) {
     (
         surface?.querySelector<HTMLElement>(`[data-page-findings="${String(page)}"]`) ??
         surface?.querySelector<HTMLElement>('[data-settings-tab-panel="pages"]')
     )?.focus();
 }
 
+function focusCompactSizeFindings() {
+    const page = compactSizeFindingsPage;
+    compactSizeFindingsPage = undefined;
+    if (page !== undefined && controlsView.value === 'settings') {
+        focusSizeFindings(controlsTarget.value, page);
+    }
+}
+
+function focusCompactCropPreview() {
+    const half = compactCropPreviewHalf;
+    compactCropPreviewHalf = undefined;
+    if (half !== undefined && !controlsOpen.value) {
+        void previewPane.value?.focusContentBox(half);
+    }
+}
+
 function checkCrop(half: TScanCleanupOutputHalf) {
+    if (isCompactViewport.value && controlsOpen.value) {
+        compactCropPreviewHalf = half;
+        controlsOpen.value = false;
+        return;
+    }
     void previewPane.value?.focusContentBox(half);
 }
 
@@ -1135,7 +1269,7 @@ whenever(isRunning, () => {
 });
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 .scan-cleanup-surface {
     grid-area: 1 / 1;
     display: flex;
@@ -1240,5 +1374,66 @@ whenever(isRunning, () => {
     min-width: 0;
     min-height: 0;
     overflow: hidden;
+}
+
+.scan-cleanup-workspace {
+    @include app.compact-browser {
+        grid-template: 'preview' minmax(0, 1fr) / minmax(0, 1fr);
+        overflow: hidden;
+    }
+}
+
+.scan-cleanup-settings-host,
+.scan-cleanup-settings-sash,
+.scan-cleanup-page-list-sash {
+    @include app.compact-browser {
+        display: none;
+    }
+}
+
+.scan-cleanup-surface[data-compact-footer-teleported='true'] {
+    padding-block-end: var(--app-bottom-lane-inset);
+}
+
+.compact-scan-mode-bar {
+    display: none;
+
+    @include app.compact-browser {
+        display: flex;
+        flex-shrink: 0;
+        align-items: center;
+        justify-content: center;
+        gap: var(--app-compact-modebar-gap);
+        min-block-size: var(--app-compact-modebar-height);
+        border-block-start: var(--app-hairline-height) solid var(--app-toolbar-border);
+    }
+}
+
+.compact-scan-mode-bar :deep(button),
+.compact-scan-controls-switch :deep(button) {
+    min-block-size: var(--app-compact-touch-target);
+}
+
+.compact-scan-controls-switch {
+    display: flex;
+    gap: var(--app-compact-modebar-gap);
+    margin-block-end: var(--app-space-md);
+}
+
+.compact-scan-controls-switch :deep(button[aria-pressed='true']) {
+    background: var(--app-choice-selected-bg);
+}
+
+.compact-scan-controls-target {
+    display: flex;
+    min-block-size: 0;
+    flex: 1;
+    overflow: hidden;
+}
+
+.compact-scan-controls-target :is(.scan-cleanup-options-rail, .scan-cleanup-page-list-host) {
+    max-block-size: min(60dvh, 38rem);
+    inline-size: 100%;
+    overflow: auto;
 }
 </style>

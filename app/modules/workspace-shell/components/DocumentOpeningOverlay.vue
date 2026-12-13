@@ -37,8 +37,12 @@ defineProps<{
 const { t } = useTypedI18n();
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 .workspace-host__opening-progress {
+    @include app.compact-browser {
+        inset-block-start: var(--app-compact-topbar-inset);
+    }
+
     position: absolute;
     inset: 0 0 auto;
     z-index: var(--app-workspace-transition-overlay-z-index);

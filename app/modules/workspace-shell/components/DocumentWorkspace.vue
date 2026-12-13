@@ -32,11 +32,12 @@
                 <div
                     ref="readingArea"
                     class="reading-area"
-                    :class="{ 'is-stacked': reviewStacked }"
+                    :class="{ 'is-stacked': reviewStacked, 'is-compact-review': compactReview }"
                 >
                     <!-- The document chassis stays laid out while Start covers it, so an
             open presents its first frame at the final geometry. -->
                     <div
+                        v-show="!compactReview || compactReviewPane === 'page'"
                         ref="viewerHost"
                         class="workspace-viewer-host"
                         :aria-hidden="!presentation.showWorkspaceViewerDocument.value ? 'true' : undefined"
@@ -59,7 +60,7 @@
                     </div>
                     <template v-if="reviewVisible">
                         <AppResizeSash
-                            v-if="!reviewStacked"
+                            v-if="!reviewStacked && !compactReview"
                             edge="start"
                             data-testid="text-review-resizer"
                             :label="t('textReview.resize')"
@@ -71,8 +72,9 @@
                             @resize-by="reviewResize.resizeBy"
                         />
                         <WorkspaceTextReview
+                            v-show="!compactReview || compactReviewPane === 'text'"
                             :viewer-host="viewerHost"
-                            :style="reviewStacked ? undefined : { width: reviewResize.presentedWidth.value + 'px' }"
+                            :style="reviewStacked || compactReview ? undefined : { width: reviewResize.presentedWidth.value + 'px' }"
                         />
                     </template>
                 </div>
@@ -100,6 +102,72 @@
                     @save="statusBar.handleStatusSaveClick"
                 />
             </Teleport>
+            <Teleport
+                v-if="isActive && canTeleportCompact"
+                to="#editor-global-search-host"
+            >
+                <CompactInlineSearchBar
+                    ref="inlineSearch"
+                    :session="context.activeSearchSession.value"
+                    @close="closeCompactSearch"
+                />
+            </Teleport>
+            <template v-if="isActive && canTeleportCompact && context.isCompactViewport.value">
+                <Teleport to="#compact-bottom-chips-host">
+                    <CompactPageChip
+                        v-if="showCompactPageChip"
+                        :snapshot="workspaceToolbarSnapshot"
+                        :page-labels="presentation.toolbarPageLabels.value"
+                        :immersive-hidden="immersiveChrome.hidden.value"
+                        @jump="navigation.handleGoToPage"
+                        @fit-width="workspaceExpose.handleFitWidth"
+                        @update:jump-open="compactJumpOpen = $event"
+                    />
+                </Teleport>
+                <Teleport to="#compact-bottom-modebar-host">
+                    <CompactModeBar
+                        v-if="
+                            compactMode.activeMode.value !== 'idle' &&
+                            compactMode.activeMode.value !== 'search' &&
+                            compactMode.activeMode.value !== 'scan-cleanup'
+                        "
+                        :mode="compactMode.activeMode.value"
+                        :tool="context.annotationTool.value"
+                        :review-pane="compactReviewPane"
+                        :can-undo="workspaceToolbarSnapshot.canUndo && !documentContext.isMutationLocked.value"
+                        :can-redo="workspaceToolbarSnapshot.canRedo && !documentContext.isMutationLocked.value"
+                        @tools="compactToolsOpen = true"
+                        @style="compactStyleOpen = true"
+                        @undo="workspaceExpose.handleUndo"
+                        @redo="workspaceExpose.handleRedo"
+                        @exit="compactMode.exitCurrentMode"
+                        @update:review-pane="compactReviewPane = $event"
+                    />
+                </Teleport>
+                <CompactAnnotationToolSheet
+                    v-model:open="compactToolsOpen"
+                    :active-tool="context.annotationTool.value"
+                    @select="compactMode.pickTool"
+                />
+                <UModal
+                    v-model:open="compactStyleOpen"
+                    :title="t('mobile.annotationStyle')"
+                >
+                    <template #body>
+                        <div class="compact-annotation-style">
+                            <PdfAnnotationStyleEditor
+                                :settings="documentContext.annotations.annotationSettings.value"
+                                :tool="context.annotationTool.value"
+                                :selected-annotations="context.selectedAnnotations.value"
+                                :can-rotate="view.pdfViewerRef.value?.canRotateSelectedAnnotations"
+                                :has-annotations="documentContext.annotations.annotationComments.value.length > 0"
+                                @update-setting="documentContext.annotations.handleAnnotationSettingChange"
+                                @update-properties="view.pdfViewerRef.value?.updateSelectedAnnotationProperties?.($event)"
+                            />
+                        </div>
+                    </template>
+                </UModal>
+            </template>
             <WorkspaceAnnotationOverlays :visible="surfaceMode === 'reader' && !documentContext.isMoving.value" />
             <DjvuConversionOverlay
                 v-bind="file.conversionState.value"
@@ -134,6 +202,13 @@ import { SIDEBAR } from '@app/constants/pdfLayout';
 import AppResizeSash from '@app/components/AppResizeSash.vue';
 import WorkspaceTextReview from '@app/modules/workspace-shell/components/WorkspaceTextReview.vue';
 import { PdfStatusBar } from '@app/modules/pdf-viewer/public/component-exports/pdfStatusBar';
+import CompactPageChip from '@app/modules/workspace-shell/components/CompactPageChip.vue';
+import CompactModeBar from '@app/modules/workspace-shell/components/CompactModeBar.vue';
+import CompactAnnotationToolSheet from '@app/modules/workspace-shell/components/CompactAnnotationToolSheet.vue';
+import { immersiveScrollSampleKey, useImmersiveScrollChrome } from '@app/modules/workspace-shell/composables/useImmersiveScrollChrome';
+import { useCompactModeState } from '@app/modules/workspace-shell/composables/useCompactModeState';
+import { PdfAnnotationStyleEditor } from '@app/modules/pdf-viewer/public/component-exports/pdfAnnotationStyleEditor';
+import CompactInlineSearchBar from '@app/modules/workspace-shell/components/CompactInlineSearchBar.vue';
 import { createWorkspaceExpose } from '@app/modules/workspace-shell/expose/createWorkspaceExpose';
 import WorkspaceAnnotationOverlays from '@app/modules/workspace-shell/components/WorkspaceAnnotationOverlays.vue';
 import DocumentActivityChip from '@app/modules/workspace-shell/components/DocumentActivityChip.vue';
@@ -187,9 +262,10 @@ const emit = defineEmits<{
     'open-in-new-tab': [result: TDocumentRef | TOpenFileResult];
 }>();
 const { t } = useTypedI18n();
-const { canTeleportStatus, canTeleportToolbar } = useWorkspaceHostTeleportAvailability({
+const { canTeleportStatus, canTeleportToolbar, canTeleportCompact } = useWorkspaceHostTeleportAvailability({
     toolbarHostId: 'editor-global-toolbar-host',
     statusHostId: 'editor-global-status-host',
+    compact: true,
 });
 // This mount is one view of the document its DocumentSessionHost holds.
 const context = createDocumentViewContext({
@@ -250,7 +326,16 @@ const readingArea = useTemplateRef<HTMLElement>('readingArea');
 const { width: readingWidth } = useElementSize(readingArea);
 const reviewBounds = { minWidth: 320, maxWidth: 1040, minNeighborWidth: SIDEBAR.MIN_VIEWER_WIDTH + SIDEBAR.RESIZER_WIDTH };
 const reviewVisible = computed(() => view.showTextReview.value && context.renderedSidebar.value === 'pdf' && !file.isDjvuMode.value);
-const reviewStacked = computed(() => reviewVisible.value && readingWidth.value < reviewBounds.minWidth + reviewBounds.minNeighborWidth);
+const compactReviewPane = ref<'page' | 'text'>('text');
+const compactReview = computed(() => context.isCompactViewport.value && reviewVisible.value);
+watch(reviewVisible, (open) => {
+    if (open) {
+        compactReviewPane.value = 'text';
+    }
+});
+const reviewStacked = computed(
+    () => reviewVisible.value && !compactReview.value && readingWidth.value < reviewBounds.minWidth + reviewBounds.minNeighborWidth,
+);
 const reviewResize = useResizablePanelWidth({
     edge: 'start',
     bounds: reviewBounds,
@@ -318,7 +403,98 @@ const canExportDocx = computed(
         !history.isHistoryBusy.value &&
         !documentContext.isMutationLocked.value,
 );
-const handleCropAction = () => runPdfEditAction(context.crop.handleCrop);
+const compactToolsOpen = ref(false);
+const compactStyleOpen = ref(false);
+const compactJumpOpen = ref(false);
+const compactMode = useCompactModeState({
+    isCleanup: () => surfaceMode.value === 'scan-cleanup',
+    isCrop: () => context.crop.isCropSelecting.value,
+    isCapture: () => view.pdfViewerRef.value?.isCapturingRegion ?? false,
+    isReview: () => reviewVisible.value,
+    annotationTool: () => context.annotationTool.value,
+    isSearch: () => context.isCompactSearchOpen.value,
+    isLocked: () => documentContext.isMutationLocked.value || documentContext.isMoving.value,
+    isCompact: () => context.isCompactViewport.value,
+    exitCleanup: scanCleanup.closeScanCleanup,
+    cancelCrop: () => view.pdfViewerRef.value?.cancelCropSelection(),
+    cancelCapture: () => view.pdfViewerRef.value?.cancelRegionCapture?.(),
+    exitReview: () => {
+        view.showTextReview.value = false;
+    },
+    changeTool: async (tool) => context.annotationToolState.handleAnnotationToolChange(tool),
+    exitSearch: closeCompactSearch,
+    closeDrawers: () => {
+        compactToolsOpen.value = false;
+        compactStyleOpen.value = false;
+        showSidebar.value = false;
+    },
+});
+watch(
+    () => isActive,
+    (active) => {
+        if (active) {
+            return;
+        }
+        compactToolsOpen.value = false;
+        compactStyleOpen.value = false;
+        compactJumpOpen.value = false;
+    },
+);
+const immersiveChrome = useImmersiveScrollChrome(
+    () =>
+        !isActive ||
+        !context.isCompactViewport.value ||
+        !file.hasPdf.value ||
+        compactMode.activeMode.value !== 'idle' ||
+        showSidebar.value ||
+        compactToolsOpen.value ||
+        compactStyleOpen.value ||
+        compactJumpOpen.value ||
+        zoomDropdownOpen.value ||
+        pageDropdownOpen.value ||
+        ocrPopupOpen.value,
+);
+provide(immersiveScrollSampleKey, immersiveChrome.sample);
+const showCompactPageChip = computed(() => {
+    const mode = compactMode.activeMode.value;
+    return (
+        file.hasPdf.value &&
+        totalPages.value > 0 &&
+        !documentContext.isOpeningDocument.value &&
+        (!compactReview.value || compactReviewPane.value === 'page') &&
+        mode !== 'scan-cleanup' &&
+        mode !== 'crop' &&
+        mode !== 'capture'
+    );
+});
+async function revealPageForCompactSelection() {
+    if (compactReview.value && compactReviewPane.value === 'text') {
+        compactReviewPane.value = 'page';
+        await nextTick();
+    }
+}
+const handleCropAction = async () => {
+    if (context.crop.isCropSelecting.value || (await compactMode.prepareSelection('crop'))) {
+        await revealPageForCompactSelection();
+        await runPdfEditAction(context.crop.handleCrop);
+    }
+};
+async function handleCaptureAction() {
+    if (view.pdfViewerRef.value?.isCapturingRegion && context.isCompactViewport.value) {
+        view.pdfViewerRef.value.cancelRegionCapture?.();
+    } else if (await compactMode.prepareSelection('capture')) {
+        await revealPageForCompactSelection();
+        handleCaptureRegion();
+    }
+}
+async function handleQuickNoteToolbarAction() {
+    if (context.isCompactViewport.value) {
+        const nextTool = context.annotationTool.value === 'note' ? 'select' : 'note';
+        await runPdfEditAction(() => compactMode.pickTool(nextTool));
+        return;
+    }
+    await handleQuickNoteAction();
+}
 // A toolbar action closes the open menus and logs its failure.
 function runToolbarAction(action: () => unknown) {
     if (documentContext.isMoving.value) {
@@ -408,15 +584,41 @@ const readerToolbar: IReaderToolbarBinding = {
         'toggle-continuous-scroll': () => runToolbarAction(workspaceExpose.handleToggleContinuousScroll),
         'enable-drag': () => runToolbarAction(workspaceExpose.handleEnableDragMode),
         'disable-drag': () => runToolbarAction(workspaceExpose.handleDisableDragMode),
-        'capture-region': () => runToolbarAction(handleCaptureRegion),
+        'capture-region': () => runToolbarAction(handleCaptureAction),
         crop: () => runToolbarAction(handleCropAction),
-        'quick-note': () => runToolbarAction(handleQuickNoteAction),
+        'quick-note': () => runToolbarAction(handleQuickNoteToolbarAction),
         'go-to-page': navigation.handleGoToPage,
     },
 };
 const { runAgentAction, readAgentResource } = useDocumentWorkspaceAgent(documentContext, context, presentation.waitForDocumentOpenSettled);
 
+const inlineSearch = useTemplateRef('inlineSearch');
+function focusCompactSearch() {
+    const host = document.getElementById('editor-global-search-host');
+    const search = inlineSearch.value;
+    if (!host || !search || !context.isCompactViewport.value) {
+        return;
+    }
+    host.dataset.open = 'true';
+    search.focusInput();
+    context.isCompactSearchOpen.value = true;
+}
+function closeCompactSearch() {
+    context.isCompactSearchOpen.value = false;
+    nextTick(() => document.querySelector<HTMLElement>('[data-compact-search-trigger]')?.focus());
+}
+context.setCompactSearchFocus(focusCompactSearch);
+
 const workspaceExpose = createWorkspaceExpose(documentContext, context, {
+    statusBar,
+    focusCompactSearch,
+    immersiveChromeHidden: immersiveChrome.hidden,
+    openCompactAnnotationTools: () => {
+        if (documentContext.isMutationLocked.value || documentContext.isMoving.value) {
+            return;
+        }
+        compactToolsOpen.value = true;
+    },
     ensurePdfProjectionForEdit: ensureEditProjection,
     handleSave: handleSaveWithAutomationEvent,
     handleOptimizePdfForInteraction: () => Promise.resolve(openOptimizeDialog()),
@@ -557,5 +759,18 @@ defineExpose(workspaceExpose);
 
 .is-stacked .workspace-viewer-host {
     flex: 0 0 42%;
+}
+
+.compact-annotation-style {
+    container-type: inline-size;
+}
+
+.reading-area.is-compact-review {
+    flex-direction: column;
+    padding-block-end: var(--app-compact-modebar-height);
+}
+
+.reading-area.is-compact-review > :deep(.review) {
+    flex: 1;
 }
 </style>

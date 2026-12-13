@@ -22,7 +22,9 @@
                 type="button"
                 data-text-edit-menu
                 :class="['app-menu-trigger', { 'is-open': menuOpen }]"
-                :aria-label="t('toolbar.appMenu')"
+                :aria-label="
+                    compactTabCount >= 2 && isCompactViewport ? t('mobile.openTabCount', { count: compactTabCount }) : t('toolbar.appMenu')
+                "
                 aria-haspopup="menu"
                 :aria-expanded="menuOpen"
                 @pointerdown.capture="captureTextEditSource()"
@@ -32,6 +34,12 @@
                     name="i-ph-list"
                     class="app-menu-trigger-icon"
                 />
+                <span
+                    v-if="isCompactViewport && compactTabCount >= 2"
+                    class="compact-tab-count"
+                    aria-hidden="true"
+                    >{{ compactTabCount }}</span
+                >
                 <span class="app-menu-trigger-label">{{ t('toolbar.appMenu') }}</span>
                 <UIcon
                     name="i-ph-caret-down"
@@ -58,8 +66,20 @@
             </template>
 
             <template #item-trailing="{ item }">
+                <button
+                    v-if="getCompactTab(item)"
+                    type="button"
+                    class="compact-tab-close"
+                    :aria-label="`${t('menu.closeTab')}: ${getCompactTab(item)?.label}`"
+                    @pointerdown.stop
+                    @pointerup.stop
+                    @keydown.enter.stop
+                    @keydown.space.stop
+                    @click.stop.prevent="closeCompactTab(item)"
+                    ><UIcon name="i-ph-x"
+                /></button>
                 <UIcon
-                    v-if="hasMenuChildren(item)"
+                    v-else-if="hasMenuChildren(item)"
                     name="i-ph-caret-right"
                     class="app-menu-submenu-icon"
                 />
@@ -75,7 +95,7 @@
 </template>
 
 <script setup lang="ts">
-import { useEventListener, useMediaQuery } from '@vueuse/core';
+import { useEventListener } from '@vueuse/core';
 import { useShortcutLabels } from '@app/constants/shortcuts';
 import PrintCurrentPageIcon from '@app/components/icons/PrintCurrentPageIcon.vue';
 import { isReaderPrintCommandDisabled } from '@app/utils/isReaderPrintCommandDisabled';
@@ -84,21 +104,17 @@ import { getReaderCommandMenuIcon } from '@app/utils/readerCommandIcons';
 import { useMenuFocusPreservation } from '@app/composables/useMenuFocusPreservation';
 import { keepMovedFocus } from '@app/utils/menuFocus';
 import { resolveRendererAppVersion } from '@app/utils/appVersion';
+import { useBrowserMenuItems, type IBrowserMenuCommandItem } from '@app/composables/useBrowserMenuItems';
+import type { ICompactTabGroup } from '@app/types/tabs';
 import { useRecentFiles } from '@app/composables/useRecentFiles';
-import {
-    dispatchBrowserMenuEvent,
-    onBrowserMenuDocumentStateChange,
-    readBrowserMenuDocumentState,
-    type TBrowserMenuEventArgs,
-    type TBrowserMenuEventName,
-} from '@app/platform/browserMenuBar';
+import { dispatchBrowserMenuEvent } from '@app/platform/browserMenuBar';
 
 const { t } = useTypedI18n();
 const { isBrowserRuntime } = useRuntimeEnvironment();
 const appVersion = resolveRendererAppVersion();
 const { recentFiles } = useRecentFiles();
 
-type TToolbarAppMenuItem = IToolbarAppMenuStructuralItem | IToolbarAppMenuCommandItem | IToolbarAppMenuSubmenuItem;
+type TToolbarAppMenuItem = IToolbarAppMenuStructuralItem | IBrowserMenuCommandItem | IToolbarAppMenuSubmenuItem;
 
 interface IToolbarAppMenuStructuralItem {
     type: 'label' | 'separator';
@@ -106,33 +122,10 @@ interface IToolbarAppMenuStructuralItem {
     class?: string;
 }
 
-interface IToolbarAppMenuCommandItem {
-    label: string;
-    icon?: string;
-    slot?: string;
-    disabled?: boolean;
-    shortcut?: string;
-    loading?: boolean;
-    type?: 'checkbox';
-    checked?: boolean;
-    class?: string;
-    isSubmenuTrigger?: boolean;
-    onSelect: (event?: Event) => void;
-}
-
 interface IToolbarAppMenuSubmenuItem {
     label: string;
     icon: string;
     children: TToolbarAppMenuItem[];
-}
-
-interface IMenuEventItemOptions {
-    disabled?: boolean;
-    shortcut?: string;
-    slot?: string;
-    loading?: boolean;
-    /** A checkbox or radio entry of desktop's menu: shown with its check. */
-    checked?: boolean;
 }
 
 interface IProps {
@@ -152,9 +145,11 @@ interface IProps {
     isPreparingPrint: boolean;
     isDjvuMode: boolean;
     documentBusy?: boolean;
+    compactTabGroups?: ICompactTabGroup[];
 }
 
 const {
+    compactTabGroups = [],
     canExportDocx,
     canRedo,
     canOptimizePdf,
@@ -179,17 +174,16 @@ const emit = defineEmits<{
     'update:open': [value: boolean];
     'combine-files': [];
     'convert-to-pdf': [];
+    'activate-tab': [paneId: string, tabId: string];
+    'close-tab': [paneId: string, tabId: string];
+    'new-tab': [];
+    'open-settings': [];
 }>();
 
 const shortcutLabels = useShortcutLabels();
 // The state the renderer reports for desktop's native menu (useMenuSync); the
 // items below that desktop's menu also shows take their availability from it.
-const menuState = shallowRef(readBrowserMenuDocumentState());
-onScopeDispose(
-    onBrowserMenuDocumentStateChange((state) => {
-        menuState.value = state;
-    }),
-);
+const { menuState, createMenuEventItem } = useBrowserMenuItems(close);
 const hasInteractiveDocument = computed(() => hasPdf && documentBusy !== true);
 const hasExportableRasterSource = computed(() => (hasPdf || isDjvuMode) && documentBusy !== true);
 const isPrintCommandDisabled = computed(() =>
@@ -465,7 +459,7 @@ const menuOpen = computed({
     get: () => open,
     set: (open: boolean) => emit('update:open', open),
 });
-const isCompactViewport = useMediaQuery('(max-width: 640px)');
+const { isCompactViewport } = useCompactViewport();
 const activeSubmenuTrail = shallowRef<string[]>([]);
 
 watch([menuOpen, isCompactViewport], ([isOpen, isCompact]) => {
@@ -525,10 +519,71 @@ function toCompactMenuGroup(items: TToolbarAppMenuItem[], trail: readonly string
     });
 }
 
+const compactTabCount = computed(() => compactTabGroups.reduce((count, group) => count + group.rows.length, 0));
+const compactRootGroups = computed<TToolbarAppMenuItem[][]>(() => [
+    [{ type: 'label', label: t('mobile.documents') }],
+    ...compactTabGroups.map((group, index): TToolbarAppMenuItem[] => [
+        ...(compactTabGroups.length > 1 ? [{ type: 'label' as const, label: t('mobile.paneGroup', { index: index + 1 }) }] : []),
+        ...group.rows.map((row): IBrowserMenuCommandItem => ({
+            label: row.label,
+            ...(row.isActive ? { class: 'is-active' } : {}),
+            ...(row.isDirty || row.isBusy ? { icon: row.isBusy ? 'i-ph-circle-notch' : 'i-ph-warning-circle' } : {}),
+            compactTab: { paneId: group.id, tabId: row.id },
+            onSelect: () => {
+                emit('activate-tab', group.id, row.id);
+                close();
+            },
+        })),
+    ]),
+    [
+        {
+            label: t('menu.newTab'),
+            icon: 'i-ph-plus',
+            onSelect: () => {
+                emit('new-tab');
+                close();
+            },
+        },
+        createMenuEventItem('onMenuOpenPdf', t('menu.openFile'), getReaderCommandMenuIcon('open-file')),
+    ],
+    [
+        { type: 'label', label: t('mobile.workspace') },
+        createSubmenu(t('menu.openRecent'), 'i-ph-clock', buildOpenRecentItems()),
+        {
+            label: t('menu.combineFiles'),
+            icon: 'i-ph-stack-plus',
+            onSelect: () => {
+                emit('combine-files');
+                close();
+            },
+        },
+    ],
+    [
+        { type: 'label', label: t('mobile.app') },
+        {
+            label: t('toolbar.settings'),
+            icon: 'i-ph-gear',
+            onSelect: () => {
+                emit('open-settings');
+                close();
+            },
+        },
+        {
+            label: t('menu.acknowledgements'),
+            icon: 'i-ph-info',
+            onSelect: () => {
+                close();
+                void navigateTo('/about');
+            },
+        },
+        { type: 'label', label: t('about.version', { version: appVersion }), class: 'app-menu-version' },
+    ],
+]);
+
 // Narrow screens lack horizontal room for cascading flyout submenus, so
 // submenus drill down in place inside the single menu panel.
 const appMenuItems = computed((): TToolbarAppMenuItem[][] => {
-    const rootGroups = desktopMenuItems.value;
+    const rootGroups = isCompactViewport.value ? compactRootGroups.value : desktopMenuItems.value;
     if (!isCompactViewport.value) {
         return rootGroups;
     }
@@ -863,44 +918,15 @@ function createSubmenu(label: string, icon: string, children: TToolbarAppMenuIte
     };
 }
 
-/** An entry of desktop's menu: it sends the platform menu event desktop's item sends. */
-function createMenuEventItem<TName extends TBrowserMenuEventName>(
-    name: TName,
-    label: string,
-    icon?: string,
-    options: IMenuEventItemOptions = {},
-    ...args: TBrowserMenuEventArgs[TName]
-): IToolbarAppMenuCommandItem {
-    const item: IToolbarAppMenuCommandItem = {
-        label,
-        onSelect: () => {
-            dispatchBrowserMenuEvent(name, ...args);
-            close();
-        },
-    };
-    if (icon !== undefined) {
-        item.icon = icon;
+function getCompactTab(item: TToolbarAppMenuItem) {
+    return 'compactTab' in item && item.compactTab ? { ...item.compactTab, label: item.label } : undefined;
+}
+
+function closeCompactTab(item: TToolbarAppMenuItem) {
+    const target = getCompactTab(item);
+    if (target) {
+        emit('close-tab', target.paneId, target.tabId);
     }
-    if (options.disabled !== undefined) {
-        item.disabled = options.disabled;
-    }
-    if (options.shortcut !== undefined) {
-        item.shortcut = options.shortcut;
-    }
-    if (options.slot !== undefined) {
-        item.slot = options.slot;
-    }
-    if (options.loading !== undefined) {
-        item.loading = options.loading;
-    }
-    if (options.checked !== undefined) {
-        item.type = 'checkbox';
-        item.checked = options.checked;
-        if (options.checked) {
-            item.class = 'is-active';
-        }
-    }
-    return item;
 }
 
 function hasMenuChildren(item: unknown) {
@@ -925,9 +951,12 @@ function getMenuShortcut(item: unknown) {
     min-width: min(var(--app-toolbar-app-menu-min-width), var(--app-floating-panel-viewport-width));
 }
 
-@media (width <= 640px) {
-    :global(.app-menu.toolbar-menu-panel) {
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    :global(html[data-shell-runtime='browser'] .app-menu.toolbar-menu-panel) {
         inline-size: min(20rem, var(--app-floating-panel-viewport-width));
+        max-block-size: var(--reka-dropdown-menu-content-available-height);
+        overflow-y: auto;
     }
 
     :global(.app-menu .app-menu-label) {
@@ -1035,5 +1064,51 @@ function getMenuShortcut(item: unknown) {
     .app-menu-trigger-chevron {
         display: none;
     }
+}
+
+.app-menu-trigger {
+    @include app.compact-browser {
+        position: relative;
+        justify-content: center;
+        inline-size: var(--app-compact-touch-target);
+        block-size: var(--app-compact-touch-target);
+        padding: 0;
+    }
+}
+
+.app-menu-trigger-icon {
+    @include app.compact-browser {
+        display: inline-block;
+        inline-size: var(--app-compact-topbar-icon-size);
+        block-size: var(--app-compact-topbar-icon-size);
+    }
+}
+
+.app-menu-trigger-label,
+.app-menu-trigger-chevron {
+    @include app.compact-browser {
+        display: none;
+    }
+}
+
+.compact-tab-count {
+    position: absolute;
+    inset-block-start: var(--app-compact-badge-offset);
+    inset-inline-end: var(--app-compact-badge-offset);
+    min-inline-size: var(--app-compact-badge-size);
+    border-radius: var(--app-radius-full);
+    background: var(--ui-bg-muted);
+    font-size: var(--app-text-size-caption);
+}
+
+.compact-tab-close {
+    display: grid;
+    place-items: center;
+    min-inline-size: var(--app-compact-touch-target);
+    min-block-size: var(--app-compact-touch-target);
+}
+
+.compact-tab-close:focus-visible {
+    @include app.focus-ring-inset;
 }
 </style>

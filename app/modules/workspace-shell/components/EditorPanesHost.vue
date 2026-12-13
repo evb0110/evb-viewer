@@ -12,6 +12,7 @@
             v-if="layout"
             :node="layout"
             :zen-mode="zenMode"
+            :active-pane-id="activePaneId"
             :zen-active-pane-id="zenActivePaneId"
             @set-pane-slot="handlePaneSlot"
             @update-split-ratio="handleUpdateSplitRatio"

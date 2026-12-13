@@ -409,7 +409,7 @@ async function apply() {
     }
 }
 </script>
-<style scoped>
+<style lang="scss" scoped>
 :global(::highlight(review-paragraph)) {
     background-color: color-mix(in srgb, var(--ui-primary) 24%, transparent);
 }
@@ -509,5 +509,17 @@ async function apply() {
     font-weight: var(--app-font-weight-semibold);
     font-size: var(--app-text-size-title-md);
     text-align: center;
+}
+
+.review {
+    @include app.compact-browser {
+        padding-block-start: var(--app-compact-topbar-inset);
+    }
+}
+
+.review-header :deep(button) {
+    @include app.compact-browser {
+        min-block-size: var(--app-compact-touch-target);
+    }
 }
 </style>

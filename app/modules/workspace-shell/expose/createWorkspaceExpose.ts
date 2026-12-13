@@ -7,6 +7,7 @@ import type {
     IWorkspaceAutomationStateSnapshot,
     IWorkspaceToolbarSnapshot,
     IWorkspaceViewerCapabilities,
+    TSaveDotState,
 } from '@app/types/workspaceExpose';
 import type { IDocumentNavigationTicket } from '@app/modules/document-viewer/public';
 import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
@@ -28,9 +29,18 @@ export interface IWorkspaceExposeOwners extends Pick<
     | 'runAgentAction'
     | 'readAgentResource'
     | 'readerToolbar'
+    | 'focusCompactSearch'
+    | 'openCompactAnnotationTools'
 > {
     handleGoToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | undefined;
     ensurePdfProjectionForEdit: () => Promise<boolean>;
+    statusBar: {
+        statusFileName: Readonly<Ref<string>>;
+        statusFileSizeLabel: Readonly<Ref<string>>;
+        statusSaveDotState: Readonly<Ref<TSaveDotState>>;
+        statusSaveDotAriaLabel: Readonly<Ref<string>>;
+    };
+    immersiveChromeHidden: Readonly<Ref<boolean>>;
     initialVisualReady: Readonly<Ref<boolean>>;
     toolbarHasPdf: Readonly<Ref<boolean>>;
     documentBusy: Readonly<Ref<boolean>>;
@@ -103,6 +113,13 @@ export function createWorkspaceExpose(
         const totalPages = normalizeToolbarSnapshotPage(view.totalPages.value, isOpening ? 0 : currentPage);
         const zoom = view.zoom.value;
         return {
+            documentTitle: owners.statusBar.statusFileName.value,
+            fileSizeLabel: owners.statusBar.statusFileSizeLabel.value,
+            saveDotState: owners.statusBar.statusSaveDotState.value,
+            saveDotAriaLabel: owners.statusBar.statusSaveDotAriaLabel.value,
+            annotationTool: viewContext.annotationTool.value,
+            compactSearchOpen: viewContext.isCompactSearchOpen.value,
+            immersiveChromeHidden: owners.immersiveChromeHidden.value,
             hasPdf: file.hasPdf.value,
             toolbarHasPdf: owners.toolbarHasPdf.value,
             documentBusy: owners.documentBusy.value,
@@ -239,7 +256,7 @@ export function createWorkspaceExpose(
             view.showSidebar.value = !view.showSidebar.value;
         },
         handleOpenSearch: () => {
-            search.openSearch();
+            viewContext.openViewSearch();
         },
         handleEnableDragMode: () => {
             void viewContext.annotationToolState.handleAnnotationToolChange('none', { dragMode: true });
@@ -419,6 +436,8 @@ export function createWorkspaceExpose(
             viewContext.scanCleanup.openScanCleanup();
         },
         getToolbarSnapshot,
+        focusCompactSearch: owners.focusCompactSearch,
+        ...(owners.openCompactAnnotationTools ? { openCompactAnnotationTools: owners.openCompactAnnotationTools } : {}),
         getOpenFailure: () => {
             const message = file.pdfError.value ?? file.djvuError.value;
             const presentation = file.pdfFailurePresentation.value;

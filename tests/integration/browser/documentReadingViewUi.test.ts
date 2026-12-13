@@ -236,6 +236,10 @@ describe('browser document lifecycle UI', () => {
                 },
             });
             await page.addInitScript(() => {
+                // Sandboxed dev-tool frames have no sessionStorage; only the viewer needs the picker fixture.
+                if (window !== window.top) {
+                    return;
+                }
                 Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
                 Reflect.set(window, 'showSaveFilePicker', undefined);
                 window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
@@ -501,6 +505,10 @@ it.each(['context-lost-while-hidden', 'silent-eviction-on-resume'] as const)(
             }, pageNumber);
         try {
             await page.addInitScript(() => {
+                // Sandboxed dev-tool frames have no sessionStorage; only the viewer needs the picker fixture.
+                if (window !== window.top) {
+                    return;
+                }
                 Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
                 window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
             });
@@ -590,6 +598,10 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
     const problems = collectConsoleProblems(page);
     try {
         await page.addInitScript(() => {
+            // Sandboxed dev-tool frames have no sessionStorage; only the viewer needs the picker fixture.
+            if (window !== window.top) {
+                return;
+            }
             Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
             Reflect.set(window, 'showSaveFilePicker', undefined);
             window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
@@ -843,6 +855,10 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
     const problems = collectConsoleProblems(page);
     try {
         await page.addInitScript(() => {
+            // Sandboxed dev-tool frames have no sessionStorage; only the viewer needs the picker fixture.
+            if (window !== window.top) {
+                return;
+            }
             Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
             window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
         });
@@ -1017,6 +1033,158 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
         });
 
         expect(problems).toEqual([]);
+    } finally {
+        await context.close();
+    }
+});
+
+it.each([
+    { width: 390, height: 844 },
+    { width: 844, height: 390 },
+])('keeps reader commands reachable in the compact $width×$height shell', async (viewport) => {
+    const context = await lifecycle.browser.newContext({ viewport, hasTouch: true, isMobile: true, reducedMotion: 'reduce' });
+    try {
+        const page = await context.newPage();
+        const pdf = await PDFDocument.create();
+        for (let i = 0; i < 4; i += 1) {
+            pdf.addPage([612, 792]).drawText('Compact reader search fixture', { x: 50, y: 700, size: 16 });
+        }
+        await openPdfFromChooser(page, { name: 'compact-reader.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+        await settleActiveOpen(page);
+        const toolbar = page.locator('.editor-global-toolbar-shell');
+        const reader = page.locator('[data-document-viewer-chassis-viewport]').first();
+        const chip = page.getByRole('button', { name: 'Jump to page' });
+
+        expect(await page.locator('html').getAttribute('data-shell-runtime')).toBe('browser');
+        expect(await toolbar.evaluate((element) => element.getBoundingClientRect().height)).toBe(44);
+        expect(await toolbar.evaluate((element) => getComputedStyle(element).transitionDuration)).toBe('0s');
+        expect(await page.locator('.editor-global-status-row').isVisible()).toBe(false);
+        expect(await page.locator('.tab-bar').first().isVisible()).toBe(false);
+        await page.getByRole('button', { name: 'Menu', exact: true }).click();
+        await page.getByRole('menuitem', { name: 'Settings', exact: true }).waitFor();
+        expect(await page.getByRole('menuitem', { name: 'Save', exact: true }).count()).toBe(0);
+        await page.keyboard.press('Escape');
+
+        await page.getByRole('button', { name: 'Find...' }).click();
+        const search = page.locator('#editor-global-search-host input');
+        expect(await search.evaluate((element) => element === document.activeElement)).toBe(true);
+        await search.fill('Compact reader');
+        await search.press('Enter');
+        await expect.poll(() => page.locator('#editor-global-search-host output').textContent(), { timeout: 20_000 }).toBe('1 / 4');
+        expect(await page.locator('.sidebar-wrapper[aria-modal="true"]').count()).toBe(0);
+        await search.fill('does not exist in this document');
+        await search.press('Enter');
+        await expect
+            .poll(() => page.locator('#editor-global-search-host output').textContent(), { timeout: 20_000 })
+            .toBe('No results found');
+        await page.getByRole('button', { name: 'Close search', exact: true }).click();
+
+        const before = await reader.boundingBox();
+        await chip.click();
+        const jumpDialog = page.getByRole('dialog', { name: 'Jump to page' });
+        const pageInput = jumpDialog.getByRole('textbox', { name: 'Jump to page' });
+        expect(await pageInput.getAttribute('inputmode')).toBe('numeric');
+        await pageInput.fill('3');
+        await jumpDialog.getByRole('button', { name: 'Jump to page' }).click();
+        await expect.poll(() => chip.textContent()).toContain('3 / 4');
+        expect(await reader.boundingBox()).toEqual(before);
+
+        await page.getByRole('button', { name: 'More tools' }).click();
+        await page.getByRole('menuitem', { name: 'Annotate' }).click();
+        const tools = page.getByRole('dialog', { name: 'Annotate' });
+        await tools.getByRole('button', { name: 'Draw', exact: true }).click();
+        await tools.waitFor({ state: 'hidden' });
+        const annotationSurface = page.locator('.page_container[data-page="3"] [data-placement-tool="draw"]');
+        await annotationSurface.waitFor();
+        const annotationBox = (await annotationSurface.boundingBox())!;
+        const startX = annotationBox.x + 64;
+        const startY = Math.max(76, annotationBox.y + 84);
+        await page.mouse.move(startX, startY);
+        await page.mouse.down();
+        await page.mouse.move(startX + 80, startY + 32, { steps: 9 });
+        await page.mouse.up();
+        const modeBar = page.locator('#compact-bottom-modebar-host');
+        const undo = modeBar.getByRole('button', { name: 'Undo', exact: true });
+        await expect.poll(() => undo.isEnabled()).toBe(true);
+        await undo.click();
+        await modeBar.getByRole('button', { name: 'Style', exact: true }).click();
+        const styleDialog = page.getByRole('dialog', { name: 'Style' });
+        await styleDialog.waitFor();
+        await page.keyboard.press('Escape');
+        await styleDialog.waitFor({ state: 'hidden' });
+        await page.getByRole('button', { name: 'Done', exact: true }).click();
+        expect(await page.locator('#compact-bottom-modebar-host').textContent()).toBe('');
+
+        if (viewport.width === 390) {
+            await chip.click();
+            await jumpDialog.getByRole('button', { name: 'First Page' }).click();
+            await expect.poll(() => chip.textContent()).toContain('1 / 4');
+            const viewportBox = (await reader.boundingBox())!;
+            const monitor = await reader.evaluateHandle((element) => {
+                const samples = { count: 0 };
+                let initial = true;
+                const observer = new ResizeObserver(() => {
+                    if (initial) {
+                        initial = false;
+                    } else {
+                        samples.count += 1;
+                    }
+                });
+                observer.observe(element);
+                return { samples, disconnect: () => observer.disconnect() };
+            });
+            await page.mouse.move(viewportBox.x + viewportBox.width / 2, viewportBox.y + viewportBox.height / 2);
+            await page.mouse.wheel(0, 125);
+            await expect.poll(() => reader.evaluate((element) => element.scrollTop)).toBeGreaterThan(50);
+            await page.mouse.wheel(0, 125);
+            await page.locator('.editor-global-toolbar-shell.is-immersive-chrome-hidden').waitFor();
+            expect(await reader.boundingBox()).toEqual(viewportBox);
+            await page.mouse.wheel(0, -700);
+            await page.locator('.editor-global-toolbar-shell.is-immersive-chrome-hidden').waitFor({ state: 'detached' });
+            expect(await reader.boundingBox()).toEqual(viewportBox);
+            expect(
+                await monitor.evaluate(({ samples, disconnect }) => {
+                    disconnect();
+                    return samples.count;
+                }),
+            ).toBe(0);
+            await monitor.dispose();
+
+            await page.getByRole('button', { name: 'More tools' }).click();
+            await page.getByRole('menuitem', { name: 'Zoom In', exact: true }).click();
+            const fitWidth = page.locator('#compact-bottom-chips-host').getByRole('button', { name: 'Fit Width' });
+            await fitWidth.waitFor();
+            expect(await fitWidth.textContent()).toMatch(/\d+%/u);
+            await fitWidth.click();
+            await fitWidth.waitFor({ state: 'hidden' });
+
+            await page.getByRole('button', { name: 'More tools' }).click();
+            await page.getByRole('menuitem', { name: 'Text Review' }).click();
+            await page.locator('.review').waitFor();
+            await page.getByRole('radio', { name: 'Page', exact: true }).click();
+            await reader.waitFor();
+            const readingArea = page.locator('.reading-area.is-compact-review');
+            expect((await reader.boundingBox())!.height).toBeGreaterThan((await readingArea.boundingBox())!.height * 0.8);
+            await page.getByRole('radio', { name: 'Text', exact: true }).click();
+            await page.locator('.review').waitFor();
+            await page.getByRole('button', { name: 'More tools' }).click();
+            await page.getByRole('menuitem', { name: 'Crop Pages' }).click();
+            await reader.waitFor();
+            const cropOverlay = page.locator('.crop-overlay.is-active');
+            await cropOverlay.waitFor();
+            await cropOverlay.getByRole('button', { name: 'Cancel' }).click();
+            await cropOverlay.waitFor({ state: 'hidden' });
+            await page.getByRole('radio', { name: 'Text', exact: true }).click();
+            await page.locator('.review').waitFor();
+            await page.getByRole('button', { name: 'More tools' }).click();
+            await page.getByRole('menuitem', { name: 'Annotate' }).click();
+            await page.getByRole('button', { name: 'Draw', exact: true }).click();
+            await page.locator('.review').waitFor({ state: 'hidden' });
+            await reader.waitFor();
+            await page.locator('#compact-bottom-modebar-host').getByRole('button', { name: 'Draw' }).waitFor();
+            await page.getByRole('button', { name: 'Done', exact: true }).click();
+            await page.locator('#compact-bottom-modebar-host .compact-mode-bar').waitFor({ state: 'hidden' });
+        }
     } finally {
         await context.close();
     }

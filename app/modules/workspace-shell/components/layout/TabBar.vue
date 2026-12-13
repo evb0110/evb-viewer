@@ -99,6 +99,7 @@
 </template>
 
 <script setup lang="ts">
+import { resolveTabRow } from '@app/modules/workspace-shell/composables/useTabRows';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { captureFailureForPresentation } from '@app/utils/failureReporter';
 import { BrowserLogger } from '@app/utils/browserLogger';
@@ -106,7 +107,7 @@ import type { TTabView } from '@app/types/tabs';
 import { useTabDragReorder } from '@app/modules/workspace-shell/composables/useTabDragReorder';
 import { hasFocusLeftMenu } from '@app/utils/menuFocus';
 import type { TPaneDirection } from '@contracts/editorPanes';
-import { getDocumentRefBaseName, isBrowserDocumentRef } from '@app/utils/documentRef';
+import { isBrowserDocumentRef } from '@app/utils/documentRef';
 import type { ITabContextAvailability, TDirectionalTabContextCommand, TTabContextCommand } from '@app/types/tabContextMenu';
 import type { IWindowTabTargetWindow } from '@contracts/windowTabs';
 import { canUseNativeWindowTabTransfers, getWindowTabsCapability } from '@app/utils/platformWindowTabs';
@@ -223,10 +224,6 @@ const clickedTabFilePath = computed(() => {
     return typeof path === 'string' && path.trim().length > 0 && !isBrowserDocumentRef(path) ? path : null;
 });
 const canRevealClickedPath = computed(() => Boolean(clickedTabFilePath.value));
-
-function resolveTabTitle(tab: TTabView) {
-    return getDocumentRefBaseName(tab.originalPath) ?? tab.fileName ?? t('tabs.newTab');
-}
 
 function isDirectionEnabled(kind: TDirectionalAvailabilityKind, direction: TPaneDirection) {
     return contextAvailability?.[kind][direction] ?? true;
@@ -462,24 +459,18 @@ const tabRows = computed(() => {
     const dragging = isDragging.value;
     const activeDragIndex = dragIndex.value;
     return tabs.map((tab, index) => {
-        const isActive = tab.id === activeTabId;
-        const title = resolveTabTitle(tab);
+        const row = resolveTabRow(tab, activeTabId, t('tabs.newTab'));
         return {
-            id: tab.id,
+            ...row,
             index,
             posinset: index + 1,
             setsize: total,
-            title,
-            label: tab.fileName ?? t('tabs.newTab'),
-            isActive,
-            isDirty: tab.isDirty,
-            isBusy: tab.isBusy,
             isDragging: dragging && activeDragIndex === index,
             ariaDescription:
                 [tab.isBusy ? t('tabs.busy') : null, tab.isDirty ? t('tabs.unsavedChanges') : null].filter(Boolean).join(' · ') ||
                 undefined,
             tabindex: tab.id === tabStopId ? 0 : -1,
-            closeTabindex: isActive && closable ? 0 : -1,
+            closeTabindex: row.isActive && closable ? 0 : -1,
         };
     });
 });
@@ -920,5 +911,11 @@ html.app-low-graphics .tab.is-busy:not(.is-active) .tab-close::before {
     border: 0;
     opacity: 0;
     pointer-events: none;
+}
+
+.tab-bar {
+    @include app.compact-browser {
+        display: none;
+    }
 }
 </style>

@@ -8,6 +8,9 @@ import { scanCleanupSourceIdentityKey } from '@app/modules/scan-cleanup/public/s
 import { useDjvuProjectionActions } from '@app/modules/workspace-shell/composables/useDjvuProjectionActions';
 import { useWorkspaceViewerShellState } from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
 import { useWorkspaceSearchSidebar } from '@app/modules/workspace-shell/composables/useWorkspaceSearchSidebar';
+import { createPdfDocumentSearchSession } from '@app/modules/pdf-viewer/public';
+import { useScopedConditionWait } from '@app/modules/workspace-shell/composables/useScopedConditionWait';
+import type { IPageSearchOptions } from '@app/modules/workspace-shell/composables/usePageSearch';
 import { usePageShortcuts } from '@app/modules/workspace-shell/composables/usePageShortcuts';
 import { useWorkspaceCrop } from '@app/modules/workspace-shell/composables/useWorkspaceCrop';
 import { useWorkspaceViewerDefaults } from '@app/modules/workspace-shell/composables/useWorkspaceViewerDefaults';
@@ -82,6 +85,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
     const view = useWorkspaceViewerShellState(initialViewState, openSurface, (count, previous) =>
         !driver.activeDocumentDriver.value ? 0 : count === 0 && (pdfSrc.value ?? file.djvuSourcePath.value) ? previous : count,
     );
+    const isCompactSearchOpen = ref(false);
     const { pdfViewerRef, documentViewerRef, currentPage, totalPages, pdfDocument } = view;
     const scanCleanup = useDocumentWorkspaceScanCleanupSurface({
         documentSession: document.controller,
@@ -119,7 +123,9 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         preferredTab: view.sidebarTab,
     });
     const isPdfDocument = computed(() => renderedSidebar.value === 'pdf' && !file.isDjvuMode.value);
+    const { isCompactViewport } = useCompactViewport();
     const search = useWorkspaceSearchSidebar({
+        isCompactViewport,
         sidebarTabs,
         isPdfDocument,
         workingCopyPath,
@@ -203,12 +209,15 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
     // This view's annotation context menu and annotation tool: one per view,
     // like its page context menu and selection.
     const annotationContextMenu = useAnnotationContextMenu();
+    // On phones Done leaves creation mode. A completed stroke must not remove
+    // the only visible Undo and Style controls or change the desktop preference.
+    const keepAnnotationToolActive = computed(() => isCompactViewport.value || annotations.annotationKeepActive.value);
     const annotationToolState = useViewAnnotationTool({
         pdfViewerRef,
         dragMode: view.dragMode,
         showSidebar: view.showSidebar,
         sidebarTab: view.sidebarTab,
-        annotationKeepActive: annotations.annotationKeepActive,
+        annotationKeepActive: keepAnnotationToolActive,
         isMutationLocked: document.isMutationLocked,
         closeAnnotationContextMenu: annotationContextMenu.closeAnnotationContextMenu,
     });
@@ -236,8 +245,120 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
     const sourceSearch = useDocumentSearchSession({
         backend: computed(() => createDocumentPageSourceSearchBackend(view.documentPageSource.value)),
         documentRevision: documentRevisionToken,
-        onNavigate: (match) => navigation.handleGoToPage(match.pageIndex + 1, { navigationSource: 'search' }),
+        onNavigate: (match) => {
+            navigation.handleGoToPage(match.pageIndex + 1, { navigationSource: 'search' });
+            if (isCompactViewport.value && view.showSidebar.value) {
+                view.showSidebar.value = false;
+                isCompactSearchOpen.value = true;
+            }
+        },
     });
+    const { isDisposed, waitForCondition } = useScopedConditionWait();
+    const searchDocumentReady = computed(() =>
+        Boolean(
+            file.workingCopyPath.value &&
+            view.pdfDocument.value &&
+            view.totalPages.value > 0 &&
+            !view.isLoading.value &&
+            !document.isOpeningDocument.value,
+        ),
+    );
+    let latestSearchRequest = 0;
+    let activeSearchWaitController: AbortController | null = null;
+    const searchWaitingForDocument = ref(false);
+    // A search typed while the document opens runs once it is searchable.
+    async function searchWhenReady(searchOptions?: IPageSearchOptions) {
+        activeSearchWaitController?.abort();
+        const controller = new AbortController();
+        activeSearchWaitController = controller;
+        const request = ++latestSearchRequest;
+        const identity = [file.workingCopyPath.value, file.documentRevisionToken.value];
+        const query = search.searchQuery.value;
+        const options = { ...search.searchOptions.value };
+        searchWaitingForDocument.value = !searchDocumentReady.value;
+        try {
+            if (!(await waitForCondition(() => searchDocumentReady.value, { signal: controller.signal }))) {
+                return;
+            }
+        } finally {
+            if (activeSearchWaitController === controller) {
+                activeSearchWaitController = null;
+                searchWaitingForDocument.value = false;
+            }
+        }
+        if (
+            isDisposed() ||
+            request !== latestSearchRequest ||
+            identity[0] !== file.workingCopyPath.value ||
+            identity[1] !== file.documentRevisionToken.value
+        ) {
+            return;
+        }
+        if (!search.searchQuery.value && query) {
+            search.searchQuery.value = query;
+            search.searchOptions.value = options;
+        }
+        await search.handleSearch(searchOptions);
+    }
+
+    const pdfSearchSession = createPdfDocumentSearchSession({
+        query: search.searchQuery,
+        submittedQuery: search.submittedSearchQuery,
+        submittedOptions: search.submittedSearchOptions,
+        options: search.searchOptions,
+        results: search.results,
+        currentResultIndex: search.currentResultIndex,
+        currentResultNavigationId: search.currentResultNavigationId,
+        isSearching: computed(() => searchWaitingForDocument.value || search.isSearching.value),
+        error: search.searchError,
+        progress: search.searchProgress,
+        isTruncated: search.isTruncated,
+        minQueryLength: computed(() => search.minQueryLength),
+        setQuery: (query) => {
+            search.searchQuery.value = query;
+        },
+        setOptions: (options) => {
+            search.searchOptions.value = options;
+        },
+        run: () => {
+            void searchWhenReady({ revealSidebar: false });
+        },
+        clear: () => {
+            latestSearchRequest += 1;
+            activeSearchWaitController?.abort();
+            activeSearchWaitController = null;
+            searchWaitingForDocument.value = false;
+            search.clearSearch();
+        },
+        cancel: search.cancelSearch,
+        select: search.handleGoToResult,
+        navigate: (direction) => {
+            if (direction === 'next') {
+                search.handleSearchNext();
+            } else {
+                search.handleSearchPrevious();
+            }
+        },
+    });
+    const activeSearchSession = computed(() => (renderedSidebar.value === 'source' ? sourceSearch : pdfSearchSession));
+    let compactSearchFocus: (() => void) | undefined;
+    function setCompactSearchFocus(focus: () => void) {
+        compactSearchFocus = focus;
+    }
+    function openViewSearch() {
+        if (isCompactViewport.value && compactSearchFocus) {
+            compactSearchFocus();
+            return;
+        }
+        search.openSearch();
+    }
+    watch(isCompactViewport, (compact) => {
+        if (!compact && isCompactSearchOpen.value) {
+            isCompactSearchOpen.value = false;
+            search.openSearch();
+        }
+    });
+
     const annotationActions = usePageAnnotationActions({
         pdfViewerRef,
         annotationTool,
@@ -337,7 +458,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         pageContextMenuVisible: computed(() => pageContextMenu.pageContextMenu.value.visible),
         closeAnnotationContextMenu: annotationContextMenu.closeAnnotationContextMenu,
         closePageContextMenu: pageContextMenu.closePageContextMenu,
-        openSearch: search.openSearch,
+        openSearch: openViewSearch,
         handleAnnotationToolChange,
         handleZoomIn: viewerDefaults.handleZoomIn,
         handleZoomOut: viewerDefaults.handleZoomOut,
@@ -421,7 +542,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
 
     function bindDocumentView(options: IDocumentViewBindingOptions) {
         const hiddenSearchPageMatches = new Map<number, IPdfPageMatches>();
-        const searchShown = computed(() => isActive.value && view.showSidebar.value);
+        const searchShown = computed(() => isActive.value && (view.showSidebar.value || isCompactSearchOpen.value));
         function handleLoadError(error: unknown) {
             if (error == null) {
                 file.pdfError.value = null;
@@ -435,7 +556,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         const binding = useWorkspaceDocumentDriverBinding({
             activeDocumentDriver: driver.mountedDocumentDriver,
             annotationCursorMode: navigation.annotationCursorMode,
-            annotationKeepActive: annotations.annotationKeepActive,
+            annotationKeepActive: keepAnnotationToolActive,
             annotationSettings: annotations.annotationSettings,
             annotationTool,
             authorName: computed(() => appSettings.value.authorName),
@@ -573,11 +694,16 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         whenLayoutPlaced,
         runDocumentOpen: deps.runDocumentOpen,
         emitOpenInNewTab: deps.emitOpenInNewTab,
+        isCompactSearchOpen,
+        isCompactViewport,
         view,
         renderedSidebar,
         sidebarTabs,
-        search,
+        search: { ...search, searchWhenReady },
         sourceSearch,
+        activeSearchSession,
+        openViewSearch,
+        setCompactSearchFocus,
         navigation,
         navigationHistory,
         pageContextMenu,

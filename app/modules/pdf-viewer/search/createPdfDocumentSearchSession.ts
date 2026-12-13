@@ -6,6 +6,7 @@ import type { IDocumentSearchProgress, IDocumentSearchSession, TDocumentSearchDi
 interface ICreatePdfDocumentSearchSessionOptions {
     query: Readonly<Ref<string>>;
     submittedQuery: Readonly<Ref<string>>;
+    submittedOptions?: Readonly<Ref<IResolvedSearchMatchOptions | undefined>>;
     options: Readonly<Ref<IResolvedSearchMatchOptions>>;
     results: Readonly<Ref<IPdfSearchMatch[]>>;
     currentResultIndex: Readonly<Ref<number>>;
@@ -29,6 +30,7 @@ export function createPdfDocumentSearchSession(options: ICreatePdfDocumentSearch
     return {
         query: options.query,
         submittedQuery: options.submittedQuery,
+        ...(options.submittedOptions ? { submittedOptions: options.submittedOptions } : {}),
         options: options.options,
         results: options.results,
         currentResultIndex: options.currentResultIndex,

@@ -42,6 +42,7 @@ import {
 import { shouldProjectDocumentViewportScroll } from '@app/modules/document-viewer/runtime/shouldProjectDocumentViewportScroll';
 import { useDocumentViewportLayoutLifecycle } from '@app/modules/document-viewer/lifecycle/useDocumentViewportLayoutLifecycle';
 import { useDocumentWheelZoomSessionBoundaries } from '@app/modules/document-viewer/input/useDocumentWheelZoomSessionBoundaries';
+import { readDocumentNavigationTopInset } from '@app/modules/document-viewer/layout/readDocumentNavigationTopInset';
 import { DOCUMENT_PAGE_GUTTER_PX } from '@app/modules/document-viewer/layout/documentPageGutterPx';
 import { readArrivedViewportClientSize } from '@app/modules/document-viewer/layout/resolveDocumentPageSourceOpeningFrame';
 import { injectDocumentViewerRuntime } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
@@ -1069,7 +1070,12 @@ export const useDocumentPageSourceRuntime = (options: {
         const targetPage = Math.max(1, Math.min(source.value?.pageCount ?? normalized, Math.trunc(requestedTargetPage)));
         physicalScroll.place(
             props.value.continuousScroll ? scrollLayout.value.layout : null,
-            Math.max(0, (pageTops.value[targetPage - 1] ?? DOCUMENT_PAGE_GUTTER_PX) - DOCUMENT_PAGE_GUTTER_PX),
+            Math.max(
+                0,
+                (pageTops.value[targetPage - 1] ?? DOCUMENT_PAGE_GUTTER_PX) -
+                    DOCUMENT_PAGE_GUTTER_PX -
+                    readDocumentNavigationTopInset(viewerContainer.value),
+            ),
             containerHeight.value,
         );
         const readyState = presentation.pageStates.get(normalized);

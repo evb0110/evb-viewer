@@ -1,6 +1,7 @@
 <template>
     <header
         class="toolbar scan-cleanup-toolbar"
+        :class="{ 'is-compact-scan-toolbar': compact }"
         :aria-label="t('scanCleanup.workspaceTitle')"
     >
         <div class="scan-cleanup-toolbar-zone scan-cleanup-toolbar-zone-left">
@@ -232,6 +233,7 @@ import {
 const {
     activity = null,
     activityTimeline = null,
+    compact = false,
     canRun,
     cancelRequested,
     cancelStatusText = '',
@@ -248,6 +250,7 @@ const {
 } = defineProps<{
     activity?: IScanCleanupActivity | null;
     activityTimeline?: IScanCleanupActivityTimeline | null;
+    compact?: boolean;
     canRun: boolean;
     cancelRequested: boolean;
     cancelStatusText?: string;
@@ -494,5 +497,20 @@ const detectionCancelLabel = computed(() =>
 
 .scan-cleanup-toolbar-other-run > :deep(button) {
     flex: none;
+}
+
+.scan-cleanup-toolbar.is-compact-scan-toolbar {
+    display: flex;
+    justify-content: center;
+    padding-block-start: env(safe-area-inset-top, 0);
+    min-block-size: var(--app-compact-topbar-height);
+}
+
+.scan-cleanup-toolbar.is-compact-scan-toolbar > :is(.scan-cleanup-toolbar-zone-left, .scan-cleanup-toolbar-zone-right) {
+    display: none;
+}
+
+.scan-cleanup-toolbar.is-compact-scan-toolbar > .scan-cleanup-toolbar-zone-center {
+    flex: 1;
 }
 </style>

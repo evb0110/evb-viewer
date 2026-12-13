@@ -16,6 +16,7 @@ interface IWorkspaceSearchSidebarOptions {
     sidebarTab: Ref<TPdfSidebarTab>;
     dragMode: Ref<boolean>;
     totalPages: Ref<number>;
+    isCompactViewport?: Readonly<Ref<boolean>>;
     initialSidebarWidth?: number | undefined;
 }
 
@@ -45,10 +46,12 @@ export const useWorkspaceSearchSidebar = (options: IWorkspaceSearchSidebarOption
     const { effectiveMaxWidth: sidebarMaxWidth, ...sidebarResize } = useSidebarResize({
         showSidebar: options.showSidebar,
         initialWidth: options.initialSidebarWidth,
+        ...(options.isCompactViewport ? { isCompactViewport: options.isCompactViewport } : {}),
     });
 
     return {
         ...pdfSearch,
+        clearSearch,
         ...pageSearch,
         ...sidebarResize,
         sidebarMaxWidth,

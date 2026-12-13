@@ -901,6 +901,7 @@ function mount(component: Parameters<typeof createApp>[0]) {
     app.component('UIcon', IconStub);
     app.component('UInput', InputStub);
     app.component('UInputNumber', InputNumberStub);
+    app.component('UModal', SlotStub);
     app.component('UPopover', PopoverStub);
     app.component('UProgress', SlotStub);
     app.component('USelect', SelectStub);

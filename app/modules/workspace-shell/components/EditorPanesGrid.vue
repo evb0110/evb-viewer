@@ -19,11 +19,13 @@
             v-if="!zenMode || nodeContainsPane(splitNode.first, zenActivePaneId)"
             :id="`editor-split-primary-${splitNode.id}`"
             class="editor-split-pane editor-split-pane-first"
+            :data-contains-active="activePaneId ? nodeContainsPane(splitNode.first, activePaneId) : undefined"
             :class="{ 'is-zen-pane': zenMode }"
             :style="firstPaneStyle"
         >
             <EditorPanesGrid
                 :node="splitNode.first"
+                :active-pane-id="activePaneId"
                 :zen-mode="zenMode"
                 :zen-active-pane-id="zenActivePaneId"
                 @set-pane-slot="forwardPaneSlot"
@@ -54,9 +56,11 @@
         <div
             v-if="!zenMode || nodeContainsPane(splitNode.second, zenActivePaneId)"
             class="editor-split-pane editor-split-pane-second"
+            :data-contains-active="activePaneId ? nodeContainsPane(splitNode.second, activePaneId) : undefined"
         >
             <EditorPanesGrid
                 :node="splitNode.second"
+                :active-pane-id="activePaneId"
                 :zen-mode="zenMode"
                 :zen-active-pane-id="zenActivePaneId"
                 @set-pane-slot="forwardPaneSlot"
@@ -77,8 +81,14 @@ import { resolveEditorPaneSplitBounds } from '@app/modules/workspace-shell/layou
 
 defineOptions({ name: 'EditorPanesGrid' });
 
-const { node, zenActivePaneId, zenMode } = defineProps<{
+const {
+    node,
+    activePaneId = null,
+    zenActivePaneId,
+    zenMode,
+} = defineProps<{
     node: TEditorLayoutNode;
+    activePaneId?: string | null;
     zenMode: boolean;
     zenActivePaneId: string | null;
 }>();
@@ -360,6 +370,19 @@ onUnmounted(clearResizeListeners);
     .editor-sash:focus-visible {
         outline: 2px solid Highlight;
         outline-offset: -2px;
+    }
+}
+
+.editor-split-pane[data-contains-active='false'],
+.editor-split:has(> [data-contains-active]) > .editor-sash {
+    @include app.compact-browser {
+        display: none;
+    }
+}
+
+.editor-split-pane-first[data-contains-active='true'] {
+    @include app.compact-browser {
+        flex-grow: 1;
     }
 }
 </style>
