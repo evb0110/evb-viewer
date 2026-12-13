@@ -567,6 +567,19 @@ export default {
         installDesktop: 'Installer l’application de bureau',
         dismissInstallDesktop: 'Masquer l’invite d’installation de l’application de bureau',
     },
+    androidShell: {
+        engineChannel: 'Traitement des documents',
+        engineNotification: 'Traitement du document…',
+        installRationale: 'Autorisez EVB Viewer à installer les mises à jour depuis cette source.',
+        updateChannel: 'Mises à jour de l’application',
+        unsupportedWebview: 'Mettez à jour Android System WebView pour utiliser EVB Viewer.',
+        cancel: 'Annuler',
+        recoveryCheck: 'Rechercher une mise à jour APK signée',
+        recoveryInstall: 'Installer la mise à jour',
+        recoveryFailed: 'Aucune mise à jour compatible. Réessayez.',
+        recoveryRequired: 'Mettez à jour EVB Viewer pour rouvrir vos documents en toute sécurité.',
+        updateApp: 'Mettre à jour l’application',
+    },
     browserExtension: {
         description:
             'Ouvrez les fichiers PDF et DjVu dans EVB Viewer : lecture, annotations, édition des pages, OCR et nettoyage des scans.',
