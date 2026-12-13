@@ -49,7 +49,10 @@ android {
             ndk { abiFilters 'arm64-v8a', 'x86_64' }
             buildConfigField 'boolean', 'ENGINE_QA', engineQa.toString()
         }
-        release { ndk { abiFilters 'arm64-v8a' } }
+        release {
+            ndk { abiFilters 'arm64-v8a' }
+            buildConfigField 'boolean', 'ENGINE_QA', 'false'
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_21
@@ -151,10 +154,15 @@ tasks.matching { it.name in ['packageDebug', 'packageRelease'] }.configureEach {
 // The qualification harness and fixture rasters never enter a release APK.
 if (engineQa) {
     android.sourceSets.debug.assets.srcDir 'src/engineQa/assets'
-    android.sourceSets.androidTest.java.srcDir 'src/engineQaTest/java'
     def qa = layout.buildDirectory.dir('generated/engineQa').get().asFile
     android.sourceSets.debug.assets.srcDir new File(qa, 'debug')
-    android.sourceSets.androidTest.assets.srcDir new File(qa, 'androidTest')
+    // The signed-pair drill sets testBuildType 'release' later in the DSL.
+    androidComponents.finalizeDsl { dsl ->
+        if (dsl.testBuildType == 'debug') {
+            dsl.sourceSets.androidTest.java.srcDir 'src/engineQaTest/java'
+            dsl.sourceSets.androidTest.assets.srcDir new File(qa, 'androidTest')
+        }
+    }
     def generateEngineQa = tasks.register('generateEngineQa') {
         inputs.files(fileTree(new File(repo, 'packages/contracts')), fileTree(new File(repo, 'packages/ocr-core')),
             new File(repo, 'scripts/android/generateEngineQa.mjs'), new File(repo, 'scripts/ocrLanguageQualityFixtures.mjs'),

@@ -28,6 +28,13 @@ renderer. Never use a real device.
 
 For a cold worker comparison run the same instrumentation command with
 `EngineRewriteTest#batch` in a fresh instrumentation process each time.
+This restarts workers, **not** the model cache. A cancelled job may
+leave a verified model in the isolated QA profile if teardown interrupts
+JavaScript cleanup. Report these repeats as cold workers with a potentially
+warm model cache. For strictly empty app storage use a fresh disposable AVD
+for each measurement. Never clear an existing user profile. Compare output
+digests independently of timing and cache conditions.
+
 A single 10-image input cycles the three canonical rasters with one
 English + Russian recipe. This measures worker reuse, not coverage of
 ten distinct documents. Compare the complete ordered array of hOCR outputs
