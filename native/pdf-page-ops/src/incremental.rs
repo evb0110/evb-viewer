@@ -2346,55 +2346,6 @@ pub fn fuzz_parse_incremental_xref_stream(data: &[u8]) {
     let _ = parse_incremental_xref_stream(data, 0);
 }
 
-pub(crate) fn read_xref_stream_field(
-    entry: &[u8],
-    cursor: &mut usize,
-    width: usize,
-) -> Result<u64> {
-    let bytes = entry
-        .get(
-            *cursor
-                ..cursor
-                    .checked_add(width)
-                    .ok_or("Invalid xref field width")?,
-        )
-        .ok_or("Native incremental append xref stream field ended early")?;
-    *cursor += width;
-    bytes.iter().try_fold(0u64, |value, byte| {
-        value
-            .checked_mul(256)
-            .and_then(|value| value.checked_add(u64::from(*byte)))
-            .ok_or_else(|| "Native incremental append xref stream field overflow".into())
-    })
-}
-
-pub(crate) fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle)
-}
-
-pub(crate) fn find_last_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    haystack
-        .windows(needle.len())
-        .rposition(|window| window == needle)
-}
-
-pub(crate) fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
-}
-
 pub(crate) fn parse_number_after_marker(bytes: &[u8], marker: &[u8]) -> Option<u64> {
     let index = find_bytes(bytes, marker)? + marker.len();
     parse_u64_token(bytes, index).map(|(value, _)| value)
@@ -2424,47 +2375,6 @@ pub(crate) fn parse_number_array_after_marker(bytes: &[u8], marker: &[u8]) -> Op
             None => return None,
         }
     }
-}
-
-pub(crate) fn skip_ascii_whitespace(bytes: &[u8], mut index: usize) -> usize {
-    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-        index += 1;
-    }
-    index
-}
-
-pub(crate) fn skip_stream_line_ending(bytes: &[u8], index: usize) -> usize {
-    match bytes.get(index..) {
-        Some(bytes) if bytes.starts_with(b"\r\n") => index + 2,
-        Some(bytes) if bytes.starts_with(b"\n") || bytes.starts_with(b"\r") => index + 1,
-        _ => index,
-    }
-}
-
-pub(crate) fn parse_u64_token(bytes: &[u8], index: usize) -> Option<(u64, usize)> {
-    let mut index = skip_ascii_whitespace(bytes, index);
-    let start = index;
-    while index < bytes.len() && bytes[index].is_ascii_digit() {
-        index += 1;
-    }
-    if start == index {
-        return None;
-    }
-    let value = std::str::from_utf8(&bytes[start..index])
-        .ok()?
-        .parse()
-        .ok()?;
-    Some((value, index))
-}
-
-pub(crate) fn parse_u32_token(bytes: &[u8], index: usize) -> Option<(u32, usize)> {
-    let (value, index) = parse_u64_token(bytes, index)?;
-    Some((u32::try_from(value).ok()?, index))
-}
-
-pub(crate) fn parse_u16_token(bytes: &[u8], index: usize) -> Option<(u16, usize)> {
-    let (value, index) = parse_u64_token(bytes, index)?;
-    Some((u16::try_from(value).ok()?, index))
 }
 
 pub(crate) fn parse_non_whitespace_byte(bytes: &[u8], index: usize) -> Option<(u8, usize)> {

@@ -11,7 +11,7 @@ use crate::load_policy::{MAX_PDF_OBJECTS, MAX_PDF_STRUCTURAL_NESTING};
 use crate::page_geometry::read_normalized_rect;
 use crate::pdf_source::{corrupt, ByteSource, ObjectHeaders, Reader, TargetedLoader, XrefIndex};
 use crate::print_layout::numbers;
-use crate::shapes::annotation_print_flags;
+use crate::types::annotation_print_flags;
 use crate::types::{
     domain_error, PageTreeResolver, PdfObjectSource, PdfRect, Result, PDF_REFERENCE_LIMIT,
 };
@@ -1056,17 +1056,12 @@ fn check_writer_stream_supported(
         }
     }
 
-    let (offset, stream_len) = target
-        .loader
-        .streams
-        .get(&stream_id)
-        .copied()
-        .ok_or_else(|| {
-            domain_error(
-                NativeErrorCode::CorruptXref,
-                "Appearance stream is not backed by a readable byte range",
-            )
-        })?;
+    let (offset, stream_len) = target.stream_range(stream_id).ok_or_else(|| {
+        domain_error(
+            NativeErrorCode::CorruptXref,
+            "Appearance stream is not backed by a readable byte range",
+        )
+    })?;
     if offset
         .checked_add(stream_len)
         .is_none_or(|end| end > doc_len)

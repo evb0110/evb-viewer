@@ -87,23 +87,6 @@ pub(crate) fn validate_annotation_deletes(deletes: &[AnnotationDelete]) -> Resul
     Ok(())
 }
 
-pub(crate) fn validate_marker_rect(rect: MarkerRect) -> Result<()> {
-    if !rect.left.is_finite()
-        || !rect.top.is_finite()
-        || !rect.width.is_finite()
-        || !rect.height.is_finite()
-        || rect.left < 0.0
-        || rect.top < 0.0
-        || rect.width <= 0.0
-        || rect.height <= 0.0
-        || rect.left + rect.width > 1.0
-        || rect.top + rect.height > 1.0
-    {
-        return Err("Invalid FreeText note marker rectangle".into());
-    }
-    Ok(())
-}
-
 pub(crate) fn validate_note_geometry_updates(updates: &[NoteGeometryUpdate]) -> Result<()> {
     if updates.len() > MAX_NOTE_GEOMETRY_UPDATES {
         return Err(domain_error(

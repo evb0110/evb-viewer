@@ -380,6 +380,7 @@ dependencies = [
  "base64",
  "evb-image-codecs",
  "evb-native-support",
+ "evb-pdf-reader",
  "getrandom",
  "harfrust",
  "hayro-ccitt",
@@ -400,6 +401,25 @@ dependencies = [
  "unicode-linebreak",
  "unicode-normalization",
  "unicode-script",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "evb-pdf-reader"
+version = "0.1.0"
+dependencies = [
+ "evb-pdf-wasm-support",
+ "hayro-ccitt",
+ "hayro-cmap",
+ "hayro-font",
+ "hayro-jbig2",
+ "lopdf",
+ "serde",
+ "serde_json",
+ "sha2",
+ "skrifa 0.50.0",
+ "unicode-bidi",
+ "unicode-normalization",
  "unicode-segmentation",
 ]
 

@@ -5,18 +5,6 @@ use std::cell::OnceCell;
 mod ink_appearance;
 pub(crate) use ink_appearance::*;
 
-pub(crate) fn normalize_managed_shape_stable_key(value: Option<&str>) -> Option<String> {
-    let trimmed = value?.trim();
-    (!trimmed.is_empty()).then_some(trimmed.to_string())
-}
-
-pub(crate) fn read_managed_shape_stable_key(dict: &Dictionary) -> Option<String> {
-    dict.get(b"EVBShapeKey")
-        .ok()
-        .and_then(pdf_string_to_text)
-        .and_then(|value| normalize_managed_shape_stable_key(Some(&value)))
-}
-
 /// Reads the key used to correlate an embedded shape across imports. EVB's
 /// private key wins, while `/NM` remains a compatible fallback for files that
 /// have no private key but carry the same managed-shape value there.
@@ -683,40 +671,6 @@ pub(crate) fn attach_shape_appearance(dict: &mut Dictionary, appearance_ref: Obj
     let mut appearance = Dictionary::new();
     appearance.set("N", Object::Reference(appearance_ref));
     dict.set("AP", Object::Dictionary(appearance));
-}
-
-/// The /F flags of an annotation, read through the document so an indirect
-/// reference resolves. A missing or unreadable /F reads as 0.
-fn annotation_flags(document: &impl PdfObjectSource, annotation: &Dictionary) -> i64 {
-    annotation
-        .get(b"F")
-        .ok()
-        .and_then(|flags| document.resolved(flags).ok())
-        .and_then(|flags| flags.as_i64().ok())
-        .unwrap_or(0)
-}
-
-/// The flags advanced print reads. An EVB-owned shape saved before the Print
-/// flag was written has no /F at all; it reads as printable, as the next save
-/// of it would write the flag. Any other annotation without /F keeps the 0 it
-/// always had.
-pub(crate) fn annotation_print_flags(
-    document: &impl PdfObjectSource,
-    annotation: &Dictionary,
-) -> i64 {
-    if annotation.has(b"F") {
-        annotation_flags(document, annotation)
-    } else if read_managed_shape_stable_key(annotation).is_some() {
-        ANNOTATION_FLAG_PRINT
-    } else {
-        0
-    }
-}
-
-/// Sets the Print flag on top of `flags`, the annotation's existing flags as
-/// `annotation_print_flags` read them, so its other bits survive.
-pub(crate) fn set_print_flag(dict: &mut Dictionary, flags: i64) {
-    dict.set("F", Object::Integer(flags | ANNOTATION_FLAG_PRINT));
 }
 
 /// `existing_rect` is the annotation's own `/Rect`, resolved through the

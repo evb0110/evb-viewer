@@ -9,7 +9,6 @@ use evb_native_support::NativeErrorCode;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use serde::{Deserialize, Serialize};
 
-use crate::incremental_document::io_domain_error;
 use crate::page_sizes::{object_number, resolved_dictionary};
 #[cfg(test)]
 use crate::pdf_source::ViewerSourceSession;
@@ -21,6 +20,7 @@ use crate::scan_cleanup_pdf::{
     image_samples_read, interpolate, resolve_stream_with_id, ResourceScope, SampleCompatibility,
     MAX_TRANSPORT_FILTER_STAGES,
 };
+use crate::types::io_domain_error;
 use crate::types::{domain_error, PdfObjectSource, Result};
 use crate::viewer_paths::{
     BlendMode, DrawCommand, ExtGStateUpdate, LineCap, LineJoin, RenderingIntent, MAX_DASH_ARRAY_LEN,
@@ -189,7 +189,8 @@ pub(crate) fn decode_page_image<S: ByteSource>(
     request_json: &[u8],
     output: &mut impl Write,
 ) -> Result<DecodePageImageReport> {
-    ViewerSourceSession::request(source, len)?.decode_page_image(request_json, output)
+    let mut session = ViewerSourceSession::request(source, len)?;
+    crate::pdf_source::viewer::evb_decode_page_image(&mut session, request_json, output)
 }
 
 /// Validates an op 53 request.
