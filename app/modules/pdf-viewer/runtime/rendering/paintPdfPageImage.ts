@@ -41,12 +41,17 @@ function downsample(original: TImage, matrix: DOMMatrix) {
     return image;
 }
 
+// Smooth only when downscaling in device pixels (minimum singular value < 1),
+// so thin strokes are not dropped. Upscaling without PDF /Interpolate stays
+// nearest-neighbor, matching ISO 32000-1 §8.9.5.3 and the tile renderer.
+const DOWNSCALE_SMOOTH_THRESHOLD_SQ = (1 - 1e-4) ** 2;
+
 function shouldSmooth({ a, b, c, d }: DOMMatrix) {
-    // The maximum singular value includes shear and non-uniform scaling.
+    // The minimum singular value includes rotation, shear and non-uniform scaling.
     const x = a * a + b * b;
     const y = c * c + d * d;
-    const scale = Math.sqrt((x + y + Math.hypot(x - y, 2 * (a * c + b * d))) / 2);
-    return scale <= Math.fround((globalThis.devicePixelRatio || 1) * (96 / 72));
+    const minScaleSq = (x + y - Math.hypot(x - y, 2 * (a * c + b * d))) / 2;
+    return minScaleSq < DOWNSCALE_SMOOTH_THRESHOLD_SQ;
 }
 
 // Round shared edges in device pixels for axis-aligned tiles, including
