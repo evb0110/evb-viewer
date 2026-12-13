@@ -407,6 +407,7 @@ export default defineNuxtConfig({
     runtimeConfig: {
         public: {
             appVersion,
+            standaloneWebAppEnabled: !isBrowserExtensionBuild && !isDesktopOnlyBuild,
             sentry: {
                 dsn: sentryBrowserDsn,
                 release: `evb-viewer-web@${appVersion}`,

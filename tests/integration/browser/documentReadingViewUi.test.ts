@@ -1021,3 +1021,72 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
         await context.close();
     }
 });
+
+it.each([
+    { width: 390, height: 844 },
+    { width: 844, height: 390 },
+])('keeps reader commands reachable in the compact $width×$height shell', async (viewport) => {
+    const context = await lifecycle.browser.newContext({ viewport, hasTouch: true, isMobile: true });
+    try {
+        const page = await context.newPage();
+        const pdf = await PDFDocument.create();
+        for (let i = 0; i < 4; i += 1) {
+            pdf.addPage([612, 792]).drawText('Compact reader search fixture', { x: 50, y: 700, size: 16 });
+        }
+        const bytes = Buffer.from(await pdf.save());
+        await page.addInitScript(() => {
+            if (window === window.top) {
+                Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
+                window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
+            }
+        });
+        await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
+        await waitForOpenFileReady(page);
+        await page.waitForFunction(() => Reflect.get(window, '__appReady') === true);
+        keepFileChooserInterceptionEnabled(page);
+        const chooser = page.waitForEvent('filechooser');
+        await page.getByRole('button', { name: 'Open File', exact: true }).first().click();
+        await (await chooser).setFiles({ name: 'compact-reader.pdf', mimeType: 'application/pdf', buffer: bytes });
+        await settleActiveOpen(page);
+        const toolbar = page.locator('.editor-global-toolbar-shell');
+        const reader = page.locator('[data-document-viewer-chassis-viewport]').first();
+        const chip = page.getByRole('button', { name: 'Jump to page' });
+
+        expect(await page.locator('html').getAttribute('data-shell-runtime')).toBe('browser');
+        expect(await toolbar.evaluate((element) => element.getBoundingClientRect().height)).toBe(44);
+        expect(await page.locator('.editor-global-status-row').isVisible()).toBe(false);
+        expect(await page.locator('.tab-bar').first().isVisible()).toBe(false);
+        await page.getByRole('button', { name: 'Menu', exact: true }).click();
+        await page.getByRole('menuitem', { name: 'Settings', exact: true }).waitFor();
+        expect(await page.getByRole('menuitem', { name: 'Save', exact: true }).count()).toBe(0);
+        await page.keyboard.press('Escape');
+
+        await page.getByRole('button', { name: 'Find...' }).click();
+        const search = page.locator('#editor-global-search-host input');
+        expect(await search.evaluate((element) => element === document.activeElement)).toBe(true);
+        await search.fill('Compact reader');
+        await search.press('Enter');
+        await expect.poll(() => page.locator('#editor-global-search-host output').textContent(), { timeout: 20_000 }).toBe('1 / 4');
+        expect(await page.locator('.sidebar-wrapper[aria-modal="true"]').count()).toBe(0);
+        await page.getByRole('button', { name: 'Close search', exact: true }).click();
+
+        const before = await reader.boundingBox();
+        await chip.click();
+        const jumpDialog = page.getByRole('dialog', { name: 'Jump to page' });
+        const pageInput = jumpDialog.getByRole('textbox', { name: 'Jump to page' });
+        expect(await pageInput.getAttribute('inputmode')).toBe('numeric');
+        await pageInput.fill('3');
+        await jumpDialog.getByRole('button', { name: 'Jump to page' }).click();
+        await expect.poll(() => chip.textContent()).toContain('3 / 4');
+        expect(await reader.boundingBox()).toEqual(before);
+
+        await page.getByRole('button', { name: 'More tools' }).click();
+        await page.getByRole('menuitem', { name: 'Annotate' }).click();
+        const tools = page.getByRole('dialog', { name: 'Annotate' });
+        await tools.getByRole('button', { name: 'Draw', exact: true }).click();
+        await page.getByRole('button', { name: 'Done', exact: true }).click();
+        expect(await page.locator('#compact-bottom-modebar-host').textContent()).toBe('');
+    } finally {
+        await context.close();
+    }
+});

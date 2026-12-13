@@ -257,7 +257,7 @@ watch(
 );
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 .workspace-main {
     flex: 1;
     overflow: hidden;
@@ -340,6 +340,11 @@ watch(
 }
 
 .sidebar-close {
+    @include app.compact-browser {
+        min-inline-size: var(--app-compact-touch-target);
+        min-block-size: var(--app-compact-touch-target);
+    }
+
     align-self: flex-end;
     flex-shrink: 0;
     max-inline-size: 100%;
@@ -361,6 +366,12 @@ watch(
     .sidebar-wrapper.is-sliding,
     .sidebar-wrapper.is-closed.is-sliding .sidebar-wrapper__content {
         transition: none;
+    }
+}
+
+.workspace-main.is-overlay .sidebar-wrapper {
+    @include app.compact-browser {
+        padding-block-start: var(--app-compact-topbar-inset);
     }
 }
 </style>

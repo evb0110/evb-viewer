@@ -48,7 +48,7 @@ import { waitForVisualFrames } from '@app/utils/asyncHelpers';
 import { markStartupMetricOnce } from '@app/utils/startupMetrics';
 import { traceRendererStartup } from '@app/utils/traceRendererStartup';
 import { onBrowserDocumentPersistenceWarning } from '@app/platform/browser/browserDocumentPersistenceWarnings';
-import { shouldPreferDesktopPlatform } from '@app/utils/platform';
+import { isElectronRoutePath, shouldPreferDesktopPlatform } from '@app/utils/platform';
 import { getSettingsCapability } from '@app/utils/getSettingsCapability';
 import { hasElectronPlatformBridge } from '@app/utils/electronPlatformBridge';
 import { getWindowTabsCapability } from '@app/utils/platformWindowTabs';
@@ -138,6 +138,8 @@ watch(
 );
 
 const route = useRoute();
+const standaloneWebAppEnabled = useRuntimeConfig().public.standaloneWebAppEnabled;
+const showStandaloneWebAppMetadata = computed(() => standaloneWebAppEnabled && !isElectronRoutePath(route.path));
 const colorMode = useColorMode();
 const localeHead = useLocaleHead({
     dir: true,
@@ -355,12 +357,24 @@ useHead(() => ({
     htmlAttrs: {
         ...localeHead.value.htmlAttrs,
         dir: 'ltr',
+        'data-shell-runtime': isElectronRoutePath(route.path) ? 'desktop' : 'browser',
         'data-platform': uiHostSnapshot.value.platform,
         style: `--app-ui-scale: ${uiEffectiveScale.value};`,
         class: settings.value.theme,
     },
-    meta: localeHead.value.meta,
-    link: localeHead.value.link,
+    meta: [
+        ...(localeHead.value.meta ?? []),
+        ...(showStandaloneWebAppMetadata.value
+            ? [
+                  { name: 'apple-mobile-web-app-capable', content: 'yes' },
+                  { name: 'apple-mobile-web-app-status-bar-style', content: 'black-translucent' },
+              ]
+            : []),
+    ],
+    link: [
+        ...(localeHead.value.link ?? []),
+        ...(showStandaloneWebAppMetadata.value ? [{ rel: 'manifest' as const, href: '/manifest.webmanifest' }] : []),
+    ],
 }));
 
 function dispatchAppReady() {

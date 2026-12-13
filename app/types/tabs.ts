@@ -23,3 +23,17 @@ export interface ITabPlacement {
     activate: NonNullable<ICreateTabOptions['activate']>;
     signal?: AbortSignal;
 }
+
+export interface ICompactTabRow {
+    id: string;
+    title: string;
+    label: string;
+    isActive: boolean;
+    isDirty: boolean;
+    isBusy: boolean;
+}
+
+export interface ICompactTabGroup {
+    id: string;
+    rows: ICompactTabRow[];
+}

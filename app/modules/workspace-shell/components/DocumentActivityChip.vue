@@ -235,6 +235,10 @@ watch(
 
 <style scoped>
 .document-activity-chip {
+    @include app.compact-browser {
+        inset-block-end: calc(var(--app-activity-chip-gutter) + var(--app-bottom-lane-inset));
+    }
+
     position: absolute;
     inset-block-end: var(--app-activity-chip-gutter);
     inset-inline-end: var(--app-activity-chip-gutter);

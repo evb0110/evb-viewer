@@ -35,4 +35,5 @@ export interface IPdfViewerRegionCaptureExpose {
         | undefined
     >;
     isCapturingRegion: boolean;
+    cancelRegionCapture?: () => void;
 }

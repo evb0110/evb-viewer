@@ -44,7 +44,7 @@
             :class="chassisAuthority.viewportClass.value"
             :style="chassisViewportStyle"
             :data-open-surface-phase="chassisAuthority.openSurface.snapshot.value.phase"
-            @scroll="chassisAuthority.dispatchViewportEvent('scroll', $event)"
+            @scroll="handleViewportScroll"
             @wheel="handleViewportWheel"
             @mousedown="handleViewportInteraction('mousedown', $event)"
             @mousemove="chassisAuthority.dispatchViewportEvent('mousemove', $event)"
@@ -95,6 +95,7 @@ const viewportIds: Record<TDocumentViewerRendererKind, string | undefined> = {
 </script>
 
 <script setup lang="ts">
+import { immersiveScrollSampleKey } from '@app/modules/workspace-shell/composables/useImmersiveScrollChrome';
 import { useResizeObserver } from '@vueuse/core';
 import {
     DETACHED_ZOOM_ACCESS,
@@ -155,6 +156,21 @@ if (!documentOpenSurface) {
     throw new Error('DocumentViewerChassis requires the host-owned document open surface session');
 }
 const chassisAuthority = createDocumentViewerRuntime(sourceKindRef, documentOpenSurface);
+const publishImmersiveScroll = inject(immersiveScrollSampleKey, undefined);
+function handleViewportScroll(event: Event) {
+    const port = chassisAuthority.viewportWritePort;
+    const before = port.interactionEpochSignal.value;
+    chassisAuthority.dispatchViewportEvent('scroll', event);
+    const viewport = chassisAuthority.viewportElement.value;
+    if (viewport && publishImmersiveScroll && port.interactionEpochSignal.value > before) {
+        publishImmersiveScroll({
+            top: viewport.scrollTop,
+            max: Math.max(0, viewport.scrollHeight - viewport.clientHeight),
+            interactionEpoch: port.interactionEpochSignal.value,
+        });
+    }
+}
+
 function handleViewportWheel(interaction: IDocumentWheelInteraction) {
     // Physical scrolling must fence pending authored restores before the
     // browser mutates scrollTop. The inertial tail of a gesture that a newer
@@ -374,7 +390,7 @@ defineExpose(
 );
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 .document-viewer-chassis {
     position: relative;
     display: flex;
@@ -397,6 +413,11 @@ defineExpose(
        scroll anchoring must not move the track while an async feature pack
        replaces provisional geometry with its live page layout. */
     overflow-anchor: none;
+
+    @include app.compact-browser {
+        padding-block-start: var(--app-compact-topbar-inset);
+        scroll-padding-block-start: var(--app-compact-topbar-inset);
+    }
 }
 
 /* Reserve the scrollbar gutter for the opening skeleton. Keep this default

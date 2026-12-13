@@ -11,7 +11,8 @@ import { isBrowserExtensionPage } from '@app/utils/isBrowserExtensionPage';
 import { getDocumentFilesCapability, getDocumentWindowCapability } from '@app/utils/platformDocuments';
 import { isPathPdfSource as isNativePathPdfSource } from '@app/modules/pdf-viewer/public';
 
-type TSaveDotState = 'idle' | 'saving' | 'failed' | 'dirty' | 'clean';
+import type { TSaveDotState } from '@app/types/workspaceExpose';
+export type { TSaveDotState } from '@app/types/workspaceExpose';
 type TReadableRef<T> = ComputedRef<T> | Ref<T>;
 
 interface IPageStatusBarDeps {
@@ -247,6 +248,7 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
         statusCanShowInFolder,
         statusShowInFolderTooltip: statusShowInFolderLabel,
         statusShowInFolderAriaLabel: statusShowInFolderLabel,
+        statusSaveDotState,
         statusSaveDotClass,
         statusSaveDotCanSave,
         statusSaveDotTooltip,

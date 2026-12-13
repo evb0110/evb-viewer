@@ -69,3 +69,6 @@ export { createPdfSourceDataReader } from '@app/modules/pdf-viewer/runtime/compo
 export { NativePdfSaveRequiredError } from '@app/modules/pdf-viewer/runtime/save/nativePdfSaveRequiredError';
 
 export { committedAffectedPageIndices } from '@app/modules/pdf-viewer/runtime/save/nativeMutationProjection';
+
+export { createPdfDocumentSearchSession } from '@app/modules/pdf-viewer/search/createPdfDocumentSearchSession';
+export { getPdfPageDropdownDisplayState, stepPdfPageDropdownCommand } from '@app/modules/pdf-viewer/engine/pdfPageDropdownModel';

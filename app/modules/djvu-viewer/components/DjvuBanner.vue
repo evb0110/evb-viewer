@@ -60,6 +60,11 @@ function dismiss() {
 .djvu-banner {
     position: absolute;
     top: var(--app-space-lg);
+
+    @include app.compact-browser {
+        inset-block-start: calc(var(--app-space-lg) + var(--app-compact-topbar-inset));
+    }
+
     left: 50%;
     transform: translateX(-50%);
     container-name: djvu-banner;

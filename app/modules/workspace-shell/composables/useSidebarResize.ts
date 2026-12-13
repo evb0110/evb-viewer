@@ -16,7 +16,11 @@ export function resolveSidebarEffectiveMaxWidth(containerWidth: number) {
     return resolvePanelEffectiveMaxWidth(containerWidth, SIDEBAR_BOUNDS);
 }
 
-export const useSidebarResize = (deps: { showSidebar: Ref<boolean>; initialWidth?: number | undefined }) => {
+export const useSidebarResize = (deps: {
+    showSidebar: Ref<boolean>;
+    initialWidth?: number | undefined;
+    isCompactViewport?: Readonly<Ref<boolean>>;
+}) => {
     const { showSidebar } = deps;
 
     // The requested width is the tab's preference; geometry only constrains how
@@ -50,9 +54,13 @@ export const useSidebarResize = (deps: { showSidebar: Ref<boolean>; initialWidth
     // resizing continuously and must not commit a fit scale per frame.
     const isSlidingSidebar = ref(false);
     const isResizingSidebar = computed(() => isPointerResizingSidebar.value || isSlidingSidebar.value);
-    const isSidebarOverlay = computed(() => containerWidth.value < SIDEBAR_DOCK_MIN_WIDTH);
+    const isSidebarOverlay = computed(() => containerWidth.value < SIDEBAR_DOCK_MIN_WIDTH || deps.isCompactViewport?.value === true);
     const sidebarContentWidth = computed(() =>
-        isSidebarOverlay.value ? Math.min(sidebarWidth.value, containerWidth.value) : presentedWidth.value,
+        deps.isCompactViewport?.value
+            ? Math.min(Math.round(containerWidth.value * 0.85), 352)
+            : isSidebarOverlay.value
+              ? Math.min(sidebarWidth.value, containerWidth.value)
+              : presentedWidth.value,
     );
 
     const sidebarWrapperStyle = computed(() => ({
@@ -83,6 +91,12 @@ export const useSidebarResize = (deps: { showSidebar: Ref<boolean>; initialWidth
             startWidth: Math.round(sidebarContentWidth.value),
         });
     }
+
+    watch(isSidebarOverlay, (overlay) => {
+        if (overlay) {
+            stopSidebarResize();
+        }
+    });
 
     watch(showSidebar, (isOpen) => {
         BrowserLogger.diagnostic('pdf-nav', `[sidebar-state] open=${isOpen}`, {

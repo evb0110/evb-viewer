@@ -197,3 +197,17 @@ it.each([SIDEBAR.KEYBOARD_STEP, Number.POSITIVE_INFINITY])(
         expect(resize.sidebarContentWidth.value).toBe(500);
     },
 );
+
+it('uses the phone overlay in both orientations without changing the saved desktop width', async () => {
+    const { useSidebarResize } = await import('@app/modules/workspace-shell/composables/useSidebarResize');
+    const isCompactViewport = ref(true);
+    const resize = useSidebarResize({ showSidebar: ref(true), isCompactViewport, initialWidth: 296 });
+    resize.setSidebarContainerWidth(390);
+    expect(resize.sidebarContentWidth.value).toBe(332);
+    resize.setSidebarContainerWidth(844);
+    expect(resize.isSidebarOverlay.value).toBe(true);
+    expect(resize.sidebarContentWidth.value).toBe(352);
+    isCompactViewport.value = false;
+    expect(resize.isSidebarOverlay.value).toBe(false);
+    expect(resize.sidebarContentWidth.value).toBe(296);
+});

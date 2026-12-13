@@ -548,6 +548,9 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
             captureVisibleRegionAsPng,
             captureRegionToClipboard: startCaptureSession,
             isCapturingRegion: isActive,
+            cancelRegionCapture: () => {
+                void cancelCapture();
+            },
         },
         selectionRect,
         flashRect,

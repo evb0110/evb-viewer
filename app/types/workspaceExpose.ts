@@ -9,7 +9,12 @@ import type { IWorkspaceCheckpointTab } from '@contracts/workspaceCheckpoint';
 import type { TWorkspaceCommandTarget } from '@app/modules/workspace-shell/document-sessions/workspaceCommandTarget';
 import type { IWorkspaceReaderFollow } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import type { IPdfPageShapeRead } from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
-import type { IAnnotationCommentSummary, IAnnotationInventoryCompleteness, TAnnotationCommentsStatus } from '@app/types/annotations';
+import type {
+    IAnnotationCommentSummary,
+    IAnnotationInventoryCompleteness,
+    TAnnotationCommentsStatus,
+    TAnnotationTool,
+} from '@app/types/annotations';
 import type { IAnnotationNoteWindowViewModel } from '@app/types/annotationNoteWindow';
 import type { IWorkspaceDocumentRecoveryPort } from '@app/types/workspaceDocumentRecovery';
 import type { TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode } from '@contracts/shared';
@@ -21,7 +26,16 @@ import type { IDocumentOperationOwnership } from '@app/types/documentOperationKi
 import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { IFailureToastAction } from '@app/composables/useFailureToast';
 
+export type TSaveDotState = 'idle' | 'saving' | 'failed' | 'dirty' | 'clean';
+
 export interface IWorkspaceToolbarSnapshot {
+    documentTitle: string;
+    fileSizeLabel: string;
+    saveDotState: TSaveDotState;
+    saveDotAriaLabel: string;
+    annotationTool: TAnnotationTool;
+    compactSearchOpen: boolean;
+    immersiveChromeHidden: boolean;
     hasPdf: boolean;
     /** The presentation's document: a PDF, a DjVu source, or one still opening. */
     toolbarHasPdf: boolean;
@@ -121,6 +135,13 @@ export function createDefaultWorkspaceViewerCapabilities(): IWorkspaceViewerCapa
 
 export function createDefaultWorkspaceToolbarSnapshot(): IWorkspaceToolbarSnapshot {
     return {
+        documentTitle: '',
+        fileSizeLabel: '',
+        saveDotState: 'idle',
+        saveDotAriaLabel: '',
+        annotationTool: 'none',
+        compactSearchOpen: false,
+        immersiveChromeHidden: false,
         hasPdf: false,
         toolbarHasPdf: false,
         documentBusy: false,
@@ -355,6 +376,8 @@ export interface IWorkspaceExpose extends IWorkspaceDocumentRecoveryPort {
     ) => Promise<TDocumentOpenOutcome>;
     closeAllDropdowns: () => void;
     getToolbarSnapshot: () => IWorkspaceToolbarSnapshot;
+    focusCompactSearch: () => void;
+    openCompactAnnotationTools?: () => void;
     /** What this reader lends the window's one reader toolbar while it is the active view. */
     readerToolbar: IReaderToolbarBinding;
     getOpenFailure: () => IWorkspaceOpenFailure | null;

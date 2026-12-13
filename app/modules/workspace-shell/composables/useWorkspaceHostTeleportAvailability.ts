@@ -3,11 +3,14 @@ import { useTimeoutFn } from '@vueuse/core';
 interface IWorkspaceHostTeleportAvailability {
     toolbarHostId: string;
     statusHostId: string;
+    compact?: boolean;
 }
 
 export const useWorkspaceHostTeleportAvailability = (options: IWorkspaceHostTeleportAvailability) => {
     const canTeleportToolbar = ref(false);
     const canTeleportStatus = ref(false);
+    const canTeleportCompact = ref(false);
+    const allHostsAvailable = () => canTeleportToolbar.value && canTeleportStatus.value && (!options.compact || canTeleportCompact.value);
     let hostObserver: MutationObserver | null = null;
 
     function stopObservation() {
@@ -24,7 +27,10 @@ export const useWorkspaceHostTeleportAvailability = (options: IWorkspaceHostTele
         }
         canTeleportToolbar.value = Boolean(document.getElementById(options.toolbarHostId));
         canTeleportStatus.value = Boolean(document.getElementById(options.statusHostId));
-        if (canTeleportToolbar.value && canTeleportStatus.value) {
+        canTeleportCompact.value = ['editor-global-search-host', 'compact-bottom-chips-host', 'compact-bottom-modebar-host'].every(
+            (id) => document.getElementById(id) !== null,
+        );
+        if (allHostsAvailable()) {
             stopObservation();
         }
     }
@@ -32,7 +38,7 @@ export const useWorkspaceHostTeleportAvailability = (options: IWorkspaceHostTele
     onMounted(() => {
         refreshTeleportHosts();
         if (
-            (!canTeleportToolbar.value || !canTeleportStatus.value) &&
+            !allHostsAvailable() &&
             typeof MutationObserver !== 'undefined' &&
             typeof document !== 'undefined' &&
             document.documentElement
@@ -51,6 +57,7 @@ export const useWorkspaceHostTeleportAvailability = (options: IWorkspaceHostTele
 
     return {
         canTeleportStatus,
+        canTeleportCompact,
         canTeleportToolbar,
     };
 };

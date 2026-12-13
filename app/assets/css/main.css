@@ -203,6 +203,24 @@
 }
 
 :root {
+    --app-compact-topbar-height: 2.75rem;
+    --app-compact-touch-target: 2.75rem;
+    --app-compact-topbar-padding-inline: 0.25rem;
+    --app-compact-topbar-icon-size: 1.25rem;
+    --app-compact-badge-size: 1rem;
+    --app-compact-badge-offset: 0.375rem;
+    --app-compact-save-dot-size: 0.5rem;
+    --app-compact-drawer-max-width: 22rem;
+    --app-compact-page-chip-height: 2.25rem;
+    --app-compact-page-chip-padding-inline: 0.75rem;
+    --app-compact-modebar-height: 3.25rem;
+    --app-compact-modebar-gap: 0.25rem;
+    --app-compact-sheet-tool-size: 3rem;
+    --app-compact-bottom-lane-gap: 0.5rem;
+    --app-compact-bottom-lane-gutter: 0.75rem;
+    --app-bottom-lane-inset: env(safe-area-inset-bottom, 0px);
+    --app-compact-topbar-inset: 0px;
+
     /* Universal UI scale lever — driven by useUiScale composable.
        Set on <html> via an inline style; this default keeps the prerendered shell stable. */
     --app-ui-scale: 1;
@@ -1604,4 +1622,11 @@ textarea,
 .pdfViewer .text-layer span,
 .pdfViewer .text-layer br {
     user-select: text;
+}
+
+/* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+    html[data-shell-runtime='browser'] .app-toast-viewport {
+        padding-bottom: calc(var(--app-space-5xl) + var(--app-bottom-lane-inset));
+    }
 }

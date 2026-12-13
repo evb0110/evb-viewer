@@ -24,3 +24,12 @@
     border-radius: var(--app-radius-xs);
     background: color-mix(in oklab, var(--ui-text-muted) 14%, var(--ui-bg-muted) 86%);
 }
+
+@mixin compact-browser {
+    /* stylelint-disable-next-line media-feature-range-notation -- Support Safari versions without media range syntax. */
+    @media (max-width: 640px), (pointer: coarse) and (max-height: 500px) {
+        html[data-shell-runtime='browser'] & {
+            @content;
+        }
+    }
+}

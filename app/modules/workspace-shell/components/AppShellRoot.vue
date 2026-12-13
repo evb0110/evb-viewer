@@ -43,6 +43,10 @@
         <div
             class="editor-global-toolbar-shell"
             :data-collapse-tier="shellToolbarCollapseTier"
+            :data-shell-menus="showShellMenus"
+            :data-shell-document="shellToolbarHasPdf"
+            :class="{ 'is-immersive-chrome-hidden': hideImmersiveToolbar }"
+            :inert="hideImmersiveToolbar"
         >
             <div
                 v-show="showShellMenus"
@@ -65,10 +69,45 @@
                     :is-preparing-print="shellToolbarSnapshot.isPreparingPrint"
                     :is-djvu-mode="shellToolbarSnapshot.viewerCapabilities.conversionBanner"
                     :document-busy="shellToolbarDocumentBusy || shellToolbarMutationLocked"
+                    :compact-tab-groups="compactTabGroups"
+                    @activate-tab="activateTab"
+                    @close-tab="handleCloseTab"
+                    @new-tab="activePaneId && createTabInPane(activePaneId)"
+                    @open-settings="openSettingsPage"
                     @combine-files="openCombinePage"
                     @convert-to-pdf="windowMenuListeners['convert-to-pdf']"
                 />
             </div>
+            <button
+                v-if="shellToolbarHasPdf"
+                type="button"
+                class="compact-shell-button"
+                :aria-label="t('toolbar.toggleSidebar')"
+                :aria-pressed="shellToolbarSnapshot.showSidebar"
+                @click="activeWorkspace?.handleToggleSidebar()"
+                ><UIcon name="i-ph-sidebar-simple"
+            /></button>
+            <PdfDocumentIdentity
+                :has-document="shellToolbarHasPdf"
+                :title="shellToolbarSnapshot.documentTitle"
+                :save-state="shellToolbarSnapshot.saveDotState"
+                :save-label="shellToolbarSnapshot.saveDotAriaLabel"
+                @open="shellToolbarOverflowMenuOpen = true"
+            />
+            <button
+                v-if="shellToolbarHasPdf"
+                type="button"
+                class="compact-shell-button"
+                data-compact-search-trigger
+                :aria-label="t('menu.find')"
+                @click="openCompactSearch"
+                ><UIcon name="i-ph-magnifying-glass"
+            /></button>
+            <div
+                id="editor-global-search-host"
+                ref="compactSearchHost"
+                :data-open="shellToolbarSnapshot.compactSearchOpen"
+            />
             <!-- One reader toolbar for the window: the active view lends it its
                  state and commands, so switching tabs rebinds it in place. Scan
                  Cleanup teleports its own toolbar into the same host. -->
@@ -97,6 +136,8 @@
             >
                 <ToolbarOverflowMenu
                     v-model:open="shellToolbarOverflowMenuOpen"
+                    :document-info="shellToolbarSnapshot"
+                    @open-annotate="activeWorkspace?.openCompactAnnotationTools?.()"
                     :collapse-tier="shellToolbarCollapseTier"
                     :navigation-history-collapsed="shellToolbarNavigationHistoryCollapsed"
                     :can-toggle-sidebar="shellToolbarSnapshot.canToggleSidebar"
@@ -204,6 +245,7 @@
 
         <!-- The window, not the active document, owns update progress, so it
              stays in place across tabs. -->
+        <CompactBottomLane :inert-overlay="shellToolbarSnapshot.showSidebar" />
         <div class="editor-global-status-row">
             <div
                 id="editor-global-status-host"
@@ -274,6 +316,8 @@ import DirtyTabCloseDialog from '@app/modules/workspace-shell/components/DirtyTa
 import DocumentPasswordDialog from '@app/modules/workspace-shell/components/DocumentPasswordDialog.vue';
 import UnencryptedSaveDialog from '@app/modules/workspace-shell/components/UnencryptedSaveDialog.vue';
 import EditorPanesHost from '@app/modules/workspace-shell/components/EditorPanesHost.vue';
+import CompactBottomLane from '@app/modules/workspace-shell/components/CompactBottomLane.vue';
+import PdfDocumentIdentity from '@app/modules/workspace-shell/components/PdfDocumentIdentity.vue';
 import WorkspacePdfToolbarView from '@app/modules/workspace-shell/components/WorkspacePdfToolbarView.vue';
 import ToolbarAppMenu from '@app/components/toolbar/ToolbarAppMenu.vue';
 import ToolbarOverflowMenu from '@app/components/toolbar/ToolbarOverflowMenu.vue';
@@ -324,7 +368,10 @@ import { resolveTabLifecycleStates } from '@app/modules/workspace-shell/tabs/res
 import { useScanCleanupRunCoordinator } from '@app/modules/workspace-shell/composables/useScanCleanupRunCoordinator';
 import { pruneStartPresentationByTabId } from '@app/modules/workspace-shell/tabs/pruneStartPresentationByTabId';
 import type { ISettingsPresentation, IStartPresentation, TStartSection } from '@app/types/startSection';
-import type { ITab } from '@app/types/tabs';
+import type { ICompactTabGroup, ITab } from '@app/types/tabs';
+import { defaultWindow, useMutationObserver } from '@vueuse/core';
+import { resolveTabRow } from '@app/modules/workspace-shell/composables/useTabRows';
+import { hasRunningDocumentActivity } from '@app/modules/workspace-shell/documentActivity';
 import type { IHostZenModeState } from '@contracts/hostPlatformFeature';
 import { getHostCapability } from '@app/utils/getHostCapability';
 import { getDocumentWindowCapability } from '@app/utils/platformDocuments';
@@ -847,6 +894,57 @@ function findEmptyTab(isReusable: (tab: ITab) => boolean) {
         ) ?? null
     );
 }
+const modalVisible = ref(false);
+useMutationObserver(
+    defaultWindow?.document.body,
+    () => {
+        modalVisible.value = Boolean(defaultWindow?.document.querySelector('[role="dialog"][data-state="open"][aria-modal="true"]'));
+    },
+    { childList: true, subtree: true, attributes: true, attributeFilter: ['data-state', 'aria-modal'] },
+);
+const hideImmersiveToolbar = computed(
+    () =>
+        shellToolbarSnapshot.value.immersiveChromeHidden &&
+        !shellToolbarAppMenuOpen.value &&
+        !shellToolbarOverflowMenuOpen.value &&
+        !modalVisible.value &&
+        !shellToolbarSnapshot.value.showSidebar &&
+        !shellToolbarSnapshot.value.compactSearchOpen,
+);
+const compactSearchHost = useTemplateRef<HTMLElement>('compactSearchHost');
+
+function openCompactSearch() {
+    if (compactSearchHost.value) {
+        compactSearchHost.value.dataset.open = 'true';
+    }
+    activeWorkspace.value?.focusCompactSearch();
+}
+
+const compactTabGroups = computed<ICompactTabGroup[]>(() =>
+    panes.value.map((pane) => ({
+        id: pane.paneId,
+        rows: pane.tabIds.flatMap((id) => {
+            const session = documentSessionsByTabId.value[id];
+            if (!session) {
+                return [];
+            }
+            return [
+                resolveTabRow(
+                    {
+                        id,
+                        ...describeTabDocument(session.snapshot.value),
+                        isBusy:
+                            hasRunningDocumentActivity(documentContexts.get(session)?.documentActivity.value ?? []) ||
+                            assistantTabStore.assistantBusyTabIds.value.has(id),
+                    },
+                    pane.paneId === activePaneId.value ? pane.activeTabId : null,
+                    t('tabs.newTab'),
+                ),
+            ];
+        }),
+    })),
+);
+
 function activateTabById(tabId: string) {
     const pane = getPaneByTabId(tabId);
     if (!pane) {
