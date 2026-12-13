@@ -1405,6 +1405,8 @@ jobs:
     needs: [changed_areas, build_wasm]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      debug_apk_attempt: ${{ github.run_attempt }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1520,10 +1522,10 @@ jobs:
           emulator: 'true'
       - name: Allow emulator acceleration on the runner
         run: sudo chmod a+rw /dev/kvm
-      - name: Download the exact attempt's debug APK
+      - name: Download the producer's debug APK (including failed-job reruns)
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
-          name: android-ci-debug-${{ github.run_attempt }}
+          name: android-ci-debug-${{ needs.android_build.outputs.debug_apk_attempt }}
           path: .tmp/android-e2e
       - run: bash scripts/android/run-emulator-smoke.sh .tmp/android-e2e/debug/app-debug.apk .tmp/android-e2e/androidTest/debug/app-debug-androidTest.apk
       - name: Upload Android emulator logs
