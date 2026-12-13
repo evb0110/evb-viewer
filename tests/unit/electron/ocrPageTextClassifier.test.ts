@@ -575,6 +575,22 @@ describe('OCR layer layout', () => {
         expect(readOcrLayerLayout(words(['Hello', 'world', 'again'])).regions.map((region) => region.direction)).toEqual(['ltr']);
     });
 
+    it('reunites running title fragments above both columns in an existing OCR layer', () => {
+        const lines: IPdfOcrLayerLine[] = [
+            { block: 0, text: '3', left: 25, right: 25, baseline: 590, size: 9, role: 'header' },
+            { block: 1, text: 'PATRIARCHÆ ANTIOCHENI', left: 119, right: 183, baseline: 589, size: 6, role: 'header' },
+            { block: 2, text: 'ܡܪܝ ܐܬܐܢܢܣܝܘܣ', left: 203, right: 26, baseline: 561, size: 12, role: 'body' },
+            { block: 2, text: 'ܐܠܐ ܚܕ', left: 203, right: 26, baseline: 544, size: 12, role: 'body' },
+            { block: 3, text: ': SÆC. VIII. 302', left: 244, right: 375, baseline: 588, size: 8, role: 'body' },
+            { block: 3, text: 'scilicet qui accidit corporis', left: 216, right: 363, baseline: 561, size: 9, role: 'body' },
+            { block: 3, text: 'post animæ', left: 216, right: 363, baseline: 550, size: 9, role: 'body' },
+        ];
+        expect(readOcrLayerLayout(lines).regions).toEqual([
+            { kind: 'header', columns: [['3 PATRIARCHÆ ANTIOCHENI : SÆC. VIII. 302']], direction: 'ltr' },
+            { columns: [['ܡܪܝ ܐܬܐܢܢܣܝܘܣ ܐܠܐ ܚܕ'], ['scilicet qui accidit corporis post animæ']], direction: 'ltr' },
+        ]);
+    });
+
     it('preserves explicit semantic block roles, paragraph breaks, and table cell grids', () => {
         const structured: IPdfOcrLayerLine[] = [
             { block: 0, text: 'CHAPTER I', left: 100, right: 400, baseline: 960, size: 42, role: 'heading', headingLevel: 1 },

@@ -424,7 +424,9 @@ function splitAtColumns(pieces: IPiece[], axis: IAxis, blocks: readonly IWorkBlo
         for (let other = index + 1; other < columns.length; other += 1) {
             const b = columns[other]!;
             const sideBySide = Math.min(a.far, b.far) > Math.max(a.near, b.near);
-            if (sideBySide && !sharesExtent(a.start, a.end, b.start, b.end)) {
+            // The tail of a running title can overlap the beginning of a
+            // column. Only an actual gap can split a later row in two.
+            if (sideBySide && (a.end <= b.start || b.end <= a.start)) {
                 gutters.push([index, other]);
             }
         }
@@ -916,7 +918,15 @@ function syriacBodyReader(pieces: readonly IPiece[], fusion: IFusion) {
     let words = 0;
     let letters = 0;
     let latinLetters = 0;
+    let syriacLetters = 0;
+    let supportingWords = 0;
     for (const { pass, owner, word } of pieces) {
+        if (pass === syr && owner === syr) {
+            syriacLetters += countLetters(word.text);
+            if (word.confidence >= 50) {
+                supportingWords++;
+            }
+        }
         if (pass !== owner || word.confidence < HIGH_CONFIDENCE_SWITCH_THRESHOLD) {
             continue;
         }
@@ -926,6 +936,12 @@ function syriacBodyReader(pieces: readonly IPiece[], fusion: IFusion) {
         } else {
             latinLetters += countLetters(word.text);
         }
+    }
+    // On a degraded line the Syriac reader may recognize several
+    // full words only moderately well. Use that context only if Latin
+    // has no confident word at all, so genuine inline Latin survives.
+    if (latinLetters === 0 && supportingWords >= 2 && syriacLetters >= 16) {
+        return syr;
     }
     return words >= 3 && letters >= 12 && letters > 2 * latinLetters ? syr : undefined;
 }
@@ -1066,6 +1082,20 @@ function fuseLineWords(work: IWorkLine, fusion: IFusion): IFusedLine {
             span.winner = letterPasses.size > 0 ? (letterPasses.has(work.anchor) ? work.anchor : earliestLetterPass) : -1;
         } else {
             span.winner = present.has(work.anchor) ? work.anchor : earliest;
+            // No surrounding script can decide an isolated folio. A reader
+            // that sees one weak digit may have missed most of the number.
+            if (spans.length === 1 && span.entries.length === 2 && present.size === 2) {
+                const primary = span.entries.find(({ piece }) => piece.pass === span.winner)!.piece;
+                const otherReading = span.entries.find(({ piece }) => piece.pass !== span.winner)!.piece;
+                if (
+                    primary.word.confidence < 40 &&
+                    otherReading.word.confidence >= 85 &&
+                    /^\d$/u.test(primary.word.text) &&
+                    /^\d{2,}$/u.test(otherReading.word.text)
+                ) {
+                    span.winner = otherReading.pass;
+                }
+            }
         }
     });
 

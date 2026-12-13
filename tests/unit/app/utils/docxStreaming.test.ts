@@ -5,6 +5,7 @@ import { crc32 as zlibCrc32, inflateRawSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     createDocxFromTextChunks,
+    resolveDocxParagraphDirection,
     DOCX_MAX_TEXT_RUN_CHARACTERS,
     DOCX_STREAM_CHUNK_BYTES,
     type TDocxTextPage,
@@ -363,6 +364,11 @@ describe('createDocxFromTextChunks', () => {
             expect(xml).not.toMatch(/<w:rtl\/><\/w:rPr><w:t xml:space="preserve">[^<]*ABC/u);
         },
     );
+
+    it('reads Syriac prose past a short Latin OCR artefact while leaving a Latin citation LTR', () => {
+        expect(resolveDocxParagraphDirection('Zi ܩܬܘܠܝܘܐ ܐܝܘܐܠܠܢܝܣ. ܘܐܬܟܠܫܘ')).toBe(true);
+        expect(resolveDocxParagraphDirection('In ܩܬܘܠܝܘܐ the Latin reference follows')).toBe(false);
+    });
 
     it('keeps the review grid and the exported text in the same RTL reading order, including spanned cells', async () => {
         const page = {

@@ -824,6 +824,83 @@ describe('fuseMultilingualHocrPages', () => {
         expect(lineTexts(unselected)).toEqual(['Ωmega,']);
     });
 
+    it('keeps a low-confidence Syriac word beside other Syriac words when the Latin pass has only weak lookalikes', () => {
+        const syr = hocrPass(
+            'syr',
+            hocrPage([
+                hocrParagraph([
+                    hocrLine(
+                        100,
+                        [
+                            ['ܠܘܐܬ', 720, 815, 12],
+                            ['ܩܬܘܠܝܘܐ', 510, 680, 67],
+                            ['ܐܝܘܐܠܠܢܝܣ.', 295, 465, 52],
+                            ['ܘܐܬܟܠܫܘ', 80, 230, 30],
+                        ],
+                        { direction: 'rtl', lang: 'syr' },
+                    ),
+                ]),
+            ]),
+        );
+        const lat = hocrPass(
+            'lat',
+            hocrPage([
+                hocrParagraph([
+                    hocrLine(
+                        100,
+                        [
+                            ['aalo', 80, 230, 27],
+                            ['mal', 295, 465, 48],
+                            ['bal', 510, 680, 46],
+                            ['Zi', 720, 815, 59],
+                        ],
+                        { lang: 'lat' },
+                    ),
+                ]),
+            ]),
+        );
+        for (const order of [
+            [syr, lat],
+            [lat, syr],
+        ]) {
+            expect(lineTexts(fuseMultilingualHocrPages(order))).toEqual(['ܠܘܐܬ ܩܬܘܠܝܘܐ ܐܝܘܐܠܠܢܝܣ. ܘܐܬܟܠܫܘ']);
+        }
+    });
+
+    it('keeps a confident isolated folio over the other script’s partial reading in either pass order', () => {
+        const syr = hocrPass('syr', hocrPage([hocrParagraph([hocrLine(50, [['3', 100, 170, 7]], { direction: 'rtl', lang: 'syr' })])]));
+        const lat = hocrPass('lat', hocrPage([hocrParagraph([hocrLine(50, [['301', 100, 170, 88]], { lang: 'lat' })])]));
+        expect(lineTexts(fuseMultilingualHocrPages([syr, lat]))).toEqual(['301']);
+        expect(lineTexts(fuseMultilingualHocrPages([lat, syr]))).toEqual(['301']);
+    });
+
+    it('keeps words below an overlapping running title at the start of the Latin column', () => {
+        const syr = { direction: 'rtl', lang: 'syr' } as const;
+        const primary = hocrPass(
+            'syr',
+            hocrPage(
+                [hocrParagraph([hocrLine(20, [['ܐܗܠܐ', 490, 980, 0]], syr)])],
+                [hocrParagraph([hocrLine(20, [['4', 1550, 1630, 22]], syr), hocrLine(220, [['ܐ', 900, 1630, 0]], syr)])],
+            ),
+        );
+        const latin = hocrPass(
+            'lat',
+            hocrPage([
+                hocrParagraph([
+                    hocrLine(
+                        150,
+                        [
+                            ['git', 900, 960, 95],
+                            ['sex', 980, 1080, 96],
+                        ],
+                        { lang: 'lat' },
+                    ),
+                ]),
+            ]),
+        );
+        expect(lineTexts(fuseMultilingualHocrPages([primary, latin]))).toContain('git sex');
+    });
+
     it('gives digits and punctuation to the run they sit in, and to Primary on a line without letters', () => {
         const fused = fuseMultilingualHocrPages([
             hocrPass(

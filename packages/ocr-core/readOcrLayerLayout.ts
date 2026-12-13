@@ -99,9 +99,48 @@ function lineOf(line: IPdfOcrLayerLine): ILine {
     };
 }
 
+// Older layers may store the right end of the running title at the
+// beginning of a body column. Only lift a separated first line aligned
+// with a tagged header. Keep the original PDF word stream untouched.
+function withRunningTitle(lines: ILine[]) {
+    const header = lines.find((line) => line.role === 'header');
+    if (!header) {
+        return lines;
+    }
+    const parts = lines.filter((line, index) => {
+        if (Math.abs(line.baseline - header.baseline) > Math.min(line.size, header.size) / 2) {
+            return false;
+        }
+        if (line.role === 'header') {
+            return true;
+        }
+        const next = lines[index + 1];
+        return (
+            line.role === 'body' &&
+            lines[index - 1]?.block !== line.block &&
+            next?.block === line.block &&
+            line.baseline - next.baseline >= 2 * next.size
+        );
+    });
+    if (parts.length < 2) {
+        return lines;
+    }
+    const rtl = strongTextDirection(parts.map((part) => part.text).join(' ')) === 'rtl';
+    parts.sort((a, b) => (rtl ? b.low - a.low : a.low - b.low));
+    const title: ILine = {
+        ...header,
+        direction: rtl ? 'rtl' : 'ltr',
+        text: parts.map((part) => part.text).join(' '),
+        low: Math.min(...parts.map((part) => part.low)),
+        high: Math.max(...parts.map((part) => part.high)),
+    };
+    const fragments = new Set(parts);
+    return lines.flatMap((line) => (line === header ? [title] : fragments.has(line) ? [] : [line]));
+}
+
 function blocksOf(lines: readonly IPdfOcrLayerLine[]) {
     const blocks: IBlock[] = [];
-    for (const line of lines.map(lineOf)) {
+    for (const line of withRunningTitle(lines.map(lineOf))) {
         const last = blocks.at(-1);
         if (last && last.lines[0]!.block === line.block) {
             last.lines.push(line);
