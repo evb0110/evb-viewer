@@ -195,14 +195,19 @@
                                 </AppTooltip>
                             </span>
                         </span>
-                        <span
-                            class="scan-thumbnail-status"
-                            :class="{
-                                'is-excluded': label.excluded,
-                                'scan-thumbnail-detection-pending': label.detectionPending,
-                            }"
-                            >{{ label.summary }}</span
+                        <AppTooltip
+                            :text="label.summary"
+                            usefulness="overflow"
                         >
+                            <span
+                                class="scan-thumbnail-status"
+                                :class="{
+                                    'is-excluded': label.excluded,
+                                    'scan-thumbnail-detection-pending': label.detectionPending,
+                                }"
+                                >{{ label.summary }}</span
+                            >
+                        </AppTooltip>
                     </span>
                 </template>
             </template>

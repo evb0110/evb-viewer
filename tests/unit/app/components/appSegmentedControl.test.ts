@@ -113,7 +113,7 @@ function mountSlider(options: ISliderMountOptions = {}) {
             emitUpdate = (value) => emit('update:modelValue', value);
             return () => {
                 receivedProps.push({ ...props });
-                return h('div');
+                return h('div', [h('span', { role: 'slider' })]);
             };
         },
     });
@@ -153,6 +153,7 @@ function mountSlider(options: ISliderMountOptions = {}) {
         model,
         receivedProps,
         root: () => host.querySelector<HTMLElement>('.app-slider')!,
+        thumb: () => host.querySelector<HTMLElement>('[role="slider"]')!,
     };
 }
 
@@ -385,5 +386,29 @@ describe('AppSlider', () => {
         await nextTick();
         expect(view.emitted).toEqual([0]);
         expect(view.model.value).toBe(0);
+    });
+
+    it('projects aria-disabled onto the slider thumb when initially disabled and across disabled toggles', async () => {
+        const initiallyDisabled = mountSlider({ disabled: true, min: -5, max: 5, modelValue: 0 });
+        expect(initiallyDisabled.thumb().getAttribute('aria-disabled')).toBe('true');
+
+        initiallyDisabled.disabled.value = false;
+        await nextTick();
+        expect(initiallyDisabled.thumb().hasAttribute('aria-disabled')).toBe(false);
+
+        initiallyDisabled.disabled.value = true;
+        await nextTick();
+        expect(initiallyDisabled.thumb().getAttribute('aria-disabled')).toBe('true');
+
+        const initiallyEnabled = mountSlider({ min: -5, max: 5, modelValue: 0 });
+        expect(initiallyEnabled.thumb().hasAttribute('aria-disabled')).toBe(false);
+
+        initiallyEnabled.disabled.value = true;
+        await nextTick();
+        expect(initiallyEnabled.thumb().getAttribute('aria-disabled')).toBe('true');
+
+        initiallyEnabled.disabled.value = false;
+        await nextTick();
+        expect(initiallyEnabled.thumb().hasAttribute('aria-disabled')).toBe(false);
     });
 });

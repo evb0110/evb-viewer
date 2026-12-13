@@ -1,5 +1,6 @@
 <template>
     <USlider
+        v-thumb-disabled="disabled"
         class="app-slider"
         color="neutral"
         size="sm"
@@ -13,6 +14,8 @@
 </template>
 
 <script setup lang="ts">
+import type { DirectiveBinding, ObjectDirective } from 'vue';
+
 const {
     disabled = false,
     max,
@@ -28,6 +31,21 @@ const {
 }>();
 
 const emit = defineEmits<{ 'update:modelValue': [value: number] }>();
+
+function syncThumbDisabled(el: HTMLElement, binding: DirectiveBinding<boolean>) {
+    for (const thumb of el.querySelectorAll('[role="slider"]')) {
+        if (binding.value) {
+            thumb.setAttribute('aria-disabled', 'true');
+        } else {
+            thumb.removeAttribute('aria-disabled');
+        }
+    }
+}
+
+const vThumbDisabled: ObjectDirective<HTMLElement, boolean> = {
+    mounted: syncThumbDisabled,
+    updated: syncThumbDisabled,
+};
 
 function setValue(value: number | number[] | undefined) {
     if (disabled) {
