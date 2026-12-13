@@ -892,6 +892,8 @@ export default {
         facingFirstShort: '1ª',
     },
     textReview: {
+        title: 'Revisión de texto',
+        resize: 'Cambiar el tamaño del panel de texto',
         open: 'Abrir',
         direction: 'Dirección del párrafo',
         auto: 'Auto',
@@ -910,7 +912,6 @@ export default {
         unavailable: 'Texto de página no disponible',
     },
     sidebar: {
-        text: 'Texto',
         annotations: 'Anotaciones',
         notes: 'Notas',
         pages: 'Páginas',

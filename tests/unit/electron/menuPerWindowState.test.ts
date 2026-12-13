@@ -405,6 +405,19 @@ describe('menu per-window document state', () => {
         expect(pagesItems.find((item) => item.label === 'menu.deleteSelectedPages')?.enabled).toBe(false);
     });
 
+    it('reflects the open text pane in View and sends its toggle to the document window', () => {
+        const window = mocks.createWindow(1, 'Window');
+        mocks.windows.push(window);
+        mocks.focusWindow(window);
+        setupMenu();
+        setMenuDocumentState(1, { hasDocument: true, canSave: false, supportsTextReview: true, showTextReview: true });
+        const view = getLastMenuTemplate().find((item) => item.label === 'menu.view');
+        const review = Array.isArray(view?.submenu) ? view.submenu.find((item: IMenuItemLike) => item.id === 'text-review') : undefined;
+        expect(review).toMatchObject({ type: 'checkbox', checked: true, enabled: true });
+        review.click({}, window);
+        expect(window.webContents.send).toHaveBeenCalledWith('menu:toggleTextReview');
+    });
+
     it('keeps native DOCX export enabled as Cancel while it is running', () => {
         const window = mocks.createWindow(1, 'Window');
         mocks.windows.push(window);

@@ -661,6 +661,7 @@ export const DOCUMENT_MENU_PLATFORM_FEATURE = definePlatformFeature({
         onMenuActualSize: defineEvent('onMenuActualSize', noPayload),
         onMenuFitWidth: defineEvent('onMenuFitWidth', noPayload),
         onMenuFitHeight: defineEvent('onMenuFitHeight', noPayload),
+        onMenuToggleTextReview: defineEvent('onMenuToggleTextReview', noPayload),
         onMenuToggleContinuousScroll: defineEvent('onMenuToggleContinuousScroll', noPayload),
         onMenuViewModeSingle: defineEvent('onMenuViewModeSingle', noPayload),
         onMenuViewModeFacing: defineEvent('onMenuViewModeFacing', noPayload),

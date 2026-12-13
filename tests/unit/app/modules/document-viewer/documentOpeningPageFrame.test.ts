@@ -661,8 +661,8 @@ describe('documentOpeningPageFrame', () => {
         expect(Number.parseFloat(fallbackAuthority.shell.value?.style.width ?? '')).toBeCloseTo(960, 6);
         expect(Number.parseFloat(fallbackAuthority.shell.value?.style.height ?? '')).toBeCloseTo(1280, 6);
 
-        // Equalized continuous Fit Height uses a single uniform scale (no per-row targetRowHeight),
-        // sized from the upper median of equalized row heights so portrait and landscape share one width.
+        // Continuous Fit Height with equalized widths still fits every row to available height
+        // (preserving per-row targetRowHeight) instead of shrinking landscape/shorter pages to a document median.
         const fitHeightSurface = createDocumentOpenSurfaceSession();
         const fitHeightGeneration = fitHeightSurface.begin(
             {
@@ -697,11 +697,12 @@ describe('documentOpeningPageFrame', () => {
             readViewportSize: () => ({ width: 1_000, height: 840 }),
         });
         expect(fitHeightAuthority.prepareOpeningPageFrame(fitHeightGeneration)).toBe(true);
-        // Available height is 800px; equalized row heights are [424.6875, 800, 800] -> upper median 800 -> scale 1.0.
-        expect(fitHeightSurface.snapshot.value.openingPageFrame?.targetRowHeight).toBeUndefined();
-        expect(fitHeightSurface.snapshot.value.openingPageFrame?.scale).toBeCloseTo(1, 6);
-        expect(Number.parseFloat(fitHeightAuthority.shell.value?.style.width ?? '')).toBeCloseTo(600, 6);
-        expect(fitHeightAuthority.shell.value?.style.height).toBe('424px');
+        // Available height is 800px; equalized page 3 is 600x424.6875 -> box scale 800/424.6875 -> renders at full 800px height.
+        const expectedEqualizedPage3Scale = 800 / ((906 * 600) / 1_280);
+        expect(fitHeightSurface.snapshot.value.openingPageFrame?.targetRowHeight).toBe(800);
+        expect(fitHeightSurface.snapshot.value.openingPageFrame?.scale).toBeCloseTo(expectedEqualizedPage3Scale, 6);
+        expect(Number.parseFloat(fitHeightAuthority.shell.value?.style.width ?? '')).toBeCloseTo(1130, 6);
+        expect(fitHeightAuthority.shell.value?.style.height).toBe('800px');
 
         // Opening wheel zoom starts from box scale 1 (not render scale 2) on a 300pt page equalized to 600px.
         const wheelSurface = createDocumentOpenSurfaceSession();

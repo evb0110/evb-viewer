@@ -190,12 +190,24 @@ function orderOcrBatchPagesByEngineRecipe<TPage extends { pageNumber: number; la
  * cleanup may use: desktop's page slots, within the CPU the job broker grants.
  */
 function getOcrPageConcurrency(pageCount: number, _paths: IOcrPipelinePaths, options: IOcrSearchablePdfOptions) {
-    return resolveOcrPageConcurrency({
-        globalPageSlots: getOcrRuntimePolicy().globalPageSlots,
-        cpuTokens: mainJobBroker.getSnapshot().capacity.cpuTokens,
+    const globalPageSlots = getOcrRuntimePolicy().globalPageSlots;
+    const cpuTokens = mainJobBroker.getSnapshot().capacity.cpuTokens;
+    const resolved = resolveOcrPageConcurrency({
+        globalPageSlots,
+        cpuTokens,
         maxPageConcurrency: getOcrConcurrency(pageCount),
         preprocessingMode: options.preprocessingMode,
     });
+    const enginePoolLanes = resolveOcrPageConcurrency({
+        globalPageSlots,
+        cpuTokens,
+        maxPageConcurrency: getOcrConcurrency(Math.max(pageCount, globalPageSlots)),
+        preprocessingMode: options.preprocessingMode,
+    }).lanes;
+    return {
+        ...resolved,
+        enginePoolLanes,
+    };
 }
 
 /**
@@ -408,7 +420,7 @@ async function recognizeOcrJobPages(stage: {
             }
             const { pageSizes } = pageSizeProbe;
             const { sourceDpiByPage, documentDpi } = await readPhysicalOcrSourceDpi(sourceDpi, pageSizes, pageNumbers);
-            const { lanes, cleanupThreads } = getOcrPageConcurrency(targetPages.length, paths, options);
+            const { lanes, cleanupThreads, enginePoolLanes } = getOcrPageConcurrency(targetPages.length, paths, options);
             const extractionDpi = resolveOcrExtractionDpi(documentDpi ?? options.renderDpi);
 
             const batchOffCropPages = pagesToRecognize
@@ -1388,6 +1400,8 @@ async function recognizeOcrJobPages(stage: {
                     sourceDpiByPage,
                     options,
                     lanes,
+                    enginePoolLanes,
+                    overlapLayoutAnalysis: enginePoolLanes > 1,
                     signal: jobSignal,
                     renderPage,
                     releaseRaster: (pageNumber, raster) => removeRasterFile(pageNumber, raster.image.path, { triggerEagerPrefetch: true }),
@@ -1429,6 +1443,8 @@ async function recognizeOcrJobPages(stage: {
                         }
                         return {
                             ...cropped,
+                            width: cropped.image.width,
+                            height: cropped.image.height,
                             release: () => {
                                 if (retainedUnprovenRasterPaths.has(cropPath)) {
                                     return undefined;

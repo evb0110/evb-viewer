@@ -17,6 +17,8 @@ export function createTabViewSessionState(
         showSidebar: snapshot.showSidebar,
         sidebarTab: snapshot.sidebarTab ?? 'thumbnails',
         sidebarWidth: snapshot.sidebarWidth ?? 272,
+        ...(snapshot.showTextReview ? { showTextReview: true } : {}),
+        ...(snapshot.textReviewWidth !== undefined ? { textReviewWidth: snapshot.textReviewWidth } : {}),
         continuousScroll: snapshot.continuousScroll,
     };
 }

@@ -344,6 +344,8 @@ const menuDocumentStateSchema = v.union([
         canMutatePages: v.exactOptional(v.boolean()),
         selectedPageCount: v.exactOptional(nonNegativeSafeInteger),
         totalPages: v.exactOptional(nonNegativeSafeInteger),
+        supportsTextReview: v.exactOptional(v.boolean()),
+        showTextReview: v.exactOptional(v.boolean()),
         supportsContinuousScroll: v.exactOptional(v.boolean()),
         canContinuousScroll: v.exactOptional(v.boolean()),
         continuousScroll: v.exactOptional(v.boolean()),

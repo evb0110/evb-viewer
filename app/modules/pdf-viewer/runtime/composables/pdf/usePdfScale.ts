@@ -46,9 +46,7 @@ export const usePdfScale = (
     const perRowFitHeightTarget = ref<number | null>(null);
     const lastFitScaleSignature = ref<string | null>(null);
 
-    const isPerRowFitHeight = computed(
-        () => toValue(zoomMode) === 'fit-height' && toValue(continuousScroll) && !toValue(equalizePageWidths),
-    );
+    const isPerRowFitHeight = computed(() => toValue(zoomMode) === 'fit-height' && toValue(continuousScroll));
 
     const effectiveScale = computed(
         () =>
@@ -118,30 +116,7 @@ export const usePdfScale = (
         return requirePageNumber(Math.max(1, Math.trunc(page)));
     }
 
-    let equalizedFitHeightCacheKey = '';
-    let equalizedFitHeightBase = 0;
-
-    function getEqualizedFitHeightBaseDimension(normalizedPageMetrics: IPdfPageMetric[], documentBaseHeight: number) {
-        const cacheKey = `${normalizedMetricsCacheKey}|${toValue(viewMode)}|${documentBaseHeight}`;
-        if (equalizedFitHeightCacheKey !== cacheKey) {
-            equalizedFitHeightCacheKey = cacheKey;
-            equalizedFitHeightBase =
-                resolvePdfFitHeightTrackOverflowSummary({
-                    metrics: normalizedPageMetrics,
-                    viewMode: toValue(viewMode),
-                    totalPages: toValue(numPages),
-                    rawWidth: 0,
-                    equalizeWidths: true,
-                }).uniformRowHeight ?? documentBaseHeight;
-        }
-        return equalizedFitHeightBase;
-    }
-
     function resolveFitHeightBaseDimension(normalizedPageMetrics: IPdfPageMetric[], documentBaseHeight: number, page: TPageNumber) {
-        if (toValue(equalizePageWidths)) {
-            return getEqualizedFitHeightBaseDimension(normalizedPageMetrics, documentBaseHeight);
-        }
-
         // Fit-height is anchored to the visible page row. In facing modes the
         // row is the unit the user is paging through, so the taller page in
         // the active spread must define the scale.
@@ -214,7 +189,6 @@ export const usePdfScale = (
                 viewMode: toValue(viewMode),
                 totalPages: toValue(numPages),
                 rawWidth,
-                equalizeWidths: toValue(equalizePageWidths),
             });
         }
         return fitHeightOverflowSummary;
@@ -392,8 +366,8 @@ export const usePdfScale = (
             });
             return false;
         }
-        const isContinuousPerRowFitHeight = mode === 'height' && toValue(continuousScroll) && !toValue(equalizePageWidths);
-        const isPageIndependentFit = toValue(continuousScroll) || (mode === 'height' && toValue(equalizePageWidths));
+        const isContinuousPerRowFitHeight = mode === 'height' && toValue(continuousScroll);
+        const isPageIndependentFit = toValue(continuousScroll);
         const fitScaleSignature = buildFitScaleSignature({
             mode,
             rawSize,
@@ -485,7 +459,7 @@ export const usePdfScale = (
             return false;
         }
 
-        if (mode === 'height' && toValue(continuousScroll) && !toValue(equalizePageWidths)) {
+        if (mode === 'height' && toValue(continuousScroll)) {
             return perRowFitHeightTarget.value !== null && Math.abs(perRowFitHeightTarget.value - availableSize) < 0.5;
         }
 

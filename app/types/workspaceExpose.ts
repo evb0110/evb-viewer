@@ -57,6 +57,8 @@ export interface IWorkspaceToolbarSnapshot {
     showSidebar: boolean;
     sidebarTab?: TDocumentSidebarTab;
     sidebarWidth?: number;
+    showTextReview?: boolean;
+    textReviewWidth?: number;
     dragMode: boolean;
     continuousScroll: boolean;
     isDjvuMode: boolean;
@@ -314,6 +316,7 @@ export interface IWorkspaceExpose extends IWorkspaceDocumentRecoveryPort {
     handleToggleSidebar: () => void;
     /** Opens the sidebar's search panel and focuses its field. */
     handleOpenSearch: () => void;
+    handleToggleTextReview: () => void;
     handleToggleContinuousScroll: () => void;
     handleEnableDragMode: () => void;
     handleDisableDragMode: () => void;

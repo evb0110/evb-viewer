@@ -7,7 +7,7 @@ import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
 import { requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
 import { getLayoutPageTop } from '@app/modules/document-viewer/public';
 import { requireDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
-import { computed, createApp, defineComponent, nextTick, ref, shallowRef, watch } from 'vue';
+import { computed, createApp, defineComponent, nextTick, ref, shallowRef, toValue, watch } from 'vue';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { yieldToBrowser } from '@app/utils/yieldToBrowser';
 import type { IPdfDocumentTransition, TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
@@ -252,7 +252,7 @@ function createViewportFixture(
         bufferPages?: number;
         documentRevisionToken?: Ref<TDocumentRevisionToken | null>;
         chassisAuthority?: IDocumentViewerRuntime;
-        continuousScroll?: boolean;
+        continuousScroll?: boolean | Ref<boolean>;
         fitMode?: Ref<'width' | 'height'>;
         isActive?: Ref<boolean>;
         isResizing?: Ref<boolean>;
@@ -320,7 +320,7 @@ function createViewportFixture(
                     viewMode: computed(() => viewMode.value),
                     viewRotation: computed(() => viewRotation.value),
                     equalizePageWidths: computed(() => equalizePageWidths.value),
-                    continuousScroll: computed(() => input.continuousScroll ?? true),
+                    continuousScroll: computed(() => toValue(input.continuousScroll ?? true)),
                     bufferPages: computed(() => input.bufferPages ?? 3),
                     isActive: computed(() => isActive.value),
                     isResizing: computed(() => input.isResizing?.value ?? false),
@@ -3096,56 +3096,101 @@ describe('PdfViewportSession layout placement receipt', () => {
         }
     });
 
-    it('uses uniform equalized Fit Height with stable displayEffectiveScale and refits when late metrics shift row heights', async () => {
-        const equalizePageWidths = ref(false);
+    it('keeps every page fitted to viewport height under equalized Fit Height in continuous and single-page modes', async () => {
+        const equalizePageWidths = ref(true);
+        const continuousScroll = ref(true);
         const pageMetrics: IPdfPageMetric[] = [
-            { width: 595, height: 842 },
-            { width: 595, height: 842 },
-            { width: 358, height: 505 },
-            { width: 1_280, height: 906 },
+            { width: 416.5, height: 603.7 },
+            { width: 390.8, height: 613.1 },
+            { width: 456.85, height: 704 },
+            { width: 456.85, height: 704 },
         ];
         const fixture = createViewportFixture({
             pageCount: 4,
             pageMetrics,
             viewMode: 'single',
+            continuousScroll,
+            zoomMode: 'fit-height',
+            fitMode: ref('height'),
+            equalizePageWidths,
+        });
+        try {
+            defineDimension(fixture.container, 'clientWidth', 1_200);
+            defineDimension(fixture.container, 'clientHeight', 893);
+            fixture.container.getBoundingClientRect = () => new DOMRect(0, 0, 1_200, 893);
+            fixture.documentSession.basePageWidth.value = 416.5;
+            fixture.documentSession.basePageHeight.value = 603.7;
+            fixture.documentSession.pageMetricsVersion.value += 1;
+            fixture.viewport.scale.computeFitWidthScale(fixture.container);
+            await nextTick();
+
+            // Continuous Fit Height fits every volume's row to full available height (853px),
+            // never shrinking Vol 1 (603.7pt) to Vol 3's median equalized height (641.8pt).
+            expect(fixture.viewport.scale.isPerRowFitHeight.value).toBe(true);
+            expect(fixture.viewport.displayEffectiveScale.value).toBeCloseTo(853 / 603.7, 6);
+            expect(fixture.viewport.viewModel.getPagePlaceholderStyle(requirePageNumber(1))?.height).toBe('853px');
+            expect(fixture.viewport.viewModel.getPagePlaceholderStyle(requirePageNumber(2))?.height).toBe('853px');
+            expect(fixture.viewport.viewModel.getPagePlaceholderStyle(requirePageNumber(3))?.height).toBe('853px');
+
+            // Toggling to single-page mode keeps page 1 at exact 853px height (no bottom gap).
+            continuousScroll.value = false;
+            await nextTick();
+            await nextTick();
+
+            expect(fixture.viewport.scale.isPerRowFitHeight.value).toBe(false);
+            expect(fixture.viewport.scale.effectiveScale.value).toBeCloseTo(853 / 603.7, 6);
+            expect(fixture.viewport.viewModel.getPagePlaceholderStyle(requirePageNumber(1))?.height).toBe('853px');
+
+            // Late metric updates that shift median width still trigger a single-page Fit Height refit
+            // so page 1 stays at full 853px height.
+            pageMetrics[2] = { width: 600, height: 900 };
+            pageMetrics[3] = { width: 600, height: 900 };
+            fixture.documentSession.pageMetricsVersion.value += 1;
+            await nextTick();
+            await nextTick();
+
+            expect(fixture.viewport.viewModel.getPagePlaceholderStyle(requirePageNumber(1))?.height).toBe('853px');
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
+    it('equalizes side-by-side spread widths while fitting row height in facing Fit Height', async () => {
+        const equalizePageWidths = ref(true);
+        const pageMetrics: IPdfPageMetric[] = [
+            { width: 300, height: 400 },
+            { width: 600, height: 800 },
+            { width: 600, height: 800 },
+        ];
+        const fixture = createViewportFixture({
+            pageCount: 3,
+            pageMetrics,
+            viewMode: 'facing',
             continuousScroll: true,
             zoomMode: 'fit-height',
             fitMode: ref('height'),
             equalizePageWidths,
         });
         try {
-            defineDimension(fixture.container, 'clientWidth', 960);
-            defineDimension(fixture.container, 'clientHeight', 882);
-            fixture.container.getBoundingClientRect = () => new DOMRect(0, 0, 960, 882);
-            fixture.documentSession.basePageWidth.value = 595;
-            fixture.documentSession.basePageHeight.value = 842;
+            defineDimension(fixture.container, 'clientWidth', 1_600);
+            defineDimension(fixture.container, 'clientHeight', 840);
+            fixture.container.getBoundingClientRect = () => new DOMRect(0, 0, 1_600, 840);
+            fixture.documentSession.basePageWidth.value = 300;
+            fixture.documentSession.basePageHeight.value = 400;
             fixture.documentSession.pageMetricsVersion.value += 1;
             fixture.viewport.scale.computeFitWidthScale(fixture.container);
             await nextTick();
 
+            // Row [1, 2]: equalized to median width 600 -> both pages render 600x800 filling full 800px height.
             expect(fixture.viewport.scale.isPerRowFitHeight.value).toBe(true);
-            expect(fixture.viewport.displayEffectiveScale.value).toBeCloseTo(1, 6);
-
-            // Toggling equalizePageWidths ON switches to uniform Fit Height anchored on median A4 height
-            // instead of collapsing displayEffectiveScale to 595/1280 (~46%).
-            equalizePageWidths.value = true;
-            await nextTick();
-            await nextTick();
-
-            expect(fixture.viewport.scale.isPerRowFitHeight.value).toBe(false);
-            expect(fixture.viewport.displayEffectiveScale.value).toBeCloseTo(1, 6);
-            expect(fixture.viewport.viewModel.getPagePlaceholderStyle(requirePageNumber(1))?.width).toBe('595px');
-            expect(fixture.viewport.viewModel.getPagePlaceholderStyle(requirePageNumber(3))?.width).toBe('595px');
-            expect(fixture.viewport.viewModel.getPagePlaceholderStyle(requirePageNumber(4))?.width).toBe('595px');
-
-            // Late metric update changing row heights triggers an automatic refit under equalized Fit Height.
-            pageMetrics[0] = { width: 595, height: 1_000 };
-            pageMetrics[1] = { width: 595, height: 1_000 };
-            fixture.documentSession.pageMetricsVersion.value += 1;
-            await nextTick();
-            await nextTick();
-
-            expect(fixture.viewport.scale.effectiveScale.value).toBeCloseTo(842 / 1_000, 6);
+            expect(fixture.viewport.viewModel.getPagePlaceholderStyle(requirePageNumber(1))).toMatchObject({
+                width: '600px',
+                height: '800px',
+            });
+            expect(fixture.viewport.viewModel.getPagePlaceholderStyle(requirePageNumber(2))).toMatchObject({
+                width: '600px',
+                height: '800px',
+            });
         } finally {
             await fixture.dispose();
         }

@@ -107,6 +107,7 @@ function createAgentOptions(overrides: Partial<IUseDocumentWorkspaceAgentOptions
         selectedThumbnailPages: ref([]),
         showConvertDialog: ref(false),
         showSidebar,
+        showTextReview: ref(false),
         sidebarTab,
         sortedAnnotationNoteWindows: ref<IAnnotationNoteWindowViewModel[]>([]),
         t: () => 'Untitled',
