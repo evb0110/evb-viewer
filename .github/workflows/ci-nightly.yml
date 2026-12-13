@@ -125,7 +125,6 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
-          prepare-nuxt: 'true'
           runtime-data-cache: 'false'
 
       - name: Check latest public release and updater mirror
