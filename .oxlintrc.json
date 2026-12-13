@@ -225,6 +225,7 @@
     "invariants/ts-no-unsafe-type-escapes": "error",
     "invariants/ts-no-redundant-inline-type-predicate": "error",
     "invariants/ts-no-async-message-listener": "error",
+    "invariants/no-shell-identity-branching": "error",
     "invariants/no-legacy-eslint-disable": "error",
     "invariants/ts-interface-naming": "error",
     "invariants/annotation-storage-public-access": "error",

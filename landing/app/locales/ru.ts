@@ -30,6 +30,8 @@ export default {
     home: {
         seo: {
             title: 'Веб-приложение EVB Viewer и десктопные загрузки',
+            androidDescription:
+                'Работайте с EVB Viewer в браузере или скачайте приложение для Android, macOS, Windows или Linux. Открывайте сканы, распознавайте текст и сохраняйте PDF с поиском.',
             ogTitle: 'EVB Viewer для работы с документами в вебе и на десктопе',
             ogDescription:
                 'Превращайте исходные сканы и файлы DjVu в PDF с поиском и аннотациями: очистка, OCR и экспорт работают офлайн на macOS, Windows и Linux. Бесплатно, лицензия MIT.',
@@ -37,6 +39,7 @@ export default {
         hero: {
             lede: 'EVB Viewer очищает исходные сканы и файлы DjVu, распознаёт в них текст и сохраняет PDF с поиском и аннотациями. Работает офлайн на macOS, Windows и Linux, бесплатно, по лицензии MIT.',
             title: 'Превращайте исходные сканы в PDF с поиском',
+            iosWebApp: 'На iPhone и iPad используйте веб-приложение.',
             downloadFor: 'Скачать для {platform}',
             downloadForArch: 'Скачать для {platform} ({arch})',
             downloadInstaller: 'Скачать {installerLabel}',
@@ -82,7 +85,14 @@ export default {
                 ariaLabel: 'Установить EVB Viewer из Chrome Web Store',
             },
             packageSize: '{package} · {size}',
+            android: {
+                verify: 'Как установить и проверить APK',
+                certificate: 'Сертификат подписи (SHA-256)',
+                copy: 'Копировать',
+                copied: 'Скопировано',
+            },
             platformHint: {
+                android: 'Для смартфонов и планшетов ARM64 с Android 10 и новее.',
                 macos: 'Для Mac с Apple Silicon (чипы M-серии).',
                 windows: 'Большинство Windows-ПК используют Intel/AMD 64-bit; выберите ARM64 для устройств Snapdragon или ARM.',
                 linux: 'DEB-пакеты для Ubuntu, Debian и производных дистрибутивов.',
@@ -101,6 +111,7 @@ export default {
                 exe: 'Установщик EXE',
             },
             detail: {
+                androidArm64: 'Android 10 и новее · ARM64',
                 linuxDeb: 'Пакет Ubuntu/Debian',
                 macosArm64: 'Для Mac с чипами M-серии',
                 windowsArm64: 'Для ПК Snapdragon и ARM',
@@ -321,6 +332,9 @@ export default {
             winInstallers: 'Установщик NSIS EXE',
             linux: 'Linux',
             linuxArch: 'x64, arm64',
+            android: 'Android',
+            androidArch: 'arm64, Android 10+',
+            androidInstallers: 'Подписанный APK, обновления в приложении',
             linuxInstallers: 'DEB',
         },
     },
@@ -396,6 +410,14 @@ export default {
             windowsLi1: 'Запустите EXE-установщик из папки Downloads.',
             windowsLi2: 'Если появится SmartScreen, нажмите {moreInfo}, затем {runAnyway}.',
             windowsLi3: 'Завершите установку и запустите EVB Viewer из меню Пуск или ярлыка на рабочем столе.',
+            androidHeading: 'Установка на Android',
+            androidSource: 'Скачайте подписанный APK со страницы загрузок EVB Viewer. Приложение не распространяется через Google Play.',
+            androidVerify:
+                'Используйте AppVerifier или выполните команду {command} и сравните отпечаток SHA-256 сертификата подписи с указанным на странице загрузок.',
+            androidInstall:
+                'Разрешите браузеру устанавливать неизвестные приложения, откройте APK и нажмите «Установить». Затем разрешение можно отозвать.',
+            androidUpdates: 'Следующие обновления вы получите в самом приложении.',
+            androidOcr: 'Модели распознавания загружаются при первом использовании каждого языка.',
             linuxHeading: 'Linux (DEB):',
             linuxLi1: 'Установите через менеджер пакетов или дважды щелкните DEB в центре программ.',
             linuxLi2: 'Вариант CLI: {command}.',

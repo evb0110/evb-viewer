@@ -30,6 +30,8 @@ export default {
     home: {
         seo: {
             title: 'EVB Viewer Web-App und Desktop-Downloads',
+            androidDescription:
+                'EVB Viewer im Web nutzen oder für Android, macOS, Windows oder Linux herunterladen. Scans öffnen, Text erkennen und durchsuchbare PDFs speichern.',
             ogTitle: 'EVB Viewer für Dokumentarbeit im Web und auf dem Desktop',
             ogDescription:
                 'Verwandle rohe Scans und DjVu-Dateien mit Offline-Bereinigung, OCR, Annotationen und Export auf macOS, Windows und Linux in durchsuchbare, annotierbare PDFs. Kostenlos und unter der MIT-Lizenz.',
@@ -37,6 +39,7 @@ export default {
         hero: {
             lede: 'EVB Viewer bereinigt rohe Scans und DjVu-Dateien, erkennt ihren Text und speichert durchsuchbare, annotierbare PDFs. Es läuft offline unter macOS, Windows und Linux, ist kostenlos und MIT-lizenziert.',
             title: 'Rohe Scans in durchsuchbare PDFs verwandeln',
+            iosWebApp: 'Auf dem iPhone oder iPad die Web-App verwenden.',
             downloadFor: 'Für {platform} herunterladen',
             downloadForArch: 'Für {platform} ({arch}) herunterladen',
             downloadInstaller: '{installerLabel} herunterladen',
@@ -81,7 +84,14 @@ export default {
                 ariaLabel: 'EVB Viewer aus dem Chrome Web Store herunterladen',
             },
             packageSize: '{package} · {size}',
+            android: {
+                verify: 'APK installieren und prüfen',
+                certificate: 'Signaturzertifikat (SHA-256)',
+                copy: 'Kopieren',
+                copied: 'Kopiert',
+            },
             platformHint: {
+                android: 'Für ARM64-Smartphones und -Tablets ab Android 10.',
                 macos: 'Für Macs mit Apple Silicon (Chips der M-Serie).',
                 windows: 'Die meisten Windows-PCs nutzen Intel/AMD 64-bit; wähle ARM64 für Snapdragon- oder ARM-Geräte.',
                 linux: 'DEB-Pakete für Ubuntu, Debian und davon abgeleitete Distributionen.',
@@ -100,6 +110,7 @@ export default {
                 exe: 'EXE-Installer',
             },
             detail: {
+                androidArm64: 'Ab Android 10 · ARM64',
                 linuxDeb: 'Ubuntu/Debian-Paket',
                 macosArm64: 'Für Macs der M-Serie',
                 windowsArm64: 'Für Snapdragon- und ARM-PCs',
@@ -321,6 +332,9 @@ export default {
             winInstallers: 'NSIS-Setup-EXE',
             linux: 'Linux',
             linuxArch: 'x64, arm64',
+            android: 'Android',
+            androidArch: 'arm64, Android 10+',
+            androidInstallers: 'Signierte APK, Updates in der App',
             linuxInstallers: 'DEB',
         },
     },
@@ -396,6 +410,15 @@ export default {
             windowsLi1: 'Starte den EXE-Installer aus dem Downloads-Ordner.',
             windowsLi2: 'Wenn SmartScreen erscheint, klicke auf {moreInfo} und dann auf {runAnyway}.',
             windowsLi3: 'Schließe die Einrichtung ab und starte EVB Viewer über das Startmenü oder die Desktop-Verknüpfung.',
+            androidHeading: 'Installation unter Android',
+            androidSource:
+                'Laden Sie die signierte APK von der Downloadseite von EVB Viewer herunter. Die App wird nicht über Google Play vertrieben.',
+            androidVerify:
+                'Nutzen Sie AppVerifier oder führen Sie {command} aus und vergleichen Sie den SHA-256-Fingerabdruck des Signaturzertifikats mit dem auf der Downloadseite.',
+            androidInstall:
+                'Erlauben Sie Ihrem Browser, unbekannte Apps zu installieren. Öffnen Sie die APK und tippen Sie auf „Installieren“. Danach können Sie die Berechtigung entziehen.',
+            androidUpdates: 'Weitere Updates erhalten Sie in der App.',
+            androidOcr: 'OCR-Sprachmodelle werden bei der ersten Verwendung der jeweiligen Sprache heruntergeladen.',
             linuxHeading: 'Linux (DEB):',
             linuxLi1: 'Installiere mit deinem Paketmanager oder doppelklicke das DEB in deinem Software-Center.',
             linuxLi2: 'CLI-Option: {command}.',

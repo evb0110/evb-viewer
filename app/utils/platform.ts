@@ -3,11 +3,28 @@ import { getRawElectronPlatformApi, hasElectronPlatformBridge } from '@app/utils
 
 import type { TBrowserToolPanel } from '@app/platform/browser/browserToolWasmPaths';
 
+declare const __EVB_ANDROID_SHELL__: boolean;
+
 let browserPlatformApi: IPlatformApi | null = null;
 
 export async function loadBrowserPlatformApi() {
-    browserPlatformApi ??= (await import('@app/platform/browserPlatformApi')).browserPlatformApi;
+    browserPlatformApi ??=
+        typeof __EVB_ANDROID_SHELL__ !== 'undefined' && __EVB_ANDROID_SHELL__
+            ? (await import('@app/platform/androidPlatformApi')).initializeAndroidPlatform()
+            : (await import('@app/platform/browserPlatformApi')).browserPlatformApi;
     return browserPlatformApi;
+}
+
+// The installed Android shell shares the browser backend, but isn't a
+// distribution page for the desktop app. Hosted browsers keep the offer.
+export function canOfferDesktopInstall() {
+    return typeof __EVB_ANDROID_SHELL__ === 'undefined' || !__EVB_ANDROID_SHELL__;
+}
+
+export async function notifyBrowserWorkspaceMounted() {
+    if (typeof __EVB_ANDROID_SHELL__ !== 'undefined' && __EVB_ANDROID_SHELL__) {
+        await (await import('@app/platform/androidPlatformApi')).markBundleHealthy();
+    }
 }
 
 /** Installs a browser platform implementation directly, for component tests. */

@@ -30,6 +30,8 @@ export default {
     home: {
         seo: {
             title: 'Application web EVB Viewer et téléchargements bureau',
+            androidDescription:
+                'Utilisez EVB Viewer sur le Web ou téléchargez-le pour Android, macOS, Windows ou Linux. Ouvrez des scans, lancez la reconnaissance de texte et créez des PDF consultables.',
             ogTitle: 'EVB Viewer pour le travail documentaire web et bureau',
             ogDescription:
                 "Transformez des scans bruts et des fichiers DjVu en PDF recherchables et annotables grâce au nettoyage, à l'OCR, à l'annotation et à l'export hors ligne sur macOS, Windows et Linux. Gratuit et sous licence MIT.",
@@ -37,6 +39,7 @@ export default {
         hero: {
             lede: 'EVB Viewer nettoie les scans bruts et les fichiers DjVu, reconnaît leur texte et enregistre des PDF recherchables et annotables. Il fonctionne hors ligne sur macOS, Windows et Linux, gratuitement et sous licence MIT.',
             title: 'Transformez des scans bruts en PDF recherchables',
+            iosWebApp: 'Sur iPhone ou iPad, utilisez l’application web.',
             downloadFor: 'Télécharger pour {platform}',
             downloadForArch: 'Télécharger pour {platform} ({arch})',
             downloadInstaller: 'Télécharger {installerLabel}',
@@ -82,7 +85,14 @@ export default {
                 ariaLabel: 'Obtenir EVB Viewer sur le Chrome Web Store',
             },
             packageSize: '{package} · {size}',
+            android: {
+                verify: 'Installer et vérifier l’APK',
+                certificate: 'Certificat de signature (SHA-256)',
+                copy: 'Copier',
+                copied: 'Copié',
+            },
             platformHint: {
+                android: 'Pour les téléphones et tablettes ARM64 sous Android 10 ou version ultérieure.',
                 macos: 'Pour les Macs avec Apple Silicon (puces de la série M).',
                 windows: 'La plupart des PC Windows utilisent Intel / AMD 64-bit ; choisissez ARM64 pour les appareils Snapdragon ou ARM.',
                 linux: 'Paquets DEB pour Ubuntu, Debian et leurs dérivées.',
@@ -101,6 +111,7 @@ export default {
                 exe: 'Installateur EXE',
             },
             detail: {
+                androidArm64: 'Android 10 et plus · ARM64',
                 linuxDeb: 'Paquet Ubuntu/Debian',
                 macosArm64: 'Pour les Macs à puce M',
                 windowsArm64: 'Pour les PC Snapdragon et ARM',
@@ -321,6 +332,9 @@ export default {
             winInstallers: 'Installateur NSIS EXE',
             linux: 'Linux',
             linuxArch: 'x64, arm64',
+            android: 'Android',
+            androidArch: 'arm64, Android 10+',
+            androidInstallers: 'APK signé, mises à jour dans l’application',
             linuxInstallers: 'DEB',
         },
     },
@@ -396,6 +410,15 @@ export default {
             windowsLi1: 'Lancez l’installateur EXE depuis Téléchargements.',
             windowsLi2: 'Si SmartScreen apparaît, cliquez sur {moreInfo}, puis sur {runAnyway}.',
             windowsLi3: 'Terminez l’installation, puis démarrez EVB Viewer depuis le menu Démarrer ou le raccourci du bureau.',
+            androidHeading: 'Installation sur Android',
+            androidSource:
+                'Téléchargez l’APK signé sur la page de téléchargement d’EVB Viewer. L’application n’est pas distribuée sur Google Play.',
+            androidVerify:
+                'Utilisez AppVerifier ou exécutez {command} et comparez l’empreinte SHA-256 du certificat de signature à celle de la page de téléchargement.',
+            androidInstall:
+                'Autorisez votre navigateur à installer des applications inconnues, ouvrez l’APK et touchez Installer. Vous pourrez ensuite retirer cette autorisation.',
+            androidUpdates: 'Vous recevrez les prochaines mises à jour dans l’application.',
+            androidOcr: 'Les modèles de reconnaissance de texte sont téléchargés à la première utilisation de chaque langue.',
             linuxHeading: 'Linux (DEB) :',
             linuxLi1: 'Installez avec votre gestionnaire de paquets ou double-cliquez sur le DEB dans votre centre logiciel.',
             linuxLi2: 'Option CLI : {command}.',

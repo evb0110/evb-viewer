@@ -2285,6 +2285,48 @@ const singleRendererAppVersionOwnerRule = {
     },
 };
 
+const noShellIdentityBranching = {
+    meta: { type: 'problem', messages: { shell: 'Select platform capabilities at the composition root, not by shell identity.' } },
+    create(context) {
+        const file = toRepoPath(context.physicalFilename ?? context.filename);
+        if (
+            !file.startsWith('app/') ||
+            file.startsWith('app/platform/android/') ||
+            file === 'app/platform/androidPlatformApi.ts' ||
+            file === 'app/utils/platform.ts'
+        ) {
+            return {};
+        }
+        const report = (node) => context.report({ node, messageId: 'shell' });
+        const allowUa = file === 'app/platform/browser/browserPickedFileCopies.ts' || file === 'app/utils/performanceProfile.ts';
+        const identity = new Set(['Capacitor', '__EVB_ANDROID_SHELL__', 'EVB_ANDROID_BUILD']);
+        function checkLiteral(node) {
+            const text = getLiteralValue(node);
+            if (
+                identity.has(text) ||
+                text?.startsWith('@capacitor/') ||
+                (!allowUa && (/android/iu.test(node.regex?.pattern ?? '') || text?.toLowerCase() === 'android'))
+            ) {
+                report(node);
+            }
+        }
+        return {
+            Program(node) {
+                if (/\.android\.(?:ts|vue)$/u.test(file)) {
+                    report(node);
+                }
+            },
+            Identifier(node) {
+                if (identity.has(node.name)) {
+                    report(node);
+                }
+            },
+            Literal: checkLiteral,
+            TemplateLiteral: checkLiteral,
+        };
+    },
+};
+
 export default {
     rules: {
         ...architectureRules,
@@ -2342,6 +2384,7 @@ export default {
         'ts-no-unsafe-type-escapes': tsNoUnsafeTypeEscapesRule,
         'ts-no-redundant-inline-type-predicate': tsNoRedundantInlineTypePredicateRule,
         'ts-no-async-message-listener': tsNoAsyncMessageListenerRule,
+        'no-shell-identity-branching': noShellIdentityBranching,
         'no-legacy-eslint-disable': noLegacyEslintDisableRule,
         'ts-interface-naming': tsInterfaceNamingRule,
     },

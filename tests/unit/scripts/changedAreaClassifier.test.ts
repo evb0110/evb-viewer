@@ -102,6 +102,7 @@ interface IChangedAreaClassifierModule {
         files: string[] | null,
         options?: {
             event?: string;
+            ref?: string;
             fastGateOnly?: boolean;
             fileExists?: (file: string) => boolean;
             lanes?: IElectronLane[];
@@ -326,8 +327,15 @@ const { expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes } = (await imp
 const REQUIRED_LANES = listRequiredElectronE2ELanes();
 const ALL_LANES = REQUIRED_LANES.map((lane) => lane.name).sort();
 const BASE_JOBS = ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit', 'build_wasm'];
-const BROWSER_AND_ELECTRON_JOBS = [...BASE_JOBS, 'strict_build', 'browser_integration', 'electron_e2e'];
-const ELECTRON_HELPER_JOBS = [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'browser_integration', 'electron_e2e'];
+const BROWSER_AND_ELECTRON_JOBS = [...BASE_JOBS, 'strict_build', 'browser_integration', 'electron_e2e', 'android_build'];
+const ELECTRON_HELPER_JOBS = [
+    ...BASE_JOBS,
+    'strict_build',
+    'native_pdf_integration',
+    'browser_integration',
+    'electron_e2e',
+    'android_build',
+];
 const PRODUCT_JOBS = [
     ...BASE_JOBS,
     'strict_build',
@@ -335,10 +343,12 @@ const PRODUCT_JOBS = [
     'windows_atomic_pdf_replacement',
     'browser_integration',
     'electron_e2e',
+    'android_build',
 ];
 const DESKTOP_PRODUCT_JOBS = [...BASE_JOBS, 'strict_build', 'native_pdf_integration', 'windows_atomic_pdf_replacement', 'electron_e2e'];
-const ARTIFACT_JOBS = [...PRODUCT_JOBS.slice(0, -1), 'scan_cleanup_oracles', 'electron_e2e'];
-const NATIVE_RUNTIME_JOBS = ARTIFACT_JOBS.toSpliced(BASE_JOBS.length, 0, 'rust');
+const NATIVE_AND_ARTIFACT_JOBS = [...PRODUCT_JOBS.slice(0, -2), 'scan_cleanup_oracles', 'electron_e2e', 'android_build'];
+const ARTIFACT_JOBS = [...NATIVE_AND_ARTIFACT_JOBS, 'android_e2e'];
+const NATIVE_RUNTIME_JOBS = NATIVE_AND_ARTIFACT_JOBS.toSpliced(BASE_JOBS.length, 0, 'rust');
 const RUST_PR = {
     event: 'pull_request',
     readCargoWorkspace: () => [
@@ -365,6 +375,32 @@ const ELECTRON_TEST = 'tests/e2e/electron/smoke/newDocument.e2e.test.ts';
 const BROWSER_TEST = 'tests/integration/browser/documentLifecycle.test.ts';
 
 describe('changed-area classifier', () => {
+    it('requires Android assembly on app-only changes and Android emulator tests at runtime boundaries', () => {
+        const pr = { event: 'pull_request' };
+        expect(classifyChangedFiles(['app/app.vue'], pr).selected).toContain('android_build');
+        expect(classifyChangedFiles(['app/app.vue'], pr).selected).not.toContain('android_e2e');
+        for (const file of [
+            'app/platform/browser-api/rangePdf.worker.ts',
+            'packages/document-store/documentDirectory.ts',
+            'packages/wasm-runtime/verified.ts',
+            'android/app/src/main/AndroidManifest.xml',
+            'nuxt.config.ts',
+        ]) {
+            const result = classifyChangedFiles([file], pr);
+            expect(result.selected, file).toEqual(expect.arrayContaining(['build_wasm', 'android_build', 'android_e2e']));
+            expect(result.fallback_reasons, file).not.toContainEqual(expect.objectContaining({ pattern: 'unmatched_path' }));
+        }
+        expect(classifyChangedFiles(['android/app/build.gradle'], pr).lanes).toEqual([]);
+        expect(selectLocalPrelandChecks(['android/app/build.gradle']).commands).toContain('pnpm run android:test');
+        expect(classifyChangedFiles(['README.md'], { event: 'push', ref: 'refs/heads/main' }).selected).toContain('android_e2e');
+        expect(classifyChangedFiles(['README.md'], { event: 'push', ref: 'refs/heads/main', verifiedTree: true }).selected).toEqual([
+            'publication_policy',
+            'build_wasm',
+            'android_build',
+            'android_e2e',
+        ]);
+    });
+
     it.each([false, true])('uses only lint and policy for documentation PRs with fastGateOnly=%s', (fastGateOnly) => {
         const files = ['README.md', 'docs/architecture.md'];
         const options = { event: 'pull_request', fastGateOnly };
@@ -712,7 +748,7 @@ describe('changed-area classifier', () => {
         'scripts/check-electron-install.mjs',
     ])('selects the product gates and full real-app selection for %s', (file) => {
         expect(classifyChangedFiles([file], { event: 'pull_request' })).toMatchObject({
-            selected: PRODUCT_JOBS,
+            selected: file === 'app/platform/browser-api/rangePdf.worker.ts' ? [...PRODUCT_JOBS, 'android_e2e'] : PRODUCT_JOBS,
             lanes: ALL_LANES,
             browser_specs: ALL_BROWSER_SPECS,
             packaged_smoke: true,
@@ -1584,7 +1620,13 @@ describe('changed-area classifier', () => {
 
             const reusedBaseline = { runId: '55123', attempt: '2', wasmAttempt: '1', commit: 'a'.repeat(40) };
             const selection = classifyChangedFiles([OPTIMIZE_PREVIEW], { ...RUST_PR, event: 'pull_request', reusedBaseline });
-            expect(selection.selected).toEqual(['publication_policy', 'strict_build', 'browser_integration', 'electron_e2e']);
+            expect(selection.selected).toEqual([
+                'publication_policy',
+                'strict_build',
+                'browser_integration',
+                'electron_e2e',
+                'android_build',
+            ]);
             expect(expandUnitAppShardMatrix(selection.selected.includes('unit_app'))).toEqual([]);
 
             const splitBrowser = expandSplitBrowserIntegrationShards(selection.browser_specs);
@@ -1863,7 +1905,7 @@ describe('changed-area classifier', () => {
             expect(classification.files).toEqual(expect.arrayContaining([removedElectronTest, removedBrowserTest]));
             const expectedSplitBrowser = expandSplitBrowserIntegrationShards(ALL_BROWSER_SPECS);
             expect(readFileSync(outputFile, 'utf8').trim().split('\n')).toEqual([
-                `selected=${JSON.stringify(BROWSER_AND_ELECTRON_JOBS)}`,
+                `selected=${JSON.stringify(BROWSER_AND_ELECTRON_JOBS.filter((job) => job !== 'android_build'))}`,
                 'docs_only=false',
                 'verified_tree=false',
                 'wasm_cache_hit=false',

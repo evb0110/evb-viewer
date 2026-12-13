@@ -1,6 +1,7 @@
 export {
     buildClientProfile,
     detectArchitecture,
+    detectBrowserOnlyPlatform,
     detectPlatform,
     compareInstallersForSelect,
     formatArch,

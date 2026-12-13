@@ -11,7 +11,7 @@ import { getCargoRustcLauncher } from './cargo-rustc-launcher.mjs';
 // configuration collector. A new named build read adds its name here.
 
 // Compiled into a bundle as a value: the receipt records a digest of each.
-export const BUILD_SECRET_ENVIRONMENT_KEYS = Object.freeze(['SENTRY_BROWSER_DSN', 'SENTRY_DESKTOP_DSN']);
+export const BUILD_SECRET_ENVIRONMENT_KEYS = Object.freeze(['SENTRY_ANDROID_DSN', 'SENTRY_BROWSER_DSN', 'SENTRY_DESKTOP_DSN']);
 
 // Tested for presence only: the token's value is not compiled in, so the receipt
 // records whether it is set.
@@ -21,6 +21,7 @@ export const BUILD_PRESENCE_ENVIRONMENT_KEYS = Object.freeze(['SENTRY_AUTH_TOKEN
 export function readBuildEnvironment(env = process.env) {
     return {
         // nuxt.config.ts
+        EVB_ANDROID_BUILD: env.EVB_ANDROID_BUILD,
         EVB_APP_VERSION: env.EVB_APP_VERSION,
         EVB_BROWSER_EXTENSION_BUILD: env.EVB_BROWSER_EXTENSION_BUILD,
         EVB_DESKTOP_ONLY_BUILD: env.EVB_DESKTOP_ONLY_BUILD,
@@ -36,6 +37,7 @@ export function readBuildEnvironment(env = process.env) {
         NUXT_PUBLIC_ANALYTICS_WEBSITE_ID: env.NUXT_PUBLIC_ANALYTICS_WEBSITE_ID,
         NUXT_PUBLIC_LANDING_URL: env.NUXT_PUBLIC_LANDING_URL,
         NUXT_PUBLIC_SITE_URL: env.NUXT_PUBLIC_SITE_URL,
+        SENTRY_ANDROID_DSN: env.SENTRY_ANDROID_DSN,
         SENTRY_AUTH_TOKEN: env.SENTRY_AUTH_TOKEN,
         SENTRY_BROWSER_DSN: env.SENTRY_BROWSER_DSN,
         VERCEL: env.VERCEL,

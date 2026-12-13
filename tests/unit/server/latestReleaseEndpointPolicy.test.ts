@@ -123,6 +123,53 @@ describe('latest release endpoint policy', () => {
         ]);
     });
 
+    it.each([true, false])('keeps the mirrored APK available when SHA256SUMS availability is %s', async (available) => {
+        const apk = 'EVB-Viewer-2.0.0-android-arm64.apk';
+        const digest = 'a'.repeat(64);
+        const manifestUrl = 'https://example.test/SHA256SUMS';
+        const assets = [
+            ...release.assets,
+            ...[apk, 'SHA256SUMS'].map((name, index) => ({
+                ...release.assets[0],
+                id: index + 4,
+                name,
+                browser_download_url: 'https://example.test/' + name,
+            })),
+        ];
+        const probe = vi.fn(async (url: string) => {
+            if (url !== manifestUrl) {
+                return new Response(null, { status: 200 });
+            }
+            if (!available) {
+                throw new DOMException('deadline', 'TimeoutError');
+            }
+            return new Response(digest + '  ' + apk + '\n' + digest + '  EVB-Viewer-2.0.0-x64.exe\n');
+        });
+        vi.stubGlobal('defineEventHandler', (handler: unknown) => handler);
+        vi.stubGlobal('useRuntimeConfig', () => ({ releaseMirrorBaseUrl: 'https://mirror.example.test/releases' }));
+        vi.stubGlobal('setHeader', vi.fn());
+        vi.stubGlobal('getCookie', vi.fn());
+        vi.stubGlobal('setCookie', vi.fn());
+        vi.stubGlobal(
+            '$fetch',
+            vi.fn(async () => [{ ...release, assets }]),
+        );
+        vi.stubGlobal('fetch', probe);
+        const { default: handler } = await import(resolve(process.cwd(), 'landing/server/api/releases/latest.get.ts'));
+        const response = await handler(eventStub);
+        const android = response.assets.find((asset: { name: string }) => asset.name === apk);
+        expect(android).toMatchObject({
+            platform: 'android',
+            arch: 'arm64',
+            downloadUrl: 'https://example.test/' + apk,
+            mirrorDownloadUrl: 'https://mirror.example.test/releases/v2.0.0/' + apk,
+        });
+        expect(android.sha256).toEqual(available ? digest : undefined);
+        expect(response.assets[0]).not.toHaveProperty('sha256');
+        await handler(eventStub);
+        expect(probe.mock.calls.filter(([url]) => url === manifestUrl)).toHaveLength(1);
+    });
+
     it('omits the mirror link instead of failing when the mirror cannot answer', async () => {
         const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         const fetch = vi.fn(async () => [release]);

@@ -326,3 +326,13 @@ describe('freehand stroke buffer', () => {
         expect(p95).toBeLessThan(4);
     });
 });
+
+it('uses the same pressure-derived Ink width during preview and on commit, ignoring hover, lift and invalid samples', () => {
+    const drawing = beginShapeDrawing(PAGE, 'draw', 0.1, 0.1, { ...DEFAULT_ANNOTATION_SETTINGS, inkThickness: 4 });
+    drawing.extend(0.2, 0.2, 0.5);
+    drawing.extend(0.3, 0.3, 1);
+    drawing.extend(0.4, 0.4, Number.NaN);
+    drawing.extend(0.5, 0.5, 0);
+    expect(drawing.shape().strokeWidth).toBe(5);
+    expect(finishDrawingShape(drawing.shape())?.strokeWidth).toBe(5);
+});

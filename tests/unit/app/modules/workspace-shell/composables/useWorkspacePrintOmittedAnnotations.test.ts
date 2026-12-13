@@ -62,6 +62,7 @@ vi.mock('@app/modules/pdf-viewer/public', () => ({
 
 vi.mock('@app/platform/browser-api/public', () => ({
     preparePdfForBrowserPrint: mocks.preparePdfForBrowserPrint,
+    getBrowserHostPrinter: () => undefined,
     openBrowserPrintableRevision: mocks.openBrowserPrintableRevision,
 }));
 

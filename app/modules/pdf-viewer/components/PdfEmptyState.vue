@@ -117,6 +117,24 @@
                             :aria-label="t('toolbar.openPdf')"
                             @click="openFile"
                         />
+                        <UButton
+                            v-if="openCameraResult && !hasElectronAPI() && !isBrowserExtensionPage()"
+                            class="open-panel-camera"
+                            data-camera-open
+                            color="neutral"
+                            variant="outline"
+                            icon="i-ph-scan"
+                            :label="t('combinePdf.scanPages')"
+                            :disabled="openInProgress"
+                            @click="cameraOpen = true"
+                        />
+                        <CameraCaptureDialog
+                            v-if="cameraOpen && openCameraResult"
+                            :visible="isVisible"
+                            :open-result="openCameraResult"
+                            @close="cameraOpen = false"
+                            @running-change="handleCombineRunningChange"
+                        />
                     </section>
 
                     <StartRecentFiles
@@ -203,6 +221,7 @@ import { defineAsyncComponent, ref, shallowRef } from 'vue';
 
 // User-initiated surfaces: stay out of the startup chunk and load on first open,
 // matching the split policy documented in warmupDesktopViewerChunks.ts.
+const CameraCaptureDialog = defineAsyncComponent(() => import('@app/modules/combine/public').then((module) => module.CameraCaptureDialog));
 const CombinePdfPage = defineAsyncComponent(() => import('@app/modules/combine/public').then((module) => module.CombinePdfPage));
 
 type TSettingsPageComponent = typeof import('@app/components/settings/SettingsPage.vue').default;
@@ -347,6 +366,8 @@ function loadSettingsPage() {
 <script setup lang="ts">
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import type { IRecentFile } from '@contracts/shared';
+import { hasElectronAPI } from '@app/utils/platform';
+import { isBrowserExtensionPage } from '@app/utils/isBrowserExtensionPage';
 import FileTypeIcon from '@app/components/icons/FileTypeIcon.vue';
 import type { ISettingsPresentation, TStartSection } from '@app/types/startSection';
 import StartRecentFiles from '@app/modules/pdf-viewer/components/StartRecentFiles.vue';
@@ -359,6 +380,7 @@ const {
     isRecentOpenReady = () => true,
     canCombineFiles = false,
     startSection = 'recent',
+    openCameraResult = undefined,
     openCombineResult = undefined,
     isVisible = true,
 } = defineProps<{
@@ -370,6 +392,7 @@ const {
     canCombineFiles?: boolean | undefined;
     startSection?: TStartSection | undefined;
     settingsPresentation?: ISettingsPresentation | undefined;
+    openCameraResult?: (result: TOpenFileResult) => Promise<boolean>;
     openCombineResult?: (result: TOpenFileResult) => Promise<boolean>;
     /** Whether Start is on screen; its host keeps it mounted while hidden. */
     isVisible?: boolean | undefined;
@@ -390,6 +413,7 @@ const emit = defineEmits<{
 const { t } = useTypedI18n();
 const openPanelButtonId = useId();
 const startScroll = useTemplateRef<HTMLElement>('startScroll');
+const cameraOpen = ref(false);
 // The shell owns the chosen section per tab; this view reads and requests it.
 const activeSection = computed({
     get: () => startSection,
@@ -780,7 +804,16 @@ function openFile() {
     @include start-single-scroll;
 }
 
+.open-panel-camera {
+    display: none;
+}
+
 @media (pointer: coarse) {
+    .open-panel-camera {
+        display: inline-flex;
+        justify-content: center;
+    }
+
     @include start-single-scroll;
 }
 </style>

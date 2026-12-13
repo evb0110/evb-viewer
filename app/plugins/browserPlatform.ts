@@ -1,7 +1,7 @@
 import { startBrowserExtensionLaunch } from '@app/platform/browserExtensionLaunch';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { isBrowserExtensionPage } from '@app/utils/isBrowserExtensionPage';
-import { loadBrowserPlatformApi, shouldPreferDesktopPlatform } from '@app/utils/platform';
+import { loadBrowserPlatformApi, notifyBrowserWorkspaceMounted, shouldPreferDesktopPlatform } from '@app/utils/platform';
 import { scheduleIdleWork } from '@app/utils/scheduleIdleWork';
 
 // The hosted build loads its platform implementation once, before any page
@@ -9,7 +9,7 @@ import { scheduleIdleWork } from '@app/utils/scheduleIdleWork';
 export default defineNuxtPlugin({
     name: 'browser-platform',
     parallel: false,
-    async setup() {
+    async setup(nuxtApp) {
         const routePath = useRoute().path;
         if (!shouldPreferDesktopPlatform(routePath)) {
             // Overlap the extension's HTTP document fetch with loading the
@@ -22,6 +22,11 @@ export default defineNuxtPlugin({
                 throw error;
             }
             if (import.meta.client) {
+                nuxtApp.hook('app:mounted', () => {
+                    void notifyBrowserWorkspaceMounted().catch((error: unknown) =>
+                        BrowserLogger.warn('browser-platform', 'Bundle health check failed', error),
+                    );
+                });
                 scheduleIdleWork(
                     () =>
                         import('@app/platform/browserPlatformApi')

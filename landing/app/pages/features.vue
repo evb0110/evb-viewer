@@ -159,6 +159,7 @@
 import { CHROME_WEB_STORE_URL } from '~/constants/chromeWebStoreUrl';
 
 const { t } = useTypedI18n();
+const hasAndroid = useAndroidAvailability();
 const localePath = useLocalePath();
 const pageDescription = computed(() => t('features.seo.ogDescription'));
 
@@ -291,6 +292,16 @@ const platformRows = computed(() => [
     architectures: t('features.platforms.linuxArch'),
     installerTypes: t('features.platforms.linuxInstallers'),
   },
+  ...(hasAndroid.value
+    ? [
+        {
+          id: 'android',
+          os: t('features.platforms.android'),
+          architectures: t('features.platforms.androidArch'),
+          installerTypes: t('features.platforms.androidInstallers'),
+        },
+      ]
+    : []),
 ]);
 
 useLandingPageSeo({

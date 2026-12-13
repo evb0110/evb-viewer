@@ -4,7 +4,7 @@ import type {
     IAnnotationGesture,
     IAnnotationEditorSurface,
 } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import { useAnnotationPointerGesture } from '@app/modules/pdf-viewer/annotations/editor/useAnnotationPointerGesture';
+import { annotationInkSamples, useAnnotationPointerGesture } from '@app/modules/pdf-viewer/annotations/editor/useAnnotationPointerGesture';
 import { requirePageIndex } from '@contracts/pageNumbers';
 
 const gesture: IAnnotationGesture = {
@@ -209,5 +209,19 @@ describe('useAnnotationPointerGesture', () => {
 
         expect(harness.interaction.isActive.value).toBe(false);
         expect(harness.interaction.previewRect.value).toBeNull();
+    });
+});
+
+describe('annotation pen input', () => {
+    it('keeps a distinct final position, ignores other pointers and does not double count the final pen sample', () => {
+        const start = { ...pointer(10, 10), pressure: 0.1, pointerType: 'pen' };
+        const end = { ...pointer(20, 20), pressure: 0.8, pointerType: 'pen' };
+        const palm = { ...pointer(16, 12, 2), pressure: 0.5, pointerType: 'touch' };
+        const event = { ...end, getCoalescedEvents: () => [start, palm] };
+        expect(annotationInkSamples(event)).toEqual([start, event]);
+        expect(annotationInkSamples({ ...end, getCoalescedEvents: () => [start, end] })).toEqual([start, end]);
+        expect(annotationInkSamples(end)).toEqual([end]);
+        const touch = { ...palm, getCoalescedEvents: () => [start] };
+        expect(annotationInkSamples(touch)).toEqual([touch]);
     });
 });

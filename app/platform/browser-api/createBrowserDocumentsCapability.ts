@@ -1,3 +1,4 @@
+import type { IExternalDocuments } from '@app/platform/browser/externalDocuments';
 import type { IDocxExportFileCapability } from '@contracts/docxExport';
 import type {
     IDocumentsFileCapability,
@@ -70,6 +71,7 @@ import {
 import { safeDecodeURIComponent } from '@app/utils/browserSafe';
 
 interface ICreateBrowserDocumentsCapabilityOptions {
+    externalDocuments?: () => IExternalDocuments | undefined;
     clearSearchCaches: (pdfPath?: string) => void | Promise<void>;
 }
 
@@ -359,6 +361,25 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
 
     const documentPicker = {
         async openDocumentDialog() {
+            const host = options.externalDocuments?.();
+            if (host) {
+                const refs = await host.pickSources(OPEN_INPUT_ACCEPT);
+                if (!refs.length) {
+                    return null;
+                }
+                notifyDocumentPickerSelection({
+                    fileName: refs.length === 1 ? getBrowserDocumentFileName(refs[0]!) : null,
+                    fileCount: refs.length,
+                });
+                try {
+                    prewarmFileCapability();
+                    const { openDocumentPaths } = await import('@app/platform/browser-api/browserWorkingCopyService');
+                    return await openDocumentPaths(refs);
+                } catch (error) {
+                    await cleanupTransientOpenRefs(refs);
+                    throw error;
+                }
+            }
             // Invoke the picker before any dynamic import so transient user activation reaches it.
             const pickedFiles = await pickFiles({
                 accept: OPEN_INPUT_ACCEPT,
@@ -488,7 +509,8 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             withFileCapability((capability) => capability.analyzePdfConformance(path, conformanceOptions)),
         validatePdfPath: (path, validationOptions) =>
             withFileCapability((capability) => capability.validatePdfPath(path, validationOptions)),
-        printPdfData: (...args) => withFileCapability((capability) => capability.printPdfData(...args)),
+        printPdfData: (...args) =>
+            options.externalDocuments?.()?.printPdfData(...args) ?? withFileCapability((capability) => capability.printPdfData(...args)),
         printPdfPath: (path, printOptions) => withFileCapability((capability) => capability.printPdfPath(path, printOptions)),
     } satisfies IDocumentsPdfCapability;
 
@@ -549,12 +571,22 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             syncBrowserWindowTitle();
             return Promise.resolve(undefined);
         },
-        openExport: async () => false,
-        showItemInFolder: (path) => withFileCapability((capability) => capability.showItemInFolder(path)),
+        openExport: async (path) => options.externalDocuments?.()?.share(path) ?? false,
+        showItemInFolder: (path) =>
+            options.externalDocuments?.()?.share(path) ?? withFileCapability((capability) => capability.showItemInFolder(path)),
     } satisfies IDocumentsWindowCapability & TFeatureBrowserBindings<typeof DOCUMENT_WINDOW_PLATFORM_FEATURE>;
 
-    const documentMenu = { ...browserDocumentsMenuCapability } satisfies IDocumentsMenuCapability &
-        TFeatureBrowserBindings<typeof DOCUMENT_MENU_PLATFORM_FEATURE>;
+    const documentMenu = {
+        ...browserDocumentsMenuCapability,
+        onMenuOpenExternalPaths(callback) {
+            const stop = browserDocumentsMenuCapability.onMenuOpenExternalPaths(callback);
+            const unsubscribe = options.externalDocuments?.()?.subscribe(callback);
+            return () => {
+                stop();
+                unsubscribe?.();
+            };
+        },
+    } satisfies IDocumentsMenuCapability & TFeatureBrowserBindings<typeof DOCUMENT_MENU_PLATFORM_FEATURE>;
 
     const pageOps: IPageOpsCapability = {
         renderTextBoxAppearance: (workingCopyPath, request, renderOptions) =>

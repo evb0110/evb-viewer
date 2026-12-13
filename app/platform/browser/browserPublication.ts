@@ -153,7 +153,7 @@ export async function readPickedFileItself(document: { current: unknown; destina
 export const fileFact = (file: File) => `file-v1:${file.size}:${BigInt(file.lastModified) * 1_000_000n}`;
 
 /** The published bytes a chunk at a time, each an ArrayBuffer of its own, reading OPFS File slices directly when available. */
-async function* sourceChunks(source: IPublishSource) {
+export async function* sourceChunks(source: IPublishSource) {
     const file = await openStoreFileBlob(source.file);
     if (file && file.size >= source.length) {
         for (let offset = 0; offset < source.length; offset += PUBLISH_CHUNK_BYTES) {

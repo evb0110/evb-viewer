@@ -1,0 +1,324 @@
+package com.evbviewer.app.ota
+
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.nio.file.Files
+import java.security.GeneralSecurityException
+import java.util.zip.GZIPOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class OtaTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val fixture = JSONObject(generateSequence(File("").absoluteFile) { it.parentFile }
+        .map { File(it, "tests/fixtures/android/ota/vectors.json") }.first { it.isFile }.readText())
+    private val body = fixture.getString("body").toByteArray()
+    private val verifier = ManifestVerifier("test:" + fixture.getString("key"))
+    private fun vector(id: String): Bundle {
+        val vector = fixture.getJSONObject("vectors").getJSONObject(id)
+        return verifier.verify(vector.getString("raw").toByteArray(), vector.getJSONObject("signature").toString().toByteArray())
+    }
+    private val bundle = vector("valid")
+    private val embedded = Runtime("0.1.459", 1, 124, 1, setOf(1))
+    private fun store() = SlotStore(tmp.root, verifier) { source, target -> Files.createLink(target.toPath(), source.toPath()) }
+    private fun boot(runtime: Runtime = embedded) = store().select(runtime, runtime.code, 1, 124).first
+
+    private fun feed(payload: ByteArray = body, fallback: Boolean = false) = object : Artifacts {
+        override fun blob(asset: Asset, consume: (InputStream) -> Unit) {
+            if (fallback) throw IOException("mirror unavailable")
+            val output = ByteArrayOutputStream()
+            GZIPOutputStream(output).use { it.write(payload) }
+            consume(output.toByteArray().inputStream())
+        }
+        override fun zip(bundle: Bundle, consume: (InputStream) -> Unit) {
+            val output = ByteArrayOutputStream()
+            ZipOutputStream(output).use {
+                it.putNextEntry(ZipEntry("index.html"))
+                it.write(payload)
+            }
+            consume(output.toByteArray().inputStream())
+        }
+    }
+
+    private inner class SignedChannel(
+        val payload: ByteArray = body,
+        val unavailable: Boolean = false,
+        val vectorId: String = "valid",
+    ) : UpdateChannel {
+        var failRecheck = false
+        var withdrawn = false
+        var withdrawDuringTransfer = false
+        var requests = 0
+        var rechecks = 0
+        override fun latest(allowMirror: Boolean): String? {
+            if (!allowMirror) {
+                rechecks++
+                if (failRecheck) throw IOException("rollout unavailable")
+            }
+            return if (withdrawn) null else bundle.runtime.version
+        }
+        override fun manifest(version: String): Bundle = vector(vectorId).also { assertEquals(version, it.runtime.version) }
+        override fun blob(asset: Asset, consume: (InputStream) -> Unit) {
+            requests++
+            feed(payload, unavailable).blob(asset, consume)
+            if (withdrawDuringTransfer) withdrawn = true
+        }
+        override fun zip(bundle: Bundle, consume: (InputStream) -> Unit) = fail("unexpected full download")
+    }
+
+    private fun check(
+        channel: UpdateChannel,
+        shell: Int = embedded.code,
+        abi: Int = embedded.abi,
+        webView: Int = embedded.minWebView,
+        allowed: () -> Boolean = { true },
+    ) = UpdateCheck(store(), channel, shell, abi, webView, allowed)
+
+    @Test fun startupStagesVerifiedDeltaButLeavesRunningWorkspaceAloneUntilBoot() {
+        boot()
+        val channel = SignedChannel()
+        val offer = check(channel).run(automatic = true, skipped = null)
+        assertEquals("downloaded", offer.phase)
+        assertEquals(bundle.runtime, offer.bundle?.runtime)
+        assertEquals(1, channel.requests)
+        assertEquals(1, channel.rechecks)
+        val staged = store().state()
+        assertEquals("apk", staged.active)
+        assertEquals("A", staged.pending)
+        assertEquals(0, staged.bootAttempts)
+        assertArrayEquals(body, File(boot(), "index.html").readBytes())
+        assertEquals(1, store().state().bootAttempts)
+        assertEquals("idle", check(channel).run(true, null).phase)
+        assertEquals("apk", store().state().lastGood)
+    }
+
+    @Test fun automaticBudgetCountsOnlyUniqueMissingCompressedBytes() {
+        boot()
+        val channel = SignedChannel(vectorId = "generatedDash")
+        val bytes = bundle.assets.single().gzSize
+        fun checkBudget(limit: Long) = UpdateCheck(store(), channel, embedded.code, embedded.abi,
+            embedded.minWebView, { true }, maxDeltaBytes = limit).run(true, null)
+        assertEquals("available", checkBudget(bytes - 1).phase)
+        assertEquals(0, channel.requests)
+        assertNull(store().state().pending)
+        // The signed manifest names the same blob twice. One copy fits exactly.
+        assertEquals("downloaded", checkBudget(bytes).phase)
+        assertEquals(1, channel.requests)
+        assertTrue(store().cancelStaged(bundle.runtime.version))
+        assertEquals("downloaded", checkBudget(0).phase)
+        assertEquals(1, channel.requests)
+        assertArrayEquals(body, File(boot(), "assets/-1_Z4qxW.js").readBytes())
+    }
+
+    @Test fun authoritativeRolloutFailureCannotPublishSilentlyButManualZipStillWorks() {
+        boot()
+        val channel = SignedChannel().apply { failRecheck = true }
+        assertThrows(IOException::class.java) { check(channel).run(true, null) }
+        assertEquals(1, channel.rechecks)
+        assertNull(store().state().pending)
+        assertNull(boot())
+        val explicit = check(channel) { false }.run(automatic = false, skipped = bundle.runtime.version)
+        assertEquals("available", explicit.phase)
+        val manual = SlotStore(tmp.newFolder(), verifier) { src, dest -> Files.createLink(dest.toPath(), src.toPath()) }
+        assertEquals(StageResult.STAGED, manual.stage(requireNotNull(explicit.bundle), feed(fallback = true)) { _, _ -> })
+        assertArrayEquals(body, File(manual.publicDir("A"), "index.html").readBytes())
+    }
+
+    @Test fun explicitChecksNativeReleasesAndRestrictedNetworksNeverStartTransfers() {
+        boot()
+        val channel = SignedChannel()
+        assertEquals("available", check(channel).run(false, null).phase)
+        assertEquals("available", check(channel, abi = 2).run(true, null).phase)
+        assertEquals("available", check(channel, shell = bundle.minShell - 1).run(true, null).phase)
+        assertEquals("available", check(channel) { false }.run(true, null).phase)
+        var connected = true
+        assertEquals("available", check(channel) { connected.also { connected = false } }.run(true, null).phase)
+        assertEquals("unsupported", check(channel, webView = 123).run(true, null).phase)
+        assertEquals("no-update", check(channel).run(true, bundle.runtime.version).phase)
+        val saved = store().state()
+        store().persist(saved.copy(writes = setOf(3)))
+        assertEquals("unsupported", check(channel).run(true, null).phase)
+        store().persist(saved.copy(quarantined = setOf(bundle.runtime.version)))
+        assertEquals("no-update", check(channel).run(true, null).phase)
+        store().persist(saved.copy(floor = bundle.runtime.code))
+        assertEquals("no-update", check(channel).run(true, null).phase)
+        assertEquals(0, channel.requests)
+        assertNull(store().state().pending)
+    }
+
+    @Test fun automaticTransferNeverFallsBackToZipOrPublishesCorruptOrWithdrawnBytes() {
+        boot()
+        assertEquals("available", check(SignedChannel(unavailable = true)).run(true, null).phase)
+        assertThrows(IllegalArgumentException::class.java) {
+            check(SignedChannel(ByteArray(body.size))).run(true, null)
+        }
+        val channel = SignedChannel().apply { withdrawDuringTransfer = true }
+        assertEquals("no-update", check(channel).run(true, null).phase)
+        assertEquals(1, channel.rechecks)
+        assertNull(store().state().pending)
+        assertNull(boot())
+        channel.withdrawn = false
+        assertEquals("downloaded", check(channel).run(true, null).phase)
+        channel.withdrawn = true
+        assertEquals("no-update", check(channel).run(true, null).phase)
+        assertNull(boot())
+    }
+
+    @Test fun onlyTheMatchingEmbeddedDrillCanBootAtReservedCodeOne() {
+        val name = "0.0.0-drill.123456789"
+        val metadata = JSONObject(bundle.raw.decodeToString()).put("version", name)
+        val drill = Runtime.fromEmbedded(metadata, 1, name)
+        assertEquals(1, drill.code)
+        assertEquals(name, drill.version)
+        assertNull(boot(drill))
+        assertEquals(1, store().state().floor)
+        assertThrows(IllegalArgumentException::class.java) { Runtime.from(metadata) }
+        assertThrows(IllegalArgumentException::class.java) { Runtime.fromEmbedded(metadata, 106110, name) }
+        assertThrows(IllegalArgumentException::class.java) { Runtime.fromEmbedded(metadata, 1, "0.0.0-drill.2") }
+        assertThrows(IllegalArgumentException::class.java) { versionCode(name) }
+    }
+
+    @Test fun authenticateExactBytesBeforeParsing() {
+        assertEquals(106120, bundle.apk.code)
+        assertThrows(GeneralSecurityException::class.java) {
+            verifier.verify("invalid JSON".toByteArray(), bundle.signature)
+        }
+        assertThrows(GeneralSecurityException::class.java) {
+            verifier.verify(bundle.raw + 32.toByte(), bundle.signature)
+        }
+        assertThrows(NoSuchElementException::class.java) {
+            ManifestVerifier("").verify(bundle.raw, bundle.signature)
+        }
+        for (id in listOf("absolute", "traversal", "encoded")) {
+            assertThrows(IllegalArgumentException::class.java) { vector(id) }
+        }
+    }
+
+    @Test fun generatedNestedDashAssetIsNotAnArchiveOption() {
+        val generated = vector("generatedDash")
+        boot()
+        store().stage(generated, feed()) { _, _ -> }
+        assertArrayEquals(body, File(boot(), "assets/-1_Z4qxW.js").readBytes())
+    }
+
+    @Test fun digestAndSizeFailureNeverPublishPending() {
+        assertNull(boot())
+        val initial = store().state()
+        for (payload in listOf(ByteArray(body.size), body + 0.toByte(), body.dropLast(1).toByteArray())) {
+            assertThrows(IllegalArgumentException::class.java) {
+                store().stage(bundle, feed(payload)) { _, _ -> }
+            }
+            assertEquals(initial, store().state())
+            assertNull(boot())
+        }
+    }
+
+    @Test fun twoProcessDeathsRollBackOnlyToCompatibleReader() {
+        val compatible = embedded.copy(reads = setOf(1, 2))
+        assertNull(boot(compatible))
+        store().stage(bundle, feed(fallback = true)) { _, _ -> }
+        repeat(2) {
+            assertArrayEquals(body, File(boot(compatible), "index.html").readBytes())
+            assertEquals(it + 1, store().state().bootAttempts)
+        }
+        assertNull(boot(compatible))
+        assertEquals(setOf("0.1.612"), store().state().quarantined)
+        assertThrows(IllegalArgumentException::class.java) { store().stage(bundle, feed()) { _, _ -> } }
+    }
+
+    @Test fun incompatibleRollbackRequiresRecoveryAndNewEmbeddedCanRecover() {
+        boot()
+        store().stage(bundle, feed()) { _, _ -> }
+        repeat(2) { assertNotNull(boot()) }
+        assertThrows(IllegalArgumentException::class.java) { boot() }
+        assertThrows(IllegalArgumentException::class.java) { boot() }
+        assertNull(boot(bundle.runtime.copy(version = "0.1.613")))
+        assertFalse(store().publicDir("A").exists())
+    }
+
+    @Test fun healthySlotSurvivesRendererDeathsAndOlderApkUpgrade() {
+        boot()
+        store().stage(bundle, feed()) { _, _ -> }
+        val active = boot()
+        store().persist(store().state().healthy(bundle.runtime))
+        repeat(4) { assertEquals(active, boot()) }
+        assertEquals(active, boot(embedded.copy(version = "0.1.600")))
+        assertNull(store().state().pending)
+        assertEquals(0, store().state().bootAttempts)
+        assertTrue(store().state().quarantined.isEmpty())
+    }
+
+    @Test fun firstOtaReusesSignedEmbeddedBytesAndCopiesOnUnsupportedHardlinks() {
+        boot()
+        val local = SlotStore(tmp.root, verifier, embedded = { body.inputStream() }) { _, _ ->
+            throw IOException("hardlinks unavailable")
+        }
+        val offline = object : Artifacts {
+            override fun blob(asset: Asset, consume: (InputStream) -> Unit) = error("unnecessary download")
+            override fun zip(bundle: Bundle, consume: (InputStream) -> Unit) = error("unnecessary fallback")
+        }
+        local.stage(bundle, offline) { _, _ -> fail("unexpected network progress") }
+        assertArrayEquals(body, File(boot(), "index.html").readBytes())
+    }
+
+    @Test fun staleEmbeddedBytesNeverReplaceVerifiedDownloads() {
+        boot()
+        val local = SlotStore(tmp.root, verifier, embedded = { ByteArray(body.size).inputStream() }) { src, dest ->
+            Files.createLink(dest.toPath(), src.toPath())
+        }
+        var downloaded = 0L
+        local.stage(bundle, feed()) { received, _ -> downloaded = received }
+        assertEquals(bundle.assets.single().gzSize, downloaded)
+        assertArrayEquals(body, File(boot(), "index.html").readBytes())
+    }
+
+    @Test fun skipOrWithdrawalSurvivesColdStartButCannotBypassProbation() {
+        boot()
+        store().stage(bundle, feed()) { _, _ -> }
+        assertFalse(store().cancelStaged("0.1.611"))
+        assertTrue(store().cancelStaged(bundle.runtime.version))
+        repeat(3) { assertNull(boot()) }
+        assertNull(store().state().candidate)
+        assertNull(store().state().pending)
+        assertEquals(embedded.code, store().state().floor)
+        store().stage(bundle, feed()) { _, _ -> }
+        assertNotNull(boot())
+        assertFalse(store().cancelStaged(bundle.runtime.version))
+        assertEquals(1, store().state().bootAttempts)
+    }
+
+    @Test fun interruptedPublicationNeverSelectsOrphanedSlot() {
+        boot()
+        val original = store().state()
+        store().stage(bundle, feed()) { _, _ -> }
+        val published = store().state()
+        store().persist(original)
+        File(tmp.root, "state.json.tmp").writeText(published.json().toString())
+        assertNull(boot())
+        store().persist(published)
+        File(store().publicDir("A"), "index.html").writeText("corruption")
+        assertNull(boot())
+        assertTrue(bundle.runtime.version in store().state().quarantined)
+    }
+
+    @Test fun rejectsWrongPackageCertVersionAndMultipleSigners() {
+        val apk = bundle.apk
+        val installed = Identity("com.evbviewer.app", 104590, listOf(apk.cert))
+        val candidate = installed.copy(code = apk.code.toLong())
+        verifyIdentity(apk, installed, candidate, apk.cert)
+        for (invalid in listOf(candidate.copy(name = "wrong"), candidate.copy(code = 104589),
+            candidate.copy(code = 106130), candidate.copy(signers = listOf("d".repeat(64))),
+            candidate.copy(signers = listOf(apk.cert, apk.cert)))) {
+            assertThrows(IllegalArgumentException::class.java) { verifyIdentity(apk, installed, invalid, apk.cert) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { verifyIdentity(apk, candidate, candidate, apk.cert) }
+        assertThrows(IllegalArgumentException::class.java) { verifyIdentity(apk, installed, candidate, "a".repeat(64)) }
+    }
+}

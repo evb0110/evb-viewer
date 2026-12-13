@@ -1,0 +1,143 @@
+package com.evbviewer.app.ota
+
+import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import com.evbviewer.app.BuildConfig
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+
+private const val PACKAGE = "com.evbviewer.app"
+private const val RESULT = "$PACKAGE.UPDATE_INSTALL_RESULT"
+internal const val APPLIED = "update-applied"
+internal const val DENIED = "install-permission-denied"
+
+internal data class Identity(val name: String, val code: Long, val signers: List<String>)
+
+internal fun verifyIdentity(apk: Apk, installed: Identity, replacement: Identity, pin: String) {
+    require(installed.name == PACKAGE && replacement.name == PACKAGE)
+    require(replacement.code == apk.code.toLong() && replacement.code > installed.code)
+    require(pin.matches(digestPattern) && pin == apk.cert)
+    require(installed.signers.single() == pin && replacement.signers.single() == pin)
+}
+
+internal fun PackageInfo.identity(): Identity {
+    val info = requireNotNull(signingInfo)
+    require(!info.hasMultipleSigners())
+    return Identity(packageName, longVersionCode, info.apkContentsSigners.map { it.toByteArray().sha256() })
+}
+
+@Suppress("DEPRECATION")
+internal fun verifyArchive(pm: PackageManager, file: File, apk: Apk, pin: String) {
+    require(file.matchesDigest(apk.size, apk.hash))
+    val flags = PackageManager.GET_SIGNING_CERTIFICATES
+    val installed = pm.getPackageInfo(PACKAGE, flags).identity()
+    val archive = requireNotNull(pm.getPackageArchiveInfo(file.path, flags)).identity()
+    verifyIdentity(apk, installed, archive, pin)
+}
+
+internal fun permissionFailure(pm: PackageManager) = if (pm.canRequestPackageInstalls()) null else DENIED
+
+internal class ApkUpdater(private val activity: Activity) {
+    private val pm = activity.packageManager
+    private val directory = File(activity.cacheDir, "updates")
+    private fun destination(apk: Apk) = File(directory, apk.hash + ".apk")
+
+    fun download(bundle: Bundle, feed: ReleaseFeed, progress: (Long, Long) -> Unit) {
+        directory.mkdirs()
+        val apk = bundle.apk
+        val file = destination(apk)
+        if (!file.matchesDigest(apk.size, apk.hash)) {
+            val partial = File(directory, file.name + ".part")
+            feed.download(bundle, partial, progress)
+            if (!partial.matchesDigest(apk.size, apk.hash)) {
+                partial.delete()
+                error("APK digest mismatch")
+            }
+            Files.move(partial.toPath(), file.toPath(), ATOMIC_MOVE)
+        }
+        inspect(apk)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun inspect(apk: Apk): File {
+        check(!BuildConfig.DEBUG && apk.code > BuildConfig.VERSION_CODE)
+        val file = destination(apk)
+        verifyArchive(pm, file, apk, BuildConfig.SIGNING_CERT_SHA256)
+        return file
+    }
+
+    fun permission(): Boolean {
+        if (permissionFailure(pm) == null) return true
+        val settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.packageName))
+        activity.runOnUiThread { runCatching { activity.startActivity(settings) } }
+        return false
+    }
+
+    fun install(apk: Apk) {
+        val file = inspect(apk)
+        check(pm.canRequestPackageInstalls())
+        val installer = pm.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(PACKAGE)
+            setSize(apk.size)
+            if (Build.VERSION.SDK_INT >= 31) {
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            }
+            if (Build.VERSION.SDK_INT >= 34) setRequestUpdateOwnership(true)
+        }
+        val id = installer.createSession(params)
+        val prefs = activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
+        try {
+            installer.openSession(id).use { session ->
+                session.openWrite("base.apk", 0, apk.size).use { output ->
+                    file.inputStream().use { require(it.copyTo(output) == apk.size) }
+                    session.fsync(output)
+                }
+                val result = Intent(activity, InstallReceiver::class.java).setAction(RESULT)
+                val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+                val target = PendingIntent.getBroadcast(activity, id, result, flags)
+                check(prefs.edit().putInt("installing", apk.code).putInt("sessionId", id).commit())
+                session.commit(target.intentSender)
+            }
+        } catch (failure: Exception) {
+            prefs.edit().remove("installing").remove("sessionId").apply()
+            installer.abandonSession(id)
+            throw failure
+        }
+    }
+}
+
+class InstallReceiver : BroadcastReceiver() {
+    @Suppress("DEPRECATION")
+    override fun onReceive(context: Context, intent: Intent) {
+        val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            if (prefs.getInt("installing", -1) == BuildConfig.VERSION_CODE) {
+                prefs.edit().putString("resultVersion", BuildConfig.VERSION_NAME).putString("result", APPLIED).remove("installing").remove("sessionId").apply()
+            }
+            return
+        }
+        if (intent.action != RESULT || intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1) !=
+            prefs.getInt("sessionId", -2)) return
+        when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+            PackageInstaller.STATUS_SUCCESS -> return
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                val confirmation = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                if (confirmation != null && runCatching {
+                    context.startActivity(confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.isSuccess) return
+            }
+        }
+        prefs.edit().remove("installing").remove("sessionId").putString("result", "install-failed").apply()
+    }
+}

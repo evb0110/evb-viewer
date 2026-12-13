@@ -15,6 +15,19 @@ const mode = location.search.slice(1);
 if (mode === 'crash') {
     throw new Error('Injected OPFS worker initialization failure');
 }
+if (mode === 'sync-denied') {
+    const open = FileSystemFileHandle.prototype.createSyncAccessHandle;
+    FileSystemFileHandle.prototype.createSyncAccessHandle = async function () {
+        // A second attempt would succeed. The first denial must not trigger a retry.
+        FileSystemFileHandle.prototype.createSyncAccessHandle = open;
+        throw new DOMException('Storage denied', 'NotAllowedError');
+    };
+}
+if (mode === 'move-denied') {
+    FileSystemFileHandle.prototype.move = async function () {
+        throw new DOMException('WebView cannot rename OPFS files', 'NotAllowedError');
+    };
+}
 if (mode === 'pause' || mode === 'denied') {
     const move = FileSystemFileHandle.prototype.move;
     FileSystemFileHandle.prototype.move = async function (dir, name) {
@@ -88,9 +101,10 @@ const browserWasmAssetsStubPlugin: Plugin = {
 beforeAll(async () => {
     await mkdir(join(process.cwd(), '.devkit'), { recursive: true });
     temporaryDirectory = await mkdtemp(join(process.cwd(), '.devkit/browser-store-port-'));
-    const bundle = (entry: string, outfile: string, prelude = '') =>
+    const bundle = (entry: string, outfile: string, prelude = '', define: Record<string, string> = {}) =>
         build({
             bundle: true,
+            define,
             entryPoints: [resolve(process.cwd(), entry)],
             format: 'esm',
             outfile: join(temporaryDirectory, outfile),
@@ -103,11 +117,14 @@ beforeAll(async () => {
     await Promise.all([
         bundle('tests/integration/browser/browserStorePortAcceptanceEntry.ts', 'entry.js'),
         bundle('app/platform/browser/opfsStore.worker.ts', 'opfs-store-worker.js', OPFS_WORKER_PRELUDE),
+        bundle('app/platform/browser/opfsStore.worker.ts', 'android-store-worker.js', OPFS_WORKER_PRELUDE, {
+            __EVB_ALLOW_OPFS_SWAP_PROBE__: 'true',
+        }),
     ]);
     server = createServer((request, response) => {
         const path = request.url?.split('?', 1)[0];
-        const name = path === '/entry.js' ? 'entry.js' : path === '/opfs-store-worker.js' ? 'opfs-store-worker.js' : null;
-        if (!name) {
+        const name = path?.slice(1);
+        if (name !== 'entry.js' && name !== 'opfs-store-worker.js' && name !== 'android-store-worker.js') {
             response.writeHead(200, { 'content-type': 'text/html' });
             response.end('<!doctype html><title>Browser store port</title><script type="module" src="/entry.js"></script>');
             return;
@@ -176,6 +193,22 @@ it.each([
         const page = context.pages()[0]!;
         await openHarness(page);
         expect(await run(page, 'probePort', mode)).toEqual({ durable: false, marker: [57], faults });
+    } finally {
+        await context.close();
+    }
+});
+
+it.each([
+    ['move-denied', true],
+    ['sync-denied', false],
+] as const)('only enables Android OPFS swaps after a successful sync write: %s', async (mode, durable) => {
+    const profile = await mkdtemp(join(temporaryDirectory, 'android-probe-'));
+    const context = await chromium.launchPersistentContext(profile, { headless: true });
+    try {
+        const page = context.pages()[0]!;
+        await openHarness(page);
+        expect(await run(page, 'probePort', mode)).toEqual({ durable, marker: [57], faults: [] });
+        expect(await run(page, 'rootNames')).toEqual(durable ? ['acceptance'] : []);
     } finally {
         await context.close();
     }

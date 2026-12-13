@@ -64,11 +64,17 @@
 </template>
 
 <script setup lang="ts">
+import { useBackDismissal } from '@app/modules/workspace-shell/composables/androidBackStack';
 import { useDocumentPasswordPrompt } from '@app/modules/workspace-shell/composables/useDocumentPasswordPrompt';
 
 const { t } = useTypedI18n();
 const { open, fileName, checking, errorMessage, submitPassword, cancelPasswordPrompt } = useDocumentPasswordPrompt();
 const password = ref('');
+useBackDismissal(open, () => {
+    if (!checking.value) {
+        handleCancel();
+    }
+});
 const passwordInput = useTemplateRef<{ inputRef: HTMLInputElement | null }>('passwordInput');
 
 // Clear the field on visibility changes and after a failed password check

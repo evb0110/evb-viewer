@@ -794,6 +794,7 @@ describe('release policy', () => {
         const uploadAssetsIdx = finalizeSteps.findIndex((step) => step.name === 'Upload immutable assets to draft release');
         const attestIdx = finalizeSteps.findIndex((step) => step.name === 'Attest final release assets');
         const mirrorWaitIdx = finalizeSteps.findIndex((step) => step.name === 'Wait for mirror staging');
+        const androidProbeIdx = finalizeSteps.findIndex((step) => step.name === 'Probe staged Android CAS over public HTTP');
         const promoteIdx = finalizeSteps.findIndex((step) => step.name === 'Promote real release draft');
         const activateIdx = finalizeSteps.findIndex((step) => step.name === 'Activate mirror transaction');
         expect(verdictStartIdx).toBeGreaterThan(-1);
@@ -806,7 +807,10 @@ describe('release policy', () => {
         expect(uploadAssetsIdx).toBeGreaterThan(mirrorStartIdx);
         expect(attestIdx).toBeGreaterThan(uploadAssetsIdx);
         expect(mirrorWaitIdx).toBeGreaterThan(attestIdx);
-        expect(promoteIdx).toBeGreaterThan(mirrorWaitIdx);
+        expect(androidProbeIdx).toBeGreaterThan(mirrorWaitIdx);
+        expect(finalizeSteps[androidProbeIdx]?.if).toContain("needs.gate.outputs.android == 'true'");
+        expect(finalizeSteps[androidProbeIdx]?.if).toContain("needs.gate.outputs.drill != 'true'");
+        expect(promoteIdx).toBeGreaterThan(androidProbeIdx);
         expect(activateIdx).toBeGreaterThan(promoteIdx);
         expect(finalizeSteps[verdictStartIdx]?.if).toBe(
             "${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}",
@@ -920,7 +924,7 @@ describe('release policy', () => {
         const releaseWorkflow = cast<{ jobs: Record<string, IJob> }>(
             getStaticYAMLValue(parseYAML(readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8'))),
         );
-        const { prepare_shared: prepareShared, package: packageJob, finalize } = releaseWorkflow.jobs;
+        const { prepare_shared: prepareShared, package: packageJob, package_android: packageAndroid, finalize } = releaseWorkflow.jobs;
         expect(prepareShared?.permissions).toEqual({ contents: 'read' });
         expect(prepareShared?.outputs).toMatchObject({ sha256: '${{ steps.pack.outputs.sha256 }}' });
         expect(prepareShared?.steps.find((step) => step.id === 'pack')?.run).toContain('sha256sum release-shared-build.tar');
@@ -935,7 +939,17 @@ describe('release policy', () => {
             EVB_WASM_PRODUCER_ATTEMPT: '${{ steps.shared-build.outputs.attempt }}',
         });
 
-        expect(finalize?.needs).toEqual(['gate', 'package', 'prepare_shared']);
+        expect(packageAndroid?.needs).toEqual(['gate', 'prepare_shared']);
+        const androidPackage = packageAndroid?.steps.find((step) => step.id === 'android_package');
+        expect(androidPackage?.env).toMatchObject({
+            EVB_RELEASE_TARGET_SHA: '${{ needs.gate.outputs.target_sha }}',
+            EVB_WASM_ARCHIVE_SHA256: '${{ needs.prepare_shared.outputs.sha256 }}',
+            EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_shared.outputs.attempt }}',
+        });
+        expect(androidPackage?.run).toContain('run-wasm-transfer.mjs restore release release-shared-build.tar');
+        expect(finalize?.needs).toEqual(['gate', 'package', 'prepare_shared', 'package_android']);
+        expect(finalize?.steps[1]?.name).toBe('Require selected Android package before any publication');
+        expect(finalize?.steps[1]?.if).toContain("needs.package_android.result != 'success'");
         expect(finalize?.steps.find((step) => step.name === 'Download shared Store inputs')?.with).toEqual({
             name: 'release-shared-build.tar',
             path: 'artifacts',

@@ -1189,3 +1189,119 @@ it.each([
         await context.close();
     }
 });
+
+it('keeps tablet chrome, pen ink and Back dismissals usable across folded viewport sizes', async () => {
+    const context = await lifecycle.browser.newContext({
+        viewport: { width: 900, height: 1100 },
+        hasTouch: true,
+        isMobile: true,
+        reducedMotion: 'reduce',
+    });
+    try {
+        const page = await context.newPage();
+        await page.setViewportSize({ width: 412, height: 820 });
+        await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
+        await page.getByRole('button', { name: 'Open File', exact: true }).first().waitFor();
+        const start = page.locator('.start-shell:visible');
+        await start.waitFor();
+        await page.screenshot({ path: '.devkit/folded-start.png' });
+        expect(await start.count()).toBe(1);
+        expect((await start.locator('.start-rail').boundingBox())!.y).toBeGreaterThanOrEqual(44);
+        await page.setViewportSize({ width: 900, height: 1100 });
+        const pdf = await PDFDocument.create();
+        pdf.addPage([612, 792]).drawText('Tablet pen and Back fixture', { x: 60, y: 720 });
+        await openPdfFromChooser(page, { name: 'pen.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+        await settleActiveOpen(page);
+        const toolbar = page.locator('.editor-global-toolbar-shell');
+        const tabs = page.locator('.tab-bar').first();
+        const menu = page.getByRole('button', { name: 'Menu', exact: true });
+        const back = () => page.evaluate(() => !window.dispatchEvent(new Event('evb:back', { cancelable: true })));
+        const url = page.url();
+        await tabs.waitFor();
+        expect((await menu.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+        for (const width of [641, 768, 830, 1024, 1280, 900]) {
+            await page.setViewportSize({ width, height: 1100 });
+            await expect
+                .poll(() => toolbar.evaluate((el) => el.scrollWidth - el.clientWidth), { message: 'toolbar overflow at ' + width })
+                .toBe(0);
+        }
+        await page.screenshot({ path: '.devkit/tablet-reader.png' });
+        await page.setViewportSize({ width: 390, height: 844 });
+        await tabs.waitFor({ state: 'hidden' });
+        await page.getByRole('button', { name: 'Jump to page' }).tap();
+        const jump = page.getByRole('dialog', { name: 'Jump to page' });
+        await jump.waitFor();
+        expect(await back()).toBe(true);
+        await jump.waitFor({ state: 'hidden' });
+        await page.getByRole('button', { name: 'More tools' }).tap();
+        await page.getByRole('menuitem', { name: 'Annotate' }).tap();
+        const tools = page.getByRole('dialog', { name: 'Annotate' });
+        await tools.getByRole('button', { name: 'Draw', exact: true }).tap();
+        await tools.waitFor({ state: 'hidden' });
+        const surface = page.locator('.page_container[data-page="1"] [data-placement-tool="draw"]');
+        await surface.waitFor();
+        const box = (await surface.boundingBox())!;
+        const x = box.x + 65;
+        const y = Math.max(110, box.y + 110);
+        const cdp = await context.newCDPSession(page);
+        const pen = (type: 'mousePressed' | 'mouseMoved' | 'mouseReleased', offset: number, force: number) =>
+            cdp.send('Input.dispatchMouseEvent', {
+                type,
+                x: x + offset,
+                y: y + offset / 2,
+                force,
+                pointerType: 'pen',
+                button: 'left',
+                buttons: type === 'mouseReleased' ? 0 : 1,
+                clickCount: type === 'mouseMoved' ? 0 : 1,
+            });
+        await pen('mousePressed', 0, 0.9);
+        await pen('mouseMoved', 20, 0.9);
+        const rejected = await surface.evaluate((node) =>
+            [true, false].map(
+                (isPrimary) =>
+                    !node.dispatchEvent(
+                        new PointerEvent('pointerdown', {
+                            pointerId: isPrimary ? 90 : 91,
+                            isPrimary,
+                            pointerType: 'touch',
+                            bubbles: true,
+                            cancelable: true,
+                        }),
+                    ),
+            ),
+        );
+        expect(rejected).toEqual([true, true]);
+        expect(
+            await surface.evaluate((node) => node.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true }))),
+        ).toBe(false);
+        await pen('mouseMoved', 70, 0.9);
+        await pen('mouseReleased', 90, 0);
+        const undo = page.locator('#compact-bottom-modebar-host').getByRole('button', { name: 'Undo', exact: true });
+        await expect.poll(() => undo.isEnabled()).toBe(true);
+        const strokes = page.locator('.pdf-annotation-editor-shape [data-annotation-visual] polyline');
+        await strokes.first().waitFor();
+        const heavy = await strokes.first().evaluate((el) => parseFloat(getComputedStyle(el).strokeWidth));
+        await pen('mousePressed', 110, 0.2);
+        await pen('mouseMoved', 135, 0.2);
+        await pen('mouseReleased', 160, 0);
+        await expect.poll(() => strokes.count()).toBe(2);
+        expect(await strokes.last().evaluate((el) => parseFloat(getComputedStyle(el).strokeWidth))).toBeLessThan(heavy);
+        await page.screenshot({ path: '.devkit/folded-pen.png' });
+        await page.getByRole('button', { name: 'Style', exact: true }).tap();
+        const style = page.getByRole('dialog', { name: 'Style' });
+        await style.waitFor();
+        expect(await back()).toBe(true);
+        await style.waitFor({ state: 'hidden' });
+        expect(await surface.isVisible()).toBe(true);
+        expect(await back()).toBe(true);
+        await surface.waitFor({ state: 'hidden' });
+        expect(await back()).toBe(false);
+        expect(page.url()).toBe(url);
+        await page.setViewportSize({ width: 1100, height: 780 });
+        await tabs.waitFor();
+        expect(await strokes.count()).toBe(2);
+    } finally {
+        await context.close();
+    }
+});

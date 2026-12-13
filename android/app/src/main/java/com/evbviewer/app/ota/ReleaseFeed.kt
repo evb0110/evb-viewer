@@ -1,0 +1,130 @@
+package com.evbviewer.app.ota
+
+import android.content.Context
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.FilterInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.net.HttpCookie
+import java.net.URL
+import javax.net.ssl.HttpsURLConnection
+import org.json.JSONObject
+
+private const val LATEST = "https://evb-viewer.com/api/releases/latest"
+private const val MIRROR = "https://vps-420c0bae.vps.ovh.net/api/mss-backend/api/evb-viewer"
+private const val GITHUB = "https://github.com/evb0110/evb-viewer/releases/download"
+private const val COHORT = "evb_release_cohort"
+
+private class RolloutPaused : Exception()
+
+private class Bounded(source: InputStream, private var remaining: Long) : FilterInputStream(source) {
+    private fun consume(n: Int) {
+        if (n > 0) remaining -= n
+        if (remaining < 0) throw IOException("Oversize response")
+    }
+    override fun read() = super.read().also { if (it >= 0) consume(1) }
+    override fun read(buffer: ByteArray, offset: Int, length: Int) =
+        super.read(buffer, offset, length).also { consume(it) }
+}
+
+internal class ReleaseFeed(context: Context, private val verifier: ManifestVerifier) : UpdateChannel {
+    private val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
+
+    private fun <T> get(
+        url: String, limit: Long, offset: Long = 0, read: (InputStream, Boolean) -> T,
+    ): T {
+        val connection = URL(url).openConnection() as HttpsURLConnection
+        try {
+            connection.connectTimeout = 12000
+            connection.readTimeout = 30000
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            if (offset > 0) connection.setRequestProperty("Range", "bytes=$offset-")
+            if (url == LATEST) {
+                connection.instanceFollowRedirects = false
+                prefs.getString(COHORT, null)?.let { connection.setRequestProperty("Cookie", "$COHORT=$it") }
+            }
+            val resumed = when (val status = connection.responseCode) {
+                200 -> false
+                206 -> {
+                    require(offset > 0 && connection.getHeaderField("Content-Range") ==
+                        "bytes $offset-${limit - 1}/$limit")
+                    true
+                }
+                else -> {
+                    // The rollout endpoint uses 503 when every release is withdrawn.
+                    // A reachable policy decision must never fall through to a stale tag.
+                    if (url == LATEST && status == 503) throw RolloutPaused()
+                    if (url == LATEST) error("Rollout unavailable: HTTP $status")
+                    throw IOException("HTTP $status")
+                }
+            }
+            if (url == LATEST) {
+                connection.headerFields.entries.filter { it.key.equals("Set-Cookie", true) }
+                    .flatMap { it.value }.flatMap { HttpCookie.parse(it) }
+                    .firstOrNull { it.name == COHORT && it.value.matches(Regex("[a-zA-Z0-9._~-]{1,256}")) }
+                    ?.let { prefs.edit().putString(COHORT, it.value).apply() }
+            }
+            val max = if (resumed) limit - offset else limit
+            require(connection.contentLengthLong <= max)
+            return connection.inputStream.use { read(Bounded(it, max), resumed) }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun bytes(url: String, limit: Int) = get(url, limit.toLong()) { input, _ ->
+        ByteArrayOutputStream().use { input.copyTo(it); it.toByteArray() }
+    }
+
+    override fun latest(allowMirror: Boolean): String? {
+        val metadata = try {
+            bytes(LATEST, MAX_MANIFEST)
+        } catch (_: RolloutPaused) {
+            return null
+        } catch (failure: IOException) {
+            if (!allowMirror) throw failure
+            bytes("$MIRROR/channels/stable.json", MAX_MANIFEST)
+        }
+        val json = JSONObject(metadata.decodeToString())
+        // A successful empty rollout response must not be bypassed via the mirror.
+        if (json.isNull("release")) return null
+        val tag = json.getJSONObject("release").getString("tag")
+        require(tag.startsWith("v"))
+        return tag.drop(1).also { versionCode(it) }
+    }
+
+    override fun manifest(version: String): Bundle {
+        versionCode(version)
+        fun fetch(base: String): Bundle {
+            val url = "$base/v$version/EVB-Viewer-$version-android-web-manifest.json"
+            return verifier.verify(bytes(url, MAX_MANIFEST), bytes("$url.sig", 4096))
+                .also { require(it.runtime.version == version) }
+        }
+        return try { fetch("$MIRROR/releases") } catch (_: IOException) { fetch(GITHUB) }
+    }
+
+    override fun blob(asset: Asset, consume: (InputStream) -> Unit) {
+        val hash = asset.hash
+        get("$MIRROR/android-web/blobs/sha256/${hash.take(2)}/$hash.gz", asset.gzSize) { input, _ -> consume(input) }
+    }
+
+    override fun zip(bundle: Bundle, consume: (InputStream) -> Unit) {
+        get("$GITHUB/${bundle.tag}/${bundle.prefix}-web.zip", MAX_DOWNLOAD) { input, _ -> consume(input) }
+    }
+
+    fun download(bundle: Bundle, partial: File, progress: (Long, Long) -> Unit) {
+        val apk = bundle.apk
+        fun fetch(base: String) {
+            val offset = partial.length().takeIf { it in 1 until apk.size } ?: 0L
+            get("$base/${bundle.tag}/${apk.name}", apk.size, offset) { input, resumed ->
+                val start = if (resumed) offset else 0L
+                FileOutputStream(partial, resumed).use { output ->
+                    input.copyExact(output, apk.size - start) { progress(start + it, apk.size) }
+                }
+            }
+        }
+        try { fetch(GITHUB) } catch (_: IOException) { fetch("$MIRROR/releases") }
+    }
+}

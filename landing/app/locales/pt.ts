@@ -30,6 +30,8 @@ export default {
     home: {
         seo: {
             title: 'Aplicação web EVB Viewer e transferências desktop',
+            androidDescription:
+                'Use o EVB Viewer na Web ou transfira-o para Android, macOS, Windows ou Linux. Abra digitalizações, execute o OCR e guarde PDF pesquisáveis.',
             ogTitle: 'EVB Viewer para trabalho com documentos na web e no desktop',
             ogDescription:
                 'Converta digitalizações brutas e ficheiros DjVu em PDFs pesquisáveis e anotáveis com limpeza, OCR, anotações e exportação offline no macOS, Windows e Linux. Gratuito e com licença MIT.',
@@ -37,6 +39,7 @@ export default {
         hero: {
             lede: 'O EVB Viewer limpa digitalizações brutas e ficheiros DjVu, reconhece o seu texto e guarda PDFs pesquisáveis e anotáveis. Funciona offline no macOS, Windows e Linux, é gratuito e tem licença MIT.',
             title: 'Transforme digitalizações brutas em PDFs pesquisáveis',
+            iosWebApp: 'No iPhone ou iPad, use a aplicação Web.',
             downloadFor: 'Transferir para {platform}',
             downloadForArch: 'Transferir para {platform} ({arch})',
             downloadInstaller: 'Transferir {installerLabel}',
@@ -81,7 +84,14 @@ export default {
                 ariaLabel: 'Obter o EVB Viewer na Chrome Web Store',
             },
             packageSize: '{package} · {size}',
+            android: {
+                verify: 'Instalar e verificar o APK',
+                certificate: 'Certificado de assinatura (SHA-256)',
+                copy: 'Copiar',
+                copied: 'Copiado',
+            },
             platformHint: {
+                android: 'Para telemóveis e tablets ARM64 com Android 10 ou posterior.',
                 macos: 'Para Macs com Apple Silicon (chips da série M).',
                 windows: 'A maioria dos PCs Windows usa Intel/AMD 64-bit; escolha ARM64 para dispositivos Snapdragon ou ARM.',
                 linux: 'Pacotes DEB para Ubuntu, Debian e distribuições derivadas.',
@@ -100,6 +110,7 @@ export default {
                 exe: 'Instalador EXE',
             },
             detail: {
+                androidArm64: 'Android 10 ou posterior · ARM64',
                 linuxDeb: 'Pacote Ubuntu/Debian',
                 macosArm64: 'Para Macs com chips da série M',
                 windowsArm64: 'Para PCs Snapdragon e ARM',
@@ -319,6 +330,9 @@ export default {
             winInstallers: 'Instalador NSIS EXE',
             linux: 'Linux',
             linuxArch: 'x64, arm64',
+            android: 'Android',
+            androidArch: 'arm64, Android 10+',
+            androidInstallers: 'APK assinado, atualizações na aplicação',
             linuxInstallers: 'DEB',
         },
     },
@@ -394,6 +408,15 @@ export default {
             windowsLi1: 'Execute o instalador EXE a partir de Transferências.',
             windowsLi2: 'Se aparecer o SmartScreen, clique em {moreInfo} e depois em {runAnyway}.',
             windowsLi3: 'Conclua a instalação e inicie o EVB Viewer a partir do menu Iniciar ou do atalho no ambiente de trabalho.',
+            androidHeading: 'Instalação no Android',
+            androidSource:
+                'Transfira o APK assinado da página de transferências do EVB Viewer. A aplicação não é distribuída pelo Google Play.',
+            androidVerify:
+                'Use o AppVerifier ou execute {command} e compare a impressão digital SHA-256 do certificado de assinatura com a da página de transferências.',
+            androidInstall:
+                'Permita que o navegador instale aplicações desconhecidas, abra o APK e toque em Instalar. Depois pode revogar a permissão.',
+            androidUpdates: 'Receberá as próximas atualizações na aplicação.',
+            androidOcr: 'Os modelos de OCR são transferidos na primeira utilização de cada idioma.',
             linuxHeading: 'Linux (DEB):',
             linuxLi1: 'Instale com o gestor de pacotes ou faça duplo clique no DEB no centro de software.',
             linuxLi2: 'Opção CLI: {command}.',

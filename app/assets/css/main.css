@@ -1588,6 +1588,19 @@ html {
     }
 }
 
+/* Touch tablets and unfolded displays keep the full reader chrome. Use the
+   same geometry tokens as the toolbar's measured collapse thresholds. */
+@media (pointer: coarse) and (width > 640px) and (height > 500px) {
+    html[data-shell-runtime='browser'] {
+        --app-toolbar-control-size: var(--app-compact-touch-target);
+        --app-control-height-md: var(--app-compact-touch-target);
+        --app-tab-close-size: var(--app-compact-touch-target);
+        --app-action-size-sm: var(--app-compact-touch-target);
+        --app-statusbar-height: var(--app-compact-touch-target);
+        --app-statusbar-action-size: var(--app-compact-touch-target);
+    }
+}
+
 body,
 #__nuxt {
     background-color: var(--app-window-bg, #ffffff);

@@ -12,6 +12,8 @@ import { buildNuxtDevServerEnv } from '@scripts/electron-run/electronRunLaunchCo
 import { findFreePort, killProcessTree } from '@scripts/electron-run/electronRunProcessTree';
 import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
+const apkName = 'EVB-Viewer-0.1.534-android-arm64.apk';
+const apkDigest = 'b'.repeat(64);
 const MOCK_GITHUB_RELEASE = {
     tag_name: 'v0.1.534',
     name: 'EVB Viewer v0.1.534',
@@ -89,6 +91,11 @@ beforeAll(async () => {
     );
     const [key, cert] = await Promise.all([readFile(keyPath), readFile(certPath)]);
     mockGithubServer = createServer({ key, cert }, (req, res) => {
+        if (req.url === '/SHA256SUMS') {
+            res.writeHead(200, { 'content-type': 'text/plain' });
+            res.end(apkDigest + '  ' + apkName + '\n' + apkDigest + '  EVB-Viewer-0.1.534-arm64.dmg\n');
+            return;
+        }
         if (req.url?.startsWith('/repos/evb0110/evb-viewer/releases')) {
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(JSON.stringify([MOCK_GITHUB_RELEASE]));
@@ -100,6 +107,17 @@ beforeAll(async () => {
     mockGithubServer.listen(0, '127.0.0.1');
     await once(mockGithubServer, 'listening');
     const mockGithubPort = (mockGithubServer.address() as AddressInfo).port;
+
+    for (const [index, name] of [apkName, 'SHA256SUMS'].entries()) {
+        MOCK_GITHUB_RELEASE.assets.push({
+            id: index + 5,
+            name,
+            browser_download_url: 'https://127.0.0.1:' + mockGithubPort + '/' + name,
+            size: 100_000,
+            updated_at: '2026-12-01T00:00:00Z',
+            content_type: 'application/octet-stream',
+        });
+    }
 
     const port = await findFreePort();
     origin = `http://127.0.0.1:${port}`;
@@ -249,5 +267,60 @@ it.each(['evb-viewer.vercel.app', 'evb-viewer.com'])('keeps browser entry links 
         } finally {
             await context.close();
         }
+    }
+});
+
+it.each([
+    ['Android', 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36'],
+    ['iOS', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1'],
+    ['ChromeOS', 'Mozilla/5.0 (X11; CrOS x86_64 15662.0.0) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36'],
+])('offers the right installation path on %s', async (platform, userAgent) => {
+    const context = await browser.newContext({ userAgent, viewport: { width: 390, height: 844 }, isMobile: platform !== 'ChromeOS' });
+    try {
+        const page = await context.newPage();
+        await page.goto(origin);
+        const installers = page.locator('#installers');
+        await installers.getByRole('button', { name: 'Android' }).waitFor();
+        if (platform === 'Android') {
+            const download = installers.getByRole('link', { name: 'Download for Android' });
+            expect(await download.getAttribute('href')).toContain(apkName);
+            expect(await download.innerText()).toContain('Download for Android');
+            expect(await download.innerText()).toMatch(/recommended/iu);
+            await installers.getByText('Install and verify the APK').click();
+            await installers.getByText(apkDigest).waitFor();
+            expect(await installers.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+            await installers.getByRole('button', { name: 'Linux' }).click();
+            await installers.locator('a[href$=".deb"]').waitFor();
+            expect(await installers.getByText(apkDigest).count()).toBe(0);
+            await page.goto(origin + '/features');
+            await page.getByText('Signed APK, in-app updates').waitFor();
+            await page.goto(origin + '/docs');
+            await page.getByText('Installing on Android').waitFor();
+        } else if (platform === 'iOS') {
+            expect(await installers.getByRole('link', { name: 'On iPhone or iPad, use the web app.' }).getAttribute('href')).toBe('/app');
+        } else {
+            await installers.getByRole('link', { name: 'Get EVB Viewer from Chrome Web Store' }).waitFor();
+        }
+    } finally {
+        await context.close();
+    }
+});
+
+it('does not advertise Android on prerendered pages for a cohort without an APK', async () => {
+    const context = await browser.newContext();
+    try {
+        const page = await context.newPage();
+        await page.route('**/api/releases/latest', async (route) => {
+            await route.fulfill({ json: { assets: [{ platform: 'linux' }] } });
+        });
+        for (const path of ['/features', '/docs']) {
+            const request = page.waitForResponse('**/api/releases/latest');
+            await page.goto(origin + path);
+            await request;
+            expect(await page.getByText('Signed APK, in-app updates').count()).toBe(0);
+            expect(await page.getByText('Installing on Android').count()).toBe(0);
+        }
+    } finally {
+        await context.close();
     }
 });

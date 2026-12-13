@@ -577,6 +577,19 @@ export default {
         installDesktop: 'Desktop-App installieren',
         dismissInstallDesktop: 'Hinweis zur Installation der Desktop-App ausblenden',
     },
+    androidShell: {
+        engineChannel: 'Dokumentverarbeitung',
+        engineNotification: 'Dokument wird verarbeitet…',
+        installRationale: 'Erlauben Sie EVB Viewer, Updates aus dieser Quelle zu installieren.',
+        updateChannel: 'App-Updates',
+        unsupportedWebview: 'Aktualisieren Sie Android System WebView, um EVB Viewer zu verwenden.',
+        cancel: 'Abbrechen',
+        recoveryCheck: 'Nach signiertem APK-Update suchen',
+        recoveryInstall: 'Update installieren',
+        recoveryFailed: 'Kein kompatibles Update verfügbar. Versuchen Sie es erneut.',
+        recoveryRequired: 'Aktualisieren Sie EVB Viewer, um Ihre Dokumente sicher erneut zu öffnen.',
+        updateApp: 'App aktualisieren',
+    },
     browserExtension: {
         description:
             'PDF- und DjVu-Dateien in EVB Viewer öffnen: lesen, annotieren, Seiten bearbeiten, Texterkennung und Scans bereinigen.',
@@ -1693,6 +1706,13 @@ export default {
         },
     },
     combinePdf: {
+        scanPages: 'Seiten scannen',
+        startCamera: 'Kamera starten',
+        takePhoto: 'Foto aufnehmen',
+        usePhoto: 'Foto verwenden',
+        torch: 'Taschenlampe',
+        cameraUnavailable: 'Kamera nicht verfügbar. Verwenden Sie stattdessen ein Foto.',
+        previewScan: 'Vorschau und Bereinigung',
         title: 'Dateien zu PDF zusammenführen',
         pageEyebrow: 'PDF-Werkzeuge',
         dropTitle: 'Dateien zum Zusammenführen ablegen',

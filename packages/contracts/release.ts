@@ -1,18 +1,19 @@
 import type { LiteralUnion } from 'type-fest';
 import type { TIsoTimestamp } from '@contracts/timestamps';
 
-export const RELEASE_PLATFORMS = ['macos', 'windows', 'linux', 'unknown'] as const;
+export const RELEASE_PLATFORMS = ['macos', 'windows', 'linux', 'android', 'unknown'] as const;
 export const RELEASE_ARCHES = ['arm64', 'x64', 'universal', 'unknown'] as const;
 
 export type TReleasePlatform = (typeof RELEASE_PLATFORMS)[number];
 export type TReleaseArch = (typeof RELEASE_ARCHES)[number];
-export type TReleaseInstallerExtension = LiteralUnion<'deb' | 'dmg' | 'exe', string>;
+export type TReleaseInstallerExtension = LiteralUnion<'apk' | 'deb' | 'dmg' | 'exe', string>;
 
 export interface IReleaseInstaller {
     id: number;
     name: string;
     downloadUrl: string;
     mirrorDownloadUrl?: string;
+    sha256?: string;
     size: number;
     // Release manifests are consumed as an external ISO timestamp wire format.
     updatedAt: TIsoTimestamp;

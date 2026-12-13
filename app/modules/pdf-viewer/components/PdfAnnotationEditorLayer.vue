@@ -167,7 +167,11 @@ import {
 import { markerRectFromPoint } from '@app/modules/pdf-viewer/engine/annotations/pdf-page-point-resolver/markerRectFromPoint';
 import { useAnnotationCreationTools } from '@app/modules/pdf-viewer/annotations/editor/useAnnotationCreationTools';
 import { isReleasedMouseCapture } from '@app/modules/pdf-viewer/annotations/editor/isReleasedMouseCapture';
-import { rectForMovableEntity, useAnnotationPointerGesture } from '@app/modules/pdf-viewer/annotations/editor/useAnnotationPointerGesture';
+import {
+    annotationInkSamples,
+    rectForMovableEntity,
+    useAnnotationPointerGesture,
+} from '@app/modules/pdf-viewer/annotations/editor/useAnnotationPointerGesture';
 import { useAnnotationKeyboardCommands } from '@app/modules/pdf-viewer/annotations/editor/useAnnotationKeyboardCommands';
 import type { IAnnotationMarkerRect, IShapeAnnotation, TAnnotationTool } from '@app/types/annotations';
 import { isShapeTool } from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
@@ -298,11 +302,42 @@ function isSecondTouch(event: PointerEvent) {
     return event.pointerType === 'touch' && !event.isPrimary;
 }
 
+// Pointer cancellation alone does not stop the viewport's separate
+// TouchEvent pinch handler. Block palm contacts only for the active viewer,
+// and only while the pen is down, so normal finger scrolling stays passive.
+const penViewport = computed(() =>
+    pointerGesture.activePointerType.value === 'pen'
+        ? layerRef.value?.closest<HTMLElement>('[data-document-viewer-chassis-viewport]')
+        : null,
+);
+useEventListener(
+    penViewport,
+    'touchstart',
+    (event: TouchEvent) => {
+        event.preventDefault();
+        event.stopPropagation();
+    },
+    { capture: true, passive: false },
+);
+
 // A second finger makes the touch a pinch, which belongs to the document
 // wherever that finger lands, so the edit the first finger began is dropped.
 useEventListener(
     'pointerdown',
     (event: PointerEvent) => {
+        // A resting palm must not start another mark on an adjacent page
+        // or make a second contact cancel the pen as a two-finger pinch.
+        if (pointerGesture.activePointerType.value === 'pen' && event.pointerType === 'touch') {
+            if (event.target instanceof Node && penViewport.value?.contains(event.target)) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+            return;
+        }
+        if (event.pointerType === 'pen' && pointerGesture.activePointerType.value === 'touch') {
+            cancelPointerGesture();
+            return;
+        }
         if (isSecondTouch(event) && (pointerGesture.isActive.value || pointerGesture.isTextSelecting.value)) {
             cancelPointerGesture();
         }
@@ -546,8 +581,10 @@ function setTextBoxRef(annotationId: AnnotationId, element: Element | ComponentP
     textBoxRefs.delete(annotationId);
 }
 
-function pointFromEvent(event: Pick<PointerEvent, 'clientX' | 'clientY'>): IAnnotationEditorPoint | null {
-    const layerRect = layerRef.value?.getBoundingClientRect();
+function pointFromEvent(
+    event: Pick<PointerEvent, 'clientX' | 'clientY'>,
+    layerRect = layerRef.value?.getBoundingClientRect(),
+): IAnnotationEditorPoint | null {
     if (!layerRect || layerRect.width <= 0 || layerRect.height <= 0) {
         return null;
     }
@@ -967,6 +1004,9 @@ function handleSurfacePointerDown(event: PointerEvent) {
     surface.beginPointerInteraction(pageIndex);
     creatingTool.value = tool;
     shapeDrawing = isShapeTool(tool) ? creationTools.beginShape(pageIndex, tool, point) : null;
+    if (tool === 'draw' && event.pointerType === 'pen') {
+        shapeDrawing?.extend(point.x, point.y, event.pressure);
+    }
     shapeDraft.value = shapeDrawing?.shape() ?? null;
     event.preventDefault();
     capturePointer(event);
@@ -986,7 +1026,8 @@ function handlePointerMove(event: PointerEvent) {
     if (!pointerGesture.isActive.value || capturedPointerId !== event.pointerId) {
         return;
     }
-    const point = pointFromEvent(event);
+    const rect = layerRef.value?.getBoundingClientRect();
+    const point = pointFromEvent(event, rect);
     if (!point) {
         return;
     }
@@ -994,7 +1035,16 @@ function handlePointerMove(event: PointerEvent) {
         return;
     }
     if (shapeDrawing) {
-        shapeDrawing.extend(point.x, point.y);
+        if (creatingTool.value === 'draw' && event.pointerType === 'pen') {
+            for (const sample of annotationInkSamples(event)) {
+                const samplePoint = sample === event ? point : pointFromEvent(sample, rect);
+                if (samplePoint) {
+                    shapeDrawing.extend(samplePoint.x, samplePoint.y, sample.pressure);
+                }
+            }
+        } else {
+            shapeDrawing.extend(point.x, point.y);
+        }
         shapeDraftFrame.schedule();
     }
     event.preventDefault();

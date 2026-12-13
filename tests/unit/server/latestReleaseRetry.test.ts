@@ -1,3 +1,4 @@
+import { createApkChecksumLoader } from '@landing/server/utils/apkChecksums';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createReleaseCatalogLoader, fetchReleaseDataWithRetry, getMissingConfiguredReleaseTags } from '@releaseSelection';
 
@@ -80,5 +81,45 @@ describe('release catalog cache', () => {
             catalog: ['v2'],
             stale: true,
         });
+    });
+});
+
+describe('Android release checksums', () => {
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+    });
+
+    it('coalesces requests per release, keeping only exact APK checksum entries', async () => {
+        const load = createApkChecksumLoader();
+        const digest = 'a'.repeat(64);
+        const fetchMock = vi.fn(
+            async () =>
+                new Response([digest + '  test.apk', digest + '  test.exe', digest + '  test.apk.sig', 'short  other.apk'].join('\r\n')),
+        );
+        vi.stubGlobal('fetch', fetchMock);
+        const url = 'https://example.test/v1/SHA256SUMS';
+        const expected = new Map([['test.apk', digest]]);
+        await expect(Promise.all([load('v1', url), load('v1', url)])).resolves.toEqual([expected, expected]);
+        await expect(load('v1', url)).resolves.toEqual(expected);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        await load('v2', 'https://example.test/v2/SHA256SUMS');
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('omits the checksum on timeout and retries after the temporary miss expires', async () => {
+        vi.useFakeTimers();
+        const load = createApkChecksumLoader();
+        const fetchMock = vi
+            .fn()
+            .mockRejectedValueOnce(new DOMException('deadline', 'TimeoutError'))
+            .mockResolvedValueOnce(new Response('c'.repeat(64) + '  app.apk'));
+        vi.stubGlobal('fetch', fetchMock);
+        const url = 'https://example.test/v1/SHA256SUMS';
+        expect((await load('v1', url)).size).toBe(0);
+        expect((await load('v1', url)).size).toBe(0);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(301_000);
+        expect((await load('v1', url)).get('app.apk')).toBe('c'.repeat(64));
     });
 });

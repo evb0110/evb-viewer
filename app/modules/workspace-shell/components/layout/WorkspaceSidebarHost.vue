@@ -70,6 +70,7 @@
 </template>
 
 <script setup lang="ts">
+import { useBackDismissal } from '@app/modules/workspace-shell/composables/androidBackStack';
 import type { CSSProperties } from 'vue';
 import { useResizeObserver, useTimeoutFn } from '@vueuse/core';
 import { useOverlaySidebarDialog } from '@app/modules/workspace-shell/composables/useOverlaySidebarDialog';
@@ -109,6 +110,7 @@ const emit = defineEmits<{
 const workspaceMainRef = useTemplateRef<HTMLElement>('workspaceMainRef');
 const sidebarWrapperRef = useTemplateRef<HTMLElement>('sidebarWrapperRef');
 const isOverlayDialogActive = computed(() => isActive && isOverlay && showSidebar);
+useBackDismissal(isOverlayDialogActive, () => emit('dismiss'));
 const { handleOverlayKeydown } = useOverlaySidebarDialog({
     isDialogActive: isOverlayDialogActive,
     workspaceMainRef,

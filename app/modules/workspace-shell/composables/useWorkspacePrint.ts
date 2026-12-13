@@ -593,6 +593,21 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         pageNumbers?: number[],
         assertBeforeHandoff?: () => Promise<void>,
     ) {
+        if (printablePdf instanceof Blob && !pageNumbers?.length) {
+            const { getBrowserHostPrinter } = await import('@app/platform/browser-api/public');
+            const print = getBrowserHostPrinter();
+            if (print) {
+                await assertBeforeHandoff?.();
+                if (printRunOwner) {
+                    assertPrintRunCurrent(printRunOwner);
+                }
+                throwIfPrintAborted(signal);
+                closePrintDialogForSystemDialog();
+                await print(printablePdf, printTitle, signal);
+                markPrintHandedOff(printRunOwner);
+                return;
+            }
+        }
         await printRenderedContentInHiddenFrame(
             async (targetDocument, renderSignal) => {
                 const { renderPdfPagesForBrowserPrint } = await import('@app/utils/pdfPrint');

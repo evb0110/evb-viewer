@@ -130,6 +130,8 @@ jobs:
       - name: Check latest public release and updater mirror
         env:
           GH_TOKEN: ${{ github.token }}
+          EVB_ANDROID_TRUSTED_OTA_KEYS: ${{ vars.EVB_ANDROID_TRUSTED_OTA_KEYS }}
+          EVB_ANDROID_SIGNING_CERT_SHA256: ${{ vars.EVB_ANDROID_SIGNING_CERT_SHA256 }}
         run: node --import tsx scripts/release/verifyReleaseMirror.mjs --latest
 
   nightly_scan_cleanup_heavy:

@@ -1,29 +1,48 @@
 import type { IReleaseInstaller, IUserAgentProfile, TReleaseArch, TReleasePlatform } from '@contracts/release';
 import { groupBy, orderBy, uniq } from 'es-toolkit/array';
 
-// The shipped installers: macOS DMG, Windows NSIS EXE and Linux DEB. Older
+// The shipped installers: macOS DMG, Windows NSIS EXE, Linux DEB and Android APK. Older
 // releases also carry AppImage, Intel ZIP and Windows 7 legacy assets, which
 // the download page no longer offers.
-const INSTALLER_EXTENSIONS = new Set(['deb', 'dmg', 'exe']);
+const INSTALLER_EXTENSIONS = new Set(['apk', 'deb', 'dmg', 'exe']);
 
 const NON_INSTALLER_SUFFIXES = ['.blockmap', '.sha256', '.sha512', '.sig', '.txt', '.xml', '.yml', '.yaml'];
 
-const UNSUPPORTED_BROWSER_PLATFORM_PATTERN = /(^|[^a-z0-9])(android|chrome\s*os|cros|ios|ipados|ipad|iphone|ipod|mobile)([^a-z0-9]|$)/i;
+const ANDROID_PATTERN = /\bandroid\b/iu;
+const CHROME_OS_PATTERN = /\b(chrome\s*os|cros)\b/iu;
+const IOS_PATTERN = /\b(ios|ipados|ipad|iphone|ipod)\b/iu;
+const MOBILE_PATTERN = /\bmobile\b/iu;
 
-export function isUnsupportedBrowserPlatform(value: string) {
-    return UNSUPPORTED_BROWSER_PLATFORM_PATTERN.test(value);
+export function detectBrowserOnlyPlatform(value: string): 'ios' | 'chromeos' | null {
+    if (ANDROID_PATTERN.test(value)) {
+        return null;
+    }
+    if (CHROME_OS_PATTERN.test(value)) {
+        return 'chromeos';
+    }
+    // iPadOS in desktop mode still advertises Mobile alongside Macintosh.
+    if (IOS_PATTERN.test(value) || (MOBILE_PATTERN.test(value) && /macintosh/iu.test(value))) {
+        return 'ios';
+    }
+    return null;
 }
 
-export const INSTALLER_PLATFORM_ORDER = ['macos', 'windows', 'linux', 'unknown'] as const satisfies readonly TReleasePlatform[];
+export function isUnsupportedBrowserPlatform(value: string) {
+    return detectBrowserOnlyPlatform(value) !== null || (!ANDROID_PATTERN.test(value) && MOBILE_PATTERN.test(value));
+}
+
+export const INSTALLER_PLATFORM_ORDER = ['macos', 'windows', 'linux', 'android', 'unknown'] as const satisfies readonly TReleasePlatform[];
 
 const PREFERRED_EXTENSION_ORDER: Record<TReleasePlatform, string[]> = {
     macos: ['dmg'],
     windows: ['exe'],
     linux: ['deb'],
+    android: ['apk'],
     unknown: ['dmg', 'exe', 'deb'],
 };
 
 const EXTENSION_LABEL: Record<string, string> = {
+    apk: 'APK',
     deb: 'DEB',
     dmg: 'DMG',
     exe: 'EXE',
@@ -69,6 +88,10 @@ export function detectPlatform(assetName: string): TReleasePlatform {
     const lowerName = assetName.toLowerCase();
     const extension = getAssetExtension(assetName);
 
+    if (extension === 'apk' || lowerName.includes('android')) {
+        return 'android';
+    }
+
     if (lowerName.includes('darwin') || lowerName.includes('mac') || extension === 'dmg') {
         return 'macos';
     }
@@ -104,6 +127,10 @@ export function detectArchitecture(assetName: string): TReleaseArch {
 
 export function parsePlatformHint(hint: string | null | undefined): TReleasePlatform {
     const normalizedHint = (hint ?? '').toLowerCase();
+
+    if (ANDROID_PATTERN.test(normalizedHint)) {
+        return 'android';
+    }
 
     if (isUnsupportedBrowserPlatform(normalizedHint)) {
         return 'unknown';
@@ -149,12 +176,20 @@ export function parseUserAgent(userAgent: string, platformHint = ''): IUserAgent
     }
 
     let platform: TReleasePlatform = 'unknown';
-    if (/(macintosh|mac os x|darwin)/.test(normalized)) {
+    if (ANDROID_PATTERN.test(normalized)) {
+        platform = 'android';
+    } else if (/(macintosh|mac os x|darwin)/.test(normalized)) {
         platform = 'macos';
     } else if (/(windows|win32|win64)/.test(normalized)) {
         platform = 'windows';
     } else if (/(linux|x11)/.test(normalized)) {
         platform = 'linux';
+    }
+
+    // Chrome's desktop-site UA on Android can claim Linux x86_64. In that
+    // mode only a real architecture client hint identifies the processor.
+    if (platform === 'android' && !ANDROID_PATTERN.test(userAgent) && /(linux|x11)/u.test(normalized)) {
+        return { platform, arch: 'unknown' };
     }
 
     let arch: TReleaseArch = 'unknown';
@@ -178,7 +213,7 @@ export function buildClientProfile(
     hintedPlatform: TReleasePlatform = 'unknown',
     hintedArch: TReleaseArch = 'unknown',
 ): IUserAgentProfile {
-    const userAgentProfile = parseUserAgent(userAgent);
+    const userAgentProfile = parseUserAgent(userAgent, hintedPlatform);
     const hasUnsupportedBrowserPlatform = userAgentProfile.platform === 'unknown' && isUnsupportedBrowserPlatform(userAgent);
 
     return {
@@ -200,7 +235,8 @@ export function recommendInstaller(assets: IReleaseInstaller[], profile: IUserAg
 
     const preferredScopedAssets = platformScopedAssets.filter((asset) => extensionPreference.includes(asset.extension));
     const extensionScopedAssets = preferredScopedAssets.length ? preferredScopedAssets : platformScopedAssets;
-    const architectureFiltered = extensionScopedAssets.filter((asset) => isCompatibleArchitecture(asset.arch, profile.arch));
+    const arch = profile.platform === 'android' && profile.arch === 'unknown' ? 'arm64' : profile.arch;
+    const architectureFiltered = extensionScopedAssets.filter((asset) => isCompatibleArchitecture(asset.arch, arch));
     if (!architectureFiltered.length) {
         // A wrong native binary is worse than no automatic recommendation.
         // Unknown variants remain visible for deliberate manual selection.
@@ -211,7 +247,7 @@ export function recommendInstaller(assets: IReleaseInstaller[], profile: IUserAg
     const sorted = orderBy(
         candidateAssets,
         [
-            (asset) => architectureRank(asset.arch, profile.arch),
+            (asset) => architectureRank(asset.arch, arch),
             (asset) => extensionRank(asset.extension, extensionPreference),
             (asset) => knownPlatformRank(asset.platform),
             (asset) => asset.name,
@@ -299,6 +335,10 @@ export function formatPlatform(platform: TReleasePlatform) {
 
     if (platform === 'linux') {
         return 'Linux';
+    }
+
+    if (platform === 'android') {
+        return 'Android';
     }
 
     return 'Unknown OS';

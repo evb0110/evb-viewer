@@ -10,6 +10,8 @@ import { handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWa
 import { isStorageQuotaError } from '@app/utils/storageQuotaError';
 import type { IOcrTextLayerAppendRequest, IPdfAppendRequest } from '@app/platform/browser/pdfPageEngine';
 
+declare const __EVB_ALLOW_OPFS_SWAP_PROBE__: boolean;
+
 type TSyncOrAsync<T> = T | Promise<T>;
 type TOpfsFileOperations = {
     [K in keyof IStoreFile]: (id: number, ...args: Parameters<IStoreFile[K]>) => TSyncOrAsync<Awaited<ReturnType<IStoreFile[K]>>>;
@@ -155,12 +157,54 @@ async function* blobChunks(blob: Blob) {
     }
 }
 
-// Temporary file, flush, close, then the two-argument move, the one form that is atomic in every engine.
+// Some WebViews support synchronous OPFS files but reject both move overloads.
+// Probe *once*, on disposable data: never retry a real failed manifest write
+// via another method. createWritable uses an OPFS swap file until close.
+let useWritableSwap = false;
+
+async function writeSwap(dir: FileSystemDirectoryHandle, name: string, bytes: Uint8Array) {
+    const file = await dir.getFileHandle(name, { create: true });
+    const stream = await file.createWritable();
+    try {
+        await stream.write(bytes.slice());
+        await stream.close();
+    } catch (error) {
+        await stream.abort().catch(() => undefined);
+        throw error;
+    }
+}
+
+async function probeSwap(dir: FileSystemDirectoryHandle) {
+    const name = 'swap.bin';
+    await writeSwap(dir, name, new Uint8Array([1, 2]));
+    await writeSwap(dir, name, new Uint8Array([3]));
+    const file = await dir.getFileHandle(name);
+    const stream = await file.createWritable();
+    try {
+        await stream.write(new Uint8Array([4]));
+    } finally {
+        await stream.abort();
+    }
+    const bytes = new Uint8Array(await (await file.getFile()).arrayBuffer());
+    if (bytes.length !== 1 || bytes[0] !== 3) {
+        throw new Error('OPFS atomic replacement unavailable');
+    }
+}
+
+// Temporary file, flush, close, then the two-argument move on engines supporting it.
 async function writeAtomic(path: string, bytes: Uint8Array) {
     const { dirs, name } = split(path);
     const dir = await directory(dirs, true);
+    if (useWritableSwap) {
+        return writeSwap(dir, name, bytes);
+    }
+    return writeByMove(dir, name, bytes, false);
+}
+
+async function writeByMove(dir: FileSystemDirectoryHandle, name: string, bytes: Uint8Array, probe: boolean) {
     const tempName = `${name}.${crypto.randomUUID()}.tmp`;
     const temp = await dir.getFileHandle(tempName, { create: true });
+    let moving = false;
     try {
         const handle = await temp.createSyncAccessHandle();
         try {
@@ -170,9 +214,24 @@ async function writeAtomic(path: string, bytes: Uint8Array) {
         } finally {
             handle.close();
         }
+        moving = true;
         await (temp as FileSystemFileHandle & { move(dir: FileSystemDirectoryHandle, name: string): Promise<void> }).move(dir, name);
     } catch (error) {
         await dir.removeEntry(tempName).catch(() => undefined);
+        // WebView 124 denies rename even after a successful sync write. Neither
+        // startup storage denial nor an actual manifest failure is recoverable here.
+        if (
+            typeof __EVB_ALLOW_OPFS_SWAP_PROBE__ !== 'undefined' &&
+            __EVB_ALLOW_OPFS_SWAP_PROBE__ &&
+            probe &&
+            moving &&
+            error instanceof DOMException &&
+            error.name === 'NotAllowedError'
+        ) {
+            await probeSwap(dir);
+            useWritableSwap = true;
+            return;
+        }
         throw error;
     }
 }
@@ -219,6 +278,11 @@ async function finishCombineScratch(path: string, output?: string, waitForReleas
         handle.close();
         if (output === undefined) {
             await dir.removeEntry(name);
+        } else if (useWritableSwap) {
+            // A scratch output is a fresh, unpublished revision. Stream it
+            // into its new file before retiring the worker's original.
+            await writeNew(output, storeChunks(path));
+            await dir.removeEntry(name).catch(() => undefined);
         } else {
             const target = split(output);
             await (file as FileSystemFileHandle & { move(dir: FileSystemDirectoryHandle, name: string): Promise<void> }).move(
@@ -251,12 +315,10 @@ const operations = {
     async probe(): Promise<boolean> {
         const path = `probe-${crypto.randomUUID()}`;
         try {
-            await writeAtomic(`${path}/probe.bin`, new Uint8Array([1]));
-        } catch (error) {
+            await writeByMove(await directory([path], true), 'probe.bin', new Uint8Array([1]), true);
+        } finally {
             await remove(path).catch(() => undefined);
-            throw error;
         }
-        await remove(path);
         return true;
     },
     async list(dir: string) {

@@ -30,6 +30,8 @@ export default {
     home: {
         seo: {
             title: 'Aplicativo web EVB Viewer e downloads desktop',
+            androidDescription:
+                'Use o EVB Viewer na web ou baixe-o para Android, macOS, Windows ou Linux. Abra digitalizações, execute o OCR e salve PDFs pesquisáveis.',
             ogTitle: 'EVB Viewer para trabalho com documentos web e desktop',
             ogDescription:
                 'Transforme digitalizações brutas e arquivos DjVu em PDFs pesquisáveis e anotáveis com limpeza, OCR, anotações e exportação offline no macOS, Windows e Linux. Gratuito e com licença MIT.',
@@ -37,6 +39,7 @@ export default {
         hero: {
             lede: 'O EVB Viewer limpa digitalizações brutas e arquivos DjVu, reconhece o texto e salva PDFs pesquisáveis e com anotações. Funciona offline no macOS, Windows e Linux, é gratuito e tem licença MIT.',
             title: 'Transforme digitalizações brutas em PDFs pesquisáveis',
+            iosWebApp: 'No iPhone ou iPad, use o aplicativo web.',
             downloadFor: 'Baixar para {platform}',
             downloadForArch: 'Baixar para {platform} ({arch})',
             downloadInstaller: 'Baixar {installerLabel}',
@@ -81,7 +84,14 @@ export default {
                 ariaLabel: 'Baixar o EVB Viewer pela Chrome Web Store',
             },
             packageSize: '{package} · {size}',
+            android: {
+                verify: 'Instalar e verificar o APK',
+                certificate: 'Certificado de assinatura (SHA-256)',
+                copy: 'Copiar',
+                copied: 'Copiado',
+            },
             platformHint: {
+                android: 'Para celulares e tablets ARM64 com Android 10 ou superior.',
                 macos: 'Para Macs com Apple Silicon (chips da série M).',
                 windows: 'A maioria dos PCs Windows usa Intel/AMD 64-bit; escolha ARM64 para dispositivos Snapdragon ou ARM.',
                 linux: 'Pacotes DEB para Ubuntu, Debian e distribuições derivadas.',
@@ -100,6 +110,7 @@ export default {
                 exe: 'Instalador EXE',
             },
             detail: {
+                androidArm64: 'Android 10 ou superior · ARM64',
                 linuxDeb: 'Pacote Ubuntu/Debian',
                 macosArm64: 'Para Macs com chip M',
                 windowsArm64: 'Para PCs Snapdragon e ARM',
@@ -318,6 +329,9 @@ export default {
             winInstallers: 'NSIS setup EXE',
             linux: 'Linux',
             linuxArch: 'x64, arm64',
+            android: 'Android',
+            androidArch: 'arm64, Android 10+',
+            androidInstallers: 'APK assinado, atualizações no aplicativo',
             linuxInstallers: 'DEB',
         },
     },
@@ -393,6 +407,14 @@ export default {
             windowsLi1: 'Execute o instalador EXE da pasta Downloads.',
             windowsLi2: 'Se o SmartScreen aparecer, clique em {moreInfo}, depois em {runAnyway}.',
             windowsLi3: 'Conclua a instalação e inicie o EVB Viewer pelo Menu Iniciar ou atalho da área de trabalho.',
+            androidHeading: 'Instalação no Android',
+            androidSource: 'Baixe o APK assinado na página de downloads do EVB Viewer. O aplicativo não é distribuído pelo Google Play.',
+            androidVerify:
+                'Use o AppVerifier ou execute {command} e compare a impressão digital SHA-256 do certificado de assinatura com a da página de downloads.',
+            androidInstall:
+                'Permita que o navegador instale apps desconhecidos, abra o APK e toque em Instalar. Em seguida, você pode revogar a permissão.',
+            androidUpdates: 'Você receberá as próximas atualizações no aplicativo.',
+            androidOcr: 'Os modelos de OCR são baixados na primeira vez que você usa cada idioma.',
             linuxHeading: 'Linux (DEB):',
             linuxLi1: 'Instale com seu gerenciador de pacotes ou clique duas vezes no DEB na central de software.',
             linuxLi2: 'Opção de linha de comando: {command}.',
