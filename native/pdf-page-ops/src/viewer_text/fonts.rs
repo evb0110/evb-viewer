@@ -8,6 +8,9 @@ use std::sync::OnceLock;
 
 use lopdf::{dictionary, Dictionary, Document, Encoding, Object, ObjectId};
 
+use super::builtin_encoding::{
+    load_embedded_ps_builtin_encoding, resolve_builtin_to_base_or_map, MAX_TOTAL_FONT_PROGRAM_BYTES,
+};
 use super::cjk_cmap::{
     is_predefined_cjk_encoding_name, is_standard_latin_cid_override_name,
     parse_cid_system_info_collection, AdobeCjkCollection,
@@ -59,7 +62,7 @@ const SYMBOL_SET_UNICODE: [u16; 256] = [
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BaseSimpleEncoding {
+pub(super) enum BaseSimpleEncoding {
     WinAnsi,
     MacRoman,
     Standard,
@@ -169,6 +172,7 @@ fn resolve_glyph_name_for_code(
     base: Option<BaseSimpleEncoding>,
     type3: bool,
     hex_c: bool,
+    is_symbol_name: bool,
 ) -> Option<String> {
     let explicit = base.filter(|b| {
         matches!(
@@ -192,6 +196,21 @@ fn resolve_glyph_name_for_code(
             }
         }
         return Some(text);
+    }
+    if is_symbol_name {
+        if let Some((b'c' | b'C', digits)) = name.split_first() {
+            if (1..=3).contains(&digits.len()) && digits.iter().all(u8::is_ascii_digit) {
+                if let Some(sym_code) = std::str::from_utf8(digits)
+                    .ok()
+                    .and_then(|s| s.parse::<u16>().ok())
+                    .and_then(|n| u8::try_from(n).ok())
+                {
+                    if let Some(ch) = BaseSimpleEncoding::Symbol.decode_byte(sym_code) {
+                        return Some(ch.to_string());
+                    }
+                }
+            }
+        }
     }
     if type3 || code == 0 {
         return None;
@@ -264,6 +283,101 @@ fn lookup_pdfjs_glyph_override(name: &str) -> Option<char> {
         "slashbig" | "slashBig" | "slashbigg" | "slashBigg" => '\u{002F}',
         "logicalanddisplay" | "logicalandtext" => '\u{2227}',
         "logicalordisplay" | "logicalortext" => '\u{2228}',
+        // TeX / Computer Modern / AMS / Euler math glyph names (CMMI, CMSY, CMEX, MSAM, MSBM, EUEX)
+        "parenleftbig" | "parenleftBig" | "parenleftbigg" | "parenleftBigg" | "parenlefttp"
+        | "parenleftbt" => '(',
+        "parenrightbig" | "parenrightBig" | "parenrightbigg" | "parenrightBigg"
+        | "parenrighttp" | "parenrightbt" => ')',
+        "bracketleftbig" | "bracketleftBig" | "bracketleftbigg" | "bracketleftBigg"
+        | "bracketlefttp" | "bracketleftbt" | "bracketleftex" => '[',
+        "bracketrightbig" | "bracketrightBig" | "bracketrightbigg" | "bracketrightBigg"
+        | "bracketrighttp" | "bracketrightbt" | "bracketrightex" => ']',
+        "braceleftbig" | "braceleftBig" | "braceleftbigg" | "braceleftBigg" | "bracelefttp"
+        | "braceleftbt" => '{',
+        "bracerightbig" | "bracerightBig" | "bracerightbigg" | "bracerightBigg"
+        | "bracerighttp" | "bracerightbt" => '}',
+        "floorleftbig" | "floorleftBig" | "floorleftbigg" | "floorleftBigg" => '\u{230A}',
+        "floorrightbig" | "floorrightBig" | "floorrightbigg" | "floorrightBigg" => '\u{230B}',
+        "ceilingleftbig" | "ceilingleftBig" | "ceilingleftbigg" | "ceilingleftBigg" => '\u{2308}',
+        "ceilingrightbig" | "ceilingrightBig" | "ceilingrightbigg" | "ceilingrightBigg" => {
+            '\u{2309}'
+        }
+        "radicalbig" | "radicalBig" | "radicalbigg" | "radicalBigg" | "radicalbt" => '\u{221A}',
+        "summationdisplay" | "summationtext" => '\u{2211}',
+        "productdisplay" | "producttext" => '\u{220F}',
+        "coproductdisplay" | "coproducttext" => '\u{2210}',
+        "integraldisplay" | "integraltext" => '\u{222B}',
+        "contintegraldisplay" | "contintegraltext" => '\u{222E}',
+        "uniondisplay" | "uniontext" => '\u{22C3}',
+        "intersectiondisplay" | "intersectiontext" => '\u{22C2}',
+        "unionmultidisplay" | "unionmultitext" => '\u{2A04}',
+        "unionsqdisplay" | "unionsqtext" => '\u{2A06}',
+        "circledotdisplay" | "circledottext" => '\u{2299}',
+        "circleplusdisplay" | "circleplustext" => '\u{2295}',
+        "circlemultiplydisplay" | "circlemultiplytext" => '\u{2297}',
+        "lessorequalslant" => '\u{2A7D}',
+        "greaterorequalslant" => '\u{2A7E}',
+        "lessmuch" => '\u{226A}',
+        "greatermuch" => '\u{226B}',
+        "propersubset" => '\u{2282}',
+        "propersuperset" => '\u{2283}',
+        "reflexsubset" => '\u{2286}',
+        "reflexsuperset" => '\u{2287}',
+        "owner" => '\u{220B}',
+        "negationslash" => '\u{0338}',
+        "vector" => '\u{20D7}',
+        "precedes" => '\u{227A}',
+        "follows" => '\u{227B}',
+        "precedesequal" => '\u{227C}',
+        "followsequal" => '\u{227D}',
+        "similarequal" => '\u{2243}',
+        "turnstileleft" => '\u{22A2}',
+        "turnstileright" => '\u{22A3}',
+        "latticetop" => '\u{22A4}',
+        "circledot" => '\u{2299}',
+        "circleminus" => '\u{2296}',
+        "circledivide" => '\u{2298}',
+        "diamondmath" => '\u{22C4}',
+        "hatwide" | "hatwider" => '\u{0302}',
+        "wreathproduct" => '\u{2240}',
+        "star" => '\u{22C6}',
+        "unionmulti" => '\u{228E}',
+        "unionsq" => '\u{2294}',
+        "intersectionsq" => '\u{2293}',
+        "openbullet" => '\u{25E6}',
+        "mapsto" => '\u{21A6}',
+        "arrownortheast" => '\u{2197}',
+        "arrowsoutheast" => '\u{2198}',
+        "arrownorthwest" => '\u{2196}',
+        "arrowsouthwest" => '\u{2199}',
+        "harpoonleftup" => '\u{21BC}',
+        "harpoonleftdown" => '\u{21BD}',
+        "harpoonrightup" => '\u{21C0}',
+        "harpoonrightdown" => '\u{21C1}',
+        "epsilon1" => '\u{03F5}',
+        "rho1" => '\u{03F1}',
+        "kappa1" => '\u{03F0}',
+        "lessorequal" => '\u{2264}',
+        "greaterorequal" => '\u{2265}',
+        "notless" => '\u{226E}',
+        "notgreater" => '\u{226F}',
+        "notlessorequal" => '\u{2270}',
+        "notgreaterorequal" => '\u{2271}',
+        "notelement" => '\u{2209}',
+        "notpropersubset" => '\u{2284}',
+        "notpropersuperset" => '\u{2285}',
+        "notreflexsubset" => '\u{2288}',
+        "notreflexsuperset" => '\u{2289}',
+        "because" => '\u{2235}',
+        "measuredangle" => '\u{2221}',
+        "sphericalangle" => '\u{2222}',
+        "checkmark" => '\u{2713}',
+        "square" => '\u{25A1}',
+        "blacksquare" => '\u{25A0}',
+        "dotplus" => '\u{2214}',
+        "ltimes" => '\u{22C9}',
+        "rtimes" => '\u{22CA}',
+        "setminus" => '\u{2216}',
         _ => return None,
     })
 }
@@ -549,6 +663,19 @@ impl ResolvedFont {
         }
     }
 
+    /// Converts a raw glyph advance into 1/1000-em units suitable for
+    /// `PdfTextStyle.charWidths`.
+    pub(super) fn em_advance(&self, advance: f64) -> Option<u16> {
+        let em = match &self.metrics {
+            ResolvedFontMetrics::Standard(_) | ResolvedFontMetrics::Type0CMap(_) => advance,
+            ResolvedFontMetrics::Type3(metrics) => advance * metrics.font_matrix_x * 1000.0,
+        };
+        if !em.is_finite() || em < 0.0 {
+            return None;
+        }
+        Some(em.round().clamp(0.0, 10_000.0) as u16)
+    }
+
     pub(super) fn text_height_scale(&self, font_size: f64) -> Result<f64, Decline> {
         match &self.metrics {
             ResolvedFontMetrics::Standard(_) | ResolvedFontMetrics::Type0CMap(_) => Ok(font_size),
@@ -665,6 +792,7 @@ pub(super) struct FontCache {
     by_id: HashMap<ObjectId, Rc<ResolvedFont>>,
     inline_count: usize,
     remaining_cmap_bytes: usize,
+    remaining_font_program_bytes: usize,
     allow_unmapped_fonts: bool,
 }
 
@@ -674,6 +802,7 @@ impl FontCache {
             by_id: HashMap::new(),
             inline_count: 0,
             remaining_cmap_bytes: max_total_cmap_bytes,
+            remaining_font_program_bytes: MAX_TOTAL_FONT_PROGRAM_BYTES,
             allow_unmapped_fonts,
         }
     }
@@ -698,8 +827,13 @@ impl FontCache {
                 format!("f_inline_{}", self.inline_count)
             }
         };
-        let resolved =
-            resolve_font_uncached(pdf, font_obj, style_name, &mut self.remaining_cmap_bytes)?;
+        let resolved = resolve_font_uncached(
+            pdf,
+            font_obj,
+            style_name,
+            &mut self.remaining_cmap_bytes,
+            &mut self.remaining_font_program_bytes,
+        )?;
         if !self.allow_unmapped_fonts && matches!(resolved.unicode, FontUnicode::ActualTextOnly) {
             return Err(Decline::UnsupportedEncoding);
         }
@@ -727,8 +861,10 @@ fn is_symbol_font_name(base_font: &[u8]) -> bool {
     };
     name.eq_ignore_ascii_case("Symbol")
         || name.eq_ignore_ascii_case("SymbolMT")
+        || name.eq_ignore_ascii_case("EuclidSymbol")
         || name.starts_with("Symbol,")
         || name.starts_with("Symbol-")
+        || name.starts_with("EuclidSymbol-")
 }
 
 /// Non-Latin symbolic font names (without `/ToUnicode`) whose character codes
@@ -750,6 +886,7 @@ fn resolve_font_uncached<S: ByteSource>(
     font_obj: &Object,
     style_name: String,
     remaining_cmap_bytes: &mut usize,
+    remaining_font_program_bytes: &mut usize,
 ) -> Result<Rc<ResolvedFont>, Decline> {
     let document = &pdf.document;
     let (_, font_dict) = resolve_dict(document, font_obj).ok_or(Decline::UnsupportedFont)?;
@@ -890,12 +1027,13 @@ fn resolve_font_uncached<S: ByteSource>(
                 .and_then(|v| resolve_dict(document, v))
                 .map(|(_, d)| d);
             let encoding = parse_simple_encoding(
-                document,
+                pdf,
                 font_dict,
                 descriptor,
                 base_font,
                 subtype,
                 to_unicode.as_ref(),
+                remaining_font_program_bytes,
             )?;
             let style = infer_font_style(document, descriptor, base_font, false);
             Ok(Rc::new(ResolvedFont {
@@ -1055,13 +1193,15 @@ fn resolve_type3_font<S: ByteSource>(
 
     let to_unicode =
         load_to_unicode(pdf, font_dict, 1, remaining_cmap_bytes)?.filter(|cmap| !cmap.is_empty());
+    let mut unused_font_bytes = 0usize;
     let encoding = parse_simple_encoding(
-        document,
+        pdf,
         font_dict,
         descriptor,
         b"",
         b"Type3",
         to_unicode.as_ref(),
+        &mut unused_font_bytes,
     )?;
     let font_name = descriptor
         .and_then(|d| d.get(b"FontName").ok())
@@ -1190,14 +1330,16 @@ fn partial_to_unicode_allows_printable_ascii(cmap: &ToUnicodeCMap, is_embedded: 
     !is_embedded || has_ascii_match
 }
 
-fn parse_simple_encoding(
-    document: &Document,
+fn parse_simple_encoding<S: ByteSource>(
+    pdf: &SourcePdf<S>,
     font_dict: &Dictionary,
     descriptor: Option<&Dictionary>,
     base_font: &[u8],
     subtype: &[u8],
     to_unicode: Option<&ToUnicodeCMap>,
+    remaining_font_program_bytes: &mut usize,
 ) -> Result<SimpleCodeTable, Decline> {
+    let document = &pdf.document;
     let has_to_unicode = to_unicode.is_some();
     let explicit_flags = descriptor
         .and_then(|d| d.get(b"Flags").ok())
@@ -1239,7 +1381,7 @@ fn parse_simple_encoding(
         Err(_) => None,
     };
 
-    let absent_encoding_fallback = || -> Result<SimpleCodeTable, Decline> {
+    let mut absent_encoding_fallback = || -> Result<SimpleCodeTable, Decline> {
         if let Some(cmap) = to_unicode {
             if !is_symbolic
                 && !is_symbol_font
@@ -1250,6 +1392,32 @@ fn parse_simple_encoding(
                 Ok(SimpleCodeTable::None)
             }
         } else if is_embedded {
+            if subtype == b"Type1" && has_type1_program {
+                if let Some(desc) = descriptor {
+                    if let Some(builtin) =
+                        load_embedded_ps_builtin_encoding(pdf, desc, remaining_font_program_bytes)?
+                    {
+                        let (base, differences) =
+                            resolve_builtin_to_base_or_map(builtin, |glyph_name, code| {
+                                resolve_glyph_name_for_code(
+                                    glyph_name,
+                                    code,
+                                    None,
+                                    false,
+                                    false,
+                                    is_symbol_name,
+                                )
+                            });
+                        if differences.is_empty() {
+                            if let Some(base) = base {
+                                return Ok(SimpleCodeTable::Base(base));
+                            }
+                        } else {
+                            return Ok(SimpleCodeTable::Custom { base, differences });
+                        }
+                    }
+                }
+            }
             Ok(SimpleCodeTable::None)
         } else if let Some(base) =
             unambiguous_default_encoding(subtype, is_symbolic, is_nonsymbolic, is_symbol_font)
@@ -1335,18 +1503,10 @@ fn parse_simple_encoding(
                 return absent_encoding_fallback();
             }
 
-            let (base, explicit_base_for_identity) = match explicit_base {
-                ExplicitBase::Known(b) => (Some(b), Some(b)),
-                ExplicitBase::Unknown => (None, None),
+            let (mut base, explicit_base_for_identity, builtin_differences) = match explicit_base {
+                ExplicitBase::Known(b) => (Some(b), Some(b), HashMap::new()),
+                ExplicitBase::Unknown => (None, None, HashMap::new()),
                 ExplicitBase::Absent => {
-                    // With non-empty /Differences (PDF.js `hasEncoding == true`):
-                    // - unembedded fonts have no built-in program encoding;
-                    // - with partial /ToUnicode, PDF.js skips `adjustType1ToUnicode`
-                    //   and `adjustTrueTypeToUnicode` and amends from defaultEncoding;
-                    // - embedded TrueType (`/FontFile2`) has no Type1 builtInEncoding
-                    //   and PDF.js skips `adjustTrueTypeToUnicode` when `hasEncoding`.
-                    // Embedded Type1/CFF without /ToUnicode stays `None` because
-                    // `adjustType1ToUnicode` applies the program's builtInEncoding.
                     let allow_implicit_base = !is_embedded
                         || has_to_unicode
                         || (subtype == b"TrueType" && !has_type1_program);
@@ -1360,7 +1520,38 @@ fn parse_simple_encoding(
                             )
                         })
                         .flatten();
-                    (implicit, None)
+                    if implicit.is_none()
+                        && !has_to_unicode
+                        && subtype == b"Type1"
+                        && has_type1_program
+                    {
+                        if let Some(desc) = descriptor {
+                            if let Some(builtin) = load_embedded_ps_builtin_encoding(
+                                pdf,
+                                desc,
+                                remaining_font_program_bytes,
+                            )? {
+                                let (builtin_base, builtin_map) =
+                                    resolve_builtin_to_base_or_map(builtin, |glyph_name, code| {
+                                        resolve_glyph_name_for_code(
+                                            glyph_name,
+                                            code,
+                                            None,
+                                            false,
+                                            false,
+                                            is_symbol_name,
+                                        )
+                                    });
+                                (builtin_base, None, builtin_map)
+                            } else {
+                                (None, None, HashMap::new())
+                            }
+                        } else {
+                            (None, None, HashMap::new())
+                        }
+                    } else {
+                        (implicit, None, HashMap::new())
+                    }
                 }
             };
 
@@ -1404,23 +1595,29 @@ fn parse_simple_encoding(
                     && tail.iter().all(u8::is_ascii_hexdigit)
                     && tail.iter().any(u8::is_ascii_alphabetic))
             });
-            let differences = names
-                .into_iter()
+            let mut differences = builtin_differences;
+            for (code, name) in names {
                 // In a Type 3 font .notdef masks the base mapping.
-                .filter(|(_, name)| type3 || *name != b".notdef")
-                .map(|(code, name)| {
-                    (
+                if !type3 && name == b".notdef" {
+                    continue;
+                }
+                differences.insert(
+                    code,
+                    resolve_glyph_name_for_code(
+                        name,
                         code,
-                        resolve_glyph_name_for_code(
-                            name,
-                            code,
-                            explicit_base_for_identity,
-                            type3,
-                            hex_c,
-                        ),
-                    )
-                })
-                .collect();
+                        explicit_base_for_identity,
+                        type3,
+                        hex_c,
+                        is_symbol_name,
+                    ),
+                );
+            }
+            if differences.is_empty() {
+                if let Some(b) = base.take() {
+                    return Ok(SimpleCodeTable::Base(b));
+                }
+            }
             Ok(SimpleCodeTable::Custom { base, differences })
         }
         Some(_) => Err(Decline::UnsupportedEncoding),
@@ -1506,5 +1703,6 @@ fn infer_font_style(
         ascent: Some(ascent.unwrap_or(default_ascent)),
         descent: Some(descent.unwrap_or(default_descent)),
         vertical,
+        char_widths: std::collections::BTreeMap::new(),
     }
 }

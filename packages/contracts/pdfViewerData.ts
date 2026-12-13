@@ -41,6 +41,7 @@ export const PDF_VIEWER_QUERY_SCHEMA = v.variant('kind', [
             textBox: v.optional(v.picklist(['view', 'media'])),
             applyActualText: v.optional(v.boolean()),
             includeAnnotationText: v.optional(v.boolean()),
+            includeCharMetrics: v.optional(v.boolean()),
         }),
     }),
 ]);
@@ -54,6 +55,7 @@ const textItem = v.strictObject({
     fontName: v.exactOptional(v.string()),
     hasEOL: v.boolean(),
     actualText: v.exactOptional(v.boolean()),
+    spaceWidth: v.exactOptional(finite),
 });
 const marker = v.strictObject({
     type: v.picklist(['beginMarkedContent', 'beginMarkedContentProps', 'endMarkedContent']),
@@ -65,6 +67,7 @@ const style = v.strictObject({
     ascent: v.exactOptional(finite),
     descent: v.exactOptional(finite),
     vertical: v.exactOptional(v.boolean()),
+    charWidths: v.exactOptional(v.record(v.string(), finite)),
 });
 export const PDF_VIEWER_TEXT_CONTENT_SCHEMA = v.strictObject({
     items: v.array(v.union([textItem, marker])),

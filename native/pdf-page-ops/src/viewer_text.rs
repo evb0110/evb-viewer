@@ -6,6 +6,7 @@
 //! viewer request may skip measurable, unmapped glyphs and reports that omission.
 
 mod annotations;
+mod builtin_encoding;
 mod cjk_cmap;
 mod cmap;
 mod fonts;
@@ -30,6 +31,7 @@ use crate::{ByteSource, Result, SourcePdf};
 
 use annotations::collect_visible_annotation_appearances;
 pub(crate) use annotations::has_visible_rect;
+pub(crate) use builtin_encoding::font_needs_builtin_ps_encoding_skeleton;
 use interpreter::{extract_text, ExtractionContext};
 use intersector::LinkTextIntersector;
 pub(crate) use intersector::{LinkTextTarget, MAX_LINK_TARGETS};
@@ -112,6 +114,10 @@ pub(crate) struct TextOptions {
     /// omitted instead of declining the whole page, while setting
     /// `hasUnmappedText: true` on the returned `PdfTextContent`.
     pub(crate) omit_unmapped_text: bool,
+    /// When `true`, attaches compact per-font `charWidths` (in 1/1000 em) on
+    /// `styles` and per-item `spaceWidth` (in PDF units) on `items` so the DOM
+    /// text layer can align every character with rendered PDF glyphs.
+    pub(crate) include_char_metrics: bool,
 }
 
 /// Hard execution ceilings for one page extraction.
@@ -211,6 +217,8 @@ struct PdfTextItem {
     has_eol: bool,
     #[serde(skip_serializing_if = "is_false")]
     actual_text: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    space_width: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -233,6 +241,8 @@ struct PdfTextStyle {
     #[serde(skip_serializing_if = "Option::is_none")]
     descent: Option<f64>,
     vertical: bool,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    char_widths: BTreeMap<String, u16>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -280,6 +290,7 @@ pub(crate) fn extract_link_captions<S: ByteSource>(
         apply_actual_text: false,
         include_annotation_text: false,
         omit_unmapped_text: false,
+        include_char_metrics: false,
     };
     extract_page_content_inner(
         pdf,

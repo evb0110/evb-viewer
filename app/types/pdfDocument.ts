@@ -78,6 +78,7 @@ export interface IPdfTextContentOptions {
     textBox?: TPdfTextBox | undefined;
     applyActualText?: boolean | undefined;
     includeAnnotationText?: boolean | undefined;
+    includeCharMetrics?: boolean | undefined;
 }
 
 export interface IPdfPage {
@@ -152,6 +153,7 @@ export interface IPdfTextItem {
     readonly fontName?: string;
     readonly hasEOL: boolean;
     readonly actualText?: boolean | undefined;
+    readonly spaceWidth?: number | undefined;
 }
 
 export interface IPdfMarkedContent {
@@ -164,6 +166,7 @@ export interface IPdfTextStyle {
     readonly ascent?: number;
     readonly descent?: number;
     readonly vertical?: boolean;
+    readonly charWidths?: Readonly<Record<string, number>> | undefined;
 }
 
 export interface IPdfOperatorList {

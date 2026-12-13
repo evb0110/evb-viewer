@@ -46,6 +46,10 @@ import { coalesceMirroredRtlTextContent, createMirroredRtlTextContentTransformSt
 import { isAutomationSession } from '@app/utils/isAutomationSession';
 const HIGHLIGHT_REFRESH_BUDGET_MS = 8;
 const HIGHLIGHT_REFRESH_MAX_PAGES_PER_SLICE = 4;
+const PDF_TEXT_LAYER_OPTIONS = {
+    ...PDF_SELECTABLE_TEXT_OPTIONS,
+    includeCharMetrics: true,
+} as const;
 /** What a text-layer element holds; `textLayer` is set once its spans are complete. */
 interface IRenderedTextLayer {
     textLayer: IPdfTextLayer | null;
@@ -372,7 +376,7 @@ export const usePdfTextLayerRenderer = (deps: {
     }
 
     async function getPdfTextContentSource(pdfPage: IPdfPage): Promise<TTextLayerTextContentSource> {
-        return pdfPage.streamTextContent?.(PDF_SELECTABLE_TEXT_OPTIONS) ?? pdfPage.getTextContent(PDF_SELECTABLE_TEXT_OPTIONS);
+        return pdfPage.streamTextContent?.(PDF_TEXT_LAYER_OPTIONS) ?? pdfPage.getTextContent(PDF_TEXT_LAYER_OPTIONS);
     }
 
     function exposeMarkedContentNames(structure: HTMLElement, textLayerDiv: HTMLElement) {
@@ -1042,7 +1046,7 @@ export const usePdfTextLayerRenderer = (deps: {
             return getPdfTextContentSource(pdfPage);
         }
         // Native PDF text wins; OCR text stands in only for a page without any.
-        const pageTextContent = await pdfPage.getTextContent(PDF_SELECTABLE_TEXT_OPTIONS).catch((error: unknown) => {
+        const pageTextContent = await pdfPage.getTextContent(PDF_TEXT_LAYER_OPTIONS).catch((error: unknown) => {
             if (error instanceof UnsupportedPdfPageTextError) {
                 return { items: [], styles: {}, lang: null };
             }

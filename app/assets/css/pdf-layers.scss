@@ -82,11 +82,14 @@
     }
 
     > :not(.markedContent),
-    .markedContent span:not(.markedContent) {
+    .markedContent span:not(.markedContent, .pdf-search-highlight) {
         z-index: var(--app-z-pdf-text-layer);
 
         --font-height: 0;
         font-size: calc(var(--text-scale-factor) * var(--font-height));
+
+        --word-spacing: 0px;
+        word-spacing: calc(var(--text-scale-factor) * var(--word-spacing));
 
         --scale-x: 1;
         --rotate: 0deg;
