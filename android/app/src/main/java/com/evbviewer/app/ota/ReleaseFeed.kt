@@ -17,6 +17,8 @@ private const val MIRROR = "https://vps-420c0bae.vps.ovh.net/api/mss-backend/api
 private const val GITHUB = "https://github.com/evb0110/evb-viewer/releases/download"
 private const val COHORT = "evb_release_cohort"
 
+private class RolloutPaused : Exception()
+
 private class Bounded(source: InputStream, private var remaining: Long) : FilterInputStream(source) {
     private fun consume(n: Int) {
         if (n > 0) remaining -= n
@@ -53,6 +55,7 @@ internal class ReleaseFeed(context: Context, private val verifier: ManifestVerif
                 else -> {
                     // The rollout endpoint uses 503 when every release is withdrawn.
                     // A reachable policy decision must never fall through to a stale tag.
+                    if (url == LATEST && status == 503) throw RolloutPaused()
                     if (url == LATEST) error("Rollout unavailable: HTTP $status")
                     throw IOException("HTTP $status")
                 }
@@ -78,6 +81,8 @@ internal class ReleaseFeed(context: Context, private val verifier: ManifestVerif
     fun latest(): String? {
         val metadata = try {
             bytes(LATEST, MAX_MANIFEST)
+        } catch (_: RolloutPaused) {
+            return null
         } catch (_: IOException) {
             bytes("$MIRROR/channels/stable.json", MAX_MANIFEST)
         }

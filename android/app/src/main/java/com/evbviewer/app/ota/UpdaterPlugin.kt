@@ -107,17 +107,21 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     }
 
     private fun checkLatest(call: PluginCall?) = launch(call, "check-failed") {
-        val state = Ota.store(context).state()
-        if (state.pending != null) {
-            // Initial getState can run while the newly activated workspace is mounting.
-            if (state.pending == state.active) return@launch
-            candidate = Ota.store(context).read(state.pending)
-            publish(status("downloaded"))
-            return@launch
-        }
+        val store = Ota.store(context)
+        val state = store.state()
+        // Initial getState can run while the newly activated workspace is mounting.
+        if (state.pending == state.active) return@launch
         candidate = null
         publish(status("checking"))
         val version = feed.latest()
+        if (state.pending != null && state.candidate != null) {
+            if (state.candidate == version) {
+                candidate = store.read(state.pending)
+                publish(status("downloaded"))
+                return@launch
+            }
+            store.cancelStaged(state.candidate)
+        }
         if (version == null || versionCode(version) <= maxOf(BuildConfig.VERSION_CODE, state.floor) ||
             version in state.quarantined || (!manual && version == prefs.getString("skip", null))) {
             publish(status("no-update"))
@@ -150,7 +154,13 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     @PluginMethod
     fun installUpdate(call: PluginCall) = launch(call, "install-failed") {
         val bundle = requireNotNull(candidate)
-        require(current.getString("phase") == "downloaded" && feed.latest() == bundle.runtime.version)
+        require(current.getString("phase") == "downloaded")
+        if (feed.latest() != bundle.runtime.version) {
+            Ota.store(context).cancelStaged(bundle.runtime.version)
+            candidate = null
+            publish(status("no-update"))
+            return@launch
+        }
         if (bundle.requiresApk()) {
             if (!updater.permission()) {
                 publish(status("downloaded", DENIED))
@@ -180,7 +190,15 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
             call.reject("Unknown version")
             return
         }
-        prefs.edit().putString("skip", version).apply()
-        deferUpdate(call)
+        Ota.worker.execute {
+            try {
+                Ota.store(context).cancelStaged(version)
+                check(prefs.edit().putString("skip", version).commit())
+                candidate = null
+                deferUpdate(call)
+            } catch (failure: Exception) {
+                call.reject("Could not persist update decision", failure)
+            }
+        }
     }
 }

@@ -52,6 +52,17 @@ internal class SlotStore(
         root.mkdirs()
         stateFile.atomicWrite(state.json().toString().toByteArray())
     }
+    // A skipped/withdrawn *staged* bundle has never executed. Unpublish the
+    // pointer before acknowledging the decision. Never cancel probation this
+    // way: an already-booted slot must use the storage-aware rollback path.
+    fun cancelStaged(version: String): Boolean = synchronized(Ota) {
+        val saved = state()
+        if (saved.candidate != version || saved.pending == null || saved.pending == saved.active ||
+            saved.bootAttempts != 0) return@synchronized false
+        persist(saved.copy(pending = null, candidate = null))
+        true
+    }
+
     private fun slot(name: String) = File(root, "slots/" + name.also { require(it == "A" || it == "B") })
     fun publicDir(name: String) = File(slot(name), "public")
     fun clear() {

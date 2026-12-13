@@ -141,6 +141,21 @@ class OtaTest {
         assertArrayEquals(body, File(boot(), "index.html").readBytes())
     }
 
+    @Test fun skipOrWithdrawalSurvivesColdStartButCannotBypassProbation() {
+        boot()
+        store().stage(bundle, feed()) { _, _ -> }
+        assertFalse(store().cancelStaged("0.1.611"))
+        assertTrue(store().cancelStaged(bundle.runtime.version))
+        repeat(3) { assertNull(boot()) }
+        assertNull(store().state().candidate)
+        assertNull(store().state().pending)
+        assertEquals(embedded.code, store().state().floor)
+        store().stage(bundle, feed()) { _, _ -> }
+        assertNotNull(boot())
+        assertFalse(store().cancelStaged(bundle.runtime.version))
+        assertEquals(1, store().state().bootAttempts)
+    }
+
     @Test fun interruptedPublicationNeverSelectsOrphanedSlot() {
         boot()
         val original = store().state()
