@@ -25,7 +25,7 @@ const WASM_CODEC_ARCHIVES = [
 export function getNativeExternalBuildInputs(crateName) {
     // Cargo metadata --no-deps omits the workspace's transitive path patch.
     // Include its source in both build IDs and native binary cache receipts.
-    const inputs = ['pdf-page-ops', 'pdf-image-combine', 'pdf-tile'].includes(crateName)
+    const inputs = ['pdf-page-ops', 'pdf-image-combine'].includes(crateName)
         ? ['native/jpeg-decoder-compat/Cargo.toml', 'native/jpeg-decoder-compat/src/lib.rs']
         : [];
     if (crateName === 'pdf-page-ops') {
