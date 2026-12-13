@@ -1049,20 +1049,7 @@ it.each([
         for (let i = 0; i < 4; i += 1) {
             pdf.addPage([612, 792]).drawText('Compact reader search fixture', { x: 50, y: 700, size: 16 });
         }
-        const bytes = Buffer.from(await pdf.save());
-        await page.addInitScript(() => {
-            if (window === window.top) {
-                Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
-                window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
-            }
-        });
-        await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
-        await waitForOpenFileReady(page);
-        await page.waitForFunction(() => Reflect.get(window, '__appReady') === true);
-        keepFileChooserInterceptionEnabled(page);
-        const chooser = page.waitForEvent('filechooser');
-        await page.getByRole('button', { name: 'Open File', exact: true }).first().click();
-        await (await chooser).setFiles({ name: 'compact-reader.pdf', mimeType: 'application/pdf', buffer: bytes });
+        await openPdfFromChooser(page, { name: 'compact-reader.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
         await settleActiveOpen(page);
         const toolbar = page.locator('.editor-global-toolbar-shell');
         const reader = page.locator('[data-document-viewer-chassis-viewport]').first();

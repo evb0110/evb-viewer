@@ -185,12 +185,17 @@ export function installPickerHandleFixture() {
 
 export async function openPdfFromChooser(page: Page, fixture: Parameters<FileChooser['setFiles']>[0], origin = lifecycle.origin) {
     await page.addInitScript(() => {
+        // Only the viewer needs the picker fixture; sandboxed support frames cannot read sessionStorage.
+        if (window !== window.top) {
+            return;
+        }
         Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
         Reflect.set(window, 'showSaveFilePicker', undefined);
         window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
     });
     await page.goto(origin, { waitUntil: 'domcontentloaded' });
     await waitForOpenFileReady(page);
+    await page.waitForFunction(() => Reflect.get(window, '__appReady') === true);
     keepFileChooserInterceptionEnabled(page);
     const chooser = page.waitForEvent('filechooser');
     await page
