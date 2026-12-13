@@ -222,6 +222,23 @@ export function createPdfEngineDocument({
             const result = await query({ kind: 'labels' });
             return result.kind === 'labels' ? result.labels : null;
         },
+        async getOutline() {
+            signal.throwIfAborted();
+            const result = await query({ kind: 'outline' });
+            if (result.kind !== 'outline') {
+                return null;
+            }
+            return result.items.length > 0 ? result.items : null;
+        },
+        async getMetadata() {
+            signal.throwIfAborted();
+            const result = await query({ kind: 'metadata' });
+            if (result.kind !== 'metadata') {
+                throw new PdfEngineError('native-failure', 'Unable to read PDF document metadata');
+            }
+            const { kind: _kind, ...metadata } = result;
+            return metadata;
+        },
         async getDestination(name) {
             signal.throwIfAborted();
             if (!info.hasDestinations) {

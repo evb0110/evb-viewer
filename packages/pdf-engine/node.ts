@@ -10,6 +10,7 @@ import { compileWasmBinary } from './wasmTool';
 export interface INodeOpenPdfOptions {
     readonly readerWasm: TWasmBinarySource;
     readonly tileWasm: TWasmBinarySource;
+    readonly password?: string | undefined;
     readonly signal?: AbortSignal | undefined;
     readonly wasmHighWaterBytes?: number | undefined;
     readonly sharedRunner?: ISyncPdfReaderRunner | undefined;
@@ -111,6 +112,7 @@ export async function openFile(filePath: string, options: INodeOpenPdfOptions): 
     return openSyncPdfDocument(source, {
         readerModule,
         tileModule,
+        password: options.password,
         signal: options.signal,
         wasmHighWaterBytes: options.wasmHighWaterBytes,
         sharedRunner: options.sharedRunner,
@@ -142,6 +144,7 @@ export async function openBytes(bytes: Uint8Array, options: INodeOpenPdfOptions)
             {
                 readerModule,
                 tileModule,
+                password: options.password,
                 signal: options.signal,
                 wasmHighWaterBytes: options.wasmHighWaterBytes,
                 sharedRunner: options.sharedRunner,
@@ -152,6 +155,7 @@ export async function openBytes(bytes: Uint8Array, options: INodeOpenPdfOptions)
         data: bytes,
         readerWasm: readerModule,
         tileWasm: tileModule,
+        password: options.password,
         signal: options.signal,
         wasmHighWaterBytes: options.wasmHighWaterBytes,
     });
@@ -169,6 +173,7 @@ export async function openRange(range: IPdfRangeSource, options: Omit<INodeOpenP
         range,
         readerWasm: readerModule,
         tileWasm: tileModule,
+        password: options.password,
         signal: options.signal,
         wasmHighWaterBytes: options.wasmHighWaterBytes,
     });

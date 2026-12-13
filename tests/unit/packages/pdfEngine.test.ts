@@ -8,17 +8,18 @@ import * as v from 'valibot';
 import {
     AnnotationMode,
     PDF_PAGE_TILE_REQUEST_SCHEMA,
+    PDF_VIEWER_OUTLINE_ITEMS_SCHEMA,
     PdfEngineError,
     PdfRangeJspiUnavailableError,
     chooseSubtileGrid,
     compileWasmBinary,
+    createBytesSyncSource,
     createPdfEngineWorkerController,
     createPdfPageViewport,
     createSyncPdfReaderRunner,
     isAbortError,
     openDocument,
     openSyncPdfDocument,
-    createBytesSyncSource,
     type IPdfDocument,
     type IPdfTextContent,
     type IPdfWorkerLike,
@@ -26,11 +27,15 @@ import {
 import { openBytes, openFile, openRange } from '@evb/pdf-engine/node';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
-const READER_WASM_PATH = resolve(REPO_ROOT, 'public/wasm/evb-pdf-page-ops.wasm');
+const READER_WASM_PATH = resolve(REPO_ROOT, 'public/wasm/evb-pdf-reader.wasm');
+const LEGACY_PAGE_OPS_WASM_PATH = resolve(REPO_ROOT, 'public/wasm/evb-pdf-page-ops.wasm');
 const TILE_WASM_PATH = resolve(REPO_ROOT, 'public/wasm/evb-pdf-tile.wasm');
 const TAGGED_FIXTURE_PATH = resolve(REPO_ROOT, 'tests/fixtures/pdf-text/tagged-prose-table.pdf');
 const COMPOUND_PAINT_FIXTURE_PATH = resolve(REPO_ROOT, 'tests/fixtures/viewer/compound-paint.pdf');
 const ENCRYPTED_FIXTURE_PATH = resolve(REPO_ROOT, 'tests/fixtures/pdf-raster/encrypted.pdf');
+const PASSWORD_FIXTURE_B64_PATH = resolve(REPO_ROOT, 'tests/fixtures/electron/password-protected.pdf.b64');
+const PASSWORD_FIXTURE_SECRET = 'frame-secret';
+const OUTLINE_SMOKE_FIXTURE_PATH = resolve(REPO_ROOT, 'tests/fixtures/release/packaged-core-smoke.pdf');
 const MALFORMED_FIXTURE_PATH = resolve(REPO_ROOT, 'tests/fixtures/public-malformed-viewport.pdf');
 
 function sha256Hex(bytes: ArrayBufferView): string {
@@ -46,11 +51,34 @@ function extractText(content: IPdfTextContent): string {
         .join('');
 }
 
+function hasNonWhitePixel(rgba: Uint8ClampedArray): boolean {
+    for (let index = 0; index < rgba.byteLength; index += 4) {
+        if (rgba[index] !== 255 || rgba[index + 1] !== 255 || rgba[index + 2] !== 255) {
+            return true;
+        }
+    }
+    return false;
+}
+
 async function createMinimalPdfWithText(label: string, width = 300, height = 200): Promise<Uint8Array> {
     const doc = await PDFDocument.create();
     const font = await doc.embedFont(StandardFonts.Helvetica);
     const page = doc.addPage([width, height]);
     page.drawText(label, { x: 24, y: height - 48, size: 18, font });
+    return doc.save({ useObjectStreams: false });
+}
+
+async function createPdfWithMetadata(): Promise<Uint8Array> {
+    const doc = await PDFDocument.create();
+    doc.setTitle('EVB Engine Metadata Spec');
+    doc.setAuthor('EVB Authors');
+    doc.setSubject('Standalone PDF Engine');
+    doc.setKeywords(['pdf', 'wasm', 'hayro']);
+    doc.setCreator('EVB Unit Test');
+    doc.setProducer('pdf-lib');
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const page = doc.addPage([300, 200]);
+    page.drawText('Metadata Test Page', { x: 24, y: 150, size: 16, font });
     return doc.save({ useObjectStreams: false });
 }
 
@@ -136,30 +164,41 @@ function createInMemoryWorker(): IPdfWorkerLike {
 }
 
 let readerModule: WebAssembly.Module;
+let legacyPageOpsModule: WebAssembly.Module;
 let tileModule: WebAssembly.Module;
 let taggedBytes: Uint8Array;
 let compoundBytes: Uint8Array;
 let encryptedBytes: Uint8Array;
+let passwordProtectedBytes: Uint8Array<ArrayBuffer>;
+let outlineSmokeBytes: Uint8Array;
+let metadataPdfBytes: Uint8Array;
 let malformedBytes: Uint8Array;
 let sameLengthPdfA: Uint8Array<ArrayBuffer>;
 let sameLengthPdfB: Uint8Array<ArrayBuffer>;
 let tempDir: string;
 let sameLengthPathA: string;
 let sameLengthPathB: string;
+let passwordProtectedPath: string;
 
 beforeAll(async () => {
-    const [compiledReader, compiledTile, rawPdfA, rawPdfB] = await Promise.all([
+    const [compiledReader, compiledLegacy, compiledTile, rawPdfA, rawPdfB, builtMetadataPdf] = await Promise.all([
         compileWasmBinary(new Uint8Array(readFileSync(READER_WASM_PATH))),
+        compileWasmBinary(new Uint8Array(readFileSync(LEGACY_PAGE_OPS_WASM_PATH))),
         compileWasmBinary(new Uint8Array(readFileSync(TILE_WASM_PATH))),
         createMinimalPdfWithText('ALPHA-SESSION-A', 300, 200),
         createMinimalPdfWithText('BRAVO-SESSION-B', 420, 260),
+        createPdfWithMetadata(),
     ]);
     readerModule = compiledReader;
+    legacyPageOpsModule = compiledLegacy;
     tileModule = compiledTile;
 
     taggedBytes = new Uint8Array(readFileSync(TAGGED_FIXTURE_PATH));
     compoundBytes = new Uint8Array(readFileSync(COMPOUND_PAINT_FIXTURE_PATH));
     encryptedBytes = new Uint8Array(readFileSync(ENCRYPTED_FIXTURE_PATH));
+    passwordProtectedBytes = new Uint8Array(Buffer.from(readFileSync(PASSWORD_FIXTURE_B64_PATH, 'utf8').trim(), 'base64')).slice();
+    outlineSmokeBytes = new Uint8Array(readFileSync(OUTLINE_SMOKE_FIXTURE_PATH));
+    metadataPdfBytes = builtMetadataPdf;
     malformedBytes = new Uint8Array(readFileSync(MALFORMED_FIXTURE_PATH));
 
     const targetLength = Math.max(rawPdfA.byteLength, rawPdfB.byteLength) + 16;
@@ -170,8 +209,10 @@ beforeAll(async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'evb-pdf-engine-test-'));
     sameLengthPathA = join(tempDir, 'same-length-a.pdf');
     sameLengthPathB = join(tempDir, 'same-length-b.pdf');
+    passwordProtectedPath = join(tempDir, 'password-protected.pdf');
     writeFileSync(sameLengthPathA, sameLengthPdfA);
     writeFileSync(sameLengthPathB, sameLengthPdfB);
+    writeFileSync(passwordProtectedPath, passwordProtectedBytes);
 });
 
 afterAll(() => {
@@ -180,8 +221,8 @@ afterAll(() => {
     }
 });
 
-describe('@evb/pdf-engine standalone package', () => {
-    it('produces identical geometry, text, annotations, structure tree, and RGBA pixel hashes across sync Uint8Array, Node fs positional openFile, and JSPI readRange hosts', async () => {
+describe('@evb/pdf-engine standalone package (evb-pdf-reader.wasm + evb-pdf-tile.wasm)', () => {
+    it('produces identical geometry, text, annotations, structure tree, metadata, outline, and RGBA pixel hashes across sync Uint8Array, Node fs positional openFile, and JSPI readRange hosts', async () => {
         const rangeCalls: Array<{ offset: number; length: number }> = [];
         const maxRangeBytes = 4096;
 
@@ -213,7 +254,7 @@ describe('@evb/pdf-engine standalone package', () => {
         try {
             const snapshots = await Promise.all(
                 docs.map(async (doc: IPdfDocument) => {
-                    const page = await doc.getPage(1);
+                    const [metadata, outline, page] = await Promise.all([doc.getMetadata(), doc.getOutline(), doc.getPage(1)]);
                     const viewport = page.getViewport({ scale: 1 });
                     const [textContent, annotations, structTree, rgba] = await Promise.all([
                         page.getTextContent(),
@@ -235,6 +276,8 @@ describe('@evb/pdf-engine standalone package', () => {
 
                     return {
                         numPages: doc.numPages,
+                        metadata,
+                        outline,
                         view: page.view,
                         rotate: page.rotate,
                         userUnit: page.userUnit,
@@ -256,6 +299,8 @@ describe('@evb/pdf-engine standalone package', () => {
 
             const [syncSnap, nodeSnap, jspiSnap] = snapshots;
             expect(syncSnap!.numPages).toBeGreaterThanOrEqual(1);
+            expect(syncSnap!.metadata.isEncrypted).toBe(false);
+            expect(syncSnap!.metadata.pdfVersion.length).toBeGreaterThan(0);
             expect(syncSnap!.text.length).toBeGreaterThan(0);
             expect(syncSnap!.rgbaByteLength).toBe(syncSnap!.rgbaWidth * syncSnap!.rgbaHeight * 4);
             expect(nodeSnap).toEqual(syncSnap);
@@ -314,8 +359,8 @@ describe('@evb/pdf-engine standalone package', () => {
         }
     });
 
-    it('returns typed PdfEngineError with code === "encrypted" for encrypted PDFs across all hosts', async () => {
-        const attempts = [
+    it('auto-decrypts owner-locked empty-password PDFs on evb-pdf-reader.wasm across sync, Node openFile, JSPI openRange, and Worker', async () => {
+        const docs = await Promise.all([
             openDocument({ data: encryptedBytes, readerWasm: readerModule, tileWasm: tileModule }),
             openFile(ENCRYPTED_FIXTURE_PATH, { readerWasm: readerModule, tileWasm: tileModule }),
             openRange(
@@ -327,17 +372,236 @@ describe('@evb/pdf-engine standalone package', () => {
                 },
                 { readerWasm: readerModule, tileWasm: tileModule },
             ),
+            openDocument({
+                data: encryptedBytes,
+                readerWasm: readerModule,
+                tileWasm: tileModule,
+                workerFactory: createInMemoryWorker,
+            }),
+        ]);
+
+        try {
+            const snapshots = await Promise.all(
+                docs.map(async (doc) => {
+                    const [metadata, page] = await Promise.all([doc.getMetadata(), doc.getPage(1)]);
+                    const rgba = await page.renderToRGBA({ viewport: page.getViewport({ scale: 1 }) });
+                    return {
+                        numPages: doc.numPages,
+                        isEncrypted: metadata.isEncrypted,
+                        width: rgba.width,
+                        height: rgba.height,
+                        nonWhite: hasNonWhitePixel(rgba.data),
+                        hash: sha256Hex(rgba.data),
+                    };
+                }),
+            );
+            const [syncSnap, fileSnap, rangeSnap, workerSnap] = snapshots;
+            expect(syncSnap!.numPages).toBeGreaterThanOrEqual(1);
+            expect(syncSnap!.isEncrypted).toBe(true);
+            expect(syncSnap!.width).toBeGreaterThan(0);
+            expect(syncSnap!.height).toBeGreaterThan(0);
+            expect(syncSnap!.nonWhite).toBe(true);
+            expect(fileSnap).toEqual(syncSnap);
+            expect(rangeSnap).toEqual(syncSnap);
+            expect(workerSnap).toEqual(syncSnap);
+        } finally {
+            await Promise.all(docs.map((doc) => doc.loadingTask.destroy()));
+        }
+    });
+
+    it('rejects missing or wrong user password with needs-password and unlocks with the right password across sync, Node openFile, JSPI openRange, and Worker', async () => {
+        const makeRange = () => ({
+            length: passwordProtectedBytes.byteLength,
+            maxRangeBytes: 1024,
+            async readRange(offset: number, length: number) {
+                return passwordProtectedBytes.slice(offset, offset + length);
+            },
+        });
+
+        // 1. Missing and wrong passwords fail with typed PdfEngineError('needs-password').
+        for (const badPassword of [undefined, 'wrong-password']) {
+            const attempts = [
+                openDocument({
+                    data: passwordProtectedBytes,
+                    readerWasm: readerModule,
+                    tileWasm: tileModule,
+                    password: badPassword,
+                }),
+                openFile(passwordProtectedPath, {
+                    readerWasm: readerModule,
+                    tileWasm: tileModule,
+                    password: badPassword,
+                }),
+                openRange(makeRange(), {
+                    readerWasm: readerModule,
+                    tileWasm: tileModule,
+                    password: badPassword,
+                }),
+                openDocument({
+                    data: passwordProtectedBytes,
+                    readerWasm: readerModule,
+                    tileWasm: tileModule,
+                    password: badPassword,
+                    workerFactory: createInMemoryWorker,
+                }),
+            ];
+
+            for (const attempt of attempts) {
+                await expect(attempt).rejects.toSatisfy(
+                    (error: unknown) => error instanceof PdfEngineError && error.code === 'needs-password',
+                );
+            }
+        }
+
+        // 2. Correct password unlocks, extracts text, renders identical RGBA pixels, and survives cleanup().
+        const docs = await Promise.all([
+            openDocument({
+                data: passwordProtectedBytes,
+                readerWasm: readerModule,
+                tileWasm: tileModule,
+                password: PASSWORD_FIXTURE_SECRET,
+            }),
+            openFile(passwordProtectedPath, {
+                readerWasm: readerModule,
+                tileWasm: tileModule,
+                password: PASSWORD_FIXTURE_SECRET,
+            }),
+            openRange(makeRange(), {
+                readerWasm: readerModule,
+                tileWasm: tileModule,
+                password: PASSWORD_FIXTURE_SECRET,
+            }),
+            openDocument({
+                blob: new Blob([passwordProtectedBytes]),
+                readerWasm: readerModule,
+                tileWasm: tileModule,
+                password: PASSWORD_FIXTURE_SECRET,
+                workerFactory: createInMemoryWorker,
+            }),
+            openDocument({
+                range: makeRange(),
+                readerWasm: readerModule,
+                tileWasm: tileModule,
+                password: PASSWORD_FIXTURE_SECRET,
+                workerFactory: createInMemoryWorker,
+            }),
+        ]);
+
+        try {
+            const snapshots = await Promise.all(
+                docs.map(async (doc) => {
+                    const [metadata, page] = await Promise.all([doc.getMetadata(), doc.getPage(1)]);
+                    const [textContent, rgba] = await Promise.all([
+                        page.getTextContent(),
+                        page.renderToRGBA({ viewport: page.getViewport({ scale: 1 }) }),
+                    ]);
+                    // Verify password re-unlock works cleanly after cleanup() closes the cached Rust session.
+                    await doc.cleanup();
+                    const pageAfterCleanup = await doc.getPage(1);
+                    const rgbaAfterCleanup = await pageAfterCleanup.renderToRGBA({
+                        viewport: pageAfterCleanup.getViewport({ scale: 1 }),
+                    });
+                    expect(sha256Hex(rgbaAfterCleanup.data)).toBe(sha256Hex(rgba.data));
+                    return {
+                        numPages: doc.numPages,
+                        isEncrypted: metadata.isEncrypted,
+                        text: extractText(textContent),
+                        width: rgba.width,
+                        height: rgba.height,
+                        nonWhite: hasNonWhitePixel(rgba.data),
+                        hash: sha256Hex(rgba.data),
+                    };
+                }),
+            );
+
+            const [syncSnap, fileSnap, rangeSnap, workerBlobSnap, workerRangeSnap] = snapshots;
+            expect(syncSnap!.numPages).toBeGreaterThanOrEqual(1);
+            expect(syncSnap!.isEncrypted).toBe(true);
+            expect(syncSnap!.text.length).toBeGreaterThan(0);
+            expect(syncSnap!.nonWhite).toBe(true);
+            expect(fileSnap).toEqual(syncSnap);
+            expect(rangeSnap).toEqual(syncSnap);
+            expect(workerBlobSnap).toEqual(syncSnap);
+            expect(workerRangeSnap).toEqual(syncSnap);
+        } finally {
+            await Promise.all(docs.map((doc) => doc.loadingTask.destroy()));
+        }
+    });
+
+    it('reads non-null outline trees and /Info metadata via getOutline() and getMetadata()', async () => {
+        const [outlineDoc, metaDoc] = await Promise.all([
+            openDocument({ data: outlineSmokeBytes, readerWasm: readerModule, tileWasm: tileModule }),
+            openDocument({ data: metadataPdfBytes, readerWasm: readerModule, tileWasm: tileModule }),
+        ]);
+
+        try {
+            const [outline, outlineMeta, labels] = await Promise.all([
+                outlineDoc.getOutline(),
+                outlineDoc.getMetadata(),
+                outlineDoc.getPageLabels(),
+            ]);
+            expect(outline).not.toBeNull();
+            expect(outline!.length).toBeGreaterThanOrEqual(2);
+            expect(outline![0]!.title.length).toBeGreaterThan(0);
+            expect(outline![0]!.pageIndex).toBe(0);
+            expect(labels).not.toBeNull();
+            expect(outlineMeta.isEncrypted).toBe(false);
+            expect(outlineMeta.pdfVersion).toMatch(/^\d+\.\d+$/u);
+
+            const [nullOutline, meta] = await Promise.all([metaDoc.getOutline(), metaDoc.getMetadata()]);
+            expect(nullOutline).toBeNull();
+            expect(meta.title).toBe('EVB Engine Metadata Spec');
+            expect(meta.author).toBe('EVB Authors');
+            expect(meta.subject).toBe('Standalone PDF Engine');
+            expect(meta.keywords).toContain('wasm');
+            expect(meta.creator).toBe('EVB Unit Test');
+            expect(meta.producer).toBe('pdf-lib');
+            expect(meta.isEncrypted).toBe(false);
+            expect(meta.pdfVersion).toMatch(/^\d+\.\d+$/u);
+        } finally {
+            await Promise.all([outlineDoc.loadingTask.destroy(), metaDoc.loadingTask.destroy()]);
+        }
+
+        // Valibot outline schema enforces the 64-level depth ceiling iteratively without stack overflow.
+        let nested: Record<string, unknown> = {
+            title: 'leaf',
+            pageIndex: 0,
+            pageYRatio: null,
+            namedDest: null,
+            bold: false,
+            italic: false,
+            color: null,
+            items: [],
+        };
+        for (let depth = 0; depth < 66; depth += 1) {
+            nested = {
+                title: `level-${String(depth)}`,
+                pageIndex: 0,
+                pageYRatio: null,
+                namedDest: null,
+                bold: false,
+                italic: false,
+                color: null,
+                items: [nested],
+            };
+        }
+        expect(v.safeParse(PDF_VIEWER_OUTLINE_ITEMS_SCHEMA, [nested]).success).toBe(false);
+    });
+
+    it('preserves backwards compatibility with evb-pdf-page-ops.wasm (encrypted.pdf returns code === "encrypted")', async () => {
+        const attempts = [
+            openDocument({ data: encryptedBytes, readerWasm: legacyPageOpsModule, tileWasm: tileModule }),
+            openFile(ENCRYPTED_FIXTURE_PATH, { readerWasm: legacyPageOpsModule, tileWasm: tileModule }),
+            openDocument({
+                data: encryptedBytes,
+                readerWasm: legacyPageOpsModule,
+                tileWasm: tileModule,
+                workerFactory: createInMemoryWorker,
+            }),
         ];
 
         for (const attempt of attempts) {
-            let caught: unknown;
-            try {
-                await attempt;
-            } catch (error) {
-                caught = error;
-            }
-            expect(caught).toBeInstanceOf(PdfEngineError);
-            expect((caught as PdfEngineError).code).toBe('encrypted');
+            await expect(attempt).rejects.toSatisfy((error: unknown) => error instanceof PdfEngineError && error.code === 'encrypted');
         }
     });
 
@@ -396,7 +660,7 @@ describe('@evb/pdf-engine standalone package', () => {
         }
     });
 
-    it('computes exact viewport geometry, point transforms, rotations, and clone()', () => {
+    it('computes exact viewport geometry, point transforms, rotations, and PDF.js-compatible clone() dontFlip reset semantics', () => {
         const viewBox = [10, 20, 210, 320] as const; // 200 x 300 pt
         for (const rotation of [0, 90, 180, 270] as const) {
             const vp = createPdfPageViewport({ viewBox, scale: 2, rotation });
@@ -413,15 +677,15 @@ describe('@evb/pdf-engine standalone package', () => {
             expect(py).toBeCloseTo(120, 6);
         }
 
-        // Negative & >360 rotations normalize cleanly; clone preserves dontFlip unless overridden.
+        // Negative & >360 rotations normalize cleanly; clone() resets dontFlip to false by default (matching PDF.js).
         const neg = createPdfPageViewport({ viewBox, scale: 1, rotation: -90, dontFlip: true });
         expect(neg.width).toBe(300);
         expect(neg.height).toBe(200);
         const cloned = neg.clone({ scale: 1.5 });
         expect(cloned.width).toBe(450);
         expect(cloned.height).toBe(300);
-        expect(cloned.dontFlip).toBe(true);
-        expect(cloned.clone({ dontFlip: false }).dontFlip).toBe(false);
+        expect(cloned.dontFlip).toBe(false);
+        expect(neg.clone({ scale: 1.5, dontFlip: true }).dontFlip).toBe(true);
 
         expect(() => createPdfPageViewport({ viewBox, scale: 1, rotation: 45 })).toThrow(RangeError);
         expect(() => createPdfPageViewport({ viewBox: [0, 0, 100], scale: 1, rotation: 0 })).toThrow(RangeError);
@@ -587,15 +851,15 @@ describe('@evb/pdf-engine standalone package', () => {
             await Promise.all([blobDoc.loadingTask.destroy(), rangeDoc.loadingTask.destroy()]);
         }
 
-        // Typed PdfEngineError('encrypted') survives worker boundary.
+        // Typed PdfEngineError('needs-password') survives worker boundary.
         await expect(
             openDocument({
-                data: encryptedBytes,
+                data: passwordProtectedBytes,
                 readerWasm: readerModule,
                 tileWasm: tileModule,
                 workerFactory: createInMemoryWorker,
             }),
-        ).rejects.toSatisfy((error: unknown) => error instanceof PdfEngineError && error.code === 'encrypted');
+        ).rejects.toSatisfy((error: unknown) => error instanceof PdfEngineError && error.code === 'needs-password');
     });
 
     it('validates tile requests via Valibot and computes bounded subtile grids', () => {

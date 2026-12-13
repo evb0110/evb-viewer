@@ -52,6 +52,7 @@ import {
     buildCloseViewerSessionFrame,
     buildReaderFileRequestFrame,
     decodePdfViewerSliceResponse,
+    encodePdfViewerQueryPayload,
     encodePdfViewerSliceOptions,
     parseViewerDataJsonFrame,
     toTransferableUint8Array,
@@ -112,6 +113,7 @@ interface ICachedTileSession {
 export interface ISyncPdfHostOptions {
     readonly readerModule: WebAssembly.Module;
     readonly tileModule: WebAssembly.Module;
+    readonly password?: string | undefined;
     readonly signal?: AbortSignal | undefined;
     readonly wasmHighWaterBytes?: number | undefined;
     /** Optional reusable reader runner shared across multiple documents (`RT-02` isolation). */
@@ -133,6 +135,7 @@ export interface ISyncPdfReaderRunner {
         operation: number,
         pages: readonly number[],
         payload: Uint8Array,
+        options?: { readonly scrubPayload?: boolean | undefined },
     ): Uint8Array<ArrayBuffer>;
     closeSession(sessionId: number): void;
     discard(): void;
@@ -226,7 +229,7 @@ export function createSyncPdfReaderRunner(
     return {
         readerModule,
         tileModule,
-        runFileRequest(source, sessionId, operation, pages, payload) {
+        runFileRequest(source, sessionId, operation, pages, payload, requestOptions) {
             const currentTool = ensureTool();
             const previousSessionId = activeSessionByTool.get(currentTool);
             if (previousSessionId !== undefined && previousSessionId !== sessionId) {
@@ -241,10 +244,16 @@ export function createSyncPdfReaderRunner(
                 pages,
                 payload,
             });
+            const scrubPayload = requestOptions?.scrubPayload === true;
+            const scrubRange =
+                scrubPayload && payload.byteLength > 0
+                    ? { offset: frame.byteLength - payload.byteLength, length: payload.byteLength }
+                    : undefined;
             boundSource = source;
             activeHostError = undefined;
             try {
                 const result = callWasmTool(activeTool, callLimits, frame, {
+                    ...(scrubRange === undefined ? {} : { scrubRange }),
                     afterRun: () => {
                         if (activeHostError !== undefined) {
                             throw activeHostError;
@@ -273,6 +282,9 @@ export function createSyncPdfReaderRunner(
                 }
                 throw error;
             } finally {
+                if (scrubPayload) {
+                    frame.fill(0);
+                }
                 boundSource = null;
                 activeHostError = undefined;
             }
@@ -337,6 +349,8 @@ export async function openSyncPdfDocument(source: ISyncByteSource, options: ISyn
         source.close?.();
     }
 
+    const { password } = options;
+
     function read(query: TPdfViewerQuery): Promise<TPdfViewerData> {
         try {
             controller.signal.throwIfAborted();
@@ -344,13 +358,22 @@ export async function openSyncPdfDocument(source: ISyncByteSource, options: ISyn
             if (!parsedQuery.success) {
                 throw new RangeError('Invalid PDF viewer query');
             }
-            const output = runner.runFileRequest(
-                source,
-                sessionId,
-                PDF_READER_WIRE.operationReadViewerData,
-                [],
-                new TextEncoder().encode(JSON.stringify(parsedQuery.output)),
-            );
+            const payload = encodePdfViewerQueryPayload(parsedQuery.output, password);
+            let output: Uint8Array<ArrayBuffer>;
+            try {
+                output = runner.runFileRequest(
+                    source,
+                    sessionId,
+                    PDF_READER_WIRE.operationReadViewerData,
+                    [],
+                    payload,
+                    password === undefined ? undefined : { scrubPayload: true },
+                );
+            } finally {
+                if (password !== undefined) {
+                    payload.fill(0);
+                }
+            }
             const json = parseViewerDataJsonFrame(output);
             if (!json.ok) {
                 throw new PdfEngineError('invalid-request', 'PDF reader returned malformed output');
@@ -374,22 +397,31 @@ export async function openSyncPdfDocument(source: ISyncByteSource, options: ISyn
                 throw new RangeError('Invalid PDF page tile request');
             }
             const validated = parsedRequest.output;
-            const tail = encodePdfViewerSliceOptions(validated);
+            const cacheTail = encodePdfViewerSliceOptions(validated);
             let sessionEntry = tileSession;
             if (
                 sessionEntry === null ||
                 sessionEntry.session.closed ||
                 sessionEntry.pageNumber !== validated.pageNumber ||
-                !bytesEqual(sessionEntry.optionsTail, tail)
+                !bytesEqual(sessionEntry.optionsTail, cacheTail)
             ) {
                 closeTileSession();
-                const output = runner.runFileRequest(
-                    source,
-                    sessionId,
-                    PDF_READER_WIRE.operationReadViewerSlice,
-                    [validated.pageNumber],
-                    tail,
-                );
+                const requestTail = password === undefined ? cacheTail : encodePdfViewerSliceOptions(validated, password);
+                let output: Uint8Array<ArrayBuffer>;
+                try {
+                    output = runner.runFileRequest(
+                        source,
+                        sessionId,
+                        PDF_READER_WIRE.operationReadViewerSlice,
+                        [validated.pageNumber],
+                        requestTail,
+                        password === undefined ? undefined : { scrubPayload: true },
+                    );
+                } finally {
+                    if (password !== undefined) {
+                        requestTail.fill(0);
+                    }
+                }
                 if (output.byteLength > VIEWER_SLICE_MAX_RESPONSE_BYTES) {
                     throw new PdfEngineError('too-large', 'Viewer slice response exceeded size limit');
                 }
@@ -397,7 +429,7 @@ export async function openSyncPdfDocument(source: ISyncByteSource, options: ISyn
                 const opened = openPdfPageTileSession(options.tileModule, slice);
                 sessionEntry = {
                     pageNumber: validated.pageNumber,
-                    optionsTail: tail,
+                    optionsTail: cacheTail,
                     session: opened,
                 };
                 tileSession = sessionEntry;
@@ -448,6 +480,7 @@ export async function openSyncPdfDocument(source: ISyncByteSource, options: ISyn
 export interface IJspiRangeHostOptions {
     readonly readerModule: WebAssembly.Module;
     readonly tileModule: WebAssembly.Module;
+    readonly password?: string | undefined;
     readonly signal?: AbortSignal | undefined;
     readonly wasmHighWaterBytes?: number | undefined;
 }
@@ -600,11 +633,14 @@ export async function openJspiRangePdfDocument(range: IPdfRangeSource, options: 
         }
     }
 
+    const { password } = options;
+
     async function runFileRequest(
         operation: number,
         pages: readonly number[],
         payload: Uint8Array,
         callSignal: AbortSignal,
+        scrubPayload = false,
     ): Promise<Uint8Array<ArrayBuffer>> {
         callSignal.throwIfAborted();
         const activeTool = ensureTool();
@@ -615,10 +651,15 @@ export async function openJspiRangePdfDocument(range: IPdfRangeSource, options: 
             pages,
             payload,
         });
+        const scrubRange =
+            scrubPayload && payload.byteLength > 0
+                ? { offset: frame.byteLength - payload.byteLength, length: payload.byteLength }
+                : undefined;
         activeCallSignal = callSignal;
         activeHostError = undefined;
         try {
             const result = await callWasmToolJspi(activeTool, jspi, callLimits, frame, {
+                ...(scrubRange === undefined ? {} : { scrubRange }),
                 afterRun: () => {
                     if (activeHostError !== undefined) {
                         throw activeHostError;
@@ -647,6 +688,9 @@ export async function openJspiRangePdfDocument(range: IPdfRangeSource, options: 
             }
             throw error;
         } finally {
+            if (scrubPayload) {
+                frame.fill(0);
+            }
             activeCallSignal = controller.signal;
             activeHostError = undefined;
         }
@@ -675,12 +719,21 @@ export async function openJspiRangePdfDocument(range: IPdfRangeSource, options: 
         }
         return serialize(async () => {
             controller.signal.throwIfAborted();
-            const output = await runFileRequest(
-                PDF_READER_WIRE.operationReadViewerData,
-                [],
-                new TextEncoder().encode(JSON.stringify(parsedQuery.output)),
-                controller.signal,
-            );
+            const payload = encodePdfViewerQueryPayload(parsedQuery.output, password);
+            let output: Uint8Array<ArrayBuffer>;
+            try {
+                output = await runFileRequest(
+                    PDF_READER_WIRE.operationReadViewerData,
+                    [],
+                    payload,
+                    controller.signal,
+                    password !== undefined,
+                );
+            } finally {
+                if (password !== undefined) {
+                    payload.fill(0);
+                }
+            }
             const json = parseViewerDataJsonFrame(output);
             if (!json.ok) {
                 throw new PdfEngineError('invalid-request', 'PDF reader returned malformed output');
@@ -702,16 +755,30 @@ export async function openJspiRangePdfDocument(range: IPdfRangeSource, options: 
         return serialize(async () => {
             const mergedSignal = AbortSignal.any([controller.signal, tileSignal]);
             mergedSignal.throwIfAborted();
-            const tail = encodePdfViewerSliceOptions(validated);
+            const cacheTail = encodePdfViewerSliceOptions(validated);
             let sessionEntry = tileSession;
             if (
                 sessionEntry === null ||
                 sessionEntry.session.closed ||
                 sessionEntry.pageNumber !== validated.pageNumber ||
-                !bytesEqual(sessionEntry.optionsTail, tail)
+                !bytesEqual(sessionEntry.optionsTail, cacheTail)
             ) {
                 closeTileSession();
-                const output = await runFileRequest(PDF_READER_WIRE.operationReadViewerSlice, [validated.pageNumber], tail, mergedSignal);
+                const requestTail = password === undefined ? cacheTail : encodePdfViewerSliceOptions(validated, password);
+                let output: Uint8Array<ArrayBuffer>;
+                try {
+                    output = await runFileRequest(
+                        PDF_READER_WIRE.operationReadViewerSlice,
+                        [validated.pageNumber],
+                        requestTail,
+                        mergedSignal,
+                        password !== undefined,
+                    );
+                } finally {
+                    if (password !== undefined) {
+                        requestTail.fill(0);
+                    }
+                }
                 mergedSignal.throwIfAborted();
                 if (output.byteLength > VIEWER_SLICE_MAX_RESPONSE_BYTES) {
                     throw new PdfEngineError('too-large', 'Viewer slice response exceeded size limit');
@@ -720,7 +787,7 @@ export async function openJspiRangePdfDocument(range: IPdfRangeSource, options: 
                 const opened = openPdfPageTileSession(options.tileModule, slice);
                 sessionEntry = {
                     pageNumber: validated.pageNumber,
-                    optionsTail: tail,
+                    optionsTail: cacheTail,
                     session: opened,
                 };
                 tileSession = sessionEntry;
@@ -1307,6 +1374,7 @@ export async function openDocument(options: TOpenPdfDocumentOptions): Promise<IP
                     data: transferable,
                     readerWasm: readerModule,
                     tileWasm: tileModule,
+                    ...(options.password === undefined ? {} : { password: options.password }),
                     ...(options.wasmHighWaterBytes === undefined ? {} : { wasmHighWaterBytes: options.wasmHighWaterBytes }),
                 },
                 initTransfer: [transferable.buffer],
@@ -1317,6 +1385,7 @@ export async function openDocument(options: TOpenPdfDocumentOptions): Promise<IP
         return openSyncPdfDocument(createBytesSyncSource(options.data), {
             readerModule,
             tileModule,
+            password: options.password,
             signal: options.signal,
             wasmHighWaterBytes: options.wasmHighWaterBytes,
         });
@@ -1333,6 +1402,7 @@ export async function openDocument(options: TOpenPdfDocumentOptions): Promise<IP
                     blob: options.blob,
                     readerWasm: readerModule,
                     tileWasm: tileModule,
+                    ...(options.password === undefined ? {} : { password: options.password }),
                     ...(options.wasmHighWaterBytes === undefined ? {} : { wasmHighWaterBytes: options.wasmHighWaterBytes }),
                 },
                 signal: options.signal,
@@ -1347,6 +1417,7 @@ export async function openDocument(options: TOpenPdfDocumentOptions): Promise<IP
         return openSyncPdfDocument(source, {
             readerModule,
             tileModule,
+            password: options.password,
             signal: options.signal,
             wasmHighWaterBytes: options.wasmHighWaterBytes,
         });
@@ -1363,6 +1434,7 @@ export async function openDocument(options: TOpenPdfDocumentOptions): Promise<IP
         return openSyncPdfDocument(createBytesSyncSource(materialized), {
             readerModule,
             tileModule,
+            password: options.password,
             signal: options.signal,
             wasmHighWaterBytes: options.wasmHighWaterBytes,
         });
@@ -1380,6 +1452,7 @@ export async function openDocument(options: TOpenPdfDocumentOptions): Promise<IP
                 maxRangeBytes,
                 readerWasm: readerModule,
                 tileWasm: tileModule,
+                ...(options.password === undefined ? {} : { password: options.password }),
                 ...(options.wasmHighWaterBytes === undefined ? {} : { wasmHighWaterBytes: options.wasmHighWaterBytes }),
             },
             range,
@@ -1392,6 +1465,7 @@ export async function openDocument(options: TOpenPdfDocumentOptions): Promise<IP
     return openJspiRangePdfDocument(range, {
         readerModule,
         tileModule,
+        password: options.password,
         signal: options.signal,
         wasmHighWaterBytes: options.wasmHighWaterBytes,
     });
