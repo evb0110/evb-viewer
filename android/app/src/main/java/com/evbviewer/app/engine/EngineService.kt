@@ -15,7 +15,7 @@ import org.json.JSONArray
 
 class EngineService : Service() {
     private val worker = Executors.newSingleThreadExecutor()
-    private val runtime: IEngineRuntime = UnqualifiedRuntime
+    private val runtime: IEngineRuntime by lazy { engineRuntime(this) }
     private val diagnostic by lazy { SandboxProbe(this) }
     private val jobs by lazy { EngineJobs(jobRoot, runtime) }
     private val notifications by lazy { requireNotNull(getSystemService(NotificationManager::class.java)) }

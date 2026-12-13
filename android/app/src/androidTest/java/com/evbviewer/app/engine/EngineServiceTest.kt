@@ -8,6 +8,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
+import com.evbviewer.app.BuildConfig
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -31,13 +32,14 @@ class EngineServiceTest {
             val binder = connection.get(15, SECONDS)
             assertNull(binder.queryLocalInterface(requireNotNull(binder.interfaceDescriptor)))
             val engine = IEngine.Stub.asInterface(binder)
-            assertEquals("[]", engine.capabilities())
+            val expectedCapabilities = if (BuildConfig.ENGINE_QA) """["OCR","SCAN_CLEANUP","PAGE_OPS"]""" else "[]"
+            assertEquals(expectedCapabilities, engine.capabilities())
             val file = File.createTempFile("engine-input-", ".bin", app.cacheDir)
             try {
                 file.writeText("test")
                 val id = UUID.randomUUID().toString()
                 ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { input ->
-                    assertThrows(IllegalArgumentException::class.java) { engine.submit(id, "OCR", "{}", input) }
+                    assertThrows(IllegalArgumentException::class.java) { engine.submit(id, if (BuildConfig.ENGINE_QA) "UNSUPPORTED" else "OCR", "{}", input) }
                 }
                 assertFalse(engine.pendingOutputs().contains(id))
             } finally {
@@ -46,7 +48,7 @@ class EngineServiceTest {
             val probe = JSONObject(engine.probeSandbox())
             Log.i("EvbEngineProbe", probe.toString())
             assertFalse(probe.getBoolean("production"))
-            assertEquals("[]", engine.capabilities())
+            assertEquals(expectedCapabilities, engine.capabilities())
         } finally {
             app.unbindService(callback)
         }
