@@ -2217,11 +2217,80 @@ const tsInterfaceNamingRule = makeArchitectureRule(
     },
 );
 
+const SINGLE_RENDERER_APP_VERSION_OWNER_MESSAGE =
+    'Read the application version through resolveRendererAppVersion() from @app/utils/appVersion instead of runtimeConfig.public.appVersion.';
+
+function isPublicConfigObject(node) {
+    if (!node) {
+        return false;
+    }
+    if (node.type === 'ChainExpression') {
+        return isPublicConfigObject(node.expression);
+    }
+    return (
+        node.type === 'MemberExpression' &&
+        !node.computed &&
+        node.property?.type === 'Identifier' &&
+        node.property.name === 'public' &&
+        (getStaticMemberPath(node.object)?.toLowerCase().includes('runtimeconfig') ||
+            (node.object?.type === 'CallExpression' &&
+                node.object.callee?.type === 'Identifier' &&
+                node.object.callee.name === 'useRuntimeConfig'))
+    );
+}
+
+const singleRendererAppVersionOwnerRule = {
+    meta: {
+        type: 'problem',
+        docs: {
+            description: 'Enforce reading renderer appVersion through the single owner app/utils/appVersion.ts',
+            recommended: false,
+        },
+        schema: [],
+    },
+    create(context) {
+        const repoPath = getSentryRepoPath(context);
+        if (!repoPath.startsWith('app/') || repoPath === 'app/utils/appVersion.ts' || /\.(?:test|spec)\.[^.]+$/u.test(repoPath)) {
+            return {};
+        }
+
+        return {
+            MemberExpression(node) {
+                if (
+                    !node.computed &&
+                    node.property?.type === 'Identifier' &&
+                    node.property.name === 'appVersion' &&
+                    isPublicConfigObject(node.object)
+                ) {
+                    context.report({
+                        node,
+                        message: SINGLE_RENDERER_APP_VERSION_OWNER_MESSAGE,
+                    });
+                }
+            },
+            VariableDeclarator(node) {
+                if (node.id?.type !== 'ObjectPattern' || !isPublicConfigObject(node.init)) {
+                    return;
+                }
+                for (const property of node.id.properties) {
+                    if (property?.type === 'Property' && getStaticPropertyName(property) === 'appVersion') {
+                        context.report({
+                            node: property,
+                            message: SINGLE_RENDERER_APP_VERSION_OWNER_MESSAGE,
+                        });
+                    }
+                }
+            },
+        };
+    },
+};
+
 export default {
     rules: {
         ...architectureRules,
         'no-raw-wasm-instantiation': noRawWasmInstantiationRule,
         'object-curly-spacing': objectCurlySpacingRule,
+        'single-renderer-app-version-owner': singleRendererAppVersionOwnerRule,
         'no-core-correctness-timers': {
             meta: {
                 type: 'problem',

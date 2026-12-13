@@ -76,8 +76,28 @@ export function decodeIpcInvokeCancelPayload(value: unknown): {
     return null;
 }
 
+export const APP_VERSION_ARGUMENT_PREFIX = '--evb-app-version=';
 export const DIAGNOSTICS_POLICY_ARGUMENT_PREFIX = '--evb-diagnostics-policy=';
 export type { IDiagnosticsStartupPolicy } from '@contracts/diagnostics/diagnosticsPreference';
+
+const STARTUP_APP_VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,127}$/u;
+
+export function decodeStartupAppVersion(value: unknown): string | null {
+    if (typeof value !== 'string') {
+        return null;
+    }
+    const trimmed = value.trim();
+    return STARTUP_APP_VERSION_PATTERN.test(trimmed) ? trimmed : null;
+}
+
+export function encodeAppVersionArgument(version: string) {
+    const normalized = decodeStartupAppVersion(version);
+    if (normalized === null) {
+        throw new Error(`Invalid startup application version: ${version}`);
+    }
+    const encoded = Buffer.from(JSON.stringify(normalized), 'utf8').toString('base64url');
+    return `${APP_VERSION_ARGUMENT_PREFIX}${encoded}`;
+}
 
 export type IPreloadDiagnosticsApi = IDiagnosticsRendererCapability;
 

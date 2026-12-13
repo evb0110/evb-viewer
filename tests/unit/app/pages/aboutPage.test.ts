@@ -122,6 +122,19 @@ describe('About and Acknowledgements page', () => {
         expect(desktopClick.defaultPrevented).toBe(true);
         expect(mocks.openExternal).toHaveBeenCalledWith('https://sentry.io/for/open-source/');
     });
+
+    it('displays Electron startupAppVersion over a mismatched runtimeConfig version', () => {
+        Object.defineProperty(window, 'electronAPI', {
+            configurable: true,
+            value: createElectronPlatformApiFixture({ startupAppVersion: '0.1.586' }),
+        });
+        try {
+            const host = mountPage();
+            expect(host.querySelector('.about-version')?.textContent).toBe('Version 0.1.586');
+        } finally {
+            Reflect.deleteProperty(window, 'electronAPI');
+        }
+    });
 });
 
 it('#1608 explains a failed desktop external link', async () => {

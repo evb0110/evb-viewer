@@ -46,4 +46,23 @@ describe('application version truth', () => {
             }),
         ).toBe(canonicalBundledApplicationVersion);
     });
+
+    it('resolves the display version without commit metadata while keeping packaged metadata authoritative', async () => {
+        const gitSha = 'b'.repeat(40);
+        const { canonicalBundledApplicationVersion, resolveDisplayApplicationVersion } = await importAppVersion(gitSha);
+
+        expect(
+            resolveDisplayApplicationVersion({
+                isPackaged: true,
+                getVersion: () => '0.1.586',
+            }),
+        ).toBe('0.1.586');
+
+        expect(
+            resolveDisplayApplicationVersion({
+                isPackaged: false,
+                getVersion: () => '42.3.3',
+            }),
+        ).toBe(canonicalBundledApplicationVersion);
+    });
 });

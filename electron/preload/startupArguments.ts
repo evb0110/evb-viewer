@@ -6,8 +6,10 @@ import {
     decodeUiScalePreference,
 } from '@contracts/settings';
 import {
+    APP_VERSION_ARGUMENT_PREFIX,
     DIAGNOSTICS_POLICY_ARGUMENT_PREFIX,
     createDiagnosticsStartupPolicy,
+    decodeStartupAppVersion,
     type IDiagnosticsStartupPolicy,
 } from '@electron/platform-ipc/coreContract';
 import { decodeBase64UrlUtf8 } from '@electron/preload/decodeBase64UrlUtf8';
@@ -34,6 +36,10 @@ function readStartupArgumentJson(prefix: string, argv: readonly string[]): unkno
     } catch {
         return null;
     }
+}
+
+export function readAppVersionArgument(argv: readonly string[] = process.argv) {
+    return decodeStartupAppVersion(readStartupArgumentJson(APP_VERSION_ARGUMENT_PREFIX, argv));
 }
 
 export function readHostEnvironmentArgument(argv: readonly string[] = process.argv) {

@@ -1,5 +1,5 @@
-import { version as applicationVersion } from '@root-package';
 import type { IHostBugReportWriteResult } from '@contracts/hostPlatformFeature';
+import { resolveRendererAppVersion } from '@app/utils/appVersion';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { captureViewerBugReport } from '@app/modules/viewer-invariants/captureViewerBugReport';
 import { checkViewerInvariants, resetViewerInvariantMemory } from '@app/modules/viewer-invariants/checkViewerInvariants';
@@ -41,6 +41,7 @@ export interface IViewerInvariantMonitorHandle {
 /** Shows the confirmation for a written bundle. */
 export interface IViewerInvariantMonitorOptions {
     announceBugReport?: (result: IHostBugReportWriteResult) => void;
+    appVersion?: string;
 }
 
 interface IViewerInvariantWindow extends Window {
@@ -143,7 +144,7 @@ export function installViewerInvariantMonitor(options: IViewerInvariantMonitorOp
 
     async function captureBugReport() {
         try {
-            const result = await captureViewerBugReport(applicationVersion);
+            const result = await captureViewerBugReport(resolveRendererAppVersion(options.appVersion));
             options.announceBugReport?.(result);
         } catch (error) {
             BrowserLogger.warn('viewer-invariants', 'Bug report capture failed', { error });

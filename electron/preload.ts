@@ -10,6 +10,7 @@ import { installStartupOverlayLifecycle } from '@electron/preload/installStartup
 import { DOCUMENTS_CHANNELS } from '@electron/features/documents/contract';
 import { UPDATES_STATUS_EVENT_CHANNEL, decodePreloadAppUpdateStatus } from '@electron/preload/preloadDecoders';
 import {
+    readAppVersionArgument,
     readDiagnosticsPolicyArgument,
     readHostEnvironmentArgument,
     readHostResourceProfileArgument,
@@ -40,6 +41,7 @@ const deferredAutomationDocumentOpens = new Map<
     }
 >();
 const electronApi = createElectronApi(ipcRenderer, webUtils, {
+    appVersion: readAppVersionArgument(),
     diagnosticsPolicy: readDiagnosticsPolicyArgument(),
     hostEnvironment: readHostEnvironmentArgument(),
     uiScalePreference: readUiScalePreferenceArgument(),

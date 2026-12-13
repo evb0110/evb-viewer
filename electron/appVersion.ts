@@ -23,6 +23,21 @@ export function resolveApplicationVersion(
     return app.isPackaged ? app.getVersion() : formatDevelopmentApplicationVersion(buildGitSha);
 }
 
+/**
+ * The user-facing application version without build commit metadata. Both the
+ * native About panel and every renderer window receive this single value so
+ * desktop UI surfaces can never disagree with `app.getVersion()`.
+ */
+export function resolveDisplayApplicationVersion(
+    app: {
+        getVersion(): string;
+        isPackaged: boolean;
+    },
+    buildGitSha = embeddedBuildGitSha,
+) {
+    return resolveApplicationVersion(app, buildGitSha).split('+', 1)[0]!;
+}
+
 export const canonicalBundledApplicationVersion = bundledApplicationVersion;
 
 function normalizeGitSha(value: string | undefined) {
