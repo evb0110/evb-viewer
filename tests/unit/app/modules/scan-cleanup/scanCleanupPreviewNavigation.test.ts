@@ -318,6 +318,11 @@ function mountPreviewSession(
     initialPageAlignment: IScanCleanupOptions['pageAlignment'] = 'top-center',
     placementAnchorsByPage: TScanCleanupPlacementAnchorsByPage = new Map(),
     detectionResultStoreId: Ref<string | null> = ref(null),
+    sourceAndRevision?: {
+        documentRevision?: Ref<string>;
+        initialViewMode?: 'original' | 'cleaned';
+        sourcePath?: Ref<string>;
+    },
 ) {
     let session: ReturnType<typeof useScanCleanupPreviewSession> | null = null;
     const settings = reactive({
@@ -337,7 +342,8 @@ function mountPreviewSession(
                         const documentPrior = documentPriorByPage.get(pageNumber);
                         return documentPrior === undefined ? undefined : { documentPrior };
                     },
-                    documentRevision: computed(() => 'revision-1'),
+                    documentRevision: computed(() => sourceAndRevision?.documentRevision?.value ?? 'revision-1'),
+                    ...(sourceAndRevision?.initialViewMode === undefined ? {} : { initialViewMode: sourceAndRevision.initialViewMode }),
                     layoutDetectionComplete: computed(() => false),
                     lifecycleDocumentKey: computed(() => requireDocumentRef(`/docs/${lifecycleKey?.value ?? 'reference.pdf'}`)),
                     ownerId: 'owner-1',
@@ -350,7 +356,7 @@ function mountPreviewSession(
                         previewPage.value = page;
                     },
                     settings,
-                    sourcePath: computed(() => requireDocumentRef('/docs/reference.pdf')),
+                    sourcePath: computed(() => requireDocumentRef(sourceAndRevision?.sourcePath?.value ?? '/docs/reference.pdf')),
                     totalPages: computed(() => TOTAL_PAGES),
                 });
                 return () => h('div');
@@ -566,6 +572,66 @@ describe('scan cleanup preview navigation', () => {
             expect(backend.previewCalls.mock.calls.map(([req]) => req.pageNumber)).toEqual([100, 101]);
         } finally {
             cancelGate.resolve(true);
+            mounted.unmount();
+            capability.value = null;
+        }
+    });
+
+    it('keeps the same-page raw raster in original mode across settings changes but clears it on page, source, or revision switch', async () => {
+        const backend = previewBackend();
+        capability.value = backend.capability;
+        const previewPage = ref(100);
+        const lifecycleKey = ref('doc-a.pdf:rev-1');
+        const sourcePath = ref('/docs/doc-a.pdf');
+        const documentRevision = ref('rev-1');
+        const mounted = mountPreviewSession(
+            previewPage,
+            reactive(new Map()),
+            lifecycleKey,
+            undefined,
+            undefined,
+            'top-center',
+            new Map(),
+            ref(null),
+            {
+                documentRevision,
+                initialViewMode: 'original',
+                sourcePath,
+            },
+        );
+        try {
+            await backend.advanceBy(PREVIEW_MS + 100);
+            const page100Raw = mounted.session.rawResult.value;
+            expect(page100Raw?.pageNumber).toBe(100);
+
+            // Same-page settings change (uncached threshold) in original mode must keep page 100's raw valid.
+            mounted.settings.thickness = 2;
+            await nextTick();
+            expect(mounted.session.rawResult.value).toBe(page100Raw);
+
+            // Switching to an uncached different page must clear the previous page's raw immediately.
+            previewPage.value = 101;
+            await nextTick();
+            expect(mounted.session.rawResult.value).toBeNull();
+
+            await backend.advanceBy(PREVIEW_MS + 700);
+            expect(mounted.session.rawResult.value?.pageNumber).toBe(101);
+
+            // Switching to a different source on the same page number must clear raw immediately.
+            sourcePath.value = '/docs/doc-b.pdf';
+            lifecycleKey.value = 'doc-b.pdf:rev-1';
+            await nextTick();
+            expect(mounted.session.rawResult.value).toBeNull();
+
+            await backend.advanceBy(PREVIEW_MS + 700);
+            expect(mounted.session.rawResult.value?.pageNumber).toBe(101);
+
+            // Switching to a different revision of the same source and page must clear raw immediately.
+            documentRevision.value = 'rev-2';
+            lifecycleKey.value = 'doc-b.pdf:rev-2';
+            await nextTick();
+            expect(mounted.session.rawResult.value).toBeNull();
+        } finally {
             mounted.unmount();
             capability.value = null;
         }
