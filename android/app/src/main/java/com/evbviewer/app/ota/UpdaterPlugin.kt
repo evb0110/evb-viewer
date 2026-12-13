@@ -1,6 +1,7 @@
 package com.evbviewer.app.ota
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.evbviewer.app.BridgeAbi
 import com.evbviewer.app.BuildConfig
 import com.evbviewer.app.documents.DocumentsPlugin
@@ -21,6 +22,27 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     @Volatile private var manual = false
     @Volatile private var current = status("idle")
     private var initialized = false
+    private val reportChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "result" && hasListeners("updateStatus")) takeReport()?.let { notifyListeners("updateStatus", it) }
+    }
+
+    override fun load() {
+        super.load()
+        prefs.registerOnSharedPreferenceChangeListener(reportChanged)
+    }
+
+    override fun handleOnDestroy() {
+        prefs.unregisterOnSharedPreferenceChangeListener(reportChanged)
+        super.handleOnDestroy()
+    }
+
+    @Synchronized private fun takeReport(): JSObject? {
+        val result = prefs.getString("result", null) ?: return null
+        val version = prefs.getString("resultVersion", BuildConfig.VERSION_NAME)
+        prefs.edit().remove("result").remove("resultVersion").apply()
+        current = status("idle")
+        return status(if (result == APPLIED) "idle" else "error", result, version)
+    }
 
     private fun status(phase: String, reason: String? = null, version: String? = candidate?.runtime?.version) =
         JSObject().apply {
@@ -68,10 +90,9 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
 
     @PluginMethod
     fun getUpdateState(call: PluginCall) {
-        val result = prefs.getString("result", null)
-        if (result != null) {
-            prefs.edit().remove("result").apply()
-            call.resolve(status(if (result == APPLIED) "idle" else "error", result, BuildConfig.VERSION_NAME))
+        val report = takeReport()
+        if (report != null) {
+            call.resolve(report)
             return
         }
         if (!signed) {
@@ -88,6 +109,8 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     private fun checkLatest(call: PluginCall?) = launch(call, "check-failed") {
         val state = Ota.store(context).state()
         if (state.pending != null) {
+            // Initial getState can run while the newly activated workspace is mounting.
+            if (state.pending == state.active) return@launch
             candidate = Ota.store(context).read(state.pending)
             publish(status("downloaded"))
             return@launch

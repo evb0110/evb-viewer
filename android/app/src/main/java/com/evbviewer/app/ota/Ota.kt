@@ -53,7 +53,8 @@ object Ota {
     class RecoveryRequired(cause: Exception) : Exception(cause)
     internal val worker = Executors.newSingleThreadExecutor()
     internal val verifier by lazy { ManifestVerifier(BuildConfig.TRUSTED_OTA_KEYS) }
-    internal fun store(context: Context) = SlotStore(File(context.filesDir, "web"), verifier) { source, target ->
+    internal fun store(context: Context) = SlotStore(File(context.filesDir, "web"), verifier,
+        embedded = { context.assets.open("public/$it") }) { source, target ->
         Os.link(source.path, target.path)
     }
 
@@ -84,7 +85,7 @@ object Ota {
         val applied = state.pending != null
         store.persist(state.healthy(runtime))
         if (applied) context.getSharedPreferences("updates", Context.MODE_PRIVATE).edit()
-            .putString("result", APPLIED).apply()
+            .putString("resultVersion", runtime.version).putString("result", APPLIED).apply()
     }
 
     @Synchronized fun failed(context: Context): Boolean {

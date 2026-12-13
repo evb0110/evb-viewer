@@ -110,6 +110,30 @@ class OtaTest {
         assertTrue(store().state().quarantined.isEmpty())
     }
 
+    @Test fun firstOtaReusesSignedEmbeddedBytesAndCopiesOnUnsupportedHardlinks() {
+        boot()
+        val local = SlotStore(tmp.root, verifier, embedded = { body.inputStream() }) { _, _ ->
+            throw IOException("hardlinks unavailable")
+        }
+        val offline = object : Artifacts {
+            override fun blob(asset: Asset, consume: (InputStream) -> Unit) = error("unnecessary download")
+            override fun zip(bundle: Bundle, consume: (InputStream) -> Unit) = error("unnecessary fallback")
+        }
+        local.stage(bundle, offline) { _, _ -> fail("unexpected network progress") }
+        assertArrayEquals(body, File(boot(), "index.html").readBytes())
+    }
+
+    @Test fun staleEmbeddedBytesNeverReplaceVerifiedDownloads() {
+        boot()
+        val local = SlotStore(tmp.root, verifier, embedded = { ByteArray(body.size).inputStream() }) { src, dest ->
+            Files.createLink(dest.toPath(), src.toPath())
+        }
+        var downloaded = 0L
+        local.stage(bundle, feed()) { received, _ -> downloaded = received }
+        assertEquals(bundle.assets.single().gzSize, downloaded)
+        assertArrayEquals(body, File(boot(), "index.html").readBytes())
+    }
+
     @Test fun interruptedPublicationNeverSelectsOrphanedSlot() {
         boot()
         val original = store().state()

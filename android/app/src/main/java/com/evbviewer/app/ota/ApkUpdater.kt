@@ -123,7 +123,7 @@ class InstallReceiver : BroadcastReceiver() {
         val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
         if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             if (prefs.getInt("installing", -1) == BuildConfig.VERSION_CODE) {
-                prefs.edit().putString("result", APPLIED).remove("installing").remove("sessionId").apply()
+                prefs.edit().putString("resultVersion", BuildConfig.VERSION_NAME).putString("result", APPLIED).remove("installing").remove("sessionId").apply()
             }
             return
         }

@@ -42,6 +42,7 @@ internal interface Artifacts {
 internal class SlotStore(
     private val root: File,
     private val verifier: ManifestVerifier,
+    private val embedded: ((String) -> InputStream)? = null,
     private val link: (File, File) -> Unit,
 ) {
     private val stateFile = File(root, "state.json")
@@ -86,12 +87,27 @@ internal class SlotStore(
         require(remaining.isEmpty())
     }
 
+    // The first OTA after a sideload can reuse unchanged fingerprinted assets
+    // directly from the installed APK. Changed bytes are never accepted by name.
+    private fun available(asset: Asset): Boolean {
+        if (blob(asset).matchesDigest(asset.size, asset.hash)) return true
+        val open = embedded ?: return false
+        return try {
+            open(asset.path).use { cache(it, asset) }
+            true
+        } catch (_: java.io.FileNotFoundException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
     fun stage(bundle: Bundle, remote: Artifacts, progress: (Long, Long) -> Unit) {
         val before = state()
         require(before.pending == null && bundle.runtime.version !in before.quarantined)
         require(bundle.runtime.code > before.floor && before.writes.all { it in bundle.runtime.reads })
         val name = if (before.active == "A") "B" else "A"
-        val missing = bundle.assets.distinctBy { it.hash }.filterNot { blob(it).matchesDigest(it.size, it.hash) }
+        val missing = bundle.assets.distinctBy { it.hash }.filterNot(::available)
         val total = missing.sumOf { it.gzSize }
         var downloaded = 0L
         try {
@@ -130,8 +146,10 @@ internal class SlotStore(
         target.parentFile!!.syncDir()
         root.syncDir()
         // Never publish a partial slot, or replace a slot that became active during I/O.
-        require(before == state())
-        persist(before.copy(pending = name, candidate = bundle.runtime.version, bootAttempts = 0))
+        synchronized(Ota) {
+            require(before == state())
+            persist(before.copy(pending = name, candidate = bundle.runtime.version, bootAttempts = 0))
+        }
         val keep = bundle.assets.mapTo(mutableSetOf()) { it.hash }
         if (before.active != "apk") read(before.active).assets.mapTo(keep) { it.hash }
         cas.walk().filter { it.isFile && it.name !in keep }.forEach { it.delete() }

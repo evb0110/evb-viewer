@@ -20,9 +20,9 @@ async function install() {
     }
     const responses = await Promise.allSettled(Array.from(flushers, async (flush) => flush()));
     const flushed = new Set(responses.flatMap((item) => (item.status === 'fulfilled' ? (item.value.flushedWorkingCopyPaths ?? []) : [])));
-    const blocked = responses.some(
-        (item) => item.status === 'rejected' || item.value.dirtyWorkingCopyPaths?.some((path) => !flushed.has(path)),
-    );
+    const blocked =
+        responses.length === 0 ||
+        responses.some((item) => item.status === 'rejected' || item.value.dirtyWorkingCopyPaths?.some((path) => !flushed.has(path)));
     if (blocked) {
         for (const callback of subscribers) {
             callback({ ...current, reason: 'restart-held', requestedHere: true, origin: 'manual' });

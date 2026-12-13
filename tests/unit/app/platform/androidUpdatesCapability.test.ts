@@ -16,6 +16,10 @@ describe('Android installer save barrier', () => {
         }
         vi.clearAllMocks();
     });
+    it('cannot restart before the workspace registers a save handler', async () => {
+        expect(await androidUpdatesCapability.install()).toEqual({ started: false });
+        expect(shell.installUpdate).not.toHaveBeenCalled();
+    });
     it('holds restart if there are unflushed documents', async () => {
         const callback = vi.fn();
         cleanups.push(androidUpdatesCapability.onStatus(callback));
