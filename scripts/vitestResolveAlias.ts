@@ -25,6 +25,7 @@ export const vitestResolveAlias = {
     '@i18n-core': resolve(projectRoot, 'packages/i18n-core'),
     '@i18n-app': resolve(projectRoot, 'packages/i18n-app'),
     '@releaseSelection': resolve(projectRoot, 'packages/release-selection'),
+    '@usageAnalytics': resolve(projectRoot, 'packages/usage-analytics'),
     '@scripts': resolve(projectRoot, 'scripts'),
     '@server': resolve(projectRoot, 'server'),
     '@landing': resolve(projectRoot, 'landing'),

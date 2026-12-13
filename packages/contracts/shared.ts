@@ -229,6 +229,10 @@ export interface ISettingsData {
     assistantPanelEnabled: boolean;
     agentMcpEnabled: boolean;
     clientDiagnosticsPreference: TClientDiagnosticsPreference;
+    usageCountEnabled: boolean;
+    usageCountLastSentDay?: string;
+    usageCountLastSentWeek?: string;
+    usageCountLastSentMonth?: string;
     suppressDefaultViewerPrompt?: boolean;
     suppressUnencryptedSaveNotice?: boolean;
     skippedUpdateVersion?: string;

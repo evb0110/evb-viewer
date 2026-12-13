@@ -854,6 +854,7 @@ describe('changed-area classifier', () => {
             ['@evb/scan-cleanup/', 'packages/scan-cleanup/'],
             ['@document-store/', 'packages/document-store/'],
             ['@release-selection/', 'packages/release-selection/'],
+            ['@usageAnalytics/', 'packages/usage-analytics/'],
             ['~/', 'app/'],
             ['@/', 'app/'],
         ];

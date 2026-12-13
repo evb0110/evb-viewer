@@ -67,7 +67,9 @@
         <section class="settings-card">
             <SettingsPrivacyPanel
                 :settings="settings"
+                :show-usage-count="isDesktopRuntime"
                 @update:client-diagnostics-preference="applyClientDiagnosticsPreference"
+                @update:usage-count-enabled="updateSettingSafely('usageCountEnabled', $event)"
             />
         </section>
 

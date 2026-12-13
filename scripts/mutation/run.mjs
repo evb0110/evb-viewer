@@ -721,6 +721,7 @@ export function renderUnitCoreVitestConfig(testFile) {
         "            '@i18n-core': r('packages/i18n-core'),",
         "            '@i18n-app': r('packages/i18n-app'),",
         "            '@releaseSelection': r('packages/release-selection'),",
+        "            '@usageAnalytics': r('packages/usage-analytics'),",
         "            '@scripts': r('scripts'),",
         "            '@server': r('server'),",
         "            '@landing': r('landing'),",
