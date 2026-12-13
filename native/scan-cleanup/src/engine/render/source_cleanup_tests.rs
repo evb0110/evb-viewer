@@ -578,11 +578,22 @@ fn a_variable_width_binding_shadow_with_specks_keeps_the_certified_cut_on_the_fo
     assert_eq!(result.classification, LayoutClassification::TwoPageSpread);
     let geometry = result.source_cleanup_geometry.expect("measured geometry");
     assert!(!geometry.vertical_ownership.is_empty());
-    assert_ne!(
-        geometry.leaf_boundaries.map(|bounds| bounds.certification),
-        Some(CutterCertification::Repaired),
-        "spine shadow speckles pushed the cut off the fold: {:?}",
+    let boundaries = geometry
+        .leaf_boundaries
+        .expect("spread cut must carry leaf boundaries");
+    assert!(
+        matches!(
+            boundaries.certification,
+            CutterCertification::Kept | CutterCertification::FoldCollapsed
+        ),
+        "spine shadow speckles pushed the cut off the fold: cert={:?} cutter={:?}",
+        boundaries.certification,
         result.cutter_x
+    );
+    let cutter_x = result.cutter_x.expect("spread must report cutter_x");
+    assert!(
+        (cutter_x - RAIL_X as f64).abs() <= 20.0,
+        "certified cut drifted away from fold ({RAIL_X}): {cutter_x}"
     );
     let left = result
         .outputs

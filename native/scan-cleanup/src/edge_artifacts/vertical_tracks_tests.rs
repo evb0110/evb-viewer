@@ -436,6 +436,9 @@ fn a_variable_width_binding_shadow_with_embedded_specks_is_owned_continuously() 
     // white moat so it is its own non-leading component (tests enclosed_in_envelope).
     sheet.fill(610, 218, 6, 10, 255);
     sheet.fill(612, 220, 2, 6, 0);
+    // Stray 1x1 pixel outside the envelope within textual reach must not veto
+    // ownership of the enclosed speck.
+    sheet.fill(640, 222, 1, 1, 0);
     // Abrupt sustained pale tonal shoulder bump (+7 px wide for 14 rows at
     // gray 218 on the 196 shadow) to exercise the pale-shoulder exemption.
     sheet.fill(600 + 21, 500, 7, 14, 218);
@@ -478,6 +481,10 @@ fn a_paragraph_of_glyphs_joined_to_a_thin_rail_stays_protected() {
         sheet.fill(603, y, 6, 16, 0);
     }
     let (_, mask) = sheet.ownership(&[600.0]);
+    assert!(
+        mask.get(600, 60) && mask.get(600, 720),
+        "thin rail outside the joined paragraph must remain owned"
+    );
     for line in 0..12 {
         let y = 200 + line * 26;
         assert!(
@@ -498,6 +505,10 @@ fn faint_glyphs_joined_to_a_dark_rail_stay_protected() {
         sheet.fill(603, y, 7, 11, shade);
     }
     let (_, mask) = sheet.ownership(&[600.0]);
+    assert!(
+        mask.get(600, 60) && mask.get(600, 720),
+        "dark rail outside the faint glyphs must remain owned"
+    );
     for (idx, &shade) in shades.iter().enumerate() {
         let y = 160 + idx * 90;
         assert!(
@@ -546,6 +557,10 @@ fn densely_set_text_crossing_a_thin_rail_stays_protected() {
         sheet.fill(603, y, 4, 22, 0);
     }
     let (_, mask) = sheet.ownership(&[600.0]);
+    assert!(
+        mask.get(600, 60) && mask.get(600, 720),
+        "thin rail outside dense text must remain owned"
+    );
     for line in 0..12 {
         let y = 160 + line * 24;
         assert!(
@@ -576,21 +591,37 @@ fn a_glyph_joined_to_a_wide_binding_shadow_stays_protected() {
 
 #[test]
 fn an_embedded_mark_on_a_textual_row_inside_the_envelope_stays_authored() {
-    let mut sheet = Sheet::new();
-    // Wide 30 px binding shadow with a detached glyph-scale mark inside its
-    // envelope on a textual row that continues right outside the envelope.
-    sheet.fill(585, 0, 30, HEIGHT, 195);
-    // Clear a narrow white moat inside the shadow so the mark is its own component.
-    sheet.fill(606, 396, 8, 17, 255);
-    sheet.fill(608, 399, 5, 11, 0);
-    // Textual row continuing just outside the envelope.
-    sheet.fill(620, 399, 6, 11, 0);
-    sheet.fill(630, 399, 6, 11, 0);
+    let build = |with_outside_text: bool| {
+        let mut sheet = Sheet::new();
+        // Wide 30 px binding shadow with a detached glyph-scale mark inside its
+        // envelope on a textual row that continues right outside the envelope.
+        sheet.fill(585, 0, 30, HEIGHT, 195);
+        // Clear a narrow white moat inside the shadow so the mark is its own component.
+        sheet.fill(606, 396, 8, 17, 255);
+        sheet.fill(608, 399, 5, 11, 0);
+        if with_outside_text {
+            // Textual row continuing just outside the envelope.
+            sheet.fill(620, 399, 6, 11, 0);
+            sheet.fill(630, 399, 6, 11, 0);
+        }
+        sheet.ownership(&[600.0]).1
+    };
 
-    let (_, mask) = sheet.ownership(&[600.0]);
+    let mask_with_text = build(true);
     assert!(
-        !covers_any(&mask, 608, 399, 5, 11),
+        mask_with_text.get(600, 150) && mask_with_text.get(600, 650),
+        "binding shadow away from the textual row must remain owned"
+    );
+    assert!(
+        !covers_any(&mask_with_text, 608, 399, 5, 11),
         "textual-row glyph inside the shadow envelope was owned"
     );
-    assert!(!covers_any(&mask, 620, 399, 16, 11));
+    assert!(!covers_any(&mask_with_text, 620, 399, 16, 11));
+
+    // Control: removing only the outside glyphs lets the enclosed mark be owned.
+    let mask_without_text = build(false);
+    assert!(
+        mask_without_text.get(610, 404),
+        "enclosed mark without outside textual neighbours should be owned"
+    );
 }

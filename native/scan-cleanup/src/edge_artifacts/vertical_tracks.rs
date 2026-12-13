@@ -1477,23 +1477,17 @@ fn protect_rows(
     let tall_stroke = scale.mm(MIN_RIBBON_MM);
     let dash = scale.mm(MIN_DASH_MM).max(DASH_X_HEIGHTS * x_height);
     let textual_reach = (3.0 * x_height).ceil() as usize;
+    let glyph_floor = (x_height * 0.3).max(2.0);
     let glyph_scale_check = |component: &scan_primitives::Component| {
-        ((component.bottom + 1 - component.top) as f64) < dash
-            && ((component.right + 1 - component.left) as f64) < dash
+        let h = (component.bottom + 1 - component.top) as f64;
+        let w = (component.right + 1 - component.left) as f64;
+        (h >= glyph_floor || w >= glyph_floor) && h < dash && w < dash
     };
     let enclosed_in_envelope = |component: &scan_primitives::Component| -> bool {
-        let top_env = envelope_at(component.top);
-        let mid_env = envelope_at((component.top + component.bottom) / 2);
-        let bot_env = envelope_at(component.bottom);
-        let Some(((l0, r0), (l1, r1), (l2, r2))) = top_env
-            .zip(mid_env)
-            .zip(bot_env)
-            .map(|((a, b), c)| (a, b, c))
-        else {
-            return false;
-        };
-        let inside = [(l0, r0), (l1, r1), (l2, r2)].into_iter().all(|(el, er)| {
-            (component.left as f64) >= el - 1.0 && (component.right as f64) <= er + 1.0
+        let inside = (component.top..=component.bottom).all(|y| {
+            envelope_at(y).is_some_and(|(el, er)| {
+                (component.left as f64) >= el - 1.0 && (component.right as f64) <= er + 1.0
+            })
         });
         if !inside {
             return false;
@@ -1654,26 +1648,23 @@ fn protect_rows(
         median
     };
     let track_is_tonal = trunk_median >= 160;
-    let protrusion_has_dark_core = |y: usize, run: RowRun, el: f64, er: f64| -> bool {
+    let excess = joined_excess as f64;
+    let tonal_dark_protrusion = |y: usize, run: RowRun, el: f64, er: f64| -> bool {
         let raw_row = raw.row(y);
         let env_left = el.round().max(0.0) as usize;
         let env_right = er.round().max(0.0) as usize;
-        let mut darkest = 255u8;
-        if run.left < env_left {
-            for &v in &raw_row[run.left..env_left.min(raw.width())] {
-                darkest = darkest.min(v);
-            }
-        }
-        if run.right > env_right {
-            let from = (env_right + 1).min(raw.width());
-            let to = (run.right + 1).min(raw.width());
-            for &v in &raw_row[from..to] {
-                darkest = darkest.min(v);
-            }
-        }
-        darkest <= 160
+        let left_dark = (el - run.left as f64) > excess
+            && run.left < env_left
+            && raw_row[run.left..env_left.min(raw.width())]
+                .iter()
+                .any(|&v| v <= 160);
+        let right_dark = (run.right as f64 - er) > excess
+            && run.right > env_right
+            && raw_row[(env_right + 1).min(raw.width())..(run.right + 1).min(raw.width())]
+                .iter()
+                .any(|&v| v <= 160);
+        left_dark || right_dark
     };
-    let excess = joined_excess as f64;
     let mut widened: Vec<usize> = if track_is_tonal {
         owned
             .track
@@ -1681,11 +1672,8 @@ fn protect_rows(
             .iter()
             .zip(&inner_envelope)
             .filter_map(|(run, &(el, er))| {
-                let protrudes = (el - run.left as f64) > excess || (run.right as f64 - er) > excess;
-                (protrudes
-                    && !wedge.contains(&run.y)
-                    && protrusion_has_dark_core(run.y, *run, el, er))
-                .then_some(run.y)
+                (!wedge.contains(&run.y) && tonal_dark_protrusion(run.y, *run, el, er))
+                    .then_some(run.y)
             })
             .collect()
     } else {
@@ -1712,10 +1700,7 @@ fn protect_rows(
                 ));
                 (column.saturating_sub(1)..=column + 1)
                     .filter_map(|x| run_at(ink, y, x))
-                    .any(|run| {
-                        ((el - run.left as f64) > excess || (run.right as f64 - er) > excess)
-                            && protrusion_has_dark_core(y, run, el, er)
-                    })
+                    .any(|run| tonal_dark_protrusion(y, run, el, er))
             } else {
                 (column.saturating_sub(1)..=column + 1)
                     .filter_map(|x| run_at(ink, y, x))
