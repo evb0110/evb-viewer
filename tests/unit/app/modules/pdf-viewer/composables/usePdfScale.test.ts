@@ -35,6 +35,7 @@ function createScaleComposable(options: {
     const zoomMode = ref<TZoomMode>(options.zoomMode ?? (fitMode.value === 'height' ? 'fit-height' : 'fit-width'));
     const viewMode = ref<TPdfViewMode>(options.viewMode ?? 'single');
     const viewRotation = ref<TPdfViewRotation>(options.viewRotation ?? 0);
+    const continuousScroll = ref(options.continuousScroll ?? false);
     const equalizePageWidths = ref(options.equalizePageWidths ?? false);
     const pageMetrics = ref(
         options.pageMetrics ?? [
@@ -55,6 +56,7 @@ function createScaleComposable(options: {
         baseHeight,
         pageMetrics,
         currentPage,
+        continuousScroll,
         equalizePageWidths,
         scale: usePdfScale(
             zoom,
@@ -68,7 +70,7 @@ function createScaleComposable(options: {
             baseWidth,
             baseHeight,
             currentPage,
-            options.continuousScroll ?? false,
+            continuousScroll,
             equalizePageWidths,
         ),
     };
@@ -453,43 +455,67 @@ describe('usePdfScale', () => {
         expect(facing.scale.effectiveScale.value).toBeCloseTo(0.75, 6);
     });
 
-    it('switches continuous Fit Height from per-row scaling to uniform equalized scaling when equalizePageWidths toggles', () => {
-        const container = createContainer(960, 882);
-        const mixed = createScaleComposable({
-            width: 595,
-            height: 842,
+    it('keeps per-row continuous Fit Height and active-row single-page Fit Height when equalizePageWidths is enabled', () => {
+        const container = createContainer(960, 893);
+        // Multi-volume aspect ratios: Vol 1 (416.5x603.7), Vol 2 (390.8x613.1), Vol 3 (456.85x704).
+        // Equalized to median width 416.5: heights become [603.7, 653.4, 641.8].
+        const volumes = createScaleComposable({
+            width: 416.5,
+            height: 603.7,
             pageMetrics: [
-                { width: 595, height: 842 }, // A4 portrait
-                { width: 595, height: 842 }, // A4 portrait
-                { width: 358, height: 505 }, // narrow scan portrait
-                { width: 933, height: 1_280 }, // oversized portrait scan
-                { width: 1_280, height: 906 }, // oversized landscape scan
+                { width: 416.5, height: 603.7 },
+                { width: 390.8, height: 613.1 },
+                { width: 456.85, height: 704 },
             ],
             mode: 'height',
             zoomMode: 'fit-height',
             viewMode: 'single',
             continuousScroll: true,
-            equalizePageWidths: false,
+            equalizePageWidths: true,
         });
 
-        expect(mixed.scale.computeFitWidthScale(container)).toBe(true);
+        expect(volumes.scale.isPerRowFitHeight.value).toBe(true);
+        expect(volumes.scale.computeFitWidthScale(container)).toBe(true);
+        expect(volumes.scale.perRowFitHeightTarget.value).toBe(853);
+        expect(volumes.scale.getScaleForPage(requirePageNumber(1))).toBeCloseTo(853 / 603.7, 6);
+        expect(volumes.scale.getScaleForPage(requirePageNumber(2))).toBeCloseTo(853 / ((613.1 * 416.5) / 390.8), 6);
+        expect(volumes.scale.getScaleForPage(requirePageNumber(3))).toBeCloseTo(853 / ((704 * 416.5) / 456.85), 6);
+        expect(volumes.scale.isFitWidthScaleCurrent(container)).toBe(true);
+
+        // Single-page Fit Height must fit the active page's own height rather than a document median,
+        // avoiding both empty bottom gaps on shorter volumes and vertical clipping on taller volumes.
+        volumes.continuousScroll.value = false;
+        expect(volumes.scale.isPerRowFitHeight.value).toBe(false);
+        expect(volumes.scale.computeFitWidthScale(container, { page: 1 })).toBe(true);
+        expect(volumes.scale.perRowFitHeightTarget.value).toBeNull();
+        expect(volumes.scale.effectiveScale.value).toBeCloseTo(853 / 603.7, 6);
+        expect(volumes.scale.computeFitWidthScale(container, { page: 2 })).toBe(true);
+        expect(volumes.scale.effectiveScale.value).toBeCloseTo(853 / ((613.1 * 416.5) / 390.8), 6);
+        expect(volumes.scale.computeFitWidthScale(container, { page: 3 })).toBe(true);
+        expect(volumes.scale.effectiveScale.value).toBeCloseTo(853 / ((704 * 416.5) / 456.85), 6);
+
+        // With mixed landscape/portrait scans, per-row Fit Height still detects horizontal overflow accurately.
+        const mixed = createScaleComposable({
+            width: 595,
+            height: 842,
+            pageMetrics: [
+                { width: 595, height: 842 },
+                { width: 595, height: 842 },
+                { width: 358, height: 505 },
+                { width: 933, height: 1_280 },
+                { width: 1_280, height: 906 },
+            ],
+            mode: 'height',
+            zoomMode: 'fit-height',
+            viewMode: 'single',
+            continuousScroll: true,
+            equalizePageWidths: true,
+        });
+        const tallContainer = createContainer(960, 882);
+        expect(mixed.scale.computeFitWidthScale(tallContainer)).toBe(true);
         expect(mixed.scale.isPerRowFitHeight.value).toBe(true);
         expect(mixed.scale.perRowFitHeightTarget.value).toBe(842);
-        // Without equalization, the landscape page (1280x906) scales to height 842 -> width ~1189px > 920px -> overflows.
-        expect(mixed.scale.shouldReserveFitHeightHorizontalScrollbar(container, requirePageNumber(1))).toBe(true);
-
-        // Enabling equalizePageWidths uses uniform scale against the upper median equalized row height
-        // (median width 595 -> equalized heights [421.15, 816.33, 839.32, 842, 842] -> upper median 839.32).
-        mixed.equalizePageWidths.value = true;
-        expect(mixed.scale.isPerRowFitHeight.value).toBe(false);
-        expect(mixed.scale.computeFitWidthScale(container)).toBe(true);
-        expect(mixed.scale.perRowFitHeightTarget.value).toBeNull();
-        const expectedScale = 842 / ((505 * 595) / 358);
-        expect(mixed.scale.effectiveScale.value).toBeCloseTo(expectedScale, 6);
-        // Every page shares the same uniform scale and fits inside 920px width (no horizontal scrollbar overflow).
-        expect(mixed.scale.getScaleForPage(requirePageNumber(1))).toBeCloseTo(expectedScale, 6);
-        expect(mixed.scale.getScaleForPage(requirePageNumber(5))).toBeCloseTo(expectedScale, 6);
-        expect(mixed.scale.shouldReserveFitHeightHorizontalScrollbar(container, requirePageNumber(1))).toBe(false);
-        expect(mixed.scale.isFitWidthScaleCurrent(container)).toBe(true);
+        // Landscape page 5 (1280x906) scaled to height 842 has width ~1189px > 920px -> reserves horizontal scrollbar.
+        expect(mixed.scale.shouldReserveFitHeightHorizontalScrollbar(tallContainer, requirePageNumber(1))).toBe(true);
     });
 });

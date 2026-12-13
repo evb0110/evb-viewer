@@ -130,7 +130,7 @@ export function resolvePdfOpeningPageFrameStyle(
                 : {}),
         }),
         scale: placed?.scale ?? scale,
-        ...(policy.zoomMode === 'fit-height' && policy.continuousScroll && !policy.equalizePageWidths
+        ...(policy.zoomMode === 'fit-height' && policy.continuousScroll
             ? { targetRowHeight: placed?.targetRowHeight ?? availableHeight }
             : {}),
         ...(placed?.trailingSpacerHeight !== undefined ? { trailingSpacerHeight: placed.trailingSpacerHeight } : {}),
@@ -185,18 +185,16 @@ function placeOnPageLayout(
     });
     const isFitHeight = policy.zoomMode === 'fit-height';
     const fitHeightSummary =
-        isFitHeight && (policy.continuousScroll || policy.equalizePageWidths)
+        isFitHeight && policy.continuousScroll
             ? resolvePdfFitHeightTrackOverflowSummary({
                   metrics,
                   viewMode: policy.viewMode,
                   totalPages: geometry.pageCount,
                   rawWidth: viewport.width,
                   gutter,
-                  equalizeWidths: policy.equalizePageWidths,
               })
             : null;
-    const rowHeight =
-        fitHeightSummary?.uniformRowHeight ?? Math.max(...metrics.slice(row.start - 1, row.end).map((metric) => metric.height));
+    const rowHeight = Math.max(...metrics.slice(row.start - 1, row.end).map((metric) => metric.height));
     const currentSpreadBaseWidth = resolveCurrentSpreadBaseWidth(metrics, policy.viewMode, geometry.pageCount, page) ?? rowHeight;
     const fitWidth = resolvePdfFitWidthDimensions({
         metrics,
@@ -207,7 +205,7 @@ function placeOnPageLayout(
         totalPages: geometry.pageCount,
         continuousScroll: policy.continuousScroll,
     });
-    const isPerRowFitHeight = isFitHeight && policy.continuousScroll && !policy.equalizePageWidths;
+    const isPerRowFitHeight = isFitHeight && policy.continuousScroll;
     let reservedFitHeightScrollbar = false;
     let fitHeightRawHeight = viewport.height;
     if (isFitHeight && (viewport.scrollbar ?? 0) > 0) {
