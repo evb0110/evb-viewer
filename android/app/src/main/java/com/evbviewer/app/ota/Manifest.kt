@@ -102,7 +102,7 @@ internal class ManifestVerifier(keys: String) {
             val f = files.getJSONObject(index)
             val path = f.getString("path")
             require(path.matches(portablePath) && paths.add(path.lowercase()))
-            require(path.split('/').none { it.isEmpty() || it == "." || it == ".." || it.startsWith('-') })
+            require(path.split('/').none { it.isEmpty() || it == "." || it == ".." })
             Asset(path, f.hash("sha256"), f.size("size"), f.size("gzSize")).also {
                 require(it.size <= MAX_ASSET && it.gzSize in 1..MAX_ASSET)
             }

@@ -63,6 +63,13 @@ class OtaTest {
         }
     }
 
+    @Test fun generatedNestedDashAssetIsNotAnArchiveOption() {
+        val generated = vector("generatedDash")
+        boot()
+        store().stage(generated, feed()) { _, _ -> }
+        assertArrayEquals(body, File(boot(), "assets/-1_Z4qxW.js").readBytes())
+    }
+
     @Test fun digestAndSizeFailureNeverPublishPending() {
         assertNull(boot())
         val initial = store().state()
