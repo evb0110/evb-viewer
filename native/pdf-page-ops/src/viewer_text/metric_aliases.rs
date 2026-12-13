@@ -4,7 +4,7 @@
 //! PDF editing and overlay measurement continue to require canonical names.
 
 use super::{pdf_helpers::resolve_object, Decline, MAX_DIFFERENCES_LEN};
-use crate::FontMetrics;
+use crate::text_layer::{parse_font_metrics, standard_font_advances, FontMetrics};
 use lopdf::{Dictionary, Document, Object};
 
 fn standard_name(raw: &[u8]) -> Option<&'static str> {
@@ -102,12 +102,12 @@ pub(super) fn resolve_simple_font_metrics(
     // that cannot be parsed and the split filter's existing standard faces.
     match entry(document, font, b"Widths")? {
         Some(Object::Array(arr)) if !arr.is_empty() && arr.len() <= 256 => {
-            return crate::parse_font_metrics(document, font_obj).map_err(|_| Invalid);
+            return parse_font_metrics(document, font_obj).map_err(|_| Invalid);
         }
         Some(_) => return Err(Invalid),
         None => {}
     }
-    if let Ok(metrics) = crate::parse_font_metrics(document, font_obj) {
+    if let Ok(metrics) = parse_font_metrics(document, font_obj) {
         return Ok(metrics);
     }
     let name = standard_name(base_font).ok_or(Invalid)?;
@@ -198,7 +198,7 @@ pub(super) fn resolve_simple_font_metrics(
             _ => return Err(Invalid),
         })
     };
-    crate::standard_font_advances(document, name.as_bytes(), encoding, differences)
+    standard_font_advances(document, name.as_bytes(), encoding, differences)
         .map(FontMetrics::Simple)
         .map_err(|_| Invalid)
 }

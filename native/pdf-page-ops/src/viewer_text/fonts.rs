@@ -22,7 +22,8 @@ use super::pdf_helpers::{
 };
 use super::vertical::{load_type0_cmap_font, Type0CMapFont};
 use super::{Decline, PdfTextStyle, MAX_CMAP_BYTES, MAX_DIFFERENCES_LEN, MAX_FONTS};
-use crate::{ByteSource, FontMetrics, SourcePdf};
+use crate::pdf_source::{ByteSource, SourcePdf};
+use crate::text_layer::{parse_font_metrics, FontMetrics};
 
 /// PDF.js `SymbolSetEncoding` resolved through `GlyphsUnicode` (`0x0000` = unmapped).
 #[rustfmt::skip]
@@ -960,7 +961,7 @@ fn resolve_font_uncached<S: ByteSource>(
                         return Err(Decline::UnsupportedFontMetrics);
                     }
                 }
-                let standard = crate::parse_font_metrics(document, font_obj)
+                let standard = parse_font_metrics(document, font_obj)
                     .map_err(|_| Decline::UnsupportedFontMetrics)?;
                 (ResolvedFontMetrics::Standard(standard), false, 2u8)
             } else {

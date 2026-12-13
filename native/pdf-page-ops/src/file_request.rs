@@ -1039,7 +1039,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         tail: &[u8],
         source_count: u32,
     ) -> Result<Vec<u8>> {
-        use crate::scan_cleanup_pdf::viewer::images::DecodePageImageReport;
+        use crate::viewer_resources::images::DecodePageImageReport;
 
         if source_count != 1 || !pages.is_empty() || tail.is_empty() {
             return Err(domain_error(

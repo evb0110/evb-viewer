@@ -9,7 +9,19 @@
 //! intents, and `/Font` dictionary subgraphs (keeping all binary streams as
 //! unread byte-range skeletons).
 
-use super::*;
+use super::{
+    check_page_count_ceiling, corrupt, propagate_native_error, ByteSource, ObjectHeaders,
+    RangeCacheSource, Reader, SourcePdf, TargetedLoader, TargetedParts, XrefIndex,
+};
+use crate::types::{
+    domain_error, page_tree_child_id, page_tree_damaged, page_tree_node_kind, PageTreeNodeKind,
+    PageTreeResolver, PdfObjectSource, Result, PAGE_TREE_DEPTH_LIMIT, PDF_REFERENCE_LIMIT,
+};
+use evb_native_support::NativeErrorCode;
+use lopdf::{Dictionary, Document, Object, ObjectId};
+use serde::Deserialize;
+use std::collections::HashSet;
+use std::io::Write;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -168,7 +180,7 @@ pub(crate) fn has_annotations(doc: &Document, page: &Dictionary) -> bool {
 
 /// The display list must include every visible appearance or decline the page.
 pub(crate) fn viewer_page_needs_appearance(doc: &Document, page: &Dictionary) -> bool {
-    crate::scan_cleanup_pdf::viewer::page_group_is_unsupported(doc, page)
+    crate::viewer_resources::page_group_is_unsupported(doc, page)
         || has_annotations(doc, page)
 }
 
@@ -291,7 +303,7 @@ impl<S: ByteSource> ViewerSourceSession<S> {
     /// The page's display list (`OP_READ_PAGE_DISPLAY_LIST`).
     pub(crate) fn read_page_display_list(&mut self, page_number: u32) -> Result<Vec<u8>> {
         let (pdf, id) = self.page(page_number, PageRead::Paint)?;
-        crate::scan_cleanup_pdf::viewer::viewer_program(&pdf, id)
+        crate::viewer_resources::viewer_program(&pdf, id)
     }
 
     /// Decodes one page image (`OP_DECODE_PAGE_IMAGE_FILE`) into `output`.
@@ -299,8 +311,8 @@ impl<S: ByteSource> ViewerSourceSession<S> {
         &mut self,
         tail: &[u8],
         output: &mut impl Write,
-    ) -> Result<crate::scan_cleanup_pdf::viewer::images::DecodePageImageReport> {
-        use crate::scan_cleanup_pdf::viewer::images;
+    ) -> Result<crate::viewer_resources::images::DecodePageImageReport> {
+        use crate::viewer_resources::images;
         let request = images::parse_decode_page_image_request(tail)?;
         let resource = request.resource.as_bytes();
         let (pdf, id) = self.page(request.page_number, PageRead::Image(resource))?;
@@ -748,7 +760,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         };
 
         let mut components = resource_path.split(|&c| c == b'/').peekable();
-        for _ in 0..=crate::scan_cleanup_pdf::viewer::MAX_FORM_DEPTH {
+        for _ in 0..=crate::viewer_resources::MAX_FORM_DEPTH {
             let scope_cs = match resources.get(b"ColorSpace").cloned() {
                 Ok(raw_cs) => match self.try_resolve_object(raw_cs)? {
                     Some(Object::Dictionary(cs_dict)) => {
@@ -1601,9 +1613,20 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
 
 #[cfg(test)]
 mod viewer_source {
-    use super::*;
-    use lopdf::{dictionary, Stream};
+    use super::{
+        load_viewer_image_source, load_viewer_page_source, load_viewer_page_text_source,
+        read_viewer_data, read_viewer_slice, ByteSource,
+    };
+    use crate::incremental_document::RawStreamSource;
+    use crate::pdf_source::{
+        RangeCacheSource, ScanCleanupSourceSession, SourcePdf, FIRST_WINDOW_BYTES,
+    };
+    use crate::types::{PageTreeResolver, PAGE_TREE_DEPTH_LIMIT};
+    use evb_native_support::{NativeError, NativeErrorCode};
+    use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
     use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::io::{self, Write};
 
     /// Recording byte source that logs every range read without copying the
     /// underlying PDF buffer.
@@ -3450,7 +3473,7 @@ mod viewer_source {
         // Full op 53 decode matches expected RGBA8.
         let decode_rec = RecordingSource::new(&bytes);
         let mut rgba = Vec::new();
-        let report = crate::scan_cleanup_pdf::viewer::images::decode_page_image(
+        let report = crate::viewer_resources::images::decode_page_image(
             &decode_rec,
             len,
             br#"{"pageNumber":1,"resource":"Fm0/ImTarget"}"#,
@@ -3459,7 +3482,7 @@ mod viewer_source {
         .unwrap();
         assert!(matches!(
             report,
-            crate::scan_cleanup_pdf::viewer::images::DecodePageImageReport::Decoded {
+            crate::viewer_resources::images::DecodePageImageReport::Decoded {
                 width: 2,
                 height: 1,
                 has_alpha: true,
@@ -3558,7 +3581,7 @@ mod viewer_source {
         let len = bytes.len() as u64;
 
         let mut rgba = Vec::new();
-        let report = crate::scan_cleanup_pdf::viewer::images::decode_page_image(
+        let report = crate::viewer_resources::images::decode_page_image(
             bytes.as_slice(),
             len,
             br#"{"pageNumber":1,"resource":"Im0"}"#,
@@ -3567,7 +3590,7 @@ mod viewer_source {
         .unwrap();
         assert!(matches!(
             report,
-            crate::scan_cleanup_pdf::viewer::images::DecodePageImageReport::Decoded {
+            crate::viewer_resources::images::DecodePageImageReport::Decoded {
                 width: 2,
                 height: 1,
                 ..
@@ -3581,7 +3604,7 @@ mod viewer_source {
                 load_viewer_image_source(bytes.as_slice(), len, page_num, b"Im0").unwrap();
             assert!(!declined_pdf.document.objects.contains_key(&img));
             let mut declined_rgba = Vec::new();
-            let declined_report = crate::scan_cleanup_pdf::viewer::images::decode_page_image(
+            let declined_report = crate::viewer_resources::images::decode_page_image(
                 bytes.as_slice(),
                 len,
                 format!(r#"{{"pageNumber":{page_num},"resource":"Im0"}}"#).as_bytes(),
@@ -3590,7 +3613,7 @@ mod viewer_source {
             .unwrap();
             assert!(matches!(
                 declined_report,
-                crate::scan_cleanup_pdf::viewer::images::DecodePageImageReport::Unsupported { .. }
+                crate::viewer_resources::images::DecodePageImageReport::Unsupported { .. }
             ));
             assert!(declined_rgba.is_empty());
         }

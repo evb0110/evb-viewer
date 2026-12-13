@@ -15,9 +15,22 @@
 //!   image, optional `/SMask`, and safe `/ColorSpace` streams copied by byte
 //!   range under `max_bytes`.
 
-use super::*;
+#[cfg(test)]
+use super::ViewerSourceSession;
+use super::{slice, ViewerIndexes};
 use crate::annotation_parse::discover_stamp_image_graph;
+use crate::pdf_source::{
+    check_page_count_ceiling, corrupt, ByteSource, ObjectHeaders, TargetedLoader,
+};
+use crate::types::{
+    domain_error, page_tree_damaged, PageTreeResolver, PdfObjectSource, Result, PDF_REFERENCE_LIMIT,
+};
+use evb_native_support::{NativeError, NativeErrorCode};
+use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::error::Error;
+use std::io;
 
 #[cfg(test)]
 #[path = "viewer_stamp_tests.rs"]
@@ -1397,13 +1410,13 @@ fn prepare_validated_stamp_image<S: ByteSource + ?Sized>(
 /// `image_id` belongs to a validated `/Stamp` annotation on `page_number` and
 /// satisfies all bounds (`<= 32,768` per edge, `<= 16,777,216` total pixels),
 /// or `{"kind": "unsupported"}` otherwise.
-pub(super) fn read_stamp_size<B: crate::ByteSource + ?Sized>(
+pub(super) fn read_stamp_size<B: ByteSource + ?Sized>(
     source: &B,
     len: u64,
     indexes: &mut ViewerIndexes,
     page_number: u32,
-    image_id: lopdf::ObjectId,
-) -> crate::Result<serde_json::Value> {
+    image_id: ObjectId,
+) -> Result<Value> {
     let (reader, index, object_streams) = indexes.reader(source, len, ObjectHeaders::Viewer)?;
     let mut target = TargetedLoader::sharing_object_streams(&reader, index, object_streams);
     match prepare_validated_stamp_image(&mut target, len, page_number, image_id, None) {
@@ -1424,13 +1437,13 @@ pub(super) fn read_stamp_size<B: crate::ByteSource + ?Sized>(
 /// streams) at its intrinsic pixel dimensions (`[0, 0, width, height]`),
 /// bounded by `max_bytes` (op 55).
 #[cfg(test)]
-pub(super) fn read_stamp_slice<S: crate::ByteSource>(
+pub(super) fn read_stamp_slice<S: ByteSource>(
     source: S,
     len: u64,
     page_number: u32,
-    image_id: lopdf::ObjectId,
+    image_id: ObjectId,
     max_bytes: usize,
-) -> crate::Result<Vec<u8>> {
+) -> Result<Vec<u8>> {
     let mut session = ViewerSourceSession::request(source, len)?;
     read_stamp_slice_with_prefix(
         &session.source,
@@ -1443,15 +1456,15 @@ pub(super) fn read_stamp_slice<S: crate::ByteSource>(
     )
 }
 
-pub(super) fn read_stamp_slice_with_prefix<B: crate::ByteSource + ?Sized>(
+pub(super) fn read_stamp_slice_with_prefix<B: ByteSource + ?Sized>(
     source: &B,
     len: u64,
     indexes: &mut ViewerIndexes,
     page_number: u32,
-    image_id: lopdf::ObjectId,
+    image_id: ObjectId,
     max_bytes: usize,
     prefix_len: usize,
-) -> crate::Result<Vec<u8>> {
+) -> Result<Vec<u8>> {
     if max_bytes == 0 || max_bytes / MIN_BYTES_PER_INDIRECT_OBJECT < 5 {
         return Err(slice_too_large(max_bytes));
     }

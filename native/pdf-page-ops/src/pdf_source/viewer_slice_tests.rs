@@ -1,13 +1,31 @@
-use super::*;
+use super::read_viewer_page_slice;
+use crate::page_geometry::{
+    get_page_geometry, resolve_inherited_box, resolve_page_rotation, resolve_page_user_unit,
+};
+use crate::page_tree_ops::BoundedPdfWriter;
+use crate::pdf_source::viewer::{
+    appearances, read_viewer_data, read_viewer_slice, stamp, ViewerSourceSession,
+};
+use crate::pdf_source::{ByteSource, SourcePdf};
+use crate::types::{page_tree_node_kind, PdfObjectSource, PdfRect, Result};
+use evb_native_support::{NativeError, NativeErrorCode};
+use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
 
-fn read_selected_page_slice<S: crate::ByteSource>(
+fn read_selected_page_slice<S: ByteSource>(
     source: S,
     len: u64,
     page_number: u32,
     max_bytes: usize,
     prefix_len: usize,
     options: &appearances::SliceOptions,
-) -> crate::Result<Vec<u8>> {
+) -> Result<Vec<u8>> {
     let mut session = ViewerSourceSession::request(source, len)?;
     super::read_selected_page_slice(
         &session.source,
@@ -20,14 +38,14 @@ fn read_selected_page_slice<S: crate::ByteSource>(
     )
 }
 
-fn read_stamp_slice_with_prefix<S: crate::ByteSource>(
+fn read_stamp_slice_with_prefix<S: ByteSource>(
     source: S,
     len: u64,
     page_number: u32,
     image_id: ObjectId,
     max_bytes: usize,
     prefix_len: usize,
-) -> crate::Result<Vec<u8>> {
+) -> Result<Vec<u8>> {
     let mut session = ViewerSourceSession::request(source, len)?;
     stamp::read_stamp_slice_with_prefix(
         &session.source,
@@ -39,8 +57,6 @@ fn read_stamp_slice_with_prefix<S: crate::ByteSource>(
         prefix_len,
     )
 }
-use lopdf::{dictionary, Stream};
-use std::cell::RefCell;
 
 struct RecordingSource<'a> {
     bytes: &'a [u8],

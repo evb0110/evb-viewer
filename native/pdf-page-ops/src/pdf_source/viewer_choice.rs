@@ -1,8 +1,15 @@
 //! Project choice fields into display strings and selected indices while the
 //! original field hierarchy is available. Export values stay in the source.
-use super::*;
+use super::super::inherited_value;
+use super::{
+    read_inherited_choice_options, read_inherited_field_value, ChoiceOption, FieldValue, Step,
+    WorkBudget, FIELD_FLAG_COMBO, FIELD_FLAG_MULTISELECT, MAX_CHOICE_OPTIONS,
+};
 use crate::annotations::text_object;
-use std::collections::BTreeSet;
+use crate::pdf_source::{ByteSource, TargetedLoader};
+use crate::types::Result;
+use lopdf::{Dictionary, Object};
+use std::collections::{BTreeSet, HashMap};
 
 pub(in super::super) fn project_choice<S: ByteSource + ?Sized>(
     target: &mut TargetedLoader<'_, '_, S>,

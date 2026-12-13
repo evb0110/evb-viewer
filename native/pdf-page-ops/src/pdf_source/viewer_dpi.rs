@@ -6,8 +6,11 @@
 //! attached masks, and `/UserUnit` follow one canonical PDF walk with zero
 //! image stream decoding.
 
-use super::*;
+use super::{PageRead, ViewerSourceSession};
+use crate::pdf_source::ByteSource;
 use crate::scan_cleanup_pdf::{inspect_page_for_source_dpi, SourceDpiRasterUse};
+use crate::types::Result;
+use evb_native_support::{NativeError, NativeErrorCode};
 use serde_json::{json, Value};
 
 const MAX_SAFE_JS_INTEGER: f64 = 9_007_199_254_740_991.0;
@@ -117,18 +120,14 @@ fn resolve_page_source_dpi(uses: &[SourceDpiRasterUse], user_unit: f64) -> Optio
 /// - `{"kind": "unsupported"}` when the sparse raster inventory is incomplete
 ///   or exceeds bounded inspection limits.
 #[cfg(test)]
-fn read_source_dpi<S: crate::ByteSource>(
-    source: S,
-    len: u64,
-    page_number: u32,
-) -> crate::Result<serde_json::Value> {
+fn read_source_dpi<S: ByteSource>(source: S, len: u64, page_number: u32) -> Result<Value> {
     source_dpi(&mut ViewerSourceSession::request(source, len)?, page_number)
 }
 
-pub(super) fn source_dpi<S: crate::ByteSource>(
+pub(super) fn source_dpi<S: ByteSource>(
     session: &mut ViewerSourceSession<S>,
     page_number: u32,
-) -> crate::Result<serde_json::Value> {
+) -> Result<Value> {
     let inspected = session
         .page(page_number, PageRead::SourceDpi)
         .and_then(|(pdf, page_id)| inspect_page_for_source_dpi(&pdf, page_id));
@@ -155,9 +154,13 @@ pub(super) fn source_dpi<S: crate::ByteSource>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use lopdf::{dictionary, Stream};
+    use super::{read_source_dpi, resolve_page_source_dpi, unsupported, SourceDpiRasterUse};
+    use crate::pdf_source::ByteSource;
+    use evb_native_support::{NativeError, NativeErrorCode};
+    use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
+    use serde_json::{json, Value};
     use std::cell::RefCell;
+    use std::io::{self, Write};
     use std::path::{Path, PathBuf};
 
     struct RecordingSource<'a> {
@@ -927,7 +930,7 @@ mod tests {
 
     /// The scan cleanup session this query used before it loaded only the
     /// requested page's branch, kept as the oracle for the branch read.
-    fn session_source_dpi(bytes: &[u8], page_number: u32) -> crate::Result<Value> {
+    fn session_source_dpi(bytes: &[u8], page_number: u32) -> crate::types::Result<Value> {
         let inspected = match crate::scan_cleanup_pdf::inspect_scan_cleanup_pdf_source(
             bytes,
             bytes.len() as u64,

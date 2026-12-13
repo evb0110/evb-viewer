@@ -5,20 +5,29 @@ use std::borrow::Cow;
 use std::io::{BufWriter, Write};
 
 use evb_image_codecs::pdf_image_samples::DecodedSamples;
+use evb_native_support::NativeErrorCode;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use serde::{Deserialize, Serialize};
 
-use crate::viewer_paths::DrawCommand;
-use crate::{domain_error, io_domain_error, ByteSource, NativeErrorCode, PdfObjectSource, Result};
-
-use super::{validate_resource_name, Resources};
+use crate::incremental_document::io_domain_error;
+use crate::page_sizes::{object_number, resolved_dictionary};
+use crate::pdf_source::{written_real, ByteSource, SourcePdf};
+#[cfg(test)]
+use crate::pdf_source::ViewerSourceSession;
 use crate::scan_cleanup_pdf::{
     canonical_transport_filter, catalog_has_non_device_output_intent, decode_polarity,
     decode_transport_stages, dict_has_or_unresolved_jbig2_globals, dictionary_value,
     has_default_color_space, has_embedded_opacity, image_bits, image_dimensions, image_filters,
-    image_samples_read, interpolate, object_number, resolve_stream_with_id, resolved_dictionary,
-    ResourceScope, SampleCompatibility, MAX_TRANSPORT_FILTER_STAGES,
+    image_samples_read, interpolate, resolve_stream_with_id, ResourceScope, SampleCompatibility,
+    MAX_TRANSPORT_FILTER_STAGES,
 };
+use crate::types::{domain_error, PdfObjectSource, Result};
+use crate::viewer_paths::{
+    BlendMode, DrawCommand, ExtGStateUpdate, LineCap, LineJoin, RenderingIntent,
+    MAX_DASH_ARRAY_LEN,
+};
+
+use super::{validate_resource_name, Resources};
 
 /// Maximum length in bytes of a PDF `/XObject` resource name (PDF 1.7 Annex C).
 pub const MAX_VIEWER_IMAGE_RESOURCE_NAME_BYTES: usize = 127;
@@ -150,7 +159,7 @@ struct ValidatedImageSpec<'d> {
 impl<'a> Resources<'a> {
     pub(crate) fn image<S: ByteSource>(
         &self,
-        pdf: &'a crate::SourcePdf<S>,
+        pdf: &'a SourcePdf<S>,
         name: &[u8],
         matrix: [f64; 6],
     ) -> std::result::Result<DrawCommand, &'static str> {
@@ -181,7 +190,7 @@ pub(crate) fn decode_page_image<S: ByteSource>(
     request_json: &[u8],
     output: &mut impl Write,
 ) -> Result<DecodePageImageReport> {
-    crate::ViewerSourceSession::request(source, len)?.decode_page_image(request_json, output)
+    ViewerSourceSession::request(source, len)?.decode_page_image(request_json, output)
 }
 
 /// Validates an op 53 request.
@@ -213,7 +222,7 @@ pub(crate) fn parse_decode_page_image_request(
 
 /// Decodes the image `resource_path` names on the loaded page `page_id`.
 pub(crate) fn decode_page_image_from_loaded<S: ByteSource>(
-    pdf: &crate::SourcePdf<S>,
+    pdf: &SourcePdf<S>,
     page_id: ObjectId,
     resource_path: &[u8],
     max_pixels: u64,
@@ -361,7 +370,7 @@ fn decode_page_image_from_doc<'d>(
 fn ext_gs_number(val: &Object) -> Option<f64> {
     let raw = match *val {
         Object::Integer(v) => v as f64,
-        Object::Real(v) => crate::scan_cleanup_pdf::written_real(f64::from(v)),
+        Object::Real(v) => written_real(f64::from(v)),
         _ => return None,
     };
     if !raw.is_finite() {
@@ -378,11 +387,7 @@ pub(super) fn parse_ext_g_state(
     document: &Document,
     scope: &ResourceScope<'_>,
     name: &[u8],
-) -> std::result::Result<crate::viewer_paths::ExtGStateUpdate, &'static str> {
-    use crate::viewer_paths::{
-        BlendMode, ExtGStateUpdate, LineCap, LineJoin, RenderingIntent, MAX_DASH_ARRAY_LEN,
-    };
-
+) -> std::result::Result<ExtGStateUpdate, &'static str> {
     let Some(&raw_gs) = scope.ext_g_states.get(name) else {
         return Err("ExtGState not found in page resources");
     };

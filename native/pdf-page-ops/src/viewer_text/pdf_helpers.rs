@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, HashSet};
 use lopdf::{content::Operation, Dictionary, Document, Object, ObjectId, Stream};
 
 use super::{Decline, MAX_REF_DEPTH, MAX_RESOURCE_ENTRIES};
-use crate::{ByteSource, SourcePdf};
+use crate::pdf_source::{ByteSource, SourcePdf};
+use crate::text_layer::decode_stream_strict;
 
 /// Resolves an indirect reference chain up to `MAX_REF_DEPTH`, returning the
 /// final resolved `ObjectId` (if any) and the target object. Fails closed on
@@ -72,7 +73,7 @@ pub(super) fn normalize_zero(v: f64) -> f64 {
 pub(super) fn object_to_finite_f64(object: &Object) -> Option<f64> {
     let value = match *object {
         Object::Integer(v) => v as f64,
-        Object::Real(v) => crate::scan_cleanup_pdf::written_real(f64::from(v)),
+        Object::Real(v) => crate::pdf_source::written_real(f64::from(v)),
         _ => return None,
     };
     value.is_finite().then_some(normalize_zero(value))
@@ -98,7 +99,7 @@ pub(super) fn read_and_decode_stream<S: ByteSource>(
             .map_err(|_| Decline::StreamReadOrBudget)?,
         None => Cow::Borrowed(stream),
     };
-    crate::decode_stream_strict(&pdf.document, &loaded, decoded_limit)
+    decode_stream_strict(&pdf.document, &loaded, decoded_limit)
         .ok_or(Decline::StreamReadOrBudget)
 }
 

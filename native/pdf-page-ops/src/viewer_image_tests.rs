@@ -1,5 +1,8 @@
-use super::*;
-use lopdf::dictionary;
+use super::{decode_page_image, DecodePageImageReport};
+use crate::scan_cleanup_pdf::SampleCompatibility;
+use crate::types::Result;
+use lopdf::{dictionary, Dictionary, Document, Object, Stream};
+use std::io::Write;
 
 fn make_single_page_pdf(
     content: &[u8],
@@ -46,8 +49,8 @@ fn make_single_page_pdf(
 }
 
 fn read_list(bytes: &[u8], number: u32) -> Result<Vec<u8>> {
-    let (pdf, page) = crate::load_viewer_page_source(bytes, bytes.len() as u64, number)?;
-    crate::scan_cleanup_pdf::viewer::viewer_program(&pdf, page)
+    let (pdf, page) = crate::pdf_source::load_viewer_page_source(bytes, bytes.len() as u64, number)?;
+    crate::viewer_resources::viewer_program(&pdf, page)
 }
 fn decode(bytes: &[u8], request: &[u8], output: &mut impl Write) -> Result<DecodePageImageReport> {
     decode_page_image(bytes, bytes.len() as u64, request, output)

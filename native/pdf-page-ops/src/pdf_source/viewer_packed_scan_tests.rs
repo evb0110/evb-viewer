@@ -4,7 +4,7 @@ use evb_image_codecs::bilevel::encode_ccitt_g4;
 use evb_native_support::{NativeError, NativeErrorCode};
 use lopdf::{dictionary, Dictionary, Document, Object, Stream};
 
-type Sliced = crate::Result<(Document, Stream)>;
+type Sliced = crate::types::Result<(Document, Stream)>;
 const PAINT: &[u8] = b"q 200 0 0 100 0 0 cm /Im1 Do Q";
 
 /// `[width, height, black_y0, black_y1, edge_y0, edge_y1]` synthetic scan spec.
@@ -271,4 +271,51 @@ fn subdivides_a_scan_wider_than_the_rasterizer_axis_limit() {
     )
     .unwrap();
     assert_tiled(&doc, &form, [80_000, 1_500, 0, 0, 0, 0], false);
+}
+
+#[test]
+fn fill_black_runs_matches_scalar_reference_across_edge_widths_and_boundaries() {
+    fn scalar_fill_black_runs(row: &mut [u8], changes: &[u32], width: u32) {
+        let width_usize = width as usize;
+        for run in changes.chunks(2) {
+            let start = (run[0] as usize).min(width_usize);
+            let end = run
+                .get(1)
+                .map_or(width_usize, |&end| (end as usize).min(width_usize));
+            for x in start..end {
+                row[x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+    }
+
+    for width in [0u32, 1, 7, 8, 9, 15, 16, 17, 37, 64, 65] {
+        let stride = (width as usize).div_ceil(8);
+        let cases: &[&[u32]] = &[
+            &[],
+            &[0],
+            &[0, width],
+            &[0, width.saturating_add(10)],
+            &[width],
+            &[width.saturating_add(3), width.saturating_add(9)],
+            &[0, 1],
+            &[3, 7],
+            &[0, 8],
+            &[8, 16],
+            &[8, 24],
+            &[0, 64],
+            &[7, 17],
+            &[1, 36],
+            &[2, 5, 8, 24, 31],
+            &[5, 5, 7, 3, 9, 10],
+            &[width.saturating_sub(1)],
+            &[width.saturating_sub(1), width],
+        ];
+        for &changes in cases {
+            let mut fast = vec![0u8; stride];
+            let mut scalar = vec![0u8; stride];
+            super::fill_black_runs(&mut fast, changes, width);
+            scalar_fill_black_runs(&mut scalar, changes, width);
+            assert_eq!(fast, scalar, "width={width} changes={changes:?}");
+        }
+    }
 }

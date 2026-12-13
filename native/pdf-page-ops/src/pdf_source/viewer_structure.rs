@@ -5,13 +5,19 @@
 //! `/P` chains up to `/StructTreeRoot`. Stream payloads stay unread, unrelated
 //! pages are never walked, and work, cycles, depth, and serialized JSON output
 //! are bounded to `MAX_OUTPUT_JSON_BYTES` (1 MiB).
-use super::*;
+use super::ViewerIndexes;
 use crate::annotation_identity::format_pdfjs_annotation_ref;
 use crate::annotations::pdf_string_to_text;
-use crate::scan_cleanup_pdf::written_real;
+use crate::pdf_source::{
+    check_page_count_ceiling, written_real, ByteSource, ObjectHeaders, TargetedLoader,
+};
+use crate::types::{page_tree_damaged, PageTreeResolver, Result};
 use crate::viewer_text::MAX_OUTPUT_JSON_BYTES;
+use evb_native_support::{NativeError, NativeErrorCode};
+use lopdf::{Dictionary, Object, ObjectId};
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::io;
 
 const ANNOTATION_ID_PREFIX: &str = "pdfjs_internal_id_";
 const MAX_NUMBER_TREE_DEPTH: usize = 32;
@@ -47,12 +53,12 @@ fn unsupported() -> Value {
 ///   when structure extraction succeeds.
 /// - `{"kind": "unsupported"}` when the structure graph is ambiguous,
 ///   incomplete, cyclic, malformed, or exceeds traversal or 1 MiB JSON bounds.
-pub(super) fn read_structure<B: crate::ByteSource + ?Sized>(
+pub(super) fn read_structure<B: ByteSource + ?Sized>(
     source: &B,
     len: u64,
     indexes: &mut ViewerIndexes,
     page_number: u32,
-) -> crate::Result<Value> {
+) -> Result<Value> {
     let (reader, index, object_streams) = indexes.reader(source, len, ObjectHeaders::Viewer)?;
     let mut target = TargetedLoader::sharing_object_streams(&reader, index, object_streams);
     let (sparse_page_id, _ancestors) = target.load_viewer_page_branch(page_number)?;

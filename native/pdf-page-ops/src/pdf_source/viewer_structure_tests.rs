@@ -1,6 +1,15 @@
-use super::*;
+use super::MAX_STRUCT_DEPTH;
+use crate::pdf_source::viewer::ViewerSourceSession;
+use crate::pdf_source::ByteSource;
+use crate::types::Result;
+use crate::viewer_text::MAX_OUTPUT_JSON_BYTES;
+use evb_native_support::{NativeError, NativeErrorCode};
+use lopdf::{Document, Object, ObjectId};
+use serde_json::{json, Value};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
-fn read_structure<S: crate::ByteSource>(source: S, len: u64, page_number: u32) -> Result<Value> {
+fn read_structure<S: ByteSource>(source: S, len: u64, page_number: u32) -> Result<Value> {
     let mut session = ViewerSourceSession::request(source, len)?;
     super::read_structure(&session.source, len, &mut session.indexes, page_number)
 }

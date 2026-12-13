@@ -7,8 +7,20 @@
 //! imported with fresh object IDs after the main slice graph is renumbered.
 
 use super::super::viewer_index;
-use super::*;
+use crate::load_policy::{MAX_PDF_OBJECTS, MAX_PDF_STRUCTURAL_NESTING};
+use crate::page_geometry::read_normalized_rect;
+use crate::pdf_source::{corrupt, ByteSource, ObjectHeaders, Reader, TargetedLoader, XrefIndex};
+use crate::print_layout::numbers;
+use crate::shapes::annotation_print_flags;
+use crate::types::{
+    domain_error, PageTreeResolver, PdfObjectSource, PdfRect, Result, PDF_REFERENCE_LIMIT,
+};
 use base64::Engine as _;
+use evb_native_support::{bounded_io::deserialize_bounded_vec, NativeErrorCode};
+use lopdf::{dictionary, Dictionary, Document, Object, ObjectId};
+use serde::Deserialize;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::error::Error;
 
 pub(super) const MAX_ORDINARY_TAIL_BYTES: usize = 4 * 1024 * 1024;
 pub(super) const MAX_EDITS_TAIL_BYTES: usize = 52 * 1024 * 1024;

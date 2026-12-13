@@ -1,11 +1,21 @@
-use super::*;
+use super::read_stamp_slice;
+use crate::pdf_source::viewer::ViewerSourceSession;
+use crate::pdf_source::ByteSource;
+use crate::placed_image_raster::build_placed_raster_streams;
+use crate::placed_images::sha256_hex;
+use crate::types::PlacedImage;
+use crate::types::Result;
+use evb_native_support::{NativeError, NativeErrorCode};
+use lopdf::{Dictionary, Document, Object, ObjectId};
+use serde_json::{json, Value};
+use std::io::{self, Write};
 
-fn read_stamp_size<S: crate::ByteSource>(
+fn read_stamp_size<S: ByteSource>(
     source: S,
     len: u64,
     page_number: u32,
-    image_id: lopdf::ObjectId,
-) -> crate::Result<serde_json::Value> {
+    image_id: ObjectId,
+) -> Result<Value> {
     let mut session = ViewerSourceSession::request(source, len)?;
     super::read_stamp_size(
         &session.source,

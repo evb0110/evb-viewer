@@ -13,6 +13,7 @@ use crate::page_sizes::{
     dominant_full_page_image, dominant_full_page_image_with_limit, object_number, page_size_entry,
     resolved_dictionary, Matrix, PageSizeEntry,
 };
+use crate::pdf_source::written_real;
 use crate::{
     domain_error, reclassify_domain_error, resolve_page_rotation_with_ancestors, resolve_page_view,
     ByteSource, NativeErrorCode, PageTreeResolver, PdfObjectSource, Result,
@@ -76,10 +77,10 @@ const MAX_MARKED_CONTENT_DEPTH: usize = 256;
 const MAX_INSPECT_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct OccurrenceColorSpaceScope {
-    unestablished: bool,
-    remaps_default_gray: bool,
-    remaps_default_rgb: bool,
+pub(crate) struct OccurrenceColorSpaceScope {
+    pub(crate) unestablished: bool,
+    pub(crate) remaps_default_gray: bool,
+    pub(crate) remaps_default_rgb: bool,
     remaps_default_cmyk: bool,
 }
 
@@ -114,15 +115,15 @@ impl RasterInventory {
 
 /// The names a content stream resolves: its XObjects, marked-content properties,
 /// color spaces (for default device color-space remapping), and extended graphics states.
-struct ResourceScope<'a> {
-    xobjects: HashMap<Vec<u8>, &'a Object>,
+pub(crate) struct ResourceScope<'a> {
+    pub(crate) xobjects: HashMap<Vec<u8>, &'a Object>,
     properties: HashMap<Vec<u8>, &'a Object>,
-    color_spaces: HashMap<Vec<u8>, &'a Object>,
+    pub(crate) color_spaces: HashMap<Vec<u8>, &'a Object>,
     color_spaces_unestablished: bool,
-    ext_g_states: HashMap<Vec<u8>, &'a Object>,
+    pub(crate) ext_g_states: HashMap<Vec<u8>, &'a Object>,
 }
 
-fn resource_scope<'a>(
+pub(crate) fn resource_scope<'a>(
     document: &'a Document,
     resources: impl Iterator<Item = &'a Dictionary>,
 ) -> ResourceScope<'a> {
@@ -162,7 +163,7 @@ fn resource_scope<'a>(
 
 /// Whether `scope` remaps `device_name` through `default_name`
 /// (`/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK`) per ISO 32000-1 8.6.5.6.
-fn has_default_color_space(
+pub(crate) fn has_default_color_space(
     document: &Document,
     scope: &ResourceScope<'_>,
     default_name: &[u8],
@@ -191,7 +192,7 @@ fn has_default_color_space(
     }
 }
 
-fn occurrence_color_space_scope(
+pub(crate) fn occurrence_color_space_scope(
     document: &Document,
     scope: &ResourceScope<'_>,
 ) -> OccurrenceColorSpaceScope {
@@ -215,7 +216,7 @@ fn occurrence_color_space_scope(
 
 /// Whether the catalog carries a non-device `/OutputIntents` entry
 /// (ISO 32000-1 14.11.5) that may remap device colors during rendering.
-fn catalog_has_non_device_output_intent(document: &Document) -> bool {
+pub(crate) fn catalog_has_non_device_output_intent(document: &Document) -> bool {
     let Ok(catalog) = document.catalog() else {
         return false;
     };
@@ -341,7 +342,7 @@ impl OptionalContent {
     }
 }
 
-fn dictionary_value<'a>(
+pub(crate) fn dictionary_value<'a>(
     document: &'a Document,
     dictionary: &'a Dictionary,
     keys: &[&[u8]],
@@ -353,7 +354,7 @@ fn dictionary_value<'a>(
 
 /// Resolves an indirect reference chain to its final `ObjectId` (if indirect)
 /// and target `&Stream`.
-fn resolve_stream_with_id<'a>(
+pub(crate) fn resolve_stream_with_id<'a>(
     document: &'a Document,
     mut object: &'a Object,
 ) -> Option<(Option<ObjectId>, &'a Stream)> {
@@ -447,7 +448,7 @@ fn extract_decode_polarity(document: &Document, dictionary: &Dictionary) -> Opti
     }
 }
 
-fn dict_has_or_unresolved_jbig2_globals(document: &Document, dict: &Dictionary) -> bool {
+pub(crate) fn dict_has_or_unresolved_jbig2_globals(document: &Document, dict: &Dictionary) -> bool {
     match dict.get(b"JBIG2Globals") {
         Err(_) => false,
         Ok(raw) => match document.resolved(raw) {
@@ -627,13 +628,13 @@ fn push_raster_use(
     inventory.color_space_scopes.push(color_space_scope);
 }
 
-fn has_embedded_opacity(document: &Document, dictionary: &Dictionary) -> bool {
+pub(crate) fn has_embedded_opacity(document: &Document, dictionary: &Dictionary) -> bool {
     dictionary_value(document, dictionary, &[b"SMaskInData"])
         .and_then(|value| value.as_i64().ok())
         .is_some_and(|mode| mode != 0)
 }
 
-fn image_bits(document: &Document, dictionary: &Dictionary, default_bits: i64) -> (bool, i64) {
+pub(crate) fn image_bits(document: &Document, dictionary: &Dictionary, default_bits: i64) -> (bool, i64) {
     let stencil = dictionary_value(document, dictionary, &[b"ImageMask", b"IM"])
         .and_then(|object| object.as_bool().ok())
         .unwrap_or(false);
@@ -702,18 +703,6 @@ fn record_image_use(
     }
 }
 
-/// A PDF number as the double Poppler parses from its text. lopdf keeps
-/// reals as `f32`, which turns 418.08 into 418.0799865...; the shortest
-/// decimal naming that `f32` is the number its producer wrote, for any number
-/// written with up to seven significant digits.
-pub(crate) fn written_real(value: f64) -> f64 {
-    let single = value as f32;
-    if f64::from(single) != value {
-        return value;
-    }
-    single.to_string().parse().unwrap_or(value)
-}
-
 fn read_matrix_values(values: &[Object], document: Option<&Document>) -> Option<Matrix> {
     if values.len() != 6 {
         return None;
@@ -740,7 +729,7 @@ fn read_matrix_values(values: &[Object], document: Option<&Document>) -> Option<
     })
 }
 
-fn read_form_matrix(document: &Document, dictionary: &Dictionary) -> Option<Matrix> {
+pub(crate) fn read_form_matrix(document: &Document, dictionary: &Dictionary) -> Option<Matrix> {
     let Ok(raw) = dictionary.get(b"Matrix") else {
         return Some(Matrix::IDENTITY);
     };
@@ -751,7 +740,7 @@ fn read_form_matrix(document: &Document, dictionary: &Dictionary) -> Option<Matr
     read_matrix_values(resolved.as_array().ok()?, Some(document))
 }
 
-fn decode_form_stream_with_limit(
+pub(crate) fn decode_form_stream_with_limit(
     document: &Document,
     stream: &Stream,
     limit: usize,
@@ -779,7 +768,7 @@ fn decode_form_stream_with_limit(
     }
 }
 
-fn read_rect_values(document: &Document, dictionary: &Dictionary, key: &[u8]) -> Option<[f64; 4]> {
+pub(crate) fn read_rect_values(document: &Document, dictionary: &Dictionary, key: &[u8]) -> Option<[f64; 4]> {
     let array = document
         .resolved(dictionary.get(key).ok()?)
         .ok()?
@@ -2268,9 +2257,6 @@ pub(crate) enum RenderScanCleanupRasterFileReport {
     },
 }
 
-#[path = "viewer_resources.rs"]
-pub(crate) mod viewer;
-
 /// Operation 48 over a reusable `ScanCleanupSourceSession`: reads only the
 /// requested page's objects and painted image streams by range and streams P6
 /// binary PPM rows directly into `output` in bounded chunks.
@@ -2760,9 +2746,9 @@ fn covers_bitmap(grid: &scan_primitives::source_raster::PageGrid, placement: [f6
         && (scale_y + origin_y).floor() + 1.0 >= grid.height as f64
 }
 
-const MAX_TRANSPORT_FILTER_STAGES: usize = 8;
+pub(crate) const MAX_TRANSPORT_FILTER_STAGES: usize = 8;
 
-fn canonical_transport_filter(name: &[u8]) -> Option<&'static [u8]> {
+pub(crate) fn canonical_transport_filter(name: &[u8]) -> Option<&'static [u8]> {
     match name {
         b"FlateDecode" | b"Fl" => Some(b"FlateDecode"),
         b"ASCII85Decode" | b"A85" => Some(b"ASCII85Decode"),
@@ -2771,7 +2757,7 @@ fn canonical_transport_filter(name: &[u8]) -> Option<&'static [u8]> {
     }
 }
 
-fn image_dimensions(document: &Document, dictionary: &Dictionary) -> Option<(u32, u32)> {
+pub(crate) fn image_dimensions(document: &Document, dictionary: &Dictionary) -> Option<(u32, u32)> {
     let dimension = |keys: &[&[u8]]| {
         dictionary_value(document, dictionary, keys)
             .and_then(|object| object.as_i64().ok())
@@ -2784,7 +2770,7 @@ fn image_dimensions(document: &Document, dictionary: &Dictionary) -> Option<(u32
     ))
 }
 
-fn image_filters<'a>(document: &'a Document, dictionary: &'a Dictionary) -> Option<Vec<&'a [u8]>> {
+pub(crate) fn image_filters<'a>(document: &'a Document, dictionary: &'a Dictionary) -> Option<Vec<&'a [u8]>> {
     match dictionary_value(document, dictionary, &[b"Filter", b"F"]) {
         None | Some(Object::Null) => Some(Vec::new()),
         Some(Object::Name(name)) => Some(vec![name.as_slice()]),
@@ -2810,7 +2796,7 @@ fn resolve_decode_parms(document: &Document, params: &Dictionary) -> Option<Dict
     Some(resolved)
 }
 
-fn decode_transport_stages<'a>(
+pub(crate) fn decode_transport_stages<'a>(
     document: &Document,
     stream_bytes: &'a [u8],
     filters: &[&[u8]],
@@ -3044,7 +3030,7 @@ fn image_paint_read<'d>(
 
 /// Whether an image's Decode inverts it: `Some(false)` for default or
 /// identity, `Some(true)` for the inverted one-channel map, `None` otherwise.
-fn decode_polarity(
+pub(crate) fn decode_polarity(
     document: &Document,
     dictionary: &Dictionary,
     components: usize,
@@ -3068,7 +3054,7 @@ fn decode_polarity(
     }
 }
 
-fn interpolate(dictionary: &Dictionary) -> bool {
+pub(crate) fn interpolate(dictionary: &Dictionary) -> bool {
     dictionary
         .get(b"Interpolate")
         .or_else(|_| dictionary.get(b"I"))
@@ -3080,7 +3066,7 @@ fn interpolate(dictionary: &Dictionary) -> bool {
 /// of leading transport filters (`FlateDecode`, `ASCII85Decode`, `ASCIIHexDecode`)
 /// and the image codec the scan kernel admits, or `None` for an unsupported chain.
 #[allow(clippy::too_many_arguments)]
-fn image_samples_read<'d>(
+pub(crate) fn image_samples_read<'d>(
     document: &'d Document,
     stream: &'d lopdf::Stream,
     object_id: Option<ObjectId>,

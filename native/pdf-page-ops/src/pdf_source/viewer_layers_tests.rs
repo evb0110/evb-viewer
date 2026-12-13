@@ -1,4 +1,8 @@
-use super::*;
+use super::{apply_slice_layers, LayerConfig, LayerIntent, LayerPolicy, ResolvedLayers};
+use evb_native_support::{NativeError, NativeErrorCode};
+use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
+use std::collections::HashSet;
+use std::error::Error;
 
 fn make_base_doc() -> (Document, ObjectId, ObjectId) {
     let mut doc = Document::with_version("1.7");

@@ -1199,7 +1199,7 @@ fn parse_f64_array<const N: usize>(operands: &[Object]) -> Result<[f64; N], &'st
 }
 
 fn color_channel_to_u8(value: f64) -> u8 {
-    let clamped = crate::scan_cleanup_pdf::written_real(value).clamp(0.0, 1.0);
+    let clamped = crate::pdf_source::written_real(value).clamp(0.0, 1.0);
     (clamped * 255.0).round_ties_even() as u8
 }
 
@@ -1293,8 +1293,14 @@ fn parse_color_for_space(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use lopdf::content::Content;
+    use super::{
+        compile_paths, DrawCommand, FillRule, LineCap, LineJoin, PathData, MAX_DASH_ARRAY_LEN,
+        MAX_DRAW_COMMANDS, MAX_GRAPHICS_STATE_DEPTH, MAX_OPERATIONS, MAX_PATH_OPS_PER_PATH,
+        MAX_TOTAL_PATH_OPS, PATH_OP_CLOSE, PATH_OP_CURVE_TO, PATH_OP_LINE_TO, PATH_OP_MOVE_TO,
+        PATH_OP_RECT,
+    };
+    use lopdf::content::{Content, Operation};
+    use lopdf::Object;
 
     fn parse_strict(stream: &str) -> Vec<Operation> {
         Content::decode_strict(stream.as_bytes())

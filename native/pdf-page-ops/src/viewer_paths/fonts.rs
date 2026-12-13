@@ -1,13 +1,18 @@
 //! A font's PDF widths position the next glyph. The font program supplies only
 //! the outline, in its native units. Do not substitute Unicode from /ToUnicode
 //! for glyph selection, including on pages with /ActualText.
-use super::*;
-use crate::text_layer::{
-    DINGBATS_ENCODING, MAC_ROMAN_ENCODING, STANDARD_ENCODING, SYMBOL_ENCODING, WIN_ANSI_ENCODING,
+use super::{
+    Compiler, DrawCommand, PathData, MAX_PATH_OPS_PER_PATH, PATH_OP_CLOSE, PATH_OP_CURVE_TO,
+    PATH_OP_LINE_TO, PATH_OP_MOVE_TO, PATH_OP_QUAD_TO,
 };
-use crate::{ByteSource, FontMetrics, PdfObjectSource, SourcePdf};
+use crate::pdf_source::{ByteSource, SourcePdf};
+use crate::text_layer::{
+    decode_stream_strict, parse_font_metrics, FontMetrics, DINGBATS_ENCODING, MAC_ROMAN_ENCODING,
+    STANDARD_ENCODING, SYMBOL_ENCODING, WIN_ANSI_ENCODING,
+};
+use crate::types::PdfObjectSource;
 use hayro_font::StandardFont;
-use lopdf::{Dictionary, Document};
+use lopdf::{Dictionary, Document, Object};
 use skrifa::{
     font::{Blob, Format, Kind},
     raw::{ps::agl, TableProvider},
@@ -116,8 +121,7 @@ impl<'a> Fonts<'a> {
             },
             _ => return Err("unsupported font"),
         }
-        let metrics =
-            crate::parse_font_metrics(doc, object).map_err(|_| "unsupported font metrics")?;
+        let metrics = parse_font_metrics(doc, object).map_err(|_| "unsupported font metrics")?;
         let index = self.selected.len();
         self.selected.push(FontEntry {
             object,
@@ -231,7 +235,7 @@ fn stream_bytes<S: ByteSource>(
     if stream.content.len() > limit {
         return None;
     }
-    let decoded = crate::decode_stream_strict(&pdf.document, &stream, limit)?;
+    let decoded = decode_stream_strict(&pdf.document, &stream, limit)?;
     *left = left.checked_sub(decoded.len())?;
     Some(decoded)
 }

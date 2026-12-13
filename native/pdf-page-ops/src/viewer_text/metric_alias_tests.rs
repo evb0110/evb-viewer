@@ -1,8 +1,11 @@
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::*;
-use crate::ByteSource;
+use super::{
+    extract_page_content, Decline, Limits, PdfTextContent, TextOptions, MAX_DIFFERENCES_LEN,
+    MAX_REF_DEPTH,
+};
+use crate::pdf_source::{ByteSource, SourcePdf};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use serde_json::Value;
 

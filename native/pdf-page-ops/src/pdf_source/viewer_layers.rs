@@ -10,7 +10,12 @@
 //! direct OCMDs in `/Resources /Properties`) into canonical forms that
 //! `hayro 0.10` evaluates identically.
 
-use super::*;
+use crate::types::{domain_error, Result};
+use evb_native_support::NativeErrorCode;
+use lopdf::{dictionary, Dictionary, Document, Object, ObjectId};
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::error::Error;
 
 #[cfg(test)]
 #[path = "viewer_layers_tests.rs"]
