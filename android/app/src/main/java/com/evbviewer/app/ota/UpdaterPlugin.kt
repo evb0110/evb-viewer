@@ -16,7 +16,8 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     private val feed by lazy { ReleaseFeed(context, Ota.verifier) }
     private val updater by lazy { ApkUpdater(activity) }
     private val busy = AtomicBoolean()
-    private val signed get() = !BuildConfig.DEBUG && BuildConfig.TRUSTED_OTA_KEYS.isNotBlank() &&
+    private val signed get() = !BuildConfig.DEBUG && BuildConfig.VERSION_CODE > 1 &&
+        BuildConfig.TRUSTED_OTA_KEYS.isNotBlank() &&
         BuildConfig.SIGNING_CERT_SHA256.matches(digestPattern)
     @Volatile private var candidate: Bundle? = null
     @Volatile private var manual = false

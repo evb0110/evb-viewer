@@ -67,7 +67,7 @@ object Ota {
         webView = webViewMajor
         return try {
             val embedded = context.assets.open("evb-web-manifest.json").bufferedReader().use {
-                Runtime.from(JSONObject(it.readText()))
+                Runtime.fromEmbedded(JSONObject(it.readText()), BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
             }
             val (dir, runtime) = store(context).select(embedded, BuildConfig.VERSION_CODE, BridgeAbi.VERSION, webView)
             running = runtime
@@ -110,7 +110,7 @@ object Ota {
             button.isEnabled = false
             worker.execute {
                 try {
-                    check(!BuildConfig.DEBUG && BuildConfig.TRUSTED_OTA_KEYS.isNotBlank())
+                    check(!BuildConfig.DEBUG && BuildConfig.VERSION_CODE > 1 && BuildConfig.TRUSTED_OTA_KEYS.isNotBlank())
                     val feed = ReleaseFeed(activity, verifier)
                     val version = requireNotNull(feed.latest())
                     val bundle = feed.manifest(version)

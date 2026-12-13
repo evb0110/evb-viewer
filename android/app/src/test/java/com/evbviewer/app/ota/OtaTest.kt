@@ -47,6 +47,20 @@ class OtaTest {
         }
     }
 
+    @Test fun onlyTheMatchingEmbeddedDrillCanBootAtReservedCodeOne() {
+        val name = "0.0.0-drill.123456789"
+        val metadata = JSONObject(bundle.raw.decodeToString()).put("version", name)
+        val drill = Runtime.fromEmbedded(metadata, 1, name)
+        assertEquals(1, drill.code)
+        assertEquals(name, drill.version)
+        assertNull(boot(drill))
+        assertEquals(1, store().state().floor)
+        assertThrows(IllegalArgumentException::class.java) { Runtime.from(metadata) }
+        assertThrows(IllegalArgumentException::class.java) { Runtime.fromEmbedded(metadata, 106110, name) }
+        assertThrows(IllegalArgumentException::class.java) { Runtime.fromEmbedded(metadata, 1, "0.0.0-drill.2") }
+        assertThrows(IllegalArgumentException::class.java) { versionCode(name) }
+    }
+
     @Test fun authenticateExactBytesBeforeParsing() {
         assertEquals(106120, bundle.apk.code)
         assertThrows(GeneralSecurityException::class.java) {

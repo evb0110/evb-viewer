@@ -46,15 +46,26 @@ internal data class Runtime(
     val minWebView: Int,
     val writes: Int,
     val reads: Set<Int>,
+    private val embeddedDrill: Boolean = false,
 ) {
-    val code = versionCode(version)
+    val code = if (embeddedDrill) 1 else versionCode(version)
 
     companion object {
-        fun from(json: JSONObject): Runtime {
+        fun from(json: JSONObject) = parse(json, false)
+
+        // A release drill has no semver successor. Only the matching APK's
+        // own assets may take its reserved code; feed/slot parsing stays strict.
+        fun fromEmbedded(json: JSONObject, apkCode: Int, apkVersion: String): Runtime {
+            val drill = apkCode == 1 && apkVersion.matches(Regex("0[.]0[.]0-drill[.][0-9]+"))
+            if (drill) require(json.getString("version") == apkVersion)
+            return parse(json, drill)
+        }
+
+        private fun parse(json: JSONObject, drill: Boolean): Runtime {
             val schema = json.getJSONObject("storageSchema")
             val reads = schema.getJSONArray("reads")
             return Runtime(json.getString("version"), json.int("bridgeAbi"), json.int("minWebViewMajor"),
-                schema.int("writes"), (0 until reads.length()).map { reads.get(it) as Int }.toSet())
+                schema.int("writes"), (0 until reads.length()).map { reads.get(it) as Int }.toSet(), drill)
                 .also { require(it.abi > 0 && it.minWebView > 0 && it.writes in it.reads && it.reads.all { schema -> schema > 0 }) }
         }
     }
