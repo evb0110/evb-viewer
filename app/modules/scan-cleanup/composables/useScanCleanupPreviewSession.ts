@@ -237,6 +237,9 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
             presentationKey: presentationKey(key),
             result: previewResult,
         };
+        if (rawResult.value?.pageNumber !== previewResult.pageNumber) {
+            rawResult.value = previewResult;
+        }
     }
     const classificationDiffersByPage = computed<ReadonlyMap<number, boolean>>(() => {
         const differences = new Map<number, boolean>();
@@ -630,10 +633,6 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         }
         const requestId = nextRequestId();
         activeVisibleRequestId = requestId;
-        const retainedRaw = retainedRawForPage(requestPage);
-        if (retainedRaw) {
-            rawResult.value = retainedRaw;
-        }
         const initialRequest = scheduledPage === null;
         // A navigation reaches the previous page's key unchanged; anything else
         // — a settings change, a new document prior, another source — makes
@@ -651,21 +650,20 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
             detail.value = null;
         }
         const cached = requiresAuthoritativePlacement(requestOptions, key) ? undefined : cache.get(key);
-        // Original must never keep painting the raw bytes from the page that
-        // was just left while this page has no cached raster of its own.
-        if (!cached && viewMode.value === 'original') {
-            rawResult.value = null;
-        }
         if (cached) {
             if (inFlightPreviewPages.size > 0) {
                 void enqueueCancelPreview(previousTarget ?? lastCancelTarget, false);
             }
             showFrame(key, cached);
-            rawResult.value = cached;
             loading.value = false;
             error.value = '';
             errorCode.value = null;
             return;
+        }
+        if (rawResult.value?.pageNumber !== requestPage) {
+            // Never keep painting the raw bytes from the page that was just
+            // left while this page has no raster of its own.
+            rawResult.value = retainedRawForPage(requestPage) ?? null;
         }
         void enqueueCancelPreview(previousTarget ?? lastCancelTarget, false);
         if (placementCalibrationIsPending(requestOptions)) {
@@ -696,7 +694,6 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
                 const resolvedCached = cache.get(resolvedKey);
                 if (resolvedCached) {
                     showFrame(resolvedKey, resolvedCached);
-                    rawResult.value = resolvedCached;
                     loading.value = false;
                     return;
                 }

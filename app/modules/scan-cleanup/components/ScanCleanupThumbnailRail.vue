@@ -4,12 +4,27 @@
         class="scan-thumbnail-rail"
         :aria-label="t('scanCleanup.pages.title')"
     >
-        <header class="scan-thumbnail-rail-header">
-            <span
-                class="scan-thumbnail-rail-count"
-                :aria-label="t('scanCleanup.pages.count', { count: railPageCount })"
-                >{{ railPageCount }}</span
+        <header
+            class="scan-thumbnail-rail-header"
+            :class="{ 'has-needs-review': flaggedCount > 0 || needsReviewOnly }"
+        >
+            <AppTooltip
+                :text="t('scanCleanup.pages.count', { count: railPageCount })"
+                usefulness="overflow"
             >
+                <div class="scan-thumbnail-rail-heading">
+                    <span
+                        class="scan-thumbnail-rail-title"
+                        aria-hidden="true"
+                        >{{ t('scanCleanup.pages.title') }}</span
+                    >
+                    <span
+                        class="scan-thumbnail-rail-count"
+                        :aria-label="t('scanCleanup.pages.count', { count: railPageCount })"
+                        >{{ railPageCount }}</span
+                    >
+                </div>
+            </AppTooltip>
             <div class="scan-thumbnail-rail-actions">
                 <AppTooltip
                     v-if="flaggedCount > 0 || needsReviewOnly"
@@ -180,14 +195,19 @@
                                 </AppTooltip>
                             </span>
                         </span>
-                        <span
-                            class="scan-thumbnail-status"
-                            :class="{
-                                'is-excluded': label.excluded,
-                                'scan-thumbnail-detection-pending': label.detectionPending,
-                            }"
-                            >{{ label.summary }}</span
+                        <AppTooltip
+                            :text="label.summary"
+                            usefulness="overflow"
                         >
+                            <span
+                                class="scan-thumbnail-status"
+                                :class="{
+                                    'is-excluded': label.excluded,
+                                    'scan-thumbnail-detection-pending': label.detectionPending,
+                                }"
+                                >{{ label.summary }}</span
+                            >
+                        </AppTooltip>
                     </span>
                 </template>
             </template>
@@ -699,11 +719,12 @@ function handleKeydown(event: KeyboardEvent) {
     min-width: 0;
     min-height: 0;
     flex-direction: column;
-    background: var(--ui-bg);
+    background: var(--app-sidebar-bg);
     container-type: inline-size;
 }
 
 .scan-thumbnail-rail-header,
+.scan-thumbnail-rail-heading,
 .scan-thumbnail-rail-actions,
 .scan-thumbnail-actions {
     display: flex;
@@ -721,11 +742,27 @@ function handleKeydown(event: KeyboardEvent) {
     border-block-end: var(--app-hairline-height) solid var(--ui-border);
 }
 
+.scan-thumbnail-rail-heading {
+    min-width: 0;
+    flex: 0 1 auto;
+    align-items: baseline;
+    gap: var(--app-space-sm);
+}
+
+.scan-thumbnail-rail-title {
+    min-width: 0;
+    color: var(--ui-text-toned);
+    font-size: var(--app-text-size-kicker);
+    font-weight: var(--app-font-weight-medium);
+
+    @include app.truncate-single-line;
+}
+
 /* The Needs review label gives way first, so the header never spills into
    the preview. */
 .scan-thumbnail-rail-actions {
     min-width: 0;
-    flex: 1 1 auto;
+    flex: 0 1 auto;
     justify-content: flex-end;
     gap: var(--app-space-sm);
 }
@@ -740,13 +777,34 @@ function handleKeydown(event: KeyboardEvent) {
 .scan-thumbnail-needs-review {
     min-width: 0;
     flex: 0 1 auto;
+    color: var(--app-toolbar-control-inactive-fg);
 }
 
-/* A standalone toggle, raised like the toolbar's toggles. */
-.scan-thumbnail-needs-review[aria-pressed='true'] {
-    background: var(--app-control-active-bg);
-    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-control-active-border);
+.scan-thumbnail-redetect {
+    flex: none;
+    color: var(--app-toolbar-control-inactive-fg);
+}
+
+.scan-thumbnail-needs-review:hover:not(:disabled, [aria-pressed='true']),
+.scan-thumbnail-redetect:hover:not(:disabled) {
+    background: var(--app-sidebar-control-hover-bg);
     color: var(--ui-text);
+}
+
+/* Flat pressed state matching other neutral toggles without a floating border. */
+.scan-thumbnail-needs-review[aria-pressed='true'] {
+    background: var(--app-choice-selected-bg);
+    color: var(--ui-text-highlighted);
+}
+
+.scan-thumbnail-needs-review:focus-visible,
+.scan-thumbnail-redetect:focus-visible {
+    @include app.focus-ring-inset;
+}
+
+.scan-thumbnail-needs-review:disabled,
+.scan-thumbnail-redetect:disabled {
+    color: var(--ui-text-dimmed);
 }
 
 .scan-thumbnail-needs-review-text {
@@ -758,10 +816,6 @@ function handleKeydown(event: KeyboardEvent) {
 .scan-thumbnail-needs-review-count {
     flex: none;
     font-variant-numeric: tabular-nums;
-}
-
-.scan-thumbnail-redetect {
-    flex: none;
 }
 
 /* The rail is narrow, so its cards keep less chrome than the viewer's page
@@ -858,6 +912,8 @@ function handleKeydown(event: KeyboardEvent) {
 .scan-thumbnail-attention:focus-visible {
     outline: var(--app-hairline-height) solid var(--ui-primary);
     outline-offset: var(--app-space-3xs);
+
+    @include app.focus-ring-forced-colors(var(--app-space-3xs));
 }
 
 /* Every row carries the same two label lines, so a page never changes height
@@ -927,10 +983,27 @@ function handleKeydown(event: KeyboardEvent) {
     color: var(--ui-text-dimmed);
 }
 
+@media (forced-colors: active) {
+    .scan-thumbnail-needs-review[aria-pressed='true'] {
+        outline: 1px solid Highlight;
+        outline-offset: -1px;
+    }
+}
+
+@container (width <= 15rem) {
+    .scan-thumbnail-rail-header.has-needs-review .scan-thumbnail-rail-title {
+        display: none;
+    }
+}
+
 @container (width <= 10rem) {
     .scan-thumbnail-rail-header {
         gap: var(--app-space-xs);
         padding-inline: var(--app-space-lg);
+    }
+
+    .scan-thumbnail-rail-title {
+        display: none;
     }
 
     .scan-thumbnail-actions {

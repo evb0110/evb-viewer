@@ -29,13 +29,13 @@
                         >
                             <UIcon
                                 name="i-ph-warning-circle"
-                                class="size-4"
+                                class="mt-0.5 size-4 shrink-0"
                             />
                             <div class="error-content flex flex-1 flex-col gap-2">
                                 <span class="error-text">{{ effectiveError }}</span>
                                 <span
                                     v-if="hasLanguageDownloadFailure"
-                                    class="error-retry-hint"
+                                    class="app-inspector-note error-retry-hint"
                                 >
                                     {{ t('ocr.languagePicker.retryDownload') }}
                                 </span>
@@ -78,7 +78,6 @@
                                     <UInput
                                         v-model="customRangeModel"
                                         :placeholder="t('ocr.customRangePlaceholder')"
-                                        size="sm"
                                         class="custom-input"
                                         :disabled="!showCustomRange"
                                         :tabindex="showCustomRange ? 0 : -1"
@@ -104,7 +103,7 @@
                                     />
                                 </template>
                                 <template #description="{ item }">
-                                    <span class="policy-option-description">{{ item.description }}</span>
+                                    <span class="app-inspector-note policy-option-description">{{ item.description }}</span>
                                 </template>
                             </URadioGroup>
                             <UCollapsible
@@ -116,12 +115,13 @@
                                 <template #default="{ open: isAdvancedOpen }">
                                     <button
                                         type="button"
-                                        class="supersession-advanced-toggle"
+                                        class="app-disclosure supersession-advanced-toggle"
                                         :aria-expanded="isAdvancedOpen ? 'true' : 'false'"
                                     >
                                         <UIcon
                                             :name="isAdvancedOpen ? 'i-ph-caret-down' : 'i-ph-caret-right'"
-                                            class="supersession-advanced-icon"
+                                            class="size-3.5 shrink-0"
+                                            aria-hidden="true"
                                         />
                                         <span>{{ t('ocr.supersession.advanced') }}</span>
                                     </button>
@@ -131,6 +131,7 @@
                                         <UCheckbox
                                             :model-value="replaceOnlyEvbModel"
                                             :label="t('ocr.supersession.onlyEvb')"
+                                            :ui="checkboxUi"
                                             @update:model-value="replaceOnlyEvbModel = $event === true"
                                         />
                                     </div>
@@ -201,7 +202,6 @@
                                         :items="pageSegmentationItems"
                                         value-key="value"
                                         class="w-full"
-                                        size="sm"
                                     />
                                 </UFormField>
                             </div>
@@ -210,8 +210,8 @@
                     <div class="section language-picker">
                         <div class="language-picker-header">
                             <div class="language-picker-heading">
-                                <span class="label">{{ t('ocr.languages') }}</span>
-                                <span class="language-selection-count">
+                                <span class="app-inspector-title ocr-setting-legend">{{ t('ocr.languages') }}</span>
+                                <span class="app-inspector-note language-selection-count">
                                     {{
                                         t('ocr.languagePicker.selectionCount', {
                                             selected: selectedLanguagesModel.length,
@@ -226,7 +226,6 @@
                                 icon="i-ph-magnifying-glass"
                                 :placeholder="t('ocr.languagePicker.searchPlaceholder')"
                                 :aria-label="t('ocr.languagePicker.searchPlaceholder')"
-                                size="sm"
                                 class="language-search"
                             />
                         </div>
@@ -236,7 +235,7 @@
                         >
                             <p
                                 v-if="languageInventoryState === 'loading'"
-                                class="language-inventory-status"
+                                class="app-inspector-note language-inventory-status"
                                 role="status"
                                 aria-live="polite"
                             >
@@ -244,7 +243,7 @@
                             </p>
                             <p
                                 v-else-if="languageInventoryState === 'unavailable'"
-                                class="language-inventory-status"
+                                class="app-inspector-note language-inventory-status"
                                 role="alert"
                             >
                                 {{ t('ocr.languagePicker.inventoryUnavailable') }}
@@ -332,14 +331,14 @@
                             </template>
                             <p
                                 v-else
-                                class="language-empty"
+                                class="app-inspector-note language-empty"
                             >
                                 {{ t('ocr.languagePicker.noResults') }}
                             </p>
                         </div>
                         <p
                             v-if="hasMultipleSelectedLanguages"
-                            class="language-multilingual-note"
+                            class="app-inspector-note language-multilingual-note"
                             role="note"
                         >
                             <UIcon
@@ -359,7 +358,7 @@
                     aria-live="polite"
                 >
                     <AppProgressBar :value="progressPercent" />
-                    <span class="progress-text">
+                    <span class="app-inspector-note progress-text">
                         <I18nT
                             v-if="viewState === 'running' && progress.phase === 'processing'"
                             keypath="ocr.processingPages"
@@ -530,19 +529,23 @@ const ocrPageSegmentationOptions = [
     labelKey: TOcrPageSegmentationLabelKey;
     helpKey: TOcrPageSegmentationHelpKey;
 }>;
-const formFieldUi = { label: 'label ocr-setting-legend' } as const;
+const checkboxUi = { label: 'font-normal' } as const;
+const formFieldUi = {
+    label: 'app-inspector-title ocr-setting-legend',
+    container: 'mt-0',
+} as const;
 const listRadioGroupUi = {
     fieldset: 'gap-y-2',
-    legend: 'label ocr-setting-legend',
+    legend: 'app-inspector-title ocr-setting-legend',
     item: 'items-start',
     container: 'mt-0.5',
     label: 'font-normal',
 } as const;
 const segmentedRadioGroupUi = {
-    fieldset: 'w-full gap-x-1',
-    legend: 'label ocr-setting-legend',
-    item: 'min-w-0 flex-1 cursor-pointer items-center justify-center px-2 py-1.5',
-    label: 'ocr-segmented-label w-full truncate text-center text-xs font-medium',
+    fieldset: 'w-full',
+    legend: 'app-inspector-title ocr-setting-legend',
+    item: 'ocr-segmented-item min-w-0 flex-1 items-center justify-center',
+    label: 'ocr-segmented-label w-full text-center',
 } as const;
 
 interface IProps {
@@ -706,7 +709,13 @@ const supersessionChoiceItems = computed(() =>
         description: t(`ocr.supersession.primaryDescriptions.${choice}`, undefined),
     })),
 );
-const supersessionPolicyHelpItems = computed(() => supersessionChoiceItems.value.map(({ label, description }) => ({ label, description })));
+const supersessionPolicyHelpItems = computed(() =>
+    supersessionChoiceItems.value.map(({ value, label, description }) => ({
+        id: value,
+        label,
+        description,
+    })),
+);
 const pageSegmentationItems = computed(() =>
     ocrPageSegmentationOptions.map((option) => ({
         value: option.value === '' ? OCR_PAGE_SEGMENTATION_AUTOMATIC_VALUE : option.value,
@@ -715,18 +724,21 @@ const pageSegmentationItems = computed(() =>
 );
 const qualityProfileHelpItems = computed(() =>
     ocrQualityProfileOptions.map((profile) => ({
+        id: profile,
         label: t(`ocr.qualityProfile.options.${profile}`, undefined),
         description: t(`ocr.qualityProfile.help.${profile}`, undefined),
     })),
 );
 const preprocessingModeHelpItems = computed(() =>
     ocrPreprocessingModeOptions.map((mode) => ({
+        id: mode,
         label: t(`ocr.preprocessing.options.${mode}`, undefined),
         description: t(`ocr.preprocessing.help.${mode}`, undefined),
     })),
 );
 const pageSegmentationHelpItems = computed(() =>
     ocrPageSegmentationOptions.map((option) => ({
+        id: option.value || OCR_PAGE_SEGMENTATION_AUTOMATIC_VALUE,
         label: t(option.labelKey, undefined),
         description: t(option.helpKey, undefined),
     })),
@@ -795,19 +807,27 @@ function getLanguageModelStateIcon(state: string) {
     gap: var(--app-space-3xl);
 }
 
-.label,
-:deep(.label) {
-    font-size: var(--app-text-size-micro);
-    color: var(--ui-text-muted);
-    margin-bottom: var(--app-space-3xl);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-}
-
+.ocr-setting-legend,
 :deep(.ocr-setting-legend) {
     display: flex;
     align-items: center;
     gap: var(--app-space-sm);
+    min-block-size: var(--app-control-height-xs);
+    margin-block-end: var(--app-space-3xl);
+}
+
+:deep(.ocr-segmented-item) {
+    min-block-size: var(--app-control-height-sm);
+    padding: var(--app-space-sm) var(--app-space-3xl);
+}
+
+:deep(.ocr-segmented-label) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: var(--app-text-size-body-sm);
+    font-weight: var(--app-font-weight-medium);
+    font-variant-numeric: tabular-nums;
+    line-height: var(--app-line-height-text);
 }
 
 .custom-range-reveal {
@@ -818,7 +838,7 @@ function getLanguageModelStateIcon(state: string) {
 
 .custom-range-reveal.is-open {
     grid-template-rows: 1fr;
-    padding-top: var(--app-space-3xl);
+    padding-block-start: var(--app-space-3xl);
 }
 
 .custom-range-reveal-inner {
@@ -832,35 +852,15 @@ function getLanguageModelStateIcon(state: string) {
 
 .policy-option-description {
     display: block;
-    color: var(--ui-text-muted);
-    font-size: var(--app-text-size-kicker);
-    line-height: var(--app-line-height-text);
 }
 
 .supersession-advanced {
-    margin-top: var(--app-space-3xl);
-}
-
-.supersession-advanced-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--app-space-sm);
-    padding: var(--app-space-2xs) 0;
-    color: var(--ui-text-muted);
-    font-size: var(--app-text-size-kicker);
-}
-
-.supersession-advanced-toggle:focus-visible {
-    outline: 2px solid var(--ui-primary);
-    outline-offset: 2px;
-}
-
-.supersession-advanced-icon {
-    color: var(--ui-text-dimmed);
+    margin-block-start: var(--app-space-3xl);
 }
 
 .supersession-advanced-content {
-    padding: var(--app-space-sm) 0 0 var(--app-space-6xl);
+    padding-block-start: var(--app-space-sm);
+    padding-inline-start: var(--app-space-6xl);
 }
 
 .section-row {
@@ -874,12 +874,6 @@ function getLanguageModelStateIcon(state: string) {
     .section-row {
         grid-template-columns: minmax(0, 1fr);
     }
-
-    :deep(.ocr-segmented-label) {
-        white-space: normal;
-        overflow-wrap: anywhere;
-        text-overflow: clip;
-    }
 }
 
 /* The heading keeps one line; the search takes the column's width below it. */
@@ -887,7 +881,7 @@ function getLanguageModelStateIcon(state: string) {
     display: flex;
     flex-direction: column;
     gap: var(--app-space-3xl);
-    margin-bottom: var(--app-space-3xl);
+    margin-block-end: var(--app-space-3xl);
 }
 
 .language-picker-heading {
@@ -897,13 +891,12 @@ function getLanguageModelStateIcon(state: string) {
     gap: var(--app-space-3xl);
 }
 
-.language-picker-heading .label {
-    margin-bottom: 0;
+.language-picker-heading .ocr-setting-legend {
+    margin-block-end: 0;
 }
 
 .language-selection-count {
-    color: var(--ui-text-dimmed);
-    font-size: var(--app-text-size-micro);
+    flex: none;
     font-variant-numeric: tabular-nums;
 }
 
@@ -913,19 +906,14 @@ function getLanguageModelStateIcon(state: string) {
     align-items: flex-start;
     gap: var(--app-space-sm);
     margin: var(--app-space-3xl) 0 0;
-    padding: var(--app-space-md) var(--app-space-3xl);
-    border: var(--app-hairline-height) solid var(--ui-border);
-    border-radius: var(--app-radius-md);
-    background: var(--ui-bg-elevated);
-    color: var(--ui-text-muted);
-    font-size: var(--app-text-size-kicker);
-    line-height: var(--app-line-height-text);
+    padding-block-start: var(--app-space-3xl);
+    border-block-start: var(--app-hairline-height) solid var(--ui-border);
 }
 
 .language-multilingual-note-icon {
     flex: none;
-    margin-top: var(--app-space-3xs);
-    color: var(--ui-primary);
+    margin-block-start: var(--app-space-3xs);
+    color: var(--ui-text-muted);
 }
 
 .language-search {
@@ -940,13 +928,10 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 @container ocr-dialog (min-width: 60rem) {
-    .language-picker {
-        min-height: 0;
-    }
-
     .ocr-body.is-configuring {
         display: grid;
         grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        column-gap: var(--app-space-16xl);
     }
 
     .ocr-settings {
@@ -957,6 +942,9 @@ function getLanguageModelStateIcon(state: string) {
     .language-picker {
         display: flex;
         flex-direction: column;
+        min-height: 0;
+        border-inline-start: var(--app-hairline-height) solid var(--ui-border);
+        padding-inline-start: var(--app-space-16xl);
     }
 
     .language-picker-list {
@@ -973,22 +961,19 @@ function getLanguageModelStateIcon(state: string) {
     justify-content: center;
     height: 100%;
     padding: var(--app-space-6xl);
-    color: var(--ui-text-muted);
-    font-size: var(--app-text-size-kicker);
     text-align: center;
 }
 
 .language-group-heading {
-    margin: var(--app-space-6xl) var(--app-space-2xs) var(--app-space-sm);
-    color: var(--ui-text-dimmed);
-    font-size: var(--app-text-size-micro);
-    font-weight: var(--app-font-weight-semibold);
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
+    margin: var(--app-space-9xl) 0 var(--app-space-sm);
+    color: var(--ui-text-muted);
+    font-size: var(--app-text-size-kicker);
+    font-weight: var(--app-font-weight-medium);
+    line-height: var(--app-line-height-snug);
 }
 
 .language-group-heading:first-child {
-    margin-top: var(--app-space-xs);
+    margin-block-start: var(--app-space-xs);
 }
 
 .language-chip-group {
@@ -1003,18 +988,20 @@ function getLanguageModelStateIcon(state: string) {
     flex-wrap: wrap;
     align-items: stretch;
     min-width: 0;
+    min-block-size: var(--app-control-height-sm);
     width: auto;
     max-width: 100%;
     border: var(--app-hairline-height) solid var(--ui-border);
-    border-radius: var(--app-radius-2xl);
+    border-radius: var(--app-control-radius);
     background: var(--ui-bg);
     overflow: hidden;
 
     @include transition-properties($ease-quick, border-color, background-color);
 }
 
-.language-chip:hover:not(.is-disabled) {
+.language-chip:hover:not(.is-disabled, .is-selected) {
     border-color: color-mix(in oklab, var(--ui-border) 60%, var(--ui-text-muted));
+    background: var(--app-sidebar-control-hover-bg);
 }
 
 /* A selected chip is pressed in like every other choice (`.app-choice`). */
@@ -1032,14 +1019,14 @@ function getLanguageModelStateIcon(state: string) {
     flex: 1 1 auto;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--app-space-sm);
+    gap: var(--app-space-xs) var(--app-space-lg);
     min-width: 0;
     max-width: 100%;
-    padding: var(--app-space-md) var(--app-space-9xl);
+    padding: var(--app-space-sm) var(--app-space-6xl);
     border: 0;
     background: transparent;
     color: var(--ui-text);
-    font-size: var(--app-text-size-kicker);
+    font-size: var(--app-text-size-body-sm);
     font-weight: normal;
     line-height: var(--app-line-height-text);
     text-align: start;
@@ -1056,6 +1043,10 @@ function getLanguageModelStateIcon(state: string) {
     color: var(--ui-text-highlighted);
 }
 
+.language-chip.is-selected .chip-name {
+    font-weight: var(--app-font-weight-medium);
+}
+
 .language-chip-toggle[aria-disabled='true'] {
     cursor: default;
 }
@@ -1065,21 +1056,17 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 .language-chip-toggle:focus-visible {
-    outline: 2px solid var(--ui-primary);
-    outline-offset: -2px;
+    outline: var(--app-drop-indicator-height) solid var(--ui-primary);
+    outline-offset: calc(var(--app-drop-indicator-height) * -1);
+
+    @include app.focus-ring-forced-colors;
 }
 
 .chip-primary-badge {
-    padding: var(--app-space-3xs) var(--app-space-lg);
-    border: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-primary) 30%, transparent);
-    border-radius: var(--app-radius-full);
-    background: var(--app-accent-soft-bg);
     color: var(--ui-primary);
-    font-size: var(--app-text-size-tiny);
+    font-size: var(--app-text-size-micro);
     font-weight: var(--app-font-weight-semibold);
-    letter-spacing: 0.04em;
     line-height: var(--app-line-height-tight);
-    text-transform: uppercase;
 }
 
 .chip-promote-button {
@@ -1092,13 +1079,13 @@ function getLanguageModelStateIcon(state: string) {
     max-width: calc(100% + var(--app-hairline-height));
     margin-block-start: calc(var(--app-hairline-height) * -1);
     margin-inline-start: calc(var(--app-hairline-height) * -1);
-    padding: var(--app-space-md) var(--app-space-6xl);
+    padding: var(--app-space-sm) var(--app-space-6xl);
     border: 0;
-    border-block-start: var(--app-hairline-height) solid var(--app-choice-selected-border);
-    border-inline-start: var(--app-hairline-height) solid var(--app-choice-selected-border);
+    border-block-start: var(--app-hairline-height) solid color-mix(in oklab, var(--app-choice-selected-border) 65%, transparent);
+    border-inline-start: var(--app-hairline-height) solid color-mix(in oklab, var(--app-choice-selected-border) 65%, transparent);
     background: transparent;
     color: var(--ui-text-muted);
-    font-size: var(--app-text-size-micro);
+    font-size: var(--app-text-size-kicker);
     font-weight: var(--app-font-weight-medium);
     line-height: var(--app-line-height-snug);
     text-align: start;
@@ -1110,26 +1097,26 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 .chip-promote-button:hover {
-    background: var(--app-accent-soft-bg);
-    color: var(--ui-primary);
+    background: var(--app-chrome-subtle-hover);
+    color: var(--ui-text-highlighted);
 }
 
 .chip-promote-button:focus-visible {
-    outline: 2px solid var(--ui-primary);
-    outline-offset: -2px;
+    outline: var(--app-drop-indicator-height) solid var(--ui-primary);
+    outline-offset: calc(var(--app-drop-indicator-height) * -1);
+
+    @include app.focus-ring-forced-colors;
 }
 
 .chip-code {
-    padding-inline-start: var(--app-space-sm);
-    border-inline-start: var(--app-hairline-height) solid var(--ui-border);
     color: var(--ui-text-dimmed);
-    font-size: var(--app-text-size-tiny);
+    font-family: var(--app-font-mono);
+    font-size: var(--app-text-size-micro);
     font-variant-numeric: tabular-nums;
-    letter-spacing: 0.04em;
+    line-height: var(--app-line-height-tight);
 }
 
 .chip-code.is-selected {
-    border-color: var(--app-choice-selected-border);
     color: var(--ui-text-muted);
 }
 
@@ -1137,10 +1124,9 @@ function getLanguageModelStateIcon(state: string) {
     display: inline-flex;
     align-items: center;
     gap: var(--app-space-3xs);
-    padding-inline-start: var(--app-space-sm);
-    border-inline-start: var(--app-hairline-height) solid var(--ui-border);
-    font-size: var(--app-text-size-micro);
     color: var(--ui-text-muted);
+    font-size: var(--app-text-size-micro);
+    line-height: var(--app-line-height-tight);
 }
 
 .chip-state.is-error {
@@ -1149,8 +1135,6 @@ function getLanguageModelStateIcon(state: string) {
 
 .language-empty {
     padding: var(--app-space-6xl);
-    color: var(--ui-text-muted);
-    font-size: var(--app-text-size-kicker);
     text-align: center;
 }
 
@@ -1161,8 +1145,6 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 .progress-text {
-    font-size: var(--app-text-size-kicker);
-    color: var(--ui-text-muted);
     text-align: center;
 }
 
@@ -1198,7 +1180,8 @@ function getLanguageModelStateIcon(state: string) {
     align-self: stretch;
     gap: var(--app-space-sm);
     margin-block-start: var(--app-space-3xl);
-    padding: var(--app-space-3xl) var(--app-space-3xl) var(--app-space-3xl) var(--app-space-6xl);
+    padding-block: var(--app-space-3xl);
+    padding-inline: var(--app-space-6xl) var(--app-space-3xl);
     border: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-warning) 35%, transparent);
     border-radius: var(--app-radius-md);
     background: color-mix(in oklab, var(--ui-warning) 8%, transparent);
@@ -1234,10 +1217,6 @@ function getLanguageModelStateIcon(state: string) {
     align-self: stretch;
     overflow-wrap: anywhere;
     white-space: pre-line;
-}
-
-.error-retry-hint {
-    color: var(--ui-text-muted);
 }
 
 .copy-logs {

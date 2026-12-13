@@ -906,13 +906,13 @@ function removeCustomModel(slug: string) {
 }
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 .provider-detail {
     display: flex;
     flex-direction: column;
     gap: var(--app-space-12xl);
     padding: 0 var(--app-space-12xl) var(--app-space-10xl);
-    min-width: 0;
+    min-inline-size: 0;
 }
 
 .provider-detail-header {
@@ -924,8 +924,8 @@ function removeCustomModel(slug: string) {
     justify-content: space-between;
     gap: var(--app-space-6xl);
     padding: var(--app-space-10xl) 0 var(--app-space-6xl);
-    border-bottom: 1px solid var(--ui-border);
-    background: var(--ui-bg-elevated);
+    border-block-end: var(--app-hairline-height) solid var(--ui-border);
+    background: var(--app-start-bg);
 }
 
 .provider-detail-title {
@@ -963,6 +963,11 @@ function removeCustomModel(slug: string) {
     display: flex;
     flex-direction: column;
     gap: 0;
+}
+
+.detail-section + .detail-section {
+    padding-block-start: var(--app-space-12xl);
+    border-block-start: var(--app-hairline-height) solid var(--ui-border);
 }
 
 .detail-section-heading {
@@ -1105,8 +1110,15 @@ function removeCustomModel(slug: string) {
 }
 
 .accent-trigger:hover {
-    background: var(--ui-bg-elevated);
+    background: var(--app-toolbar-control-hover-bg);
     color: var(--ui-text);
+}
+
+.accent-trigger:focus-visible {
+    outline: 2px solid var(--ui-primary);
+    outline-offset: 2px;
+
+    @include app.focus-ring-forced-colors(2px);
 }
 
 .accent-popover {
@@ -1136,7 +1148,7 @@ function removeCustomModel(slug: string) {
 .environment-list {
     display: flex;
     flex-direction: column;
-    gap: var(--app-space-3xl);
+    gap: var(--app-space-6xl);
 }
 
 .environment-row {
@@ -1144,10 +1156,12 @@ function removeCustomModel(slug: string) {
     flex-wrap: wrap;
     align-items: center;
     gap: var(--app-space-sm);
-    padding: var(--app-space-3xl);
-    border: 1px solid var(--ui-border);
-    border-radius: var(--app-radius-md);
-    background: var(--ui-bg);
+    padding: var(--app-space-xs) 0;
+}
+
+.environment-row + .environment-row {
+    padding-block-start: var(--app-space-6xl);
+    border-block-start: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-border) 55%, transparent);
 }
 
 .env-name {
@@ -1203,18 +1217,16 @@ function removeCustomModel(slug: string) {
 .models-list {
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--ui-border);
-    border-radius: var(--app-radius-md);
-    background: var(--ui-bg);
+    border-block-start: var(--app-hairline-height) solid var(--ui-border);
 }
 
 .models-group-label {
-    padding: var(--app-space-3xl) var(--app-space-6xl) var(--app-space-xs);
-    color: var(--ui-text-dimmed);
-    font-size: var(--app-text-size-micro);
+    padding: var(--app-space-6xl) 0 var(--app-space-xs);
+    color: var(--ui-text-muted);
+    font-size: var(--app-text-size-kicker);
     font-weight: var(--app-font-weight-semibold);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    text-transform: none;
+    letter-spacing: normal;
 }
 
 .model-row {
@@ -1222,12 +1234,12 @@ function removeCustomModel(slug: string) {
     align-items: center;
     justify-content: space-between;
     gap: var(--app-space-3xl);
-    padding: var(--app-space-sm) var(--app-space-6xl);
-    border-top: 1px solid color-mix(in oklab, var(--ui-border) 45%, transparent);
+    padding: var(--app-space-sm) 0;
+    border-block-start: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-border) 45%, transparent);
 }
 
 .model-row:first-child {
-    border-top: 0;
+    border-block-start: 0;
 }
 
 .model-row.is-hidden {

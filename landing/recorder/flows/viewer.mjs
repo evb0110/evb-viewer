@@ -125,8 +125,18 @@ export default async function flow(win, rec, { app, documentPath, folder, userDa
         fade: 10,
         cursor: [760, 700],
     });
-    const original = win.locator('.scan-cleanup-segmented-option', { hasText: await t('scanCleanup.preview.original') });
-    const cleaned = win.locator('.scan-cleanup-segmented-option', { hasText: await t('scanCleanup.preview.cleaned') });
+    const comparison = win.getByRole('radiogroup', {
+        name: await t('scanCleanup.preview.comparison'),
+        exact: true,
+    });
+    const original = comparison.getByRole('radio', {
+        name: await t('scanCleanup.preview.original'),
+        exact: true,
+    });
+    const cleaned = comparison.getByRole('radio', {
+        name: await t('scanCleanup.preview.cleaned'),
+        exact: true,
+    });
     await snap({
         dur: 20,
         cursor: await rec.center(original),

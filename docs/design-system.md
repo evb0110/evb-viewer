@@ -13,8 +13,42 @@ Canonical tokens live in `app/assets/css/main.css`, and `stylelint.config.mjs` e
 
 - **Keyboard focus:** use `--app-toolbar-focus-ring` and the shared Sass mixins in `app/assets/css/_mixins.scss` (`@include app.focus-ring-inset` / `@include app.focus-ring-forced-colors`) so focus stays visible inside clipped groups and retains a `2px solid Highlight` outline under `@media (forced-colors: active)`.
 - **Selection (neutral, no accent fills on pressed toggles):**
-  - *Grouped choice* (segmented controls, radio cards/tables, search option toggles): `--app-choice-selected-bg` and `--app-choice-selected-border`. A `UButton` choice takes `class="app-choice-toggle"` with `color="neutral"`.
-  - *Standalone toggle / current row*: `--app-control-active-bg` and `--app-control-active-border`.
-  - *Row hover*: `--app-sidebar-control-hover-bg`. Keep focus visible on selected rows.
+    - _Grouped choice_ (segmented controls, flat radio tables, search option toggles) uses `--app-choice-selected-bg` and `--app-choice-selected-border`. A `UButton` choice takes `class="app-choice-toggle"` with `color="neutral"`.
+    - _Standalone toggle / current row_: `--app-control-active-bg` and `--app-control-active-border`.
+    - _Row hover_: `--app-sidebar-control-hover-bg`. Keep focus visible on selected rows.
 - **Reduced motion:** reuse `AppSpinner` for loading indicators, add `motion-reduce:animate-none` to utility spin icons, and provide static indicators under `@media (prefers-reduced-motion: reduce)` for progress dots, skeletons, and focus highlights.
 - **Directionality:** prefer logical CSS properties (`inset-inline-*`, `border-inline-*`, `padding-inline`, `margin-inline-*`) for chrome layout; keep document/canvas pointer coordinates physical.
+
+## Shared components
+
+- **`AppSegmentedControl` (`app/components/AppSegmentedControl.vue`):**
+    - Default (`variant="group"`) presents mutually exclusive inline choices whose labels fit the available width (such as rotation, reading order, or despeckle level) on one continuous bordered surface using `--ui-bg`, `--app-field-border`, and `--app-choice-selected-bg` for the selected cell. Use it to select a persistent value, and use buttons when reapplying a preset or running an action. Supports `ArrowLeft`/`ArrowRight`/`ArrowUp`/`ArrowDown`/`Home`/`End` keyboard navigation and RTL mirroring.
+    - `variant="tabs"`: panel-edge scope switcher (such as Document vs Page scope). Uses an underline accent (`--ui-primary`) so scope changes stay visually distinct from filled value segments inside the panel.
+- **`AppSlider` (`app/components/AppSlider.vue`):** continuous numeric adjustments (opacity, stroke width, threshold). Pair with an aligned `font-variant-numeric: tabular-nums` readout (and step buttons when single-unit nudging is helpful).
+- **Nuxt UI form controls (`USelect` / `USelectMenu`, `UInputNumber`, `UCheckbox`, `URadioGroup`):**
+    - Use `USelect` when options or labels do not fit comfortably inline, and use `USelectMenu` when search or custom item slots (such as locale flags) are needed.
+    - Use `UInputNumber` for bounded numeric entry (margins, deskew angle) with `tabular-nums` and explicit units.
+    - Use `UCheckbox` for independent boolean options in inspector panels, and reserve `USwitch` for workspace-level capability toggles in Settings.
+    - Use flat `URadioGroup` (`variant="table"`, `indicator="hidden"`, dynamic `:name` from `useId()`) for grouped radio choices without nested framing. `app/app.config.ts` applies `.app-choice` neutral selection automatically.
+- **Progress and activity (`AppProgressBar`, `AppSpinner`):** use `AppProgressBar` with `variant="inline"` inside dialogs, panels, or activity rows (pass `value` for determinate progress or `null` for indeterminate) and `variant="edge"` for a loading hairline along a surface's top edge. Use `AppSpinner` for compact inline loading indicators.
+- **Toolbar and search chrome (`ToolbarButton`, `.app-toolbar-group`, `AppSearchInput`):** wrap joined toolbar controls in `.app-toolbar-group` with `ToolbarButton` (`variant="segmented"`). Use `AppSearchInput` when a filter input needs a reserved trailing action cluster without shifting text width.
+
+## Inspector layout roles
+
+Keep inspectors flat and understated like a desktop PDF editor by separating sections with hairlines rather than nesting cards inside cards. Canonical inspector classes live in `app/assets/css/main.css`.
+
+- **`.app-inspector-section`:** top-level group inside an inspector (`12px` gap, `16px` vertical padding, hairline separators between adjacent sections).
+- **`.app-inspector-title`:** section heading (`14px` semibold, sentence case). Prefer this over uppercase micro-kickers for main inspector groups.
+- **`.app-inspector-note`:** secondary explanatory copy (`12px`, muted color) under a control or section.
+- **`.app-inspector-row`:** two-column property row (`34%` label column + remainder control column, `12px` gap) that stacks into one column below `304px`. Always place `.app-inspector-row` inside an ancestor with `container-type: inline-size` (such as the inspector rail) so stacking responds to panel width rather than viewport width. Align numeric readouts with `font-variant-numeric: tabular-nums`.
+- **`.app-disclosure`** is an `inline-flex` progressive disclosure trigger (paired with `UCollapsible` and a rotating caret icon) for secondary or advanced inspector subsections. Set width on the consumer when full-width layout is needed.
+
+## Development control gallery
+
+A compact, flat development-only gallery of the real shared controls lives at `app/dev/ControlGallery.vue` and is registered at `/_dev/controls` via `pages:extend` in `nuxt.config.ts` only when `nuxt.options.dev` is true (excluded from production routes and bundles).
+
+To inspect controls in real light and dark styles without modifying saved user settings, `colorMode.preference`, or browser storage:
+
+1. Start the dev server (`pnpm run dev:web` or `pnpm run dev:nuxt`).
+2. Open `http://127.0.0.1:3235/_dev/controls` (optionally append `?theme=light` or `?theme=dark`).
+3. Use the header Light/Dark switch to preview either theme; leaving the route restores the saved app theme.

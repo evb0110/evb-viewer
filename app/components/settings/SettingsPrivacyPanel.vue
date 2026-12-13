@@ -1,6 +1,6 @@
 <template>
-    <fieldset class="settings-section flex flex-col gap-2.5">
-        <legend class="settings-section-title">{{ t('settings.privacy') }}</legend>
+    <fieldset class="settings-section">
+        <legend class="settings-section-title app-inspector-title">{{ t('settings.privacy') }}</legend>
 
         <UFormField
             :help="t('settings.clientDiagnosticsDescription')"
@@ -53,21 +53,32 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useTypedI18n();
-const settingsControlUi = { label: 'settings-control-label' };
-const settingsFormFieldUi = { help: 'settings-field-hint mt-1' };
+const settingsControlUi = { label: 'settings-control-label' } as const;
+const settingsFormFieldUi = { help: 'settings-field-hint app-inspector-note mt-1' } as const;
 </script>
 
 <style lang="scss" scoped>
 .settings-privacy-link {
     width: fit-content;
-    color: var(--ui-primary);
+    color: var(--ui-text);
     font-size: var(--app-text-size-kicker);
     text-decoration: underline;
-    text-underline-offset: 0.15em;
+    text-decoration-color: var(--ui-border);
+    text-underline-offset: 0.2em;
+    transition:
+        color var(--app-transition-fast),
+        text-decoration-color var(--app-transition-fast);
+}
+
+.settings-privacy-link:hover {
+    color: var(--ui-text-highlighted);
+    text-decoration-color: currentcolor;
 }
 
 .settings-privacy-link:focus-visible {
     outline: 2px solid var(--ui-primary);
     outline-offset: 2px;
+
+    @include app.focus-ring-forced-colors(2px);
 }
 </style>

@@ -4,6 +4,7 @@ import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, defineComponent, h, nextTick, ref, type Component } from 'vue';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import { createScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import type { IScanCleanupPageFacts } from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
 import type { IScanCleanupActivity } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
@@ -21,7 +22,16 @@ const translations: Record<string, string> = {
     'scanCleanup.otherDocumentRun.showLabel': 'Show the cleanup of {document}',
     'scanCleanup.otherDocumentRun.cancelLabel': 'Cancel the cleanup of {document}',
     'scanCleanup.canceling': 'Canceling…',
+    'scanCleanup.pages.classification.spread': 'Spread',
+    'scanCleanup.pages.lowConfidenceHint':
+        'Detected as "{classification}" with low layout confidence — check this page and set its layout manually if wrong.',
     'scanCleanup.pages.textAxisHint': 'Text appears sideways — set rotation (90° or 270°).',
+    'scanCleanup.pages.size.fittedWidth': 'This page was scaled down to fit the matched width.',
+    'scanCleanup.pages.size.setsWidth': "This page's crop sets the matched width.",
+    'scanCleanup.pages.findingSummary.checkLayout': 'Check layout',
+    'scanCleanup.pages.findingSummary.checkRotation': 'Check rotation',
+    'scanCleanup.pages.findingSummary.checkCrop': 'Check crop',
+    'scanCleanup.pages.findingSummary.pageReduced': 'Page reduced',
 };
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
@@ -196,13 +206,19 @@ describe('Scan cleanup stable layout', () => {
 
             expect(host.querySelector('[data-page-findings="1"]')).not.toBeNull();
             expect(summary()!.getAttribute('aria-expanded')).toBe('false');
+            expect(summary()!.querySelector('.scan-cleanup-page-findings-summary-text')?.textContent).toBe('Check layout');
+            const descriptionId = summary()!.getAttribute('aria-describedby');
+            expect(descriptionId).toBeTruthy();
+            expect(document.getElementById(descriptionId!)?.textContent).toContain('low layout confidence');
             expect(host.querySelector('[data-page-finding]')).toBeNull();
             expect(host.querySelector('[data-page-finding-action]')).toBeNull();
 
             // A second finding arriving later joins the same line.
             sideways.value = true;
             await nextTick();
+            expect(summary()!.querySelector('.scan-cleanup-page-findings-summary-text')?.textContent).toBe('Check layout');
             expect(summary()!.textContent).toContain('+1');
+            expect(document.getElementById(descriptionId!)?.textContent).toContain('Text appears sideways');
             expect(host.querySelector('[data-page-finding]')).toBeNull();
 
             summary()!.click();
@@ -234,6 +250,59 @@ describe('Scan cleanup stable layout', () => {
             expect(root).not.toBeNull();
             expect(root!.querySelector('[data-page-findings-summary]')).toBeNull();
             expect(root!.querySelector('.scan-cleanup-page-findings-summary.is-empty')?.getAttribute('aria-hidden')).toBe('true');
+        });
+
+        it.each([
+            [
+                'matched-size fitted-to-canvas',
+                {
+                    ...facts(false),
+                    layoutConfidence: 0.99,
+                    sizeReview: {
+                        axes: 'width',
+                        half: 'left',
+                        heightPoints: 600,
+                        pageNumber: requirePageNumber(1),
+                        role: 'fitted-to-canvas',
+                        widthPoints: 500,
+                    },
+                } satisfies IScanCleanupPageFacts,
+                'Page reduced',
+                'This page was scaled down to fit the matched width.',
+            ],
+            [
+                'matched-size sets-size',
+                {
+                    ...facts(false),
+                    layoutConfidence: 0.99,
+                    sizeReview: {
+                        axes: 'width',
+                        half: 'left',
+                        heightPoints: 600,
+                        pageNumber: requirePageNumber(1),
+                        role: 'sets-size',
+                        widthPoints: 500,
+                    },
+                } satisfies IScanCleanupPageFacts,
+                'Check crop',
+                "This page's crop sets the matched width.",
+            ],
+            [
+                'sideways-text',
+                {
+                    ...facts(true),
+                    layoutConfidence: 0.99,
+                } satisfies IScanCleanupPageFacts,
+                'Check rotation',
+                'Text appears sideways — set rotation (90° or 270°).',
+            ],
+        ] as const)('shows a concise topic with full screen-reader description for %s', (_label, pageFacts, topic, fullText) => {
+            const host = mountFindings(pageFacts);
+            const summary = host.querySelector<HTMLButtonElement>('[data-page-findings-summary]')!;
+            expect(summary.querySelector('.scan-cleanup-page-findings-summary-text')?.textContent).toBe(topic);
+            const descriptionId = summary.getAttribute('aria-describedby');
+            expect(descriptionId).toBeTruthy();
+            expect(document.getElementById(descriptionId!)?.textContent).toBe(fullText);
         });
     });
 

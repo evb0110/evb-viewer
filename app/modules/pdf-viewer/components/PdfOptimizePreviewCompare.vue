@@ -11,14 +11,14 @@
                 value-key="value"
                 :search-input="false"
                 size="xs"
-                class="min-w-32"
+                class="optimize-preview-page-select"
                 :aria-label="t('optimizePdf.preview.page')"
                 data-testid="optimize-pdf-preview-page"
                 @update:model-value="selectPage"
             />
             <span
                 v-else
-                class="optimize-preview-page-label"
+                class="app-inspector-note optimize-preview-page-label"
             >
                 {{
                     draft
@@ -27,76 +27,41 @@
                 }}
             </span>
 
-            <div
-                class="optimize-preview-segment"
-                role="group"
-                :aria-label="t('optimizePdf.preview.layout')"
-            >
-                <UButton
-                    v-for="option in layoutOptions"
-                    :key="option.value"
-                    class="app-choice-toggle"
-                    size="xs"
-                    color="neutral"
-                    variant="ghost"
-                    :aria-pressed="layout === option.value"
-                    :icon="option.icon"
-                    :data-testid="`optimize-pdf-preview-layout-${option.value}`"
-                    @click="layout = option.value"
-                >
-                    {{ option.label }}
-                </UButton>
-            </div>
+            <div class="optimize-preview-controls">
+                <AppSegmentedControl
+                    class="optimize-preview-segmented"
+                    :model-value="layout"
+                    :items="layoutItems"
+                    :group-label="t('optimizePdf.preview.layout')"
+                    @update:model-value="selectLayout"
+                />
 
-            <div
-                class="optimize-preview-segment"
-                role="group"
-                :aria-label="t('optimizePdf.preview.zoom')"
-            >
-                <UButton
-                    v-for="option in zoomOptions"
-                    :key="option.value"
-                    class="app-choice-toggle"
-                    size="xs"
-                    color="neutral"
-                    variant="ghost"
-                    :aria-pressed="zoom === option.value"
-                    :data-testid="`optimize-pdf-preview-zoom-${option.value}`"
-                    @click="zoom = option.value"
-                >
-                    {{ option.label }}
-                </UButton>
+                <AppSegmentedControl
+                    v-if="layout === 'beforeAfter'"
+                    class="optimize-preview-segmented"
+                    :model-value="side"
+                    :items="sideItems"
+                    :group-label="t('optimizePdf.preview.beforeAfter')"
+                    @update:model-value="selectSide"
+                />
+
+                <AppSegmentedControl
+                    class="optimize-preview-segmented"
+                    :model-value="zoom"
+                    :items="zoomItems"
+                    :group-label="t('optimizePdf.preview.zoom')"
+                    @update:model-value="selectZoom"
+                />
             </div>
         </div>
 
         <p
             v-if="draft"
-            class="optimize-preview-page-label"
+            class="app-inspector-note optimize-preview-note"
         >
             {{ t('optimizePdf.preview.draftSample') }}
             <template v-if="draftUsesSavedRevision"> · {{ t('optimizePdf.preview.draftSavedRevision') }} </template>
         </p>
-
-        <div
-            v-if="layout === 'beforeAfter'"
-            class="optimize-preview-segment self-start"
-            role="group"
-            :aria-label="t('optimizePdf.preview.beforeAfter')"
-        >
-            <UButton
-                v-for="option in sideOptions"
-                :key="option.value"
-                class="app-choice-toggle"
-                size="xs"
-                color="neutral"
-                variant="ghost"
-                :aria-pressed="side === option.value"
-                :data-testid="`optimize-pdf-preview-side-${option.value}`"
-                @click="side = option.value"
-            >
-                {{ option.label }}
-            </UButton>
-        </div>
 
         <!-- One stage of one size for loading, unavailable, fit and actual size; only its contents change. -->
         <div
@@ -111,7 +76,7 @@
             >
                 <figcaption
                     v-if="layout === 'sideBySide'"
-                    class="optimize-preview-caption"
+                    class="app-inspector-note optimize-preview-caption"
                 >
                     {{ pane === 'before' ? t('optimizePdf.preview.before') : t('optimizePdf.preview.after') }}
                 </figcaption>
@@ -161,6 +126,7 @@
 </template>
 
 <script setup lang="ts">
+import AppSegmentedControl from '@app/components/AppSegmentedControl.vue';
 import type { IPdfOptimizePreviewPair } from '@contracts/electronApiDocuments';
 import type { IPdfOptimizeDraft } from '@app/types/pdfOptimizeDraft';
 import { BrowserLogger } from '@app/utils/browserLogger';
@@ -216,57 +182,60 @@ const pageItems = computed(() =>
         value: page,
     })),
 );
-const layoutOptions = computed(
-    () =>
-        [
-            {
-                value: 'sideBySide',
-                label: t('optimizePdf.preview.sideBySide'),
-                icon: 'i-ph-square-split-horizontal',
-            },
-            {
-                value: 'beforeAfter',
-                label: t('optimizePdf.preview.beforeAfter'),
-                icon: 'i-ph-arrows-clockwise',
-            },
-        ] satisfies Array<{
-            value: TLayout;
-            label: string;
-            icon: string;
-        }>,
-);
-const zoomOptions = computed(
-    () =>
-        [
-            {
-                value: 'fit',
-                label: t('optimizePdf.preview.fit'),
-            },
-            {
-                value: 'actual',
-                label: t('optimizePdf.preview.actualSize'),
-            },
-        ] satisfies Array<{
-            value: TZoom;
-            label: string;
-        }>,
-);
-const sideOptions = computed(
-    () =>
-        [
-            {
-                value: 'before',
-                label: t('optimizePdf.preview.before'),
-            },
-            {
-                value: 'after',
-                label: t('optimizePdf.preview.after'),
-            },
-        ] satisfies Array<{
-            value: TSide;
-            label: string;
-        }>,
-);
+const layoutItems = computed(() => [
+    {
+        value: 'sideBySide',
+        label: t('optimizePdf.preview.sideBySide'),
+        attrs: { 'data-testid': 'optimize-pdf-preview-layout-sideBySide' },
+    },
+    {
+        value: 'beforeAfter',
+        label: t('optimizePdf.preview.beforeAfter'),
+        attrs: { 'data-testid': 'optimize-pdf-preview-layout-beforeAfter' },
+    },
+]);
+const zoomItems = computed(() => [
+    {
+        value: 'fit',
+        label: t('optimizePdf.preview.fit'),
+        attrs: { 'data-testid': 'optimize-pdf-preview-zoom-fit' },
+    },
+    {
+        value: 'actual',
+        label: t('optimizePdf.preview.actualSize'),
+        attrs: { 'data-testid': 'optimize-pdf-preview-zoom-actual' },
+    },
+]);
+const sideItems = computed(() => [
+    {
+        value: 'before',
+        label: t('optimizePdf.preview.before'),
+        attrs: { 'data-testid': 'optimize-pdf-preview-side-before' },
+    },
+    {
+        value: 'after',
+        label: t('optimizePdf.preview.after'),
+        attrs: { 'data-testid': 'optimize-pdf-preview-side-after' },
+    },
+]);
+
+function selectLayout(value: string) {
+    if (value === 'sideBySide' || value === 'beforeAfter') {
+        layout.value = value;
+    }
+}
+
+function selectZoom(value: string) {
+    if (value === 'fit' || value === 'actual') {
+        zoom.value = value;
+    }
+}
+
+function selectSide(value: string) {
+    if (value === 'before' || value === 'after') {
+        side.value = value;
+    }
+}
 
 function releaseImages() {
     const current = images.value;
@@ -364,31 +333,58 @@ onBeforeUnmount(() => {
 });
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 .optimize-preview {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
-    gap: var(--app-space-lg);
+    gap: var(--app-space-3xl);
+    min-inline-size: 0;
 }
 
 .optimize-preview-toolbar {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--app-space-lg);
+    justify-content: space-between;
+    gap: var(--app-space-3xl);
+    min-inline-size: 0;
+}
+
+.optimize-preview-page-select {
+    min-inline-size: var(--app-start-search-min-width);
 }
 
 .optimize-preview-page-label {
-    font-size: var(--app-text-size-body-sm);
+    font-size: var(--app-text-size-kicker);
+    font-variant-numeric: tabular-nums;
     color: var(--ui-text-muted);
 }
 
-.optimize-preview-segment {
-    display: inline-flex;
-    gap: var(--app-space-2xs);
-    padding: var(--app-space-3xs);
-    border: 1px solid var(--ui-border);
-    border-radius: var(--app-radius-md);
+.optimize-preview-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--app-space-3xl);
+    min-inline-size: 0;
+    max-inline-size: 100%;
+}
+
+.optimize-preview-segmented {
+    display: flex;
+    flex: 0 1 auto;
+    max-inline-size: 100%;
+}
+
+.optimize-preview-segmented :deep(.app-segmented-option) {
+    flex: 1 1 auto;
+    white-space: nowrap;
+}
+
+.optimize-preview-note {
+    margin: 0;
+    font-size: var(--app-text-size-kicker);
+    color: var(--ui-text-muted);
 }
 
 .optimize-preview-state {
@@ -418,11 +414,10 @@ onBeforeUnmount(() => {
     display: grid;
     grid-auto-columns: minmax(0, 1fr);
     grid-auto-flow: column;
-    gap: var(--app-space-lg);
+    gap: var(--app-space-9xl);
     block-size: clamp(12rem, 45vh, 28rem);
-    padding: var(--app-space-sm);
-    border: 1px solid var(--ui-border);
-    border-radius: var(--app-radius-md);
+    padding: var(--app-space-9xl);
+    border-radius: var(--app-control-radius);
     background: var(--ui-bg-muted);
 }
 
@@ -436,6 +431,7 @@ onBeforeUnmount(() => {
 }
 
 .optimize-preview-caption {
+    text-align: center;
     font-size: var(--app-text-size-kicker);
     font-weight: var(--app-font-weight-medium);
     color: var(--ui-text-muted);
@@ -467,5 +463,26 @@ onBeforeUnmount(() => {
 .optimize-preview-image-actual {
     max-width: none;
     max-height: none;
+}
+
+@container (max-width: 24rem) {
+    .optimize-preview-controls {
+        inline-size: 100%;
+    }
+
+    .optimize-preview-segmented {
+        flex: 1 1 auto;
+    }
+
+    .optimize-preview-segmented :deep(.app-segmented-option) {
+        white-space: normal;
+        overflow-wrap: break-word;
+    }
+}
+
+@media (forced-colors: active) {
+    .optimize-preview-stage {
+        border: var(--app-hairline-height) solid currentcolor;
+    }
 }
 </style>

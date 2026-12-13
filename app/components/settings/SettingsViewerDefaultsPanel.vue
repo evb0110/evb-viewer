@@ -1,11 +1,8 @@
 <template>
-    <fieldset class="settings-section flex flex-col gap-2.5">
-        <legend class="settings-section-title">{{ t('settings.viewerDefaults') }}</legend>
+    <fieldset class="settings-section">
+        <legend class="settings-section-title app-inspector-title">{{ t('settings.viewerDefaults') }}</legend>
 
-        <UFormField
-            :label="t('settings.defaultZoom')"
-            :ui="settingsFormFieldUi"
-        >
+        <SettingsFormField :label="t('settings.defaultZoom')">
             <USelectMenu
                 class="settings-select-trigger"
                 :model-value="settings.defaultZoomPreset"
@@ -14,12 +11,9 @@
                 :search-input="false"
                 @update:model-value="emit('update:zoom-preset', $event)"
             />
-        </UFormField>
+        </SettingsFormField>
 
-        <UFormField
-            :label="t('settings.defaultViewMode')"
-            :ui="settingsFormFieldUi"
-        >
+        <SettingsFormField :label="t('settings.defaultViewMode')">
             <USelectMenu
                 class="settings-select-trigger"
                 :model-value="settings.defaultViewMode"
@@ -28,12 +22,9 @@
                 :search-input="false"
                 @update:model-value="emit('update:view-mode', $event)"
             />
-        </UFormField>
+        </SettingsFormField>
 
-        <UFormField
-            :label="t('settings.defaultScrollMode')"
-            :ui="settingsFormFieldUi"
-        >
+        <SettingsFormField :label="t('settings.defaultScrollMode')">
             <USelectMenu
                 class="settings-select-trigger"
                 :model-value="settings.defaultContinuousScroll"
@@ -42,28 +33,30 @@
                 :search-input="false"
                 @update:model-value="emit('update:scroll-mode', $event)"
             />
-        </UFormField>
+        </SettingsFormField>
 
-        <USwitch
-            id="settings-remember-document-view"
-            :model-value="settings.rememberDocumentView"
-            :label="t('settings.rememberDocumentView')"
-            size="sm"
-            :ui="settingsControlUi"
-            @update:model-value="emit('update:remember-document-view', $event)"
-        />
+        <div class="settings-field-row settings-field-row--offset app-inspector-row">
+            <div class="settings-field-control-col">
+                <USwitch
+                    id="settings-remember-document-view"
+                    :model-value="settings.rememberDocumentView"
+                    :label="t('settings.rememberDocumentView')"
+                    size="sm"
+                    :ui="settingsControlUi"
+                    @update:model-value="emit('update:remember-document-view', $event)"
+                />
+            </div>
+        </div>
 
-        <UFormField
-            :label="t('settings.defaultAnnotationColor')"
-            :ui="settingsFormFieldUi"
-        >
+        <SettingsFormField :label="t('settings.defaultAnnotationColor')">
             <div
+                ref="swatchGroup"
                 class="settings-swatch-track"
                 role="radiogroup"
                 :aria-label="t('settings.defaultAnnotationColor')"
             >
                 <button
-                    v-for="swatch in annotationColorSwatches"
+                    v-for="(swatch, index) in annotationColorSwatches"
                     :key="swatch"
                     type="button"
                     class="settings-swatch"
@@ -71,16 +64,15 @@
                     :style="{ '--swatch-color': swatch }"
                     :aria-label="t('settings.annotationColorLabel', { color: swatch })"
                     :aria-checked="settings.defaultAnnotationColor === swatch"
+                    :tabindex="settings.defaultAnnotationColor === swatch || (!hasSelectedAnnotationColor && index === 0) ? 0 : -1"
                     role="radio"
                     @click="emit('update:annotation-color', swatch)"
+                    @keydown="handleSwatchKeydown($event, index)"
                 />
             </div>
-        </UFormField>
+        </SettingsFormField>
 
-        <UFormField
-            :label="t('settings.tabMemoryPolicy')"
-            :ui="settingsFormFieldUi"
-        >
+        <SettingsFormField :label="t('settings.tabMemoryPolicy')">
             <USelectMenu
                 class="settings-select-trigger"
                 :model-value="settings.tabMemoryPolicy"
@@ -89,12 +81,11 @@
                 :search-input="false"
                 @update:model-value="emit('update:tab-memory-policy', $event)"
             />
-        </UFormField>
+        </SettingsFormField>
 
-        <UFormField
+        <SettingsFormField
             :label="t('settings.pdfSaveAs')"
             :help="t('settings.optimizePdfOnSaveAsDescription')"
-            :ui="settingsFormFieldUi"
         >
             <USwitch
                 :model-value="settings.optimizePdfOnSaveAs"
@@ -103,19 +94,21 @@
                 :ui="settingsControlUi"
                 @update:model-value="emit('update:optimize-pdf-on-save-as', $event)"
             />
-        </UFormField>
+        </SettingsFormField>
     </fieldset>
 </template>
 
 <script setup lang="ts">
 import type { ISettingsData, TDefaultZoomPreset, TTabMemoryPolicy, TPdfViewMode } from '@contracts/shared';
+import { handleRadioGroupKeydown } from '@app/utils/radioGroupKeyboard';
+import SettingsFormField from './SettingsFormField.vue';
 
 interface ISelectItem<T> {
     value: T;
     label: string;
 }
 
-defineProps<{
+const { settings, zoomPresetItems, viewModeItems, scrollModeItems, tabMemoryPolicyItems, annotationColorSwatches } = defineProps<{
     settings: ISettingsData;
     zoomPresetItems: Array<ISelectItem<TDefaultZoomPreset>>;
     viewModeItems: Array<ISelectItem<TPdfViewMode>>;
@@ -135,12 +128,24 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useTypedI18n();
+const settingsControlUi = { label: 'settings-control-label' } as const;
+const swatchGroup = useTemplateRef<HTMLElement>('swatchGroup');
+const hasSelectedAnnotationColor = computed(() => annotationColorSwatches.includes(settings.defaultAnnotationColor));
 
-const settingsFormFieldUi = {
-    label: 'settings-field-label',
-    help: 'settings-field-hint mt-1',
-};
-const settingsControlUi = { label: 'settings-control-label' };
+function handleSwatchKeydown(event: KeyboardEvent, index: number) {
+    handleRadioGroupKeydown({
+        count: annotationColorSwatches.length,
+        event,
+        group: swatchGroup.value,
+        index,
+        onSelect: (nextIndex) => {
+            const swatch = annotationColorSwatches[nextIndex];
+            if (swatch) {
+                emit('update:annotation-color', swatch);
+            }
+        },
+    });
+}
 </script>
 
 <style lang="scss" scoped>
@@ -148,7 +153,7 @@ const settingsControlUi = { label: 'settings-control-label' };
     width: var(--app-space-16xl);
     height: var(--app-space-16xl);
     border-radius: var(--app-radius-full);
-    border: none;
+    border: var(--app-hairline-height) solid var(--app-pdf-color-swatch-border);
     background: var(--swatch-color);
     cursor: pointer;
     box-shadow: 0 0 0 0 transparent;
@@ -163,25 +168,60 @@ const settingsControlUi = { label: 'settings-control-label' };
 
 .settings-swatch.is-active {
     box-shadow:
-        0 0 0 2px var(--ui-bg-muted),
+        0 0 0 2px var(--app-start-bg),
         0 0 0 4px var(--app-toolbar-control-active-border);
 }
 
 .settings-swatch.is-active:hover {
     box-shadow:
-        0 0 0 2px var(--ui-bg-muted),
+        0 0 0 2px var(--app-start-bg),
         0 0 0 4px var(--app-toolbar-control-active-hover-border);
+}
+
+.settings-swatch:focus-visible {
+    outline: 2px solid var(--ui-primary);
+    outline-offset: 2px;
+
+    @include app.focus-ring-forced-colors(2px);
 }
 
 .settings-swatch-track {
     display: inline-flex;
     flex-wrap: wrap;
     align-items: center;
-    align-self: flex-start;
-    max-width: 100%;
+    min-block-size: var(--app-control-height-sm);
+    max-inline-size: 100%;
     gap: var(--app-space-3xl);
-    padding: var(--app-space-3xl) var(--app-space-6xl);
-    border-radius: calc(var(--ui-radius) * 1.5);
-    background: var(--ui-bg-muted);
+    padding: var(--app-space-xs) 0;
+}
+
+@media (pointer: coarse) {
+    .settings-swatch {
+        width: var(--app-control-height-sm);
+        height: var(--app-control-height-sm);
+    }
+
+    .settings-swatch-track {
+        gap: var(--app-space-6xl);
+    }
+}
+
+@media (forced-colors: active) {
+    .settings-swatch {
+        forced-color-adjust: none;
+        border: var(--app-hairline-height) solid ButtonText;
+    }
+
+    .settings-swatch.is-active {
+        box-shadow: none;
+        border: 3px solid ButtonText;
+        outline: 2px solid ButtonText;
+        outline-offset: 2px;
+    }
+
+    .settings-swatch.is-active:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: 3px;
+    }
 }
 </style>

@@ -78,6 +78,7 @@ const RadioGroupStub = defineComponent({
     props: {
         modelValue: String,
         disabled: Boolean,
+        variant: String,
         items: {
             type: Array as PropType<Array<{ value: string; label: string; description: string }>>,
             default: () => [],
@@ -89,7 +90,7 @@ const RadioGroupStub = defineComponent({
         () =>
             h(
                 'fieldset',
-                { 'data-testid': attrs['data-testid'] },
+                { 'data-testid': attrs['data-testid'], 'data-variant': props.variant ?? '' },
                 props.items.map((item) =>
                     h(
                         'button',
@@ -172,6 +173,7 @@ const SliderStub = defineComponent({
                 onInput: (event: Event) => emit('update:modelValue', (event.target as HTMLInputElement).valueAsNumber),
                 value: props.modelValue,
                 disabled: props.disabled,
+                'aria-label': attrs['aria-label'],
                 'data-testid': attrs['data-testid'],
             }),
 });
@@ -392,10 +394,17 @@ describe('PdfOptimizeDialog', () => {
         byTestId(host, 'optimize-pdf-custom-toggle')!.click();
         await nextTick();
 
-        byTestId<HTMLButtonElement>(host, 'optimize-pdf-dpi-150')!.click();
+        expect(byTestId(host, 'optimize-pdf-presets')?.dataset.variant).toBe('table');
+        const dpi150 = byTestId<HTMLButtonElement>(host, 'optimize-pdf-dpi-150')!;
+        expect(dpi150.getAttribute('role')).toBe('radio');
+        dpi150.click();
         await nextTick();
-        byTestId<HTMLButtonElement>(host, 'optimize-pdf-scale-75')!.click();
+        expect(dpi150.getAttribute('aria-checked')).toBe('true');
+
+        const scale100 = byTestId<HTMLButtonElement>(host, 'optimize-pdf-scale-100')!;
+        scale100.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
         await nextTick();
+        expect(byTestId<HTMLButtonElement>(host, 'optimize-pdf-scale-75')!.getAttribute('aria-checked')).toBe('true');
         expect(byTestId(host, 'optimize-pdf-custom-badge')).not.toBeNull();
         expect(presetButton(host, 'highQuality').getAttribute('aria-checked')).toBe('false');
 
@@ -438,8 +447,18 @@ describe('PdfOptimizeDialog', () => {
         // Lossy candidates that changed images/pages open the sample preview automatically.
         expect(byTestId(host, 'optimize-pdf-preview')).not.toBeNull();
         expect(byTestId(host, 'optimize-pdf-compare-presets')).not.toBeNull();
-        expect(byTestId<HTMLButtonElement>(host, 'optimize-pdf-switch-balancedScanned')!.disabled).toBe(true);
-        expect(byTestId<HTMLButtonElement>(host, 'optimize-pdf-switch-balancedScanned')!.textContent).toContain('-70%');
+        const activePresetSwitch = byTestId<HTMLButtonElement>(host, 'optimize-pdf-switch-balancedScanned')!;
+        expect(activePresetSwitch.disabled).toBe(false);
+        expect(activePresetSwitch.getAttribute('aria-current')).toBe('true');
+        expect(activePresetSwitch.getAttribute('role')).toBeNull();
+        expect(activePresetSwitch.textContent).toContain('-70%');
+
+        // Clicking the active preset or arrowing through Compare Presets does not launch a run.
+        activePresetSwitch.click();
+        activePresetSwitch.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+        activePresetSwitch.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+        await nextTick();
+        expect(events.submit).toStrictEqual([]);
 
         byTestId<HTMLButtonElement>(host, 'optimize-pdf-switch-smallScanned')!.click();
         await nextTick();

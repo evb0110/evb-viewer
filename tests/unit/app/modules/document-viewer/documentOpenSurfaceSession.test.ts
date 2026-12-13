@@ -991,6 +991,66 @@ describe('document open surface session', () => {
         });
     });
 
+    it('keeps a ready surface committed for an unchanged-geometry preserved revision swap without selective invalidation pages', () => {
+        const session = createDocumentOpenSurfaceSession();
+        const generation = beginSurface(session, 'scan.pdf', 'revision-1');
+        session.metadataReady(5);
+        commitDefaultGeometry(session, generation);
+        commitReadySurface(session, createRenderFence(session, generation, 'revision-1'));
+
+        expect(
+            session.prepareRevisionSwap(
+                {
+                    documentId: 'scan.pdf',
+                    documentRevision: 'revision-2',
+                },
+                1,
+                [],
+            ),
+        ).toBe(true);
+        expect(session.snapshot.value).toMatchObject({
+            generation,
+            identity: {
+                documentId: 'scan.pdf',
+                documentRevision: 'revision-2',
+            },
+            revisionSwapPending: true,
+            phase: 'ready',
+            presentation: 'committed',
+            geometry: DEFAULT_LAYOUT_GEOMETRY,
+        });
+        expect(
+            session.acquireSource(
+                {
+                    documentId: 'scan.pdf',
+                    documentRevision: 'revision-2',
+                },
+                generation,
+            ),
+        ).toBe(generation);
+        expect(session.completeRevisionSwap(generation, 'revision-2')).toBe(true);
+        expect(session.snapshot.value).toMatchObject({
+            generation,
+            identity: { documentRevision: 'revision-2' },
+            revisionSwapPending: false,
+            phase: 'ready',
+        });
+
+        // A pending (non-ready) surface still rejects revision swaps.
+        const pendingSession = createDocumentOpenSurfaceSession();
+        beginSurface(pendingSession, 'scan.pdf', 'revision-1');
+        expect(
+            pendingSession.prepareRevisionSwap(
+                {
+                    documentId: 'scan.pdf',
+                    documentRevision: 'revision-2',
+                },
+                1,
+                [],
+            ),
+        ).toBe(false);
+    });
+
     it('restarts a failed replacement through the empty page-shell surface', () => {
         const session = createDocumentOpenSurfaceSession();
         const initialGeneration = session.begin({

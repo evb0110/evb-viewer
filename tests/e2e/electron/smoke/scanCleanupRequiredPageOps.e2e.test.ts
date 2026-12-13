@@ -103,7 +103,7 @@ describe('scan cleanup required page ops', () => {
                 { description: mode },
             );
 
-            for (const label of ['Match page size with other pages']) {
+            for (const label of ['Match page sizes']) {
                 const checked = await session.page.evaluate((text: string) => {
                     const fieldLabel = [...document.querySelectorAll('label')].find((node) => node.textContent?.trim() === text);
                     const checkbox = document.getElementById(fieldLabel?.htmlFor ?? '');

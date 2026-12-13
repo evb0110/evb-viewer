@@ -606,6 +606,7 @@ watch([() => rotationDegrees, () => disabled], ([nextRotationDegrees, isDisabled
 }
 
 .zone-editor-polygon {
+    outline: none;
     stroke-width: var(--app-scan-zone-stroke-width);
     cursor: move;
     pointer-events: all;
@@ -622,12 +623,17 @@ watch([() => rotationDegrees, () => disabled], ([nextRotationDegrees, isDisabled
 }
 
 .zone-editor-polygon.is-selected,
-.zone-editor-polygon.is-draft {
+.zone-editor-polygon.is-draft,
+.zone-editor-polygon:focus-visible {
     stroke-width: var(--app-scan-zone-active-stroke-width);
 }
 
-.zone-editor-polygon.is-draft {
+.zone-editor-polygon.is-draft,
+.zone-editor-polygon:focus-visible {
     stroke-dasharray: var(--app-scan-zone-dash-array);
+}
+
+.zone-editor-polygon.is-draft {
     pointer-events: none;
 }
 
@@ -660,5 +666,11 @@ watch([() => rotationDegrees, () => disabled], ([nextRotationDegrees, isDisabled
     z-index: var(--app-z-local-overlay);
     pointer-events: auto;
     transform: translate(calc(-100% - var(--app-space-sm)), calc(-100% - var(--app-space-sm)));
+}
+
+@media (forced-colors: active) {
+    .zone-editor-polygon:focus-visible {
+        stroke: Highlight;
+    }
 }
 </style>

@@ -13,7 +13,7 @@ import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOp
 import { decodeScanCleanupProvenanceStampHex } from '@evb/scan-cleanup/core/provenanceStamp';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { encode } from 'fast-png';
+import { decode, encode } from 'fast-png';
 import { PDFDocument } from 'pdf-lib';
 import type { BrowserContext, Page } from 'playwright';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -139,6 +139,39 @@ const newDocumentRef = async (page: Page, previous: string | undefined) => {
     const ref = await documentRef(page);
     return typeof ref === 'string' && ref.length > 0 && ref !== previous;
 };
+
+function clipLuminanceContrast(png: Uint8Array) {
+    const { data, channels } = decode(png);
+    let min = 255;
+    let max = 0;
+    for (let offset = 0; offset < data.length; offset += channels) {
+        const luma = 0.299 * data[offset]! + 0.587 * data[offset + 1]! + 0.114 * data[offset + 2]!;
+        if (luma < min) {
+            min = luma;
+        }
+        if (luma > max) {
+            max = luma;
+        }
+    }
+    return max - min;
+}
+
+function changedPixelFraction(beforePng: Uint8Array, afterPng: Uint8Array) {
+    const before = decode(beforePng);
+    const after = decode(afterPng);
+    expect([after.width, after.height, after.channels]).toEqual([before.width, before.height, before.channels]);
+    let changed = 0;
+    for (let offset = 0; offset < before.data.length; offset += before.channels) {
+        if (
+            Math.abs(before.data[offset]! - after.data[offset]!) > 8 ||
+            Math.abs(before.data[offset + 1]! - after.data[offset + 1]!) > 8 ||
+            Math.abs(before.data[offset + 2]! - after.data[offset + 2]!) > 8
+        ) {
+            changed += 1;
+        }
+    }
+    return changed / (before.width * before.height);
+}
 
 // The B&W threshold lives in the real Advanced disclosure. Under B&W it applies
 // with no caveat; closing Advanced leaves a badge for a changed value; under
@@ -298,6 +331,131 @@ async function exercisePageListResize(page: Page) {
     await expect.poll(() => width(rail)).toBeCloseTo(railBefore, 0);
 }
 
+// Content placement stays behind a compact trigger until opened: real pointer
+// and keyboard input opens the popover, moves with arrow keys, dismisses with
+// Escape back to the trigger, reopens from the keyboard, and restores Follow
+// ink before the facing alignment oracle reads the settled preview.
+async function exercisePlacementPopover(page: Page) {
+    const trigger = page.locator('[data-placement-trigger]');
+    const popover = page.getByRole('radiogroup', {
+        name: 'Content placement',
+        exact: true,
+    });
+    const option = (name: string) =>
+        popover.getByRole('radio', {
+            name,
+            exact: true,
+        });
+    expect(await trigger.getAttribute('aria-expanded')).toBe('false');
+    expect((await trigger.textContent())?.trim()).toBe('Follow ink');
+    expect(await popover.count()).toBe(0);
+
+    await trigger.click();
+    await popover.waitFor({ state: 'visible' });
+    expect(await trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(await popover.locator('[data-placement-anchor]').count()).toBe(9);
+    await expect.poll(() => option('Follow ink').evaluate((element) => element === document.activeElement)).toBe(true);
+
+    await page.keyboard.press('ArrowDown');
+    await expect.poll(() => option('Top center').getAttribute('aria-checked')).toBe('true');
+    await expect.poll(() => option('Top center').evaluate((element) => element === document.activeElement)).toBe(true);
+    await page.keyboard.press('ArrowDown');
+    await expect.poll(() => option('Center').getAttribute('aria-checked')).toBe('true');
+    await expect.poll(() => option('Center').evaluate((element) => element === document.activeElement)).toBe(true);
+    await expect.poll(() => trigger.textContent().then((text) => text?.trim())).toBe('Center');
+
+    await page.keyboard.press('Escape');
+    await popover.waitFor({ state: 'hidden' });
+    expect(await trigger.getAttribute('aria-expanded')).toBe('false');
+    await expect.poll(() => trigger.evaluate((element) => element === document.activeElement)).toBe(true);
+    await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, { timeout: 30_000 });
+
+    await page.keyboard.press('Enter');
+    await popover.waitFor({ state: 'visible' });
+    expect(await trigger.getAttribute('aria-expanded')).toBe('true');
+    await expect.poll(() => option('Center').evaluate((element) => element === document.activeElement)).toBe(true);
+    await option('Follow ink').click();
+    await popover.waitFor({ state: 'hidden' });
+    expect(await trigger.getAttribute('aria-expanded')).toBe('false');
+    await expect.poll(() => trigger.textContent().then((text) => text?.trim())).toBe('Follow ink');
+    await expect.poll(() => trigger.evaluate((element) => element === document.activeElement)).toBe(true);
+    await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, { timeout: 30_000 });
+    await expect
+        .poll(() =>
+            page
+                .locator('.placement-control')
+                .first()
+                .evaluate((element) => element.closest('[inert]') === null),
+        )
+        .toBe(true);
+}
+
+// Cleaned output pages are always composed on white paper in the saved PDF, so
+// their margin canvas stays white even after switching the app to dark theme.
+async function exerciseDarkThemeCleanedPaper(page: Page) {
+    const sourceTabId = (await page.locator('.tab.is-active[data-tab-id]').getAttribute('data-tab-id'))!;
+    await page
+        .getByRole('button', {
+            name: 'New Tab',
+            exact: true,
+        })
+        .click();
+    await expect.poll(() => page.locator('.tab.is-active[data-tab-id]').getAttribute('data-tab-id')).not.toBe(sourceTabId);
+    const settingsTabId = (await page.locator('.tab.is-active[data-tab-id]').getAttribute('data-tab-id'))!;
+    await page
+        .getByRole('button', {
+            name: 'Settings',
+            exact: true,
+        })
+        .filter({ visible: true })
+        .first()
+        .click();
+    const themeGroup = page.locator('.settings-grid:not([inert])').getByRole('radiogroup', {
+        name: 'Theme',
+        exact: true,
+    });
+    await themeGroup.locator('label').filter({ hasText: 'Dark' }).click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark'))).toBe(true);
+    await page.locator(`.tab[data-tab-id="${settingsTabId}"] .tab-close`).click();
+    await expect.poll(() => page.locator('.tab.is-active[data-tab-id]').getAttribute('data-tab-id')).toBe(sourceTabId);
+    await page.locator('.scan-cleanup-surface').waitFor({ state: 'visible' });
+    await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, { timeout: 30_000 });
+
+    const appearance = await page.evaluate(() => {
+        const toRgba = (color: string) => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 1;
+            canvas.height = 1;
+            const context = canvas.getContext('2d')!;
+            context.fillStyle = color;
+            context.fillRect(0, 0, 1, 1);
+            return Array.from(context.getImageData(0, 0, 1, 1).data);
+        };
+        const surface = document.querySelector<HTMLElement>('.scan-cleanup-surface .preview-surface')!;
+        const pages = [...document.querySelectorAll<HTMLElement>('.cleaned-outputs .uniform-canvas')].map((frame) => {
+            const frameRect = frame.getBoundingClientRect();
+            const imageRect = frame.querySelector<HTMLElement>('.placed-image')!.getBoundingClientRect();
+            return {
+                rgba: toRgba(getComputedStyle(frame).backgroundColor),
+                hasExposedMargin: frameRect.width > imageRect.width + 1 || frameRect.height > imageRect.height + 1,
+            };
+        });
+        return {
+            dark: document.documentElement.classList.contains('dark'),
+            surfaceRgba: toRgba(getComputedStyle(surface).backgroundColor),
+            pages,
+        };
+    });
+    expect(appearance.dark).toBe(true);
+    expect(appearance.surfaceRgba[3]).toBe(255);
+    expect(Math.max(...appearance.surfaceRgba.slice(0, 3))).toBeLessThan(128);
+    expect(appearance.pages).toHaveLength(2);
+    for (const cleanedPage of appearance.pages) {
+        expect(cleanedPage.rgba).toEqual([255, 255, 255, 255]);
+        expect(cleanedPage.hasExposedMargin).toBe(true);
+    }
+}
+
 describe('browser Scan Cleanup workspace', () => {
     it('aligns a narrow index in Auto/Ink and saves the facing order and per-half placement', async () => {
         const context = await lifecycle.browser.newContext({ viewport: { width: 1440, height: 950 } });
@@ -316,6 +474,8 @@ describe('browser Scan Cleanup workspace', () => {
 
             await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, { timeout: 30_000 });
             await exercisePageListResize(page);
+            await exercisePlacementPopover(page);
+            await exerciseDarkThemeCleanedPaper(page);
             const preview = async () =>
                 (await page.evaluate(readScanCleanupFacingPreview)).map(({ half, png, dpi }) => ({
                     half,
@@ -827,6 +987,123 @@ describe('browser Scan Cleanup workspace', () => {
                 } finally {
                     await context.close();
                 }
+            }
+        },
+        scanCleanupUiTimeoutMs,
+    );
+
+    it(
+        'keeps page detail visible outside a focused manual zone on click and Tab',
+        async () => {
+            const context = await lifecycle.browser.newContext({
+                viewport: {
+                    width: 1440,
+                    height: 1000,
+                },
+            });
+            const page = await context.newPage();
+            const problems = collectConsoleProblems(page);
+            try {
+                await installProbe(page);
+                await openWorkspace(page, await createFixture(0.25));
+                await assertBrowserScope(page);
+                await waitForPixels(page, 1);
+
+                await page
+                    .getByRole('button', {
+                        name: 'Edit picture and fill zones',
+                        exact: true,
+                    })
+                    .click();
+                const overlay = page.locator('.zone-editor-overlay');
+                const polygons = page.locator('.zone-editor-polygons');
+                await polygons.waitFor({ state: 'visible' });
+                await expect.poll(() => overlay.evaluate((element) => element.closest('[inert]') === null)).toBe(true);
+                await waitForPixels(page, 1);
+
+                const drawBox = (await polygons.boundingBox())!;
+                expect(drawBox).not.toBeNull();
+                await page.mouse.move(drawBox.x + drawBox.width * 0.32, drawBox.y + drawBox.height * 0.34);
+                await page.mouse.down();
+                await page.mouse.move(drawBox.x + drawBox.width * 0.52, drawBox.y + drawBox.height * 0.52, { steps: 6 });
+                await page.mouse.up();
+
+                const zone = page.getByRole('button', {
+                    name: 'Zone 1: Picture',
+                    exact: true,
+                });
+                await zone.waitFor({ state: 'visible' });
+                // Drawing a zone invalidates detection and the preview frame; wait for both to
+                // settle so .drag-overlay-layer cannot flip inert and blur the focused zone mid-check.
+                await assertBrowserScope(page);
+                await expect.poll(() => overlay.evaluate((element) => element.closest('[inert]') === null)).toBe(true);
+                await waitForPixels(page, 1);
+
+                const overlayBox = (await polygons.boundingBox())!;
+                const zoneBox = (await zone.boundingBox())!;
+                expect(overlayBox).not.toBeNull();
+                expect(zoneBox).not.toBeNull();
+                const deselectPoint = {
+                    x: overlayBox.x + overlayBox.width * 0.9,
+                    y: overlayBox.y + overlayBox.height * 0.9,
+                };
+                const outsideClip = {
+                    x: Math.round(overlayBox.x + overlayBox.width * 0.04),
+                    y: Math.round(overlayBox.y + overlayBox.height * 0.03),
+                    width: Math.max(24, Math.round(overlayBox.width * 0.18)),
+                    height: Math.max(24, Math.round(overlayBox.height * 0.15)),
+                };
+                const zoneClip = {
+                    x: Math.max(0, Math.floor(zoneBox.x - 8)),
+                    y: Math.max(0, Math.floor(zoneBox.y - 8)),
+                    width: Math.ceil(zoneBox.width + 16),
+                    height: Math.ceil(zoneBox.height + 16),
+                };
+
+                await page.mouse.click(deselectPoint.x, deselectPoint.y);
+                await expect.poll(() => zone.getAttribute('aria-pressed')).toBe('false');
+                await expect.poll(() => overlay.evaluate((element) => element === document.activeElement)).toBe(true);
+                const unfocusedOutside = await page.screenshot({ clip: outsideClip });
+                expect(
+                    clipLuminanceContrast(unfocusedOutside),
+                    'the sampled region outside the zone shows real page detail',
+                ).toBeGreaterThan(40);
+
+                await page.mouse.click(zoneBox.x + zoneBox.width / 2, zoneBox.y + zoneBox.height / 2);
+                await page.mouse.move(deselectPoint.x, deselectPoint.y);
+                await expect.poll(() => zone.getAttribute('aria-pressed')).toBe('true');
+                await expect.poll(() => zone.evaluate((element) => element === document.activeElement)).toBe(true);
+                const clickFocusedOutside = await page.screenshot({ clip: outsideClip });
+                const clickFocusedZone = await page.screenshot({ clip: zoneClip });
+
+                await page.mouse.click(deselectPoint.x, deselectPoint.y);
+                await expect.poll(() => zone.getAttribute('aria-pressed')).toBe('false');
+                await expect.poll(() => overlay.evaluate((element) => element === document.activeElement)).toBe(true);
+                await page.keyboard.press('Tab');
+                await expect.poll(() => zone.getAttribute('aria-pressed')).toBe('true');
+                await expect
+                    .poll(() => zone.evaluate((element) => element === document.activeElement && element.matches(':focus-visible')))
+                    .toBe(true);
+                const tabFocusedOutside = await page.screenshot({ clip: outsideClip });
+                const tabFocusedZone = await page.screenshot({ clip: zoneClip });
+
+                const clickOutsideChanged = changedPixelFraction(unfocusedOutside, clickFocusedOutside);
+                const tabOutsideChanged = changedPixelFraction(unfocusedOutside, tabFocusedOutside);
+                const tabFocusVisibleChanged = changedPixelFraction(clickFocusedZone, tabFocusedZone);
+                const summary = JSON.stringify({
+                    clickOutsideChanged,
+                    tabOutsideChanged,
+                    tabFocusVisibleChanged,
+                });
+                expect(clickOutsideChanged, `click focus must not flood pixels outside the zone (${summary})`).toBeLessThan(0.02);
+                expect(tabOutsideChanged, `keyboard Tab focus must not flood pixels outside the zone (${summary})`).toBeLessThan(0.02);
+                expect(
+                    tabFocusVisibleChanged,
+                    `keyboard Tab focus must show a visible focus indicator around the zone (${summary})`,
+                ).toBeGreaterThan(0.002);
+                expect(problems).toEqual([]);
+            } finally {
+                await context.close();
             }
         },
         scanCleanupUiTimeoutMs,

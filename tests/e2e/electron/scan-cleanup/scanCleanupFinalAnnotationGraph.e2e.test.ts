@@ -64,12 +64,12 @@ describe('public catalog cleanup proof', () => {
             page,
             () =>
                 Array.from(document.querySelectorAll('[role="option"]')).find(
-                    (el) => el.checkVisibility() && el.textContent?.trim() === 'Force single pages',
+                    (el) => el.checkVisibility() && el.textContent?.trim() === 'Keep each scan whole',
                 ),
             undefined,
-            { description: 'Force single pages' },
+            { description: 'Keep each scan whole' },
         );
-        for (const label of ['Crop each output page to its content', 'Match page size with other pages', 'Skip blank pages']) {
+        for (const label of ['Crop each page to its content', 'Match page sizes', 'Skip blank pages']) {
             const id = await page.$$eval(
                 'label',
                 (labels, text) => labels.find((el) => el.textContent?.trim() === text)?.getAttribute('for'),

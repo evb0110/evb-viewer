@@ -1,6 +1,6 @@
 <template>
     <div
-        class="annotation-style-editor flex flex-col gap-2"
+        class="annotation-style-editor"
         :class="{ 'is-idle': !hasStyleControls && selectedAnnotations.length === 0 }"
     >
         <p
@@ -45,7 +45,7 @@
             </div>
             <label
                 v-if="selectedWidthControl"
-                class="style-row"
+                class="style-row style-row-inline"
             >
                 <span class="style-label">{{ selectedWidthControl.label }}</span>
                 <input
@@ -62,13 +62,13 @@
             </label>
             <p
                 v-if="selectedWidthControl?.hint"
-                class="text-xs text-muted"
+                class="style-hint"
             >
                 {{ selectedWidthControl.hint }}
             </p>
             <label
                 v-if="selectionHasOpacity"
-                class="style-row"
+                class="style-row style-row-inline"
             >
                 <span class="style-label">{{ t('annotations.opacity') }}</span>
                 <input
@@ -85,24 +85,20 @@
             </label>
             <div
                 v-if="selectionHasFill"
-                class="style-row"
+                class="style-row style-row-inline"
             >
                 <span class="style-label">{{ t('annotations.fillColor') }}</span>
-                <input
-                    type="color"
-                    :aria-label="t('annotations.fillColor')"
-                    :value="selectionFill ?? '#ffffff'"
-                    @change="emit('update-properties', { fill: inputValue($event) })"
+                <PdfAnnotationFillControl
+                    :color="selectionFill"
+                    :mixed="selectionHasMixedFill"
+                    update-on="change"
+                    @select-color="emit('update-properties', { fill: $event })"
+                    @clear="emit('update-properties', { fill: null })"
                 />
-                <button
-                    type="button"
-                    @click="emit('update-properties', { fill: null })"
-                    >{{ t('annotations.noFill') }}</button
-                >
             </div>
             <div
                 v-if="selectionHasRotation && canRotate"
-                class="style-row"
+                class="style-row style-row-inline"
             >
                 <span class="style-label">{{ t('annotations.rotation') }}</span>
                 <div class="style-rotation-control">
@@ -189,11 +185,21 @@
             </div>
 
             <div
-                v-if="activeWidthControl"
-                class="style-row style-row-width flex flex-col"
+                v-for="slider in defaultSliderControls"
+                :key="slider.id"
+                class="style-row style-row-slider"
             >
-                <span class="style-label"> {{ activeWidthControl.label }} {{ activeWidthValue }} </span>
-                <div class="style-width-control">
+                <div class="style-label style-row-header">
+                    <span>{{ slider.label }}</span>
+                    <span
+                        class="style-value"
+                        :data-annotation-width-value="slider.id === 'width' ? '' : undefined"
+                        :data-annotation-opacity-value="slider.id === 'opacity' ? '' : undefined"
+                    >
+                        {{ slider.valueDisplay }}
+                    </span>
+                </div>
+                <div class="style-slider-control">
                     <UButton
                         type="button"
                         class="style-step-button"
@@ -202,20 +208,18 @@
                         color="neutral"
                         size="sm"
                         square
-                        :aria-label="t('annotations.decreaseWidth')"
-                        @click="nudgeWidth(-activeWidthControl.step)"
+                        :aria-label="slider.decreaseLabel"
+                        :disabled="slider.decreaseDisabled"
+                        @click="slider.onDecrease()"
                     />
-                    <USlider
+                    <AppSlider
                         class="style-range"
-                        color="neutral"
-                        size="xs"
-                        :ui="widthSliderUi"
-                        :aria-label="activeWidthControl.label"
-                        :min="activeWidthControl.min"
-                        :max="activeWidthControl.max"
-                        :step="activeWidthControl.step"
-                        :model-value="activeWidthValue"
-                        @update:model-value="handleWidthInput"
+                        :aria-label="slider.sliderAriaLabel"
+                        :min="slider.min"
+                        :max="slider.max"
+                        :step="slider.step"
+                        :model-value="slider.value"
+                        @update:model-value="slider.onInput($event)"
                     />
                     <UButton
                         type="button"
@@ -225,56 +229,37 @@
                         color="neutral"
                         size="sm"
                         square
-                        :aria-label="t('annotations.increaseWidth')"
-                        @click="nudgeWidth(activeWidthControl.step)"
+                        :aria-label="slider.increaseLabel"
+                        :disabled="slider.increaseDisabled"
+                        @click="slider.onIncrease()"
                     />
                 </div>
             </div>
-
-            <label
-                v-if="opacitySettingKey"
-                class="style-row"
-            >
-                <span class="style-label">{{ t('annotations.opacity') }}</span>
-                <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    step="5"
-                    :aria-label="t('annotations.opacity')"
-                    :value="defaultOpacityPercent"
-                    @input="updateDefaultOpacity($event)"
-                />
-            </label>
             <div
                 v-if="showShapeFillControl"
-                class="style-row"
+                class="style-row style-row-inline"
             >
                 <span class="style-label">{{ t('annotations.fillColor') }}</span>
-                <input
-                    type="color"
-                    :aria-label="t('annotations.fillColor')"
-                    :value="defaultFillColorValue"
-                    @input="updateSetting('shapeFillColor', inputValue($event))"
+                <PdfAnnotationFillControl
+                    :color="defaultFillColor"
+                    update-on="input"
+                    @select-color="updateSetting('shapeFillColor', $event)"
+                    @clear="updateSetting('shapeFillColor', 'transparent')"
                 />
-                <button
-                    type="button"
-                    @click="updateSetting('shapeFillColor', 'transparent')"
-                    >{{ t('annotations.noFill') }}</button
-                >
             </div>
             <div
                 v-if="tool === 'draw'"
-                class="draw-style-row flex flex-col"
+                class="draw-style-row"
             >
                 <span class="style-label">{{ t('annotations.penType') }}</span>
-                <div class="draw-style-list">
+                <div class="app-segmented draw-style-list">
                     <button
                         v-for="preset in drawStylePresets"
                         :key="preset.id"
                         type="button"
-                        class="draw-style-button"
+                        class="app-segmented-option draw-style-button"
                         :class="{ 'is-active': activeDrawStyle === preset.id }"
+                        :aria-pressed="activeDrawStyle === preset.id"
                         @click="applyDrawStyle(preset.id)"
                     >
                         {{ preset.label }}
@@ -304,6 +289,7 @@ import { ANNOTATION_COLOR_SWATCHES } from '@app/constants/pdfColors';
 import { ANNOTATION_PROPERTY_RANGES } from '@app/constants/annotationDefaults';
 import { isAuthoringAnnotationTool, isShapeTool } from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
 import { isReadOnlyAnnotation, type AnnotationEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import PdfAnnotationFillControl from '@app/modules/pdf-viewer/components/PdfAnnotationFillControl.vue';
 
 type TDrawStyle = 'pen' | 'pencil' | 'marker';
 
@@ -314,6 +300,30 @@ interface IWidthControl {
     step: number;
     label: string;
 }
+
+interface IDefaultSliderControl {
+    id: 'width' | 'opacity';
+    label: string;
+    sliderAriaLabel: string;
+    valueDisplay: string;
+    min: number;
+    max: number;
+    step: number;
+    value: number;
+    decreaseLabel: string;
+    increaseLabel: string;
+    decreaseDisabled: boolean;
+    increaseDisabled: boolean;
+    onInput: (value: number) => void;
+    onDecrease: () => void;
+    onIncrease: () => void;
+}
+
+const DEFAULT_OPACITY_RANGE = {
+    min: 0,
+    max: 100,
+    step: 1,
+} as const;
 
 interface IDrawStylePreset {
     id: TDrawStyle;
@@ -409,6 +419,10 @@ const selectionOpacity = computed(() =>
 );
 const selectionHasFill = computed(() => selectedAnnotations.every((entity) => entity.kind === 'shape'));
 const selectionFill = computed(() => commonSelectionValue((entity) => (entity.kind === 'shape' ? entity.fill : null)));
+const selectionHasNoFill = computed(
+    () => selectedAnnotations.length > 0 && selectedAnnotations.every((entity) => entity.kind === 'shape' && !entity.fill),
+);
+const selectionHasMixedFill = computed(() => selectionFill.value === null && !selectionHasNoFill.value);
 const selectionHasRotation = computed(() =>
     selectedAnnotations.every((entity) => entity.kind === 'text-box' || entity.kind === 'placed-image'),
 );
@@ -466,15 +480,23 @@ const opacitySettingKey = computed(() => {
             return null;
     }
 });
-const defaultOpacityPercent = computed(() => (opacitySettingKey.value ? Number(settings[opacitySettingKey.value]) * 100 : 0));
+const defaultOpacityPercent = computed(() => (opacitySettingKey.value ? Math.round(Number(settings[opacitySettingKey.value]) * 100) : 0));
+const defaultOpacityDisplay = computed(() => `${defaultOpacityPercent.value}%`);
 const showShapeFillControl = computed(() => isShapeTool(tool) && tool !== 'draw');
-const defaultFillColorValue = computed(() => (settings.shapeFillColor === 'transparent' ? '#ffffff' : settings.shapeFillColor));
+const defaultFillColor = computed(() => (settings.shapeFillColor === 'transparent' ? null : settings.shapeFillColor));
 const idleDescription = computed(() => t(hasAnnotations ? 'annotations.styleDescription' : 'annotations.styleDescriptionNoAnnotations'));
-function updateDefaultOpacity(event: Event) {
+function handleDefaultOpacityInput(opacity: number) {
     const key = opacitySettingKey.value;
-    if (key) {
-        updateSetting(key, Number(inputValue(event)) / 100);
+    if (!key) {
+        return;
     }
+
+    const next = Math.max(DEFAULT_OPACITY_RANGE.min, Math.min(DEFAULT_OPACITY_RANGE.max, opacity));
+    updateSetting(key, next / 100);
+}
+
+function nudgeDefaultOpacity(delta: number) {
+    handleDefaultOpacityInput(defaultOpacityPercent.value + delta);
 }
 
 const colorSwatches = ANNOTATION_COLOR_SWATCHES;
@@ -483,11 +505,6 @@ function isSameColor(left: string | null | undefined, right: string | null | und
     return Boolean(left && right) && left?.trim().toLowerCase() === right?.trim().toLowerCase();
 }
 const hasStyleControls = computed(() => isAuthoringAnnotationTool(tool));
-const widthSliderUi = {
-    track: 'style-range-track',
-    range: 'style-range-fill',
-    thumb: 'style-range-thumb',
-};
 
 const drawStylePresets = computed<IDrawStylePreset[]>(() => [
     {
@@ -550,6 +567,50 @@ const activeWidthValue = computed(() => {
         return 0;
     }
     return settings[activeWidthControl.value.key];
+});
+
+const defaultSliderControls = computed<IDefaultSliderControl[]>(() => {
+    const controls: IDefaultSliderControl[] = [];
+    const widthControl = activeWidthControl.value;
+    if (widthControl) {
+        controls.push({
+            id: 'width',
+            label: widthControl.label,
+            sliderAriaLabel: widthControl.label,
+            valueDisplay: String(activeWidthValue.value),
+            min: widthControl.min,
+            max: widthControl.max,
+            step: widthControl.step,
+            value: activeWidthValue.value,
+            decreaseLabel: t('annotations.decreaseWidth'),
+            increaseLabel: t('annotations.increaseWidth'),
+            decreaseDisabled: activeWidthValue.value <= widthControl.min,
+            increaseDisabled: activeWidthValue.value >= widthControl.max,
+            onInput: handleWidthInput,
+            onDecrease: () => nudgeWidth(-widthControl.step),
+            onIncrease: () => nudgeWidth(widthControl.step),
+        });
+    }
+    if (opacitySettingKey.value) {
+        controls.push({
+            id: 'opacity',
+            label: t('annotationProperties.opacity'),
+            sliderAriaLabel: t('annotations.opacity'),
+            valueDisplay: defaultOpacityDisplay.value,
+            min: DEFAULT_OPACITY_RANGE.min,
+            max: DEFAULT_OPACITY_RANGE.max,
+            step: DEFAULT_OPACITY_RANGE.step,
+            value: defaultOpacityPercent.value,
+            decreaseLabel: t('annotations.decreaseOpacity'),
+            increaseLabel: t('annotations.increaseOpacity'),
+            decreaseDisabled: defaultOpacityPercent.value <= DEFAULT_OPACITY_RANGE.min,
+            increaseDisabled: defaultOpacityPercent.value >= DEFAULT_OPACITY_RANGE.max,
+            onInput: handleDefaultOpacityInput,
+            onDecrease: () => nudgeDefaultOpacity(-DEFAULT_OPACITY_RANGE.step),
+            onIncrease: () => nudgeDefaultOpacity(DEFAULT_OPACITY_RANGE.step),
+        });
+    }
+    return controls;
 });
 
 const activeColorSwatch = computed(() => {
@@ -648,17 +709,14 @@ function handleColorInput(color: string) {
     emit('color-selected');
 }
 
-function sliderNumericValue(value: number | number[] | undefined) {
-    return Array.isArray(value) ? (value[0] ?? 0) : (value ?? 0);
-}
-
-function handleWidthInput(width: number | number[] | undefined) {
+function handleWidthInput(width: number) {
     const control = activeWidthControl.value;
     if (!control) {
         return;
     }
 
-    updateSetting(control.key, sliderNumericValue(width));
+    const next = Math.max(control.min, Math.min(control.max, width));
+    updateSetting(control.key, next);
 }
 
 function nudgeWidth(delta: number) {
@@ -667,8 +725,7 @@ function nudgeWidth(delta: number) {
         return;
     }
 
-    const next = Math.max(control.min, Math.min(control.max, activeWidthValue.value + delta));
-    updateSetting(control.key, next);
+    handleWidthInput(activeWidthValue.value + delta);
 }
 
 function applyDrawStyle(style: TDrawStyle) {
@@ -682,16 +739,33 @@ function applyDrawStyle(style: TDrawStyle) {
 }
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 .annotation-property-number {
     width: var(--app-annotation-property-input-width);
+    height: var(--app-annotation-action-size);
+    padding-inline: var(--app-space-lg);
     border: 1px solid var(--ui-border);
-    border-radius: var(--app-radius-md);
+    border-radius: var(--app-control-radius);
     background: var(--ui-bg);
     color: var(--ui-text);
+    font-size: var(--app-text-size-meta);
+    font-variant-numeric: tabular-nums;
+    text-align: end;
+}
+
+.annotation-property-number:hover {
+    border-color: var(--app-control-active-hover-border);
+}
+
+.annotation-property-number:focus-visible {
+    @include app.focus-ring-inset;
 }
 
 .annotation-style-editor {
+    container-type: inline-size;
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-3xl);
     min-height: 0;
 }
 
@@ -719,13 +793,40 @@ function applyDrawStyle(style: TDrawStyle) {
 .style-row {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
     gap: var(--app-space-md);
+    min-width: 0;
 }
 
-.style-row-width {
+.style-row-inline {
+    justify-content: space-between;
+    flex-wrap: wrap;
+}
+
+.style-row-slider {
+    flex-direction: column;
     align-items: stretch;
-    min-width: 0;
+    gap: var(--app-space-sm);
+}
+
+.style-row-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--app-space-md);
+    width: 100%;
+}
+
+.style-value {
+    color: var(--ui-text);
+    font-variant-numeric: tabular-nums;
+    font-size: var(--app-text-size-meta);
+}
+
+.style-hint {
+    margin: 0;
+    color: var(--ui-text-muted);
+    font-size: var(--app-text-size-caption);
+    line-height: 1.3;
 }
 
 .style-rotation-control {
@@ -749,23 +850,25 @@ function applyDrawStyle(style: TDrawStyle) {
 /* Fixed cells: the presets, then one cell reserved for a custom color. */
 .swatch-row {
     display: grid;
-    grid-template-columns: repeat(auto-fill, var(--app-annotation-color-control-size));
-    gap: var(--app-space-sm);
+    grid-template-columns: repeat(10, minmax(0, var(--app-annotation-color-control-size)));
+    gap: var(--app-space-xs);
 }
 
 .swatch-slot {
-    width: var(--app-annotation-color-control-size);
-    height: var(--app-annotation-color-control-size);
+    display: block;
+    width: 100%;
+    aspect-ratio: 1;
 }
 
 .swatch {
     border: 1px solid color-mix(in oklab, var(--app-pdf-color-swatch-border) 45%, transparent);
     border-radius: var(--app-radius-xs);
-    flex: 0 0 var(--app-annotation-color-control-size);
-    width: var(--app-annotation-color-control-size);
-    height: var(--app-annotation-color-control-size);
+    display: block;
+    width: 100%;
+    aspect-ratio: 1;
     padding: 0;
     cursor: pointer;
+    forced-color-adjust: none;
 }
 
 .swatch.is-active {
@@ -775,41 +878,25 @@ function applyDrawStyle(style: TDrawStyle) {
         0 0 0 3px var(--ui-text);
 }
 
+.swatch:focus-visible {
+    outline: 2px solid var(--app-toolbar-focus-ring);
+    outline-offset: 2px;
+
+    @include app.focus-ring-forced-colors(2px);
+}
+
 .style-range {
     flex: 1;
     min-width: 0;
 }
 
-.style-range :deep(.style-range-track) {
-    height: var(--app-range-track-height);
-    border-radius: var(--app-space-3xs);
-    background: var(--ui-border);
-}
-
-.style-range :deep(.style-range-fill) {
-    background: var(--ui-text);
-}
-
-.style-range :deep(.style-range-thumb) {
-    width: var(--app-annotation-color-swatch-size);
-    height: var(--app-annotation-color-swatch-size);
-    border: 2px solid var(--app-sidebar-bg);
-    background: var(--ui-text);
-    box-shadow: none;
-}
-
-@media (pointer: coarse) {
-    .annotation-style-editor {
-        --app-annotation-color-swatch-size: var(--app-space-16xl);
-    }
-}
-
-.style-width-control {
+.style-slider-control {
     display: flex;
     width: 100%;
     min-width: 0;
+    min-height: var(--app-annotation-action-size);
     align-items: center;
-    gap: var(--app-space-2xl);
+    gap: var(--app-space-xl);
 }
 
 .style-step-button {
@@ -825,40 +912,46 @@ function applyDrawStyle(style: TDrawStyle) {
     cursor: pointer;
 }
 
-.style-step-button:hover {
+.style-step-button:hover:not(:disabled) {
     background: var(--app-sidebar-control-hover-bg);
     border-color: var(--app-control-active-hover-border);
 }
 
+.style-step-button:disabled {
+    cursor: not-allowed;
+}
+
+.style-step-button:focus-visible {
+    @include app.focus-ring-inset;
+}
+
 .draw-style-row {
-    gap: var(--app-space-md);
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-sm);
 }
 
 .draw-style-list {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--app-space-md);
+    min-block-size: var(--app-annotation-action-size);
 }
 
 .draw-style-button {
-    border: 1px solid transparent;
-    border-radius: var(--app-radius-xl);
-    background: transparent;
-    color: var(--ui-text-muted);
-    min-height: var(--app-annotation-input-min-height);
+    padding-inline: var(--app-space-md);
     font-size: var(--app-text-size-meta);
-    font-weight: 600;
-    cursor: pointer;
 }
 
-.draw-style-button.is-active {
-    border-color: var(--app-control-active-border);
-    color: var(--ui-text);
-    background: var(--app-control-active-bg);
+@container (max-width: 14.5rem) {
+    .swatch-row {
+        grid-template-columns: repeat(auto-fill, var(--app-annotation-color-control-size));
+        gap: var(--app-space-sm);
+    }
 }
 
-.draw-style-button:hover {
-    background: var(--app-sidebar-control-hover-bg);
-    color: var(--ui-text);
+@media (forced-colors: active) {
+    .swatch.is-active {
+        outline: 2px solid Highlight;
+        outline-offset: 1px;
+        box-shadow: none;
+    }
 }
 </style>

@@ -8,9 +8,8 @@
 }
 
 .preview-pane:focus-visible {
-    border-radius: var(--app-radius-lg);
-    outline: 2px solid var(--ui-primary);
-    outline-offset: var(--app-space-xs);
+    outline: var(--app-drop-indicator-height) solid var(--ui-primary);
+    outline-offset: calc(-1 * var(--app-drop-indicator-height));
 }
 
 .preview-cleaned-pixel-preload {
@@ -26,7 +25,6 @@
 .preview-controls,
 .preview-refresh-error,
 .preview-viewport-caption,
-.refresh-indicator,
 .page-loading-overlay {
     display: flex;
     align-items: center;
@@ -39,11 +37,6 @@
     height: 100%;
     min-width: 0;
     min-height: 0;
-}
-
-.refresh-indicator.is-error {
-    border-color: var(--ui-error);
-    color: var(--ui-error);
 }
 
 .preview-refresh-error {
@@ -70,11 +63,12 @@
     justify-content: space-between;
     gap: var(--app-space-3xl);
     border-block-end: var(--app-hairline-height) solid var(--ui-border);
+    background: var(--ui-bg);
     padding-inline: var(--app-space-12xl);
 }
 
 .preview-controls {
-    gap: var(--app-space-9xl);
+    gap: var(--app-space-3xl);
 }
 
 /* The matched-size explanation sits between the header and the viewport, so
@@ -110,8 +104,8 @@
 
 .page-label {
     color: var(--ui-text-muted);
-    font-size: var(--app-text-size-secondary);
-    text-align: center;
+    font-size: var(--app-text-size-body-sm);
+    font-weight: var(--app-font-weight-medium);
 }
 
 .preview-surface {
@@ -122,10 +116,7 @@
     place-items: center;
     overflow: hidden;
     padding: var(--app-space-9xl);
-    border: 1px solid var(--ui-border);
-    border-radius: var(--app-radius-lg);
-    background: var(--ui-bg-muted);
-    margin: var(--app-space-12xl);
+    background: var(--app-document-viewer-bg);
 }
 
 .preview-result-layer,
@@ -162,7 +153,7 @@
 .preview-viewport-caption.is-cleaning {
     justify-content: flex-start;
     gap: var(--app-space-3xl);
-    color: var(--ui-text);
+    color: var(--ui-text-toned);
     text-align: start;
 }
 
@@ -177,11 +168,11 @@
 
 .preview-viewport-spinner {
     flex: none;
-    color: var(--ui-primary);
+    color: var(--ui-text-muted);
 }
 
 .preview-viewport-stage-slot {
-    font-weight: var(--app-font-weight-heading);
+    font-weight: var(--app-font-weight-medium);
 }
 
 /* The stage label starts after this slot. A box sized from its glyphs moves
@@ -218,10 +209,10 @@
     flex-direction: column;
     justify-content: center;
     gap: var(--app-space-5xl);
-    background: color-mix(in srgb, var(--ui-bg-muted) 42%, transparent);
+    background: color-mix(in oklab, var(--app-document-viewer-bg) 56%, transparent);
     color: var(--ui-text);
     font-size: var(--app-text-size-body-sm);
-    font-weight: var(--app-font-weight-semibold);
+    font-weight: var(--app-font-weight-medium);
     pointer-events: none;
 }
 
@@ -255,7 +246,8 @@
 .cutter-source-underlay {
     position: absolute;
     overflow: hidden;
-    background: var(--ui-bg);
+    border-radius: var(--app-document-page-radius);
+    background: var(--app-document-page-bg);
     box-shadow: var(--app-document-page-shadow);
     pointer-events: none;
 }
@@ -305,15 +297,9 @@
 
 .refresh-indicator {
     position: absolute;
-    right: var(--app-space-3xl);
-    top: var(--app-space-3xl);
-    gap: var(--app-space-sm);
-    padding: var(--app-space-sm) var(--app-space-3xl);
-    border: 1px solid var(--ui-border);
-    border-radius: var(--app-radius-full);
-    background: var(--ui-bg);
-    color: var(--ui-text-muted);
-    font-size: var(--app-text-size-kicker);
+    z-index: var(--app-z-local-overlay);
+    inset: 0 0 auto;
+    pointer-events: none;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -328,22 +314,26 @@
     }
 }
 
+.preview-zoom-controls {
+    box-sizing: border-box;
+    height: var(--app-control-height-sm);
+    align-items: stretch;
+    border-color: var(--ui-border);
+    border-radius: var(--app-control-radius);
+}
+
 .preview-zoom-controls button {
     display: inline-grid;
-    height: var(--app-control-height-sm);
+    height: calc(var(--app-control-height-sm) - 2 * var(--app-hairline-height));
     place-items: center;
-    border: var(--app-hairline-height) solid transparent;
-    border-start-start-radius: var(--toolbar-segmented-radius-start, 0);
-    border-end-start-radius: var(--toolbar-segmented-radius-start, 0);
-    border-start-end-radius: var(--toolbar-segmented-radius-end, 0);
-    border-end-end-radius: var(--toolbar-segmented-radius-end, 0);
+    border: 0;
+    border-radius: 0;
     background: transparent;
     color: var(--app-toolbar-control-inactive-fg);
     cursor: pointer;
     font: inherit;
     transition:
         background-color var(--app-transition-fast),
-        border-color var(--app-transition-fast),
         color var(--app-transition-fast);
 }
 
@@ -362,28 +352,23 @@
 
 .preview-zoom-controls button:hover:not(:disabled) {
     background: var(--app-toolbar-control-hover-bg);
-    border-color: var(--app-toolbar-control-hover-border);
     color: var(--app-toolbar-control-hover-fg);
 }
 
-.preview-zoom-controls button:focus-visible {
+.preview-zoom-controls button:focus-visible,
+.preview-zone-editor-toggle:focus-visible {
     z-index: var(--app-z-local-raised);
     outline: none;
     box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-toolbar-focus-ring);
 }
 
-@media (forced-colors: active) {
-    .preview-zoom-controls button:focus-visible,
-    .preview-zone-editor-toggle:focus-visible {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
+.preview-zoom-controls button:disabled {
+    color: var(--ui-text-dimmed);
+    cursor: default;
 }
 
-.preview-zoom-controls button:disabled {
-    color: var(--app-toolbar-control-disabled-fg);
-    cursor: default;
-    opacity: var(--app-toolbar-control-disabled-opacity);
+.preview-zoom-value:disabled {
+    color: var(--ui-text-muted);
 }
 
 .preview-zoom-icon {
@@ -391,11 +376,40 @@
     height: var(--app-toolbar-icon-size);
 }
 
-/* A standalone toggle, raised like the reader's toolbar toggles. */
+.preview-zone-editor-toggle {
+    width: var(--app-control-height-sm);
+    height: var(--app-control-height-sm);
+    border-radius: var(--app-control-radius);
+    color: var(--app-toolbar-control-inactive-fg);
+}
+
+.preview-zone-editor-toggle:hover:not(:disabled, [aria-pressed='true']) {
+    background: var(--app-toolbar-control-hover-bg);
+    color: var(--app-toolbar-control-hover-fg);
+}
+
+/* Flat pressed state matching AppSegmentedControl without a floating border. */
 .preview-zone-editor-toggle[aria-pressed='true'] {
-    background: var(--app-control-active-bg);
-    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-control-active-border);
-    color: var(--ui-text);
+    background: var(--app-choice-selected-bg);
+    color: var(--ui-text-highlighted);
+}
+
+.preview-zone-editor-toggle:disabled {
+    color: var(--ui-text-dimmed);
+}
+
+@media (forced-colors: active) {
+    .preview-pane:focus-visible,
+    .preview-zoom-controls button:focus-visible,
+    .preview-zone-editor-toggle:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
+
+    .preview-zone-editor-toggle[aria-pressed='true'] {
+        outline: 1px solid Highlight;
+        outline-offset: -1px;
+    }
 }
 
 .cutter-stage,
@@ -453,7 +467,6 @@
     }
 
     .preview-surface {
-        margin: var(--app-space-lg);
         padding: var(--app-space-lg);
     }
 }

@@ -5,6 +5,11 @@ import { requireDocumentRevisionToken, type TDocumentRevisionToken } from '@cont
 import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 import type { IPdfDocumentTransition, TPdfDocumentSession } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
 import {
+    createDocumentOpenSurfaceSession,
+    createDocumentViewerRuntime,
+    type IDocumentOpenSurfaceSession,
+} from '@app/modules/document-viewer/public';
+import {
     createPdfSourceJob,
     settlePdfSourceJob,
     type TPdfSourceJobIntent,
@@ -324,6 +329,463 @@ describe('PdfDocumentSession transitions', () => {
         expect(session.document.value).not.toBe(firstDocument);
         expect(session.document.value?.numPages).toBe(2);
         expect(firstDocument?.destroyed).toBe(true);
+        await session.dispose();
+    });
+
+    it('preserves ready surfaces and geometry through same-path preserved adoption while downgrading non-ready views', async () => {
+        const path = requireDocumentRef('/tmp/preserved-save.pdf');
+        const revisionA = requireDocumentRevisionToken('revision-a');
+        const revisionB = requireDocumentRevisionToken('revision-b');
+        rustDocuments.setDocument(path, {
+            revision: revisionA,
+            pageCount: 2,
+            page: (pageNumber) => ({ width: 100 + pageNumber * 10, height: 200 }),
+        });
+        const documentRevisionToken = ref<TDocumentRevisionToken | null>(revisionA);
+        const source = shallowRef({
+            kind: 'path' as const,
+            path,
+            size: 2048,
+            revision: revisionA,
+        });
+        const readySurface = createDocumentOpenSurfaceSession();
+        const pendingSurface = createDocumentOpenSurfaceSession();
+        const readyRuntime = createDocumentViewerRuntime(ref('pdf'), readySurface);
+        const pendingRuntime = createDocumentViewerRuntime(ref('pdf'), pendingSurface);
+
+        const markSurfaceReady = (surface: IDocumentOpenSurfaceSession, rev: string, pageNumber: number) => {
+            const gen = surface.snapshot.value.generation;
+            surface.metadataReady(2);
+            surface.commitGeometry(gen, { width: 120, height: 200, margin: 16 });
+            const fence = surface.createRenderFence({
+                generation: gen,
+                documentRevision: rev,
+                renderVersion: gen,
+                requestId: gen,
+                pageNumber,
+            })!;
+            surface.commitCanvas(fence);
+            surface.commitViewport({
+                generation: gen,
+                documentRevision: rev,
+                viewportIntentId: fence.viewportIntentId,
+                documentGeometryRevision: 1,
+                interactionEpoch: 0,
+                pageNumber,
+                left: 0,
+                top: 280,
+            });
+            expect(surface.markReady(fence)).toBe(true);
+            return gen;
+        };
+        readySurface.begin({ documentId: path, documentRevision: revisionA }, null, 2);
+        pendingSurface.begin({ documentId: path, documentRevision: revisionA }, null, 1);
+
+        const readyTransitions: IPdfDocumentTransition[] = [];
+        const pendingTransitions: IPdfDocumentTransition[] = [];
+        const emittedReadyDocuments: unknown[] = [];
+        const observedNumPagesDuringReadyLoad: number[] = [];
+        const observedReadySurfaceMidLoad: Array<{
+            phase: string;
+            generation: number;
+            revisionSwapPending: boolean | undefined;
+            paintMode: string;
+        }> = [];
+
+        const session = createPdfDocumentSession({
+            src: computed(() => source.value as never),
+            documentRevisionToken: computed(() => documentRevisionToken.value),
+        });
+        const readyView = session.attachView({
+            chassisAuthority: readyRuntime,
+            openSurfaceDocumentId: () => path,
+            currentPage: computed(() => 2),
+            emitDocument: (doc) => emittedReadyDocuments.push(doc),
+        });
+        const pendingView = session.attachView({
+            chassisAuthority: pendingRuntime,
+            openSurfaceDocumentId: () => path,
+            currentPage: computed(() => 1),
+        });
+
+        await expect(admitSource(session, 'open', source.value)).resolves.toEqual({ status: 'presented' });
+        const firstDocument = session.document.value;
+        expect(firstDocument).not.toBeNull();
+        // View 1 settles into ready on the open generation; View 2 remains pending.
+        const readyGenBeforeSave = markSurfaceReady(readySurface, revisionA, 2);
+        expect(pendingSurface.snapshot.value.phase).toBe('pending');
+        emittedReadyDocuments.length = 0;
+
+        // A freshly remounted view whose shared openSurface is still marked ready from a prior
+        // mount has never presented a document itself and must not reuse that ready surface.
+        const remountedSurface = createDocumentOpenSurfaceSession();
+        const remountedRuntime = createDocumentViewerRuntime(ref('pdf'), remountedSurface);
+        remountedSurface.begin({ documentId: path, documentRevision: revisionA }, null, 1);
+        const remountedPriorGen = markSurfaceReady(remountedSurface, revisionA, 1);
+        const remountedTransitions: IPdfDocumentTransition[] = [];
+        const remountedView = session.attachView({
+            chassisAuthority: remountedRuntime,
+            openSurfaceDocumentId: () => path,
+            currentPage: computed(() => 1),
+        });
+        remountedView.subscribe((transition) => {
+            remountedTransitions.push(transition);
+        });
+
+        readyView.subscribe((transition) => {
+            readyTransitions.push(transition);
+            if (transition.phase === 'loading') {
+                observedNumPagesDuringReadyLoad.push(session.numPages.value);
+                observedReadySurfaceMidLoad.push({
+                    phase: readySurface.snapshot.value.phase,
+                    generation: readySurface.snapshot.value.generation,
+                    revisionSwapPending: readySurface.snapshot.value.revisionSwapPending,
+                    paintMode: readyRuntime.livePagePaintMode.value,
+                });
+            }
+        });
+        pendingView.subscribe((transition) => {
+            pendingTransitions.push(transition);
+        });
+
+        const holdSecondDoc = Promise.withResolvers<void>();
+        rustDocuments.advanceRevision(path, revisionB, {
+            pageCount: 2,
+            page: (pageNumber) => ({ width: 100 + pageNumber * 10, height: 200 }),
+            onQuery: async (query, { defaultResolve }) => {
+                if (query.kind === 'document') {
+                    await holdSecondDoc.promise;
+                }
+                return defaultResolve();
+            },
+        });
+        documentRevisionToken.value = revisionB;
+        source.value = {
+            ...source.value,
+            size: 2096,
+            revision: revisionB,
+        };
+        const adopted = admitSource(session, 'adopt-preserved', source.value);
+
+        await vi.waitFor(() => {
+            expect(readyTransitions.some((entry) => entry.phase === 'loading')).toBe(true);
+        });
+        // While the replacement reader opens, the ready view keeps its generation, ready phase,
+        // visible paint mode, page count, and presented document.
+        expect(observedReadySurfaceMidLoad).toEqual([
+            {
+                phase: 'ready',
+                generation: readyGenBeforeSave,
+                revisionSwapPending: true,
+                paintMode: 'visible',
+            },
+        ]);
+        expect(observedNumPagesDuringReadyLoad).toEqual([2]);
+        expect(session.numPages.value).toBe(2);
+        expect(emittedReadyDocuments).not.toContain(null);
+        expect(readyTransitions.find((entry) => entry.phase === 'invalidated')?.isSameDocumentRewrite).toBe(true);
+        expect(readyTransitions.find((entry) => entry.phase === 'loading')?.plan).toMatchObject({
+            isReload: true,
+            isSelectiveReload: false,
+            preserveVisibleContent: true,
+            preservePageStructure: true,
+            preservePageMetrics: true,
+        });
+        // The non-ready view and the unpresented remounted view both downgraded cleanly.
+        expect(pendingTransitions.find((entry) => entry.phase === 'loading')?.plan).toMatchObject({
+            isReload: true,
+            isSelectiveReload: false,
+            preserveVisibleContent: false,
+            preservePageStructure: false,
+            preservePageMetrics: false,
+        });
+        expect(remountedTransitions.find((entry) => entry.phase === 'loading')?.plan).toMatchObject({
+            isReload: true,
+            isSelectiveReload: false,
+            preserveVisibleContent: false,
+            preservePageStructure: false,
+            preservePageMetrics: false,
+        });
+        expect(remountedSurface.snapshot.value.generation).toBeGreaterThan(remountedPriorGen);
+
+        holdSecondDoc.resolve();
+        await expect(adopted).resolves.toEqual({ status: 'presented' });
+        expect(session.document.value).not.toBe(firstDocument);
+        expect(firstDocument?.destroyed).toBe(true);
+        expect(rustDocuments.getPdfViewerData).toHaveBeenCalledWith(
+            path,
+            expect.objectContaining({
+                query: { kind: 'document' },
+                expectedDocumentRevisionToken: revisionB,
+            }),
+        );
+        expect(readySurface.snapshot.value).toMatchObject({
+            generation: readyGenBeforeSave,
+            phase: 'ready',
+            presentation: 'committed',
+            revisionSwapPending: false,
+            identity: {
+                documentId: path,
+                documentRevision: revisionB,
+            },
+        });
+        expect(readyRuntime.livePagePaintMode.value).toBe('visible');
+        expect(emittedReadyDocuments).toEqual([session.document.value]);
+        await session.dispose();
+    });
+
+    it('keeps non-preserved adopt and different-path adopt-preserved on the destructive reload path', async () => {
+        const pathA = requireDocumentRef('/tmp/non-preserved-a.pdf');
+        const pathB = requireDocumentRef('/tmp/non-preserved-b.pdf');
+        const revisionA = requireDocumentRevisionToken('revision-a');
+        const revisionB = requireDocumentRevisionToken('revision-b');
+        rustDocuments.setDocument(pathA, { revision: revisionA, pageCount: 2 });
+        rustDocuments.setDocument(pathB, { revision: revisionB, pageCount: 2 });
+        const documentRevisionToken = ref<TDocumentRevisionToken | null>(revisionA);
+        const source = shallowRef({
+            kind: 'path' as const,
+            path: pathA,
+            size: 2048,
+            revision: revisionA,
+        });
+        const surface = createDocumentOpenSurfaceSession();
+        const runtime = createDocumentViewerRuntime(ref('pdf'), surface);
+        const session = createPdfDocumentSession({
+            src: computed(() => source.value as never),
+            documentRevisionToken: computed(() => documentRevisionToken.value),
+        });
+        const emittedDocuments: unknown[] = [];
+        const transitions: IPdfDocumentTransition[] = [];
+        const view = session.attachView({
+            chassisAuthority: runtime,
+            openSurfaceDocumentId: () => pathA,
+            currentPage: computed(() => 1),
+            emitDocument: (doc) => emittedDocuments.push(doc),
+        });
+        const markReadyOnCurrentGeneration = (rev: string) => {
+            const gen = surface.snapshot.value.generation;
+            surface.metadataReady(2);
+            surface.commitGeometry(gen, { width: 100, height: 200, margin: 16 });
+            const fence = surface.createRenderFence({
+                generation: gen,
+                documentRevision: rev,
+                renderVersion: gen,
+                requestId: gen,
+                pageNumber: 1,
+            })!;
+            surface.commitCanvas(fence);
+            surface.commitViewport({
+                generation: gen,
+                documentRevision: rev,
+                viewportIntentId: fence.viewportIntentId,
+                documentGeometryRevision: 1,
+                interactionEpoch: 0,
+                pageNumber: 1,
+                left: 0,
+                top: 0,
+            });
+            expect(surface.markReady(fence)).toBe(true);
+            return gen;
+        };
+
+        await expect(admitSource(session, 'open', source.value)).resolves.toEqual({ status: 'presented' });
+        const readyGen = markReadyOnCurrentGeneration(revisionA);
+
+        emittedDocuments.length = 0;
+        view.subscribe((transition) => {
+            transitions.push(transition);
+        });
+
+        // 1) Non-preserved adopt on same path clears presentation and opens a new surface generation.
+        rustDocuments.advanceRevision(pathA, revisionB, { pageCount: 2 });
+        documentRevisionToken.value = revisionB;
+        source.value = { ...source.value, revision: revisionB };
+        await expect(admitSource(session, 'adopt', source.value)).resolves.toEqual({ status: 'presented' });
+        expect(transitions.find((entry) => entry.phase === 'invalidated')?.isSameDocumentRewrite).toBe(false);
+        expect(transitions.find((entry) => entry.phase === 'loading')?.plan.preserveVisibleContent).toBe(false);
+        expect(emittedDocuments).toContain(null);
+        expect(surface.snapshot.value.generation).toBeGreaterThan(readyGen);
+
+        // 2) Different-path adopt-preserved (e.g. Save As to a new working copy) also must not preserve.
+        const secondReadyGen = markReadyOnCurrentGeneration(revisionB);
+        transitions.length = 0;
+        source.value = { kind: 'path', path: pathB, size: 2048, revision: revisionB };
+        await expect(admitSource(session, 'adopt-preserved', source.value)).resolves.toEqual({ status: 'presented' });
+        expect(transitions.find((entry) => entry.phase === 'invalidated')?.isSameDocumentRewrite).toBe(false);
+        expect(transitions.find((entry) => entry.phase === 'loading')?.plan.preserveVisibleContent).toBe(false);
+        expect(surface.snapshot.value.generation).toBeGreaterThan(secondReadyGen);
+        await session.dispose();
+    });
+
+    it('cancels the revision swap and clears presentation when a preserved adoption fails or is superseded', async () => {
+        const path = requireDocumentRef('/tmp/preserved-failure.pdf');
+        const revisionA = requireDocumentRevisionToken('revision-a');
+        const revisionB = requireDocumentRevisionToken('revision-b');
+        const revisionC = requireDocumentRevisionToken('revision-c');
+        rustDocuments.setDocument(path, { revision: revisionA, pageCount: 2 });
+        const documentRevisionToken = ref<TDocumentRevisionToken | null>(revisionA);
+        const source = shallowRef({
+            kind: 'path' as const,
+            path,
+            size: 2048,
+            revision: revisionA,
+        });
+        const surface = createDocumentOpenSurfaceSession();
+        const runtime = createDocumentViewerRuntime(ref('pdf'), surface);
+        const emitDocument = vi.fn();
+        const emitTotalPages = vi.fn();
+        const emitLoadError = vi.fn();
+        const session = createPdfDocumentSession({
+            src: computed(() => source.value as never),
+            documentRevisionToken: computed(() => documentRevisionToken.value),
+        });
+        const view = session.attachView({
+            chassisAuthority: runtime,
+            openSurfaceDocumentId: () => path,
+            currentPage: computed(() => 1),
+            emitDocument,
+            emitTotalPages,
+            emitLoadError,
+        });
+        await expect(admitSource(session, 'open', source.value)).resolves.toEqual({ status: 'presented' });
+        const makeReady = (rev: string) => {
+            const gen = surface.snapshot.value.generation;
+            surface.metadataReady(2);
+            surface.commitGeometry(gen, { width: 100, height: 200, margin: 16 });
+            const fence = surface.createRenderFence({
+                generation: gen,
+                documentRevision: rev,
+                renderVersion: gen,
+                requestId: gen,
+                pageNumber: 1,
+            })!;
+            surface.commitCanvas(fence);
+            surface.commitViewport({
+                generation: gen,
+                documentRevision: rev,
+                viewportIntentId: fence.viewportIntentId,
+                documentGeometryRevision: 1,
+                interactionEpoch: 0,
+                pageNumber: 1,
+                left: 0,
+                top: 0,
+            });
+            expect(surface.markReady(fence)).toBe(true);
+            return gen;
+        };
+        makeReady(revisionA);
+        emitDocument.mockClear();
+        emitTotalPages.mockClear();
+        emitLoadError.mockClear();
+
+        // 1) Failure clears the revision swap, presented document, and reports load error.
+        const loadFailure = new Error('saved reader failed');
+        rustDocuments.advanceRevision(path, revisionB, {
+            pageCount: 2,
+            onQuery: (query, { defaultResolve }) => {
+                if (query.kind === 'document') {
+                    return Promise.reject(loadFailure);
+                }
+                return defaultResolve();
+            },
+        });
+        documentRevisionToken.value = revisionB;
+        source.value = { ...source.value, revision: revisionB };
+        await expect(admitSource(session, 'adopt-preserved', source.value)).resolves.toEqual({
+            status: 'failed',
+            error: loadFailure,
+        });
+        expect(emitLoadError).toHaveBeenCalledExactlyOnceWith(loadFailure);
+        expect(emitDocument).toHaveBeenLastCalledWith(null);
+        expect(emitTotalPages).toHaveBeenLastCalledWith(0);
+        expect(surface.snapshot.value.revisionSwapPending).toBe(false);
+
+        // 2) Superseding an in-flight preserved adoption with a non-preserved adopt cancels the swap
+        //    and does not leak preserveVisibleContent to the superseding adopt.
+        rustDocuments.setDocument(path, { revision: revisionA, pageCount: 2 });
+        documentRevisionToken.value = revisionA;
+        source.value = { ...source.value, revision: revisionA };
+        await expect(admitSource(session, 'open', source.value)).resolves.toEqual({ status: 'presented' });
+        const readyGen = makeReady(revisionA);
+
+        const holdB = Promise.withResolvers<void>();
+        const startedB = Promise.withResolvers<void>();
+        rustDocuments.setDocument(path, {
+            revision: revisionB,
+            pageCount: 2,
+            onQuery: async (query, { defaultResolve }) => {
+                if (query.kind === 'document') {
+                    startedB.resolve();
+                    await holdB.promise;
+                }
+                return defaultResolve();
+            },
+        });
+        documentRevisionToken.value = revisionB;
+        source.value = { ...source.value, revision: revisionB };
+        const loadingPlans: Array<{ revision: string | null; preserveVisibleContent: boolean }> = [];
+        view.subscribe((transition) => {
+            if (transition.phase === 'loading') {
+                loadingPlans.push({
+                    revision: transition.fence.documentRevision,
+                    preserveVisibleContent: transition.plan.preserveVisibleContent,
+                });
+            }
+        });
+        const preservedJob = admitSource(session, 'adopt-preserved', source.value);
+        await startedB.promise;
+        expect(surface.snapshot.value.revisionSwapPending).toBe(true);
+
+        rustDocuments.setDocument(path, { revision: revisionC, pageCount: 2 });
+        documentRevisionToken.value = revisionC;
+        source.value = { ...source.value, revision: revisionC };
+        const supersedingAdopt = admitSource(session, 'adopt', source.value);
+        holdB.resolve();
+
+        await expect(preservedJob).resolves.toEqual({ status: 'superseded' });
+        await expect(supersedingAdopt).resolves.toEqual({ status: 'presented' });
+        expect(surface.snapshot.value.revisionSwapPending).toBe(false);
+        expect(surface.snapshot.value.generation).toBeGreaterThan(readyGen);
+        expect(loadingPlans.at(-1)).toEqual({
+            revision: revisionC,
+            preserveVisibleContent: false,
+        });
+
+        // 3) Disposing a view mid-preserved-adoption cancels its revision swap so a remounted view
+        //    starts a fresh generation instead of inheriting a dangling revisionSwapPending.
+        const readyBeforeUnmountGen = makeReady(revisionC);
+        const holdUnmount = Promise.withResolvers<void>();
+        const startedUnmount = Promise.withResolvers<void>();
+        rustDocuments.setDocument(path, {
+            revision: revisionB,
+            pageCount: 2,
+            onQuery: async (query, { defaultResolve }) => {
+                if (query.kind === 'document') {
+                    startedUnmount.resolve();
+                    await holdUnmount.promise;
+                }
+                return defaultResolve();
+            },
+        });
+        documentRevisionToken.value = revisionB;
+        source.value = { ...source.value, revision: revisionB };
+        const unmountJob = admitSource(session, 'adopt-preserved', source.value);
+        await startedUnmount.promise;
+        expect(surface.snapshot.value.revisionSwapPending).toBe(true);
+
+        await view.dispose();
+        holdUnmount.resolve();
+        await expect(unmountJob).resolves.toEqual({ status: 'released' });
+        expect(surface.snapshot.value.revisionSwapPending).toBe(false);
+        expect(
+            surface.acquireSource(
+                {
+                    documentId: path,
+                    documentRevision: revisionB,
+                },
+                readyBeforeUnmountGen,
+            ),
+        ).toBeGreaterThan(readyBeforeUnmountGen);
         await session.dispose();
     });
 

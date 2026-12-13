@@ -975,7 +975,9 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
         activeReloadTransactionId = viewportAuthority.beginWork('reload', resolvedPageToRestore);
         activeReloadOwnedWork = viewportAuthority.isWorkCurrent(activeReloadTransactionId);
         visualReloadTransitionToken =
-            plan.isReload && resolvedPageToRestore > 1 ? reloadTransition.beginVisualReloadTransition('reload-recovery') : null;
+            plan.isReload && !plan.preserveVisibleContent && resolvedPageToRestore > 1
+                ? reloadTransition.beginVisualReloadTransition('reload-recovery')
+                : null;
         const preserveOpeningLayout = !plan.isReload && !plan.preserveVisibleContent && shouldPreserveOpeningLayout();
         if (plan.preserveVisibleContent) {
             if (plan.isReload) {

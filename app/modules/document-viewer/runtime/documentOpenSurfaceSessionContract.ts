@@ -74,7 +74,7 @@ export interface IDocumentOpenSurfaceSession {
         initialPage?: number,
     ): number;
     commitOpeningPageGeometry(generation: number, geometry: IDocumentOpenSurfacePageGeometry): boolean;
-    prepareRevisionSwap(identity: IDocumentOpenSurfaceIdentity, pageNumber: number, invalidatedPages: readonly number[]): boolean;
+    prepareRevisionSwap(identity: IDocumentOpenSurfaceIdentity, pageNumber: number, invalidatedPages?: readonly number[]): boolean;
     completeRevisionSwap(generation: number, documentRevision: string): boolean;
     cancelRevisionSwap(generation: number, documentRevision: string): boolean;
     acquireSource(identity: IDocumentOpenSurfaceIdentity, expectedGeneration: number): number | null;

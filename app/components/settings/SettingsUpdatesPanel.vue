@@ -1,6 +1,6 @@
 <template>
-    <fieldset class="settings-section flex flex-col gap-2.5">
-        <legend class="settings-section-title">{{ t('settings.updates') }}</legend>
+    <fieldset class="settings-section">
+        <legend class="settings-section-title app-inspector-title">{{ t('settings.updates') }}</legend>
         <!-- Two stable rows in every phase: a status line, then the actions or progress. -->
         <p class="settings-updates-status">{{ statusText }}</p>
         <div class="settings-updates-actions">
@@ -105,7 +105,7 @@ const statusText = computed(() => {
 }
 
 .settings-updates-actions {
-    --app-settings-action-row-min-height: var(--app-control-height-md);
+    --app-settings-action-row-min-height: var(--app-control-height-sm);
 
     display: flex;
     flex-wrap: wrap;
@@ -116,5 +116,6 @@ const statusText = computed(() => {
 
 .settings-updates-progress {
     flex: 1 1 100%;
+    max-inline-size: var(--app-content-width-sm);
 }
 </style>

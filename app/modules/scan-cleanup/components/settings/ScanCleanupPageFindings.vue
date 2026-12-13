@@ -11,31 +11,39 @@
         :data-page-findings="pageNumber"
         @focus="expandFromFocus"
     >
-        <button
-            v-if="attentionHints.length > 0"
-            type="button"
-            class="scan-cleanup-page-findings-summary"
-            :aria-expanded="expanded"
-            data-page-findings-summary
-            @click="expanded = !expanded"
-        >
-            <UIcon
-                name="i-ph-warning"
-                class="scan-cleanup-page-findings-summary-icon"
-                aria-hidden="true"
-            />
-            <span class="scan-cleanup-page-findings-summary-text">{{ attentionHints[0]?.text }}</span>
-            <span
-                v-if="attentionHints.length > 1"
-                class="scan-cleanup-page-findings-summary-count"
-                >+{{ attentionHints.length - 1 }}</span
+        <template v-if="attentionHints.length > 0">
+            <button
+                type="button"
+                class="scan-cleanup-page-findings-summary"
+                :aria-expanded="expanded"
+                :aria-describedby="summaryDescription ? summaryDescriptionId : undefined"
+                data-page-findings-summary
+                @click="expanded = !expanded"
             >
-            <UIcon
-                name="i-ph-caret-right"
-                class="scan-cleanup-page-findings-caret"
-                aria-hidden="true"
-            />
-        </button>
+                <UIcon
+                    name="i-ph-warning"
+                    class="scan-cleanup-page-findings-summary-icon"
+                    aria-hidden="true"
+                />
+                <span class="scan-cleanup-page-findings-summary-text">{{ summaryTopic }}</span>
+                <span
+                    v-if="attentionHints.length > 1"
+                    class="scan-cleanup-page-findings-summary-count"
+                    >+{{ attentionHints.length - 1 }}</span
+                >
+                <UIcon
+                    name="i-ph-caret-right"
+                    class="scan-cleanup-page-findings-caret"
+                    aria-hidden="true"
+                />
+            </button>
+            <span
+                v-if="summaryDescription"
+                :id="summaryDescriptionId"
+                class="sr-only"
+                >{{ summaryDescription }}</span
+            >
+        </template>
         <span
             v-else
             class="scan-cleanup-page-findings-summary is-empty"
@@ -94,7 +102,7 @@
                 <div
                     v-for="note in group.notes"
                     :key="note"
-                    class="scan-cleanup-page-findings-note"
+                    class="scan-cleanup-page-findings-note app-inspector-note"
                     >{{ note }}</div
                 >
                 <div
@@ -111,6 +119,7 @@
 </template>
 
 <script setup lang="ts">
+import type { TTranslationKey } from '@i18n-app';
 import type {
     IScanCleanupKeepHalfSuggestion,
     TScanCleanupOutputHalf,
@@ -143,12 +152,28 @@ const emit = defineEmits<{
 }>();
 const { t } = useTypedI18n();
 const findingsRoot = useTemplateRef<HTMLElement>('findingsRoot');
+const summaryDescriptionId = useId();
 
 interface IFindingAction {
     key: string;
     label: string;
     run: () => void;
 }
+
+const FINDING_SUMMARY_KEYS = {
+    'cohort-conflict': 'scanCleanup.pages.findingSummary.checkLayout',
+    'layout-fallback': 'scanCleanup.pages.findingSummary.checkLayout',
+    'low-confidence-layout': 'scanCleanup.pages.findingSummary.checkLayout',
+    'layout-size': 'scanCleanup.pages.findingSummary.checkLayout',
+    'matched-size': 'scanCleanup.pages.findingSummary.checkCrop',
+    'sideways-text': 'scanCleanup.pages.findingSummary.checkRotation',
+} as const satisfies Record<TScanCleanupPageFinding, TTranslationKey>;
+
+const MATCHED_SIZE_SUMMARY_KEYS = {
+    'fitted-to-canvas': 'scanCleanup.pages.findingSummary.pageReduced',
+    'oversized-peer': 'scanCleanup.pages.findingSummary.checkCrop',
+    'sets-size': 'scanCleanup.pages.findingSummary.checkCrop',
+} as const satisfies Record<NonNullable<IScanCleanupPageFacts['sizeReview']>['role'], TTranslationKey>;
 
 const LAYOUT_ANSWER_KEYS = {
     'keep-left': 'scanCleanup.pages.override.keepLeft',
@@ -220,6 +245,22 @@ const findingActions = computed<Record<TScanCleanupPageFinding, IFindingAction[]
     };
 });
 const attentionHints = computed(() => (part === 'hints' ? scanCleanupPageAttentionHints(t, facts) : []));
+const summaryTopic = computed(() => {
+    const lead = attentionHints.value[0];
+    if (lead === undefined) {
+        return '';
+    }
+    if (lead.finding === 'matched-size' && facts.sizeReview !== undefined) {
+        return t(MATCHED_SIZE_SUMMARY_KEYS[facts.sizeReview.role]);
+    }
+    return t(FINDING_SUMMARY_KEYS[lead.finding]);
+});
+const summaryDescription = computed(() =>
+    attentionHints.value
+        .map((hint) => hint.text)
+        .filter(Boolean)
+        .join(' '),
+);
 // Each page opens with its findings summarized; the answers are one click away.
 const expanded = ref(false);
 watch(
@@ -269,36 +310,45 @@ async function answer(run: () => void) {
 .scan-cleanup-page-findings {
     display: grid;
     gap: var(--app-space-3xl);
-    padding-block-start: var(--app-space-12xl);
+    padding-block-start: var(--app-space-9xl);
     font-size: var(--app-text-size-body-sm);
 }
 
-/* One line, whatever the findings say: the full sentences live in the cards. */
+/* One line, whatever the findings say: the full sentences open below without
+   stacking bordered cards inside the inspector rail. */
 .scan-cleanup-page-findings-summary {
     display: flex;
     min-width: 0;
     height: var(--app-control-height-sm);
     align-items: center;
     gap: var(--app-space-sm);
-    border: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-warning) 30%, var(--ui-border));
-    border-radius: var(--app-radius-lg);
-    background: color-mix(in oklab, var(--ui-warning) 10%, var(--ui-bg));
-    padding-inline: var(--app-space-5xl);
+    border: 0;
+    border-inline-start: var(--app-drop-indicator-height) solid color-mix(in oklab, var(--ui-warning) 70%, transparent);
+    border-radius: var(--app-radius-xs);
+    background: color-mix(in oklab, var(--ui-warning) 8%, transparent);
+    padding-inline: var(--app-space-3xl);
     color: var(--ui-text);
     cursor: pointer;
     font: inherit;
     text-align: start;
+    transition: background-color var(--app-transition-fast);
+}
+
+.scan-cleanup-page-findings-summary:hover:not(.is-empty) {
+    background: color-mix(in oklab, var(--ui-warning) 14%, transparent);
 }
 
 .scan-cleanup-page-findings-summary.is-empty {
-    border-color: transparent;
-    background: none;
+    border-inline-start-color: transparent;
+    background: transparent;
     cursor: default;
 }
 
 .scan-cleanup-page-findings-summary:focus-visible {
     outline: var(--app-hairline-height) solid var(--ui-primary);
     outline-offset: var(--app-space-xs);
+
+    @include app.focus-ring-forced-colors(var(--app-space-xs));
 }
 
 .scan-cleanup-page-findings-summary-icon {
@@ -325,24 +375,29 @@ async function answer(run: () => void) {
 
 /* The review jump focuses the findings themselves, so they show where it landed. */
 .scan-cleanup-page-findings:focus-visible {
-    border-radius: var(--app-radius-lg);
+    border-radius: var(--app-radius-md);
     outline: var(--app-hairline-height) solid var(--ui-primary);
     outline-offset: var(--app-space-xs);
+
+    @include app.focus-ring-forced-colors(var(--app-space-xs));
 }
 
-/* A finding is a quiet warning card: its sentence, then the answers that
-   settle it. */
+/* Flat quiet warning rows separated by hairlines, no nested box frames. */
 .scan-cleanup-page-findings-notice {
     display: flex;
     align-items: start;
     gap: var(--app-space-3xl);
-    border: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-warning) 30%, var(--ui-border));
-    border-radius: var(--app-radius-lg);
-    background: color-mix(in oklab, var(--ui-warning) 10%, var(--ui-bg));
-    padding: var(--app-space-3xl) var(--app-space-5xl);
+    border-inline-start: var(--app-drop-indicator-height) solid color-mix(in oklab, var(--ui-warning) 55%, transparent);
+    padding-block: var(--app-space-sm);
+    padding-inline: var(--app-space-5xl) 0;
     margin: 0;
     color: var(--ui-text);
     line-height: var(--app-line-height-body);
+}
+
+.scan-cleanup-page-findings-notice + .scan-cleanup-page-findings-notice {
+    border-block-start: var(--app-hairline-height) solid var(--app-sidebar-border);
+    padding-block-start: var(--app-space-3xl);
 }
 
 .scan-cleanup-page-findings-notice > :first-child {
@@ -367,7 +422,7 @@ async function answer(run: () => void) {
     font-size: var(--app-text-size-body-sm);
 }
 
-/* The same disclosure row as Advanced: a caps title and a turning chevron. */
+/* Disclosure row matching the inspector's sentence-case section rhythm. */
 .scan-cleanup-page-findings-technical > summary {
     display: flex;
     min-height: var(--app-control-height-sm);
@@ -377,11 +432,9 @@ async function answer(run: () => void) {
     border-radius: var(--app-radius-md);
     color: var(--ui-text-toned);
     cursor: pointer;
-    font-size: var(--app-text-size-caption);
+    font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-semibold);
-    letter-spacing: var(--app-letter-spacing-caps);
     list-style: none;
-    text-transform: uppercase;
 }
 
 .scan-cleanup-page-findings-technical > summary::-webkit-details-marker {
@@ -395,6 +448,8 @@ async function answer(run: () => void) {
 .scan-cleanup-page-findings-technical > summary:focus-visible {
     outline: var(--app-hairline-height) solid var(--ui-primary);
     outline-offset: var(--app-space-xs);
+
+    @include app.focus-ring-forced-colors(var(--app-space-xs));
 }
 
 .scan-cleanup-page-findings-caret {
@@ -423,11 +478,9 @@ async function answer(run: () => void) {
 
 .scan-cleanup-page-findings-group h4 {
     margin: 0;
-    color: var(--ui-text-dimmed);
+    color: var(--ui-text-toned);
     font-size: var(--app-text-size-caption);
     font-weight: var(--app-font-weight-semibold);
-    letter-spacing: var(--app-letter-spacing-caps);
-    text-transform: uppercase;
 }
 
 .scan-cleanup-page-findings-row {
@@ -438,8 +491,7 @@ async function answer(run: () => void) {
     line-height: var(--app-line-height-body);
 }
 
-.scan-cleanup-page-findings-row dt,
-.scan-cleanup-page-findings-note {
+.scan-cleanup-page-findings-row dt {
     color: var(--ui-text-muted);
 }
 
@@ -452,11 +504,8 @@ async function answer(run: () => void) {
     overflow-wrap: anywhere;
 }
 
-.scan-cleanup-page-findings-note {
-    font-size: var(--app-text-size-kicker);
-}
-
 @media (prefers-reduced-motion: reduce) {
+    .scan-cleanup-page-findings-summary,
     .scan-cleanup-page-findings-caret {
         transition: none;
     }

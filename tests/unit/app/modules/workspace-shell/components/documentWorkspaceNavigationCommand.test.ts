@@ -51,6 +51,7 @@ vi.mock('@app/utils/platformDocuments', async (importOriginal) => ({
 // The window's reader toolbar consumes the shared navigation ticket through
 // the binding the mounted workspace lends it.
 let readerToolbar: IReaderToolbarBinding | null = null;
+const stubPageCount = ref(0);
 const surfaceRenders = vi.hoisted(() => ({
     openSurface: null as IDocumentOpenSurfaceSession | null,
     openSurfaces: new Map<string, IDocumentOpenSurfaceSession>(),
@@ -118,6 +119,7 @@ vi.mock('@app/modules/workspace-shell/viewers/workspaceViewerChunkLoaders', () =
                         expose({
                             scrollToPage: vi.fn(),
                             ...presentation,
+                            getPageCount: () => stubPageCount.value,
                             getViewerContainer: () => null,
                             getReaderInteractionEpoch: () => surfaceRenders.interactionEpoch.value,
                             observeReaderCommand: () => {
@@ -139,7 +141,16 @@ vi.mock('@app/modules/scan-cleanup/public/workspace', () => ({
         name: 'ScanCleanupWorkspaceStub',
         emits: ['done', 'ready'],
         inheritAttrs: false,
-        setup: () => () => h('div', { class: 'scan-cleanup-workspace-stub' }),
+        setup:
+            (_props, { emit }) =>
+            () =>
+                h('div', { class: 'scan-cleanup-workspace-stub' }, [
+                    h('button', {
+                        type: 'button',
+                        class: 'scan-cleanup-done-stub',
+                        onClick: () => emit('done'),
+                    }),
+                ]),
     }),
 }));
 
@@ -194,6 +205,7 @@ afterEach(() => {
     mountedHost = null;
     teleportTargets.splice(0).forEach((target) => target.remove());
     readerToolbar = null;
+    stubPageCount.value = 0;
     surfaceRenders.sidebars.length = 0;
     surfaceRenders.viewers.length = 0;
     surfaceRenders.openSurface = null;
@@ -427,6 +439,78 @@ describe('DocumentWorkspace navigation command', () => {
             expect(readToolbarNavigationTicket()?.request.target).toMatchObject({ anchor: anchors[0] });
         },
     );
+
+    it('keeps ready open surfaces committed when adopting a preserved same-path save', async () => {
+        const path = requireDocumentRef('/tmp/shared-preserved.pdf');
+        const workspace = await mountDocumentWorkspace({
+            pendingDocumentPath: path,
+            openSurfaceDocument: path,
+            linkedSecondView: true,
+        });
+        const source = {
+            kind: 'path' as const,
+            path,
+            size: 400,
+            revision: requireDocumentRevisionToken('revision:before-save'),
+        };
+        workspace.documentContext.file.pdfSrc.value = source;
+        await workspace.presentPendingOpen();
+        const readyGenerations: number[] = [];
+        for (const surface of surfaceRenders.openSurfaces.values()) {
+            const generation = surface.begin({
+                documentId: path,
+                documentRevision: 'revision:before-save',
+            });
+            surface.metadataReady(5);
+            surface.commitGeometry(generation, { width: 612, height: 792, margin: 16 });
+            const fence = surface.createRenderFence({
+                generation,
+                documentRevision: 'revision:before-save',
+                renderVersion: 1,
+                requestId: 1,
+                pageNumber: 1,
+            })!;
+            surface.commitCanvas(fence);
+            surface.commitViewport({
+                generation,
+                documentRevision: 'revision:before-save',
+                viewportIntentId: fence.viewportIntentId,
+                documentGeometryRevision: 1,
+                interactionEpoch: 0,
+                pageNumber: 1,
+                left: 0,
+                top: 280,
+            });
+            expect(surface.markReady(fence)).toBe(true);
+            readyGenerations.push(generation);
+        }
+        await nextTick();
+
+        workspace.documentContext.file.documentRevisionInfo.value = {
+            version: 1,
+            token: requireDocumentRevisionToken('revision:after-save'),
+            documentRef: path,
+            authority: 'electron-working-copy',
+            contentRevision: 2,
+            mintedAt: requireEpochMs(2),
+        };
+        workspace.documentContext.file.publishPdfSource(
+            {
+                ...source,
+                size: 440,
+                revision: requireDocumentRevisionToken('revision:after-save'),
+            },
+            'adopt-preserved',
+        );
+
+        for (const [index, surface] of [...surfaceRenders.openSurfaces.values()].entries()) {
+            expect(surface.snapshot.value).toMatchObject({
+                generation: readyGenerations[index],
+                phase: 'ready',
+                presentation: 'committed',
+            });
+        }
+    });
 
     it('leaves page-mutation navigation in charge of a source reload outside saving', async () => {
         const path = requireDocumentRef('/tmp/mutation.pdf');
@@ -806,5 +890,99 @@ describe('DocumentWorkspace navigation command', () => {
             ),
         ).resolves.toBe(opened);
         expect(documentSession.snapshot.value.activeTransaction).toBeNull();
+    });
+
+    it('keeps reader paging shortcuts inactive while Scan Cleanup is open, and restores them after closing', async () => {
+        const shown = ref(true);
+        const path = requireDocumentRef('/tmp/scan-cleanup-keys.pdf');
+        stubPageCount.value = 4;
+        const workspace = await mountDocumentWorkspace({
+            pendingDocumentPath: path,
+            openSurfaceDocument: path,
+            shown,
+        });
+        workspace.documentContext.file.pdfSrc.value = {
+            kind: 'path',
+            path,
+            size: 400,
+        };
+        await workspace.presentPendingOpen();
+        workspace.expose.handleGoToPage(2);
+        await nextTick();
+        expect(readToolbarNavigationTicket()?.request.target).toEqual({
+            kind: 'page',
+            page: 2,
+        });
+
+        const dispatchKey = (key: string) => {
+            const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+            document.body.dispatchEvent(event);
+            return event;
+        };
+
+        const openScanCleanup = cast<() => void>(readReaderToolbar().listeners['open-scan-cleanup']);
+        openScanCleanup();
+        await vi.waitFor(() => expect(document.querySelector('.scan-cleanup-done-stub')).not.toBeNull());
+
+        const leakedEnd = dispatchKey('End');
+        await nextTick();
+        expect(readToolbarNavigationTicket()?.request.target).toEqual({
+            kind: 'page',
+            page: 2,
+        });
+        expect(leakedEnd.defaultPrevented).toBe(false);
+
+        // Closing Scan Cleanup returns to the reader, where End navigates again.
+        cast<HTMLButtonElement>(document.querySelector('.scan-cleanup-done-stub')).click();
+        await nextTick();
+        expect(document.querySelector('.scan-cleanup-workspace-stub')).toBeNull();
+
+        const readerEnd = dispatchKey('End');
+        await nextTick();
+        expect(readerEnd.defaultPrevented).toBe(true);
+        expect(readToolbarNavigationTicket()?.request.target).toEqual({
+            kind: 'page',
+            page: 4,
+        });
+
+        // Existing inactive-tab and tab-transfer shortcut gates stay intact in reader mode.
+        shown.value = false;
+        await nextTick();
+        const inactiveHome = dispatchKey('Home');
+        await nextTick();
+        expect(inactiveHome.defaultPrevented).toBe(false);
+        expect(readToolbarNavigationTicket()?.request.target).toEqual({
+            kind: 'page',
+            page: 4,
+        });
+
+        shown.value = true;
+        await nextTick();
+        let releaseMove!: () => void;
+        const moveGate = new Promise<void>((resolve) => {
+            releaseMove = resolve;
+        });
+        const move = workspace.documentSession.operationLease.runExclusive('tab-transfer', () => moveGate);
+        try {
+            await vi.waitFor(() => expect(workspace.documentContext.isMoving.value).toBe(true));
+            const movingHome = dispatchKey('Home');
+            await nextTick();
+            expect(movingHome.defaultPrevented).toBe(false);
+            expect(readToolbarNavigationTicket()?.request.target).toEqual({
+                kind: 'page',
+                page: 4,
+            });
+        } finally {
+            releaseMove();
+            await move;
+        }
+
+        const settledHome = dispatchKey('Home');
+        await nextTick();
+        expect(settledHome.defaultPrevented).toBe(true);
+        expect(readToolbarNavigationTicket()?.request.target).toEqual({
+            kind: 'page',
+            page: 1,
+        });
     });
 });

@@ -14,8 +14,8 @@
             :class="{ 'is-entering': pixelSwap.entering }"
             :src="pixelSwap.currentUrl"
             :alt="alt"
-            @transitionend="emit('complete', pixelSwap.currentUrl)"
-            @transitioncancel="emit('complete', pixelSwap.currentUrl)"
+            @transitionend="handleCurrentTransitionEnd"
+            @transitioncancel="handleCurrentTransitionEnd"
         />
         <img
             v-if="pixelSwap.incomingUrl"
@@ -23,7 +23,7 @@
             class="preview-pixel is-incoming"
             :src="pixelSwap.incomingUrl"
             alt=""
-            @load="emit('load', pixelSwap.incomingUrl)"
+            @load="handleIncomingLoad"
         />
         <span
             v-for="(style, index) in cropOverlayStyles"
@@ -48,4 +48,23 @@ const emit = defineEmits<{
     complete: [url: string];
     load: [url: string];
 }>();
+
+function readImageEventUrl(event: Event): string {
+    const target = event.currentTarget;
+    return target instanceof HTMLImageElement ? (target.getAttribute('src') ?? '') : '';
+}
+
+function handleCurrentTransitionEnd(event: Event) {
+    const url = readImageEventUrl(event);
+    if (url) {
+        emit('complete', url);
+    }
+}
+
+function handleIncomingLoad(event: Event) {
+    const url = readImageEventUrl(event);
+    if (url) {
+        emit('load', url);
+    }
+}
 </script>

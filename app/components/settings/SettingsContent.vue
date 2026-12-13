@@ -26,7 +26,7 @@
         :aria-busy="!isLoaded"
         :inert="!isLoaded ? true : undefined"
     >
-        <section class="settings-card">
+        <section class="app-inspector-section settings-band">
             <SettingsGeneralPanel
                 :settings="settings"
                 :locale-items="localeItems"
@@ -39,7 +39,7 @@
             />
         </section>
 
-        <section class="settings-card">
+        <section class="app-inspector-section settings-band">
             <SettingsViewerDefaultsPanel
                 :settings="settings"
                 :zoom-preset-items="zoomPresetItems"
@@ -57,14 +57,14 @@
             />
         </section>
 
-        <section class="settings-card">
+        <section class="app-inspector-section settings-band">
             <SettingsPerformancePanel
                 :settings="settings"
                 @update:performance-mode="applyPerformanceMode"
             />
         </section>
 
-        <section class="settings-card">
+        <section class="app-inspector-section settings-band">
             <SettingsPrivacyPanel
                 :settings="settings"
                 :show-usage-count="isDesktopRuntime"
@@ -73,7 +73,7 @@
             />
         </section>
 
-        <section class="settings-card">
+        <section class="app-inspector-section settings-band">
             <SettingsShortcutsPanel
                 :open="openDisclosures.includes('keyboardShortcuts')"
                 :description="shortcutsDescription"
@@ -84,7 +84,7 @@
 
         <section
             v-if="isUpdateSupported"
-            class="settings-card"
+            class="app-inspector-section settings-band"
         >
             <SettingsUpdatesPanel
                 :is-check-in-progress="isCheckInProgress"
@@ -100,7 +100,7 @@
              provider/status expansion cannot shift Shortcuts or Updates controls. -->
         <section
             v-if="isDesktopRuntime"
-            class="settings-card settings-card--span"
+            class="app-inspector-section settings-band"
         >
             <SettingsAgentPanel
                 :assistant-panel-enabled="settings.assistantPanelEnabled"
@@ -113,22 +113,24 @@
             />
         </section>
 
-        <section class="settings-card settings-card--span settings-about-card">
-            <div class="settings-about-copy">
-                <h2 class="settings-about-title">{{ t('settings.aboutTitle') }}</h2>
-                <p class="settings-about-version">{{ t('about.version', { version: appVersion }) }}</p>
-                <p class="settings-about-description">{{ t('settings.aboutDescription') }}</p>
+        <section class="app-inspector-section settings-band">
+            <div class="settings-section settings-about">
+                <div class="settings-about-copy">
+                    <h2 class="settings-section-title app-inspector-title">{{ t('settings.aboutTitle') }}</h2>
+                    <p class="settings-about-version">{{ t('about.version', { version: appVersion }) }}</p>
+                    <p class="settings-field-hint app-inspector-note">{{ t('settings.aboutDescription') }}</p>
+                </div>
+                <NuxtLink
+                    class="settings-about-link"
+                    to="/about"
+                >
+                    <span>{{ t('settings.openAbout') }}</span>
+                    <UIcon
+                        name="i-ph-arrow-right"
+                        aria-hidden="true"
+                    />
+                </NuxtLink>
             </div>
-            <NuxtLink
-                class="settings-about-link"
-                to="/about"
-            >
-                <span>{{ t('settings.openAbout') }}</span>
-                <UIcon
-                    name="i-ph-arrow-right"
-                    aria-hidden="true"
-                />
-            </NuxtLink>
         </section>
     </div>
 </template>
@@ -361,6 +363,7 @@ const tabMemoryPolicyItems = computed(() =>
 const shortcutHelpItems = useShortcutHelpItems();
 const shortcutItems = computed(() =>
     shortcutHelpItems.value.map((item) => ({
+        id: item.labelKey,
         label: t(item.labelKey),
         keys: item.keys,
     })),
@@ -665,7 +668,7 @@ onBeforeUnmount(() => {
 });
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 .settings-state {
     display: flex;
     flex-direction: column;
@@ -687,33 +690,22 @@ onBeforeUnmount(() => {
 }
 
 .settings-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--app-space-12xl);
-    align-items: start;
-}
-
-.settings-card {
     display: flex;
     flex-direction: column;
-    gap: var(--app-space-10xl);
-    min-width: 0;
-    padding: clamp(var(--app-space-10xl), 3cqi, var(--app-space-15xl));
-    border: 1px solid var(--app-start-card-border);
-    border-radius: var(--app-radius-surface);
-    background: var(--app-start-card-bg);
+    min-inline-size: 0;
+    container-type: inline-size;
 }
 
-.settings-card :deep([aria-haspopup='listbox']) {
-    max-width: 100%;
+.settings-band {
+    min-inline-size: 0;
 }
 
-.settings-card--span {
-    grid-column: 1 / -1;
+.settings-band :deep([aria-haspopup='listbox']) {
+    max-inline-size: 100%;
 }
 
-.settings-about-card {
-    gap: var(--app-space-3xl);
+.settings-about {
+    gap: var(--app-space-6xl);
 }
 
 .settings-about-copy {
@@ -721,52 +713,48 @@ onBeforeUnmount(() => {
     gap: var(--app-space-sm);
 }
 
-.settings-about-title,
-.settings-about-version,
-.settings-about-description {
-    margin: 0;
-}
-
 .settings-about-version {
+    margin: 0;
+    color: var(--ui-text);
+    font-size: var(--app-text-size-body-sm);
     font-variant-numeric: tabular-nums;
-    font-weight: 600;
-}
-
-.settings-about-title {
-    font-size: var(--app-text-size-title-sm);
-}
-
-.settings-about-description {
-    color: var(--ui-text-muted);
-    line-height: 1.6;
+    font-weight: var(--app-font-weight-medium);
 }
 
 .settings-about-link {
     display: inline-flex;
     align-items: center;
     align-self: flex-start;
-    gap: var(--app-space-sm);
-    min-height: var(--app-control-height-md);
-    padding: var(--app-space-sm) var(--app-space-lg);
-    border: 1px solid var(--ui-primary);
-    border-radius: var(--app-radius-xs);
-    color: var(--ui-primary);
-    font-weight: 650;
+    gap: var(--app-space-lg);
+    min-block-size: var(--app-control-height-sm);
+    padding: var(--app-space-xs) var(--app-space-9xl);
+    border: var(--app-hairline-height) solid var(--ui-border);
+    border-radius: var(--app-control-radius);
+    background: var(--ui-bg);
+    color: var(--ui-text);
+    font-size: var(--app-text-size-body-sm);
+    font-weight: var(--app-font-weight-medium);
     text-decoration: none;
+    transition:
+        background-color var(--app-transition-fast),
+        border-color var(--app-transition-fast);
 }
 
 .settings-about-link:hover {
-    background: color-mix(in oklab, var(--ui-bg) 90%, var(--ui-primary) 10%);
+    border-color: var(--app-control-active-hover-border);
+    background: var(--app-toolbar-control-hover-bg);
 }
 
 .settings-about-link:focus-visible {
     outline: 2px solid var(--ui-primary);
-    outline-offset: 3px;
+    outline-offset: 2px;
+
+    @include app.focus-ring-forced-colors(2px);
 }
 
-@container (max-width: 720px) {
-    .settings-grid {
-        grid-template-columns: minmax(0, 1fr);
+@media (pointer: coarse) {
+    .settings-about-link {
+        min-block-size: var(--app-control-height-md);
     }
 }
 </style>

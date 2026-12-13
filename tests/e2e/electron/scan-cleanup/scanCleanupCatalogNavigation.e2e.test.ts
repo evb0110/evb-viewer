@@ -44,13 +44,13 @@ describe('compact cleanup catalog navigation', () => {
             await Promise.all(
                 layouts.map(async (element) => ({
                     element,
-                    matches: await element.evaluate((el) => ['Force single pages', 'Single page'].includes(el.textContent?.trim() ?? '')),
+                    matches: await element.evaluate((el) => ['Keep each scan whole', 'Single page'].includes(el.textContent?.trim() ?? '')),
                 })),
             )
         ).find((candidate) => candidate.matches)?.element;
         expect(single).toBeTruthy();
         await clickAsUser(page, single!);
-        for (const labelText of ['Crop each output page to its content', 'Skip blank pages', 'Match page size with other pages']) {
+        for (const labelText of ['Crop each page to its content', 'Skip blank pages', 'Match page sizes']) {
             const labels = await page.$$('label');
             const label = (
                 await Promise.all(
@@ -75,7 +75,7 @@ describe('compact cleanup catalog navigation', () => {
         await clickAsUser(page, '[data-document-output]');
         await clickFoundAsUser(
             page,
-            () => [...document.querySelectorAll('[role=option]')].find((el) => el.textContent?.trim() === 'Auto — recommended per page'),
+            () => [...document.querySelectorAll('[role=option]')].find((el) => el.textContent?.trim() === 'Auto per page'),
             undefined,
             { description: 'Auto output' },
         );

@@ -132,7 +132,7 @@ export function queuePreviewImageSwap(
 }
 
 export function loadPreviewImageSwap(state: IScanCleanupPreviewImageSwap, url: string) {
-    if (state.incomingUrl !== url) {
+    if (!url || state.incomingUrl !== url) {
         return state;
     }
     return {
@@ -354,19 +354,22 @@ export const useScanCleanupPreviewFrameOwner = <TPresentation = undefined>(
     }
 
     function loadRawPixelSwap(url: string) {
-        rawPixelSwap.value = loadPreviewImageSwap(rawPixelSwap.value, url);
-        rawPixelSwapCompletion.stop();
-        if (rawPixelSwap.value.entering && rawPixelSwap.value.currentUrl === url) {
-            rawPixelSwapCompletion.start(url);
+        const next = loadPreviewImageSwap(rawPixelSwap.value, url);
+        if (next === rawPixelSwap.value) {
+            return;
         }
+        rawPixelSwap.value = next;
+        rawPixelSwapCompletion.stop();
+        rawPixelSwapCompletion.start(url);
     }
 
     function completeRawPixelSwap(url: string) {
-        // Only the transition it scheduled may clear the fallback timer.
-        if (rawPixelSwap.value.entering && rawPixelSwap.value.currentUrl === url) {
-            rawPixelSwapCompletion.stop();
+        const next = completePreviewImageSwap(rawPixelSwap.value, url, revokeBlobUrl);
+        if (next === rawPixelSwap.value) {
+            return;
         }
-        rawPixelSwap.value = completePreviewImageSwap(rawPixelSwap.value, url, revokeBlobUrl);
+        rawPixelSwapCompletion.stop();
+        rawPixelSwap.value = next;
     }
 
     function revokeHalfUrls(urls: Partial<Record<TScanCleanupOutputHalf, string>>) {

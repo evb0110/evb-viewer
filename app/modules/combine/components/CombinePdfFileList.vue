@@ -107,7 +107,7 @@ const emit = defineEmits<{
 }>();
 
 const { t, locale } = useTypedI18n();
-const DEFAULT_ROW_STRIDE_PX = 60;
+const DEFAULT_ROW_STRIDE_PX = 52;
 const rowStridePx = ref(DEFAULT_ROW_STRIDE_PX);
 const fileList = computed(() => files);
 
@@ -145,8 +145,13 @@ function measureRowStride() {
         return;
     }
 
+    const rowHeight = row.getBoundingClientRect().height;
+    if (rowHeight <= 0) {
+        return;
+    }
+
     const marginBottom = Number.parseFloat(getComputedStyle(row).marginBottom) || 0;
-    const nextStride = Math.max(1, Math.round(row.getBoundingClientRect().height + marginBottom));
+    const nextStride = Math.max(1, Math.round(rowHeight + marginBottom));
     if (nextStride !== rowStridePx.value) {
         rowStridePx.value = nextStride;
     }
@@ -203,21 +208,40 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
     max-height: var(--start-page-scroll-list-max-height, none);
     margin: 0;
     padding: 0;
+    border-top: 1px solid var(--app-start-row-divider);
     overflow: auto;
+    overscroll-behavior: contain;
     list-style: none;
 }
 
+/* Inset shadow draws the hairline divider without changing row height, so
+   every row measures the same stride whether or not it is :last-child. */
 .combine-file-row {
     display: grid;
     grid-template-columns: var(--app-combine-file-row-columns);
     align-items: center;
     gap: var(--app-combine-file-row-gap);
     min-height: var(--app-combine-file-row-min-height);
-    margin-bottom: var(--app-combine-file-list-gap);
-    padding: var(--app-combine-file-row-padding);
-    border: 1px solid var(--ui-border);
-    border-radius: var(--app-radius-xl);
-    background: var(--ui-bg);
+    padding-block: var(--app-space-2xl);
+    padding-inline: var(--app-space-13xl) var(--app-space-8xl);
+    border: 0;
+    background: transparent;
+    box-shadow: inset 0 -1px var(--app-start-row-divider);
+    transition: background-color $ease-fast;
+}
+
+.combine-file-row:last-child {
+    box-shadow: none;
+}
+
+@media (hover: hover) {
+    .combine-file-row:hover:not(.is-row-dragging) {
+        background: var(--app-start-row-hover-bg);
+    }
+}
+
+.combine-file-row:focus-within:not(.is-row-dragging) {
+    background: var(--app-start-row-hover-bg);
 }
 
 .combine-drag-handle {
@@ -246,13 +270,18 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
 .combine-file-row.is-row-dragging {
     position: relative;
     z-index: var(--app-z-local-raised);
-    border-color: var(--ui-primary);
+    border-radius: var(--app-control-radius);
     background: var(--ui-bg-elevated);
-    box-shadow: var(--shadow-popup);
+    box-shadow:
+        inset 0 0 0 var(--app-hairline-height) var(--ui-primary),
+        var(--shadow-popup);
+
+    @include app.focus-ring-forced-colors;
 }
 
 .combine-file-index {
     color: var(--ui-text-dimmed);
+    font-size: var(--app-text-size-meta);
     font-variant-numeric: tabular-nums;
     text-align: center;
 }
@@ -280,6 +309,8 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
 .combine-file-copy span {
     color: var(--ui-text-muted);
     font-size: var(--app-text-size-meta);
+    font-variant-numeric: tabular-nums;
+    line-height: var(--app-line-height-text);
 }
 
 .combine-row-actions {
@@ -288,9 +319,14 @@ function startReorder(event: PointerEvent, visibleIndex: number) {
     gap: var(--app-space-2xs);
 }
 
+.combine-row-actions :deep(button:focus-visible) {
+    @include app.focus-ring-inset;
+}
+
 @container (max-width: 520px) {
     .combine-file-row {
         grid-template-columns: var(--app-combine-small-row-columns);
+        padding-inline: var(--app-space-9xl) var(--app-space-5xl);
     }
 
     .combine-row-actions {

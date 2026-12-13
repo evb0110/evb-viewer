@@ -13,6 +13,7 @@ import {
     type ITextBoxEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import AppSlider from '@app/components/AppSlider.vue';
 import PdfAnnotationsPanel from '@app/modules/pdf-viewer/components/PdfAnnotationsPanel.vue';
 
 vi.mock('@app/composables/useSettings', () => ({ useSettings: () => ({ settings: { authorName: null } }) }));
@@ -112,6 +113,7 @@ function mountPanel() {
         }),
     );
     app.component('AppTooltip', TooltipStub);
+    app.component('AppSlider', AppSlider);
     app.component('UButton', ButtonStub);
     app.component('UCheckbox', InputStub);
     app.component('USlider', InputStub);

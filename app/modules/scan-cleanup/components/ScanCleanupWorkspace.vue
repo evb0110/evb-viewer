@@ -69,6 +69,7 @@
                         :can-run-selection="canRunSelection"
                         :changed-settings="changedSettings"
                         :content-boxes="scopeContentBoxes"
+                        :disabled="isRunning"
                         :has-document-overrides="hasDocumentOverrides"
                         :has-page-overrides="hasPageTabOverrides"
                         :layout="scopeLayout"
@@ -1224,8 +1225,14 @@ whenever(isRunning, () => {
     grid-area: preview;
 }
 
-.scan-cleanup-options-rail:disabled {
-    opacity: var(--app-opacity-disabled);
+/* Keep running-state setting values legible instead of dimming the whole rail. */
+.scan-cleanup-options-rail:disabled :deep(button[role='combobox']:disabled),
+.scan-cleanup-options-rail:disabled :deep(input[data-slot='base']:disabled),
+.scan-cleanup-options-rail:disabled :deep(.scan-cleanup-placement-trigger:disabled) {
+    opacity: 1;
+    background: var(--ui-bg-muted);
+    color: var(--ui-text-toned);
+    cursor: not-allowed;
 }
 
 .scan-cleanup-preview-hero {

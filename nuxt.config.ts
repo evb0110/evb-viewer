@@ -282,7 +282,25 @@ export default defineNuxtConfig({
         },
     },
 
-    modules: ['@nuxt/ui', '@nuxt/icon', '@nuxtjs/i18n'],
+    modules: [
+        '@nuxt/ui',
+        '@nuxt/icon',
+        '@nuxtjs/i18n',
+        // Register the shared control gallery only in Nuxt dev mode so production
+        // routes and client/server bundles never import `app/dev/ControlGallery.vue`.
+        (_options, nuxt) => {
+            if (!nuxt.options.dev) {
+                return;
+            }
+            nuxt.hook('pages:extend', (pages) => {
+                pages.push({
+                    name: 'dev-controls',
+                    path: '/_dev/controls',
+                    file: fileURLToPath(new URL('./app/dev/ControlGallery.vue', import.meta.url)),
+                });
+            });
+        },
+    ],
 
     // Every font this app renders is bundled and declared with an explicit
     // @font-face in app/assets/css. @nuxt/ui pulls in @nuxt/fonts, whose

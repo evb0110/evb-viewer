@@ -3195,4 +3195,213 @@ describe('PdfViewportSession layout placement receipt', () => {
             await fixture.dispose();
         }
     });
+
+    it('keeps mounted canvases and scroll visible through preserved save adoption while marking replaced-document pixels stale until repainted', async () => {
+        const geometry = installGeometryObservers();
+        const rev1 = requireDocumentRevisionToken('rev-1');
+        const rev2 = requireDocumentRevisionToken('rev-2');
+        const documentRevisionToken = ref<TDocumentRevisionToken | null>(rev1);
+        let activeDocTag: 'doc-1' | 'doc-2' = 'doc-1';
+        const renderedByDoc: Array<{ doc: 'doc-1' | 'doc-2'; page: number }> = [];
+        const holdDoc2Render = Promise.withResolvers<void>();
+        const makePage = (pageNumber: number, docTag: 'doc-1' | 'doc-2') =>
+            cast<IPdfPage>({
+                pageNumber,
+                rotate: 0,
+                getAnnotations: async () => [],
+                getViewport: ({ scale }: { scale: number }) => ({
+                    width: 400 * scale,
+                    height: 600 * scale,
+                    userUnit: 1,
+                    rawDims: { pageWidth: 400, pageHeight: 600 },
+                }),
+                render: () => {
+                    renderedByDoc.push({ doc: docTag, page: pageNumber });
+                    if (docTag === 'doc-2') {
+                        return { promise: holdDoc2Render.promise, cancel() {} };
+                    }
+                    return { promise: Promise.resolve(), cancel() {} };
+                },
+            });
+        const budget = createWorkspaceSurfaceBudgetController(256 * 1024 * 1024);
+        const scheduler1 = createPdfPageRasterScheduler({
+            documentFence: { loadToken: 1, documentVersion: 1, documentRevision: rev1 },
+            leasePage: async (pageNumber) => ({ page: makePage(pageNumber, 'doc-1'), release() {} }),
+            surfaceBudget: budget,
+        });
+        const scheduler2 = createPdfPageRasterScheduler({
+            documentFence: { loadToken: 2, documentVersion: 2, documentRevision: rev2 },
+            leasePage: async (pageNumber) => ({ page: makePage(pageNumber, 'doc-2'), release() {} }),
+            surfaceBudget: budget,
+        });
+        const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
+            () =>
+                ({
+                    isContextLost: () => false,
+                }) as unknown as CanvasRenderingContext2D,
+        );
+        const surface = createDocumentOpenSurfaceSession();
+        const authority = createChassisAuthority(surface);
+        const openGeneration = surface.begin({ documentId: '/tmp/save.pdf', documentRevision: rev1 }, null, 1);
+        surface.metadataReady(2);
+        surface.commitGeometry(openGeneration, { width: 400, height: 600, margin: 16 });
+        const initialFence = surface.createRenderFence({
+            generation: openGeneration,
+            documentRevision: rev1,
+            renderVersion: 1,
+            requestId: 1,
+            pageNumber: 1,
+        })!;
+        surface.commitCanvas(initialFence);
+        surface.commitViewport({
+            generation: openGeneration,
+            documentRevision: rev1,
+            viewportIntentId: initialFence.viewportIntentId,
+            documentGeometryRevision: 1,
+            interactionEpoch: 0,
+            pageNumber: 1,
+            left: 0,
+            top: 280,
+        });
+        expect(surface.markReady(initialFence)).toBe(true);
+
+        const fixture = createViewportFixture({
+            pageCount: 2,
+            pageMetrics: [
+                { width: 400, height: 600 },
+                { width: 400, height: 600 },
+            ],
+            bufferPages: 1,
+            documentRevisionToken,
+            chassisAuthority: authority,
+            rasterScheduler: scheduler1,
+            viewportWritePort: authority.viewportWritePort,
+            zoomMode: 'custom',
+            zoom: ref(1),
+        });
+        document.body.append(fixture.container);
+        try {
+            defineDimension(fixture.container, 'clientWidth', 800);
+            defineDimension(fixture.container, 'clientHeight', 500);
+            const mountPage = (pageNumber: number, top: number) => {
+                const pageBox = appendPageBox(fixture.container, pageNumber, { height: 600, top, width: 400 });
+                const pageCanvas = document.createElement('div');
+                pageCanvas.className = 'page_canvas';
+                const canvasHost = document.createElement('div');
+                canvasHost.className = 'page_canvas__render-layer';
+                pageCanvas.append(canvasHost);
+                pageBox.append(pageCanvas);
+                fixture.viewport.markPageMounted(requirePageNumber(pageNumber));
+                return canvasHost;
+            };
+            fixture.documentSession.ensurePageMetricsInRange.mockResolvedValue(false);
+            const canvasHost1 = mountPage(1, 0);
+            const canvasHost2 = mountPage(2, 620);
+
+            await expect.poll(() => fixture.rendering!.isPageVisualReady(requirePageNumber(1)), { timeout: 2_000 }).toBe(true);
+            await expect.poll(() => fixture.rendering!.isPagePainted(requirePageNumber(2)), { timeout: 2_000 }).toBe(true);
+            const firstCanvas1 = canvasHost1.querySelector<HTMLCanvasElement>('canvas')!;
+            const firstCanvas2 = canvasHost2.querySelector<HTMLCanvasElement>('canvas')!;
+            expect(firstCanvas1).toBeTruthy();
+            expect(firstCanvas2).toBeTruthy();
+
+            // Simulate user scroll to y=280 on page 1 before Save commits.
+            fixture.container.scrollTop = 280;
+            fixture.viewport.handleTrustedScroll(new Event('scroll'));
+
+            const preservedPlan = {
+                isReload: true,
+                isSelectiveReload: false,
+                pagesToInvalidate: null,
+                preserveVisibleContent: true,
+                preservePageStructure: true,
+                preservePageMetrics: true,
+            };
+            const fence2 = {
+                loadToken: 2,
+                documentVersion: 2,
+                documentRevision: rev2,
+                openSurfaceGeneration: openGeneration,
+            };
+            expect(surface.prepareRevisionSwap({ documentId: '/tmp/save.pdf', documentRevision: rev2 }, 1, [])).toBe(true);
+            documentRevisionToken.value = rev2;
+            fixture.documentSession.openSurfaceRevision = rev2;
+            fixture.documentSession.activeLoadPlan = preservedPlan;
+
+            // 1) Invalidation + loading keep mounted canvases and scroll intact.
+            await fixture.documentSession.emit({
+                phase: 'invalidated',
+                fence: fence2,
+                plan: preservedPlan,
+                reason: 'source-replaced',
+                isSameDocumentRewrite: true,
+                isCurrent: () => true,
+            });
+            expect(fixture.rendering!.isPagePainted(requirePageNumber(1))).toBe(true);
+            expect(canvasHost1.contains(firstCanvas1)).toBe(true);
+            expect(fixture.container.scrollTop).toBe(280);
+
+            await fixture.documentSession.emit({
+                phase: 'loading',
+                fence: fence2,
+                plan: preservedPlan,
+                reason: 'reload',
+                isSameDocumentRewrite: false,
+                isCurrent: () => true,
+            });
+            expect(fixture.rendering!.isPagePainted(requirePageNumber(1))).toBe(true);
+            expect(canvasHost1.contains(firstCanvas1)).toBe(true);
+            expect(fixture.container.scrollTop).toBe(280);
+            expect(authority.livePagePaintMode.value).toBe('visible');
+
+            // 2) Replacement reader opens: old canvases remain visibly painted, but MUST be
+            //    marked stale (not blanket current) so stale pixels cannot survive content edits.
+            fixture.documentSession.pdfDocument.value = null;
+            await nextTick();
+            activeDocTag = 'doc-2';
+            fixture.documentSession.rasterScheduler = scheduler2;
+            fixture.documentSession.pdfDocument.value = cast<IPdfDocument>({ numPages: 2, tag: activeDocTag });
+            await nextTick();
+
+            expect(fixture.rendering!.isPagePainted(requirePageNumber(1))).toBe(true);
+            expect(fixture.rendering!.isPagePainted(requirePageNumber(2))).toBe(true);
+            expect(fixture.rendering!.isPageVisualReady(requirePageNumber(1))).toBe(false);
+            expect(fixture.rendering!.isPageVisualReady(requirePageNumber(2))).toBe(false);
+            expect(canvasHost1.contains(firstCanvas1)).toBe(true);
+            expect(canvasHost2.contains(firstCanvas2)).toBe(true);
+
+            // 3) Ready transition schedules replacement renders from doc-2 and swaps canvases atomically.
+            const readyDone = fixture.documentSession.emit({
+                phase: 'ready',
+                fence: fence2,
+                plan: preservedPlan,
+                reason: 'reload',
+                isSameDocumentRewrite: false,
+                isCurrent: () => true,
+            });
+            await expect
+                .poll(() => renderedByDoc.some((entry) => entry.doc === 'doc-2' && entry.page === 1), { timeout: 2_000 })
+                .toBe(true);
+            // Still visible while doc-2 paints offscreen.
+            expect(fixture.rendering!.isPagePainted(requirePageNumber(1))).toBe(true);
+            expect(canvasHost1.contains(firstCanvas1)).toBe(true);
+
+            holdDoc2Render.resolve();
+            await readyDone;
+            await expect.poll(() => fixture.rendering!.isPageVisualReady(requirePageNumber(1)), { timeout: 2_000 }).toBe(true);
+            const swappedCanvas1 = canvasHost1.querySelector<HTMLCanvasElement>('canvas');
+            expect(swappedCanvas1).not.toBeNull();
+            expect(swappedCanvas1).not.toBe(firstCanvas1);
+            expect(fixture.container.scrollTop).toBe(280);
+            expect(surface.completeRevisionSwap(openGeneration, rev2)).toBe(true);
+        } finally {
+            holdDoc2Render.resolve();
+            await fixture.dispose();
+            await scheduler1.dispose();
+            await scheduler2.dispose();
+            fixture.container.remove();
+            context.mockRestore();
+            geometry.restore();
+        }
+    });
 });

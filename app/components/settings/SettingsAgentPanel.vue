@@ -1,12 +1,12 @@
 <template>
-    <fieldset class="settings-section flex flex-col gap-2.5">
-        <legend class="settings-section-title">{{ t('settings.assistantPanel') }}</legend>
+    <fieldset class="settings-section settings-section--wide">
+        <legend class="settings-section-title app-inspector-title">{{ t('settings.assistantPanel') }}</legend>
         <div class="settings-agent-card settings-agent-card-row">
             <div class="settings-agent-main">
-                <strong>{{
+                <strong class="settings-agent-heading">{{
                     t(assistantPanelEnabled ? 'settings.assistantPanelStatusEnabled' : 'settings.assistantPanelStatusDisabled')
                 }}</strong>
-                <p class="settings-field-hint">{{ t('settings.assistantPanelDescription') }}</p>
+                <p class="settings-field-hint app-inspector-note">{{ t('settings.assistantPanelDescription') }}</p>
             </div>
             <USwitch
                 :model-value="assistantPanelEnabled"
@@ -179,84 +179,86 @@
         </template>
     </UModal>
 
-    <fieldset class="settings-section flex flex-col gap-2.5">
-        <legend class="settings-section-title">{{ t('settings.agentMcp') }}</legend>
+    <div class="settings-agent-mcp-section">
+        <fieldset class="settings-section settings-section--wide">
+            <legend class="settings-section-title app-inspector-title">{{ t('settings.agentMcp') }}</legend>
 
-        <div class="settings-agent-card">
-            <div class="settings-agent-main">
-                <div class="settings-agent-status">
-                    <UIcon
-                        :name="statusIcon"
-                        class="settings-agent-status-icon"
-                        :class="statusClass"
-                    />
-                    <span class="settings-agent-status-label">{{ statusLabel }}</span>
+            <div class="settings-agent-card">
+                <div class="settings-agent-main">
+                    <div class="settings-agent-status">
+                        <UIcon
+                            :name="statusIcon"
+                            class="settings-agent-status-icon"
+                            :class="statusClass"
+                        />
+                        <span class="settings-agent-status-label">{{ statusLabel }}</span>
+                    </div>
+                    <p class="settings-field-hint app-inspector-note">{{ statusHint }}</p>
                 </div>
-                <p class="settings-field-hint">{{ statusHint }}</p>
+
+                <div class="settings-agent-actions">
+                    <UButton
+                        :label="primaryActionLabel"
+                        :icon="primaryActionIcon"
+                        color="neutral"
+                        :variant="status?.enabled && !needsRepair ? 'soft' : 'solid'"
+                        :loading="isBusy"
+                        :disabled="isBusy || !status"
+                        @click="emit('setEnabled', primaryActionEnabled)"
+                    />
+                    <UButton
+                        :label="t('settings.agentMcpSetupGuide')"
+                        icon="i-ph-info"
+                        color="neutral"
+                        variant="outline"
+                        :disabled="!status"
+                        @click="setupGuideOpen = true"
+                    />
+                    <UButton
+                        :aria-label="t('settings.agentMcpRefresh')"
+                        icon="i-ph-arrows-clockwise"
+                        color="neutral"
+                        variant="ghost"
+                        :loading="isBusy"
+                        :disabled="isBusy"
+                        @click="emit('refresh')"
+                    />
+                </div>
             </div>
 
-            <div class="settings-agent-actions">
+            <dl
+                v-if="status"
+                class="settings-agent-details"
+            >
+                <div>
+                    <dt>{{ t('settings.agentMcpServerName') }}</dt>
+                    <dd>{{ status.serverName }}</dd>
+                </div>
+                <div>
+                    <dt>{{ t('settings.agentMcpUrl') }}</dt>
+                    <dd>{{ status.serverUrl || t('settings.agentMcpUnavailable') }}</dd>
+                </div>
+                <div>
+                    <dt>{{ t('settings.agentMcpCodex') }}</dt>
+                    <dd>{{ codexLocationLabel }}</dd>
+                </div>
+            </dl>
+
+            <div
+                v-if="showInstallCodex"
+                class="settings-agent-install"
+            >
+                <p class="settings-field-hint app-inspector-note">{{ t('settings.agentMcpInstallHint') }}</p>
                 <UButton
-                    :label="primaryActionLabel"
-                    :icon="primaryActionIcon"
-                    color="neutral"
-                    :variant="status?.enabled && !needsRepair ? 'soft' : 'solid'"
-                    :loading="isBusy"
-                    :disabled="isBusy || !status"
-                    @click="emit('setEnabled', primaryActionEnabled)"
-                />
-                <UButton
-                    :label="t('settings.agentMcpSetupGuide')"
-                    icon="i-ph-info"
+                    :label="t('settings.agentMcpInstallCodex')"
+                    icon="i-ph-arrow-square-out"
                     color="neutral"
                     variant="outline"
-                    :disabled="!status"
-                    @click="setupGuideOpen = true"
-                />
-                <UButton
-                    :aria-label="t('settings.agentMcpRefresh')"
-                    icon="i-ph-arrows-clockwise"
-                    color="neutral"
-                    variant="ghost"
-                    :loading="isBusy"
-                    :disabled="isBusy"
-                    @click="emit('refresh')"
+                    @click="emit('openInstall')"
                 />
             </div>
-        </div>
-
-        <dl
-            v-if="status"
-            class="settings-agent-details"
-        >
-            <div>
-                <dt>{{ t('settings.agentMcpServerName') }}</dt>
-                <dd>{{ status.serverName }}</dd>
-            </div>
-            <div>
-                <dt>{{ t('settings.agentMcpUrl') }}</dt>
-                <dd>{{ status.serverUrl || t('settings.agentMcpUnavailable') }}</dd>
-            </div>
-            <div>
-                <dt>{{ t('settings.agentMcpCodex') }}</dt>
-                <dd>{{ codexLocationLabel }}</dd>
-            </div>
-        </dl>
-
-        <div
-            v-if="showInstallCodex"
-            class="settings-agent-install"
-        >
-            <p class="settings-field-hint">{{ t('settings.agentMcpInstallHint') }}</p>
-            <UButton
-                :label="t('settings.agentMcpInstallCodex')"
-                icon="i-ph-arrow-square-out"
-                color="neutral"
-                variant="outline"
-                @click="emit('openInstall')"
-            />
-        </div>
-    </fieldset>
+        </fieldset>
+    </div>
 
     <UModal
         v-model:open="setupGuideOpen"
@@ -1099,13 +1101,21 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 }
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
+.settings-agent-mcp-section {
+    min-inline-size: 0;
+    margin-block-start: var(--app-space-sm);
+    padding-block-start: var(--app-space-12xl);
+    border-block-start: var(--app-hairline-height) solid var(--ui-border);
+}
+
 .providers-header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: var(--app-space-6xl);
-    padding-top: var(--app-space-6xl);
+    padding-block-start: var(--app-space-3xl);
 }
 
 .providers-header-left {
@@ -1117,49 +1127,48 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 .providers-title {
     margin: 0;
     color: var(--ui-text);
-    font-size: var(--app-text-size-panel-title);
+    font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-semibold);
 }
 
 .providers-split-host {
     container-name: providers-split;
     container-type: inline-size;
-    min-width: 0;
+    min-inline-size: 0;
 }
 
 .providers-split {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    border: 1px solid var(--ui-border);
-    border-radius: var(--app-radius-2xl);
-    background: var(--ui-bg-elevated);
+    border-block: var(--app-hairline-height) solid var(--ui-border);
+    background: transparent;
     overflow: hidden;
 }
 
 .providers-rail {
     display: flex;
     flex-direction: column;
-    border-bottom: 1px solid var(--ui-border);
-    background: color-mix(in oklab, var(--ui-bg-muted) 35%, transparent);
-    min-width: 0;
+    border-block-end: var(--app-hairline-height) solid var(--ui-border);
+    background: transparent;
+    min-inline-size: 0;
 }
 
 .provider-rail-row {
     display: flex;
     align-items: center;
-    gap: var(--app-space-3xl);
-    min-height: var(--app-assistant-provider-rail-row-min-height);
-    padding: var(--app-space-6xl) var(--app-space-9xl);
-    border-bottom: 1px solid color-mix(in oklab, var(--ui-border) 55%, transparent);
+    gap: var(--app-space-sm);
+    min-block-size: var(--app-assistant-provider-rail-row-min-height);
+    padding-inline-end: var(--app-space-9xl);
+    border-block-end: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-border) 55%, transparent);
     transition: background-color var(--app-transition-fast);
 }
 
 .provider-rail-row:hover {
-    background: color-mix(in oklab, var(--ui-text) 4%, transparent);
+    background: var(--app-nav-bg-hover);
 }
 
 .provider-rail-row.is-selected {
-    background: color-mix(in oklab, var(--ui-text) 7%, transparent);
+    background: var(--app-nav-bg-active);
 }
 
 .provider-rail-row.is-disabled .provider-rail-main {
@@ -1172,16 +1181,21 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 
 .provider-rail-main {
     position: relative;
-    display: flex;
-    align-items: flex-start;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-content: center;
+    align-items: start;
+    align-self: stretch;
     gap: var(--app-space-6xl);
     flex: 1 1 auto;
-    min-width: 0;
+    min-inline-size: 0;
+    padding-block: var(--app-space-6xl);
+    padding-inline: var(--app-space-9xl) var(--app-space-sm);
 }
 
 .provider-rail-select {
     position: absolute;
-    inset: calc(var(--app-space-6xl) * -1) calc(var(--app-space-3xl) * -1);
+    inset: 0;
     cursor: pointer;
     border: 0;
     background: transparent;
@@ -1191,10 +1205,12 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     outline: 2px solid var(--ui-primary);
     outline-offset: -2px;
     border-radius: var(--app-radius-md);
+
+    @include app.focus-ring-forced-colors;
 }
 
 .provider-rail-icon {
-    margin-top: var(--app-space-3xs);
+    margin-block-start: var(--app-space-3xs);
     font-size: var(--app-text-size-title-sm);
     pointer-events: none;
 }
@@ -1203,8 +1219,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     display: flex;
     flex-direction: column;
     gap: var(--app-space-3xs);
-    flex: 1 1 auto;
-    min-width: 0;
+    min-inline-size: 0;
     pointer-events: none;
 }
 
@@ -1212,7 +1227,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     display: flex;
     align-items: baseline;
     gap: var(--app-space-3xl);
-    min-width: 0;
+    min-inline-size: 0;
 }
 
 .provider-rail-name {
@@ -1277,21 +1292,21 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     display: flex;
     align-items: center;
     gap: var(--app-space-6xl);
-    width: 100%;
+    inline-size: 100%;
     padding: var(--app-space-9xl);
     border: 0;
     background: transparent;
     color: var(--ui-text-muted);
     cursor: pointer;
     font-size: var(--app-text-size-body-sm);
-    text-align: left;
+    text-align: start;
     transition:
         background-color var(--app-transition-fast),
         color var(--app-transition-fast);
 }
 
 .providers-add-row:hover {
-    background: color-mix(in oklab, var(--ui-text) 4%, transparent);
+    background: var(--app-nav-bg-hover);
     color: var(--ui-text);
 }
 
@@ -1299,6 +1314,8 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     outline: 2px solid var(--ui-primary);
     outline-offset: -2px;
     border-radius: var(--app-radius-md);
+
+    @include app.focus-ring-forced-colors;
 }
 
 .providers-add-row:disabled {
@@ -1308,7 +1325,7 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 
 .providers-detail-pane {
     container-type: inline-size;
-    min-width: 0;
+    min-inline-size: 0;
 }
 
 .confirm-copy {
@@ -1327,29 +1344,38 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 .settings-agent-card {
     display: flex;
     align-items: flex-start;
+    justify-content: space-between;
     gap: var(--app-space-9xl);
-    padding: var(--app-space-9xl);
-    border: 1px solid var(--ui-border);
-    border-radius: var(--ui-radius);
-    background: var(--ui-bg-elevated);
+    max-inline-size: var(--app-content-width-lg);
 }
 
 .settings-agent-card-row {
     display: flex;
     align-items: flex-start;
+    justify-content: space-between;
     gap: var(--app-space-9xl);
-    width: 100%;
+    inline-size: 100%;
 }
 
 .settings-agent-main {
-    flex: 1 1 auto;
-    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--app-space-xs);
+    flex: 1 1 16rem;
+    min-inline-size: 0;
+}
+
+.settings-agent-heading {
+    color: var(--ui-text);
+    font-size: var(--app-text-size-body-sm);
+    font-weight: var(--app-font-weight-medium);
 }
 
 .settings-agent-status {
     display: flex;
     align-items: center;
     gap: var(--app-space-xl);
+    min-inline-size: 0;
     color: var(--ui-text);
 }
 
@@ -1361,57 +1387,65 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 }
 
 .settings-agent-status-icon.is-ready {
-    color: var(--ui-primary);
+    color: var(--ui-success);
 }
 
 .settings-agent-status-icon.is-warning {
-    color: var(--ui-text);
+    color: var(--ui-warning);
 }
 
 .settings-agent-status-label {
-    font-size: var(--app-text-size-body);
+    min-inline-size: 0;
+    font-size: var(--app-text-size-body-sm);
     font-weight: var(--app-font-weight-semibold);
+    overflow-wrap: anywhere;
 }
 
 .settings-agent-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-end;
     gap: var(--app-space-md);
-    flex-shrink: 0;
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    max-inline-size: 100%;
 }
 
 .settings-agent-details {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--app-space-md);
+    max-inline-size: var(--app-content-width-lg);
     margin: 0;
+    padding-block-start: var(--app-space-6xl);
+    border-block-start: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-border) 55%, transparent);
 }
 
 .settings-agent-details div {
     display: grid;
-    grid-template-columns: minmax(5.5rem, 0.35fr) minmax(0, 1fr);
-    gap: var(--app-space-3xl);
-    min-width: 0;
+    grid-template-columns: minmax(0, 34%) minmax(0, 1fr);
+    gap: var(--app-space-3xs) var(--app-space-9xl);
+    min-inline-size: 0;
 }
 
 .settings-agent-details dt {
-    color: var(--ui-text-dimmed);
+    color: var(--ui-text-muted);
     font-size: var(--app-text-size-kicker);
 }
 
 .settings-agent-details dd {
     margin: 0;
-    min-width: 0;
+    min-inline-size: 0;
     color: var(--ui-text);
     font-size: var(--app-text-size-kicker);
     overflow-wrap: anywhere;
 }
 
 .settings-agent-details--guide {
-    padding: var(--app-space-7xl);
-    border: 1px solid var(--ui-border);
-    border-radius: var(--ui-radius);
-    background: var(--ui-bg-muted);
+    max-inline-size: none;
+    padding-block: var(--app-space-6xl);
+    border-block: var(--app-hairline-height) solid var(--ui-border);
 }
 
 .settings-agent-install {
@@ -1419,6 +1453,9 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     align-items: center;
     justify-content: space-between;
     gap: var(--app-space-9xl);
+    max-inline-size: var(--app-content-width-lg);
+    padding-block-start: var(--app-space-6xl);
+    border-block-start: var(--app-hairline-height) solid color-mix(in oklab, var(--ui-border) 55%, transparent);
 }
 
 .settings-agent-guide {
@@ -1460,8 +1497,8 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
 .settings-agent-code-block pre {
     margin: 0;
     padding: var(--app-space-6xl);
-    border: 1px solid var(--ui-border);
-    border-radius: var(--ui-radius);
+    border: var(--app-hairline-height) solid var(--ui-border);
+    border-radius: var(--app-radius-md);
     background: var(--ui-bg-muted);
     color: var(--ui-text);
     font-family: var(--app-font-mono);
@@ -1481,40 +1518,45 @@ async function copySetupSnippet(snippet: TSetupSnippetId, value: string) {
     }
 
     .providers-rail {
-        border-right: 1px solid var(--ui-border);
-        border-bottom: 0;
-        min-height: 0;
+        border-inline-end: var(--app-hairline-height) solid var(--ui-border);
+        border-block-end: 0;
+        min-block-size: 0;
         overflow-y: auto;
     }
 
     .providers-detail-pane {
-        min-height: 0;
+        min-block-size: 0;
         overflow-y: auto;
     }
 }
 
 @container (max-width: 42rem) {
-    .settings-agent-card-row,
+    .settings-agent-card,
     .settings-agent-install {
         flex-direction: column;
+        align-items: stretch;
+    }
+
+    .settings-agent-card-row,
+    .settings-agent-install {
+        align-items: flex-start;
+    }
+
+    .settings-agent-main {
+        flex: 0 1 auto;
+        inline-size: 100%;
     }
 
     .settings-agent-actions,
     .settings-agent-install {
-        width: 100%;
+        inline-size: 100%;
         justify-content: flex-start;
     }
 }
 
 @container (max-width: 36rem) {
-    .settings-agent-card {
-        flex-direction: column;
-        align-items: stretch;
-    }
-
-    .settings-agent-actions {
-        justify-content: flex-start;
-        flex-wrap: wrap;
+    .settings-agent-details div {
+        grid-template-columns: minmax(0, 1fr);
     }
 }
 </style>

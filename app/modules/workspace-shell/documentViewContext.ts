@@ -322,7 +322,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         message: 'Failed to insert image',
     } as const;
     usePageShortcuts({
-        isActive: computed(() => isActive.value && !document.isMoving.value),
+        isActive: computed(() => isActive.value && !document.isMoving.value && scanCleanup.surfaceMode.value === 'reader'),
         hasInteractiveDocument: computed(() => Boolean(pdfSrc.value ?? file.djvuSourcePath.value)),
         pdfSrc,
         canPrint: computed(

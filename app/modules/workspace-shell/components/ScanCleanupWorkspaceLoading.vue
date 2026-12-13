@@ -40,7 +40,7 @@
                 <span class="scan-cleanup-loading-block is-navigation" />
                 <span class="scan-cleanup-loading-block is-controls" />
             </header>
-            <!-- The preview's own skeleton geometry: the framed surface, a
+            <!-- The preview's own skeleton geometry: the flat surface, a
                  default paper silhouette and its caption row, so the loaded
                  preview takes over without moving the page. -->
             <div class="scan-cleanup-loading-preview-stage">
@@ -133,15 +133,21 @@ const pageListColumnWidth = computed(() => resolveScanCleanupPageListColumnCss(p
 .scan-cleanup-loading-preview {
     display: grid;
     grid-area: preview;
-    grid-template-rows: var(--app-scan-header-height) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    container-type: inline-size;
 }
 
 .scan-cleanup-loading-preview-header {
     display: flex;
+    box-sizing: border-box;
+    height: var(--app-scan-header-height);
+    min-height: var(--app-scan-header-height);
     align-items: center;
     justify-content: space-between;
+    gap: var(--app-space-3xl);
     padding-inline: var(--app-space-12xl);
     border-block-end: var(--app-hairline-height) solid var(--ui-border);
+    background: var(--ui-bg);
 }
 
 /* The same box as the preview surface and its viewport layout. */
@@ -149,11 +155,8 @@ const pageListColumnWidth = computed(() => resolveScanCleanupPageListColumnCss(p
     display: grid;
     min-height: 0;
     grid-template-rows: minmax(0, 1fr) var(--app-control-height-sm);
-    border: 1px solid var(--ui-border);
-    border-radius: var(--app-radius-lg);
-    background: var(--ui-bg-muted);
+    background: var(--app-document-viewer-bg);
     padding: var(--app-space-9xl);
-    margin: var(--app-space-12xl);
     overflow: hidden;
 }
 
@@ -225,8 +228,8 @@ const pageListColumnWidth = computed(() => resolveScanCleanupPageListColumnCss(p
     height: var(--app-scan-preview-skeleton-height);
     max-height: 100%;
     aspect-ratio: 1 / 1.4142;
-    border-radius: var(--app-radius-md);
-    background: var(--ui-bg-accented);
+    border-radius: var(--app-document-page-radius);
+    background: var(--app-document-page-bg);
     box-shadow: var(--app-document-page-shadow);
 }
 
@@ -252,6 +255,20 @@ const pageListColumnWidth = computed(() => resolveScanCleanupPageListColumnCss(p
     .scan-cleanup-loading-rail.is-pages {
         border-inline-end-width: var(--app-hairline-height);
         border-inline-end-color: var(--ui-border);
+    }
+}
+
+@container (width <= 34rem) {
+    .scan-cleanup-loading-preview-header {
+        height: auto;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: var(--app-space-sm);
+        padding: var(--app-space-sm) var(--app-space-lg);
+    }
+
+    .scan-cleanup-loading-preview-stage {
+        padding: var(--app-space-lg);
     }
 }
 </style>

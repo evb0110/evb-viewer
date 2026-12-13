@@ -44,7 +44,8 @@
                     <p>{{ t('combinePdf.dropDescription') }}</p>
                 </div>
                 <UButton
-                    color="primary"
+                    :color="files.length > 0 ? 'neutral' : 'primary'"
+                    :variant="files.length > 0 ? 'outline' : 'solid'"
                     icon="i-ph-folder-open"
                     :label="files.length > 0 ? t('combinePdf.addMore') : t('combinePdf.chooseFiles')"
                     :disabled="queueMutationLocked"
@@ -58,7 +59,7 @@
                 :aria-labelledby="listTitleId"
             >
                 <header class="combine-list-header">
-                    <div>
+                    <div class="combine-list-heading">
                         <h2
                             :id="listTitleId"
                             class="combine-list-title"
@@ -69,31 +70,36 @@
                             {{ filesLabel }}
                         </p>
                     </div>
-                    <UButton
-                        v-if="pendingCombinedResult && !isCombining"
-                        color="neutral"
-                        variant="outline"
-                        icon="i-ph-floppy-disk"
-                        :label="t('toolbar.saveAs')"
-                        @click="savePendingAs"
-                    />
-                    <UButton
-                        v-if="pendingCombinedResult && !isCombining"
-                        color="neutral"
-                        variant="ghost"
-                        icon="i-ph-trash"
-                        :label="t('combinePdf.discardPending')"
-                        @click="discardPendingResult"
-                    />
-                    <UButton
-                        v-if="files.length > 0"
-                        color="neutral"
-                        variant="outline"
-                        icon="i-ph-trash"
-                        :label="t('combinePdf.clear')"
-                        :disabled="queueMutationLocked"
-                        @click="clearFiles"
-                    />
+                    <div class="combine-list-actions">
+                        <UButton
+                            v-if="pendingCombinedResult && !isCombining"
+                            color="neutral"
+                            variant="outline"
+                            size="sm"
+                            icon="i-ph-floppy-disk"
+                            :label="t('toolbar.saveAs')"
+                            @click="savePendingAs"
+                        />
+                        <UButton
+                            v-if="pendingCombinedResult && !isCombining"
+                            color="neutral"
+                            variant="ghost"
+                            size="sm"
+                            icon="i-ph-x-circle"
+                            :label="t('combinePdf.discardPending')"
+                            @click="discardPendingResult"
+                        />
+                        <UButton
+                            v-if="files.length > 0"
+                            color="neutral"
+                            variant="ghost"
+                            size="sm"
+                            icon="i-ph-trash"
+                            :label="t('combinePdf.clear')"
+                            :disabled="queueMutationLocked"
+                            @click="clearFiles"
+                        />
+                    </div>
                 </header>
 
                 <p
@@ -144,22 +150,24 @@
                 </div>
 
                 <footer class="combine-actions">
-                    <p>{{ t('combinePdf.outputHint') }}</p>
-                    <UButton
-                        v-if="phase === 'combining' && canCancel"
-                        color="neutral"
-                        variant="outline"
-                        icon="i-ph-x"
-                        :label="t('common.cancel')"
-                        @click="cancelCombine"
-                    />
-                    <UButton
-                        color="primary"
-                        icon="i-ph-stack-plus"
-                        :loading="isCombining"
-                        :label="primaryActionLabel"
-                        @click="combineFiles"
-                    />
+                    <p class="combine-actions-note">{{ t('combinePdf.outputHint') }}</p>
+                    <div class="combine-actions-buttons">
+                        <UButton
+                            v-if="phase === 'combining' && canCancel"
+                            color="neutral"
+                            variant="outline"
+                            icon="i-ph-x"
+                            :label="t('common.cancel')"
+                            @click="cancelCombine"
+                        />
+                        <UButton
+                            color="primary"
+                            icon="i-ph-stack-plus"
+                            :loading="isCombining"
+                            :label="primaryActionLabel"
+                            @click="combineFiles"
+                        />
+                    </div>
                 </footer>
             </section>
         </div>
@@ -446,7 +454,7 @@ onBeforeUnmount(() => {
 });
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 .combine-page {
     display: grid;
     align-items: stretch;
@@ -488,6 +496,9 @@ onBeforeUnmount(() => {
     border-color: var(--app-start-dropzone-border);
     background: var(--app-start-dropzone-bg);
     text-align: center;
+    transition:
+        border-color $ease-fast,
+        background-color $ease-fast;
 }
 
 .combine-page.is-empty .combine-dropzone {
@@ -501,13 +512,13 @@ onBeforeUnmount(() => {
 
 .combine-dropzone-art {
     display: inline-flex;
-    width: var(--app-combine-dropzone-art-size);
-    height: var(--app-combine-dropzone-art-size);
     align-items: center;
     justify-content: center;
-    border: 1px solid var(--ui-border);
-    border-radius: var(--app-radius-2xl);
-    background: var(--ui-bg);
+    color: var(--ui-text-dimmed);
+    transition: color $ease-fast;
+}
+
+.combine-page.is-dragging .combine-dropzone-art {
     color: var(--ui-primary);
 }
 
@@ -526,15 +537,16 @@ onBeforeUnmount(() => {
 .combine-dropzone-copy h2 {
     margin: 0;
     color: var(--ui-text-highlighted);
-    font-size: var(--app-combine-dropzone-copy-title-size);
-    font-weight: var(--app-font-weight-heading);
+    font-size: var(--app-text-size-body);
+    font-weight: var(--app-font-weight-semibold);
     letter-spacing: 0;
+    text-transform: none;
 }
 
 .combine-dropzone-copy p {
     margin: 0;
     color: var(--ui-text-muted);
-    font-size: var(--app-combine-dropzone-copy-text-size);
+    font-size: var(--app-text-size-kicker);
     line-height: var(--app-line-height-body);
 }
 
@@ -544,32 +556,44 @@ onBeforeUnmount(() => {
     min-height: var(--app-combine-workbench-min-height);
     max-height: 100%;
     flex-direction: column;
-    gap: var(--app-combine-workbench-gap);
     overflow: hidden;
-    padding: var(--app-combine-workbench-padding);
 }
 
-.combine-list-header,
-.combine-actions {
+.combine-list-header {
     display: flex;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: var(--app-start-panel-gap);
+    gap: var(--app-start-recent-header-gap);
+    padding: var(--app-start-recent-header-padding);
+}
+
+.combine-list-heading {
+    min-width: 0;
 }
 
 .combine-list-title {
     margin: 0;
     color: var(--ui-text-highlighted);
-    font-size: var(--app-text-size-title-sm);
-    font-weight: var(--app-font-weight-heading);
+    font-size: var(--app-text-size-body);
+    font-weight: var(--app-font-weight-semibold);
     letter-spacing: 0;
+    text-transform: none;
 }
 
-.combine-list-meta,
-.combine-actions p {
-    margin: var(--app-space-xs) 0 0;
+.combine-list-meta {
+    margin: var(--app-space-3xs) 0 0;
     color: var(--ui-text-muted);
-    font-size: var(--app-text-size-secondary);
+    font-size: var(--app-text-size-kicker);
+}
+
+.combine-list-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--app-start-recent-controls-gap);
 }
 
 .combine-progress {
@@ -577,10 +601,8 @@ onBeforeUnmount(() => {
     flex-shrink: 0;
     flex-direction: column;
     gap: var(--app-space-2xl);
-    border: 1px solid var(--ui-border);
-    border-radius: var(--app-radius-xl);
-    background: var(--ui-bg-muted);
-    padding: var(--app-combine-progress-padding);
+    border-top: 1px solid var(--app-start-row-divider);
+    padding: var(--app-start-footer-padding);
 }
 
 .combine-progress-copy {
@@ -588,7 +610,8 @@ onBeforeUnmount(() => {
     justify-content: space-between;
     gap: var(--app-start-panel-gap);
     color: var(--ui-text-muted);
-    font-size: var(--app-text-size-secondary);
+    font-size: var(--app-text-size-kicker);
+    font-variant-numeric: tabular-nums;
 }
 
 .combine-progress-copy span:first-child {
@@ -599,17 +622,37 @@ onBeforeUnmount(() => {
 .combine-option {
     flex-shrink: 0;
     border-top: 1px solid var(--app-start-row-divider);
-    padding-top: var(--app-combine-actions-padding-top);
+    padding: var(--app-start-footer-padding);
 }
 
 .combine-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--app-start-panel-gap);
     flex-shrink: 0;
     position: sticky;
     bottom: 0;
     margin-top: auto;
     border-top: 1px solid var(--app-start-row-divider);
-    background: var(--app-start-card-bg);
-    padding-top: var(--app-combine-actions-padding-top);
+    background: color-mix(in oklab, var(--ui-bg) 96%, var(--ui-bg-muted) 4%);
+    padding: var(--app-start-footer-padding);
+}
+
+.combine-actions-note {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    color: var(--ui-text-muted);
+    font-size: var(--app-text-size-kicker);
+    line-height: var(--app-line-height-body);
+}
+
+.combine-actions-buttons {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--app-start-recent-controls-gap);
 }
 
 @container (max-width: 991px) {
@@ -630,15 +673,11 @@ onBeforeUnmount(() => {
         justify-content: flex-start;
         gap: var(--app-combine-compact-dropzone-gap);
         padding: var(--app-combine-compact-dropzone-padding);
-        border-width: var(--app-combine-active-border-width);
         text-align: left;
     }
 
     .combine-page.has-files .combine-dropzone-art {
-        width: var(--app-combine-compact-dropzone-art-size);
-        height: var(--app-combine-compact-dropzone-art-size);
         flex: 0 0 auto;
-        border-radius: var(--app-radius-xl);
     }
 
     .combine-page.has-files .combine-dropzone-icon {
@@ -651,10 +690,6 @@ onBeforeUnmount(() => {
         min-width: 0;
         flex: 1 1 auto;
         gap: var(--app-combine-compact-copy-gap);
-    }
-
-    .combine-page.has-files .combine-dropzone-copy h2 {
-        font-size: var(--app-combine-compact-title-size);
     }
 
     .combine-page.has-files .combine-dropzone-copy p {
@@ -671,12 +706,22 @@ onBeforeUnmount(() => {
         align-items: stretch;
         flex-direction: column;
     }
+
+    .combine-list-actions {
+        justify-content: flex-start;
+    }
 }
 
 @container (max-width: 430px) {
     .combine-actions {
         align-items: stretch;
         flex-direction: column;
+        gap: var(--app-space-3xl);
+    }
+
+    .combine-actions-buttons {
+        justify-content: flex-end;
+        flex-wrap: wrap;
     }
 }
 </style>

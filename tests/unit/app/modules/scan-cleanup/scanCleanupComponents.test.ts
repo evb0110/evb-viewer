@@ -15,7 +15,9 @@ import type {
     TScanCleanupDetectionJobState,
     IScanCleanupManualZones,
     IScanCleanupNormalizedSplit,
+    TScanCleanupPageAlignment,
     IScanCleanupPreviewResult,
+    IScanCleanupRawPreviewResult,
     TScanCleanupProgress,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { requireDocumentRef } from '@contracts/documentRef';
@@ -31,6 +33,7 @@ import ScanCleanupPreviewPane from '@app/modules/scan-cleanup/components/preview
 import ZoneEditorOverlay from '@app/modules/scan-cleanup/components/preview/ZoneEditorOverlay.vue';
 import ScanCleanupWorkspace from '@app/modules/scan-cleanup/components/ScanCleanupWorkspace.vue';
 import { resolveScanCleanupActivity } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
+import AppSlider from '@app/components/AppSlider.vue';
 import ScanCleanupSettingsPanel from '@app/modules/scan-cleanup/components/settings/ScanCleanupSettingsPanel.vue';
 import { useScanCleanupDocumentSettings } from '@app/modules/scan-cleanup/composables/useScanCleanupDocumentSettings';
 import {
@@ -38,6 +41,7 @@ import {
     resetScanCleanupPreferencesStore,
 } from '@app/modules/scan-cleanup/runtime/scanCleanupPreferencesStore';
 import type { IScanCleanupTabSessionState } from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
+import type { IDocumentRenderLease } from '@app/modules/document-viewer/source/documentPageSource';
 
 const workspaceSession = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }));
 const realWorkspaceSession = vi.hoisted(() => ({
@@ -371,8 +375,11 @@ const translations: Record<string, string> = {
     'scanCleanup.settings.applyScopes.fromHere': 'From this page on',
     'scanCleanup.settings.applyScopes.selectedPages': 'Selected pages',
     'scanCleanup.settings.applyScopes.everyOther': 'Every other page',
+    'scanCleanup.groups.layout': 'Layout',
+    'scanCleanup.groups.cropAndSize': 'Crop and size',
     'scanCleanup.groups.pageSettings': 'Page settings',
     'scanCleanup.groups.documentSettings': 'Document settings',
+    ...flattenMessages('scanCleanup.pageSize', EN_MESSAGES.scanCleanup.pageSize),
     'scanCleanup.crop.blankDetected': '{count} pages look blank',
     'scanCleanup.layout.label': 'Page layout',
     'scanCleanup.margins.title': 'Margins',
@@ -542,6 +549,42 @@ const InputNumberStub = defineComponent({
                 },
             }),
 });
+const SliderStub = defineComponent({
+    inheritAttrs: false,
+    props: {
+        disabled: Boolean,
+        max: {
+            type: Number,
+            default: 100,
+        },
+        min: {
+            type: Number,
+            default: 0,
+        },
+        modelValue: {
+            type: Number,
+            default: 0,
+        },
+        step: {
+            type: Number,
+            default: 1,
+        },
+    },
+    emits: ['update:modelValue'],
+    setup:
+        (props, { attrs, emit }) =>
+        () =>
+            h('input', {
+                ...attrs,
+                disabled: props.disabled,
+                max: props.max,
+                min: props.min,
+                step: props.step,
+                type: 'range',
+                value: String(props.modelValue),
+                onInput: (event: Event) => emit('update:modelValue', Number((event.target as HTMLInputElement).value)),
+            }),
+});
 const SlotStub = defineComponent({
     setup:
         (_props, { slots }) =>
@@ -578,11 +621,47 @@ const BadgeStub = defineComponent({
 });
 const IconStub = defineComponent({ setup: () => () => h('span', { 'data-ui-icon': '' }) });
 const SkeletonStub = defineComponent({ setup: () => () => h('span', { 'data-ui-skeleton': '' }) });
+const retainPopoverContentOnClose = ref(false);
 const PopoverStub = defineComponent({
-    setup:
-        (_props, { slots }) =>
-        () =>
-            h('span', [slots.default?.(), slots.content?.()]),
+    props: {
+        open: {
+            type: Boolean,
+            default: undefined,
+        },
+    },
+    emits: ['update:open'],
+    setup(props, { emit, slots }) {
+        const localOpen = ref(false);
+        let opened = false;
+        const isOpen = computed(() => (props.open === undefined ? localOpen.value : props.open));
+        const setOpen = (next: boolean) => {
+            if (props.open === undefined) {
+                localOpen.value = next;
+            }
+            emit('update:open', next);
+        };
+        return () => {
+            if (isOpen.value) {
+                opened = true;
+            }
+            const showContent = isOpen.value || (opened && retainPopoverContentOnClose.value);
+            return h('span', [
+                h(
+                    'span',
+                    {
+                        onClick: (event: MouseEvent) => {
+                            if (event.target instanceof Element && event.target.closest('button:disabled')) {
+                                return;
+                            }
+                            setOpen(!isOpen.value);
+                        },
+                    },
+                    slots.default?.({ open: isOpen.value }),
+                ),
+                showContent ? slots.content?.({ close: () => setOpen(false) }) : null,
+            ]);
+        };
+    },
 });
 const CheckboxStub = defineComponent({
     inheritAttrs: false,
@@ -825,8 +904,9 @@ function mount(component: Parameters<typeof createApp>[0]) {
     app.component('UPopover', PopoverStub);
     app.component('UProgress', SlotStub);
     app.component('USelect', SelectStub);
+    app.component('AppSlider', AppSlider);
     app.component('USkeleton', SkeletonStub);
-    app.component('USlider', SlotStub);
+    app.component('USlider', SliderStub);
     app.component('UTabs', TabsStub);
     app.mount(host);
     const unmount = () => {
@@ -1638,15 +1718,15 @@ describe('Scan cleanup components', () => {
             layoutItems: ref([
                 {
                     value: 'auto',
-                    label: 'Detect automatically',
+                    label: EN_MESSAGES.scanCleanup.layout.auto,
                 },
                 {
                     value: 'force-single',
-                    label: 'Force single pages',
+                    label: EN_MESSAGES.scanCleanup.layout.single,
                 },
                 {
                     value: 'force-two-page',
-                    label: 'Force two-page spreads',
+                    label: EN_MESSAGES.scanCleanup.layout.twoPage,
                 },
             ]),
             navigatePreview: vi.fn(),
@@ -1716,9 +1796,18 @@ describe('Scan cleanup components', () => {
         expect(selection.settingsTab.value).toBe('pages');
         expect(harness.host.textContent).toContain('— Mixed');
         const outputMode = harness.host.querySelector<HTMLSelectElement>('[aria-label="Output mode for pages"]')!;
-        const placement = harness.host.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Content placement"]')!;
+        const placementTrigger = harness.host.querySelector<HTMLButtonElement>('[data-placement-trigger]')!;
         expect(outputMode).not.toBeNull();
-        expect(placement).not.toBeNull();
+        expect(placementTrigger).not.toBeNull();
+        expect(placementTrigger.getAttribute('aria-expanded')).toBe('false');
+        expect(harness.host.querySelector('[role="radiogroup"][aria-label="Content placement"]')).toBeNull();
+        placementTrigger.click();
+        await nextTick();
+        expect(placementTrigger.getAttribute('aria-expanded')).toBe('true');
+        expect(harness.host.querySelector('[role="radiogroup"][aria-label="Content placement"]')).not.toBeNull();
+        placementTrigger.click();
+        await nextTick();
+        expect(harness.host.querySelector('[role="radiogroup"][aria-label="Content placement"]')).toBeNull();
         expect(Array.from(outputMode.options).map((option) => option.value)).toEqual([
             'mixed-values',
             'auto',
@@ -1742,7 +1831,7 @@ describe('Scan cleanup components', () => {
             pageAlignment: settings.pageAlignment,
         }).toEqual(documentDefaults);
         expect(
-            harness.host.querySelector('[aria-label="Page layout"]')?.closest('.scan-cleanup-selection-field')?.textContent,
+            harness.host.querySelector('[aria-label="Page layout"]')?.closest('[data-settings-field="layout"]')?.textContent,
         ).not.toContain('— Mixed');
 
         selection.selectPage(2, 'single', [1, 2, 3]);
@@ -1975,11 +2064,13 @@ describe('Scan cleanup components', () => {
         const commitCurrentManualSplit = vi.fn((value: IScanCleanupNormalizedSplit | null) => {
             sessionWrites.override(value);
         });
+        const previewResult = spreadPreviewResult();
         const harness = mount(
             defineComponent({
                 setup: () => () =>
                     h(ScanCleanupPreviewPane, {
-                        result: spreadPreviewResult(),
+                        result: previewResult,
+                        rawResult: previewResult,
                         resultCurrent: true,
                         loading: false,
                         error: '',
@@ -2022,8 +2113,14 @@ describe('Scan cleanup components', () => {
 
         expect(commitCurrentManualSplit).not.toHaveBeenCalled();
         expect(Object.values(sessionWrites).every((spy) => spy.mock.calls.length === 0)).toBe(true);
-        expect(harness.host.querySelector('.cutter-source-underlay')).not.toBeNull();
+        const originalImg = harness.host.querySelector<HTMLImageElement>('.raw-preview img')!;
+        const underlay = harness.host.querySelector('.cutter-source-underlay');
+        const underlayImg = underlay?.querySelector<HTMLImageElement>('img');
+        expect(underlay).not.toBeNull();
+        expect(underlayImg?.getAttribute('src')).toBe(originalImg.getAttribute('src'));
+        expect(underlayImg?.getAttribute('src')).toMatch(/^blob:/u);
         expect(resultLayer.classList.contains('is-cutter-source-dimmed')).toBe(true);
+        expect(resultLayer.classList.contains('is-source-underlay-dimmed')).toBe(true);
         expect(cutter.style.insetInlineStart).toBe('700px');
 
         cutter.dispatchEvent(
@@ -2044,6 +2141,81 @@ describe('Scan cleanup components', () => {
         expect(sessionWrites.previewCache).not.toHaveBeenCalled();
         expect(sessionWrites.classification).not.toHaveBeenCalled();
         expect(sessionWrites.ipc).not.toHaveBeenCalled();
+    });
+
+    it('keeps cutter-source-underlay valid through detached raw loads and removes opaque cover when raw is missing or stale', async () => {
+        const resultZero = spreadPreviewResult(2);
+        const resultPlusTwo = spreadPreviewResult(2);
+        const liveResult = shallowRef<IScanCleanupPreviewResult | null>(resultZero);
+        const liveRawResult = shallowRef<IScanCleanupRawPreviewResult | null>(resultZero);
+        const transitionKey = ref('page-2:threshold-0');
+
+        const harness = mount(
+            defineComponent({
+                setup: () => () =>
+                    h(ScanCleanupPreviewPane, {
+                        result: liveResult.value,
+                        resultCurrent: true,
+                        resultPresentationKey: transitionKey.value,
+                        rawResult: liveRawResult.value,
+                        loading: false,
+                        error: '',
+                        viewMode: 'cleaned',
+                        zoneEditing: true,
+                        matchPageSize: true,
+                        alignment: 'top-center',
+                        pageNumber: 2,
+                        totalPages: 4,
+                        manualSplit: null,
+                        readingOrder: 'ltr',
+                    }),
+            }),
+        );
+
+        const resultLayer = harness.host.querySelector<HTMLElement>('.preview-result-layer')!;
+        expect(harness.host.querySelector<HTMLImageElement>('.cutter-source-underlay img')?.getAttribute('src')).toMatch(/^blob:/u);
+        expect(resultLayer.classList.contains('is-source-underlay-dimmed')).toBe(true);
+
+        // Rapid threshold roundtrip queues superseded incoming raw imgs.
+        liveRawResult.value = { ...resultZero, rawImageData: new Uint8Array([10]) };
+        await nextTick();
+        const staleIncoming1 = harness.host.querySelector<HTMLImageElement>('.raw-preview img.is-incoming')!;
+
+        liveResult.value = resultPlusTwo;
+        liveRawResult.value = resultPlusTwo;
+        transitionKey.value = 'page-2:threshold-2';
+        await nextTick();
+        const staleIncoming2 = harness.host.querySelector<HTMLImageElement>('.raw-preview img.is-incoming')!;
+
+        liveResult.value = resultZero;
+        liveRawResult.value = resultZero;
+        transitionKey.value = 'page-2:threshold-0';
+        await nextTick();
+        const finalIncoming = harness.host.querySelector<HTMLImageElement>('.raw-preview img.is-incoming')!;
+        const finalIncomingUrl = finalIncoming.getAttribute('src')!;
+        expect(finalIncomingUrl).toMatch(/^blob:/u);
+
+        // Final incoming loads, then superseded detached incoming imgs fire late load events.
+        finalIncoming.dispatchEvent(new Event('load'));
+        await nextTick();
+        staleIncoming2.dispatchEvent(new Event('load'));
+        staleIncoming1.dispatchEvent(new Event('load'));
+        await nextTick();
+
+        expect(harness.host.querySelector<HTMLImageElement>('.cutter-source-underlay img')?.getAttribute('src')).toBe(finalIncomingUrl);
+        expect(resultLayer.classList.contains('is-source-underlay-dimmed')).toBe(true);
+
+        // Clearing rawResult or holding a stale-page rawResult must remove the
+        // opaque underlay container and stop dimming the cleaned page.
+        liveRawResult.value = null;
+        await nextTick();
+        expect(harness.host.querySelector('.cutter-source-underlay')).toBeNull();
+        expect(resultLayer.classList.contains('is-source-underlay-dimmed')).toBe(false);
+
+        liveRawResult.value = spreadPreviewResult(1);
+        await nextTick();
+        expect(harness.host.querySelector('.cutter-source-underlay')).toBeNull();
+        expect(resultLayer.classList.contains('is-source-underlay-dimmed')).toBe(false);
     });
 
     it('keeps an off-center Cleaned cut in place on a stationary handle click and moves it by the drag delta', async () => {
@@ -2169,7 +2341,7 @@ describe('Scan cleanup components', () => {
                             documentRef: requireDocumentRef('/tmp/metrics-pending.pdf'),
                             pageCount: 3,
                             getPageMetrics: () => metrics.promise,
-                            renderPage: () => new Promise(() => undefined),
+                            renderPage: () => new Promise<IDocumentRenderLease>(() => undefined),
                             dispose: () => undefined,
                         },
                     }),
@@ -2360,26 +2532,63 @@ describe('Scan cleanup components', () => {
             previewOutputMode: Ref<'bw' | 'mixed' | 'grayscale' | 'color' | undefined> = ref('bw'),
             totalPages = ref(392),
         ) {
+            const onThicknessInput = vi.fn((value: number) => {
+                settings.thickness = value;
+            });
             const harness = mount(
                 defineComponent({
                     setup: () => () =>
                         h(
                             ScanCleanupSettingsPanel,
-                            settingsPanelProps(settings, 'all', {
-                                previewOutputMode: previewOutputMode.value,
-                                totalPages: totalPages.value,
-                            }),
+                            Object.assign(
+                                settingsPanelProps(settings, 'all', {
+                                    previewOutputMode: previewOutputMode.value,
+                                    totalPages: totalPages.value,
+                                }),
+                                { 'onThickness-input': onThicknessInput },
+                            ),
                         ),
                 }),
             );
             const host = harness.host;
             return {
                 host,
+                onThicknessInput,
                 row: () => host.querySelector<HTMLElement>('[data-bw-threshold]'),
-                slider: () => host.querySelector<HTMLElement>('[aria-label="B&W threshold"]'),
+                slider: () => host.querySelector<HTMLInputElement>('[aria-label="B&W threshold"]'),
                 note: () => host.querySelector<HTMLElement>('[data-bw-threshold-note]')?.textContent ?? null,
+                noteElement: () => host.querySelector<HTMLElement>('[data-bw-threshold-note]'),
             };
         }
+
+        it('uses AppSlider with accessible label, aria-describedby, and numeric updates, and reuses .app-disclosure on Advanced', async () => {
+            const settings = thresholdSettings({ outputMode: 'bw', thickness: 1 });
+            const previewOutputMode = ref<'bw' | 'mixed' | 'grayscale' | 'color' | undefined>('grayscale');
+            const view = mountThreshold(settings, previewOutputMode);
+
+            const advancedToggle = view.host.querySelector<HTMLButtonElement>('.scan-cleanup-advanced-toggle');
+            expect(advancedToggle?.classList.contains('app-disclosure')).toBe(true);
+            expect(advancedToggle?.getAttribute('aria-expanded')).toBe('false');
+            expect(advancedToggle?.getAttribute('aria-describedby')).toBe(
+                view.host.querySelector<HTMLElement>('[data-advanced-badge]')?.id,
+            );
+
+            const slider = view.slider()!;
+            expect(slider).not.toBeNull();
+            expect(slider.classList.contains('app-slider')).toBe(true);
+            expect(slider.getAttribute('aria-describedby')).toBe(view.noteElement()?.id);
+
+            slider.value = '-3';
+            slider.dispatchEvent(new Event('input', { bubbles: true }));
+            await nextTick();
+            expect(view.onThicknessInput).toHaveBeenCalledWith(-3);
+            expect(settings.thickness).toBe(-3);
+
+            previewOutputMode.value = 'bw';
+            await nextTick();
+            expect(view.noteElement()).toBeNull();
+            expect(view.slider()?.hasAttribute('aria-describedby')).toBe(false);
+        });
 
         it('keeps a saved threshold in reach after every page leaves black and white, until it is back at 0', async () => {
             const settings = thresholdSettings({ outputMode: 'grayscale', thickness: 2 });
@@ -2459,5 +2668,516 @@ describe('Scan cleanup components', () => {
 
         expect(updateMargin).toHaveBeenCalledTimes(1);
         expect(settings.marginsMm.topMm).toBe(25);
+    });
+
+    const PLACEMENT_ITEMS = [
+        { value: 'ink', icon: 'i-ph-text-align-center', label: EN_MESSAGES.scanCleanup.pageSize.ink },
+        { value: 'top-left', icon: 'i-ph-arrow-up-left', label: EN_MESSAGES.scanCleanup.pageSize.topLeft },
+        { value: 'top-center', icon: 'i-ph-arrow-up', label: EN_MESSAGES.scanCleanup.pageSize.topCenter },
+        { value: 'top-right', icon: 'i-ph-arrow-up-right', label: EN_MESSAGES.scanCleanup.pageSize.topRight },
+        { value: 'center-left', icon: 'i-ph-arrow-left', label: EN_MESSAGES.scanCleanup.pageSize.centerLeft },
+        { value: 'center', icon: 'i-ph-dot-outline', label: EN_MESSAGES.scanCleanup.pageSize.center },
+        { value: 'center-right', icon: 'i-ph-arrow-right', label: EN_MESSAGES.scanCleanup.pageSize.centerRight },
+        { value: 'bottom-left', icon: 'i-ph-arrow-down-left', label: EN_MESSAGES.scanCleanup.pageSize.bottomLeft },
+        { value: 'bottom-center', icon: 'i-ph-arrow-down', label: EN_MESSAGES.scanCleanup.pageSize.bottomCenter },
+        { value: 'bottom-right', icon: 'i-ph-arrow-down-right', label: EN_MESSAGES.scanCleanup.pageSize.bottomRight },
+    ] as const satisfies ReadonlyArray<{
+        readonly value: TScanCleanupPageAlignment;
+        readonly icon: string;
+        readonly label: string;
+    }>;
+
+    interface IInspectorSettingsOverrides {
+        outputMode?: 'auto' | 'bw' | 'grayscale' | 'color' | 'mixed';
+        pageAlignment?: TScanCleanupPageAlignment;
+        thickness?: number;
+    }
+
+    function createInspectorSettings(overrides: IInspectorSettingsOverrides = {}) {
+        const outputMode: 'auto' | 'bw' | 'grayscale' | 'color' | 'mixed' = overrides.outputMode ?? 'auto';
+        const pageAlignment: TScanCleanupPageAlignment = overrides.pageAlignment ?? 'ink';
+        return reactive({
+            preserveOriginalQuality: false,
+            layoutMode: 'auto' as const,
+            outputMode,
+            readingOrder: 'ltr' as const,
+            thickness: overrides.thickness ?? 0,
+            crop: true,
+            matchPageSize: true,
+            pageAlignment,
+            marginsMm: {
+                leftMm: 5,
+                topMm: 5,
+                rightMm: 5,
+                bottomMm: 5,
+            },
+            despeckle: true,
+            skipBlankPages: false,
+            pageOverrides: {},
+        });
+    }
+
+    function mountInspectorSettingsPanel(
+        settings: ReturnType<typeof createInspectorSettings>,
+        scope: 'all' | 'page' | 'selected' = 'all',
+        getOverrides?: () => Record<string, unknown>,
+        listeners?: Record<string, unknown>,
+    ) {
+        return mount(
+            defineComponent({
+                setup: () => () => {
+                    const props = settingsPanelProps(settings, scope, getOverrides?.() ?? {});
+                    return h(ScanCleanupSettingsPanel, listeners ? Object.assign(props, listeners) : props);
+                },
+            }),
+        );
+    }
+
+    it('avoids duplicating Layout and Page layout visually while preserving the Page layout select semantics', () => {
+        const harness = mountInspectorSettingsPanel(createInspectorSettings());
+        const layoutSection = harness.host.querySelector<HTMLElement>('[data-settings-group="layout"]')!;
+        expect(layoutSection.querySelector('h3')?.textContent?.trim()).toBe('Layout');
+        expect(layoutSection.textContent).not.toContain('Page layout');
+        expect(layoutSection.querySelector('[data-page-layout-control]')?.getAttribute('aria-label')).toBe('Page layout');
+    });
+
+    describe('content placement popover', () => {
+        function mountPlacementPanel(
+            initial: {
+                scope?: 'all' | 'page';
+                value?: TScanCleanupPageAlignment;
+                mixed?: boolean;
+                overridden?: boolean;
+            } = {},
+        ) {
+            const alignment = ref<TScanCleanupPageAlignment>(initial.value ?? 'ink');
+            const mixed = ref(initial.mixed ?? false);
+            const overridden = ref(initial.overridden ?? false);
+            const settings = createInspectorSettings({ pageAlignment: alignment.value });
+            const updatePlacement = vi.fn((next: TScanCleanupPageAlignment) => {
+                alignment.value = next;
+                mixed.value = false;
+                settings.pageAlignment = next;
+                if (initial.scope === 'page') {
+                    overridden.value = true;
+                }
+            });
+            const resetControlOverride = vi.fn((control: string) => {
+                if (control === 'placement') {
+                    overridden.value = false;
+                    mixed.value = false;
+                    alignment.value = 'ink';
+                }
+            });
+            const harness = mountInspectorSettingsPanel(
+                settings,
+                initial.scope ?? 'all',
+                () => ({
+                    alignmentItems: PLACEMENT_ITEMS,
+                    placementAlignment: {
+                        empty: false,
+                        mixed: mixed.value,
+                        value: mixed.value ? undefined : alignment.value,
+                    },
+                    overrideCounts: {
+                        layout: 0,
+                        margins: 0,
+                        outputMode: 0,
+                        placement: overridden.value ? 1 : 0,
+                        rotation: 0,
+                    },
+                }),
+                {
+                    'onUpdate-placement': updatePlacement,
+                    'onReset-control-override': resetControlOverride,
+                },
+            );
+            const trigger = () => harness.host.querySelector<HTMLButtonElement>('[data-placement-trigger]')!;
+            const group = () => harness.host.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Content placement"]');
+            const option = (value: TScanCleanupPageAlignment) =>
+                harness.host.querySelector<HTMLButtonElement>(`[data-placement-option="${value}"]`);
+            return {
+                alignment,
+                group,
+                harness,
+                mixed,
+                option,
+                overridden,
+                resetControlOverride,
+                trigger,
+                updatePlacement,
+            };
+        }
+
+        it('reveals the 9-position chooser on demand, selects anchors, returns to ink, and restores focus', async () => {
+            const view = mountPlacementPanel({ value: 'ink' });
+            expect(view.trigger().textContent?.trim()).toBe(EN_MESSAGES.scanCleanup.pageSize.ink);
+            expect(view.trigger().getAttribute('aria-expanded')).toBe('false');
+            expect(view.group()).toBeNull();
+
+            view.trigger().click();
+            await nextTick();
+            await nextTick();
+            expect(view.trigger().getAttribute('aria-expanded')).toBe('true');
+            expect(view.group()).not.toBeNull();
+            expect(view.harness.host.querySelectorAll('[data-placement-anchor]')).toHaveLength(9);
+            expect(document.activeElement).toBe(view.option('ink'));
+
+            view.option('top-right')!.click();
+            await nextTick();
+            await nextTick();
+            expect(view.updatePlacement).toHaveBeenCalledWith('top-right');
+            expect(view.group()).toBeNull();
+            expect(view.trigger().textContent?.trim()).toBe(EN_MESSAGES.scanCleanup.pageSize.topRight);
+            expect(document.activeElement).toBe(view.trigger());
+
+            view.trigger().click();
+            await nextTick();
+            await nextTick();
+            expect(document.activeElement).toBe(view.option('top-right'));
+            view.option('ink')!.click();
+            await nextTick();
+            await nextTick();
+            expect(view.updatePlacement).toHaveBeenLastCalledWith('ink');
+            expect(view.trigger().textContent?.trim()).toBe(EN_MESSAGES.scanCleanup.pageSize.ink);
+            expect(document.activeElement).toBe(view.trigger());
+        });
+
+        it('supports 2D keyboard navigation, Home/End, and Escape focus return', async () => {
+            const view = mountPlacementPanel({ value: 'ink' });
+            view.trigger().click();
+            await nextTick();
+            await nextTick();
+            const press = async (key: string) => {
+                (document.activeElement as HTMLElement).dispatchEvent(
+                    new KeyboardEvent('keydown', {
+                        bubbles: true,
+                        cancelable: true,
+                        key,
+                    }),
+                );
+                await nextTick();
+            };
+
+            await press('ArrowDown');
+            expect(view.alignment.value).toBe('top-center');
+            expect(document.activeElement).toBe(view.option('top-center'));
+
+            await press('ArrowDown');
+            expect(view.alignment.value).toBe('center');
+            expect(document.activeElement).toBe(view.option('center'));
+
+            await press('ArrowRight');
+            expect(view.alignment.value).toBe('center-right');
+            expect(document.activeElement).toBe(view.option('center-right'));
+
+            await press('ArrowLeft');
+            expect(view.alignment.value).toBe('center');
+            expect(document.activeElement).toBe(view.option('center'));
+
+            await press('ArrowUp');
+            expect(view.alignment.value).toBe('top-center');
+            expect(document.activeElement).toBe(view.option('top-center'));
+
+            await press('ArrowUp');
+            expect(view.alignment.value).toBe('ink');
+            expect(document.activeElement).toBe(view.option('ink'));
+
+            await press('ArrowUp');
+            expect(view.alignment.value).toBe('bottom-center');
+            expect(document.activeElement).toBe(view.option('bottom-center'));
+
+            await press('Home');
+            expect(view.alignment.value).toBe('ink');
+            expect(document.activeElement).toBe(view.option('ink'));
+
+            await press('End');
+            expect(view.alignment.value).toBe('bottom-right');
+            expect(document.activeElement).toBe(view.option('bottom-right'));
+
+            await press('ArrowDown');
+            expect(view.alignment.value).toBe('ink');
+            expect(document.activeElement).toBe(view.option('ink'));
+
+            await press('Escape');
+            await nextTick();
+            expect(view.group()).toBeNull();
+            expect(document.activeElement).toBe(view.trigger());
+        });
+
+        it('handles mixed placement values and resets page placement overrides', async () => {
+            const view = mountPlacementPanel({
+                scope: 'page',
+                mixed: true,
+                overridden: true,
+            });
+            expect(view.trigger().textContent?.trim()).toBe('— Mixed');
+            expect(view.trigger().classList.contains('is-mixed')).toBe(true);
+
+            view.trigger().click();
+            await nextTick();
+            await nextTick();
+            expect(document.activeElement).toBe(view.option('ink'));
+            expect(view.option('ink')?.getAttribute('aria-checked')).toBe('false');
+
+            view.option('center')!.click();
+            await nextTick();
+            expect(view.updatePlacement).toHaveBeenCalledWith('center');
+            expect(view.trigger().textContent?.trim()).toBe(EN_MESSAGES.scanCleanup.pageSize.center);
+
+            view.trigger().click();
+            await nextTick();
+            expect(view.group()).not.toBeNull();
+            expect(view.group()?.classList.contains('app-floating-scroll-region')).toBe(true);
+            view.harness.host.querySelector<HTMLButtonElement>('[data-reset-override="placement"]')!.click();
+            await nextTick();
+            expect(view.resetControlOverride).toHaveBeenCalledWith('placement');
+            expect(view.group()).toBeNull();
+            expect(view.trigger().textContent?.trim()).toBe(EN_MESSAGES.scanCleanup.pageSize.ink);
+        });
+
+        it('marks the placement radiogroup inert while exiting and restores interactivity on reopen', async () => {
+            onTestFinished(() => {
+                retainPopoverContentOnClose.value = false;
+            });
+            const view = mountPlacementPanel({ value: 'ink' });
+
+            view.trigger().click();
+            await nextTick();
+            await nextTick();
+            expect(view.group()?.inert).toBe(false);
+            expect(document.activeElement).toBe(view.option('ink'));
+
+            // Keep the popover content mounted across close to simulate exit transitions.
+            retainPopoverContentOnClose.value = true;
+            view.trigger().click();
+            await nextTick();
+            expect(view.trigger().getAttribute('aria-expanded')).toBe('false');
+            expect(view.group()).not.toBeNull();
+            expect(view.group()?.inert).toBe(true);
+
+            view.trigger().click();
+            await nextTick();
+            await nextTick();
+            expect(view.group()?.inert).toBe(false);
+            expect(document.activeElement).toBe(view.option('ink'));
+        });
+    });
+
+    it('closes open popovers and disables the B&W threshold slider while locked, then re-enables both', async () => {
+        const disabled = ref(false);
+        const settings = createInspectorSettings({ outputMode: 'bw' });
+        const onThicknessInput = vi.fn((value: number) => {
+            settings.thickness = value;
+        });
+        const harness = mountInspectorSettingsPanel(
+            settings,
+            'all',
+            () => ({
+                disabled: disabled.value,
+                changedSettings: ['Output mode'],
+                alignmentItems: PLACEMENT_ITEMS,
+                placementAlignment: {
+                    empty: false,
+                    mixed: false,
+                    value: settings.pageAlignment,
+                },
+            }),
+            { 'onThickness-input': onThicknessInput },
+        );
+
+        const trigger = () => harness.host.querySelector<HTMLButtonElement>('[data-placement-trigger]')!;
+        const placementGroup = () => harness.host.querySelector<HTMLElement>('[role="radiogroup"][aria-label="Content placement"]');
+        const resetTrigger = () => harness.host.querySelector<HTMLButtonElement>('[data-reset-document]')!;
+        const resetConfirmation = () => harness.host.querySelector<HTMLElement>('.scan-cleanup-reset-confirmation');
+        const slider = () => harness.host.querySelector<HTMLInputElement>('[aria-label="B&W threshold"]')!;
+
+        trigger().click();
+        resetTrigger().click();
+        await nextTick();
+        expect(placementGroup()).not.toBeNull();
+        expect(resetConfirmation()).not.toBeNull();
+        expect(trigger().disabled).toBe(false);
+        expect(slider().disabled).toBe(false);
+
+        disabled.value = true;
+        await nextTick();
+        expect(placementGroup()).toBeNull();
+        expect(resetConfirmation()).toBeNull();
+        expect(trigger().disabled).toBe(true);
+        expect(trigger().getAttribute('aria-expanded')).toBe('false');
+        expect(slider().disabled).toBe(true);
+
+        trigger().click();
+        slider().value = '2';
+        slider().dispatchEvent(new Event('input', { bubbles: true }));
+        await nextTick();
+        expect(placementGroup()).toBeNull();
+        expect(onThicknessInput).not.toHaveBeenCalled();
+
+        disabled.value = false;
+        await nextTick();
+        expect(trigger().disabled).toBe(false);
+        expect(slider().disabled).toBe(false);
+
+        trigger().click();
+        slider().value = '2';
+        slider().dispatchEvent(new Event('input', { bubbles: true }));
+        await nextTick();
+        expect(placementGroup()).not.toBeNull();
+        expect(onThicknessInput).toHaveBeenCalledWith(2);
+        expect(settings.thickness).toBe(2);
+    });
+
+    it('marks the document reset confirmation inert while exiting and restores normal confirm on reopen', async () => {
+        onTestFinished(() => {
+            retainPopoverContentOnClose.value = false;
+        });
+        const onResetSettings = vi.fn();
+        const harness = mountInspectorSettingsPanel(
+            createInspectorSettings({ outputMode: 'bw' }),
+            'all',
+            () => ({ changedSettings: ['Output mode'] }),
+            { 'onReset-settings': onResetSettings },
+        );
+
+        const resetTrigger = () => harness.host.querySelector<HTMLButtonElement>('[data-reset-document]')!;
+        const confirmation = () => harness.host.querySelector<HTMLElement>('.scan-cleanup-reset-confirmation');
+        const cancelButton = () =>
+            Array.from(confirmation()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
+                (button) => button.textContent?.trim() === 'Cancel',
+            )!;
+        const confirmButton = () => harness.host.querySelector<HTMLButtonElement>('[data-reset-document-confirm]')!;
+
+        resetTrigger().click();
+        await nextTick();
+        expect(confirmation()?.inert).toBe(false);
+        expect(confirmButton().disabled).toBe(false);
+
+        retainPopoverContentOnClose.value = true;
+        cancelButton().click();
+        await nextTick();
+        expect(confirmation()).not.toBeNull();
+        expect(confirmation()?.inert).toBe(true);
+        expect(onResetSettings).not.toHaveBeenCalled();
+
+        resetTrigger().click();
+        await nextTick();
+        expect(confirmation()?.inert).toBe(false);
+        confirmButton().click();
+        await nextTick();
+        expect(onResetSettings).toHaveBeenCalledTimes(1);
+        expect(confirmation()?.inert).toBe(true);
+    });
+
+    describe('inspector rail row layout and margins toggle stability', () => {
+        it('keeps short rows on inspector rows and keeps long or localized controls full width', () => {
+            const settings = createInspectorSettings();
+            const docHarness = mountInspectorSettingsPanel(settings, 'all', () => ({
+                rotationItems: [
+                    { value: '0', label: '0°' },
+                    { value: '90', label: '90°' },
+                    { value: '180', label: '180°' },
+                    { value: '270', label: '270°' },
+                ],
+                readingOrderItems: [
+                    { value: 'ltr', label: 'Left to right' },
+                    { value: 'rtl', label: 'Right to left' },
+                ],
+            }));
+
+            const rotationField = docHarness.host.querySelector<HTMLElement>('[data-settings-field="rotation"]')!;
+            expect(rotationField.classList.contains('app-inspector-row')).toBe(true);
+            expect(rotationField.querySelector('.scan-cleanup-rotation-control')).not.toBeNull();
+            expect(rotationField.querySelectorAll('[role="radio"]')).toHaveLength(4);
+
+            const readingOrderField = docHarness.host.querySelector<HTMLElement>('[data-settings-field="reading-order"]')!;
+            expect(readingOrderField.classList.contains('app-inspector-row')).toBe(false);
+            expect(readingOrderField.classList.contains('scan-cleanup-field-stack')).toBe(true);
+
+            const placementField = docHarness.host.querySelector<HTMLElement>('[data-settings-field="placement"]')!;
+            expect(placementField.querySelector('.app-inspector-row')).toBeNull();
+            expect(placementField.classList.contains('scan-cleanup-field-stack')).toBe(true);
+
+            const advancedContent = docHarness.host.querySelector<HTMLElement>('.scan-cleanup-advanced-content')!;
+            expect(advancedContent.querySelector('.app-inspector-row')).toBeNull();
+
+            const pageHarness = mountInspectorSettingsPanel(settings, 'page', () => ({
+                pageFacts: {
+                    classification: 'single-uncut-page',
+                    diagnostics: undefined,
+                    layoutConfidence: 0.99,
+                    override: createScanCleanupPageOverride(),
+                    recommendedOutputMode: undefined,
+                    recommendedOutputModeConfidence: undefined,
+                    recommendedOutputModeReason: undefined,
+                    textAxis: undefined,
+                },
+            }));
+
+            const autoDeskewRow = pageHarness.host.querySelector<HTMLElement>('.scan-cleanup-auto-value-row.is-editable')!;
+            expect(autoDeskewRow).not.toBeNull();
+            expect(autoDeskewRow.classList.contains('app-inspector-row')).toBe(false);
+            expect(pageHarness.host.querySelector('.scan-cleanup-page-findings-summary.is-empty')?.getAttribute('aria-hidden')).toBe(
+                'true',
+            );
+        });
+
+        it('keeps the unlinked margins toggle on the label row and preserves button focus and reset slot', async () => {
+            const settings = createInspectorSettings();
+            const linked = ref(true);
+            const selectedCount = ref(2);
+            const overridden = ref(false);
+            const harness = mountInspectorSettingsPanel(
+                settings,
+                'page',
+                () => ({
+                    marginsLinked: linked.value,
+                    selectedCount: selectedCount.value,
+                    margins: {
+                        empty: false,
+                        mixed: false,
+                        value: settings.marginsMm,
+                    },
+                    overrideCounts: {
+                        layout: 0,
+                        margins: overridden.value ? 1 : 0,
+                        outputMode: 0,
+                        placement: 0,
+                        rotation: 0,
+                    },
+                }),
+                {
+                    'onUpdate:margins-linked': (next: boolean) => {
+                        linked.value = next;
+                    },
+                },
+            );
+
+            const marginsRow = () => harness.host.querySelector<HTMLElement>('[data-settings-field="margins"] .scan-cleanup-margins-row')!;
+            const linkButton = () => harness.host.querySelector<HTMLButtonElement>('[data-margins-link]')!;
+
+            expect(marginsRow().classList.contains('is-stacked')).toBe(true);
+            expect(marginsRow().classList.contains('is-unlinked')).toBe(false);
+            expect(harness.host.querySelector('[data-settings-field="margins"] [data-reset-slot]')).not.toBeNull();
+
+            const initialButton = linkButton();
+            initialButton.focus();
+            initialButton.click();
+            await nextTick();
+
+            expect(linked.value).toBe(false);
+            expect(marginsRow().classList.contains('is-unlinked')).toBe(true);
+            expect(marginsRow().classList.contains('is-stacked')).toBe(false);
+            expect(linkButton()).toBe(initialButton);
+            expect(document.activeElement).toBe(initialButton);
+            expect(linkButton().getAttribute('aria-checked')).toBe('false');
+            expect(marginsRow().contains(linkButton())).toBe(true);
+
+            overridden.value = true;
+            await nextTick();
+            expect(harness.host.querySelector('[data-reset-override="margins"]')).not.toBeNull();
+            expect(linkButton()).toBe(initialButton);
+        });
     });
 });
