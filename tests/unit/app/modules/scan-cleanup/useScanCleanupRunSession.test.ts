@@ -52,6 +52,7 @@ function runSessionOptions(ownerId: string): Parameters<typeof useScanCleanupRun
         selectionPageNumbers: computed(() => []),
         settings: {
             ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
+            layoutMode: 'auto',
             outputMode: 'auto',
             pageOverrides: {},
         },
@@ -347,6 +348,7 @@ it('retires queued cleanup without a failure toast when its workspace unmounts d
                 selectionPageNumbers: computed(() => []),
                 settings: {
                     ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
+                    layoutMode: 'auto',
                     outputMode: 'auto',
                     pageOverrides: {},
                 },

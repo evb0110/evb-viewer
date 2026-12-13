@@ -10,6 +10,7 @@ function scanCleanupOptions(): IScanCleanupOptions {
     return {
         ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
         marginsMm: { ...DEFAULT_SCAN_CLEANUP_PREFERENCES.marginsMm },
+        layoutMode: 'auto',
         outputMode: 'auto',
         pageOverrides: {},
     };
@@ -43,6 +44,7 @@ describe('scan-cleanup non-default settings badges', () => {
     it('resets global, document output, and page override values to defaults', () => {
         const options = scanCleanupOptions();
         options.preserveOriginalQuality = true;
+        options.layoutMode = 'force-two-page';
         options.autoDewarp = true;
         options.autoDewarpDepth = 2;
         options.outputMode = 'color';
