@@ -560,7 +560,20 @@ export function applyPageLayoutToStructuredLayer(
     const allHeights = layer.blocks.flatMap((block) => block.lines.map((line) => Math.max(1, line.bbox[3] - line.bbox[1])));
     const bodyHeight = median(multiLineHeights.length > 0 ? multiLineHeights : allHeights);
 
-    const scored: IScoredBlock[] = layer.blocks.map((block, originalIndex) => {
+    // Tesseract sometimes attaches the end of a running title and the
+    // outer folio to a column. Score a separated first line on its own.
+    const blocks = layer.blocks.flatMap((block) => {
+        const [first, next] = block.lines;
+        if (!first || !next || block.role !== undefined || first.bbox[3] > 0.14 * rasterH || next.bbox[1] - first.bbox[3] < bodyHeight) {
+            return [block];
+        }
+        const scores = sampleLayoutRoleScores(grid, analysis.gridWidth, analysis.gridHeight, first.bbox, rasterW, rasterH);
+        if (scores.headerFooter < 0.45 || scores.headerFooter <= scores.heading || scores.headerFooter <= scores.table) {
+            return [block];
+        }
+        return [{ lines: [first] }, { lines: block.lines.slice(1) }];
+    });
+    const scored: IScoredBlock[] = blocks.map((block, originalIndex) => {
         const bbox = blockBbox(block.lines);
         const scores = sampleLayoutRoleScores(grid, analysis.gridWidth, analysis.gridHeight, bbox, rasterW, rasterH);
         const classified = classifyBlockRole(block, bbox, scores, bodyHeight, rasterH);
@@ -582,6 +595,20 @@ export function applyPageLayoutToStructuredLayer(
 
     // Partition headers (top), main content flow, notes (bottom), and footers (bottommost).
     const headers = scored.filter((item) => item.role === 'header').sort((a, b) => a.bbox[1] - b.bbox[1]);
+    // Order pieces of each header row along its text direction. Its
+    // folios can be taller than the title and start a few pixels higher.
+    for (let start = 0; start < headers.length;) {
+        const row = headers[start]!;
+        let end = start + 1;
+        while (end < headers.length && headers[end]!.bbox[1] < row.bbox[3]) {
+            end++;
+        }
+        const parts = headers.slice(start, end);
+        const rtl = strongTextDirection(parts.map((part) => blockText(part.block.lines)).join(' ')) === 'rtl';
+        parts.sort((a, b) => (rtl ? b.bbox[0] - a.bbox[0] : a.bbox[0] - b.bbox[0]));
+        headers.splice(start, parts.length, ...parts);
+        start = end;
+    }
     const notes = scored.filter((item) => item.role === 'note').sort((a, b) => a.bbox[1] - b.bbox[1]);
     const footers = scored.filter((item) => item.role === 'footer').sort((a, b) => a.bbox[1] - b.bbox[1]);
     const main = scored.filter((item) => item.role !== 'header' && item.role !== 'note' && item.role !== 'footer');

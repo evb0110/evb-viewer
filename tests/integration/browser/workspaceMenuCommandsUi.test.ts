@@ -114,6 +114,41 @@ async function parityPdf() {
 }
 
 describe('browser document lifecycle UI', () => {
+    it('toggles Text Review from View and the toolbar without opening navigation or losing the draft', async () => {
+        const page = await lifecycle.browser.newPage({ viewport: { width: 1440, height: 900 } });
+        try {
+            await openPdfFromChooser(page, await parityPdf());
+            await settleActiveOpen(page);
+            const review = page.getByRole('region', { name: 'Text Review' });
+            const toggle = page.getByRole('button', { name: 'Text Review', exact: true });
+            const sidebar = page.getByRole('button', { name: 'Toggle Sidebar', exact: true });
+            const menuItem = page.getByRole('menuitemcheckbox', { name: 'Text Review' });
+            async function openView() {
+                await page.getByRole('button', { name: 'Menu', exact: true }).click();
+                await page.getByRole('menuitem', { name: 'View', exact: true }).click();
+            }
+            await openView();
+            await menuItem.click();
+            const text = review.getByRole('textbox').first();
+            await text.waitFor();
+            expect(await text.inputValue()).toContain('C12 selectable PDF text');
+            expect(await sidebar.getAttribute('aria-pressed')).toBe('false');
+            expect(await toggle.getAttribute('aria-pressed')).toBe('true');
+            await text.fill('Edited paragraph');
+            await toggle.click();
+            await review.waitFor({ state: 'hidden' });
+            await toggle.click();
+            expect(await text.inputValue()).toBe('Edited paragraph');
+            await openView();
+            expect(await menuItem.getAttribute('aria-checked')).toBe('true');
+            await menuItem.click();
+            await review.waitFor({ state: 'hidden' });
+            expect(await toggle.getAttribute('aria-pressed')).toBe('false');
+        } finally {
+            await page.context().close();
+        }
+    });
+
     it('C12 Edit keeps a live inline text-box draft through pointer and keyboard menus and Save As', async () => {
         const page = await lifecycle.browser.newPage({
             viewport: {

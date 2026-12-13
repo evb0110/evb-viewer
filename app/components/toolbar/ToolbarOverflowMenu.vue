@@ -90,6 +90,7 @@ type TToolbarOverflowMenuCommand =
     | 'open-scan-cleanup'
     | 'export-docx'
     | 'toggle-assistant'
+    | 'toggle-text-review'
     | 'toggle-sidebar'
     | 'fit-width'
     | 'fit-height'
@@ -139,6 +140,8 @@ interface IProps {
     assistantOpen?: boolean;
     assistantLabel?: string;
     showSidebar: boolean;
+    showTextReview?: boolean;
+    canReviewText?: boolean;
     dragMode: boolean;
     continuousScroll: boolean;
     viewMode: TPdfViewMode;
@@ -221,6 +224,8 @@ const {
     open,
     showDocumentSection,
     showSidebar,
+    showTextReview = false,
+    canReviewText = false,
     surface = undefined,
     viewMode,
 } = defineProps<IProps>();
@@ -239,6 +244,7 @@ const emit = defineEmits<{
     'open-scan-cleanup': [];
     'export-docx': [];
     'toggle-assistant': [];
+    'toggle-text-review': [];
     'toggle-sidebar': [];
     'fit-width': [];
     'fit-height': [];
@@ -269,6 +275,7 @@ const emitMenuCommand = {
     'open-scan-cleanup': () => emit('open-scan-cleanup'),
     'export-docx': () => emit('export-docx'),
     'toggle-assistant': () => emit('toggle-assistant'),
+    'toggle-text-review': () => emit('toggle-text-review'),
     'toggle-sidebar': () => emit('toggle-sidebar'),
     'fit-width': () => emit('fit-width'),
     'fit-height': () => emit('fit-height'),
@@ -346,6 +353,7 @@ const hasToolItems = computed(
         shouldShowMenuCommand('quick-note', 4) ||
         shouldShowMenuCommand('scan-cleanup', 1) ||
         shouldShowMenuCommand('ocr', 1) ||
+        shouldShowMenuCommand('toggle-text-review', 1) ||
         shouldShowMenuCommand('export-docx', 1),
 );
 
@@ -515,6 +523,15 @@ function buildToolItems() {
 
     if (shouldShowMenuCommand('ocr', 1)) {
         items.push(createReaderCommandItem('ocr', 'open-ocr', t('ocr.button'), { disabled: ocrDisabled || isDjvuMode }));
+    }
+
+    if (shouldShowMenuCommand('toggle-text-review', 1)) {
+        items.push(
+            createReaderCommandItem('toggle-text-review', 'toggle-text-review', t('textReview.title'), {
+                disabled: !hasInteractiveDocument.value || !canReviewText,
+                checked: showTextReview,
+            }),
+        );
     }
 
     if (shouldShowMenuCommand('export-docx', 1)) {

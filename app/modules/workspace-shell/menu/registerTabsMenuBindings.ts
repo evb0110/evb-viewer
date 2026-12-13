@@ -32,6 +32,7 @@ const WORKSPACE_MENU_COMMANDS: ReadonlyArray<readonly [string, keyof IWorkspaceE
     ['onMenuFitWidth', 'handleFitWidth', 'fit-width'],
     ['onMenuFitHeight', 'handleFitHeight', 'fit-height'],
     ['onMenuActualSize', 'handleActualSize', 'actual-size'],
+    ['onMenuToggleTextReview', 'handleToggleTextReview', 'toggle-text-review'],
     ['onMenuToggleContinuousScroll', 'handleToggleContinuousScroll', 'toggle-continuous-scroll'],
     ['onMenuFind', 'handleOpenSearch', 'find'],
     ['onMenuInsertImageFromFile', 'handleInsertImageFromFile', 'insert-image-from-file'],

@@ -54,6 +54,7 @@ export interface IDocumentViewPort {
         | 'totalPages'
         | 'currentPage'
         | 'showSidebar'
+        | 'showTextReview'
         | 'selectedThumbnailPages'
         | 'setSelectedThumbnailPages'
         | 'selectedPageSelection'

@@ -29,6 +29,7 @@ export const READER_COMMANDS = [
     'settings',
     'text-select',
     'toggle-sidebar',
+    'toggle-text-review',
     'undo',
     'view-mode',
     'zoom',
@@ -200,6 +201,12 @@ export const READER_COMMAND_DESCRIPTORS = Object.freeze({
         category: 'view',
         labelKey: 'zoom.textSelect',
         icon: 'ph:cursor-text',
+    },
+    'toggle-text-review': {
+        id: 'toggle-text-review',
+        category: 'view',
+        labelKey: 'textReview.title',
+        icon: 'ph:text-columns',
     },
     'toggle-sidebar': {
         id: 'toggle-sidebar',

@@ -1,6 +1,6 @@
 import type { IDocumentTextCatalogPage } from '@contracts/documentTextCatalog';
 import type { TDocumentRef } from '@contracts/documentRef';
-import { reviewedPage, reviewParagraphs, type IReviewParagraph } from '@app/utils/textReview';
+import { reviewedPage, createReviewLayout, type IReviewParagraph } from '@app/utils/textReview';
 
 interface IReviewChange {
     index: number;
@@ -15,7 +15,7 @@ export function useTextReview(path: Readonly<Ref<TDocumentRef | null>>) {
     watch(path, () => drafts.clear(), { flush: 'sync' });
 
     function createDraft(page: IDocumentTextCatalogPage) {
-        const paragraphs = reactive(reviewParagraphs(page));
+        const { paragraphs, regions } = reactive(createReviewLayout(page));
         const undo = reactive<IReviewChange[]>([]);
         const redo = reactive<IReviewChange[]>([]);
         function set(next: IReviewChange, stack = undo) {
@@ -32,6 +32,7 @@ export function useTextReview(path: Readonly<Ref<TDocumentRef | null>>) {
         }
         const draft = {
             paragraphs,
+            regions,
             undo,
             redo,
             edit(paragraph: IReviewParagraph, text: string, direction = paragraph.direction) {

@@ -297,6 +297,16 @@
                 >
                     <slot name="ocr" />
                 </div>
+                <div class="toolbar-action toolbar-action--text-review">
+                    <ToolbarButton
+                        v-if="isCommandInline('toggle-text-review')"
+                        :icon="getReaderCommandToolbarIcon('toggle-text-review')"
+                        :active="showTextReview"
+                        :tooltip="t('textReview.title')"
+                        :disabled="!hasInteractiveDocument || !canReviewText"
+                        @click="handleToolbarCommand('toggle-text-review')"
+                    />
+                </div>
                 <div class="toolbar-action toolbar-action--export-docx">
                     <ToolbarButton
                         v-if="isCommandInline('export-docx')"
@@ -402,6 +412,8 @@ const {
     isFitWidthActive: boolean;
     isFitHeightActive: boolean;
     showSidebar: boolean;
+    showTextReview?: boolean;
+    canReviewText?: boolean;
     dragMode: boolean;
     isCapturingRegion: boolean;
     isCropSelecting: boolean;
@@ -423,6 +435,7 @@ const emit = defineEmits<{
     redo: [];
     'navigate-back': [];
     'navigate-forward': [];
+    'toggle-text-review': [];
     'toggle-sidebar': [];
     'fit-width': [];
     'fit-height': [];
@@ -447,6 +460,7 @@ type TToolbarCommand =
     | 'redo'
     | 'navigate-back'
     | 'navigate-forward'
+    | 'toggle-text-review'
     | 'toggle-sidebar'
     | 'fit-width'
     | 'fit-height'
@@ -487,7 +501,11 @@ const showHistoryCluster = computed(() => isCommandInline('undo') || isCommandIn
 const showNavigationHistoryCluster = computed(() => isCommandInline('navigate-back') || isCommandInline('navigate-forward'));
 const showRegionToolsCluster = computed(() => isCommandInline('capture-region') || isCommandInline('crop'));
 const showDocumentToolsCluster = computed(
-    () => isCommandInline('scan-cleanup') || isCommandInline('ocr') || isCommandInline('export-docx'),
+    () =>
+        isCommandInline('scan-cleanup') ||
+        isCommandInline('ocr') ||
+        isCommandInline('toggle-text-review') ||
+        isCommandInline('export-docx'),
 );
 // The toolbar's container queries decide which groups it shows, so the
 // prerendered page already has the final layout. The window's More tools
@@ -513,6 +531,7 @@ const toolbarCommandHandlers = {
     redo: () => emit('redo'),
     'navigate-back': () => emit('navigate-back'),
     'navigate-forward': () => emit('navigate-forward'),
+    'toggle-text-review': () => emit('toggle-text-review'),
     'toggle-sidebar': () => emit('toggle-sidebar'),
     'fit-width': () => emit('fit-width'),
     'fit-height': () => emit('fit-height'),
@@ -536,6 +555,7 @@ function handleToolbarCommand(command: TToolbarCommand) {
 
 <style lang="scss" scoped>
 @use 'sass:list';
+@use 'sass:map';
 
 /*
  * Toolbar layout
@@ -736,15 +756,22 @@ $toolbar-collapse-thresholds: (
     ),
 );
 
-/* Back/Forward adds ~5.125rem to the toolbar center and collapses into More
-   tools before tier 1 so Scan cleanup and OCR stay inline at 1280 px desktop. */
+/* Back/Forward (5.125rem) collapses first. While the document tools
+   still fit, reclaim the Text Review button's space from the two fields. */
 $toolbar-nav-history-collapse-widths: (
-    'browser': 82.25rem,
-    'desktop': 81.375rem,
-    'desktop-assistant': 83.375rem,
+    'browser': 84.625rem,
+    'desktop': 83.75rem,
+    'desktop-assistant': 85.75rem,
 );
 
 @each $layout, $width in $toolbar-nav-history-collapse-widths {
+    @container (#{list.nth(map.get($toolbar-collapse-thresholds, $layout), 1)} < width <= #{$width}) {
+        .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-center {
+            --pdf-toolbar-page-field-width: 5.75rem;
+            --pdf-toolbar-zoom-display-width: 5.25rem;
+        }
+    }
+
     @container (width <= #{$width}) {
         .toolbar[data-toolbar-layout='#{$layout}'] .toolbar-collapse-probe {
             --toolbar-nav-history-collapsed: 1;

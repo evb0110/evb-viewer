@@ -99,10 +99,6 @@
             @bookmarks-change="updateBookmarks"
             @update:is-edit-mode="updateBookmarkEditMode"
         />
-        <slot
-            v-if="activeTab === 'text' && isOpen"
-            name="text"
-        />
         <DocumentSearchPanel
             v-show="activeTab === 'search'"
             :session="searchSession"
@@ -496,7 +492,6 @@ const localizedTabs = computed<IPdfSidebarTabItem[]>(() => {
             thumbnails: 'i-ph-file',
             bookmarks: 'i-ph-bookmark',
             search: 'i-ph-magnifying-glass',
-            text: 'i-ph-text-t',
         }[value],
         label: t(`sidebar.${value === 'thumbnails' ? 'pages' : value}`),
         title: t(`sidebar.${value === 'thumbnails' ? 'pages' : value}`),

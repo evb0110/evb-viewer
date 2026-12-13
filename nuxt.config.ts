@@ -530,6 +530,7 @@ export default defineNuxtConfig({
         'ph:clock',
         'ph:scan',
         'ph:text-aa',
+        'ph:text-columns',
         'ph:text-align-center',
         'ph:copy',
         'ph:stack-plus',

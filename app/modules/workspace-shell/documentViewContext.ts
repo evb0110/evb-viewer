@@ -105,7 +105,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         capabilities: computed(() => {
             const source = view.documentPageSource.value;
             return renderedSidebar.value === 'pdf'
-                ? { annotations: !file.isDjvuMode.value, bookmarks: true, pages: true, search: true, text: !file.isDjvuMode.value }
+                ? { annotations: !file.isDjvuMode.value, bookmarks: true, pages: true, search: true }
                 : {
                       annotations: false,
                       bookmarks: Boolean(source?.outlineProvider),

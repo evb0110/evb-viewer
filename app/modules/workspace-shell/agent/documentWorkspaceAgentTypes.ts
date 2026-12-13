@@ -24,7 +24,7 @@ import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
 export type { IAgentOcrRunOptions } from '@contracts/agentOcr';
 export type { IOcrPopupAgentExpose } from '@app/types/ocrPopupAgentExpose';
 
-export type TWorkspaceAgentSidebarTab = TDocumentSidebarTab;
+export type TWorkspaceAgentSidebarTab = TDocumentSidebarTab | 'text';
 export type TWorkspaceAgentFitMode = 'width' | 'height';
 export type TWorkspaceAgentRotateAngle = 90 | 180 | 270;
 export type TWorkspaceAgentTranslate = (key: 'bookmarks.untitled') => string;
@@ -106,7 +106,8 @@ export interface IUseDocumentWorkspaceAgentOptions extends Record<
     pdfViewerRef: Ref<IWorkspacePdfViewerAgentPort | null>;
     selectedThumbnailPages: Ref<number[]>;
     selectedPageSelection?: Ref<TPageSelection | null>;
-    sidebarTab: Ref<TWorkspaceAgentSidebarTab>;
+    sidebarTab: Ref<TDocumentSidebarTab>;
+    showTextReview: Ref<boolean>;
     sortedAnnotationNoteWindows: Ref<IAnnotationNoteWindowViewModel[]>;
     t: TWorkspaceAgentTranslate;
     tabId: string;

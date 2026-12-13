@@ -125,6 +125,8 @@ export function createWorkspaceExpose(
             showSidebar: view.showSidebar.value,
             sidebarTab: view.sidebarTab.value,
             sidebarWidth: search.sidebarWidth.value,
+            showTextReview: view.showTextReview.value,
+            ...(view.textReviewWidth.value !== undefined ? { textReviewWidth: view.textReviewWidth.value } : {}),
             dragMode: view.dragMode.value,
             continuousScroll: view.continuousScroll.value,
             isDjvuMode: file.isDjvuMode.value,
@@ -315,6 +317,17 @@ export function createWorkspaceExpose(
         setCustomZoomFromDisplay: viewerDefaults.setCustomZoomFromDisplay,
         handleCaptureRegion: whenCapable('regionCapture', viewContext.handleCaptureRegion),
         handleCrop: whenCapable('crop', owners.handleCrop),
+        handleToggleTextReview: whenCapable(
+            'pdfDocument',
+            readerCommand(() => {
+                if (!file.isDjvuMode.value) {
+                    view.showTextReview.value = !view.showTextReview.value;
+                    if (search.isSidebarOverlay.value) {
+                        view.showSidebar.value = false;
+                    }
+                }
+            }),
+        ),
         handleToggleContinuousScroll: whenCapable(
             'continuousScroll',
             readerCommand(() => {

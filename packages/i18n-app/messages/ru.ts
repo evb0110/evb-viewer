@@ -346,6 +346,8 @@ export default {
         facingFirstShort: '1-я',
     },
     textReview: {
+        title: 'Проверка текста',
+        resize: 'Изменить ширину панели текста',
         open: 'Открыть',
         direction: 'Направление абзаца',
         auto: 'Авто',
@@ -363,7 +365,6 @@ export default {
         unavailable: 'Текст страницы недоступен',
     },
     sidebar: {
-        text: 'Текст',
         annotations: 'Аннотации',
         notes: 'Заметки',
         pages: 'Страницы',

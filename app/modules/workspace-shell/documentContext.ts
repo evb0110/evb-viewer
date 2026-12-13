@@ -595,6 +595,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
             views.forEachView((port) => {
                 port.view.pdfDocument.value = null;
                 port.view.showSidebar.value = false;
+                port.view.showTextReview.value = false;
                 port.view.resetSelectedPages?.();
                 port.annotationTool.value = 'none';
             }),
