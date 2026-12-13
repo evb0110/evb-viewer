@@ -19,7 +19,7 @@ use super::{
     Decline, Limits, PdfMarkedContent, PdfTextContent, PdfTextContentEntry, PdfTextItem,
     PdfTextStyle, TextOptions,
 };
-use crate::{ByteSource, SourcePdf};
+use crate::pdf_source::{ByteSource, SourcePdf};
 
 const TRACKING_SPACE_FACTOR: f64 = 0.102;
 const NOT_A_SPACE_FACTOR: f64 = 0.03;

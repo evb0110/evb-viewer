@@ -3,8 +3,15 @@
 //! Hayro then composites only the last shape at each point, preserving the
 //! original opacity, blend modes and shared resources.
 
-use super::*;
-use lopdf::content::{Content, Operation};
+use super::{decoded_stream, entry_bool, entry_name, resolved_entry, SLICE_PAGE_ID};
+use crate::content_parse::parse_complete_content_with_inline_images;
+use crate::pdf_source::ByteSource;
+use crate::types::PdfObjectSource;
+use lopdf::{
+    content::{Content, Operation},
+    Document, Object, ObjectId,
+};
+use std::collections::HashMap;
 
 const MAX_FORM_BYTES: usize = 64 * 1024;
 const MAX_FILLS: usize = 32;
@@ -93,8 +100,7 @@ fn clip_program(doc: &Document, id: ObjectId, bytes: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let bbox = Operation::new("re", vec![x0.into(), y0.into(), w.into(), h.into()]);
-    let (content, inline) =
-        crate::content_parse::parse_complete_content_with_inline_images(bytes).ok()?;
+    let (content, inline) = parse_complete_content_with_inline_images(bytes).ok()?;
     let ops = content.ok()?.operations;
     if !inline.is_empty() || ops.len() > 512 {
         return None;

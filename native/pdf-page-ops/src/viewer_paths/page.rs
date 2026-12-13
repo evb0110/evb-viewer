@@ -1,15 +1,19 @@
 //! Page execution. PDF text parameters are graphics state and participate in
 //! q/Q. Text and line matrices instead belong to the current BT/ET object.
-use super::{fonts::Fonts, *};
-use crate::scan_cleanup_pdf::viewer::images::{
+use super::{
+    fonts::Fonts, parse_f64, Compiler, DrawCommand, FillRule, Matrix2D, MAX_GRAPHICS_STATE_DEPTH,
+    MAX_OPERATIONS,
+};
+use crate::pdf_source::{ByteSource, SourcePdf};
+use crate::viewer_resources::images::{
     MAX_IMAGE_PIXELS, MAX_VIEWER_IMAGE_USES_PER_PAGE, MAX_VIEWER_UNIQUE_IMAGES_PER_PAGE,
 };
-use crate::scan_cleanup_pdf::viewer::{
+use crate::viewer_resources::{
     Form, Resources, ViewerOptionalContent, MAX_CONTENT_BYTES, MAX_FORM_DEPTH,
 };
-use crate::{ByteSource, SourcePdf};
-use lopdf::ObjectId;
+use lopdf::{content::Operation, Object, ObjectId};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 type Outcome<T> = Result<T, &'static str>;
 

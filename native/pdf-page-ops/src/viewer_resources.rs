@@ -1,15 +1,20 @@
 //! Resolve page content and Form resources for the display-list interpreter.
 //! The resource path of an image is relative to this page and can only cross
 //! named Forms, so decoding cannot address a different page by object id.
-use super::{
+use crate::content_parse::parse_complete_content_with_inline_images;
+use crate::load_policy::page_content_read_with_limit;
+use crate::page_geometry::resolve_inherited_object;
+use crate::page_sizes::resolved_dictionary;
+use crate::page_tree_ops::BoundedPdfWriter;
+use crate::pdf_source::{viewer_page_needs_appearance, ByteSource, SourcePdf};
+use crate::scan_cleanup_pdf::{
     catalog_has_non_device_output_intent, decode_form_stream_with_limit,
     occurrence_color_space_scope, read_form_matrix, read_rect_values, resolve_stream_with_id,
-    resolved_dictionary, resource_scope, ResourceScope,
+    resource_scope, ResourceScope,
 };
-use crate::{
-    ByteSource, Dictionary, Document, Object, ObjectId, PdfObjectSource, Result, SourcePdf, Stream,
-};
-use lopdf::content::Operation;
+use crate::types::{PdfObjectSource, Result};
+use crate::viewer_paths::{compile_page, ExtGStateUpdate};
+use lopdf::{content::Operation, Dictionary, Document, Object, ObjectId, Stream};
 use std::collections::HashSet;
 
 #[path = "viewer_images.rs"]
@@ -76,38 +81,32 @@ pub(crate) fn page_group_is_unsupported(doc: &Document, page: &Dictionary) -> bo
 /// An empty list is a blank page. Null declines the entire page, including
 /// any partial commands compiled before an unsupported operator.
 pub(crate) fn viewer_program<S: ByteSource>(
-    pdf: &crate::SourcePdf<S>,
+    pdf: &SourcePdf<S>,
     page_id: ObjectId,
 ) -> Result<Vec<u8>> {
     let doc = &pdf.document;
     let decline = || Ok(b"null".to_vec());
     let page = doc.get_dictionary(page_id)?;
-    if crate::viewer_page_needs_appearance(doc, page) || catalog_has_non_device_output_intent(doc) {
+    if viewer_page_needs_appearance(doc, page) || catalog_has_non_device_output_intent(doc) {
         return decline();
     }
     let Ok(resources) = Resources::page(doc, page_id) else {
         return decline();
     };
-    let stream = crate::page_content_read_with_limit(
-        doc,
-        page_id,
-        MAX_CONTENT_BYTES,
-        |id, stream, limit| pdf.with_bytes(id, stream, limit),
-    )?;
-    let (Ok(content), inline) =
-        crate::content_parse::parse_complete_content_with_inline_images(&stream)?
-    else {
+    let stream =
+        page_content_read_with_limit(doc, page_id, MAX_CONTENT_BYTES, |id, stream, limit| {
+            pdf.with_bytes(id, stream, limit)
+        })?;
+    let (Ok(content), inline) = parse_complete_content_with_inline_images(&stream)? else {
         return decline();
     };
     if !inline.is_empty() {
         return decline();
     }
-    let Ok(commands) =
-        crate::viewer_paths::compile_page(pdf, &resources, &content.operations, stream.len())
-    else {
+    let Ok(commands) = compile_page(pdf, &resources, &content.operations, stream.len()) else {
         return decline();
     };
-    let mut output = crate::page_tree_ops::BoundedPdfWriter::new(1024 * 1024);
+    let mut output = BoundedPdfWriter::new(1024 * 1024);
     let result = serde_json::to_writer(&mut output, &commands);
     if output.limit_exceeded {
         return decline();
@@ -124,7 +123,7 @@ pub(crate) struct Resources<'a> {
 
 impl<'a> Resources<'a> {
     pub(crate) fn page(doc: &'a Document, id: ObjectId) -> std::result::Result<Self, &'static str> {
-        let object = crate::resolve_inherited_object(doc, id, b"Resources")
+        let object = resolve_inherited_object(doc, id, b"Resources")
             .map_err(|_| "missing page resources")?;
         Self::new(doc, object)
     }
@@ -211,7 +210,7 @@ impl<'a> Resources<'a> {
         &self,
         doc: &Document,
         name: &[u8],
-    ) -> std::result::Result<crate::viewer_paths::ExtGStateUpdate, &'static str> {
+    ) -> std::result::Result<ExtGStateUpdate, &'static str> {
         images::parse_ext_g_state(doc, &self.scope, name)
     }
 }
@@ -264,9 +263,8 @@ impl<'a> Form<'a> {
             .with_bytes(id, stream, MAX_CONTENT_BYTES)
             .map_err(|_| "invalid form data")?;
         let bytes = decode_form_stream_with_limit(doc, &loaded, remaining)?;
-        let (Ok(content), inline) =
-            crate::content_parse::parse_complete_content_with_inline_images(&bytes)
-                .map_err(|_| "invalid form content")?
+        let (Ok(content), inline) = parse_complete_content_with_inline_images(&bytes)
+            .map_err(|_| "invalid form content")?
         else {
             return Err("incomplete form stream");
         };

@@ -7,7 +7,24 @@
 //! unused sibling images. Binary resources stay as unread ranges until
 //! admitted under `max_bytes` and streamed directly into a bounded writer.
 
-use super::*;
+#[cfg(test)]
+use super::ViewerSourceSession;
+use super::{appearances, layers, ViewerIndexes};
+use crate::load_policy::{MAX_PDF_OBJECTS, MAX_PDF_STRUCTURAL_NESTING};
+use crate::page_geometry::materialize_inherited_page_properties;
+use crate::page_tree_ops::BoundedPdfWriter;
+use crate::pdf_source::{
+    check_page_count_ceiling, corrupt, ByteSource, ObjectHeaders, TargetedLoader,
+};
+use crate::pdf_writer::write_document;
+use crate::print_layout::flatten_viewer_appearances;
+use crate::types::{
+    domain_error, page_tree_damaged, PageTreeResolver, PdfObjectSource, Result, PDF_REFERENCE_LIMIT,
+};
+use evb_native_support::NativeErrorCode;
+use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
+use std::collections::{HashMap, HashSet};
+use std::error::Error;
 
 #[path = "viewer_jpx.rs"]
 mod jpx;
@@ -133,12 +150,12 @@ fn slice_too_large(max_bytes: usize) -> Box<dyn Error> {
 /// Extracts 1-based `page_number` from `source` (`len` bytes) into a
 /// self-contained single-page PDF byte vector bounded by `max_bytes`.
 #[cfg(test)]
-pub(crate) fn read_viewer_page_slice<S: crate::ByteSource>(
+pub(crate) fn read_viewer_page_slice<S: ByteSource>(
     source: S,
     len: u64,
     page_number: u32,
     max_bytes: usize,
-) -> crate::Result<Vec<u8>> {
+) -> Result<Vec<u8>> {
     let mut session = ViewerSourceSession::request(source, len)?;
     read_selected_page_slice(
         &session.source,
@@ -151,7 +168,7 @@ pub(crate) fn read_viewer_page_slice<S: crate::ByteSource>(
     )
 }
 
-pub(super) fn read_selected_page_slice<B: crate::ByteSource + ?Sized>(
+pub(super) fn read_selected_page_slice<B: ByteSource + ?Sized>(
     source: &B,
     len: u64,
     indexes: &mut ViewerIndexes,
@@ -159,7 +176,7 @@ pub(super) fn read_selected_page_slice<B: crate::ByteSource + ?Sized>(
     max_bytes: usize,
     prefix_len: usize,
     options: &appearances::SliceOptions,
-) -> crate::Result<Vec<u8>> {
+) -> Result<Vec<u8>> {
     if max_bytes == 0 {
         return Err(slice_too_large(max_bytes));
     }

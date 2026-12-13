@@ -8,7 +8,7 @@ use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use super::cjk_cmap::{AdobeCjkCollection, PredefinedCjkCMap};
 use super::pdf_helpers::{read_and_decode_stream, resolve_name, resolve_number, resolve_object};
 use super::{Decline, MAX_CMAP_BYTES, MAX_CMAP_ENTRIES, MAX_CMAP_RANGES, MAX_CMAP_TOKENS};
-use crate::{ByteSource, SourcePdf};
+use crate::pdf_source::{ByteSource, SourcePdf};
 
 /// Default PDF vertical displacement `w1y` (ISO 32000-1 §9.7.4.3: `/DW2 [880 -1000]`).
 const DEFAULT_VERTICAL_W1Y: f64 = -1000.0;

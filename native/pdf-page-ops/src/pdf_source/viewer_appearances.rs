@@ -1,9 +1,21 @@
 //! Select appearances before page-local object renumbering. No annotation
 //! dictionaries, actions, attachments or source-page references leave the slice.
-use super::*;
+use super::{
+    annotations, collect_widget_chain, inherited_value, layers, slice, stamp, Reference,
+    ViewerIndexes, ViewerSourceSession,
+};
 use crate::annotation_identity::format_pdfjs_annotation_ref;
+use crate::annotations::rect_object;
+use crate::page_geometry::{intersect_rect, read_normalized_rect};
+use crate::pdf_source::{ByteSource, TargetedLoader};
+use crate::shapes::{annotation_print_flags, set_print_flag};
 use crate::text_box_appearance::parse_default_appearance_bytes;
+use crate::types::{domain_error, PdfObjectSource, Result};
+use evb_native_support::NativeErrorCode;
+use lopdf::{dictionary, Dictionary, Document, Object, ObjectId};
+use serde::Deserialize;
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 #[path = "viewer_edits.rs"]
 mod edits;

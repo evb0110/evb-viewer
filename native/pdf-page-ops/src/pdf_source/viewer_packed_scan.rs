@@ -2,7 +2,15 @@
 //! ordinary images in a unit-square Form. The renderer can skip images
 //! outside the current tile before expanding any packed samples.
 
-use super::*;
+use super::{
+    decoded_stream, entry_bool, entry_name, read_stream_raw, resolved_entry, MAX_SCAN_BYTES,
+};
+use crate::content_parse::collect_direct_image_names;
+use crate::pdf_source::ByteSource;
+use crate::types::{domain_error, PdfObjectSource, Result};
+use evb_native_support::NativeErrorCode;
+use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 #[cfg(test)]
@@ -154,9 +162,7 @@ pub(super) fn tile_oversized_bilevel_scan<S: ByteSource>(
     };
     program.push(b'\n');
     let mut names = HashSet::new();
-    if crate::content_parse::collect_direct_image_names(&program, &mut names) != Some(1)
-        || !names.contains(&scan.name)
-    {
+    if collect_direct_image_names(&program, &mut names) != Some(1) || !names.contains(&scan.name) {
         return Ok(());
     }
 
@@ -372,7 +378,7 @@ fn decode_ccitt(raw: &[u8], scan: &CandidateScan, doc: &Document) -> Option<Vec<
     impl hayro_ccitt::Decoder for FaxRows<'_> {
         fn push_row(&mut self, changes: &[u32]) {
             if let Some(row) = self.rows.next() {
-                evb_image_codecs::ccitt::fill_black_runs(row, changes, self.width);
+                fill_black_runs(row, changes, self.width);
             }
         }
     }
@@ -466,6 +472,39 @@ fn jbig2_opt<T>(res: hayro_jbig2::Result<T>) -> Result<Option<T>> {
             "JBIG2 decode exceeded memory limit",
         )),
         Err(_) => Ok(None),
+    }
+}
+
+#[inline]
+fn fill_bit_span(row: &mut [u8], start: usize, end: usize) {
+    debug_assert!(start < end);
+    let start_byte = start >> 3;
+    let end_minus_one = end - 1;
+    let end_byte = end_minus_one >> 3;
+    let head_mask = 0xFFu8 >> (start & 7);
+    let tail_mask = 0xFFu8 << (7 - (end_minus_one & 7));
+    if start_byte == end_byte {
+        row[start_byte] |= head_mask & tail_mask;
+    } else {
+        row[start_byte] |= head_mask;
+        row[start_byte + 1..end_byte].fill(0xFF);
+        row[end_byte] |= tail_mask;
+    }
+}
+
+/// Sets the bits of the black runs that `changes` describe. Changes
+/// alternate between turning the row black and white, starting white.
+/// The destination must have room for `width` bits and be zero-initialized.
+fn fill_black_runs(row: &mut [u8], changes: &[u32], width: u32) {
+    let width_usize = width as usize;
+    for run in changes.chunks(2) {
+        let start = (run[0] as usize).min(width_usize);
+        let end = run
+            .get(1)
+            .map_or(width_usize, |&end| (end as usize).min(width_usize));
+        if start < end {
+            fill_bit_span(row, start, end);
+        }
     }
 }
 

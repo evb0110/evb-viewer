@@ -9,7 +9,14 @@
 //!
 //! Everything kept derives from the source bytes alone. The host owns the
 //! session's lifetime and closes it when the file's identity changes.
-use super::*;
+#[cfg(test)]
+use crate::pdf_source::SOURCE_PDF_OPEN_COUNT;
+use crate::pdf_source::{
+    ByteSource, ObjectHeaders, RangeCacheSource, Reader, SharedObjectStreams, XrefIndex,
+};
+use crate::types::{domain_error, Result};
+use evb_native_support::NativeErrorCode;
+use lopdf::Object;
 
 /// The decoded object streams a session keeps, against one request's 32 MiB.
 const SESSION_OBJECT_STREAM_CACHE_BYTES: usize = 8 * 1024 * 1024;

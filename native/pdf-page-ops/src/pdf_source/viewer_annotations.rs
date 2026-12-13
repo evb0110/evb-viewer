@@ -4,18 +4,24 @@
 //! request for link captions also visits its text streams and font resources.
 //! Appearance streams, embedded files and executable actions are excluded.
 
-use super::*;
+use super::{collect_widget_chain, inherited_value, ViewerIndexes};
 use crate::annotation_identity::format_pdfjs_annotation_ref;
 use crate::annotations::pdf_string_to_text;
 use crate::page_tree_ops::BoundedPdfWriter;
-use crate::scan_cleanup_pdf::written_real;
+use crate::pdf_source::{
+    check_page_count_ceiling, index_has_object, written_real, ByteSource, ObjectHeaders,
+    RangeCacheSource, SourcePdf, TargetedLoader, TargetedParts,
+};
 use crate::text_box_appearance::parse_default_appearance_bytes;
+use crate::types::{PageTreeResolver, Result};
 use crate::viewer_text::{
     extract_link_captions, LinkTextTarget, MAX_LINK_TARGETS, MAX_OUTPUT_JSON_BYTES,
 };
+use lopdf::{Dictionary, Object};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::io;
 
 const MAX_RANGE_BYTES: u64 = 1024 * 1024;
@@ -370,7 +376,7 @@ fn unsupported() -> Value {
 /// read; the cross-reference index, which the budget does not count, comes
 /// from `indexes`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn read_annotations<S: crate::ByteSource + ?Sized>(
+pub(super) fn read_annotations<S: ByteSource + ?Sized>(
     source: &S,
     len: u64,
     indexes: &mut ViewerIndexes,
@@ -378,7 +384,7 @@ pub(super) fn read_annotations<S: crate::ByteSource + ?Sized>(
     intent: &str,
     include_link_text: bool,
     start_index: Option<usize>,
-) -> crate::Result<serde_json::Value> {
+) -> Result<Value> {
     let Some(intent) = AnnotationIntent::parse(intent) else {
         return Ok(unsupported());
     };

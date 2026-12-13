@@ -1,8 +1,15 @@
-use super::*;
+use super::{edits, read_viewer_slice};
+use crate::annotation_identity::format_pdfjs_annotation_ref;
+use crate::page_geometry::number_object;
+use crate::pdf_source::ByteSource;
+use crate::types::PdfObjectSource;
 use base64::Engine as _;
-use lopdf::{dictionary, Stream};
+use evb_native_support::{NativeError, NativeErrorCode};
+use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use serde_json::json;
 use std::cell::RefCell;
+use std::error::Error;
+use std::io::{self, Write};
 
 struct RecordingSource<'a> {
     bytes: &'a [u8],

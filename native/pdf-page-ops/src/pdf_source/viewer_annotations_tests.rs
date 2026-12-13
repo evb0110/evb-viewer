@@ -1,4 +1,14 @@
-use super::*;
+use super::{
+    blocked_link_label, unsupported, AnnotationIntent, BoundedByteSource,
+    MAX_LINK_TEXT_RANGE_BYTES, MAX_RANGE_BYTES,
+};
+use crate::pdf_source::viewer::{read_viewer_data, ViewerIndexes, ViewerSourceSession};
+use crate::pdf_source::{ByteSource, ObjectHeaders, RangeCacheSource, FIRST_WINDOW_BYTES};
+use crate::types::Result;
+use crate::viewer_text::MAX_OUTPUT_JSON_BYTES;
+use lopdf::{Dictionary, Document, Object, ObjectId};
+use serde_json::{json, Value};
+use std::io;
 
 /// Match production: apply the budget only to the annotation read.
 fn read_annotations_inner<S: ByteSource + ?Sized>(
@@ -80,13 +90,13 @@ fn fixture_path(rel: &str) -> PathBuf {
     direct
 }
 
-fn read_annotations<S: crate::ByteSource>(
+fn read_annotations<S: ByteSource>(
     source: S,
     len: u64,
     page_number: u32,
     intent: &str,
     include_link_text: bool,
-) -> crate::Result<serde_json::Value> {
+) -> Result<Value> {
     let mut session = ViewerSourceSession::request(source, len)?;
     super::read_annotations(
         &session.source,

@@ -10,7 +10,7 @@ use skrifa::{Font, GlyphSource, GlyphSourceOrder};
 use super::fonts::BaseSimpleEncoding;
 use super::pdf_helpers::{read_and_decode_stream, resolve_name, resolve_object};
 use super::Decline;
-use crate::{ByteSource, SourcePdf};
+use crate::pdf_source::{ByteSource, SourcePdf};
 
 /// Maximum encoded/decoded bytes read for a single embedded font program when
 /// extracting its built-in encoding.

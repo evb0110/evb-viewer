@@ -5,9 +5,47 @@
 //! located, never read, and a writer copies it by byte range. Memory follows
 //! the object structure, not the file size. Desktop files, range-backed WASM
 //! host files (`HostSource`), and byte-buffer requests all use the same code.
-use super::*;
-use lopdf::xref::{Xref, XrefType};
-use std::{collections::BTreeSet, io, rc::Rc};
+use crate::annotation_identity::parse_pdfjs_annotation_object_id;
+use crate::annotations::{
+    annotation_related_ref, annotation_subtype, get_page_annots, mutation_page_number,
+};
+use crate::catalog::CATALOG_WALK_NODE_LIMIT;
+use crate::incremental::{find_bytes, read_xref_stream_field};
+use crate::incremental_document::{
+    io_domain_error, lookup_real_spelling, IncrementalDocument, RawStreamSource,
+};
+#[cfg(test)]
+use crate::load_policy::classify_pdf_load_error;
+use crate::load_policy::{
+    is_pdf_delimiter, is_pdf_whitespace, load_pdf_bytes_bounded, plain_stream_with_limit,
+    stream_data_offset, MAX_DECOMPRESSED_PDF_STREAM_BYTES, MAX_ENCODED_PDF_BYTES,
+    MAX_PATH_INPUT_PDF_PAGES, MAX_PDF_OBJECTS, MAX_PDF_STRUCTURAL_NESTING,
+};
+use crate::page_geometry::resolve_inherited_object;
+use crate::page_locator::LocatedPages;
+use crate::placed_images::{
+    digest_hex, placed_image_annotation_name, placed_image_chunk_index,
+    placed_image_geometry_probe, resolve_placed_image_target,
+};
+use crate::terminal_xref::{qpdf_terminal_xref, QPDF_STARTXREF_SEARCH_BYTES};
+use crate::types::{
+    domain_error, page_tree_damaged, NativeMutationContinuationFamily, NativeMutationsFile,
+    PageTreeResolver, PdfObjectSource, Result,
+};
+use evb_native_support::{pdf_catalog::BookmarkEntry, NativeError, NativeErrorCode};
+use lopdf::{
+    xref::{Xref, XrefType},
+    Dictionary, Document, Object, ObjectId, Stream, StringFormat,
+};
+#[cfg(test)]
+use std::path::Path;
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    error::Error,
+    fs::File,
+    io::{self, Write},
+    rc::Rc,
+};
 
 mod range_cache;
 mod viewer;
@@ -16,6 +54,18 @@ pub(crate) use range_cache::RangeCacheSource;
 pub(crate) use viewer::{has_annotations, viewer_page_needs_appearance, ViewerSourceSession};
 #[cfg(test)]
 pub(crate) use viewer::{load_viewer_page_source, read_viewer_data};
+
+/// A PDF number as the double Poppler parses from its text. lopdf keeps
+/// reals as `f32`, which turns 418.08 into 418.0799865...; the shortest
+/// decimal naming that `f32` is the number its producer wrote, for any number
+/// written with up to seven significant digits.
+pub(crate) fn written_real(value: f64) -> f64 {
+    let single = value as f32;
+    if f64::from(single) != value {
+        return value;
+    }
+    single.to_string().parse().unwrap_or(value)
+}
 
 /// The largest object, cross-reference section or object stream read whole.
 const MAX_OBJECT_BYTES: usize = MAX_DECOMPRESSED_PDF_STREAM_BYTES;
@@ -121,6 +171,7 @@ fn read_file_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize
 /// Targets without positioned reads have no file sources in use.
 #[cfg(not(any(unix, windows)))]
 fn read_file_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
+    use std::io::{Read, Seek, SeekFrom};
     let mut file = file;
     file.seek(SeekFrom::Start(offset))?;
     file.read(buffer)
@@ -228,7 +279,7 @@ pub(crate) fn repository_fixture_pdfs() -> Vec<std::path::PathBuf> {
 /// of the whole document.
 #[cfg(test)]
 mod targeted_catalog_parity {
-    use super::*;
+    use super::{repository_fixture_pdfs, SourcePdf};
 
     #[test]
     fn targeted_open_reads_the_catalog_like_the_whole_document_on_every_fixture() {
@@ -4828,7 +4879,22 @@ impl<'a> Cursor<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        read_file_at, sha256_source_hex, ByteSource, Loader, ObjectStreamCache, ObjectStreamData,
+        Reader, SourcePdf, ViewerSourceSession, COPY_CHUNK_BYTES, MAX_CACHED_OBJECT_STREAMS,
+        MAX_OBJECT_STREAM_NESTING, OBJECT_STREAM_CACHE_BYTES, SOURCE_SHA256_CHUNK_BYTES,
+    };
+    use crate::catalog::read_pdf_document_catalog;
+    use crate::placed_images::digest_hex;
+    use evb_native_support::{NativeError, NativeErrorCode};
+    use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
+    use std::{
+        collections::{BTreeMap, HashMap},
+        fs::{self, File},
+        io::{self, Write},
+        path::PathBuf,
+        rc::Rc,
+    };
 
     fn pattern(len: usize) -> Vec<u8> {
         (0..len).map(|index| (index * 31 % 251) as u8).collect()

@@ -2,7 +2,10 @@
 //! Hayro converts sYCC during decoding. Change only that declaration in the
 //! temporary page slice, leaving the codestream and the source file intact.
 
-use super::*;
+use crate::pdf_source::ByteSource;
+use crate::types::{PdfObjectSource, Result};
+use lopdf::{Dictionary, Document, Object, ObjectId};
+use std::collections::HashMap;
 use std::io::{self, Write};
 
 const SIGNATURE: &[u8] = b"\0\0\0\x0cjP  \r\n\x87\n";

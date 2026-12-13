@@ -1,9 +1,25 @@
 //! Reader-facing metadata and text queries. Each operation borrows one range
 //! source for its entire lifetime. Nothing outside the selected branch or
 //! catalog entry needs to be materialized to answer a page request.
-use super::*;
+use super::{
+    annotations, dpi, has_annotations, stamp, structure, PageRead, Reference, ViewerSourceSession,
+};
+use crate::catalog::{PdfCombinePageLabelRange, CATALOG_WALK_DEPTH_LIMIT, CATALOG_WALK_NODE_LIMIT};
+use crate::page_geometry::{resolve_page_rotation, resolve_page_user_unit, resolve_page_view};
+use crate::pdf_source::{
+    collect_object_references, index_has_object, written_real, ByteSource, ObjectHeaders,
+    TargetedLoader,
+};
+use crate::types::{
+    domain_error, page_tree_node_kind, PageTreeNodeKind, PdfObjectSource, Result,
+    PAGE_TREE_DEPTH_LIMIT,
+};
 use crate::viewer_text::{read_page_text, TextOptions, MAX_OUTPUT_JSON_BYTES};
+use evb_native_support::NativeErrorCode;
+use lopdf::{Object, ObjectId};
+use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 #[derive(Deserialize)]
 #[serde(
@@ -374,7 +390,7 @@ impl<S: ByteSource + ?Sized> TargetedLoader<'_, '_, S> {
             dest.push(match param {
                 Object::Null if mode != b"FitR" => Value::Null,
                 Object::Real(n) if n.is_finite() => {
-                    json!(crate::scan_cleanup_pdf::written_real(f64::from(n)))
+                    json!(written_real(f64::from(n)))
                 }
                 Object::Integer(n) => json!(n),
                 _ => return Ok(None),

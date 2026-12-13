@@ -27,7 +27,8 @@ use lopdf::{content::Operation, Dictionary, Document, Object, ObjectId, Stream};
 use serde::{Deserialize, Serialize};
 
 use crate::page_tree_ops::BoundedPdfWriter;
-use crate::{ByteSource, Result, SourcePdf};
+use crate::pdf_source::{ByteSource, SourcePdf};
+use crate::types::Result;
 
 use annotations::collect_visible_annotation_appearances;
 pub(crate) use annotations::has_visible_rect;
