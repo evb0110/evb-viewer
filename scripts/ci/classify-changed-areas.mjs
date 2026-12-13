@@ -73,12 +73,14 @@ export const ALL_GATED_JOBS = Object.freeze([
     'scan_cleanup_oracles',
     'landing',
     'electron_e2e',
+    'android_build',
+    'android_e2e',
 ]);
 
 const CANONICAL_JOB_ORDER = Object.freeze(['publication_policy', ...ALL_GATED_JOBS]);
 
 // Renderer-only changes keep the desktop and browser gates.
-const APP_JOBS = Object.freeze(['build_wasm', 'strict_build', 'electron_e2e', 'browser_integration']);
+const APP_JOBS = Object.freeze(['build_wasm', 'strict_build', 'electron_e2e', 'browser_integration', 'android_build']);
 
 const PRODUCT_JOBS = Object.freeze([...APP_JOBS, 'native_pdf_integration', 'windows_atomic_pdf_replacement']);
 
@@ -100,6 +102,7 @@ const WASM_CONSUMERS = Object.freeze([
     'native_pdf_integration',
     'windows_atomic_pdf_replacement',
     'scan_cleanup_oracles',
+    'android_build',
 ]);
 
 export const REUSABLE_BASELINE_JOBS = Object.freeze(['lint', 'typecheck', 'unit_app', 'unit', 'build_wasm']);
@@ -119,6 +122,27 @@ const LANDING_PATTERNS = Object.freeze([
 ]);
 
 const APP_PATTERNS = Object.freeze(['app/**']);
+
+const ANDROID_PATTERNS = Object.freeze([
+    'android/**',
+    'capacitor.config.ts',
+    'app/platform/android/**',
+    'app/platform/androidPlatformApi.ts',
+    'packages/contracts/android*.ts',
+    'packages/contracts/webStorageSchema.ts',
+    'scripts/android/**',
+    'scripts/build-android-web.mjs',
+    'scripts/lib/clientShellBundle.mjs',
+    'tests/integration/android/**',
+]);
+
+const ANDROID_SHARED_RUNTIME_PATTERNS = Object.freeze([
+    'app/platform/browser*/**',
+    'app/utils/platform.ts',
+    'packages/document-store/**',
+    'packages/wasm-runtime/**',
+    'nuxt.config.ts',
+]);
 
 // Nothing outside the extension imports it; its sources are bundled only by
 // scripts/build-browser-extension.mjs, which selects the full gate set.
@@ -433,7 +457,7 @@ const PRESENTATION_LEAVES = new Map([
 /** @typedef {{rust_crates: string[], rust_catastrophe: boolean}} IRustTestSelection */
 /** @typedef {{file: string | null, pattern: string, selected: string}} IFallbackReason */
 /** @typedef {IRustTestSelection & {browser_specs: string[], docsOnly: boolean, fallback_reasons: IFallbackReason[], lanes: string[], packaged_smoke: boolean, reusedBaseline: IReusedBaseline | null, rust_proved_shards: string[], rust_shards: IRustShard[], selected: string[], verifiedTree: boolean, wasmCacheHit: boolean}} IChangedAreaSelection */
-/** @typedef {{event?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean, wasmCacheHit?: boolean}} IClassifyOptions */
+/** @typedef {{event?: string, ref?: string, fastGateOnly?: boolean, fileExists?: (file: string) => boolean, lanes?: Array<{directory: string, name: string}>, provedRust?: IProvedRust | null, readCargoWorkspace?: () => ICargoWorkspacePackage[], reusedBaseline?: IReusedBaseline | null, verifiedTree?: boolean, wasmCacheHit?: boolean}} IClassifyOptions */
 /** @typedef {{unit_projects: string[], browser_specs: string[], electron_lanes: string[], needs_wasm: boolean, needs_rust: boolean, needs_desktop_build: boolean, needs_native_integration: boolean, needs_scan_cleanup_oracles: boolean, required_host_gates: {host: string, gates: string[]}[], recommend_linux_host: boolean, fallback_reasons: IFallbackReason[], commands: string[]}} ILocalPrelandPlan */
 
 /** @param {string} filePath @returns {string} */
@@ -493,6 +517,9 @@ function addJobs(selected, jobs) {
 /** @param {Set<string>} jobs @returns {string[]} */
 function finalizeSelectedJobs(jobs) {
     const selected = new Set(jobs);
+    if (selected.has('android_e2e')) {
+        selected.add('android_build');
+    }
     if (STRICT_BUILD_CONSUMERS.some((job) => selected.has(job))) {
         selected.add('strict_build');
     }
@@ -554,7 +581,14 @@ function isUniqueSubset(values, allowed) {
 
 const DEDICATED_RUST_SHARD_CRATES = Object.freeze(['evb-scan-cleanup', 'evb-pdf-page-ops']);
 const RUST_SHARD_TARGETS = new Set(['all', 'lib', 'lib-bins', 'suite', 'suite-bins']);
-const VERIFIED_TREE_ALLOWED_JOBS = new Set(['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe']);
+const VERIFIED_TREE_ALLOWED_JOBS = new Set([
+    'publication_policy',
+    'build_wasm',
+    'rust',
+    'scan_cleanup_catastrophe',
+    'android_build',
+    'android_e2e',
+]);
 
 /** @param {unknown} value */
 function isArrayOfNonEmptyStrings(value) {
@@ -973,9 +1007,11 @@ function selectRustTests(files, loadWorkspace) {
 export function classifyChangedFiles(files, options = {}) {
     const event = options.event ?? '';
     const includePublicationPolicy = event === 'pull_request' || event === 'push';
+    const requireAndroidOnMain = event === 'push' && options.ref === 'refs/heads/main';
     const normalizedFiles = files?.map(normalizePath).filter(Boolean);
     const docsOnly =
         event !== 'workflow_dispatch' &&
+        !requireAndroidOnMain &&
         options.verifiedTree !== true &&
         Boolean(normalizedFiles?.length && normalizedFiles.every((file) => matchesAny(file, DOCS_PATTERNS) && isDocsPath(file)));
     if (docsOnly || (event === 'pull_request' && options.fastGateOnly === true)) {
@@ -1026,6 +1062,9 @@ export function classifyChangedFiles(files, options = {}) {
 
     if (options.verifiedTree === true) {
         const selected = new Set(['build_wasm']);
+        if (requireAndroidOnMain) {
+            addJobs(selected, ['android_build', 'android_e2e']);
+        }
         if (includePublicationPolicy) {
             selected.add('publication_policy');
         }
@@ -1139,6 +1178,9 @@ export function classifyChangedFiles(files, options = {}) {
     const testsOnly = normalizedFiles.every((file) => isDocsPath(file) || (file.startsWith('tests/') && file.endsWith('.test.ts')));
     const fileExists = options.fileExists ?? ((file) => statSync(file, { throwIfNoEntry: false })?.isFile() ?? false);
     const selected = new Set(['lint', 'typecheck', 'unit_app', 'unit']);
+    if (requireAndroidOnMain) {
+        addJobs(selected, ['android_build', 'android_e2e']);
+    }
     if (includePublicationPolicy) {
         selected.add('publication_policy');
     }
@@ -1169,6 +1211,16 @@ export function classifyChangedFiles(files, options = {}) {
         // so standalone nightly fuzz crates stay on the baseline.
         if (matchesAny(file, NATIVE_FUZZ_PATTERNS)) {
             continue;
+        }
+
+        // Android-native changes enter their own lanes before generic product mapping;
+        // shared runtime code still receives its desktop/browser coverage below.
+        if (matchesAny(file, ANDROID_PATTERNS)) {
+            addJobs(selected, ['android_build', 'android_e2e']);
+            continue;
+        }
+        if (matchesAny(file, [...ANDROID_SHARED_RUNTIME_PATTERNS, ...WASM_ARTIFACT_PATTERNS])) {
+            addJobs(selected, ['android_build', 'android_e2e']);
         }
 
         let matched = false;
@@ -1588,6 +1640,9 @@ export function selectLocalPrelandChecks(files, options = {}) {
     if (needsElectronBundleStaticIntegrity) {
         commands.push('pnpm run test:electron-bundle-static-integrity');
     }
+    if (normalizedFiles.some((file) => matchesAny(file, ANDROID_PATTERNS))) {
+        commands.push('pnpm run android:test');
+    }
     if (needsRust) {
         commands.push('pnpm run lint:rust && pnpm run test:rust');
     }
@@ -1788,6 +1843,7 @@ export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputF
 
     const selection = classifyChangedFiles(files, {
         event,
+        ...(process.env.GITHUB_REF ? { ref: process.env.GITHUB_REF } : {}),
         fastGateOnly: (readSingleArg(argv, 'fast-gate-only') ?? readSingleArg(argv, 'draft')) === 'true',
         provedRust,
         reusedBaseline: isValidReusedBaseline(reusedBaselineCandidate) ? reusedBaselineCandidate : null,

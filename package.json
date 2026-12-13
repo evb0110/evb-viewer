@@ -99,7 +99,9 @@
     "check:build-artifacts:hygiene": "node scripts/check-build-artifacts-hygiene.mjs",
     "check:architecture": "pnpm exec depcruise --cache .devkit/cache/depcruise --cache-strategy content --config .dependency-cruiser.cjs app electron landing packages scripts server",
     "preversion": "pnpm run fetch:runtime-binaries",
-    "prepare": "pnpm run fetch:runtime-binaries --if-published && pnpm run generate:build-artifacts && husky"
+    "prepare": "pnpm run fetch:runtime-binaries --if-published && pnpm run generate:build-artifacts && husky",
+    "android:test": "./android/gradlew -p android :app:testDebugUnitTest",
+    "android:build": "node scripts/build-android-web.mjs && ./android/gradlew -p android :app:assembleDebug"
   },
   "lint-staged": {
     "*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,vue}": "oxlint --fix --deny-warnings --report-unused-disable-directives",
@@ -108,6 +110,7 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.321",
+    "@capacitor/core": "8.6.3",
     "@sentry/browser": "10.75.2",
     "@sentry/core": "10.75.2",
     "@sentry/electron": "7.20.0",
@@ -127,6 +130,8 @@
   "devDependencies": {
     "@anthropic-ai/sdk": "0.128.0",
     "@aws-sdk/client-s3": "^3.1138.0",
+    "@capacitor/android": "8.6.3",
+    "@capacitor/cli": "8.6.3",
     "@electron/asar": "^4.3.0",
     "@iconify-json/circle-flags": "^1.2.11",
     "@iconify-json/ph": "^1.2.2",

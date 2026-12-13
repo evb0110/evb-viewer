@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict';
+import { _android as android } from 'playwright';
+
+const packageName = 'com.evbviewer.app';
+const serial = process.env.EVB_ANDROID_SERIAL;
+assert.ok(serial, 'EVB_ANDROID_SERIAL is required to avoid connecting to another Android device');
+const devices = await android.devices();
+const device = devices.find((candidate) => candidate.serial() === serial);
+if (!device) {
+    await Promise.all(devices.map((candidate) => candidate.close()));
+    throw new Error(`Android emulator ${serial} was not found`);
+}
+try {
+    const webview = await device.webView({ pkg: packageName }, { timeout: 90_000 });
+    const page = await webview.page();
+    await page.waitForSelector('html[data-shell-runtime="browser"] .app-shell-root', { timeout: 60_000 });
+    const state = await page.evaluate(async () => {
+        const directory = await navigator.storage.getDirectory();
+        const handle = await directory.getFileHandle('android-smoke-opfs', { create: true });
+        const stream = await handle.createWritable();
+        await stream.write('android-offline-opfs-ok');
+        await stream.close();
+        const content = await (await handle.getFile()).text();
+        await directory.removeEntry(handle.name);
+        return { origin: location.origin, path: location.pathname, content };
+    });
+    assert.deepEqual(state, { origin: 'https://localhost', path: '/', content: 'android-offline-opfs-ok' });
+    console.log('Android APK mounted the browser shell on the pinned origin and round-tripped OPFS data.');
+} finally {
+    await Promise.all(devices.map((candidate) => candidate.close()));
+}
