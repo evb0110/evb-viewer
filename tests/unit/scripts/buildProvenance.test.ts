@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { readBuildEnvironment, resolveBuildGitSha } from '@scripts/lib/build-environment.mjs';
+import { readBuildEnvironment, resolveBuildChunkHashSalt, resolveBuildGitSha } from '@scripts/lib/build-environment.mjs';
 import { assertMatchingBuildProvenance, verifyInstalledPayload } from '@scripts/release/build-provenance.mjs';
 
 const dirs: string[] = [];
@@ -121,6 +121,20 @@ describe('release build provenance', () => {
         await writeFile(join(repoDir, 'package.json'), `${JSON.stringify({ ...basePackage, version: '0.1.531' }, null, 2)}\n`);
         await writeFile(join(repoDir, 'extra.txt'), 'dirty\n');
         expect(resolveBuildGitSha(env, { cwd: repoDir })).toBeNull();
+    });
+
+    it('derives deterministic per-release chunk hash salts that separate distinct versions and commits', () => {
+        const shaA = 'a'.repeat(40);
+        const shaB = 'b'.repeat(40);
+
+        expect(resolveBuildChunkHashSalt({ appVersion: ' 0.1.588 ', buildGitSha: shaA.toUpperCase() })).toBe(`0.1.588:${shaA}`);
+        expect(resolveBuildChunkHashSalt({ appVersion: '0.1.588', buildGitSha: shaA })).not.toBe(
+            resolveBuildChunkHashSalt({ appVersion: '0.1.589', buildGitSha: shaA }),
+        );
+        expect(resolveBuildChunkHashSalt({ appVersion: '0.1.588', buildGitSha: shaA })).not.toBe(
+            resolveBuildChunkHashSalt({ appVersion: '0.1.588', buildGitSha: shaB }),
+        );
+        expect(resolveBuildChunkHashSalt({ appVersion: '0.1.588', buildGitSha: null })).toBe('0.1.588');
     });
 
     describe('installed NSIS payload verification', () => {

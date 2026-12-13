@@ -126,6 +126,19 @@ export function resolveBuildGitSha(buildEnv, { cwd } = {}) {
     }
 }
 
+/**
+ * Returns a deterministic per-release/per-commit salt for Vite chunk hashes.
+ * Vite's `vite:build-import-analysis` rewrites `__VITE_PRELOAD__` dependency
+ * maps during `generateBundle` after Rolldown has finalized chunk filenames, so
+ * salting chunk hashes isolates immutable `_nuxt/*` cohorts across releases.
+ * @param {{appVersion: string, buildGitSha: string | null}} options
+ */
+export function resolveBuildChunkHashSalt({ appVersion, buildGitSha }) {
+    const normalizedVersion = appVersion.trim();
+    const normalizedSha = buildGitSha?.trim().toLowerCase() ?? '';
+    return normalizedSha ? `${normalizedVersion}:${normalizedSha}` : normalizedVersion;
+}
+
 /** @param {ReturnType<typeof readBuildEnvironment>} buildEnv */
 export function isVercelBuildOutput(buildEnv) {
     return buildEnv.VERCEL === '1' || buildEnv.NOW_BUILDER === '1';
