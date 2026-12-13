@@ -256,7 +256,8 @@ fn reads_range_backed_viewer_page_source_with_unread_contents_form_and_tounicode
     // `load_viewer_page_source` keeps /Contents, Form, and /ToUnicode streams
     // as unread skeletons in `pdf.document` and fetches bytes on demand via `with_bytes`.
     let (pdf, resolved_page_id) =
-        crate::pdf_source::load_viewer_page_source(bytes.as_slice(), bytes.len() as u64, 1).unwrap();
+        crate::pdf_source::load_viewer_page_source(bytes.as_slice(), bytes.len() as u64, 1)
+            .unwrap();
     assert_eq!(resolved_page_id, page_id);
     assert!(pdf
         .document
@@ -353,9 +354,12 @@ fn include_annotation_text_allows_no_appearance_and_fails_closed_on_malformed_or
     doc.trailer.set("Root", catalog_id);
     let mut sparse_bytes = Vec::new();
     doc.save_to(&mut sparse_bytes).unwrap();
-    let (sparse_pdf, sparse_page_id) =
-        crate::pdf_source::load_viewer_page_source(sparse_bytes.as_slice(), sparse_bytes.len() as u64, 1)
-            .unwrap();
+    let (sparse_pdf, sparse_page_id) = crate::pdf_source::load_viewer_page_source(
+        sparse_bytes.as_slice(),
+        sparse_bytes.len() as u64,
+        1,
+    )
+    .unwrap();
     assert_eq!(
         read_page_text(&sparse_pdf, sparse_page_id, &opts_with_annot).unwrap(),
         b"null"
@@ -3552,7 +3556,8 @@ fn non_embedded_unigb_ucs2_h_fixture_matches_search_widths_mixed_text_and_ocr_pr
 
     // Exercise range-backed sparse loader (`load_viewer_page_source`) just like op54.
     let (pdf, resolved_page_id) =
-        crate::pdf_source::load_viewer_page_source(bytes.as_slice(), bytes.len() as u64, 1).unwrap();
+        crate::pdf_source::load_viewer_page_source(bytes.as_slice(), bytes.len() as u64, 1)
+            .unwrap();
 
     // Default viewer search extraction.
     let raw = read_page_text(&pdf, resolved_page_id, &TextOptions::default()).unwrap();
@@ -3881,7 +3886,8 @@ fn cjk_fail_closed_identity_without_tounicode_mismatches_notdef_and_bounds() {
         let path = repo_root.join(rel);
         let bytes = std::fs::read(&path).unwrap();
         let (pdf, page_id) =
-            crate::pdf_source::load_viewer_page_source(bytes.as_slice(), bytes.len() as u64, 1).unwrap();
+            crate::pdf_source::load_viewer_page_source(bytes.as_slice(), bytes.len() as u64, 1)
+                .unwrap();
         assert_eq!(
             read_page_text(&pdf, page_id, &TextOptions::default()).unwrap(),
             b"null",
@@ -6068,7 +6074,8 @@ fn actual_text_deferred_unicode_stays_strict_outside_span_and_on_malformed_input
     ] {
         let bytes = std::fs::read(dir.join(file)).unwrap();
         let (pdf, page_id) =
-            crate::pdf_source::load_viewer_page_source(bytes.as_slice(), bytes.len() as u64, 1).unwrap();
+            crate::pdf_source::load_viewer_page_source(bytes.as_slice(), bytes.len() as u64, 1)
+                .unwrap();
         assert_eq!(
             read_page_text(&pdf, page_id, &at_opts).unwrap(),
             b"null",
@@ -6183,7 +6190,8 @@ fn mixed_fonts_expose_only_verified_text_and_keep_strict_readers_unchanged() {
     assert_eq!(st["vertical"], false);
     assert_approx(st["ascent"].as_f64().unwrap(), 0.928, "ascent");
     assert_approx(st["descent"].as_f64().unwrap(), -0.235, "descent");
-    let (pdf, pid) = crate::pdf_source::load_viewer_page_source(&bytes[..], bytes.len() as u64, 1).unwrap();
+    let (pdf, pid) =
+        crate::pdf_source::load_viewer_page_source(&bytes[..], bytes.len() as u64, 1).unwrap();
     let r = [100., 140., 220., 200.];
     let tgt = LinkTextTarget {
         rect: r,

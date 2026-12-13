@@ -4,9 +4,7 @@
 use super::{
     annotations, dpi, has_annotations, stamp, structure, PageRead, Reference, ViewerSourceSession,
 };
-use crate::catalog::{
-    PdfCombinePageLabelRange, CATALOG_WALK_DEPTH_LIMIT, CATALOG_WALK_NODE_LIMIT,
-};
+use crate::catalog::{PdfCombinePageLabelRange, CATALOG_WALK_DEPTH_LIMIT, CATALOG_WALK_NODE_LIMIT};
 use crate::page_geometry::{resolve_page_rotation, resolve_page_user_unit, resolve_page_view};
 use crate::pdf_source::{
     collect_object_references, index_has_object, written_real, ByteSource, ObjectHeaders,

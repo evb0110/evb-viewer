@@ -99,8 +99,7 @@ pub(super) fn read_and_decode_stream<S: ByteSource>(
             .map_err(|_| Decline::StreamReadOrBudget)?,
         None => Cow::Borrowed(stream),
     };
-    decode_stream_strict(&pdf.document, &loaded, decoded_limit)
-        .ok_or(Decline::StreamReadOrBudget)
+    decode_stream_strict(&pdf.document, &loaded, decoded_limit).ok_or(Decline::StreamReadOrBudget)
 }
 
 /// Strictly parses a complete PDF content stream through EOF using the crate's

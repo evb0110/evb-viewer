@@ -634,7 +634,11 @@ pub(crate) fn has_embedded_opacity(document: &Document, dictionary: &Dictionary)
         .is_some_and(|mode| mode != 0)
 }
 
-pub(crate) fn image_bits(document: &Document, dictionary: &Dictionary, default_bits: i64) -> (bool, i64) {
+pub(crate) fn image_bits(
+    document: &Document,
+    dictionary: &Dictionary,
+    default_bits: i64,
+) -> (bool, i64) {
     let stencil = dictionary_value(document, dictionary, &[b"ImageMask", b"IM"])
         .and_then(|object| object.as_bool().ok())
         .unwrap_or(false);
@@ -768,7 +772,11 @@ pub(crate) fn decode_form_stream_with_limit(
     }
 }
 
-pub(crate) fn read_rect_values(document: &Document, dictionary: &Dictionary, key: &[u8]) -> Option<[f64; 4]> {
+pub(crate) fn read_rect_values(
+    document: &Document,
+    dictionary: &Dictionary,
+    key: &[u8],
+) -> Option<[f64; 4]> {
     let array = document
         .resolved(dictionary.get(key).ok()?)
         .ok()?
@@ -2770,7 +2778,10 @@ pub(crate) fn image_dimensions(document: &Document, dictionary: &Dictionary) -> 
     ))
 }
 
-pub(crate) fn image_filters<'a>(document: &'a Document, dictionary: &'a Dictionary) -> Option<Vec<&'a [u8]>> {
+pub(crate) fn image_filters<'a>(
+    document: &'a Document,
+    dictionary: &'a Dictionary,
+) -> Option<Vec<&'a [u8]>> {
     match dictionary_value(document, dictionary, &[b"Filter", b"F"]) {
         None | Some(Object::Null) => Some(Vec::new()),
         Some(Object::Name(name)) => Some(vec![name.as_slice()]),

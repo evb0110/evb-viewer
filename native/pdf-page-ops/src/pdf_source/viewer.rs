@@ -180,8 +180,7 @@ pub(crate) fn has_annotations(doc: &Document, page: &Dictionary) -> bool {
 
 /// The display list must include every visible appearance or decline the page.
 pub(crate) fn viewer_page_needs_appearance(doc: &Document, page: &Dictionary) -> bool {
-    crate::viewer_resources::page_group_is_unsupported(doc, page)
-        || has_annotations(doc, page)
+    crate::viewer_resources::page_group_is_unsupported(doc, page) || has_annotations(doc, page)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -2,7 +2,9 @@
 //! ordinary images in a unit-square Form. The renderer can skip images
 //! outside the current tile before expanding any packed samples.
 
-use super::{decoded_stream, entry_bool, entry_name, read_stream_raw, resolved_entry, MAX_SCAN_BYTES};
+use super::{
+    decoded_stream, entry_bool, entry_name, read_stream_raw, resolved_entry, MAX_SCAN_BYTES,
+};
 use crate::content_parse::collect_direct_image_names;
 use crate::pdf_source::ByteSource;
 use crate::types::{domain_error, PdfObjectSource, Result};

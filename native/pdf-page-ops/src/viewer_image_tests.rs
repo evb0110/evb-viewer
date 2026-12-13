@@ -49,7 +49,8 @@ fn make_single_page_pdf(
 }
 
 fn read_list(bytes: &[u8], number: u32) -> Result<Vec<u8>> {
-    let (pdf, page) = crate::pdf_source::load_viewer_page_source(bytes, bytes.len() as u64, number)?;
+    let (pdf, page) =
+        crate::pdf_source::load_viewer_page_source(bytes, bytes.len() as u64, number)?;
     crate::viewer_resources::viewer_program(&pdf, page)
 }
 fn decode(bytes: &[u8], request: &[u8], output: &mut impl Write) -> Result<DecodePageImageReport> {

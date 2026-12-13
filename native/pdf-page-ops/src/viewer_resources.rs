@@ -93,12 +93,10 @@ pub(crate) fn viewer_program<S: ByteSource>(
     let Ok(resources) = Resources::page(doc, page_id) else {
         return decline();
     };
-    let stream = page_content_read_with_limit(
-        doc,
-        page_id,
-        MAX_CONTENT_BYTES,
-        |id, stream, limit| pdf.with_bytes(id, stream, limit),
-    )?;
+    let stream =
+        page_content_read_with_limit(doc, page_id, MAX_CONTENT_BYTES, |id, stream, limit| {
+            pdf.with_bytes(id, stream, limit)
+        })?;
     let (Ok(content), inline) = parse_complete_content_with_inline_images(&stream)? else {
         return decline();
     };
@@ -265,8 +263,8 @@ impl<'a> Form<'a> {
             .with_bytes(id, stream, MAX_CONTENT_BYTES)
             .map_err(|_| "invalid form data")?;
         let bytes = decode_form_stream_with_limit(doc, &loaded, remaining)?;
-        let (Ok(content), inline) =
-            parse_complete_content_with_inline_images(&bytes).map_err(|_| "invalid form content")?
+        let (Ok(content), inline) = parse_complete_content_with_inline_images(&bytes)
+            .map_err(|_| "invalid form content")?
         else {
             return Err("incomplete form stream");
         };

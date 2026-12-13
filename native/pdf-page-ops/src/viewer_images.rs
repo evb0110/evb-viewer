@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::incremental_document::io_domain_error;
 use crate::page_sizes::{object_number, resolved_dictionary};
-use crate::pdf_source::{written_real, ByteSource, SourcePdf};
 #[cfg(test)]
 use crate::pdf_source::ViewerSourceSession;
+use crate::pdf_source::{written_real, ByteSource, SourcePdf};
 use crate::scan_cleanup_pdf::{
     canonical_transport_filter, catalog_has_non_device_output_intent, decode_polarity,
     decode_transport_stages, dict_has_or_unresolved_jbig2_globals, dictionary_value,
@@ -23,8 +23,7 @@ use crate::scan_cleanup_pdf::{
 };
 use crate::types::{domain_error, PdfObjectSource, Result};
 use crate::viewer_paths::{
-    BlendMode, DrawCommand, ExtGStateUpdate, LineCap, LineJoin, RenderingIntent,
-    MAX_DASH_ARRAY_LEN,
+    BlendMode, DrawCommand, ExtGStateUpdate, LineCap, LineJoin, RenderingIntent, MAX_DASH_ARRAY_LEN,
 };
 
 use super::{validate_resource_name, Resources};

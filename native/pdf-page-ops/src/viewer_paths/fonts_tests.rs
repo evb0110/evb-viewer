@@ -12,7 +12,8 @@ fn save_pdf(doc: &mut Document) -> Vec<u8> {
 }
 
 fn compile_pdf(pdf_bytes: &[u8]) -> serde_json::Value {
-    let (pdf, page) = load_viewer_page_source(pdf_bytes, pdf_bytes.len() as u64, 1).expect("load page");
+    let (pdf, page) =
+        load_viewer_page_source(pdf_bytes, pdf_bytes.len() as u64, 1).expect("load page");
     let json = viewer_program(&pdf, page).expect("viewer_program");
     serde_json::from_slice(&json).expect("valid JSON")
 }
@@ -1297,8 +1298,7 @@ fn bounded_range_reads_skip_invisible_font_and_refuse_oversized_font_without_rea
         .position(|w| w == marker)
         .expect("marker present in PDF") as u64;
     let source = RecordingSource::new(&pdf_invisible);
-    let (pdf, page) =
-        load_viewer_page_source(&source, pdf_invisible.len() as u64, 1).unwrap();
+    let (pdf, page) = load_viewer_page_source(&source, pdf_invisible.len() as u64, 1).unwrap();
     let dl = viewer_program(&pdf, page).unwrap();
     assert_eq!(dl, b"[]");
     assert!(
@@ -1333,8 +1333,7 @@ fn bounded_range_reads_skip_invisible_font_and_refuse_oversized_font_without_rea
         },
     );
     let source_huge = RecordingSource::new(&pdf_huge);
-    let (pdf, page) =
-        load_viewer_page_source(&source_huge, pdf_huge.len() as u64, 1).unwrap();
+    let (pdf, page) = load_viewer_page_source(&source_huge, pdf_huge.len() as u64, 1).unwrap();
     let dl = viewer_program(&pdf, page).unwrap();
     assert_eq!(dl, b"null", "oversized font stream must decline");
     let total_read: u64 = source_huge.reads.borrow().iter().map(|(_, l)| *l).sum();
