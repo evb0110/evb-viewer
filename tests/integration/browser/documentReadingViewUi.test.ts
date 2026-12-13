@@ -1042,7 +1042,7 @@ it.each([
     { width: 390, height: 844 },
     { width: 844, height: 390 },
 ])('keeps reader commands reachable in the compact $width×$height shell', async (viewport) => {
-    const context = await lifecycle.browser.newContext({ viewport, hasTouch: true, isMobile: true });
+    const context = await lifecycle.browser.newContext({ viewport, hasTouch: true, isMobile: true, reducedMotion: 'reduce' });
     try {
         const page = await context.newPage();
         const pdf = await PDFDocument.create();
@@ -1057,6 +1057,7 @@ it.each([
 
         expect(await page.locator('html').getAttribute('data-shell-runtime')).toBe('browser');
         expect(await toolbar.evaluate((element) => element.getBoundingClientRect().height)).toBe(44);
+        expect(await toolbar.evaluate((element) => getComputedStyle(element).transitionDuration)).toBe('0s');
         expect(await page.locator('.editor-global-status-row').isVisible()).toBe(false);
         expect(await page.locator('.tab-bar').first().isVisible()).toBe(false);
         await page.getByRole('button', { name: 'Menu', exact: true }).click();

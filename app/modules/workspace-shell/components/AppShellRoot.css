@@ -270,7 +270,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .editor-global-toolbar-shell {
+    html[data-shell-runtime='browser'] .editor-global-toolbar-shell[data-shell-menus='true'] {
         transition: none;
     }
 }
