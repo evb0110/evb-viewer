@@ -575,6 +575,16 @@ describe('OCR layer layout', () => {
         expect(readOcrLayerLayout(words(['Hello', 'world', 'again'])).regions.map((region) => region.direction)).toEqual(['ltr']);
     });
 
+    it('joins a split word across an OCR paragraph boundary only when the next line returns to the margin', () => {
+        const lines: IPdfOcrLayerLine[] = [
+            { block: 0, text: 'Tunc patriarcha ele-', left: 216, right: 376, baseline: 533, size: 9, role: 'body' },
+            { block: 0, text: 'git sex episcopos', left: 216, right: 370, baseline: 519, size: 9, role: 'body', paragraphBreak: true },
+            { block: 0, text: 'alia verba-', left: 216, right: 372, baseline: 505, size: 9, role: 'body' },
+            { block: 0, text: 'nova pars', left: 232, right: 366, baseline: 491, size: 9, role: 'body', paragraphBreak: true },
+        ];
+        expect(readOcrLayerLayout(lines).regions[0]?.columns).toEqual([['Tunc patriarcha elegit sex episcopos alia verba-', 'nova pars']]);
+    });
+
     it('reunites running title fragments above both columns in an existing OCR layer', () => {
         const lines: IPdfOcrLayerLine[] = [
             { block: 0, text: '3', left: 25, right: 25, baseline: 590, size: 9, role: 'header' },

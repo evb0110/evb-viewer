@@ -239,7 +239,7 @@ function looksLikeUntaggedHeading(block: IBlock, bodySize: number | null): boole
 
 /**
  * A column's paragraphs: an explicit `paragraphBreak` (from hOCR `ocr_par`)
- * starts one unconditionally; a block starts one unless it continues a sentence
+ * starts one unless it bisects a word. A block starts one unless it continues a sentence
  * (a hyphenated word, a small letter), and so does a line indented past its
  * neighbours and the line before, or one after a line that stops short. A
  * right-to-left column is indented from the right and stops short on the
@@ -268,11 +268,18 @@ function paragraphsOf(blocks: readonly IBlock[], direction: TDocumentTextDirecti
             start(line) > near(index, start) + INDENT_SHARE * line.size &&
             (index === 0 || start(line) > start(lines[index - 1]!.line) + INDENT_SHARE * line.size);
         const afterShort = index > 0 && end(lines[index - 1]!.line) < near(index - 1, end) - SHORT_LINE_SHARE * line.size;
-        const continues = previous !== undefined && (/\p{L}-$/u.test(previous) || /^\p{Ll}/u.test(text));
-        if (previous === undefined || line.paragraphBreak === true || indented || afterShort || (startsBlock && !continues)) {
-            paragraphs.push(text);
-        } else if (/\p{L}-$/u.test(previous) && /^\p{Ll}/u.test(text)) {
+        const hyphenated = previous !== undefined && /\p{L}-$/u.test(previous);
+        const lowerCase = /^\p{Ll}/u.test(text);
+        if (hyphenated && lowerCase && !indented && !afterShort) {
             paragraphs[paragraphs.length - 1] = previous.slice(0, -1) + text;
+        } else if (
+            previous === undefined ||
+            line.paragraphBreak === true ||
+            indented ||
+            afterShort ||
+            (startsBlock && !hyphenated && !lowerCase)
+        ) {
+            paragraphs.push(text);
         } else {
             paragraphs[paragraphs.length - 1] = `${previous} ${text}`;
         }

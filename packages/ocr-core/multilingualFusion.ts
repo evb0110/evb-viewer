@@ -918,14 +918,12 @@ function syriacBodyReader(pieces: readonly IPiece[], fusion: IFusion) {
     let words = 0;
     let letters = 0;
     let latinLetters = 0;
-    let syriacLetters = 0;
+    let supportingLetters = 0;
     let supportingWords = 0;
     for (const { pass, owner, word } of pieces) {
-        if (pass === syr && owner === syr) {
-            syriacLetters += countLetters(word.text);
-            if (word.confidence >= 50) {
-                supportingWords++;
-            }
+        if (pass === syr && owner === syr && word.confidence >= 45) {
+            supportingLetters += countLetters(word.text);
+            supportingWords++;
         }
         if (pass !== owner || word.confidence < HIGH_CONFIDENCE_SWITCH_THRESHOLD) {
             continue;
@@ -940,7 +938,7 @@ function syriacBodyReader(pieces: readonly IPiece[], fusion: IFusion) {
     // On a degraded line the Syriac reader may recognize several
     // full words only moderately well. Use that context only if Latin
     // has no confident word at all, so genuine inline Latin survives.
-    if (latinLetters === 0 && supportingWords >= 2 && syriacLetters >= 16) {
+    if (latinLetters === 0 && supportingWords >= 2 && supportingLetters >= 12) {
         return syr;
     }
     return words >= 3 && letters >= 12 && letters > 2 * latinLetters ? syr : undefined;
