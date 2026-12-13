@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use evb_native_support::{
+use evb_pdf_wasm_support::{
     wasm_request_allocation::{
         WasmRequestAllocation, WASM_MAX_BUFFER_BYTES, WASM_REQUEST_ALLOCATION_ABI_VERSION,
     },

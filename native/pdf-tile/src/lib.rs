@@ -12,7 +12,7 @@ mod wasm;
 
 use std::fmt;
 
-use evb_native_support::{NativeError, NativeErrorCode};
+use evb_pdf_wasm_support::{NativeError, NativeErrorCode};
 use hayro::hayro_interpret::{InterpreterSettings, RenderContent};
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf, PdfData};
 use hayro::vello_cpu::color::palette::css::{TRANSPARENT, WHITE};

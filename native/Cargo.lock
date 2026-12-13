@@ -343,11 +343,10 @@ dependencies = [
 name = "evb-native-support"
 version = "0.1.0"
 dependencies = [
+ "evb-pdf-wasm-support",
  "libc",
  "serde",
  "serde_json",
- "thiserror",
- "ts-rs",
 ]
 
 [[package]]
@@ -421,7 +420,7 @@ version = "0.1.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "bytemuck",
- "evb-native-support",
+ "evb-pdf-wasm-support",
  "fearless_simd",
  "hayro",
  "hayro-interpret",
@@ -432,6 +431,16 @@ dependencies = [
  "rustc-hash",
  "self_cell",
  "vello_cpu",
+]
+
+[[package]]
+name = "evb-pdf-wasm-support"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "ts-rs",
 ]
 
 [[package]]

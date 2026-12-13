@@ -9,6 +9,7 @@ members = [
     "pdf-page-ops",
     "pdf-search",
     "pdf-tile",
+    "pdf-wasm-support",
     "scan-cleanup",
     "scan-primitives",
     "windows-job-launcher",

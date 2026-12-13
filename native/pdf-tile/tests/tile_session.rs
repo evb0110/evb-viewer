@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 
-use evb_native_support::{NativeError, NativeErrorCode};
 use evb_pdf_tile::{
     SinglePageSlice, TileBackground, TileSession, MAX_PDF_BYTES, OP_CLOSE, OP_OPEN, OP_RENDER,
     REQUEST_MAGIC, REQUEST_VERSION,
 };
+use evb_pdf_wasm_support::{NativeError, NativeErrorCode};
 
 fn repo_root() -> PathBuf {
     let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
