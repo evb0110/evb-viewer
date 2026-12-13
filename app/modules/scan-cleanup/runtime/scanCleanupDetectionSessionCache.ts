@@ -245,3 +245,23 @@ export function discardScanCleanupDetectionStateForAliases(documentKeys: Readonl
         }
     }
 }
+
+/**
+ * Drops cached entries invalidated once main starts a detection job for
+ * `ownerId`: every store-backed entry owned by that tab (matching main's
+ * `retireOwnerResultStore(ownerId)`) plus any small-document entry for the
+ * started document's lifecycle keys.
+ */
+export function retireScanCleanupDetectionCacheForStartedJob(options: {
+    ownerId: string;
+    lifecycleKeys: ReadonlyArray<string | null | undefined>;
+}) {
+    const currentKeys = new Set(options.lifecycleKeys.flatMap((key) => (typeof key === 'string' && key.length > 0 ? [key] : [])));
+    for (const [key, entry] of [...scanCleanupDetectionSessionCache.entries()]) {
+        const ownedStore = entry.ownerId === options.ownerId && Boolean(entry.state.detectionResultStoreId);
+        const currentSmallEntry = currentKeys.has(key) && !entry.state.detectionResultStoreId;
+        if (ownedStore || currentSmallEntry) {
+            scanCleanupDetectionSessionCache.delete(key);
+        }
+    }
+}

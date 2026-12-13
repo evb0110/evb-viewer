@@ -302,6 +302,7 @@ function mountSession(
         documentKey?: () => string | null;
         documentRevision?: () => string | null;
         initialPreviewPage?: () => number | undefined;
+        ownerId?: () => string;
         pageMapping?: () => TScanCleanupPageOutputMapping | null | undefined;
         sourcePath?: () => TDocumentRef | null;
         sourceSha256?: () => string | null;
@@ -323,6 +324,7 @@ function mountSession(
                 currentPage: overrides.currentPage ?? (() => 1),
                 totalPages: overrides.totalPages ?? (() => 3),
                 ...(overrides.initialPreviewPage === undefined ? {} : { initialPreviewPage: overrides.initialPreviewPage }),
+                ...(overrides.ownerId === undefined ? {} : { ownerId: overrides.ownerId }),
                 ...(overrides.pageMapping === undefined ? {} : { pageMapping: overrides.pageMapping }),
             });
             return () => h('div');
@@ -612,7 +614,8 @@ describe('scan cleanup workspace session detection guidance', () => {
         completed.resultCount = 2_000;
         harness.emitDetection(completed);
         await vi.waitFor(() => expect(mounted.session.detection.terminalStatus.value).toBe('completed'));
-        expect(scanCleanupDetectionSessionCache.size).toBe(0);
+        expect(scanCleanupDetectionSessionCache.size).toBe(1);
+        scanCleanupDetectionSessionCache.clear();
 
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         try {
@@ -3349,5 +3352,186 @@ describe('scan cleanup workspace session detection guidance', () => {
             textAxis: { sideways: true },
         });
         expect(mounted.session.detection.reviewEvidenceByPage.value.get(1)?.suggestedKeepHalf).toBeUndefined();
+    });
+
+    it('caches and restores completed store-backed >1024-page detection on remount for the same owner', async () => {
+        const harness = capabilityHarness();
+        capability.value = harness.value;
+        const totalPages = 1_025;
+        const documentKey = `large-doc-cache-${Date.now()}`;
+        const ownerId = `owner-${documentKey}`;
+        const sourcePath = requireDocumentRef(`/docs/${documentKey}.pdf`);
+
+        const first = mountSession(documentKey, {
+            ownerId: () => ownerId,
+            sourcePath: () => sourcePath,
+            totalPages: () => totalPages,
+        });
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
+
+        const completed: TScanCleanupDetectionJobState = {
+            jobId: requireJobId('detect-1'),
+            status: 'completed',
+            progress: {
+                stage: 'detecting',
+                completedUnits: totalPages,
+                totalUnits: totalPages,
+                percent: 100,
+                completedPageNumbers: [],
+                completedPageNumbersTruncated: true,
+            },
+            resultCount: totalPages,
+            blankPageCount: 4,
+            detectionResultStoreId: 'large-store-1',
+            placementAnchorSummary: placementAnchorSummary(0.14),
+            reviewEvidence: [
+                {
+                    pageNumber: requirePageNumber(2),
+                    confidence: 0.25,
+                    classification: 'single-uncut-page',
+                    decisionBasis: 'abstention-fallback',
+                },
+            ],
+            results: [],
+            updatedAtMs: requireEpochMs(Date.now()),
+        };
+        harness.emitDetection(completed);
+        await vi.waitFor(() => expect(first.session.detection.detectionResultStoreId.value).toBe('large-store-1'));
+        expect(first.session.detection.blankPageCount.value).toBe(4);
+        expect(first.session.detection.reviewEvidenceByPage.value.get(2)?.confidence).toBe(0.25);
+
+        first.unmount();
+
+        const second = mountSession(documentKey, {
+            ownerId: () => ownerId,
+            sourcePath: () => sourcePath,
+            totalPages: () => totalPages,
+        });
+        onTestFinished(() => second.unmount());
+        await vi.waitFor(() => expect(second.session.detection.terminalStatus.value).toBe('completed'));
+
+        expect(harness.value.detectAll).toHaveBeenCalledOnce();
+        expect(second.session.detection.detectionResultStoreId.value).toBe('large-store-1');
+        expect(second.session.detection.placementAnchorSummary.value?.topEdgeNormalized).toBe(0.14);
+        expect(second.session.detection.blankPageCount.value).toBe(4);
+        expect(second.session.detection.reviewEvidenceByPage.value.get(2)).toMatchObject({
+            confidence: 0.25,
+            classification: 'single-uncut-page',
+            decisionBasis: 'abstention-fallback',
+        });
+    });
+
+    it('does not restore a store-backed >1024-page cache entry into a different owner even with matching SHA-256', async () => {
+        const harness = capabilityHarness();
+        capability.value = harness.value;
+        const totalPages = 1_025;
+        const sourceSha256 = 'd'.repeat(64);
+        const documentKey = `large-doc-cross-owner-${Date.now()}`;
+        const sourcePath = requireDocumentRef(`/docs/${documentKey}.pdf`);
+
+        const first = mountSession(documentKey, {
+            ownerId: () => `owner-a-${documentKey}`,
+            sourcePath: () => sourcePath,
+            sourceSha256: () => sourceSha256,
+            totalPages: () => totalPages,
+        });
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
+
+        harness.emitDetection({
+            jobId: requireJobId('detect-1'),
+            status: 'completed',
+            progress: {
+                stage: 'detecting',
+                completedUnits: totalPages,
+                totalUnits: totalPages,
+                percent: 100,
+                completedPageNumbers: [],
+                completedPageNumbersTruncated: true,
+            },
+            resultCount: totalPages,
+            detectionResultStoreId: 'owner-a-store',
+            reviewEvidence: [],
+            results: [],
+            updatedAtMs: requireEpochMs(Date.now()),
+        });
+        await vi.waitFor(() => expect(first.session.detection.detectionResultStoreId.value).toBe('owner-a-store'));
+        first.unmount();
+
+        const second = mountSession(documentKey, {
+            ownerId: () => `owner-b-${documentKey}`,
+            sourcePath: () => sourcePath,
+            sourceSha256: () => sourceSha256,
+            totalPages: () => totalPages,
+        });
+        onTestFinished(() => second.unmount());
+
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledTimes(2));
+        expect(second.session.detection.detectionResultStoreId.value).toBeNull();
+        expect(scanCleanupDetectionSessionCache.size).toBe(1);
+    });
+
+    it('retires a cached store-backed entry once a manual re-detect starts and is canceled', async () => {
+        const harness = capabilityHarness();
+        capability.value = harness.value;
+        const totalPages = 1_025;
+        const documentKey = `large-doc-cancel-retire-${Date.now()}`;
+        const ownerId = `owner-${documentKey}`;
+        const sourcePath = requireDocumentRef(`/docs/${documentKey}.pdf`);
+
+        const first = mountSession(documentKey, {
+            ownerId: () => ownerId,
+            sourcePath: () => sourcePath,
+            totalPages: () => totalPages,
+        });
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
+
+        harness.emitDetection({
+            jobId: requireJobId('detect-1'),
+            status: 'completed',
+            progress: {
+                stage: 'detecting',
+                completedUnits: totalPages,
+                totalUnits: totalPages,
+                percent: 100,
+                completedPageNumbers: [],
+                completedPageNumbersTruncated: true,
+            },
+            resultCount: totalPages,
+            detectionResultStoreId: 'retired-store-1',
+            reviewEvidence: [],
+            results: [],
+            updatedAtMs: requireEpochMs(Date.now()),
+        });
+        await vi.waitFor(() => expect(first.session.detection.detectionResultStoreId.value).toBe('retired-store-1'));
+
+        await first.session.detection.detectAllPages(false);
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledTimes(2));
+        harness.emitDetection({
+            jobId: requireJobId('detect-2'),
+            status: 'canceled',
+            progress: {
+                stage: 'detecting',
+                completedUnits: 10,
+                totalUnits: totalPages,
+                percent: 1,
+                completedPageNumbers: [],
+                completedPageNumbersTruncated: true,
+            },
+            results: [],
+            updatedAtMs: requireEpochMs(Date.now()),
+        });
+        await vi.waitFor(() => expect(first.session.detection.terminalStatus.value).toBe('canceled'));
+        first.unmount();
+
+        const second = mountSession(documentKey, {
+            ownerId: () => ownerId,
+            sourcePath: () => sourcePath,
+            totalPages: () => totalPages,
+        });
+        onTestFinished(() => second.unmount());
+
+        // Remounting must not restore the retired store id from detect-1.
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledTimes(3));
+        expect(second.session.detection.detectionResultStoreId.value).toBeNull();
     });
 });

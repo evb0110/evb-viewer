@@ -3184,4 +3184,41 @@ describe('Scan cleanup components', () => {
             expect(linkButton()).toBe(initialButton);
         });
     });
+
+    it('falls back to the stable ownerId prop when sessionState is cleared on re-entry', async () => {
+        workspaceSession.value = createWorkspaceEntrySession();
+        const freshMount = mount(
+            defineComponent({
+                setup: () => () =>
+                    h(ScanCleanupWorkspace, {
+                        sourcePath: requireDocumentRef('/docs/large.pdf'),
+                        ownerId: 'tab-stable-owner',
+                        sessionState: null,
+                        toolbarActive: true,
+                    }),
+            }),
+        );
+        await nextTick();
+        expect(workspaceSessionOptions.value?.ownerId?.()).toBe('tab-stable-owner');
+        freshMount.unmount();
+
+        const restoredMount = mount(
+            defineComponent({
+                setup: () => () =>
+                    h(ScanCleanupWorkspace, {
+                        sourcePath: requireDocumentRef('/docs/large.pdf'),
+                        ownerId: 'tab-stable-owner',
+                        sessionState: {
+                            ownerId: 'checkpoint-owner',
+                            previewPage: 2,
+                            previewViewMode: 'cleaned',
+                        },
+                        toolbarActive: true,
+                    }),
+            }),
+        );
+        await nextTick();
+        expect(workspaceSessionOptions.value?.ownerId?.()).toBe('checkpoint-owner');
+        restoredMount.unmount();
+    });
 });
