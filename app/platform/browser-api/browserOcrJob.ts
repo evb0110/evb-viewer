@@ -920,13 +920,17 @@ export async function runBrowserOcrJob(input: IBrowserOcrJobInput): Promise<TBro
                             return null;
                         }
                         const cropped = cropPnmBytes(entry.localImage, cropPx);
-                        return cropped === null ? null : { image: cropped.bytes, left: cropped.left, top: cropped.top };
+                        return cropped === null
+                            ? null
+                            : { image: cropped.bytes, left: cropped.left, top: cropped.top, width: cropped.width, height: cropped.height };
                     }
                     if (!(raster.image instanceof Uint8Array)) {
                         return null;
                     }
                     const cropped = cropPnmBytes(raster.image, cropPx);
-                    return cropped === null ? null : { image: cropped.bytes, left: cropped.left, top: cropped.top };
+                    return cropped === null
+                        ? null
+                        : { image: cropped.bytes, left: cropped.left, top: cropped.top, width: cropped.width, height: cropped.height };
                 },
                 // Multi-lane and non-canonical requests defer image copying behind worker admission;
                 // 1-lane page rasters transfer canonical ownership once and reuse it across passes.

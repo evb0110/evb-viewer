@@ -281,8 +281,10 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
 
     /**
      * An idle worker for a pass, preferring one whose warm instance has the
-     * pass's `initKey`, so it skips instantiation and model mounting; else
-     * any idle worker, else a new one while the pool has room.
+     * pass's `initKey`, so it skips instantiation and model mounting; else a
+     * fresh worker while the pool still has room (preserving warm workers for
+     * other scripts, with broker memory reclamation evicting idle lanes if RAM
+     * is tight); else any idle worker.
      */
     const acquire = async (signal: AbortSignal, initKey: string | undefined): Promise<IEngineWorker> => {
         for (;;) {
@@ -292,11 +294,11 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
             }
             if (underchargedExiting.size === 0) {
                 const idleWorkers = [...workers].filter((entry) => !entry.busy && !entry.ending);
-                const idle = idleWorkers.find((entry) => initKey !== undefined && entry.warmInitKey === initKey) ?? idleWorkers[0];
-                if (idle) {
-                    clearTimeout(idle.idleTimer);
-                    idle.busy = true;
-                    return idle;
+                const matchingIdle = initKey !== undefined ? idleWorkers.find((entry) => entry.warmInitKey === initKey) : idleWorkers[0];
+                if (matchingIdle) {
+                    clearTimeout(matchingIdle.idleTimer);
+                    matchingIdle.busy = true;
+                    return matchingIdle;
                 }
                 if (workers.size < Math.max(1, options.size())) {
                     const entry: IEngineWorker = {
@@ -314,6 +316,12 @@ export function createOcrEnginePool(options: IOcrEnginePoolOptions) {
                     };
                     workers.add(entry);
                     return entry;
+                }
+                const idle = idleWorkers[0];
+                if (idle) {
+                    clearTimeout(idle.idleTimer);
+                    idle.busy = true;
+                    return idle;
                 }
             }
             await new Promise<void>((resolve) => {

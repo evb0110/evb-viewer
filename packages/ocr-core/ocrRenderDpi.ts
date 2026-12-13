@@ -12,6 +12,11 @@ const SMALL_TEXT_MAX_RASTER_PIXELS = 20_000_000;
 const SMALL_TEXT_MAX_RASTER_SIDE_PX = 6000;
 const SMALL_TEXT_MIN_LIFT_RATIO = 1.25;
 
+/** True when a page's initial DPI is low enough that small-text upsampling may re-render it. */
+export function canUpsampleOcrDpi(dpi: number): boolean {
+    return dpi > 0 && dpi < SMALL_TEXT_LOW_DPI_THRESHOLD;
+}
+
 /**
  * Computes a lifted render DPI when a sub-100-DPI scan (for example a 72-PPI
  * two-page spread) measures tiny word heights in its first pass. Scans
@@ -22,7 +27,7 @@ export function resolveSmallTextUpsampleDpi(
     raster: { width: number; height: number },
     pages: readonly IHocrPage[],
 ): number | null {
-    if (dpi <= 0 || dpi >= SMALL_TEXT_LOW_DPI_THRESHOLD || raster.width <= 0 || raster.height <= 0) {
+    if (!canUpsampleOcrDpi(dpi) || raster.width <= 0 || raster.height <= 0) {
         return null;
     }
     const heights: number[] = [];
