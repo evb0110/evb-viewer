@@ -67,6 +67,21 @@ build() {
     (cd "$work/android" && ./gradlew --no-daemon :app:packageRelease "$@")
 }
 apk="$work/android/app/build/outputs/apk/release/app-release.apk"
+runner="$work/android/app/build/outputs/apk/androidTest/release/app-release-androidTest.apk"
+install_package=("$adb" install)
+if [[ "${EVB_QA_BOOT_DRILL:-0}" == 1 ]]; then
+    # Match hosted drill metadata. The embedded APK must boot, but this
+    # prerelease must never be a candidate for a production updater.
+    build 0.0.0-drill.123456789 1 :app:assembleReleaseAndroidTest
+    openssl dgst -sha256 "$apk"
+    "$adb" install "$apk"
+    "$adb" install "$runner"
+    "$adb" shell dumpsys package com.evbviewer.app | grep -E 'version(Code|Name)='
+    "$adb" shell am instrument -w -e class com.evbviewer.app.RendererRecoveryTest com.evbviewer.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$work/drill"
+    grep -q '^OK (' "$work/drill"
+    "$adb" shell pm clear com.evbviewer.app | grep -q '^Success'
+    install_package+=(-r)
+fi
 cp "$assets/public/index.html" "$work/index.html"
 echo '<!-- local OTA N+1 -->' >> "$assets/public/index.html"
 build 0.1.611 106110
@@ -87,8 +102,8 @@ cp "$work/index.html" "$assets/public/index.html"
 build 0.1.610 106100 :app:assembleReleaseAndroidTest
 echo "QA source $source_commit; APK SHA-256 (106100 followed by 106110)"
 openssl dgst -sha256 "$apk" "$work/feed/EVB-Viewer-0.1.611-android-arm64.apk"
-"$adb" install "$apk"
-"$adb" install "$work/android/app/build/outputs/apk/androidTest/release/app-release-androidTest.apk"
+"${install_package[@]}" "$apk"
+"${install_package[@]}" "$runner"
 "$adb" shell am instrument -w -e class com.evbviewer.app.ota.SignedRollback com.evbviewer.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$work/rollback"
 grep -q '^OK (' "$work/rollback"
 # Start the independent successful fixture from a clean install. Only the

@@ -17,6 +17,13 @@ export ANDROID_SERIAL=emulator-5584
 bash scripts/android/qaSignedPair.sh
 ```
 
+For an additional boot and renderer recovery test first, use
+`EVB_QA_BOOT_DRILL=1 bash scripts/android/qaSignedPair.sh`. This installs
+a test-signed APK with reserved code 1 and version `0.0.0-drill.123456789`,
+runs the actual workspace health and OPFS recovery test, clears the temporary
+fixture, then replaces it with the numeric pair below. This verifies drill
+boot, not network update eligibility or hosted mirror publication.
+
 The harness makes a temporary Gradle project, generates disposable signing
 keys, and builds two real release APKs (106100 and 106110). Numeric versions
 are deliberate: the production updater must never install version-code-1
