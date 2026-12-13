@@ -976,4 +976,77 @@ describe('ScanCleanupThumbnailRail', () => {
         });
         expect(pageRow(harness.host, 2).querySelector('.scan-thumbnail-attention')).toBeNull();
     });
+
+    it('activates the status overflow tooltip on 1px horizontal overflow and suppresses it when the label fits', async () => {
+        const harness = mountRail({
+            leader: 2,
+            selected: new Set([2]),
+            classifications: new Map([[2, 'single-uncut-page']]),
+            recommendedOutputModes: new Map([[2, 'bw']]),
+        });
+        const row = pageRow(harness.host, 2);
+        const status = row.querySelector<HTMLElement>('.scan-thumbnail-status')!;
+        const trigger = status.parentElement!;
+        const tooltipRoot = trigger.parentElement!;
+        expect(row.dataset.selected).toBe('true');
+        expect(status.textContent).toBe('Single · B&W');
+
+        const metrics = {
+            scrollWidth: 73,
+            clientWidth: 73,
+            scrollHeight: 15,
+            clientHeight: 14,
+        };
+        Object.defineProperties(status, {
+            scrollWidth: {
+                configurable: true,
+                get: () => metrics.scrollWidth,
+            },
+            clientWidth: {
+                configurable: true,
+                get: () => metrics.clientWidth,
+            },
+            scrollHeight: {
+                configurable: true,
+                get: () => metrics.scrollHeight,
+            },
+            clientHeight: {
+                configurable: true,
+                get: () => metrics.clientHeight,
+            },
+        });
+
+        const tooltip = () => document.body.querySelector<HTMLElement>('[role="tooltip"]');
+        // AppTooltip measures overflow on non-bubbling pointerenter, then after Vue updates
+        // disabled the tooltip root handles the follow-up open request (standing in for Reka pointermove).
+        const hover = async () => {
+            trigger.dispatchEvent(new Event('pointerenter'));
+            await nextTick();
+            tooltipRoot.dispatchEvent(new Event('pointerenter'));
+            await nextTick();
+        };
+        const leave = async () => {
+            tooltipRoot.dispatchEvent(new Event('pointerleave'));
+            await nextTick();
+        };
+
+        await hover();
+        expect(tooltip()).toBeNull();
+        await leave();
+
+        metrics.clientWidth = 72;
+        await hover();
+        expect(tooltip()?.textContent).toBe('Single · B&W');
+        await leave();
+        expect(tooltip()).toBeNull();
+
+        metrics.clientWidth = 73;
+        await hover();
+        expect(tooltip()).toBeNull();
+        await leave();
+
+        metrics.scrollHeight = 16;
+        await hover();
+        expect(tooltip()?.textContent).toBe('Single · B&W');
+    });
 });

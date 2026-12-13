@@ -147,7 +147,10 @@ function isElementOverflowing(element: Element) {
         return false;
     }
 
-    return element.scrollWidth > element.clientWidth + 1 || element.scrollHeight > element.clientHeight + 1;
+    // Horizontal truncation (text-overflow: ellipsis) can clip by a single
+    // pixel (scrollWidth === clientWidth + 1), while fractional line-heights
+    // commonly round scrollHeight 1px above clientHeight without clipping.
+    return element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight + 1;
 }
 
 function hasOverflowingContent(root: HTMLElement) {
