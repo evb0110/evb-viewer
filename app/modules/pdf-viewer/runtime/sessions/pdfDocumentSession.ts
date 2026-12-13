@@ -31,6 +31,7 @@ import {
     forEachKnownPageMetric,
     markSparsePageMetrics,
     PDF_PAGE_METRICS_DENSE_LIMIT,
+    resolveDocumentViewportCurrentPage,
 } from '@app/modules/document-viewer/public';
 import { isPathPdfSource } from '@app/modules/pdf-viewer/engine/pdf-document-source/isPathPdfSource';
 import { buildTrustedPdfGeometrySeed } from '@app/modules/pdf-viewer/runtime/lifecycle/buildTrustedPdfGeometrySeed';
@@ -172,11 +173,12 @@ interface IPdfDocumentPresentingLoad {
     started: boolean;
     plan: IPdfDocumentLoadPlan;
     stagedRevisionSwap: IPdfStagedRevisionSwap | null;
+    readonly preserveSavedSurface: boolean;
     /** Each view that presents this load, with the view token it began with (null: it skipped). */
     readonly views: Map<IPdfDocumentViewPresenter, Promise<number | null>>;
 }
 
-type TPdfViewLoad = Pick<IPdfDocumentPresentingLoad, 'token' | 'plan' | 'stagedRevisionSwap'>;
+type TPdfViewLoad = Pick<IPdfDocumentPresentingLoad, 'token' | 'plan' | 'stagedRevisionSwap' | 'preserveSavedSurface'>;
 
 /** What the document asks of each view that presents it. */
 interface IPdfDocumentViewPresenter {
@@ -942,10 +944,11 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             if (!document) {
                 return null;
             }
+            const preservePageMetrics = loadOptions?.preservePageMetrics === true && document.numPages === numPages.value;
             const nativeGeometry = await (nativeGeometryRead ??
-                (loadOptions?.preservePageMetrics !== true &&
-                document.numPages > PDF_BLOB_NATIVE_GEOMETRY_MIN_PAGES &&
-                document.numPages <= PDF_PAGE_METRICS_DENSE_LIMIT
+                (!preservePageMetrics &&
+                (isPathPdfSource(src) ||
+                    (document.numPages > PDF_BLOB_NATIVE_GEOMETRY_MIN_PAGES && document.numPages <= PDF_PAGE_METRICS_DENSE_LIMIT))
                     ? readGeometry()
                     : null));
             const retire = (message: string) => {
@@ -999,8 +1002,12 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 leasePage,
                 maxConcurrency: Math.min(2, getPerformanceProfile().concurrentPdfRenders),
             });
+            if (!preservePageMetrics && loadOptions?.preservePageMetrics === true && !(nativeGeometry && isNativeGeometryCurrent())) {
+                pageMetrics.value = [];
+                bumpPageMetricsVersion();
+            }
             const willUseSparseFallback =
-                loadOptions?.preservePageMetrics !== true &&
+                !preservePageMetrics &&
                 !(nativeGeometry && isNativeGeometryCurrent()) &&
                 document.numPages >
                     (getPerformanceProfile().tier === 'low' ? PDF_LOW_TIER_FALLBACK_GEOMETRY_DENSE_LIMIT : PDF_PAGE_METRICS_DENSE_LIMIT);
@@ -1011,7 +1018,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 bumpPageMetricsVersion();
             }
             numPages.value = document.numPages;
-            if (loadOptions?.preservePageMetrics !== true) {
+            if (!preservePageMetrics) {
                 if (nativeGeometry && isNativeGeometryCurrent()) {
                     if (loadOptions?.preservePageStructure) {
                         publishPageGeometry(nativeGeometry, src);
@@ -1090,11 +1097,11 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         };
     }
 
-    function computeLoadPlan(isReload: boolean): IPdfDocumentLoadPlan {
+    function computeLoadPlan(isReload: boolean, preserveSavedSurface: boolean): IPdfDocumentLoadPlan {
         const stagedMutation = pendingPageMutationRevisionSwap;
         const pagesToInvalidate = stagedMutation?.invalidatedPages ?? null;
         const isSelectiveReload = isReload && pagesToInvalidate !== null;
-        const preserveVisibleContent = isReload && pendingPreserveVisibleContent;
+        const preserveVisibleContent = isReload && (pendingPreserveVisibleContent || preserveSavedSurface);
         const stagedMutationMatchesRevision = stagedMutation?.revision === String(options.documentRevisionToken?.value ?? '');
         pendingPreserveVisibleContent = false;
         return {
@@ -1103,7 +1110,9 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             pagesToInvalidate,
             preserveVisibleContent,
             preservePageStructure: isSelectiveReload || preserveVisibleContent,
-            preservePageMetrics: isSelectiveReload && stagedMutationMatchesRevision && stagedMutation?.preservePageMetrics === true,
+            preservePageMetrics:
+                (isSelectiveReload && stagedMutationMatchesRevision && stagedMutation?.preservePageMetrics === true) ||
+                (!isSelectiveReload && preserveSavedSurface && numPages.value > 0),
             ...(isSelectiveReload && stagedMutationMatchesRevision && stagedMutation?.rotationDelta !== undefined
                 ? { rotationDelta: stagedMutation.rotationDelta }
                 : {}),
@@ -1161,7 +1170,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         presenting.started = true;
         inFlightLoad = presenting;
         try {
-            activePlan = computeLoadPlan(isReload);
+            activePlan = computeLoadPlan(isReload, presenting.preserveSavedSurface);
             presenting.plan = activePlan;
             presenting.stagedRevisionSwap = pendingPageMutationRevisionSwap;
             pendingPageMutationRevisionSwap = null;
@@ -1229,7 +1238,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
     }
 
     /** Starts the admitted job's load behind the lifecycle work before it; a later job or a release skips it. */
-    function runJob(job: IPdfSourceJob, isReload: boolean, invalidation: Promise<void> = Promise.resolve()) {
+    function runJob(job: IPdfSourceJob, isReload: boolean, invalidation: Promise<void> = Promise.resolve(), preserveSavedSurface = false) {
         const { signal } = job.abort;
         if (signal.aborted) {
             return job;
@@ -1240,6 +1249,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             started: false,
             plan: IDLE_PLAN,
             stagedRevisionSwap: null,
+            preserveSavedSurface,
             views: new Map(),
         };
         presentingLoad = presenting;
@@ -1319,9 +1329,29 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         return invalidation;
     }
 
+    function hasLoadedPageGeometryForPath(path: TDocumentRef) {
+        return (
+            numPages.value > 0 &&
+            ((isPathPdfSource(geometrySource.value) && geometrySource.value.path === path) ||
+                (inFlightLoad?.plan.preservePageMetrics === true &&
+                    isPathPdfSource(inFlightLoad.job.source) &&
+                    inFlightLoad.job.source.path === path))
+        );
+    }
+
+    function isPreservedSamePathAdoption(previous: TPdfSource | null, job: IPdfSourceJob) {
+        return (
+            job.intent === 'adopt-preserved' &&
+            isPathPdfSource(previous) &&
+            isPathPdfSource(job.source) &&
+            previous.path === job.source.path &&
+            hasLoadedPageGeometryForPath(job.source.path)
+        );
+    }
+
     /** Takes the source just published; its intent, not the previous source, says whether it opens a new document. */
     function admit(job: IPdfSourceJob) {
-        const previousSource = currentJob?.source ?? null;
+        const previousSource = currentJob?.source ?? acceptedSource.value;
         replaceCurrentJob(job);
         sourceLoader.cancelPendingOpen();
         if (!job.source) {
@@ -1329,8 +1359,14 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             return job;
         }
         const isReload = job.intent !== 'open';
+        const preserveSavedSurface = isPreservedSamePathAdoption(previousSource, job);
+        const isSameDocumentRewrite =
+            isReload &&
+            (pendingPageMutationRevisionSwap !== null || preserveSavedSurface || isRewriteOfSameDocument(previousSource, job.source));
         if (!isReload) {
             cancelStagedRevisionSwap();
+        }
+        if (!isSameDocumentRewrite) {
             pendingPreserveVisibleContent = false;
         }
         if (!pendingPageMutationRevisionSwap) {
@@ -1352,11 +1388,9 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             job,
             isReload,
             isReload
-                ? invalidate(
-                      'source-replaced',
-                      pendingPageMutationRevisionSwap !== null || isRewriteOfSameDocument(previousSource, job.source),
-                  )
+                ? invalidate('source-replaced', isSameDocumentRewrite)
                 : invalidateAndCleanup('source-replaced', job, () => outgoing !== null && pdfDocument.value === outgoing),
+            preserveSavedSurface,
         );
     }
 
@@ -1819,6 +1853,25 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                     // carrying a selective plan onto an uncommitted surface.
                     viewPlan = withoutPreservedPresentation(viewPlan);
                 }
+            } else if (viewPlan === load.plan && load.preserveSavedSurface) {
+                const swapPage =
+                    viewOptions.currentPage?.value ??
+                    (surface.viewportSession ? resolveDocumentViewportCurrentPage(surface.viewportSession.value) : null) ??
+                    surface.snapshot.value.committedViewport?.pageNumber ??
+                    1;
+                const didPreserveCommittedSurface =
+                    presentedDocument !== null &&
+                    surface.prepareRevisionSwap(
+                        {
+                            documentId,
+                            documentRevision,
+                        },
+                        swapPage,
+                        [],
+                    );
+                if (!didPreserveCommittedSurface) {
+                    viewPlan = withoutPreservedPresentation(viewPlan);
+                }
             }
             // The host's provisional identity is the stable logical document
             // id. Paths inside the feature pack may already point at a managed
@@ -1875,9 +1928,16 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             }
             presenting.value = false;
             if (error) {
+                if (presentedDocument !== null) {
+                    presentDocument(null);
+                    viewOptions.emitTotalPages?.(0);
+                }
                 viewOptions.emitLoadError?.(error);
             }
             cancelActiveRevisionSwap();
+            if (error && viewOptions.chassisAuthority?.source.value?.kind === 'pdf' && pdfDocument.value === null) {
+                viewOptions.chassisAuthority.bindSource(null);
+            }
             await publish('invalidated', 'load-aborted');
         }
 
@@ -1913,8 +1973,12 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         }
 
         async function invalidateView(reason: string, isSameDocumentRewrite = false) {
+            const wasPresenting = presenting.value;
             viewToken += 1;
             presenting.value = false;
+            if (wasPresenting) {
+                cancelActiveRevisionSwap();
+            }
             await publish('invalidated', reason, captureFence(), isSameDocumentRewrite);
         }
 
@@ -1950,6 +2014,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                             token: documentLoadToken,
                             plan: IDLE_PLAN,
                             stagedRevisionSwap: null,
+                            preserveSavedSurface: false,
                         }),
                     );
                 }, 'Failed to present PDF document in a new view');
@@ -1962,6 +2027,9 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             }
             viewDisposed = true;
             stopOpeningGeometryWatch();
+            if (presenting.value) {
+                cancelActiveRevisionSwap();
+            }
             viewToken += 1;
             const remaining = new Set(views.value);
             remaining.delete(view);

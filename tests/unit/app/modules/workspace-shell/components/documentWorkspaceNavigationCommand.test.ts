@@ -428,6 +428,78 @@ describe('DocumentWorkspace navigation command', () => {
         },
     );
 
+    it('keeps ready open surfaces committed when adopting a preserved same-path save', async () => {
+        const path = requireDocumentRef('/tmp/shared-preserved.pdf');
+        const workspace = await mountDocumentWorkspace({
+            pendingDocumentPath: path,
+            openSurfaceDocument: path,
+            linkedSecondView: true,
+        });
+        const source = {
+            kind: 'path' as const,
+            path,
+            size: 400,
+            revision: requireDocumentRevisionToken('revision:before-save'),
+        };
+        workspace.documentContext.file.pdfSrc.value = source;
+        await workspace.presentPendingOpen();
+        const readyGenerations: number[] = [];
+        for (const surface of surfaceRenders.openSurfaces.values()) {
+            const generation = surface.begin({
+                documentId: path,
+                documentRevision: 'revision:before-save',
+            });
+            surface.metadataReady(5);
+            surface.commitGeometry(generation, { width: 612, height: 792, margin: 16 });
+            const fence = surface.createRenderFence({
+                generation,
+                documentRevision: 'revision:before-save',
+                renderVersion: 1,
+                requestId: 1,
+                pageNumber: 1,
+            })!;
+            surface.commitCanvas(fence);
+            surface.commitViewport({
+                generation,
+                documentRevision: 'revision:before-save',
+                viewportIntentId: fence.viewportIntentId,
+                documentGeometryRevision: 1,
+                interactionEpoch: 0,
+                pageNumber: 1,
+                left: 0,
+                top: 280,
+            });
+            expect(surface.markReady(fence)).toBe(true);
+            readyGenerations.push(generation);
+        }
+        await nextTick();
+
+        workspace.documentContext.file.documentRevisionInfo.value = {
+            version: 1,
+            token: requireDocumentRevisionToken('revision:after-save'),
+            documentRef: path,
+            authority: 'electron-working-copy',
+            contentRevision: 2,
+            mintedAt: requireEpochMs(2),
+        };
+        workspace.documentContext.file.publishPdfSource(
+            {
+                ...source,
+                size: 440,
+                revision: requireDocumentRevisionToken('revision:after-save'),
+            },
+            'adopt-preserved',
+        );
+
+        for (const [index, surface] of [...surfaceRenders.openSurfaces.values()].entries()) {
+            expect(surface.snapshot.value).toMatchObject({
+                generation: readyGenerations[index],
+                phase: 'ready',
+                presentation: 'committed',
+            });
+        }
+    });
+
     it('leaves page-mutation navigation in charge of a source reload outside saving', async () => {
         const path = requireDocumentRef('/tmp/mutation.pdf');
         const workspace = await mountDocumentWorkspace({

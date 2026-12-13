@@ -722,7 +722,7 @@ export function createDocumentOpenSurfaceSession(): IDocumentOpenSurfaceSession 
                 }),
             );
         },
-        prepareRevisionSwap(identity, pageNumber, invalidatedPages) {
+        prepareRevisionSwap(identity, pageNumber, invalidatedPages = []) {
             const current = snapshot.value;
             if (
                 current.phase !== 'ready' ||
@@ -730,8 +730,7 @@ export function createDocumentOpenSurfaceSession(): IDocumentOpenSurfaceSession 
                 current.identity?.documentId !== identity.documentId ||
                 identity.documentRevision.length === 0 ||
                 !Number.isSafeInteger(pageNumber) ||
-                pageNumber < 1 ||
-                invalidatedPages.length === 0
+                pageNumber < 1
             ) {
                 return false;
             }

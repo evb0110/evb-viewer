@@ -5,7 +5,7 @@ import { requireDocumentRef } from '@contracts/documentRef';
 import { requirePdfDateString } from '@contracts/pdfDateString';
 import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import { createPdfSourceJob } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
+import { createPdfSourceJob, type TPdfSourceJobIntent } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
 
 const mocks = vi.hoisted(() => ({
     hasElectronApi: vi.fn(() => true),
@@ -101,15 +101,20 @@ const PDF_BYTES = Uint8Array.from([37, 80, 68, 70]);
 
 function createFacade() {
     const document = createWorkspaceDocumentController({ tabId: 'tab-1' });
+    const admittedIntents: TPdfSourceJobIntent[] = [];
     return Object.assign(
         usePdfFile({
             document,
-            admitPdfSource: (intent) => createPdfSourceJob(intent, {}),
+            admitPdfSource: (intent) => {
+                admittedIntents.push(intent);
+                return createPdfSourceJob(intent, {});
+            },
             resetDocumentPresentation: vi.fn(),
         }),
-        { document },
+        { document, admittedIntents },
     ) as IPdfFileFacade & {
         document: typeof document;
+        admittedIntents: TPdfSourceJobIntent[];
         optimizeWorkingCopy?: unknown;
         optimizeWorkingCopyAsCopy?: unknown;
         repairWorkingCopy?: unknown;
@@ -511,12 +516,35 @@ describe('usePdfFile façade', () => {
             },
         );
         expect(result).toMatchObject({ success: true, adoption: expect.any(Promise) });
+        expect(file.admittedIntents.at(-1)).toBe('adopt-preserved');
         expect(file.pdfSrc.value).not.toBe(loaded);
         expect(file.pdfSrc.value).toEqual({ kind: 'path', path, size: size + growth, revision: 'saved-revision' });
         expect(file.pdfReloadSrc.value).toBe(file.pdfSrc.value);
         expect(file.documentRevisionToken.value).toBe('saved-revision');
         expect(loaded).toEqual(original);
         expect(mocks.read).not.toHaveBeenCalled();
+    });
+
+    it('publishes non-preserved adopt when a path-backed save does not preserve the loaded source', async () => {
+        const size = 32 * 1024 * 1024;
+        mocks.stat.mockResolvedValue({ size });
+        const file = createFacade();
+        await file.openFile(pdfResult('large-non-preserved'));
+        const path = file.workingCopyPath.value;
+        mocks.getRevision.mockResolvedValue({
+            version: 1,
+            documentRef: path,
+            authority: 'electron-working-copy',
+            contentRevision: 2,
+            mintedAt: 2,
+            token: 'rewritten-revision',
+        });
+
+        const result = await file.saveWorkingCopy({ preserveLoadedSource: false });
+
+        expect(result).toMatchObject({ success: true, adoption: expect.any(Promise) });
+        expect(file.admittedIntents.at(-1)).toBe('adopt');
+        expect(file.pdfSrc.value).toEqual({ kind: 'path', path, size, revision: 'rewritten-revision' });
     });
 
     it('keeps the loaded path reader when the saved revision is unchanged', async () => {

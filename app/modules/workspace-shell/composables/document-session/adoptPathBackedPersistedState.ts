@@ -32,12 +32,15 @@ export async function adoptStablePathBackedPersistedState(state: IDocumentSessio
     // Each open path reader captures its revision. Mutating the descriptor cannot
     // retarget it, even when the new bytes occupy exactly the same length.
     const loaded = state.pdfSrc.value;
-    const unchanged = isPathPdfSource(loaded) && loaded.path === path && loaded.size === source.size && loaded.revision === source.revision;
+    const sameLoadedPath = isPathPdfSource(loaded) && loaded.path === path;
+    const unchanged = sameLoadedPath && loaded.size === source.size && loaded.revision === source.revision;
     state.documentRevisionInfo.value = revisionInfo;
     state.pdfData.value = null;
     if (preserveLoadedSource && (unchanged || loaded instanceof Blob)) {
         state.pdfReloadSrc.value = source;
         return {};
     }
-    return { adoption: state.publishPdfSource(source, 'adopt').finished };
+    return {
+        adoption: state.publishPdfSource(source, preserveLoadedSource && sameLoadedPath ? 'adopt-preserved' : 'adopt').finished,
+    };
 }

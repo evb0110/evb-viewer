@@ -3,8 +3,8 @@ import type { InjectionKey, ShallowRef } from 'vue';
 import type { ICreatePdfDocumentSessionOptions, TPdfDocumentSession } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
 import type { TPdfSource, TPdfSourceJobOutcome } from '@app/types/pdfUi';
 
-/** Why the document published its source: a new document, a rewrite of it, a saved revision, or nothing. */
-export type TPdfSourceJobIntent = 'open' | 'reload' | 'adopt' | 'clear';
+/** Why the document published its source: a new document, a rewrite of it, a saved revision, a preserved same-path save, or nothing. */
+export type TPdfSourceJobIntent = 'open' | 'reload' | 'adopt' | 'adopt-preserved' | 'clear';
 
 /**
  * One publication of the document's PDF source, until every view presenting

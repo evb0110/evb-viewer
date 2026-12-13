@@ -108,7 +108,9 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         getOpenSurface: () => views.soleView.value?.openSurface ?? null,
         runDocumentOpen: (request, run) => views.runDocumentOpen(views.soleView.value, request, run),
         document: controller,
-        // A saved revision reopens each view where its reader is, before its job is admitted.
+        // A non-preserved saved revision reopens each view where its reader is,
+        // before its job is admitted; a preserved same-path save swaps each
+        // ready view's revision in place inside the PDF session.
         admitPdfSource: (intent) => {
             if (intent === 'adopt' && !isOpeningDocument.value) {
                 views.forEachView((port) => {
