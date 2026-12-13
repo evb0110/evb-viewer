@@ -460,6 +460,7 @@ describe('saved RTL OCR search', () => {
                             text: clean(current.map((element) => element.textContent).join('')),
                             lineSpanCount: lineSpans.length,
                             lineScaleX: lineSpans[0] ? Number.parseFloat(lineSpans[0].style.getPropertyValue('--scale-x') || '1') : 0,
+                            lineRotateDeg: lineSpans[0] ? Number.parseFloat(lineSpans[0].style.getPropertyValue('--rotate') || '0') : 0,
                             selectedLineText,
                             wordBox: union(lineSpans),
                             highlightBox: union(current),
@@ -515,6 +516,11 @@ describe('saved RTL OCR search', () => {
                 }
                 const word = paint.wordBox;
                 const highlight = paint.highlightBox;
+                const lineSin = Math.abs(Math.sin((paint.lineRotateDeg * Math.PI) / 180));
+                const fullLineWidth = Math.max(0, word.right - word.left);
+                const unhighlightedWidth = Math.max(0, fullLineWidth - (highlight.right - highlight.left));
+                const partialLineSlope = unhighlightedWidth * lineSin;
+                const fullLineSlope = fullLineWidth * lineSin;
                 expect(highlight.right - highlight.left).toBeGreaterThan(0);
                 expect(highlight.left).toBeGreaterThanOrEqual(0);
                 expect(highlight.right).toBeLessThanOrEqual(paint.viewport.width);
@@ -522,8 +528,9 @@ describe('saved RTL OCR search', () => {
                 expect(highlight.bottom).toBeLessThanOrEqual(paint.viewport.height);
                 expect(highlight.left).toBeGreaterThanOrEqual(word.left - 2);
                 expect(highlight.right).toBeLessThanOrEqual(word.right + 2);
-                expect(highlight.top).toBeLessThanOrEqual(word.top + 1);
-                expect(highlight.bottom).toBeGreaterThanOrEqual(word.bottom - 1);
+                expect(highlight.top).toBeLessThanOrEqual(word.top + partialLineSlope + 1);
+                expect(highlight.bottom).toBeGreaterThanOrEqual(word.bottom - partialLineSlope - 1);
+                expect(highlight.bottom - highlight.top).toBeGreaterThanOrEqual(word.bottom - word.top - fullLineSlope - 1);
             }
         } finally {
             if (evidence) {
