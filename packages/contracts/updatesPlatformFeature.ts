@@ -8,7 +8,7 @@ const appUpdatePhaseSchema = v.picklist(
     ['idle', 'checking', 'available', 'downloading', 'downloaded', 'installing', 'no-update', 'error', 'unsupported'],
     'invalid app update status',
 );
-const appUpdateStatusSchema = v.object(
+export const appUpdateStatusSchema = v.object(
     {
         reason: v.optional(
             v.picklist(

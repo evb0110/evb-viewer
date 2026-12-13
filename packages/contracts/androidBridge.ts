@@ -1,0 +1,41 @@
+import { appUpdateStatusSchema } from '@contracts/updatesPlatformFeature';
+import * as v from 'valibot';
+
+export const ANDROID_BRIDGE_ABI_VERSION = 1;
+export const ANDROID_MIN_WEBVIEW_MAJOR = 124;
+
+const empty = v.strictObject({});
+const started = v.strictObject({ started: v.boolean() });
+const id = v.pipe(v.string(), v.nonEmpty(), v.maxLength(256));
+const size = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
+const name = v.pipe(v.string(), v.nonEmpty(), v.maxLength(4096));
+const mime = v.pipe(v.string(), v.maxLength(256));
+const documents = v.strictObject({
+    files: v.array(v.strictObject({ id, name, mime, size, persisted: v.boolean(), modified: size })),
+});
+
+// The native plugin resolves all successful methods with JSON objects, even
+// acknowledgements. The ABI emitter includes the validation rules in the lock.
+export const ANDROID_BRIDGE_METHODS = {
+    markBundleHealthy: { input: empty, output: empty },
+    openExternal: {
+        input: v.strictObject({ url: v.pipe(v.string(), v.regex(/^(?:https?:\/\/|mailto:)/)) }),
+        output: empty,
+    },
+    pickDocuments: {
+        input: v.strictObject({ multiple: v.boolean(), accept: v.string() }),
+        output: documents,
+    },
+    takeDocumentIntent: { input: empty, output: documents },
+    beginDocument: {
+        input: v.strictObject({ name, mime, purpose: v.picklist(['save', 'print', 'share']), size }),
+        output: v.strictObject({ id: v.pipe(v.string(), v.maxLength(256)) }),
+    },
+    finishDocument: { input: v.strictObject({ id, abort: v.boolean() }), output: v.strictObject({ ok: v.boolean() }) },
+    getUpdateState: { input: empty, output: appUpdateStatusSchema },
+    checkUpdate: { input: empty, output: started },
+    downloadUpdate: { input: empty, output: started },
+    installUpdate: { input: empty, output: started },
+    deferUpdate: { input: empty, output: empty },
+    skipUpdateVersion: { input: v.strictObject({ version: v.pipe(v.string(), v.nonEmpty(), v.maxLength(128)) }), output: empty },
+} as const;
