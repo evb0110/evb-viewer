@@ -14,6 +14,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.webkit.WebViewCompat
 import com.evbviewer.app.documents.AndroidSafDocuments
@@ -26,7 +27,8 @@ class MainActivity : BridgeActivity() {
     internal lateinit var documents: AndroidSafDocuments
         private set
     private val timer = Handler(Looper.getMainLooper())
-    private var healthy = false
+    internal var healthy = false
+        private set
     private var retired = false
     private var cameraRequest: PermissionRequest? = null
     private val camera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -104,6 +106,16 @@ class MainActivity : BridgeActivity() {
                 if (cameraRequest === request) cameraRequest = null
             }
         }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (retired) return
+                view.evaluateJavascript(
+                    "window.dispatchEvent(new Event('evb:back', { cancelable: true }))",
+                ) { unhandled ->
+                    if (unhandled != "false" && !retired && !isFinishing) moveTaskToBack(true)
+                }
+            }
+        })
         timer.postDelayed(timeout, 30_000L)
     }
 
