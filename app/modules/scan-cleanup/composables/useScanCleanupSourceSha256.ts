@@ -37,12 +37,15 @@ interface IUseScanCleanupSourceSha256Options {
 export const useScanCleanupSourceSha256 = (options: IUseScanCleanupSourceSha256Options) => {
     const state = ref<TScanCleanupSourceIdentityState>('unavailable');
     let generation = 0;
+    let inFlightKey: string | null = null;
 
     async function refresh() {
-        const currentGeneration = ++generation;
         const sourcePath = options.sourcePath.value;
         const documentRevision = options.documentRevision.value;
+        const requestKey = sourcePath ? `${sourcePath}\u0000${documentRevision ?? ''}` : null;
         if (!sourcePath || !isDesktopPlatformActive()) {
+            generation += 1;
+            inFlightKey = null;
             state.value = 'unavailable';
             return;
         }
@@ -51,14 +54,26 @@ export const useScanCleanupSourceSha256 = (options: IUseScanCleanupSourceSha256O
         // the legacy key and reset settings and detection lifecycles. An
         // acquired hash is kept until the path or revision changes.
         if (options.sha256.value !== null) {
+            generation += 1;
+            inFlightKey = null;
             state.value = 'ready';
+            return;
+        }
+        // Let an in-flight read for the same source and revision finish even if
+        // `enabled` toggles off while awaiting the managed-file handle.
+        if (inFlightKey !== null && inFlightKey === requestKey) {
+            return;
+        }
+        const currentGeneration = ++generation;
+        inFlightKey = null;
+        if (!options.enabled.value) {
+            if (state.value === 'ready' || state.value === 'pending') {
+                state.value = 'unavailable';
+            }
             return;
         }
         if (state.value === 'ready') {
             state.value = 'unavailable';
-        }
-        if (!options.enabled.value) {
-            return;
         }
 
         let documentFiles: ReturnType<typeof getDocumentFilesCapability>;
@@ -78,6 +93,7 @@ export const useScanCleanupSourceSha256 = (options: IUseScanCleanupSourceSha256O
             }));
             return;
         }
+        inFlightKey = requestKey;
         state.value = 'pending';
 
         let leaseId: ReturnType<typeof requireLeaseId> | null = null;
@@ -86,7 +102,6 @@ export const useScanCleanupSourceSha256 = (options: IUseScanCleanupSourceSha256O
             leaseId = requireLeaseId(handle.leaseId);
             if (
                 currentGeneration === generation &&
-                Boolean(options.enabled.value) &&
                 options.sourcePath.value === sourcePath &&
                 options.documentRevision.value === documentRevision
             ) {
@@ -106,6 +121,9 @@ export const useScanCleanupSourceSha256 = (options: IUseScanCleanupSourceSha256O
                 BrowserLogger.warn('scan-cleanup', 'Failed to resolve the authoritative source SHA-256', error);
             }
         } finally {
+            if (currentGeneration === generation) {
+                inFlightKey = null;
+            }
             if (leaseId !== null) {
                 await releaseHandle(leaseId).catch((error) => {
                     BrowserLogger.warn('scan-cleanup', 'Failed to release the source-hash file handle', error);

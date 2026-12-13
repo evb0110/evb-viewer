@@ -98,7 +98,7 @@ interface IMainJobStartOptions<
 > {
     jobId?: string;
     owner: IMainJobActor<TSender>;
-    operation: Pick<IMainOperationRegistration, 'kind' | 'workingCopyPath' | 'cancelOnWorkingCopyClose'>;
+    operation: Pick<IMainOperationRegistration, 'kind' | 'workingCopyPath' | 'cancelOnWorkingCopyClose' | 'keepsAppAwake'>;
     initialProgress: TProgress;
     duplicate?: 'reject' | 'join';
     ownerLifecycle?: IMainJobOwnerLifecyclePolicy;

@@ -446,6 +446,7 @@ const {
     pageSourcePending = false,
     pdfPageBorrow = null,
     sessionState = null,
+    active = undefined,
     toolbarActive = true,
     canTeleportToolbar = false,
 } = defineProps<{
@@ -460,20 +461,22 @@ const {
     pageSourcePending?: boolean;
     pdfPageBorrow?: IScanCleanupPdfPageBorrow | null;
     sessionState?: IScanCleanupTabSessionState | null;
+    /** Whether this workspace is visible on screen (even when another split pane has focus). */
+    active?: boolean | undefined;
     toolbarActive?: boolean;
     canTeleportToolbar?: boolean;
 }>();
 const emit = defineEmits<{
     done: [];
     ready: [];
+    'update:busy': [busy: boolean];
     'update:session-state': [state: IScanCleanupTabSessionState];
 }>();
 onMounted(() => emit('ready'));
-// Inactive tabs stay mounted so their settings, selection, owner id, and
-// acquired source hash survive a round trip. Heavy preview/detection work does
-// not: toolbar ownership is the shell's existing signal that this workspace is
-// the visible tab.
-const workspaceActive = computed(() => sourcePath !== null && toolbarActive);
+// Inactive tabs stay mounted so their settings, selection, owner id, acquired
+// source hash, and background detection survive a round trip. Only live page
+// preview rendering pauses when this workspace is hidden off-screen.
+const workspaceActive = computed(() => sourcePath !== null && (active ?? toolbarActive));
 const previewPane = useTemplateRef<{
     scheduleDetailRequest: () => void;
     focusContentBox: (half: TScanCleanupOutputHalf) => Promise<void>;
@@ -503,6 +506,7 @@ const {
     documentSettingsLoadFailure,
     handleThicknessInput,
     layoutItems,
+    loadingDocument: documentSettingsLoading,
     marginsLinked: documentMarginsLinked,
     outputItems,
     readingOrderItems,
@@ -565,6 +569,7 @@ const {
     layoutDetectionComplete,
     outputEstimate,
     pending: detectionPending,
+    scheduledPending: detectionScheduledPending,
     terminalStatus: detectionTerminalStatus,
     settledPages: detectionSettledPages,
     recommendedOutputModeByPage,
@@ -613,8 +618,19 @@ const {
     runSelection,
     selectionRunDisabledReason,
     selectionRunLabel,
+    starting: runStarting,
     waitingForDetection,
 } = workspaceSession.run;
+const hasBackgroundWork = computed(
+    () =>
+        detectionPending.value ||
+        detectionScheduledPending.value ||
+        waitingForDetection.value ||
+        runStarting.value ||
+        (sourcePath !== null && documentSettingsLoading.value),
+);
+watch(hasBackgroundWork, (busy) => emit('update:busy', busy), { immediate: true });
+onBeforeUnmount(() => emit('update:busy', false));
 // A failed analysis is told once, when this workspace is the one on screen: an
 // expected refusal as a warning, a defect with its Error ID. The toolbar keeps
 // the reason on its status line meanwhile.
@@ -720,7 +736,7 @@ const zoneEditing = ref(false);
 // Holding C shows the original page while held. The preview derives the view
 // from it, so the comparison mode the tab saves stays the one the user chose.
 const compareOriginalHeld = ref(false);
-const compareOriginalAvailable = computed(() => workspaceActive.value && settings.preserveOriginalQuality !== true);
+const compareOriginalAvailable = computed(() => workspaceActive.value && toolbarActive && settings.preserveOriginalQuality !== true);
 // C is also typeahead in menus, listboxes and comboboxes and a letter in
 // dialogs, so the hold starts only when no such control owns the keyboard.
 // A control without typeahead, such as the pages rail, opts back in.

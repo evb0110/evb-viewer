@@ -61,6 +61,12 @@ export interface IMainOperationRegistration {
      * Defaults to `kind === 'abortable-work'`.
      */
     cancelOnWorkingCopyClose?: boolean | undefined;
+    /**
+     * Whether this operation represents user-initiated background work that
+     * should keep the desktop app from being suspended by OS App Nap / power
+     * management while running. Defaults to `kind === 'critical-write'`.
+     */
+    keepsAppAwake?: boolean | undefined;
 }
 
 export interface IRegisteredMainOperation {
@@ -109,6 +115,7 @@ interface IMainOperationRecord {
     ownerLifecycle?: IMainOperationOwnerLifecyclePolicy | undefined;
     userCancel?: IMainOperationUserCancel | undefined;
     cancelOnWorkingCopyClose: boolean;
+    keepsAppAwake: boolean;
     controller: AbortController;
     commitStarted: boolean;
     complete: () => void;
@@ -119,6 +126,30 @@ const operations = new Map<string, IMainOperationRecord>();
 const cancellationSignals = new AsyncLocalStorage<AbortSignal>();
 const log = createLogger('main-operation-lifecycle');
 let shutdownAdmissionMessage: string | null = null;
+let keepAppAwakeCount = 0;
+const keepAppAwakeListeners = new Set<(activeCount: number) => void>();
+
+function notifyKeepAppAwakeListeners() {
+    for (const listener of [...keepAppAwakeListeners]) {
+        try {
+            listener(keepAppAwakeCount);
+        } catch (error) {
+            log.warn('Keep-app-awake observer failed', { error: String(error) });
+        }
+    }
+}
+
+export function observeKeepAppAwakeCount(listener: (activeCount: number) => void): () => void {
+    keepAppAwakeListeners.add(listener);
+    try {
+        listener(keepAppAwakeCount);
+    } catch (error) {
+        log.warn('Keep-app-awake observer failed', { error: String(error) });
+    }
+    return () => {
+        keepAppAwakeListeners.delete(listener);
+    };
+}
 
 export function registerMainOperation(registration: IMainOperationRegistration): IRegisteredMainOperation {
     if (shutdownAdmissionMessage !== null) {
@@ -132,6 +163,7 @@ export function registerMainOperation(registration: IMainOperationRegistration):
         resolveDone = resolve;
     });
     let removeCancellationListener: () => void = () => undefined;
+    const keepsAppAwake = registration.keepsAppAwake ?? registration.kind === 'critical-write';
     const record: IMainOperationRecord = {
         id,
         kind: registration.kind,
@@ -141,6 +173,7 @@ export function registerMainOperation(registration: IMainOperationRegistration):
         ownerLifecycle: registration.ownerLifecycle,
         userCancel: registration.userCancel,
         cancelOnWorkingCopyClose: registration.cancelOnWorkingCopyClose ?? registration.kind === 'abortable-work',
+        keepsAppAwake,
         controller,
         commitStarted: false,
         done,
@@ -148,11 +181,19 @@ export function registerMainOperation(registration: IMainOperationRegistration):
             if (!operations.delete(id)) {
                 return;
             }
+            if (keepsAppAwake) {
+                keepAppAwakeCount = Math.max(0, keepAppAwakeCount - 1);
+                notifyKeepAppAwakeListeners();
+            }
             removeCancellationListener();
             resolveDone?.();
         },
     };
     operations.set(id, record);
+    if (keepsAppAwake) {
+        keepAppAwakeCount += 1;
+        notifyKeepAppAwakeListeners();
+    }
 
     const cancellationSignal = cancellationSignals.getStore();
     // A critical write past its commit boundary is publishing, not reading:
@@ -450,4 +491,6 @@ export function resetMainOperationLifecycleForTests(): void {
         operation.complete();
     }
     operations.clear();
+    keepAppAwakeCount = 0;
+    keepAppAwakeListeners.clear();
 }

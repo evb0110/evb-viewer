@@ -497,6 +497,7 @@ const tabLifecycleById = computed(() => {
     const documentTabIds = new Set<string>();
     const dirtyTabIds = new Set<string>();
     const openingTabIds = new Set<string>();
+    const viewHeldTabIds = new Set<string>();
     for (const [tabId, session] of Object.entries(documentSessionsByTabId.value)) {
         const snapshot = session.snapshot.value;
         if (snapshotOccupiesTab(snapshot)) {
@@ -507,6 +508,9 @@ const tabLifecycleById = computed(() => {
         }
         if (snapshot.activeTransaction !== null && snapshot.activeTransaction.kind !== 'close') {
             openingTabIds.add(tabId);
+        }
+        if (session.getView(tabId)?.isMountHeld.value === true) {
+            viewHeldTabIds.add(tabId);
         }
     }
     return Object.fromEntries(
@@ -521,6 +525,7 @@ const tabLifecycleById = computed(() => {
             openingTabIds,
             startBusyTabIds: startBusyTabIds.value,
             assistantBusyTabIds: assistantTabStore.assistantBusyTabIds.value,
+            viewHeldTabIds,
             tier: workspaceMemoryBudget.value.deviceTier,
             targetWarmViewers: workspaceMemoryBudget.value.targetWarmViewers,
         }).map((state) => [state.tabId, state]),

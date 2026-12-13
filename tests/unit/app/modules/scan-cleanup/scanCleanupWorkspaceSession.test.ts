@@ -5,7 +5,11 @@ import { FULL_SCAN_CLEANUP_SUPPORT } from '@contracts/scan-cleanup/scanCleanupPl
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { createApp, defineComponent, h, nextTick, ref } from 'vue';
+import { createApp, defineComponent, h, nextTick, provide, ref } from 'vue';
+import {
+    scanCleanupSourceIdentityKey,
+    type IScanCleanupSourceIdentity,
+} from '@app/modules/scan-cleanup/composables/useScanCleanupSourceSha256';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { requireDocumentRef } from '@contracts/documentRef';
 import type { TJobId } from '@contracts/shared';
@@ -301,27 +305,36 @@ function mountSession(
         pageMapping?: () => TScanCleanupPageOutputMapping | null | undefined;
         sourcePath?: () => TDocumentRef | null;
         sourceSha256?: () => string | null;
+        sourceIdentity?: IScanCleanupSourceIdentity;
         totalPages?: () => number;
     } = {},
 ) {
     let session: ReturnType<typeof useScanCleanupWorkspaceSession> | null = null;
     const host = document.createElement('div');
     document.body.append(host);
+    const Child = defineComponent({
+        setup() {
+            session = useScanCleanupWorkspaceSession({
+                active: overrides.active ?? (() => true),
+                sourcePath: overrides.sourcePath ?? (() => requireDocumentRef(`/docs/${documentKey}.pdf`)),
+                documentKey: overrides.documentKey ?? (() => documentKey),
+                ...(overrides.documentRevision === undefined ? {} : { documentRevision: overrides.documentRevision }),
+                ...(overrides.sourceSha256 === undefined ? {} : { sourceSha256: overrides.sourceSha256 }),
+                currentPage: overrides.currentPage ?? (() => 1),
+                totalPages: overrides.totalPages ?? (() => 3),
+                ...(overrides.initialPreviewPage === undefined ? {} : { initialPreviewPage: overrides.initialPreviewPage }),
+                ...(overrides.pageMapping === undefined ? {} : { pageMapping: overrides.pageMapping }),
+            });
+            return () => h('div');
+        },
+    });
     const app = createApp(
         defineComponent({
             setup() {
-                session = useScanCleanupWorkspaceSession({
-                    active: overrides.active ?? (() => true),
-                    sourcePath: overrides.sourcePath ?? (() => requireDocumentRef(`/docs/${documentKey}.pdf`)),
-                    documentKey: overrides.documentKey ?? (() => documentKey),
-                    ...(overrides.documentRevision === undefined ? {} : { documentRevision: overrides.documentRevision }),
-                    ...(overrides.sourceSha256 === undefined ? {} : { sourceSha256: overrides.sourceSha256 }),
-                    currentPage: overrides.currentPage ?? (() => 1),
-                    totalPages: overrides.totalPages ?? (() => 3),
-                    ...(overrides.initialPreviewPage === undefined ? {} : { initialPreviewPage: overrides.initialPreviewPage }),
-                    ...(overrides.pageMapping === undefined ? {} : { pageMapping: overrides.pageMapping }),
-                });
-                return () => h('div');
+                if (overrides.sourceIdentity !== undefined) {
+                    provide(scanCleanupSourceIdentityKey, overrides.sourceIdentity);
+                }
+                return () => h(Child);
             },
         }),
     );
@@ -395,6 +408,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         scanCleanupRun.ownerDocumentRef = null;
         scanCleanupRun.ownerDocumentRevision = null;
         scanCleanupRun.ownerId = null;
+        scanCleanupRun.pendingDocumentRef = null;
     });
 
     afterEach(() => {
@@ -2661,12 +2675,11 @@ describe('scan cleanup workspace session detection guidance', () => {
         mounted.unmount();
     });
 
-    it('cancels hidden-tab preview and detection, then resumes with the same owner and SHA identity', async () => {
+    it('keeps detection running across tab switches while canceling only live preview rendering', async () => {
         const harness = capabilityHarness();
         const active = ref(true);
         const sourceSha256 = 'b'.repeat(64);
         capability.value = harness.value;
-        vi.mocked(harness.value.getDetectionJobState).mockImplementation(async (jobId) => detectionState(jobId, 'canceled'));
         const mounted = mountSession(`hidden-tab-${Date.now()}`, {
             active: () => active.value,
             documentRevision: () => 'stable-revision',
@@ -2681,12 +2694,7 @@ describe('scan cleanup workspace session detection guidance', () => {
         await nextTick();
 
         expect(scanCleanupRun.workspaceOwnerIds.has(ownerId)).toBe(false);
-        await vi.waitFor(() =>
-            expect(harness.value.cancelDetection).toHaveBeenCalledWith('detect-1', {
-                ownerId,
-                documentRevision: 'stable-revision',
-            }),
-        );
+        expect(harness.value.cancelDetection).not.toHaveBeenCalled();
         expect(harness.value.cancelPreview).toHaveBeenCalledWith(
             expect.objectContaining({
                 documentRevision: 'stable-revision',
@@ -2696,19 +2704,82 @@ describe('scan cleanup workspace session detection guidance', () => {
             }),
         );
 
+        // Detection completes in the background while the tab is hidden.
+        harness.emitDetection(detectionState('detect-1', 'completed'));
+        await nextTick();
+        expect(mounted.session.detection.terminalStatus.value).toBe('completed');
+
+        // Returning to the tab reuses the completed background detection without restarting it.
         active.value = true;
-        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledTimes(2));
+        await nextTick();
+        await Promise.resolve();
 
         expect(mounted.session.run.ownerId).toBe(ownerId);
         expect(scanCleanupRun.workspaceOwnerIds.has(ownerId)).toBe(true);
-        expect(harness.value.detectAll).toHaveBeenLastCalledWith(
-            expect.objectContaining({
-                documentRevision: 'stable-revision',
-                ownerId,
-                sourcePdfPath: expect.stringContaining('hidden-tab'),
-            }),
-        );
+        expect(harness.value.detectAll).toHaveBeenCalledOnce();
         mounted.unmount();
+    });
+
+    it('starts detection in the background once engaged if settings finish loading after switching tabs', async () => {
+        const desktopSpy = vi.spyOn(platform, 'isDesktopPlatformActive').mockReturnValue(true);
+        onTestFinished(() => desktopSpy.mockRestore());
+        const harness = capabilityHarness();
+        const active = ref(true);
+        const identityState = ref<'unavailable' | 'pending' | 'ready' | 'failed'>('pending');
+        const sourceSha256 = ref<string | null>(null);
+        const stored = createDefaultScanCleanupSettingsFile();
+        capability.value = {
+            ...harness.value,
+            getSettings: vi.fn(async () => stored),
+            updateSettings: vi.fn(async () => stored),
+        };
+        const mounted = mountSession(`hidden-engaged-settings-${Date.now()}`, {
+            active: () => active.value,
+            documentRevision: () => 'stable-revision',
+            sourceSha256: () => sourceSha256.value,
+            sourceIdentity: {
+                state: identityState,
+                retry: vi.fn(),
+            },
+        });
+
+        // Switch away before the desktop SHA-256 hash finishes and settings become ready.
+        active.value = false;
+        await nextTick();
+        expect(harness.value.detectAll).not.toHaveBeenCalled();
+
+        sourceSha256.value = 'c'.repeat(64);
+        identityState.value = 'ready';
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
+        mounted.unmount();
+    });
+
+    it('allows detection on another document while a different document runs scan cleanup in the background', async () => {
+        const harness = capabilityHarness();
+        capability.value = harness.value;
+        Object.assign(scanCleanupRun, {
+            activeJobId: requireJobId('doc-a-run'),
+            inFlight: true,
+            ownerId: 'doc-a-owner',
+            ownerDocumentRef: requireDocumentRef('/docs/doc-a.pdf'),
+            ownerDocumentRevision: 'doc-a-rev',
+            pendingDocumentRef: null,
+            jobState: {
+                jobId: requireJobId('doc-a-run'),
+                status: 'running',
+                progress: {
+                    stage: 'rendering',
+                    completedUnits: 1,
+                    totalUnits: 5,
+                    percent: 20,
+                },
+                updatedAtMs: requireEpochMs(1_000),
+            },
+        });
+        const mounted = mountSession(`doc-b-detect-${Date.now()}`);
+        onTestFinished(() => mounted.unmount());
+
+        await vi.waitFor(() => expect(harness.value.detectAll).toHaveBeenCalledOnce());
     });
 
     it('reopens with stored overrides, no cached recommendations, and repopulates from fresh detection', async () => {

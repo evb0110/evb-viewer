@@ -412,6 +412,7 @@ export function scanCleanupDetectionOwner(
                 operation: {
                     kind: 'abortable-work',
                     workingCopyPath: request.sourcePdfPath,
+                    keepsAppAwake: true,
                 },
                 initialProgress: queuedScanCleanupDetectionJobState(jobId),
                 ownerLifecycle: {

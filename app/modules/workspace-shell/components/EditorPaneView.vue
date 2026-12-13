@@ -36,7 +36,11 @@
                 :tab-id="tab.id"
                 :document-session="session"
                 :is-active="pane.paneId === activePaneId && tab.id === pane.activeTabId"
-                :is-render-active="isShellActive && (tab.id === pane.activeTabId || tab.id === stagedTabId)"
+                :is-render-active="
+                    isShellActive &&
+                    (!zenMode || tab.id === zenActiveTabId || tab.id === stagedTabId) &&
+                    (tab.id === pane.activeTabId || tab.id === stagedTabId)
+                "
                 :is-tab-transition-busy="isTabTransitionBusy"
                 :is-workspace-layout-resizing="isWorkspaceLayoutResizing"
                 :start-section="startPresentationByTabId[tab.id]?.section ?? 'recent'"
@@ -137,7 +141,8 @@ const visibleTabs = computed<TTabView[]>(() =>
                 zenActiveTabId !== tab.id &&
                 stagedTabId.value !== tab.id &&
                 !startBusyTabIds?.has(tab.id) &&
-                !assistantBusyTabIds?.has(tab.id))
+                !assistantBusyTabIds?.has(tab.id) &&
+                session.getView?.(tab.id)?.isMountHeld.value !== true)
         ) {
             return [];
         }
@@ -146,10 +151,11 @@ const visibleTabs = computed<TTabView[]>(() =>
                 ...describeTabDocument(session.snapshot.value),
                 id: tab.id,
                 // Linked views share the document, so each of its tabs shows its jobs.
-                // A tab also shows busy while its own assistant turn is running.
+                // A tab also shows busy while its own assistant turn or mounted view work is running.
                 isBusy:
                     hasRunningDocumentActivity(documentContexts.get(session)?.documentActivity.value ?? []) ||
-                    assistantBusyTabIds?.has(tab.id) === true,
+                    assistantBusyTabIds?.has(tab.id) === true ||
+                    session.getView?.(tab.id)?.isMountHeld.value === true,
             },
         ];
     }),

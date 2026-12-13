@@ -191,7 +191,7 @@ async function mountEditorPane({
     app.mount(host);
     mountedApp = app;
     mountedHost = host;
-    return { host, onActivatePane };
+    return { host, onActivatePane, documentSessionsByTabId };
 }
 
 function readHost(root: HTMLElement, tabId: string) {
@@ -260,6 +260,42 @@ describe('the tab busy mark', () => {
             [...host.querySelectorAll<HTMLElement>('[data-stub-tab-id]')].map((tab) => [tab.dataset.stubTabId, tab.dataset.busy]),
         );
         expect(busy).toEqual({ 'tab-a': 'true', 'tab-b': 'true', 'tab-other': 'false' });
+    });
+
+    it('marks a tab busy while its view holds a mount lock and clears it on release', async () => {
+        const { host, documentSessionsByTabId } = await mountEditorPane({
+            activeTabId: 'tab-reader',
+            tabIds: ['tab-cleanup', 'tab-reader'],
+        });
+        const view = documentSessionsByTabId['tab-cleanup']!.getView('tab-cleanup')!;
+        const release = view.holdMounted('scan-cleanup');
+        await nextTick();
+        const readBusy = () =>
+            Object.fromEntries(
+                [...host.querySelectorAll<HTMLElement>('[data-stub-tab-id]')].map((tab) => [tab.dataset.stubTabId, tab.dataset.busy]),
+            );
+        expect(readBusy()).toEqual({ 'tab-cleanup': 'true', 'tab-reader': 'false' });
+
+        release();
+        await nextTick();
+        expect(readBusy()).toEqual({ 'tab-cleanup': 'false', 'tab-reader': 'false' });
+    });
+
+    it('keeps a view-held tab mounted in Zen mode while marking a Zen-hidden split pane render-inactive', async () => {
+        const { host, documentSessionsByTabId } = await mountEditorPane({
+            activePaneId: 'pane-2',
+            activeTabId: 'tab-cleanup',
+            paneCount: 2,
+            tabIds: ['tab-cleanup'],
+            zenMode: true,
+            zenActiveTabId: 'tab-other-pane',
+        });
+        const view = documentSessionsByTabId['tab-cleanup']!.getView('tab-cleanup')!;
+        const release = view.holdMounted('scan-cleanup');
+        await nextTick();
+
+        expect(readHost(host, 'tab-cleanup').dataset.renderActive).toBe('false');
+        release();
     });
 });
 
