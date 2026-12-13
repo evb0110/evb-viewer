@@ -144,7 +144,7 @@ function deleteComment(comment: IAnnotationCommentSummary) {
 }
 </script>
 
-<style scoped>
+<style lang="scss" scoped>
 .notes-panel {
     /* The inspector's floor in a short pane: its rule, padding, title and one
        control row. Below it the annotations panel scrolls instead. */
@@ -184,6 +184,10 @@ function deleteComment(comment: IAnnotationCommentSummary) {
 }
 
 .annotation-tool-options {
+    @include app.compact-browser {
+        display: none;
+    }
+
     display: flex;
     align-items: center;
     min-height: var(--app-control-height-xs);

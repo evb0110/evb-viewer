@@ -1087,6 +1087,25 @@ it.each([
         await page.getByRole('menuitem', { name: 'Annotate' }).click();
         const tools = page.getByRole('dialog', { name: 'Annotate' });
         await tools.getByRole('button', { name: 'Draw', exact: true }).click();
+        await tools.waitFor({ state: 'hidden' });
+        const annotationSurface = page.locator('.page_container[data-page="3"] [data-placement-tool="draw"]');
+        await annotationSurface.waitFor();
+        const annotationBox = (await annotationSurface.boundingBox())!;
+        const startX = annotationBox.x + 64;
+        const startY = Math.max(76, annotationBox.y + 84);
+        await page.mouse.move(startX, startY);
+        await page.mouse.down();
+        await page.mouse.move(startX + 80, startY + 32, { steps: 9 });
+        await page.mouse.up();
+        const modeBar = page.locator('#compact-bottom-modebar-host');
+        const undo = modeBar.getByRole('button', { name: 'Undo', exact: true });
+        await expect.poll(() => undo.isEnabled()).toBe(true);
+        await undo.click();
+        await modeBar.getByRole('button', { name: 'Style', exact: true }).click();
+        const styleDialog = page.getByRole('dialog', { name: 'Style' });
+        await styleDialog.waitFor();
+        await page.keyboard.press('Escape');
+        await styleDialog.waitFor({ state: 'hidden' });
         await page.getByRole('button', { name: 'Done', exact: true }).click();
         expect(await page.locator('#compact-bottom-modebar-host').textContent()).toBe('');
 

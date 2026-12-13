@@ -209,12 +209,15 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
     // This view's annotation context menu and annotation tool: one per view,
     // like its page context menu and selection.
     const annotationContextMenu = useAnnotationContextMenu();
+    // On phones Done leaves creation mode. A completed stroke must not remove
+    // the only visible Undo and Style controls or change the desktop preference.
+    const keepAnnotationToolActive = computed(() => isCompactViewport.value || annotations.annotationKeepActive.value);
     const annotationToolState = useViewAnnotationTool({
         pdfViewerRef,
         dragMode: view.dragMode,
         showSidebar: view.showSidebar,
         sidebarTab: view.sidebarTab,
-        annotationKeepActive: annotations.annotationKeepActive,
+        annotationKeepActive: keepAnnotationToolActive,
         isMutationLocked: document.isMutationLocked,
         closeAnnotationContextMenu: annotationContextMenu.closeAnnotationContextMenu,
     });
@@ -546,7 +549,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         const binding = useWorkspaceDocumentDriverBinding({
             activeDocumentDriver: driver.mountedDocumentDriver,
             annotationCursorMode: navigation.annotationCursorMode,
-            annotationKeepActive: annotations.annotationKeepActive,
+            annotationKeepActive: keepAnnotationToolActive,
             annotationSettings: annotations.annotationSettings,
             annotationTool,
             authorName: computed(() => appSettings.value.authorName),
