@@ -13,7 +13,7 @@ import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOp
 import { decodeScanCleanupProvenanceStampHex } from '@evb/scan-cleanup/core/provenanceStamp';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { encode } from 'fast-png';
+import { decode, encode } from 'fast-png';
 import { PDFDocument } from 'pdf-lib';
 import type { BrowserContext, Page } from 'playwright';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -139,6 +139,39 @@ const newDocumentRef = async (page: Page, previous: string | undefined) => {
     const ref = await documentRef(page);
     return typeof ref === 'string' && ref.length > 0 && ref !== previous;
 };
+
+function clipLuminanceContrast(png: Uint8Array) {
+    const { data, channels } = decode(png);
+    let min = 255;
+    let max = 0;
+    for (let offset = 0; offset < data.length; offset += channels) {
+        const luma = 0.299 * data[offset]! + 0.587 * data[offset + 1]! + 0.114 * data[offset + 2]!;
+        if (luma < min) {
+            min = luma;
+        }
+        if (luma > max) {
+            max = luma;
+        }
+    }
+    return max - min;
+}
+
+function changedPixelFraction(beforePng: Uint8Array, afterPng: Uint8Array) {
+    const before = decode(beforePng);
+    const after = decode(afterPng);
+    expect([after.width, after.height, after.channels]).toEqual([before.width, before.height, before.channels]);
+    let changed = 0;
+    for (let offset = 0; offset < before.data.length; offset += before.channels) {
+        if (
+            Math.abs(before.data[offset]! - after.data[offset]!) > 8 ||
+            Math.abs(before.data[offset + 1]! - after.data[offset + 1]!) > 8 ||
+            Math.abs(before.data[offset + 2]! - after.data[offset + 2]!) > 8
+        ) {
+            changed += 1;
+        }
+    }
+    return changed / (before.width * before.height);
+}
 
 // The B&W threshold lives in the real Advanced disclosure. Under B&W it applies
 // with no caveat; closing Advanced leaves a badge for a changed value; under
@@ -954,6 +987,118 @@ describe('browser Scan Cleanup workspace', () => {
                 } finally {
                     await context.close();
                 }
+            }
+        },
+        scanCleanupUiTimeoutMs,
+    );
+
+    it(
+        'keeps page detail visible outside a focused manual zone on click and Tab',
+        async () => {
+            const context = await lifecycle.browser.newContext({
+                viewport: {
+                    width: 1440,
+                    height: 1000,
+                },
+            });
+            const page = await context.newPage();
+            const problems = collectConsoleProblems(page);
+            try {
+                await installProbe(page);
+                await openWorkspace(page, await createFixture(0.25));
+                await assertBrowserScope(page);
+                await waitForPixels(page, 1);
+
+                await page
+                    .getByRole('button', {
+                        name: 'Edit picture and fill zones',
+                        exact: true,
+                    })
+                    .click();
+                const overlay = page.locator('.zone-editor-overlay');
+                const polygons = page.locator('.zone-editor-polygons');
+                await polygons.waitFor({ state: 'visible' });
+                await waitForPixels(page, 1);
+
+                const drawBox = (await polygons.boundingBox())!;
+                expect(drawBox).not.toBeNull();
+                await page.mouse.move(drawBox.x + drawBox.width * 0.32, drawBox.y + drawBox.height * 0.34);
+                await page.mouse.down();
+                await page.mouse.move(drawBox.x + drawBox.width * 0.52, drawBox.y + drawBox.height * 0.52, { steps: 6 });
+                await page.mouse.up();
+
+                const zone = page.getByRole('button', {
+                    name: 'Zone 1: Picture',
+                    exact: true,
+                });
+                await zone.waitFor({ state: 'visible' });
+                await waitForPixels(page, 1);
+
+                const overlayBox = (await polygons.boundingBox())!;
+                const zoneBox = (await zone.boundingBox())!;
+                expect(overlayBox).not.toBeNull();
+                expect(zoneBox).not.toBeNull();
+                const deselectPoint = {
+                    x: overlayBox.x + overlayBox.width * 0.9,
+                    y: overlayBox.y + overlayBox.height * 0.9,
+                };
+                const outsideClip = {
+                    x: Math.round(overlayBox.x + overlayBox.width * 0.04),
+                    y: Math.round(overlayBox.y + overlayBox.height * 0.03),
+                    width: Math.max(24, Math.round(overlayBox.width * 0.18)),
+                    height: Math.max(24, Math.round(overlayBox.height * 0.15)),
+                };
+                const zoneClip = {
+                    x: Math.max(0, Math.floor(zoneBox.x - 8)),
+                    y: Math.max(0, Math.floor(zoneBox.y - 8)),
+                    width: Math.ceil(zoneBox.width + 16),
+                    height: Math.ceil(zoneBox.height + 16),
+                };
+
+                await page.mouse.click(deselectPoint.x, deselectPoint.y);
+                await expect.poll(() => zone.getAttribute('aria-pressed')).toBe('false');
+                await expect.poll(() => overlay.evaluate((element) => element === document.activeElement)).toBe(true);
+                const unfocusedOutside = await page.screenshot({ clip: outsideClip });
+                expect(
+                    clipLuminanceContrast(unfocusedOutside),
+                    'the sampled region outside the zone shows real page detail',
+                ).toBeGreaterThan(40);
+
+                await page.mouse.click(zoneBox.x + zoneBox.width / 2, zoneBox.y + zoneBox.height / 2);
+                await page.mouse.move(deselectPoint.x, deselectPoint.y);
+                await expect.poll(() => zone.getAttribute('aria-pressed')).toBe('true');
+                await expect.poll(() => zone.evaluate((element) => element === document.activeElement)).toBe(true);
+                const clickFocusedOutside = await page.screenshot({ clip: outsideClip });
+                const clickFocusedZone = await page.screenshot({ clip: zoneClip });
+
+                await page.mouse.click(deselectPoint.x, deselectPoint.y);
+                await expect.poll(() => zone.getAttribute('aria-pressed')).toBe('false');
+                await expect.poll(() => overlay.evaluate((element) => element === document.activeElement)).toBe(true);
+                await page.keyboard.press('Tab');
+                await expect.poll(() => zone.getAttribute('aria-pressed')).toBe('true');
+                await expect
+                    .poll(() => zone.evaluate((element) => element === document.activeElement && element.matches(':focus-visible')))
+                    .toBe(true);
+                const tabFocusedOutside = await page.screenshot({ clip: outsideClip });
+                const tabFocusedZone = await page.screenshot({ clip: zoneClip });
+
+                const clickOutsideChanged = changedPixelFraction(unfocusedOutside, clickFocusedOutside);
+                const tabOutsideChanged = changedPixelFraction(unfocusedOutside, tabFocusedOutside);
+                const tabFocusVisibleChanged = changedPixelFraction(clickFocusedZone, tabFocusedZone);
+                const summary = JSON.stringify({
+                    clickOutsideChanged,
+                    tabOutsideChanged,
+                    tabFocusVisibleChanged,
+                });
+                expect(clickOutsideChanged, `click focus must not flood pixels outside the zone (${summary})`).toBeLessThan(0.02);
+                expect(tabOutsideChanged, `keyboard Tab focus must not flood pixels outside the zone (${summary})`).toBeLessThan(0.02);
+                expect(
+                    tabFocusVisibleChanged,
+                    `keyboard Tab focus must show a visible focus indicator around the zone (${summary})`,
+                ).toBeGreaterThan(0.002);
+                expect(problems).toEqual([]);
+            } finally {
+                await context.close();
             }
         },
         scanCleanupUiTimeoutMs,
