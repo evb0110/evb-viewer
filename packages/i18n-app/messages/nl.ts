@@ -897,6 +897,8 @@ export default {
         facingFirstShort: '1e',
     },
     textReview: {
+        title: 'Tekstcontrole',
+        resize: 'Formaat van tekstpaneel wijzigen',
         open: 'Openen',
         direction: 'Alinearichting',
         auto: 'Auto',
@@ -915,7 +917,6 @@ export default {
         unavailable: 'Paginatekst niet beschikbaar',
     },
     sidebar: {
-        text: 'Tekst',
         annotations: 'Annotaties',
         notes: 'Notities',
         pages: "Pagina's",

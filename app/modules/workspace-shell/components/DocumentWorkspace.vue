@@ -22,7 +22,6 @@
             >
                 <template #sidebar>
                     <WorkspaceDocumentSidebar
-                        :viewer-host="viewerHost"
                         :is-open="isSidebarPresented"
                         :is-active="isDocumentSidebarActive"
                         :is-source-resizing="isSourceSidebarResizing"
@@ -30,28 +29,52 @@
                         :document-opening="presentation.isOpeningDocumentForDisplay.value"
                     />
                 </template>
-                <!-- The document chassis stays laid out while Start covers it, so an
-            open presents its first frame at the final geometry. -->
                 <div
-                    ref="viewerHost"
-                    class="workspace-viewer-host"
-                    :aria-hidden="!presentation.showWorkspaceViewerDocument.value ? 'true' : undefined"
-                    @mousedown.capture="handleViewerMouseSideButton"
+                    ref="readingArea"
+                    class="reading-area"
+                    :class="{ 'is-stacked': reviewStacked }"
                 >
-                    <WorkspaceDocumentAlerts
-                        :visible="surfaceMode === 'reader'"
-                        :show-djvu-banner="presentation.showDjvuConversionBanner.value"
-                        :djvu-converting="file.conversionState.value.isConverting"
-                        @convert="file.openConvertDialog"
-                        @dismiss="file.djvuDismissBanner"
-                    />
-                    <component
-                        :is="activeViewerComponent"
-                        v-if="mountedDocumentDriver"
-                        :ref="bindActiveViewerRef"
-                        v-bind="activeViewerProps"
-                        v-on="activeViewerListeners"
-                    />
+                    <!-- The document chassis stays laid out while Start covers it, so an
+            open presents its first frame at the final geometry. -->
+                    <div
+                        ref="viewerHost"
+                        class="workspace-viewer-host"
+                        :aria-hidden="!presentation.showWorkspaceViewerDocument.value ? 'true' : undefined"
+                        @mousedown.capture="handleViewerMouseSideButton"
+                    >
+                        <WorkspaceDocumentAlerts
+                            :visible="surfaceMode === 'reader'"
+                            :show-djvu-banner="presentation.showDjvuConversionBanner.value"
+                            :djvu-converting="file.conversionState.value.isConverting"
+                            @convert="file.openConvertDialog"
+                            @dismiss="file.djvuDismissBanner"
+                        />
+                        <component
+                            :is="activeViewerComponent"
+                            v-if="mountedDocumentDriver"
+                            :ref="bindActiveViewerRef"
+                            v-bind="activeViewerProps"
+                            v-on="activeViewerListeners"
+                        />
+                    </div>
+                    <template v-if="reviewVisible">
+                        <AppResizeSash
+                            v-if="!reviewStacked"
+                            edge="start"
+                            data-testid="text-review-resizer"
+                            :label="t('textReview.resize')"
+                            :active="reviewResize.isDragging.value"
+                            :value-min="reviewBounds.minWidth"
+                            :value-max="reviewResize.effectiveMaxWidth.value"
+                            :value-now="reviewResize.presentedWidth.value"
+                            @resize-start="reviewResize.startDrag"
+                            @resize-by="reviewResize.resizeBy"
+                        />
+                        <WorkspaceTextReview
+                            :viewer-host="viewerHost"
+                            :style="reviewStacked ? undefined : { width: reviewResize.presentedWidth.value + 'px' }"
+                        />
+                    </template>
                 </div>
             </WorkspaceSidebarHost>
             <WorkspaceScanCleanupSurface :can-teleport-toolbar="canTeleportToolbar" />
@@ -105,6 +128,11 @@ import '@app/assets/css/pdf-comment-ui.scss';
 import '@app/assets/css/pdf-search-highlights.scss';
 import '@app/assets/css/pdf-animations.scss';
 import '@app/assets/css/pdf-debug-overlays.scss';
+import { useElementSize } from '@vueuse/core';
+import { useResizablePanelWidth } from '@app/composables/useResizablePanelWidth';
+import { SIDEBAR } from '@app/constants/pdfLayout';
+import AppResizeSash from '@app/components/AppResizeSash.vue';
+import WorkspaceTextReview from '@app/modules/workspace-shell/components/WorkspaceTextReview.vue';
 import { PdfStatusBar } from '@app/modules/pdf-viewer/public/component-exports/pdfStatusBar';
 import { createWorkspaceExpose } from '@app/modules/workspace-shell/expose/createWorkspaceExpose';
 import WorkspaceAnnotationOverlays from '@app/modules/workspace-shell/components/WorkspaceAnnotationOverlays.vue';
@@ -218,9 +246,31 @@ const statusBar = usePageStatusBar({
     handleSave: save.handleSave,
 });
 
+const readingArea = useTemplateRef<HTMLElement>('readingArea');
+const { width: readingWidth } = useElementSize(readingArea);
+const reviewBounds = { minWidth: 320, maxWidth: 1040, minNeighborWidth: SIDEBAR.MIN_VIEWER_WIDTH + SIDEBAR.RESIZER_WIDTH };
+const reviewVisible = computed(() => view.showTextReview.value && context.renderedSidebar.value === 'pdf' && !file.isDjvuMode.value);
+const reviewStacked = computed(() => reviewVisible.value && readingWidth.value < reviewBounds.minWidth + reviewBounds.minNeighborWidth);
+const reviewResize = useResizablePanelWidth({
+    edge: 'start',
+    bounds: reviewBounds,
+    width: computed({
+        get: () => view.textReviewWidth.value ?? Math.round((readingWidth.value - SIDEBAR.RESIZER_WIDTH) / 2),
+        set: (width) => {
+            view.textReviewWidth.value = width;
+        },
+    }),
+});
+watch(readingWidth, reviewResize.setContainerWidth);
+watch([reviewVisible, reviewStacked], ([visible, stacked]) => {
+    if (!visible || stacked) {
+        reviewResize.stopDrag();
+    }
+});
+
 const isExternalWorkspaceLayoutResizingRef = toRef(() => isExternalWorkspaceLayoutResizing === true);
 const isActiveViewerLayoutResizing = computed(
-    () => isResizingSidebar.value || isExternalWorkspaceLayoutResizingRef.value || isTabTransitionBusy,
+    () => reviewResize.isDragging.value || isResizingSidebar.value || isExternalWorkspaceLayoutResizingRef.value || isTabTransitionBusy,
 );
 const isDocumentSidebarActive = computed(
     () => surfaceMode.value === 'reader' && (isActive || (isRenderActive ?? isActive) || isActiveViewerLayoutResizing.value),
@@ -351,6 +401,7 @@ const readerToolbar: IReaderToolbarBinding = {
         redo: () => runToolbarAction(history.handleRedo),
         'navigate-back': () => runToolbarAction(workspaceExpose.handleNavigateBack),
         'navigate-forward': () => runToolbarAction(workspaceExpose.handleNavigateForward),
+        'toggle-text-review': () => runToolbarAction(workspaceExpose.handleToggleTextReview),
         'toggle-sidebar': () => runToolbarAction(workspaceExpose.handleToggleSidebar),
         'fit-width': () => runToolbarAction(workspaceExpose.handleFitWidth),
         'fit-height': () => runToolbarAction(workspaceExpose.handleFitHeight),
@@ -488,9 +539,23 @@ defineExpose(workspaceExpose);
     display: contents;
 }
 
+.reading-area {
+    display: flex;
+    height: 100%;
+}
+
+.reading-area.is-stacked {
+    flex-direction: column;
+}
+
 .workspace-viewer-host {
     position: relative;
-    width: 100%;
-    height: 100%;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+}
+
+.is-stacked .workspace-viewer-host {
+    flex: 0 0 42%;
 }
 </style>

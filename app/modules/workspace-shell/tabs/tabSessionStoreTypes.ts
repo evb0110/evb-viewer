@@ -28,6 +28,8 @@ export interface ITabViewSessionState {
     sidebarTab?: TDocumentSidebarTab;
     /** Optional for backwards-compatible restore of older checkpoints. */
     sidebarWidth?: number;
+    showTextReview?: boolean;
+    textReviewWidth?: number;
     continuousScroll: boolean;
 }
 

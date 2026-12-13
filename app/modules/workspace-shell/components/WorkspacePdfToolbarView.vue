@@ -20,6 +20,8 @@
         :is-fit-width-active="snapshot.isFitWidthActive"
         :is-fit-height-active="snapshot.isFitHeightActive"
         :show-sidebar="snapshot.showSidebar"
+        :show-text-review="snapshot.showTextReview === true"
+        :can-review-text="snapshot.viewerCapabilities.pdfDocument && !snapshot.isDjvuMode"
         :can-toggle-sidebar="toolbarCanToggleSidebar"
         :drag-mode="snapshot.dragMode"
         :continuous-scroll="snapshot.continuousScroll"
@@ -43,6 +45,7 @@
         @redo="emit('redo')"
         @navigate-back="emit('navigate-back')"
         @navigate-forward="emit('navigate-forward')"
+        @toggle-text-review="emit('toggle-text-review')"
         @toggle-sidebar="emit('toggle-sidebar')"
         @fit-width="emit('fit-width')"
         @fit-height="emit('fit-height')"
@@ -237,6 +240,7 @@ const emit = defineEmits<{
     redo: [];
     'navigate-back': [];
     'navigate-forward': [];
+    'toggle-text-review': [];
     'toggle-sidebar': [];
     'fit-width': [];
     'fit-height': [];

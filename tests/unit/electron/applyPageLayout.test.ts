@@ -207,6 +207,42 @@ describe('applyPageLayout (Option B layout-guided OCR)', () => {
         expect(structured.blocks.at(-1)?.lines.at(-1)?.words.at(-1)?.spaceAfter).toBe(false);
     });
 
+    it('detaches a running title from the following column and orders its folios across the top', () => {
+        const analysis = makeLayoutAnalysis(32, 32, (setRect) => {
+            setRect(OCR_PAGE_LAYOUT_CHANNEL.headerFooter, 0, 0, 1, 0.08, 0.96);
+            setRect(OCR_PAGE_LAYOUT_CHANNEL.body, 0, 0.1, 1, 0.8, 0.92);
+        });
+        const line = (text: string, bbox: [number, number, number, number]) => ({
+            bbox,
+            direction: 'ltr' as const,
+            words: [{ text, bbox, direction: 'ltr' as const, spaceAfter: true }],
+        });
+        const layer = applyPageLayoutToStructuredLayer(
+            {
+                rasterWidthPx: 1000,
+                rasterHeightPx: 1000,
+                blocks: [
+                    {
+                        lines: [
+                            line('VIII. 302', [585, 19, 960, 48]),
+                            line('scilicet', [510, 130, 960, 165]),
+                            line('post', [510, 180, 960, 215]),
+                        ],
+                    },
+                    { lines: [line('Title', [250, 24, 570, 48])] },
+                    { lines: [line('301', [50, 20, 100, 50])] },
+                ],
+            },
+            analysis,
+        );
+        expect(layer.blocks.map((b) => [b.role, ...b.lines.map((l) => l.words[0]!.text)])).toEqual([
+            ['header', '301'],
+            ['header', 'Title'],
+            ['header', 'VIII. 302'],
+            ['body', 'scilicet', 'post'],
+        ]);
+    });
+
     it('remaps early-print edit ordinals accurately when dropping figure noise words', () => {
         const analysis = makeLayoutAnalysis(
             24,

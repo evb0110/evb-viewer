@@ -99,9 +99,48 @@ function lineOf(line: IPdfOcrLayerLine): ILine {
     };
 }
 
+// Older layers may store the right end of the running title at the
+// beginning of a body column. Only lift a separated first line aligned
+// with a tagged header. Keep the original PDF word stream untouched.
+function withRunningTitle(lines: ILine[]) {
+    const header = lines.find((line) => line.role === 'header');
+    if (!header) {
+        return lines;
+    }
+    const parts = lines.filter((line, index) => {
+        if (Math.abs(line.baseline - header.baseline) > Math.min(line.size, header.size) / 2) {
+            return false;
+        }
+        if (line.role === 'header') {
+            return true;
+        }
+        const next = lines[index + 1];
+        return (
+            line.role === 'body' &&
+            lines[index - 1]?.block !== line.block &&
+            next?.block === line.block &&
+            line.baseline - next.baseline >= 2 * next.size
+        );
+    });
+    if (parts.length < 2) {
+        return lines;
+    }
+    const rtl = strongTextDirection(parts.map((part) => part.text).join(' ')) === 'rtl';
+    parts.sort((a, b) => (rtl ? b.low - a.low : a.low - b.low));
+    const title: ILine = {
+        ...header,
+        direction: rtl ? 'rtl' : 'ltr',
+        text: parts.map((part) => part.text).join(' '),
+        low: Math.min(...parts.map((part) => part.low)),
+        high: Math.max(...parts.map((part) => part.high)),
+    };
+    const fragments = new Set(parts);
+    return lines.flatMap((line) => (line === header ? [title] : fragments.has(line) ? [] : [line]));
+}
+
 function blocksOf(lines: readonly IPdfOcrLayerLine[]) {
     const blocks: IBlock[] = [];
-    for (const line of lines.map(lineOf)) {
+    for (const line of withRunningTitle(lines.map(lineOf))) {
         const last = blocks.at(-1);
         if (last && last.lines[0]!.block === line.block) {
             last.lines.push(line);
@@ -200,7 +239,7 @@ function looksLikeUntaggedHeading(block: IBlock, bodySize: number | null): boole
 
 /**
  * A column's paragraphs: an explicit `paragraphBreak` (from hOCR `ocr_par`)
- * starts one unconditionally; a block starts one unless it continues a sentence
+ * starts one unless it bisects a word. A block starts one unless it continues a sentence
  * (a hyphenated word, a small letter), and so does a line indented past its
  * neighbours and the line before, or one after a line that stops short. A
  * right-to-left column is indented from the right and stops short on the
@@ -229,11 +268,18 @@ function paragraphsOf(blocks: readonly IBlock[], direction: TDocumentTextDirecti
             start(line) > near(index, start) + INDENT_SHARE * line.size &&
             (index === 0 || start(line) > start(lines[index - 1]!.line) + INDENT_SHARE * line.size);
         const afterShort = index > 0 && end(lines[index - 1]!.line) < near(index - 1, end) - SHORT_LINE_SHARE * line.size;
-        const continues = previous !== undefined && (/\p{L}-$/u.test(previous) || /^\p{Ll}/u.test(text));
-        if (previous === undefined || line.paragraphBreak === true || indented || afterShort || (startsBlock && !continues)) {
-            paragraphs.push(text);
-        } else if (/\p{L}-$/u.test(previous) && /^\p{Ll}/u.test(text)) {
+        const hyphenated = previous !== undefined && /\p{L}-$/u.test(previous);
+        const lowerCase = /^\p{Ll}/u.test(text);
+        if (hyphenated && lowerCase && !indented && !afterShort) {
             paragraphs[paragraphs.length - 1] = previous.slice(0, -1) + text;
+        } else if (
+            previous === undefined ||
+            line.paragraphBreak === true ||
+            indented ||
+            afterShort ||
+            (startsBlock && !hyphenated && !lowerCase)
+        ) {
+            paragraphs.push(text);
         } else {
             paragraphs[paragraphs.length - 1] = `${previous} ${text}`;
         }

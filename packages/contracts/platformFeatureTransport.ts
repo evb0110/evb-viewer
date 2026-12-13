@@ -162,6 +162,7 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         onMenuActualSize: { event: 'menu:actualSize' },
         onMenuFitWidth: { event: 'menu:fitWidth' },
         onMenuFitHeight: { event: 'menu:fitHeight' },
+        onMenuToggleTextReview: { event: 'menu:toggleTextReview' },
         onMenuToggleContinuousScroll: { event: 'menu:toggleContinuousScroll' },
         onMenuViewModeSingle: { event: 'menu:viewModeSingle' },
         onMenuViewModeFacing: { event: 'menu:viewModeFacing' },

@@ -35,6 +35,7 @@ const MORE_TOOLS_READER_EVENTS = [
     'export-docx',
     'fit-width',
     'fit-height',
+    'toggle-text-review',
     'toggle-sidebar',
     'toggle-continuous-scroll',
     'enable-drag',

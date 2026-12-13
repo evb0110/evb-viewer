@@ -824,6 +824,83 @@ describe('fuseMultilingualHocrPages', () => {
         expect(lineTexts(unselected)).toEqual(['Ωmega,']);
     });
 
+    it('keeps a low-confidence Syriac word beside other Syriac words when the Latin pass has only weak lookalikes', () => {
+        const syr = hocrPass(
+            'syr',
+            hocrPage([
+                hocrParagraph([
+                    hocrLine(
+                        100,
+                        [
+                            ['ܠܘܐܬ', 720, 815, 24],
+                            ['ܩܬܘܠܝܘܐ', 510, 680, 62],
+                            ['ܐܝܘܐܠܠܢܝܣ.', 295, 465, 49],
+                            ['ܘܐܬܟܠܫܘ', 80, 230, 30],
+                        ],
+                        { direction: 'rtl', lang: 'syr' },
+                    ),
+                ]),
+            ]),
+        );
+        const lat = hocrPass(
+            'lat',
+            hocrPage([
+                hocrParagraph([
+                    hocrLine(
+                        100,
+                        [
+                            ['aalo', 80, 230, 27],
+                            ['mal', 295, 465, 48],
+                            ['bal', 510, 680, 46],
+                            ['Zi', 720, 815, 60],
+                        ],
+                        { lang: 'lat' },
+                    ),
+                ]),
+            ]),
+        );
+        for (const order of [
+            [syr, lat],
+            [lat, syr],
+        ]) {
+            expect(lineTexts(fuseMultilingualHocrPages(order))).toEqual(['ܠܘܐܬ ܩܬܘܠܝܘܐ ܐܝܘܐܠܠܢܝܣ. ܘܐܬܟܠܫܘ']);
+        }
+    });
+
+    it('keeps a confident isolated folio over the other script’s partial reading in either pass order', () => {
+        const syr = hocrPass('syr', hocrPage([hocrParagraph([hocrLine(50, [['3', 100, 170, 7]], { direction: 'rtl', lang: 'syr' })])]));
+        const lat = hocrPass('lat', hocrPage([hocrParagraph([hocrLine(50, [['301', 100, 170, 88]], { lang: 'lat' })])]));
+        expect(lineTexts(fuseMultilingualHocrPages([syr, lat]))).toEqual(['301']);
+        expect(lineTexts(fuseMultilingualHocrPages([lat, syr]))).toEqual(['301']);
+    });
+
+    it('keeps words below an overlapping running title at the start of the Latin column', () => {
+        const syr = { direction: 'rtl', lang: 'syr' } as const;
+        const primary = hocrPass(
+            'syr',
+            hocrPage(
+                [hocrParagraph([hocrLine(20, [['ܐܗܠܐ', 490, 980, 0]], syr)])],
+                [hocrParagraph([hocrLine(20, [['4', 1550, 1630, 22]], syr), hocrLine(220, [['ܐ', 900, 1630, 0]], syr)])],
+            ),
+        );
+        const latin = hocrPass(
+            'lat',
+            hocrPage([
+                hocrParagraph([
+                    hocrLine(
+                        150,
+                        [
+                            ['git', 900, 960, 95],
+                            ['sex', 980, 1080, 96],
+                        ],
+                        { lang: 'lat' },
+                    ),
+                ]),
+            ]),
+        );
+        expect(lineTexts(fuseMultilingualHocrPages([primary, latin]))).toContain('git sex');
+    });
+
     it('gives digits and punctuation to the run they sit in, and to Primary on a line without letters', () => {
         const fused = fuseMultilingualHocrPages([
             hocrPass(
@@ -2435,6 +2512,281 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
         });
         expect(latinEngineLangs).toEqual([['lat', 'fra'], ['ita_old']]);
         expect(latinEarlyPrintPrep).toEqual([['ita_old']]);
+    });
+
+    it('runs multi-script passes in parallel when spare engine lanes exist and waits for sibling passes before releasing the raster on failure', async () => {
+        // Happy path: both script passes enter `runEngine` concurrently and fuse in Primary-first order.
+        const bothEntered = Promise.withResolvers<void>();
+        let inFlight = 0;
+        let peakInFlight = 0;
+        const accepted: string[] = [];
+        const parallelResult = await recognizeOcrPages<{ pageNumber: number }>({
+            pages: [{ pageNumber: 1, languages: ['eng', 'heb'] }],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map(),
+            options: {},
+            lanes: 1,
+            enginePoolLanes: 4,
+            signal: new AbortController().signal,
+            renderPage: async (pageNumber) => ({ image: { pageNumber }, width: 800, height: 100 }),
+            runEngine: async (request) => {
+                inFlight += 1;
+                peakInFlight = Math.max(peakInFlight, inFlight);
+                if (inFlight === 2) {
+                    bothEntered.resolve();
+                }
+                await bothEntered.promise;
+                inFlight -= 1;
+                const lang = request.passes[0]!.languages[0]!;
+                const bytes =
+                    lang === 'eng'
+                        ? encodeHocrLine(
+                              [
+                                  { text: 'Hello', left: 20, right: 160, conf: 95, lang: 'eng' },
+                                  { text: 'IlI', left: 220, right: 360, conf: 12, lang: 'eng' },
+                              ],
+                              { dir: 'ltr', lang: 'eng' },
+                          )
+                        : encodeHocrLine(
+                              [
+                                  { text: 'שלום', left: 220, right: 360, conf: 94, lang: 'heb', dir: 'rtl' },
+                                  { text: '111', left: 20, right: 160, conf: 10, lang: 'heb', dir: 'rtl' },
+                              ],
+                              { dir: 'rtl', lang: 'heb' },
+                          );
+                return { passes: [{ stderr: '', outputs: [bytes] }] };
+            },
+            prepareEarlyPrintModels: async () => {},
+            readModel: async () => new Uint8Array(),
+            acceptPage: async ({ layer }) => {
+                accepted.push(ocrPageLayerText(layer));
+            },
+        });
+        expect(parallelResult.errors.items).toEqual([]);
+        expect(peakInFlight).toBe(2);
+        expect(accepted).toEqual(['Hello שלום']);
+
+        // Failure path: sibling pass receives abort and finishes before `releaseRaster` runs.
+        const events: string[] = [];
+        const siblingStarted = Promise.withResolvers<void>();
+        const releaseSibling = Promise.withResolvers<void>();
+        const failedResult = await recognizeOcrPages<{ pageNumber: number }>({
+            pages: [{ pageNumber: 1, languages: ['eng', 'heb'] }],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map(),
+            options: {},
+            lanes: 1,
+            enginePoolLanes: 4,
+            signal: new AbortController().signal,
+            renderPage: async (pageNumber) => ({ image: { pageNumber }, width: 800, height: 100 }),
+            releaseRaster: () => {
+                events.push('release-raster');
+            },
+            runEngine: async (request, engineSignal) => {
+                const lang = request.passes[0]!.languages[0]!;
+                if (lang === 'heb') {
+                    siblingStarted.resolve();
+                    engineSignal.addEventListener('abort', () => {
+                        events.push('sibling-aborted');
+                        releaseSibling.resolve();
+                    });
+                    await releaseSibling.promise;
+                    events.push('sibling-settled');
+                    throw new Error('Sibling aborted');
+                }
+                await siblingStarted.promise;
+                events.push('primary-failed');
+                throw new Error('Primary pass failed');
+            },
+            prepareEarlyPrintModels: async () => {},
+            readModel: async () => new Uint8Array(),
+            acceptPage: async () => {},
+        });
+        expect(failedResult.acceptedPages).toEqual([]);
+        expect(failedResult.errors.items).toHaveLength(1);
+        expect(events).toEqual(['primary-failed', 'sibling-aborted', 'sibling-settled', 'release-raster']);
+    });
+
+    it('crops Syriac reread to the padded Syriac body-lines box when cropRaster is available and maps cropped word coordinates back', async () => {
+        // Two-column 2000x1000 page: Syriac lines live in the left column [100..800, 100..800] (~30% of page).
+        const makeNativeSyr = () => {
+            const tokens = [
+                ['ܟܬܒܐ', 620, 94],
+                ['ܡܠܦܢܐ', 480, 93],
+                ['ܐܠܗܐ', 340, 87],
+                ['ܡܪ', 200, 48],
+            ] as const;
+            const rows = [160, 260, 360].map((y, rowIndex) => {
+                const spans = tokens.map(
+                    ([text, x, conf], wordIndex) =>
+                        `<span class='ocrx_word' id='w_${rowIndex}_${wordIndex}' title='bbox ${x} ${y} ${x + 100} ${y + 40}; x_wconf ${conf}'>${text}</span>`,
+                );
+                return `<span class='ocr_line' id='l_${rowIndex}' title='bbox 180 ${y} 740 ${y + 40}'>${spans.join(' ')}</span>`;
+            });
+            return encoder.encode(
+                `<div class='ocr_page' title='bbox 0 0 2000 1000'><div class='ocr_carea' title='bbox 180 160 740 400'><p class='ocr_par' dir='rtl' lang='syr' title='bbox 180 160 740 400'>${rows.join('')}</p></div></div>`,
+            );
+        };
+
+        const cropBoxes: Array<readonly [number, number, number, number]> = [];
+        let cropReleased = false;
+        const accepted: string[] = [];
+        await recognizeOcrPages<{ tag: string; cropBox?: readonly [number, number, number, number] }>({
+            pages: [{ pageNumber: 1, languages: ['syr', 'lat'] }],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map(),
+            options: {},
+            lanes: 1,
+            enginePoolLanes: 4,
+            signal: new AbortController().signal,
+            renderPage: async () => ({ image: { tag: 'full' }, width: 2000, height: 1000 }),
+            cropRaster: async (_pageNumber, _raster, cropPx) => {
+                cropBoxes.push(cropPx);
+                return {
+                    image: { tag: 'crop', cropBox: cropPx },
+                    left: cropPx[0],
+                    top: cropPx[1],
+                    width: cropPx[2] - cropPx[0],
+                    height: cropPx[3] - cropPx[1],
+                    release: () => {
+                        cropReleased = true;
+                    },
+                };
+            },
+            runEngine: async ({ image, passes }) => {
+                const pass = passes[0]!;
+                if (pass.languages[0] === 'lat') {
+                    return {
+                        passes: [{ stderr: '', outputs: [encoder.encode('<div class="ocr_page" title="bbox 0 0 2000 1000"></div>')] }],
+                    };
+                }
+                if (pass.runtime.reducedRaster) {
+                    expect(image.tag).toBe('crop');
+                    const [left, top, right, bottom] = image.cropBox!;
+                    const scale = 0.8;
+                    const cropW = Math.round((right - left) * scale);
+                    const cropH = Math.round((bottom - top) * scale);
+                    const rows = [160, 260, 360].map((y, rowIndex) => {
+                        const x = 200;
+                        const rx1 = Math.round((x - left) * scale);
+                        const ry1 = Math.round((y - top) * scale);
+                        const rx2 = Math.round((x + 100 - left) * scale);
+                        const ry2 = Math.round((y + 40 - top) * scale);
+                        return `<span class='ocr_line' id='cl_${rowIndex}' title='bbox ${rx1} ${ry1} ${rx2} ${ry2}'><span class='ocrx_word' id='cw_${rowIndex}' title='bbox ${rx1} ${ry1} ${rx2} ${ry2}; x_wconf 92'>ܡܪ̈ܝ</span></span>`;
+                    });
+                    return {
+                        passes: [
+                            {
+                                stderr: '',
+                                outputs: [
+                                    encoder.encode(
+                                        `<div class='ocr_page' title='bbox 0 0 ${cropW} ${cropH}'><div class='ocr_carea' title='bbox 0 0 ${cropW} ${cropH}'><p class='ocr_par' dir='rtl' lang='syr' title='bbox 0 0 ${cropW} ${cropH}'>${rows.join('')}</p></div></div>`,
+                                    ),
+                                ],
+                            },
+                        ],
+                    };
+                }
+                return { passes: [{ stderr: '', outputs: [makeNativeSyr()] }] };
+            },
+            prepareEarlyPrintModels: async () => {},
+            readModel: async () => new Uint8Array(),
+            acceptPage: async ({ layer }) => {
+                accepted.push(ocrPageLayerText(layer).trim().replace(/\s+/gu, ' '));
+            },
+        });
+
+        expect(cropBoxes).toHaveLength(1);
+        const [left, top, right, bottom] = cropBoxes[0]!;
+        expect(right).toBeLessThan(1000);
+        expect(left).toBeLessThan(180);
+        expect(top).toBeLessThan(160);
+        expect(bottom).toBeGreaterThan(400);
+        expect(cropReleased).toBe(true);
+        expect(accepted).toEqual(['ܟܬܒܐ ܡܠܦܢܐ ܐܠܗܐ ܡܪ̈ܝ ܟܬܒܐ ܡܠܦܢܐ ܐܠܗܐ ܡܪ̈ܝ ܟܬܒܐ ܡܠܦܢܐ ܐܠܗܐ ܡܪ̈ܝ']);
+    });
+
+    it('overlaps analyzeLayout with Tesseract passes when overlapLayoutAnalysis is true and settles it before releasing the raster on failure', async () => {
+        const bothRunning = Promise.withResolvers<void>();
+        let engineRunning = false;
+        let layoutRunning = false;
+        let overlapped = false;
+        const okResult = await recognizeOcrPages<{ pageNumber: number }>({
+            pages: [{ pageNumber: 1, languages: ['eng'] }],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map(),
+            options: {},
+            lanes: 1,
+            overlapLayoutAnalysis: true,
+            signal: new AbortController().signal,
+            renderPage: async (pageNumber) => ({ image: { pageNumber }, width: 800, height: 100 }),
+            analyzeLayout: async () => {
+                layoutRunning = true;
+                if (engineRunning) {
+                    overlapped = true;
+                    bothRunning.resolve();
+                }
+                await bothRunning.promise;
+                layoutRunning = false;
+                return null;
+            },
+            runEngine: async () => {
+                engineRunning = true;
+                if (layoutRunning) {
+                    overlapped = true;
+                    bothRunning.resolve();
+                }
+                await bothRunning.promise;
+                engineRunning = false;
+                return {
+                    passes: [
+                        { stderr: '', outputs: [encodeHocrLine([{ text: 'Hello', left: 20, right: 120, lang: 'eng' }], { lang: 'eng' })] },
+                    ],
+                };
+            },
+            prepareEarlyPrintModels: async () => {},
+            readModel: async () => new Uint8Array(),
+            acceptPage: async () => {},
+        });
+        expect(okResult.acceptedPages).toEqual([1]);
+        expect(overlapped).toBe(true);
+
+        // On engine failure, the overlapped layout promise is aborted and awaited before `releaseRaster`.
+        const events: string[] = [];
+        const layoutStarted = Promise.withResolvers<void>();
+        const finishLayout = Promise.withResolvers<void>();
+        await recognizeOcrPages<{ pageNumber: number }>({
+            pages: [{ pageNumber: 1, languages: ['eng'] }],
+            extractionDpi: 300,
+            sourceDpiByPage: new Map(),
+            options: {},
+            lanes: 1,
+            overlapLayoutAnalysis: true,
+            signal: new AbortController().signal,
+            renderPage: async (pageNumber) => ({ image: { pageNumber }, width: 800, height: 100 }),
+            releaseRaster: () => {
+                events.push('release-raster');
+            },
+            analyzeLayout: async (_pageNumber, _raster, layoutSignal) => {
+                layoutStarted.resolve();
+                layoutSignal.addEventListener('abort', () => {
+                    events.push('layout-aborted');
+                    finishLayout.resolve();
+                });
+                await finishLayout.promise;
+                events.push('layout-settled');
+                return null;
+            },
+            runEngine: async () => {
+                await layoutStarted.promise;
+                events.push('engine-failed');
+                throw new Error('Engine failed');
+            },
+            prepareEarlyPrintModels: async () => {},
+            readModel: async () => new Uint8Array(),
+            acceptPage: async () => {},
+        });
+        expect(events).toEqual(['engine-failed', 'layout-aborted', 'layout-settled', 'release-raster']);
     });
 });
 

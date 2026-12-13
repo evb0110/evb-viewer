@@ -5,6 +5,7 @@ import { crc32 as zlibCrc32, inflateRawSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     createDocxFromTextChunks,
+    resolveDocxParagraphDirection,
     DOCX_MAX_TEXT_RUN_CHARACTERS,
     DOCX_STREAM_CHUNK_BYTES,
     type TDocxTextPage,
@@ -17,7 +18,7 @@ import {
     PDF_OCR_TEXT_VISIBILITY_SCHEMA_VERSION,
     type IPdfOcrLayerLine,
 } from '@contracts/pdfOcrTextVisibility';
-import { reviewLines, reviewedPage, reviewParagraphs, ocrCorrection, joinTextLines } from '@app/utils/textReview';
+import { reviewLines, reviewedPage, createReviewLayout, ocrCorrection, joinTextLines } from '@app/utils/textReview';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import { RTL_TWO_COLUMN_PAGE, RTL_TWO_COLUMN_PARAGRAPHS } from '@tests/helpers/rtlOcrLayerLines';
 
@@ -364,6 +365,62 @@ describe('createDocxFromTextChunks', () => {
         },
     );
 
+    it('reads Syriac prose past a short Latin OCR artefact while leaving a Latin citation LTR', () => {
+        expect(resolveDocxParagraphDirection('Zi ܩܬܘܠܝܘܐ ܐܝܘܐܠܠܢܝܣ. ܘܐܬܟܠܫܘ')).toBe(true);
+        expect(resolveDocxParagraphDirection('In ܩܬܘܠܝܘܐ the Latin reference follows')).toBe(false);
+    });
+
+    it('keeps the review grid and the exported text in the same RTL reading order, including spanned cells', async () => {
+        const page = {
+            pageNumber: requirePageNumber(1),
+            source: 'evb-ocr',
+            text: 'Title\nימין\nשמאל\nJoined\nA\nB',
+            contentDigest: 'grid',
+            layout: {
+                regions: [
+                    { kind: 'heading', direction: 'ltr', columns: [['Title']] },
+                    { direction: 'rtl', columns: [['ימין'], ['שמאל']] },
+                    {
+                        kind: 'table',
+                        direction: 'ltr',
+                        columns: [['fallback']],
+                        table: {
+                            rows: 2,
+                            cols: 2,
+                            cells: [
+                                { row: 0, col: 0, colSpan: 2, paragraphs: ['Joined'] },
+                                { row: 1, col: 0, paragraphs: ['A'] },
+                                { row: 1, col: 1, paragraphs: ['B'] },
+                            ],
+                        },
+                    },
+                ],
+            },
+        } as const;
+        const { regions, paragraphs } = createReviewLayout(page);
+        expect(regions.map((region) => [region.direction, region.groups.map((group) => group.paragraphs.map((p) => p.id))])).toEqual([
+            ['ltr', [[0]]],
+            ['rtl', [[1], [2]]],
+            ['ltr', [[3], [4], [5]]],
+        ]);
+        expect(regions[2]!.groups[0]!.cell?.colSpan).toBe(2);
+        regions[1]!.groups[1]!.paragraphs[0]!.text = 'מתוקן';
+        regions[2]!.groups[2]!.paragraphs[0]!.text = 'C';
+        expect(reviewLines(page, paragraphs)).toBe('Title\nימין\nמתוקן\nJoined\nA\nC');
+        const xml = await collectDocumentXml([reviewedPage(page, paragraphs)]);
+        expect(tableCells(xml)).toEqual([['ימין'], ['מתוקן'], ['Joined'], ['A'], ['C']]);
+        expect(xml).toContain('<w:gridSpan w:val="2"');
+        expect(xml).not.toContain('fallback');
+    });
+
+    it('uses a single reading column for a page without layout metadata', () => {
+        const page = { pageNumber: requirePageNumber(1), source: 'pdf-native', text: 'First\n\nSecond', contentDigest: 'plain' } as const;
+        const { regions } = createReviewLayout(page);
+        expect(regions).toHaveLength(1);
+        expect(regions[0]!.groups).toHaveLength(1);
+        expect(regions[0]!.groups[0]!.paragraphs.map((p) => p.text)).toEqual(['First', 'Second']);
+    });
+
     it('keeps edits in place and respects a direction override without joining disjoint pages', async () => {
         const source = {
             pageNumber: requirePageNumber(1),
@@ -372,7 +429,7 @@ describe('createDocxFromTextChunks', () => {
             contentDigest: 'one',
             layout: { regions: [{ direction: 'ltr' as const, columns: [['A misred word']] }] },
         };
-        const paragraphs = reviewParagraphs(source);
+        const { paragraphs } = createReviewLayout(source);
         paragraphs[0]!.text = 'A corrected word';
         paragraphs[0]!.direction = 'rtl';
         const xml = await collectDocumentXml([reviewedPage(source, paragraphs)]);
