@@ -38,12 +38,15 @@ cp -R node_modules/@capacitor/android/capacitor/{src,build.gradle,proguard-rules
 echo "project(':capacitor-android').projectDir = file('capacitor')" >> "$work/android/settings.gradle"
 cp scripts/android/qa/SignedPair.kt "$work/android/app/src/androidTest/java/"
 unset SENTRY_ANDROID_DSN
-export QA_PASSWORD="$(openssl rand -hex 20)"
+QA_PASSWORD="$(openssl rand -hex 20)"
+export QA_PASSWORD
 keytool -genkeypair -keystore "$work/test.p12" -storetype PKCS12 -storepass:env QA_PASSWORD \
     -keyalg RSA -keysize 2048 -alias qa -dname 'CN=Disposable EVB QA' -validity 2
-export EVB_ANDROID_SIGNING_CERT_SHA256="$(keytool -exportcert -keystore "$work/test.p12" -storepass:env QA_PASSWORD -alias qa | openssl dgst -sha256 | awk '{print $NF}')"
+EVB_ANDROID_SIGNING_CERT_SHA256="$(keytool -exportcert -keystore "$work/test.p12" -storepass:env QA_PASSWORD -alias qa | openssl dgst -sha256 | awk '{print $NF}')"
+export EVB_ANDROID_SIGNING_CERT_SHA256
 openssl genpkey -algorithm ed25519 -out "$work/test.pem"
-export EVB_ANDROID_TRUSTED_OTA_KEYS="qa:$(openssl pkey -in "$work/test.pem" -pubout -outform DER | tail -c 32 | openssl base64 -A)"
+EVB_ANDROID_TRUSTED_OTA_KEYS="qa:$(openssl pkey -in "$work/test.pem" -pubout -outform DER | tail -c 32 | openssl base64 -A)"
+export EVB_ANDROID_TRUSTED_OTA_KEYS
 cat >> "$work/android/app/build.gradle" <<'GRADLE'
 
 android {
