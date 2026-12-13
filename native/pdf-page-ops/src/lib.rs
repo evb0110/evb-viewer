@@ -4,7 +4,7 @@ mod page_sizes;
 mod scan_cleanup_pdf;
 mod viewer_paths;
 mod viewer_resources;
-mod viewer_text;
+pub(crate) use evb_pdf_reader::viewer_text;
 
 use evb_native_support::{bounded_io::deserialize_bounded_vec, NativeError, NativeErrorCode};
 use lopdf::dictionary;
@@ -18,6 +18,7 @@ use scan_cleanup_pdf::{
     ExtractMrcLayerOutcome, RenderScanCleanupRasterFileReport,
 };
 use scan_cleanup_pdf::{inspect_scan_cleanup_pdf_bytes, render_scan_cleanup_raster_bytes};
+#[cfg(test)]
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::{
@@ -38,7 +39,7 @@ mod annotation_threads;
 mod annotations;
 mod catalog;
 mod conformance;
-mod content_parse;
+pub(crate) use evb_pdf_reader::content_parse;
 mod decrypt;
 mod file_request;
 mod incremental;
@@ -46,7 +47,7 @@ mod incremental_document;
 mod input;
 mod inspect_optimize;
 mod internal_destinations;
-mod load_policy;
+pub(crate) use evb_pdf_reader::load_policy;
 mod lossless_images;
 mod markup;
 mod markup_geometry;
@@ -59,7 +60,7 @@ mod outline;
 mod overlay_destinations;
 mod overlay_sources;
 mod page_geometry;
-mod page_locator;
+pub(crate) use evb_pdf_reader::page_locator;
 mod page_structure_edit;
 mod page_tree_ops;
 mod page_tree_repair;
@@ -86,9 +87,6 @@ mod text_box_font;
 mod text_layer;
 mod types;
 
-const MAX_SIDECAR_BYTES: usize = 256 * 1024 * 1024;
-const MAX_COLLECTION_ITEMS: usize = 100_000;
-const MAX_AGGREGATE_TEXT_BYTES: usize = 64 * 1024 * 1024;
 const PAGE_OP_WASM_MUTATION_HEADER_BYTES: usize = wasm_abi::MUTATION_HEADER.bytes;
 use wasm_abi::MAX_BUFFER_BYTES as PAGE_OP_WASM_MAX_BUFFER_BYTES;
 
@@ -101,23 +99,6 @@ fn read_json_sidecar<T: DeserializeOwned>(path: &std::path::Path, label: &str) -
             Box::new(error)
         }
     })
-}
-
-/// The byte-input twin of `read_json_sidecar`: the browser carries each
-/// sidecar in its request, under the same ceiling and error class.
-pub(crate) fn parse_json_sidecar_bytes<T: DeserializeOwned>(
-    bytes: &[u8],
-    label: &str,
-) -> Result<T> {
-    if bytes.len() > MAX_SIDECAR_BYTES {
-        return Err(domain_error(
-            NativeErrorCode::TooLarge,
-            format!("{label} exceed the {MAX_SIDECAR_BYTES}-byte admission ceiling"),
-        ));
-    }
-    Ok(evb_native_support::bounded_io::deserialize_json_slice(
-        bytes, label,
-    )?)
 }
 
 pub(crate) use annotation_identity::*;
@@ -242,3 +223,29 @@ unsafe extern "Rust" fn __getrandom_v03_custom(
 use evb_native_support::bounded_io::{deserialize_json_file_bounded, read_file_bounded};
 #[cfg(test)]
 use std::{fs::OpenOptions, io::BufReader};
+
+#[cfg(test)]
+pub(crate) fn load_pdf_path(path: &Path) -> Result<Document> {
+    let bytes = read_file_bounded(
+        path,
+        load_policy::PDF_PATH_LOAD_POLICY.max_encoded_bytes,
+        "PDF input",
+    )
+    .map_err(|error| Box::new(error) as Box<dyn Error>)?;
+    load_policy::load_pdf_bytes_with_policy_and_password(
+        &bytes,
+        load_policy::PDF_PATH_LOAD_POLICY,
+        None,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn load_print_layout_pdf_path(path: &Path) -> Result<Document> {
+    let bytes = read_file_bounded(
+        path,
+        load_policy::PRINT_LAYOUT_LOAD_POLICY.max_encoded_bytes,
+        "PDF input",
+    )
+    .map_err(|error| Box::new(error) as Box<dyn Error>)?;
+    load_policy::load_pdf_bytes_with_policy(&bytes, load_policy::PRINT_LAYOUT_LOAD_POLICY)
+}
