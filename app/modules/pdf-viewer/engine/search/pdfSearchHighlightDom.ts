@@ -493,6 +493,53 @@ function normalizeContextSnippet(value: string, matchCase: boolean) {
     return matchCase ? collapsed : collapsed.toLocaleLowerCase();
 }
 
+const MAX_LITERAL_FALLBACK_CANDIDATES = 64;
+
+function findOverlappingLiteralOccurrences(
+    text: string,
+    query: string,
+    searchOptions: ISearchMatchOptions,
+): ReturnType<typeof findPdfSearchMatches> {
+    const base = findPdfSearchMatches(text, query, searchOptions);
+    if (base.length === 0 || base.length >= MAX_LITERAL_FALLBACK_CANDIDATES) {
+        return base;
+    }
+    const seen = new Set(base.map((match) => `${match.startOffset}:${match.endOffset}`));
+    const expanded = [...base];
+    for (const match of base) {
+        const spanLength = match.endOffset - match.startOffset;
+        if (spanLength <= 1) {
+            continue;
+        }
+        const windowEnd = Math.min(text.length, match.endOffset + spanLength * 2);
+        for (
+            let cursor = match.startOffset + 1;
+            cursor < match.endOffset && expanded.length < MAX_LITERAL_FALLBACK_CANDIDATES;
+            cursor += 1
+        ) {
+            const next = findPdfSearchMatches(text.slice(cursor, windowEnd), query, searchOptions)[0];
+            if (!next) {
+                break;
+            }
+            const startOffset = cursor + next.startOffset;
+            if (startOffset >= match.endOffset) {
+                break;
+            }
+            const endOffset = cursor + next.endOffset;
+            const key = `${startOffset}:${endOffset}`;
+            if (!seen.has(key)) {
+                seen.add(key);
+                expanded.push({
+                    startOffset,
+                    endOffset,
+                });
+            }
+            cursor = startOffset;
+        }
+    }
+    return expanded.sort((a, b) => a.startOffset - b.startOffset || a.endOffset - b.endOffset);
+}
+
 /**
  * Fallback for regex results whose canonical search offsets drifted from the
  * rendered text layer: locates the matched literal text without executing a
@@ -520,7 +567,7 @@ export function createTextLayerRangesForUniqueLiteralSearchTarget(
     const assembled = assembleTextLayerSearchText(index, options.text, searchOptions);
     let occurrences: ReturnType<typeof findPdfSearchMatches>;
     try {
-        occurrences = findPdfSearchMatches(assembled.text, options.text, searchOptions);
+        occurrences = findOverlappingLiteralOccurrences(assembled.text, options.text, searchOptions);
     } catch {
         return null;
     }

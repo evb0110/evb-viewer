@@ -582,4 +582,86 @@ describe('PDF navigation request resolver', () => {
             Range.prototype.getClientRects = originalGetClientRects;
         }
     });
+
+    it('disambiguates overlapping literal candidates for drifted regex targets using context', () => {
+        const page = document.createElement('div');
+        page.className = 'page_container';
+        page.dataset.page = '4';
+        page.getBoundingClientRect = () =>
+            cast<DOMRect>({
+                left: 0,
+                top: 0,
+                width: 500,
+                height: 1000,
+            });
+
+        const textLayer = document.createElement('div');
+        textLayer.className = 'text-layer';
+        const word = document.createElement('span');
+        word.textContent = 'banana';
+        textLayer.append(word);
+        page.append(textLayer);
+        const container = document.createElement('div');
+        container.append(page);
+
+        const originalGetClientRects = Range.prototype.getClientRects;
+        Range.prototype.getClientRects = vi.fn(function (this: Range) {
+            return cast<DOMRectList>([
+                {
+                    left: this.startOffset === 3 ? 200 : 100,
+                    top: 400,
+                    right: this.startOffset === 3 ? 260 : 160,
+                    bottom: 420,
+                    width: 60,
+                    height: 20,
+                },
+            ]);
+        });
+
+        try {
+            expect(
+                resolveTextAnchorRect(container, {
+                    kind: 'text-anchor',
+                    page: 4,
+                    text: 'ana',
+                    prefix: 'ban',
+                    searchQuery: 'ana$',
+                    searchOptions: {
+                        matchCase: false,
+                        wholeWord: false,
+                        useRegex: true,
+                    },
+                    searchRange: {
+                        startOffset: 0,
+                        endOffset: 3,
+                    },
+                }),
+            ).toEqual({
+                left: 0.4,
+                top: 0.4,
+                width: 0.12,
+                height: 0.02,
+            });
+
+            expect(
+                resolveTextAnchorRect(container, {
+                    kind: 'text-anchor',
+                    page: 4,
+                    text: 'ana',
+                    searchQuery: 'ana$',
+                    searchOptions: {
+                        matchCase: false,
+                        wholeWord: false,
+                        useRegex: true,
+                    },
+                    searchRange: {
+                        startOffset: 0,
+                        endOffset: 3,
+                    },
+                }),
+            ).toBeNull();
+        } finally {
+            Range.prototype.getClientRects = originalGetClientRects;
+        }
+    });
 });
