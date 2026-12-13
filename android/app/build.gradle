@@ -1,0 +1,143 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+repositories {
+    google()
+    mavenCentral()
+}
+
+def repo = rootDir.parentFile
+def generated = layout.buildDirectory.dir('generated/evb').get().asFile
+def setting = { String name -> JsonOutput.toJson(System.getenv("EVB_ANDROID_" + name) ?: '') }
+
+def sentryDsn = System.getenv('SENTRY_ANDROID_DSN')?.trim()
+def sentryOrigin = ''
+if (sentryDsn) {
+    def dsn = new URI(sentryDsn)
+    if (dsn.scheme != 'https' || !dsn.host) throw new GradleException('Expected an HTTPS Sentry DSN')
+    sentryOrigin = new URI('https', null, dsn.host, dsn.port, null, null, null).toString()
+}
+
+android {
+    namespace 'com.evbviewer.app'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+
+    defaultConfig {
+        applicationId 'com.evbviewer.app'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        minSdk 29
+        targetSdk 36
+        versionCode = (System.getenv('EVB_ANDROID_VERSION_CODE') ?: '1').toInteger()
+        versionName = System.getenv('EVB_ANDROID_VERSION_NAME') ?: new JsonSlurper().parse(new File(repo, 'package.json')).version
+        buildConfigField 'String', 'SENTRY_ORIGIN', JsonOutput.toJson(sentryOrigin)
+        buildConfigField 'String', 'SIGNING_CERT_SHA256', setting('SIGNING_CERT_SHA256')
+        buildConfigField 'String', 'TRUSTED_OTA_KEYS', setting('TRUSTED_OTA_KEYS')
+    }
+    buildFeatures {
+        buildConfig true
+        aidl true
+    }
+    buildTypes {
+        debug { ndk { abiFilters 'arm64-v8a', 'x86_64' } }
+        release { ndk { abiFilters 'arm64-v8a' } }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+    sourceSets.main {
+        java.srcDir new File(generated, 'java')
+        res.srcDir new File(generated, 'res')
+        assets.srcDir new File(generated, 'assets')
+    }
+    androidResources { noCompress += ['wasm'] }
+}
+
+dependencies {
+    implementation project(':capacitor-android')
+    debugImplementation 'androidx.javascriptengine:javascriptengine:1.1.1'
+    implementation 'androidx.appcompat:appcompat:1.7.1'
+    implementation "androidx.webkit:webkit:${rootProject.ext.androidxWebkitVersion}"
+    implementation 'com.google.crypto.tink:tink-android:1.18.0'
+    androidTestImplementation 'androidx.test.ext:junit:1.3.0'
+    androidTestImplementation 'androidx.test:runner:1.7.0'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20250517'
+}
+
+def tsx = { List args ->
+    def result = providers.exec {
+        ignoreExitValue = true
+        workingDir repo
+        environment 'TSX_TSCONFIG_PATH', 'tsconfig.base.json'
+        commandLine(['node', '--import', 'tsx'] + args)
+    }
+    if (result.result.get().exitValue != 0) throw new GradleException(result.standardError.asText.get())
+    result.standardOutput.asText.get()
+}
+
+def generateShell = tasks.register('generateShell') {
+    inputs.files(new File(repo, 'capacitor.config.ts'), new File(repo, 'public/app-icon-192.png'), fileTree(new File(repo, 'scripts/android')),
+        fileTree(new File(repo, 'packages/contracts')), fileTree(new File(repo, 'packages/i18n-app')), fileTree(new File(repo, 'packages/i18n-core')))
+    outputs.dir generated
+    doLast {
+        delete generated
+        def assets = new File(generated, 'assets')
+        assets.mkdirs()
+        new File(assets, 'capacitor.config.json').text = tsx(['--input-type=module', '-e',
+            'import config from "./capacitor.config.ts"; console.log(JSON.stringify(config))']).trim()
+        new File(assets, 'ocr-models.json').text = tsx(['--input-type=module', '-e',
+            'import { OCR_MODEL_CODES, OCR_LANGUAGE_MODEL_SHA256, OCR_LANGUAGE_MODEL_BYTES } from "./packages/contracts/ocrLanguages.ts"; console.log(JSON.stringify(Object.fromEntries(OCR_MODEL_CODES.map(code => [code, { sha256: OCR_LANGUAGE_MODEL_SHA256[code], size: OCR_LANGUAGE_MODEL_BYTES[code] }]))))']).trim()
+        def abi = new JsonSlurper().parseText(tsx(['scripts/android/emitBridgeContract.ts']))
+        def src = new File(generated, 'java/com/evbviewer/app')
+        src.mkdirs()
+        new File(src, 'BridgeAbi.kt').text = """package com.evbviewer.app
+
+object BridgeAbi {
+    const val VERSION = ${abi.bridgeAbi}
+    const val MIN_WEBVIEW_MAJOR = ${abi.minWebViewMajor}
+    val METHODS = setOf(${abi.methods.collect { JsonOutput.toJson(it) }.join(', ')})
+}
+"""
+        copy {
+            from new File(repo, 'public/app-icon-192.png')
+            into new File(generated, 'res/mipmap-xxxhdpi')
+            rename { 'ic_launcher.png' }
+        }
+        tsx(['scripts/android/generateAndroidStrings.ts', new File(generated, 'res').absolutePath])
+    }
+}
+
+def verifyNoPlayServices = tasks.register('verifyNoPlayServices') {
+    doLast {
+        ['debugRuntimeClasspath', 'releaseRuntimeClasspath'].each { name ->
+            def forbidden = configurations.getByName(name).incoming.resolutionResult.allComponents.findAll {
+                it.moduleVersion?.group in ['com.google.android.gms', 'com.google.firebase', 'com.google.android.play']
+            }
+            if (forbidden) throw new GradleException("Play Services dependencies: " + forbidden)
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn generateShell, verifyNoPlayServices }
+tasks.withType(Test).configureEach {
+    systemProperty 'evb.config', new File(generated, 'assets/capacitor.config.json').absolutePath
+}
+
+def requireWebBundle = tasks.register('requireWebBundle') {
+    doLast {
+        for (def path in ['public/index.html', 'evb-web-manifest.json']) {
+            if (!file("src/main/assets/" + path).isFile()) {
+                throw new GradleException("Build Android web assets first: missing " + path)
+            }
+        }
+    }
+}
+tasks.matching { it.name in ['packageDebug', 'packageRelease'] }.configureEach {
+    dependsOn requireWebBundle
+}

@@ -180,6 +180,14 @@
     }
 }
 
+/* The compact bars own their vertical insets. On larger displays keep
+   both the tab strip and the status row outside system chrome. */
+@media (width > 640px) and (height > 500px) {
+    html[data-shell-runtime='browser'] .app-shell-root {
+        padding-block: env(safe-area-inset-top, 0) env(safe-area-inset-bottom, 0);
+    }
+}
+
 .compact-shell-button,
 #editor-global-search-host {
     display: none;
@@ -215,7 +223,8 @@
         flex: none;
         align-items: stretch;
         padding-block-start: env(safe-area-inset-top, 0);
-        padding-inline: var(--app-compact-topbar-padding-inline);
+        padding-left: calc(env(safe-area-inset-left, 0px) + var(--app-compact-topbar-padding-inline));
+        padding-right: calc(env(safe-area-inset-right, 0px) + var(--app-compact-topbar-padding-inline));
         background: var(--app-toolbar-bg);
     }
 

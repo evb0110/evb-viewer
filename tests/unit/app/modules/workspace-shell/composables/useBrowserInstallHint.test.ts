@@ -126,6 +126,15 @@ describe('useBrowserInstallHint persistence', () => {
         vi.unstubAllGlobals();
     });
 
+    it('does not offer or persist the desktop promotion inside the installed Android shell', async () => {
+        vi.stubGlobal('__EVB_ANDROID_SHELL__', true);
+        const { hint } = await createBrowserInstallHint();
+        expect(hint.browserInstallUrl.value).toBeUndefined();
+        expect(hint.showBrowserInstallHint.value).toBe(false);
+        expect(mocks.startAutoDismiss).not.toHaveBeenCalled();
+        expect(cookieWrites).toEqual([]);
+    });
+
     it('hides the hint before mount from the SSR dismissal cookie and mirrors it to local storage without expiring it', async () => {
         cookieHeader = `${BROWSER_INSTALL_HINT_COOKIE_KEY}=1; unrelated=value`;
 

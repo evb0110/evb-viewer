@@ -171,10 +171,18 @@ async function saveWorkingBytesToSourceWithOutcome(
             saveAs = downloadDestination(ensurePdfExtension(target.fileName));
         }
     }
-    const result = await browserDocumentStore.save(workingCopyPath, revisionOptions?.expectedDocumentRevisionToken, {
-        ...(commitLease === undefined ? {} : { commit: commitLease }),
-        ...(saveAs ? { saveAs } : {}),
-    });
+    let result;
+    try {
+        result = await browserDocumentStore.save(workingCopyPath, revisionOptions?.expectedDocumentRevisionToken, {
+            ...(commitLease === undefined ? {} : { commit: commitLease }),
+            ...(saveAs ? { saveAs } : {}),
+        });
+    } catch (error) {
+        if (error instanceof SavePublicationError && error.externalWriteCommitted === false && isAbortError(error.cause)) {
+            return { canceled: true };
+        }
+        throw error;
+    }
     if (result.status === 'conflict') {
         throw new BrowserDocumentSourceChangedError(sourceRef ?? workingCopyPath);
     }
@@ -611,8 +619,15 @@ export async function savePdfAsFromWorkingCopy(
             const download = published instanceof Blob ? await snapshotBlob(published, 'application/pdf') : published;
             signal?.throwIfAborted();
             await browserDocumentStore.assertDocumentRevisionCurrent(workingCopyPath, publishRevisionToken, publishRevisionCheckOptions);
-            // No handle means no save picker: the file goes out as a download.
-            downloadBrowserBytes(download, fileName, 'application/pdf', signal);
+            // A host can present its own Save a copy picker at publication time.
+            try {
+                await downloadBrowserBytes(download, fileName, 'application/pdf', signal);
+            } catch (error) {
+                if (!signal?.aborted && isAbortError(error)) {
+                    return null;
+                }
+                throw error;
+            }
         }
     } finally {
         if (stagedSelfCopyRef) {

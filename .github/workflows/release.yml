@@ -27,6 +27,11 @@ on:
         required: false
         default: false
         type: boolean
+      android:
+        description: Include Android in an isolated release drill (test signing only).
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   attestations: read
@@ -49,6 +54,7 @@ jobs:
       target_sha: ${{ steps.resolve.outputs.target_sha }}
       drill: ${{ steps.resolve.outputs.drill }}
       public_release: ${{ steps.published.outputs.public || 'false' }}
+      android: ${{ steps.android.outputs.enabled || 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -174,6 +180,39 @@ jobs:
             echo '::error::Public releases require Sentry source-map upload credentials and desktop DSN.'
             exit 1
           fi
+      - name: Select Android packaging
+        id: android
+        shell: bash
+        env:
+          DRILL: ${{ steps.resolve.outputs.drill }}
+          ANDROID_DRILL: ${{ inputs.android }}
+          ANDROID_PUBLIC: ${{ vars.EVB_ANDROID_RELEASE_ENABLED }}
+          PUBLIC_RELEASE: ${{ steps.published.outputs.public }}
+          INPUT_CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          INPUT_VERSION: ${{ inputs.version }}
+          TARGET_SHA: ${{ steps.resolve.outputs.target_sha }}
+          TARGET_VERSION: ${{ steps.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          enabled=false
+          if [[ "$DRILL" == true ]]; then
+            if [[ "$ANDROID_DRILL" == true ]]; then enabled=true; fi
+          elif [[ "$ANDROID_DRILL" == true ]]; then
+            echo '::error::The Android input is only for isolated dry-run releases.'
+            exit 1
+          elif [[ "$ANDROID_PUBLIC" == true && "$PUBLIC_RELEASE" != true ]]; then
+            # Never silently advance stable to a desktop-only build on an
+            # Android-enabled channel. Recovery of published assets never signs.
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ||
+                  "${GITHUB_REF_PROTECTED:-false}" != true ||
+                  -z "$INPUT_CANDIDATE_SHA" || "$INPUT_CANDIDATE_SHA" != "$TARGET_SHA" ||
+                  -z "$INPUT_VERSION" || "$INPUT_VERSION" != "$TARGET_VERSION" ]]; then
+              echo '::error::Android is enabled. Dispatch release.yml from protected main with candidate_sha and version; new direct tags and unpublished tag recovery cannot sign Android.'
+              exit 1
+            fi
+            enabled=true
+          fi
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
       - name: Validate mirror credentials
         env:
           MIRROR_S3_ENDPOINT: ${{ secrets.MIRROR_S3_ENDPOINT }}
@@ -983,13 +1022,95 @@ jobs:
             release/shared-build-binding-*.json
           if-no-files-found: error
 
+  package_android:
+    name: Package signed Android APK and web update
+    needs: [gate, prepare_shared]
+    if: ${{ needs.gate.outputs.android == 'true' && needs.gate.outputs.public_release != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    # Only an admitted, non-drill candidate requests production Android custody.
+    # Configure android-release for the main branch only; keep public pins in repo variables.
+    environment: ${{ needs.gate.outputs.drill == 'false' && 'android-release' || 'release' }}
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      certificate: ${{ steps.android_package.outputs.certificate }}
+      trusted_keys: ${{ steps.android_package.outputs.trusted_keys }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.target_sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
+          stage-tessdata: 'true'
+      - uses: ./.github/actions/setup-android
+      - name: Download canonical shared build
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: release-shared-build.tar
+      - name: Verify shared build and package Android assets
+        id: android_package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          DRILL: ${{ needs.gate.outputs.drill }}
+          EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
+          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.prepare_shared.outputs.attempt }}
+          EVB_WASM_ARCHIVE_SHA256: ${{ needs.prepare_shared.outputs.sha256 }}
+          ANDROID_KEYSTORE_BASE64: ${{ needs.gate.outputs.drill == 'false' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ needs.gate.outputs.drill == 'false' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEY_ALIAS: ${{ needs.gate.outputs.drill == 'false' && secrets.ANDROID_KEY_ALIAS || '' }}
+          ANDROID_KEY_PASSWORD: ${{ needs.gate.outputs.drill == 'false' && secrets.ANDROID_KEY_PASSWORD || '' }}
+          ANDROID_OTA_SIGNING_KEY: ${{ needs.gate.outputs.drill == 'false' && secrets.ANDROID_OTA_SIGNING_KEY || '' }}
+          EVB_ANDROID_TRUSTED_OTA_KEYS: ${{ vars.EVB_ANDROID_TRUSTED_OTA_KEYS }}
+          EVB_ANDROID_OTA_KEY_ID: ${{ vars.EVB_ANDROID_OTA_KEY_ID }}
+          EVB_ANDROID_MIN_SHELL_VERSION_CODE: ${{ vars.EVB_ANDROID_MIN_SHELL_VERSION_CODE }}
+          EXPECTED_ANDROID_CERT: ${{ vars.EVB_ANDROID_SIGNING_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [[ "$DRILL" != true ]]; then
+            for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD ANDROID_OTA_SIGNING_KEY EVB_ANDROID_TRUSTED_OTA_KEYS EVB_ANDROID_OTA_KEY_ID EVB_ANDROID_MIN_SHELL_VERSION_CODE EXPECTED_ANDROID_CERT; do
+              if [[ -z "${!name}" ]]; then
+                echo "::error::Missing Android release configuration: $name"
+                exit 1
+              fi
+            done
+          fi
+          node scripts/run-wasm-transfer.mjs restore release release-shared-build.tar "$TAG"
+          bash scripts/android/package-release.sh
+          if [[ "$DRILL" != true ]]; then
+            grep -Fxq "certificate=$EXPECTED_ANDROID_CERT" "$GITHUB_OUTPUT"
+          fi
+      - name: Upload Android release artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: dist-android-arm64
+          path: release-android/*
+          if-no-files-found: error
+      - name: Upload Android CAS blobs for mirror staging
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: android-ota-cas
+          path: .tmp/android-release-blobs/*.gz
+          if-no-files-found: error
+
   finalize:
     name: Validate assets, checksum, mirror, promote
-    needs: [gate, package, prepare_shared]
+    needs: [gate, package, prepare_shared, package_android]
     if: ${{ always() && needs.gate.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: release
+    env:
+      EVB_ANDROID_TRUSTED_OTA_KEYS: ${{ needs.package_android.outputs.trusted_keys || vars.EVB_ANDROID_TRUSTED_OTA_KEYS }}
+      EVB_ANDROID_SIGNING_CERT_SHA256: ${{ needs.package_android.outputs.certificate || vars.EVB_ANDROID_SIGNING_CERT_SHA256 }}
+      EVB_ANDROID_WEB_BLOBS: .tmp/android-release-blobs
     permissions:
       actions: read
       attestations: write
@@ -1001,6 +1122,11 @@ jobs:
           ref: ${{ needs.gate.outputs.target_sha }}
           fetch-depth: 1
           persist-credentials: false
+      - name: Require selected Android package before any publication
+        if: ${{ needs.gate.outputs.android == 'true' && needs.package_android.result != 'success' }}
+        run: |
+          echo '::error::The selected Android package did not pass; nothing will be published.'
+          exit 1
       - name: Detect finalize script capabilities
         id: finalize_caps
         shell: bash
@@ -1058,6 +1184,12 @@ jobs:
           pattern: dist-*
           path: artifacts
           merge-multiple: true
+      - name: Download the verified Android CAS blobs
+        if: ${{ needs.package_android.result == 'success' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: android-ota-cas
+          path: .tmp/android-release-blobs
       - name: Flatten final package set
         if: ${{ needs.package.result == 'success' }}
         shell: bash
@@ -1090,6 +1222,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.gate.outputs.tag }}
           PREPARE_SHARED_RESULT: ${{ needs.prepare_shared.result }}
+          ANDROID_EXPECTED: ${{ needs.gate.outputs.android }}
           EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.prepare_shared.outputs.attempt }}
           EVB_WASM_ARCHIVE_SHA256: ${{ needs.prepare_shared.outputs.sha256 }}
         run: |
@@ -1104,6 +1237,7 @@ jobs:
             const expectedSha = process.env.EVB_WASM_ARCHIVE_SHA256 || "";
             const expectedAttempt = process.env.EVB_WASM_PRODUCER_ATTEMPT || "";
             const expectedLegs = ["mac-arm64", "win-x64", "win-arm64", "linux-x64", "linux-arm64"];
+            if (process.env.ANDROID_EXPECTED === "true") expectedLegs.push("android-arm64");
             for (const leg of expectedLegs) {
               const file = path.join("shared-bindings", "shared-build-binding-" + leg + ".json");
               if (!fs.existsSync(file)) {
@@ -1138,6 +1272,8 @@ jobs:
         if: ${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}
         env:
           EVB_RELEASE_HAS_MAC_SIGNING: ${{ needs.gate.outputs.public_release == 'true' || (secrets.CSC_LINK != '' && secrets.CSC_KEY_PASSWORD != '') }}
+          EVB_RELEASE_REQUIRE_ANDROID: ${{ needs.gate.outputs.android }}
+          EVB_RELEASE_TARGET_SHA: ${{ needs.gate.outputs.target_sha }}
         run: |
           if [ -f scripts/wasm-transfer.mjs ]; then
             test -s artifacts/release-shared-build.tar
@@ -1368,6 +1504,20 @@ jobs:
           fi
           rc="$(cat "$stage_dir/exit-code")"
           exit "$rc"
+      - name: Probe staged Android CAS over public HTTP
+        if: ${{ needs.package.result == 'success' && needs.gate.outputs.android == 'true' && needs.gate.outputs.drill != 'true' }}
+        env:
+          TAG: ${{ needs.gate.outputs.tag }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { probeStagedAndroidRoute } from './scripts/release/verifyReleaseMirror.mjs';
+          await probeStagedAndroidRoute({
+            artifactDirectory: 'artifacts',
+            tag: process.env.TAG,
+            trustedKeys: process.env.EVB_ANDROID_TRUSTED_OTA_KEYS,
+            certificate: process.env.EVB_ANDROID_SIGNING_CERT_SHA256,
+          });
+          NODE
       - name: Promote real release draft
         id: promote
         if: ${{ needs.package.result == 'success' && needs.gate.outputs.drill != 'true' }}

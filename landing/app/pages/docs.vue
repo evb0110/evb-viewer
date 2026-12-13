@@ -231,6 +231,27 @@
         </section>
 
         <section
+          v-if="hasAndroid"
+          id="android-installation"
+          class="docs-section"
+        >
+          <h2>{{ t('docs.unsigned.androidHeading') }}</h2>
+          <ul class="docs-list">
+            <li>{{ t('docs.unsigned.androidSource') }}</li>
+            <i18n-t
+              keypath="docs.unsigned.androidVerify"
+              tag="li"
+              scope="global"
+            >
+              <template #command><code>apksigner verify --print-certs EVB-Viewer-*-android-arm64.apk</code></template>
+            </i18n-t>
+            <li>{{ t('docs.unsigned.androidInstall') }}</li>
+            <li>{{ t('docs.unsigned.androidUpdates') }}</li>
+            <li>{{ t('docs.unsigned.androidOcr') }}</li>
+          </ul>
+        </section>
+
+        <section
           id="open-and-combine"
           class="docs-section"
         >
@@ -441,6 +462,7 @@
 import { CHROME_WEB_STORE_URL } from '~/constants/chromeWebStoreUrl';
 
 const { t } = useTypedI18n();
+const hasAndroid = useAndroidAvailability();
 const localePath = useLocalePath();
 const pageDescription = computed(() => t('docs.seo.ogDescription'));
 

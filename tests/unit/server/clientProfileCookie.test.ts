@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveInitialClientProfile } from '@landing/shared/clientProfileCookie';
+import { parseClientProfileCookie, resolveInitialClientProfile, serializeClientProfileCookie } from '@landing/shared/clientProfileCookie';
 
 describe('clientProfileCookie', () => {
     it('prefers Client Hints headers and fills unknown architecture from a matching cookie', () => {
@@ -28,6 +28,16 @@ describe('clientProfileCookie', () => {
         ).toEqual({ platform: 'macos', arch: 'arm64' });
     });
 
+    it('round trips an Android cookie and respects explicit architecture hints', () => {
+        const profile = { platform: 'android', arch: 'arm64' } as const;
+        const value = serializeClientProfileCookie(profile);
+        expect(parseClientProfileCookie(value)).toEqual(profile);
+        expect(resolveInitialClientProfile({ 'sec-ch-ua-platform': '"Android"', 'sec-ch-ua-arch': '"x86"' }, value)).toEqual({
+            platform: 'android',
+            arch: 'x64',
+        });
+    });
+
     it('ignores a cookie for a different platform or for unsupported mobile/Chrome OS clients', () => {
         const winUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
         const androidUa =
@@ -45,7 +55,7 @@ describe('clientProfileCookie', () => {
         ).toEqual({ platform: 'windows', arch: 'x64' });
 
         expect(resolveInitialClientProfile({ 'user-agent': androidUa }, 'macos-arm64')).toEqual({
-            platform: 'unknown',
+            platform: 'android',
             arch: 'unknown',
         });
         expect(resolveInitialClientProfile({ 'user-agent': iosUa }, 'windows-x64')).toEqual({

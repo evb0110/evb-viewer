@@ -12,6 +12,7 @@ import { browserWindowTabsCapability } from '@app/platform/browserWindowTabs';
 import { browserAgentCapability } from '@app/platform/browser-api/browserAgentCapability';
 import { browserHostCapability } from '@app/platform/browser-api/browserHostCapability';
 import { browserSettingsCapability } from '@app/platform/browser-api/browserSettingsCapability';
+import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
 import { createBrowserDocumentsCapability } from '@app/platform/browser-api/createBrowserDocumentsCapability';
 import type { IBrowserExtensionLaunchSession } from '@app/platform/browserExtensionLaunch';
 export type { IBrowserExtensionLaunchSession };
@@ -193,6 +194,7 @@ const lazyBrowserDjvuCapability: IDjvuCapability = {
 };
 
 const browserDocumentCapabilities = createBrowserDocumentsCapability({
+    externalDocuments: getExternalDocuments,
     clearSearchCaches(pdfPath) {
         // Memory invalidation runs synchronously when search is loaded; optional
         // persisted maintenance must not determine whether a document operation succeeds.

@@ -1,0 +1,136 @@
+package com.evbviewer.app.ota
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.system.Os
+import com.evbviewer.app.BridgeAbi
+import com.evbviewer.app.BuildConfig
+import com.evbviewer.app.R
+import java.io.File
+import java.util.concurrent.Executors
+import org.json.JSONObject
+
+internal fun SlotStore.select(embedded: Runtime, shellCode: Int, abi: Int, webView: Int): Pair<File?, Runtime> {
+    var state = state()
+    if (embedded.code > state.embedded && embedded.code >= state.floor &&
+        (state.candidate?.let(::versionCode) ?: 0) <= embedded.code) {
+        // Publish the embedded selection before removing either previously referenced slot.
+        require(state.writes.all { it in embedded.reads })
+        state = BootState(writes = state.writes, floor = embedded.code, embedded = embedded.code)
+        persist(state)
+        clear()
+    }
+    if (state.bootAttempts >= 2) {
+        state = state.rollback()
+        persist(state)
+    }
+    fun resolve(slot: String): Runtime {
+        if (slot == "apk") return embedded
+        val bundle = read(slot)
+        require(bundle.minShell <= shellCode && bundle.runtime.abi == abi)
+        require(bundle.runtime.minWebView <= webView)
+        require(bundle.runtime.code > embedded.code)
+        if (slot == state.pending) require(bundle.runtime.version == state.candidate)
+        return bundle.runtime
+    }
+    var name = state.pending ?: state.active
+    val runtime = try {
+        resolve(name)
+    } catch (failure: Exception) {
+        if (state.pending == null) throw failure
+        state = state.rollback()
+        persist(state)
+        name = state.active
+        resolve(name)
+    }
+    require(runtime.minWebView <= webView && runtime.abi == abi)
+    persist(state.start(name, runtime).copy(embedded = embedded.code))
+    return (if (name == "apk") null else publicDir(name)) to runtime
+}
+
+object Ota {
+    class RecoveryRequired(cause: Exception) : Exception(cause)
+    internal val worker = Executors.newSingleThreadExecutor()
+    internal val verifier by lazy { ManifestVerifier(BuildConfig.TRUSTED_OTA_KEYS) }
+    internal fun store(context: Context) = SlotStore(File(context.filesDir, "web"), verifier,
+        embedded = { context.assets.open("public/$it") }) { source, target ->
+        Os.link(source.path, target.path)
+    }
+
+    @Volatile internal var webView = 0
+        private set
+    private var running: Runtime? = null
+
+    @Synchronized fun boot(context: Context, webViewMajor: Int): File? {
+        running = null
+        webView = webViewMajor
+        return try {
+            val embedded = context.assets.open("evb-web-manifest.json").bufferedReader().use {
+                Runtime.fromEmbedded(JSONObject(it.readText()), BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
+            }
+            val (dir, runtime) = store(context).select(embedded, BuildConfig.VERSION_CODE, BridgeAbi.VERSION, webView)
+            running = runtime
+            dir
+        } catch (failure: Exception) {
+            throw RecoveryRequired(failure)
+        }
+    }
+
+    @Synchronized fun markHealthy(context: Context) {
+        val runtime = running ?: return
+        val store = store(context)
+        val state = store.state()
+        if (state.pending != null && state.pending != state.active) return
+        val applied = state.pending != null
+        store.persist(state.healthy(runtime))
+        if (applied) context.getSharedPreferences("updates", Context.MODE_PRIVATE).edit()
+            .putString("resultVersion", runtime.version).putString("result", APPLIED).apply()
+    }
+
+    @Synchronized fun failed(context: Context): Boolean {
+        // Attempts count before load, including process deaths where no callback can run.
+        val state = store(context).state()
+        if (state.pending != state.active || running == null) return false
+        running = null
+        if (state.bootAttempts >= 2) store(context).persist(state.rollback())
+        return true
+    }
+
+    fun recover(activity: Activity) {
+        val dialog = AlertDialog.Builder(activity)
+            .setMessage(R.string.recovery_required)
+            .setNegativeButton(android.R.string.cancel) { _, _ -> activity.finish() }
+            .setPositiveButton(R.string.recovery_check, null)
+            .setCancelable(false).show()
+        val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        val updater = ApkUpdater(activity)
+        var ready: Bundle? = null
+        button.setOnClickListener {
+            button.isEnabled = false
+            worker.execute {
+                try {
+                    check(!BuildConfig.DEBUG && BuildConfig.VERSION_CODE > 1 && BuildConfig.TRUSTED_OTA_KEYS.isNotBlank())
+                    val feed = ReleaseFeed(activity, verifier)
+                    val version = requireNotNull(feed.latest())
+                    val bundle = feed.manifest(version)
+                    val state = store(activity).state()
+                    require(bundle.apk.code > BuildConfig.VERSION_CODE && bundle.apk.code >= state.floor)
+                    require(bundle.runtime.minWebView <= webView && state.writes.all { it in bundle.runtime.reads })
+                    if (ready?.apk == bundle.apk) {
+                        // There is no renderer in recovery and thus no dirty workspace to flush.
+                        if (updater.permission()) updater.install(bundle.apk)
+                    } else {
+                        updater.download(bundle, feed) { _, _ -> }
+                        ready = bundle
+                        activity.runOnUiThread { button.setText(R.string.recovery_install) }
+                    }
+                } catch (_: Exception) {
+                    activity.runOnUiThread { dialog.setMessage(activity.getString(R.string.recovery_failed)) }
+                } finally {
+                    activity.runOnUiThread { button.isEnabled = true }
+                }
+            }
+        }
+    }
+}

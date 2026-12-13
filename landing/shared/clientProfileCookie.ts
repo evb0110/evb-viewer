@@ -11,7 +11,7 @@ import {
 export const CLIENT_PROFILE_COOKIE_KEY = 'evb_landing_client_profile';
 export const CLIENT_PROFILE_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 180;
 
-const VALID_PLATFORMS = new Set<TReleasePlatform>(['macos', 'windows', 'linux']);
+const VALID_PLATFORMS = new Set<TReleasePlatform>(['macos', 'windows', 'linux', 'android']);
 const VALID_ARCHES = new Set<TReleaseArch>(['arm64', 'x64', 'universal']);
 
 function stripHeaderQuotes(value?: string): string {

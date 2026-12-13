@@ -10,57 +10,29 @@
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import {
-    cpSync,
-    existsSync,
-    lstatSync,
-    mkdirSync,
-    readdirSync,
-    readFileSync,
-    readlinkSync,
-    rmSync,
-    statSync,
-    writeFileSync,
-} from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import esbuild from 'esbuild';
 import { promoteCiBrowserWasm } from './promote-ci-browser-wasm.mjs';
-import { assertBrowserWasmMap, BROWSER_WASM_CONTENT_DIRECTORY } from './stage-browser-wasm.mjs';
+import { assertBrowserWasmMap } from './stage-browser-wasm.mjs';
 import { assertTransferredWasmOutput } from './wasm-transfer.mjs';
 import { describeReleaseVersion } from './lib/release-version.mjs';
-import { assertWasmBinaryAbi } from './lib/wasm-binary-abi.mjs';
-import { REQUIRED_WEB_WASM_ASSETS } from './wasm-artifacts.mjs';
+import {
+    assertNoUsageAnalyticsArtifacts,
+    assertPackagedWasmAbi,
+    buildWorkspace,
+    copyWorkspaceOutput,
+    run,
+} from './lib/clientShellBundle.mjs';
 
 const projectRoot = path.resolve(import.meta.dirname, '..');
 const extensionSourceRoot = path.join(projectRoot, 'packages/chrome-extension');
 const cacheRoot = path.join(projectRoot, '.devkit/cache/chrome-extension');
-const nuxtOutputRoot = path.join(cacheRoot, 'nuxt-output');
-const nuxtPublicRoot = path.join(nuxtOutputRoot, 'public');
+const nuxtPublicRoot = path.join(cacheRoot, 'nuxt-output/public');
 const outputRoot = path.join(projectRoot, 'dist-chrome-extension');
 const unpackedRoot = path.join(outputRoot, 'unpacked');
 
-// Output of the workspace build that the extension does not serve: other
-// routes' shells, crawler files, and images only search results show.
-const EXCLUDED_WORKSPACE_ENTRIES = new Set([
-    '200.html',
-    '404.html',
-    'about',
-    'electron',
-    'favicon-dev-16x16.png',
-    'favicon-dev-32x32.png',
-    'favicon-dev.ico',
-    'favicon-dev.svg',
-    'evb-viewer-og.png',
-    'evb-viewer-preview-cropped.png',
-    'evb-viewer-seo.png',
-    'pdf',
-    'pdfjs',
-    'privacy',
-    'robots.txt',
-    'sitemap.xml',
-    'workspace',
-]);
 /** @type {Record<string, string>} */
 const CHROME_LOCALE_BY_APP_LOCALE = {
     de: 'de',
@@ -81,112 +53,6 @@ const MAX_DESCRIPTION_LENGTH = 132;
 const INLINE_SCRIPT_PATTERN = /<script\b([^>]*)>([\s\S]*?)<\/script>/giu;
 const NON_EXECUTABLE_SCRIPT_TYPE = /\btype\s*=\s*["']?application\/(?:ld\+)?json\b/iu;
 
-/** @param {string} command @param {string[]} args @param {{cwd?: string, env?: NodeJS.ProcessEnv}} [options] */
-function run(command, args, { cwd = projectRoot, env = process.env } = {}) {
-    const result = spawnSync(command, args, {
-        cwd,
-        env,
-        stdio: 'inherit',
-    });
-    if (result.error) {
-        const code = 'code' in result.error ? String(result.error.code) : '';
-        const detail = code === 'ENOENT' ? ': it is not installed' : code ? ` (${code})` : '';
-        throw new Error(`${command} could not run${detail}`, { cause: result.error });
-    }
-    if (result.status !== 0) {
-        throw new Error(`${path.basename(command)} ${args.join(' ')} exited with ${String(result.status)}`);
-    }
-}
-
-/** @param {string} appVersion @param {boolean} consumeTransfer */
-function buildWorkspace(appVersion, consumeTransfer) {
-    run(process.execPath, ['scripts/ensure-wasm-artifacts.mjs'], {
-        env: consumeTransfer ? { ...process.env, EVB_CONSUME_WASM_TRANSFER: '1' } : process.env,
-    });
-    run(process.execPath, ['--import', 'tsx', 'scripts/generateBuildArtifacts.ts']);
-    try {
-        run(process.execPath, [path.join(projectRoot, 'node_modules/nuxt/bin/nuxt.mjs'), 'generate'], {
-            env: {
-                ...process.env,
-                EVB_APP_VERSION: appVersion,
-                EVB_BROWSER_EXTENSION_BUILD: '1',
-                EVB_NUXT_BUILD_DIR: path.join(cacheRoot, 'nuxt-build'),
-                EVB_NUXT_OUTPUT_DIR: nuxtOutputRoot,
-                EVB_NUXT_VITE_CACHE_DIR: path.join(cacheRoot, 'vite'),
-            },
-        });
-    } finally {
-        // `nuxi generate` links dist/ to the static output it wrote.
-        const distLink = path.join(projectRoot, 'dist');
-        if (
-            existsSync(distLink) &&
-            lstatSync(distLink).isSymbolicLink() &&
-            path.resolve(projectRoot, readlinkSync(distLink)) === nuxtPublicRoot
-        ) {
-            rmSync(distLink);
-        }
-    }
-}
-
-/** @param {string} name */
-function isPackagedName(name) {
-    return !name.startsWith('.');
-}
-
-/**
- * Copies the workspace build into the extension, keeping only the current
- * browser WASM cohort and excluding web-only routes and legacy PDF.js trees.
- * @param {string} sourceRoot
- * @param {string} targetRoot
- * @param {ReadonlySet<string>} [wasmKeys]
- */
-export function copyWorkspaceOutput(sourceRoot, targetRoot, wasmKeys = new Set()) {
-    cpSync(sourceRoot, targetRoot, {
-        recursive: true,
-        filter: (source) => {
-            const relative = path.relative(sourceRoot, source).split(path.sep).join('/');
-            return (
-                relative === '' ||
-                (isPackagedName(path.basename(source)) &&
-                    !EXCLUDED_WORKSPACE_ENTRIES.has(relative) &&
-                    !relative.startsWith('pdf/') &&
-                    !relative.startsWith('pdfjs/') &&
-                    (!relative.startsWith('wasm/') ||
-                        relative === BROWSER_WASM_CONTENT_DIRECTORY ||
-                        wasmKeys.has(relative) ||
-                        (relative.startsWith(`${BROWSER_WASM_CONTENT_DIRECTORY}/`) &&
-                            [...wasmKeys].some((key) => key.startsWith(`${relative}/`)))))
-            );
-        },
-    });
-}
-
-/**
- * @param {string} root
- * @param {ReadonlyArray<{key: string, sourcePath: string, sha256: string}>} members
- */
-export function assertPackagedWasmAbi(root, members) {
-    const abiBySourcePath = new Map(REQUIRED_WEB_WASM_ASSETS.map(({ relativePath, abi }) => [`public/${relativePath}`, abi]));
-    for (const { key, sourcePath, sha256 } of members) {
-        const label = `Chrome extension asset ${key}`;
-        let bytes;
-        try {
-            bytes = readFileSync(path.join(root, key));
-        } catch (error) {
-            throw new Error(`${label}: expected a readable file, got ${error instanceof Error ? error.message : String(error)}`, {
-                cause: error,
-            });
-        }
-        const abi = abiBySourcePath.get(sourcePath);
-        if (abi) {
-            assertWasmBinaryAbi(bytes, abi, label);
-        }
-        if (createHash('sha256').update(bytes).digest('hex') !== sha256) {
-            throw new Error(`${label} differs from the browser WASM map`);
-        }
-    }
-}
-
 /**
  * Fails the build when a packaged script carries code the store rejects.
  * @param {string} root
@@ -206,30 +72,6 @@ export function assertStoreReadableScripts(root) {
     }
     if (failures.length > 0) {
         throw new Error(`Chrome Web Store review rejects core-js's IE iframe and ActiveX polyfill, found in: ${failures.join('; ')}`);
-    }
-}
-
-const EXTENSION_FORBIDDEN_ANALYTICS_MARKERS = ['stats.evb-viewer.com', 'api/send'];
-
-/**
- * Fails the build when the Chrome extension bundle carries any usage analytics endpoint or sender marker.
- * @param {string} root
- */
-export function assertNoUsageAnalyticsArtifacts(root) {
-    const failures = [];
-    for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
-        if (!entry.isFile() || !/\.(?:m?js|html|json)$/u.test(entry.name)) {
-            continue;
-        }
-        const file = path.join(entry.parentPath, entry.name);
-        const source = readFileSync(file, 'utf8');
-        const markers = EXTENSION_FORBIDDEN_ANALYTICS_MARKERS.filter((marker) => source.includes(marker));
-        if (markers.length > 0) {
-            failures.push(`${path.relative(root, file).split(path.sep).join('/')} (${markers.join(', ')})`);
-        }
-    }
-    if (failures.length > 0) {
-        throw new Error(`Chrome extension build must not contain usage analytics artifacts, found in: ${failures.join('; ')}`);
     }
 }
 
@@ -375,7 +217,7 @@ async function main() {
         await promoteCiBrowserWasm(projectRoot, projectRoot);
     }
     if (!process.argv.includes('--skip-app-build')) {
-        buildWorkspace(version.appVersion, consumeTransfer);
+        buildWorkspace('chrome-extension', version.appVersion, consumeTransfer);
     }
     if (!existsSync(path.join(nuxtPublicRoot, 'index.html'))) {
         throw new Error(`No workspace build at ${path.relative(projectRoot, nuxtPublicRoot)}; run without --skip-app-build`);

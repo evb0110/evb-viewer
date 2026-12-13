@@ -103,6 +103,17 @@
           id="installers"
           class="home-hero-get installer-card installer-card-compact"
         >
+          <p
+            v-if="browserOnlyPlatform === 'ios'"
+            class="installer-ios"
+          >
+            <a
+              href="/app"
+              target="_blank"
+              rel="noreferrer"
+              >{{ t('home.hero.iosWebApp') }}</a
+            >
+          </p>
           <div
             v-if="status === 'pending' || status === 'idle'"
             class="installer-state"
@@ -132,6 +143,7 @@
                 v-for="tab in installerTabs"
                 :key="tab"
                 :label="installerPlatformLabel(tab)"
+                :aria-pressed="selectedInstallerTab === tab"
                 size="sm"
                 color="neutral"
                 :variant="selectedInstallerTab === tab ? 'solid' : 'ghost'"
@@ -152,7 +164,10 @@
               >
                 <a
                   class="installer-item"
-                  :class="{ 'installer-item-recommended': isRecommendedInstaller(installer) }"
+                  :class="{
+                    'installer-item-recommended': isRecommendedInstaller(installer),
+                    'installer-item-android': installer.platform === 'android',
+                  }"
                   :href="installer.downloadUrl"
                   :aria-label="downloadAriaLabel(installer)"
                   @click="trackInstallerDownload(installer, 'github')"
@@ -270,6 +285,13 @@
             <p class="installer-hint">
               {{ installerPlatformHint }}
             </p>
+            <template v-if="selectedInstallerTab === 'android'">
+              <AndroidInstallDetails
+                v-for="installer in installersForSelectedPlatform"
+                :key="installer.id"
+                :installer="installer"
+              />
+            </template>
           </div>
 
           <div
@@ -411,7 +433,7 @@ import {
   parseArchitectureHint,
   parsePlatformHint,
   recommendInstaller,
-  type ILatestReleaseResponse,
+  detectBrowserOnlyPlatform,
   type IReleaseInstaller,
   type TReleaseArch,
   type IUserAgentProfile,
@@ -527,14 +549,6 @@ const faq = computed(() =>
 
 const MICROSOFT_STORE_URL = 'https://apps.microsoft.com/detail/9N3MB1WJGX1L';
 
-const pageDescription = computed(() => t('home.seo.ogDescription'));
-
-const { canonicalUrl, ogImage } = useLandingPageSeo({
-  title: () => t('home.seo.title'),
-  description: () => pageDescription.value,
-  ogTitle: () => t('home.seo.ogTitle'),
-});
-
 const clientProfileCookie = useCookie<string | null>(CLIENT_PROFILE_COOKIE_KEY, {
   default: () => null,
   maxAge: CLIENT_PROFILE_COOKIE_MAX_AGE_SECONDS,
@@ -547,34 +561,27 @@ const clientProfile = useState<IUserAgentProfile>('landing-client-profile', () =
   resolveInitialClientProfile(requestHeaders, clientProfileCookie.value),
 );
 
-const requestFetch = useRequestFetch();
-const requestEvent = import.meta.server ? useRequestEvent() : undefined;
+const browserOnlyPlatform = useState('landing-browser-only', () =>
+  detectBrowserOnlyPlatform(import.meta.server ? (requestHeaders['user-agent'] ?? '') : navigator.userAgent),
+);
 
-const {
-  data: releaseData,
-  error,
-  refresh,
-  status,
-} = await useAsyncData<ILatestReleaseResponse>('latest-release-data', async () => {
-  if (import.meta.server && requestEvent) {
-    return await requestFetch<ILatestReleaseResponse>('/api/releases/latest', {
-      onResponse({ response }) {
-        const setCookies = response.headers.getSetCookie?.() ?? [];
-        for (const cookie of setCookies) {
-          requestEvent.node.res.appendHeader('set-cookie', cookie);
-        }
-      },
-    });
-  }
-
-  return await $fetch<ILatestReleaseResponse>('/api/releases/latest');
-});
+const { data: releaseData, error, refresh, status } = await useLandingRelease();
 
 const installers = computed(() => releaseData.value?.assets ?? []);
 
 const selectablePlatforms = computed<TReleasePlatform[]>(() =>
   INSTALLER_PLATFORM_ORDER.filter((platform) => installers.value.some((asset) => asset.platform === platform)),
 );
+
+const hasAndroid = computed(() => selectablePlatforms.value.includes('android'));
+
+const pageDescription = computed(() => (hasAndroid.value ? t('home.seo.androidDescription') : t('home.seo.ogDescription')));
+
+const { canonicalUrl, ogImage } = useLandingPageSeo({
+  title: () => t('home.seo.title'),
+  description: () => pageDescription.value,
+  ogTitle: () => t('home.seo.ogTitle'),
+});
 
 const installerTabs = computed<TInstallerTab[]>(() => [...selectablePlatforms.value, 'chrome']);
 
@@ -591,6 +598,10 @@ const selectedInstallerTabOverride = ref<TInstallerTab | null>(null);
 const selectedInstallerTab = computed<TInstallerTab>(() => {
   if (selectedInstallerTabOverride.value && installerTabs.value.includes(selectedInstallerTabOverride.value)) {
     return selectedInstallerTabOverride.value;
+  }
+
+  if (browserOnlyPlatform.value === 'chromeos') {
+    return 'chrome';
   }
 
   const recPlatform = recommendedInstaller.value?.platform ?? 'unknown';
@@ -625,6 +636,10 @@ const installerPlatformHint = computed(() => {
     return t('home.installers.platformHint.linux');
   }
 
+  if (selectedInstallerTab.value === 'android') {
+    return t('home.installers.platformHint.android');
+  }
+
   if (selectedInstallerTab.value === 'chrome') {
     return t('home.installers.platformHint.chrome');
   }
@@ -641,7 +656,7 @@ const softwareApplicationSchema = computed(() => {
     '@type': 'SoftwareApplication',
     name: t('app.title'),
     applicationCategory: 'UtilitiesApplication',
-    operatingSystem: 'Web, Chrome, macOS, Windows, Linux',
+    operatingSystem: hasAndroid.value ? 'Web, Chrome, macOS, Windows, Linux, Android' : 'Web, Chrome, macOS, Windows, Linux',
     description: pageDescription.value,
     url: canonicalUrl.value,
     image: ogImage.value,
@@ -756,6 +771,10 @@ function installerPlatformLabel(platform: TInstallerTab): string {
     return t('features.platforms.linux');
   }
 
+  if (platform === 'android') {
+    return t('features.platforms.android');
+  }
+
   if (platform === 'chrome') {
     return t('features.platforms.chrome');
   }
@@ -765,6 +784,10 @@ function installerPlatformLabel(platform: TInstallerTab): string {
 
 function installerLabel(installer: IReleaseInstaller): string {
   const arch = installer.arch;
+
+  if (installer.platform === 'android') {
+    return t('home.hero.downloadFor', { platform: installerPlatformLabel('android') });
+  }
 
   if (installer.platform === 'macos' && arch === 'arm64') {
     return t('home.installers.arch.appleSilicon');
@@ -802,6 +825,10 @@ function packageLabel(installer: IReleaseInstaller): string {
 }
 
 function installerDetail(installer: IReleaseInstaller): string {
+  if (installer.platform === 'android' && installer.arch === 'arm64') {
+    return t('home.installers.detail.androidArm64');
+  }
+
   if (installer.platform === 'linux' && installer.extension === 'deb') {
     return t('home.installers.detail.linuxDeb');
   }
@@ -829,6 +856,9 @@ function installerMeta(installer: IReleaseInstaller): string {
 }
 
 function downloadAriaLabel(installer: IReleaseInstaller): string {
+  if (installer.platform === 'android') {
+    return installerLabel(installer);
+  }
   return t('home.hero.downloadInstaller', { installerLabel: `${installerLabel(installer)} ${packageLabel(installer)}` });
 }
 

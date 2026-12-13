@@ -570,6 +570,19 @@ export default {
         installDesktop: 'Installa l’app desktop',
         dismissInstallDesktop: 'Nascondi il suggerimento per installare l’app desktop',
     },
+    androidShell: {
+        engineChannel: 'Elaborazione documenti',
+        engineNotification: 'Elaborazione documento…',
+        installRationale: 'Consenti a EVB Viewer di installare aggiornamenti da questa fonte.',
+        updateChannel: 'Aggiornamenti dell’app',
+        unsupportedWebview: 'Aggiorna Android System WebView per usare EVB Viewer.',
+        cancel: 'Annulla',
+        recoveryCheck: 'Cerca un aggiornamento APK firmato',
+        recoveryInstall: 'Installa aggiornamento',
+        recoveryFailed: 'Nessun aggiornamento compatibile disponibile. Riprova.',
+        recoveryRequired: 'Aggiorna EVB Viewer per riaprire i documenti in sicurezza.',
+        updateApp: 'Aggiorna app',
+    },
     browserExtension: {
         description:
             'Apri i file PDF e DjVu in EVB Viewer: leggi, annota, modifica le pagine, riconosci il testo con l’OCR e pulisci le scansioni.',
@@ -1681,6 +1694,13 @@ export default {
         },
     },
     combinePdf: {
+        scanPages: 'Scansiona pagine',
+        startCamera: 'Avvia fotocamera',
+        takePhoto: 'Scatta foto',
+        usePhoto: 'Usa una foto',
+        torch: 'Torcia',
+        cameraUnavailable: 'Fotocamera non disponibile. Usa una foto.',
+        previewScan: 'Anteprima e pulizia',
         title: 'Unisci file in PDF',
         pageEyebrow: 'Strumenti PDF',
         dropTitle: 'Trascina i file da unire',

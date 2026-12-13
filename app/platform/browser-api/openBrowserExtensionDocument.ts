@@ -1,3 +1,4 @@
+import { storeHostLaunch } from '@app/platform/browser-api/storeHostLaunch';
 import { readBrowserExtensionDocumentUrl } from '@contracts/browserExtensionLaunch';
 import type { TDocumentRef } from '@contracts/documentRef';
 import {
@@ -338,17 +339,7 @@ async function fetchLaunchDocument(
     // The body streams into the stored copy as it downloads. That copy is locked before it exists, so no window's
     // startup collection takes it; a download that fails part way leaves no document, and Chrome opens the URL.
     // A store that fails before it reads the body still lets it go, so the connection stops downloading it.
-    let ref: TDocumentRef;
-    try {
-        ref = await browserDocumentStore.createStoredDocument(fileName, stream, {
-            kind: 'source',
-            retention: 'durable',
-            mimeType: kind === 'pdf' ? 'application/pdf' : 'image/vnd.djvu',
-        });
-    } catch (error) {
-        await stream.cancel().catch(() => undefined);
-        throw error;
-    }
+    const ref = await storeHostLaunch(fileName, kind === 'pdf' ? 'application/pdf' : 'image/vnd.djvu', stream);
     // If Cancel or tab close raced with the final manifest commit, remove the unadopted copy immediately.
     if (session.abortSignal.aborted) {
         await browserDocumentStore.remove(ref).catch(() => undefined);

@@ -270,6 +270,15 @@ describe('browser qpdf engine worker', () => {
         return { run, files, qpdfListener, onPost };
     }
 
+    it('reads the Android boot fixture without repairs in the pinned qpdf worker', async () => {
+        const { bootProbePdf } = await import('@app/platform/android/bootProbePdf');
+        const { run } = await startEngine();
+        expect(await run({ command: 'page-count', input: bootProbePdf() })).toMatchObject({
+            ok: true,
+            data: { exitCode: 0, stdout: '1\n' },
+        });
+    });
+
     const interleaveRuns = [
         { source: 'primary', firstPage: 1, lastPage: 1 },
         { source: 'secondary', firstPage: 2, lastPage: 3 },

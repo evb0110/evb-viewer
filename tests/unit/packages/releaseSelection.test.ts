@@ -5,7 +5,10 @@ import type { SetRequired, Simplify } from 'type-fest';
 import {
     buildClientProfile,
     detectArchitecture,
+    detectBrowserOnlyPlatform,
     detectPlatform,
+    formatInstallerLabel,
+    parsePlatformHint,
     isInstallerAsset,
     normalizeInstallers,
     parseUserAgent,
@@ -27,6 +30,45 @@ function createInstaller(partial: TInstallerFixture): IReleaseInstaller {
 }
 
 describe('release selection', () => {
+    it.each([
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/130.0 Mobile Safari/537.36',
+        'Mozilla/5.0 (Linux; Android 13; SM-S901B) SamsungBrowser/25.0 Chrome/122 Mobile',
+        'Mozilla/5.0 (Android 14; Mobile; rv:130.0) Gecko/130.0 Firefox/130.0',
+        'Mozilla/5.0 (Linux; Android 13; Pixel Tablet) Chrome/130 Safari/537.36',
+    ])('recognizes Android ahead of Linux and Mobile: %s', (ua) => {
+        expect(parseUserAgent(ua)).toEqual({ platform: 'android', arch: 'unknown' });
+        expect(detectBrowserOnlyPlatform(ua)).toBeNull();
+    });
+
+    it('prefers Android client hints to the Linux desktop-site compatibility UA', () => {
+        const ua = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36';
+        const platform = parsePlatformHint('"Android"');
+        expect(parseUserAgent(ua, platform)).toEqual({ platform: 'android', arch: 'unknown' });
+        expect(buildClientProfile(ua, platform)).toEqual({ platform: 'android', arch: 'unknown' });
+        expect(buildClientProfile(ua, platform, 'x64')).toEqual({ platform: 'android', arch: 'x64' });
+    });
+
+    it('only recommends the ARM64 APK for Android when architecture is unknown or matches', () => {
+        const name = 'EVB-Viewer-0.1.534-android-arm64.apk';
+        const apk = createInstaller({ id: 1, name, extension: 'apk', platform: detectPlatform(name), arch: detectArchitecture(name) });
+        expect(isInstallerAsset(name)).toBe(true);
+        expect(isInstallerAsset(name + '.sha256')).toBe(false);
+        expect(formatInstallerLabel(apk)).toBe('Android ARM64 (APK)');
+        expect(recommendInstaller([apk], { platform: 'android', arch: 'unknown' })).toBe(apk);
+        expect(recommendInstaller([apk], { platform: 'android', arch: 'arm64' })).toBe(apk);
+        expect(recommendInstaller([apk], { platform: 'android', arch: 'x64' })).toBeNull();
+        expect(recommendInstaller([apk], { platform: 'linux', arch: 'arm64' })).toBeNull();
+    });
+
+    it.each([
+        ['Mozilla/5.0 (iPad; CPU OS 17_2 like Mac OS X)', 'ios'],
+        ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) Mobile/15E148', 'ios'],
+        ['Mozilla/5.0 (X11; CrOS x86_64 15662.0.0)', 'chromeos'],
+    ])('selects the browser fallback for %s', (ua, expected) => {
+        expect(detectBrowserOnlyPlatform(ua)).toBe(expected);
+        expect(buildClientProfile(ua).platform).toBe('unknown');
+    });
+
     it('offers only the shipped installers from a release that still carries retired assets', () => {
         const v0_1_459Assets = [
             'diagnostics-evidence.json',

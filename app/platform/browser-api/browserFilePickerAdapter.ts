@@ -1,3 +1,4 @@
+import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
 import { isAbortError } from '@contracts/isAbortError';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { BROWSER_DOCUMENT_CHUNK_SIZE, browserDocumentStore } from '@app/platform/browserDocumentStore';
@@ -185,6 +186,10 @@ export async function pickFiles(options: {
     pickerTypes?: IFilePickerAcceptType[];
     preferFileSystemAccess?: boolean;
 }) {
+    const host = getExternalDocuments();
+    if (host) {
+        return (await host.pickFiles(options.accept, options.multiple ?? false)).map((file) => ({ file, handle: null }));
+    }
     const { openFilePicker } = resolveBrowserCapabilityTier();
     const preferFileSystemAccess = options.preferFileSystemAccess ?? true;
     if (openFilePicker && shouldUseFileSystemAccessOpenPicker(preferFileSystemAccess)) {
@@ -329,7 +334,12 @@ export async function pickSingleFile(options: { accept: string; pickerTypes?: IF
 // immediately before it; nothing can take a dispatched download back.
 function downloadBlob(blob: Blob, fileName: string, signal?: AbortSignal) {
     throwIfAborted(signal);
+    const host = getExternalDocuments();
+    if (host) {
+        return host.saveCopy(fileName, blob, signal);
+    }
     downloadPublishedBlob(blob, fileName);
+    return Promise.resolve();
 }
 
 /**
@@ -357,14 +367,14 @@ export async function readBrowserDocumentBlob(ref: TDocumentRef, mimeType: strin
 
 /** Downloads a stored document without holding it in one buffer. */
 export async function downloadBrowserDocument(ref: TDocumentRef, fileName: string, mimeType: string, signal?: AbortSignal) {
-    downloadBlob(await readBrowserDocumentBlob(ref, mimeType, signal), fileName, signal);
+    await downloadBlob(await readBrowserDocumentBlob(ref, mimeType, signal), fileName, signal);
 }
 
 /** Downloads bytes already in hand, or a Blob read in place. It never opens a picker. */
 export function downloadBrowserBytes(bytes: Uint8Array | Blob, fileName: string, mimeType: string, signal?: AbortSignal) {
     const blob =
         bytes instanceof Blob ? bytes.slice(0, bytes.size, mimeType) : new Blob([toBrowserOwnedArrayBuffer(bytes)], { type: mimeType });
-    downloadBlob(blob, fileName, signal);
+    return downloadBlob(blob, fileName, signal);
 }
 
 export type TBrowserOutputTarget =
@@ -545,7 +555,7 @@ async function saveBlobToPickerOrDownload(
     }
 
     options.onCommitStarted?.();
-    downloadBlob(blob, suggestedName, options.signal);
+    await downloadBlob(blob, suggestedName, options.signal);
 
     return {
         canceled: false,

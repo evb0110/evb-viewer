@@ -30,6 +30,8 @@ export default {
     home: {
         seo: {
             title: 'EVB Viewer web-app en desktopdownloads',
+            androidDescription:
+                'Gebruik EVB Viewer op het web of download het voor Android, macOS, Windows of Linux. Open scans, voer OCR uit en sla doorzoekbare pdf’s op.',
             ogTitle: 'EVB Viewer voor documentwerk op web en desktop',
             ogDescription:
                 'Zet ruwe scans en DjVu-bestanden om in doorzoekbare en annoteerbare PDF-bestanden met offline opschoning, OCR, annotaties en export op macOS, Windows en Linux. Gratis en onder de MIT-licentie.',
@@ -37,6 +39,7 @@ export default {
         hero: {
             lede: 'EVB Viewer schoont ruwe scans en DjVu-bestanden op, herkent hun tekst en slaat doorzoekbare PDF’s met annotaties op. Het werkt offline op macOS, Windows en Linux, is gratis en heeft een MIT-licentie.',
             title: 'Ruwe scans omzetten in doorzoekbare PDF-bestanden',
+            iosWebApp: 'Gebruik op iPhone of iPad de webapp.',
             downloadFor: 'Downloaden voor {platform}',
             downloadForArch: 'Downloaden voor {platform} ({arch})',
             downloadInstaller: '{installerLabel} downloaden',
@@ -81,7 +84,14 @@ export default {
                 ariaLabel: 'EVB Viewer downloaden uit de Chrome Web Store',
             },
             packageSize: '{package} · {size}',
+            android: {
+                verify: 'De APK installeren en controleren',
+                certificate: 'Ondertekeningscertificaat (SHA-256)',
+                copy: 'Kopiëren',
+                copied: 'Gekopieerd',
+            },
             platformHint: {
+                android: 'Voor ARM64-telefoons en -tablets met Android 10 of hoger.',
                 macos: 'Voor Macs met Apple Silicon (M-serie chips).',
                 windows: 'De meeste Windows-pc’s gebruiken Intel/AMD 64-bit; kies ARM64 voor Snapdragon- of ARM-apparaten.',
                 linux: 'DEB-pakketten voor Ubuntu, Debian en afgeleide distributies.',
@@ -100,6 +110,7 @@ export default {
                 exe: 'EXE-installer',
             },
             detail: {
+                androidArm64: 'Android 10 of hoger · ARM64',
                 linuxDeb: 'Ubuntu/Debian-pakket',
                 macosArm64: 'Voor Macs met M-serie chips',
                 windowsArm64: 'Voor Snapdragon- en ARM-pc’s',
@@ -317,6 +328,9 @@ export default {
             winInstallers: 'NSIS setup EXE',
             linux: 'Linux',
             linuxArch: 'x64, arm64',
+            android: 'Android',
+            androidArch: 'arm64, Android 10+',
+            androidInstallers: 'Ondertekende APK, updates in de app',
             linuxInstallers: 'DEB',
         },
     },
@@ -392,6 +406,14 @@ export default {
             windowsLi1: 'Voer de EXE-installer uit vanuit Downloads.',
             windowsLi2: 'Als SmartScreen verschijnt, klik op {moreInfo} en daarna op {runAnyway}.',
             windowsLi3: 'Voltooi de installatie en start EVB Viewer via het Startmenu of de bureaubladsnelkoppeling.',
+            androidHeading: 'Installatie op Android',
+            androidSource: 'Download de ondertekende APK van de downloadpagina van EVB Viewer. De app is niet beschikbaar via Google Play.',
+            androidVerify:
+                'Gebruik AppVerifier of voer {command} uit en vergelijk de SHA-256-vingerafdruk van het ondertekeningscertificaat met die op de downloadpagina.',
+            androidInstall:
+                'Geef de browser toestemming om onbekende apps te installeren, open de APK en tik op Installeren. Daarna kun je de toestemming intrekken.',
+            androidUpdates: 'Je ontvangt toekomstige updates in de app.',
+            androidOcr: 'OCR-modellen worden gedownload wanneer je een taal voor het eerst gebruikt.',
             linuxHeading: 'Linux (DEB):',
             linuxLi1: 'Installeer met je pakketbeheerder of dubbelklik op de DEB in je softwarecentrum.',
             linuxLi2: 'CLI-optie: {command}.',

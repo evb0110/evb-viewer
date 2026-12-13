@@ -223,8 +223,9 @@ for (const target of ['electron', 'packages', 'scripts', 'server', 'landing']) {
 }
 addZone('app/modules/pdf-viewer/engine', 'app/modules/pdf-viewer', ['./engine', './dom']);
 addZone(['app', 'packages'], 'packages/contracts/platformApi.ts');
-// These three aggregate composition roots formerly carried inline exemptions.
-boundaryRules.at(-1).from.pathNot = '^(app/utils/platform\\.ts|app/platform/browserPlatformApi\\.ts|packages/contracts/electronApi\\.ts)$';
+// These aggregate composition roots formerly carried inline exemptions.
+boundaryRules.at(-1).from.pathNot =
+    '^(app/utils/platform\\.ts|app/platform/(?:browserPlatformApi|androidPlatformApi)\\.ts|packages/contracts/electronApi\\.ts)$';
 addZone('electron/native-tools', ['electron/pdf', 'electron/features/djvu']);
 const ocrNativeToolPaths = ['electron/features/ocr/main/paths.ts', 'electron/features/ocr/main/resolveOcrResourcesBase.ts'];
 for (const entry of readdirSync('electron/features', { withFileTypes: true })
@@ -239,8 +240,8 @@ for (const entry of ['pdf', 'djvu', 'native-tools']) {
 }
 addZone('electron/native-tools', ocrNativeToolPaths);
 
-const browserCapabilities = /^app\/platform\/browser(?:-api)?\//u;
-const browserComposition = /^app\/platform\/(?:browserPlatformApi|lazyBrowserPlatformApi)\.ts$/u;
+const browserCapabilities = /^app\/platform\/(?:browser(?:-api)?|android)\//u;
+const browserComposition = /^app\/platform\/(?:browserPlatformApi|lazyBrowserPlatformApi|androidPlatformApi)\.ts$/u;
 const browserPlatform = pathsPattern([browserCapabilities, browserComposition]);
 boundaryRules.push(
     {
@@ -269,6 +270,24 @@ boundaryRules.push(
         severity: 'error',
         from: { path: browserCapabilities.source },
         to: { path: browserComposition.source },
+    },
+    {
+        name: 'android-overlay-private',
+        severity: 'error',
+        from: { path: '^(app|packages|landing|server)/', pathNot: '^app/platform/(?:android/|androidPlatformApi\\.ts$)' },
+        to: { path: '^app/platform/android/' },
+    },
+    {
+        name: 'android-no-ui-fork',
+        severity: 'error',
+        from: { path: '^app/platform/android/' },
+        to: { path: '^app/(modules|components|pages|composables|layouts)/|\\.vue$' },
+    },
+    {
+        name: 'capacitor-only-in-android-platform',
+        severity: 'error',
+        from: { path: '^(app|packages|landing|server|electron)/', pathNot: '^app/platform/android/' },
+        to: { path: '(^|/)node_modules/@capacitor/' },
     },
 );
 

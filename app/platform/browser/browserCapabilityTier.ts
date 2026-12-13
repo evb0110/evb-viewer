@@ -1,3 +1,5 @@
+import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
+
 type TBrowserOpenFilePicker = (options?: {
     multiple?: boolean;
     excludeAcceptAllOption?: boolean;
@@ -87,7 +89,7 @@ export interface IBrowserCapabilityTier {
  * tier as policy; API calls still validate browser failures at their boundary.
  */
 export function resolveBrowserCapabilityTier(): IBrowserCapabilityTier {
-    const pickerWindow = typeof window === 'undefined' ? null : (window as IWindowWithBrowserFilePickers);
+    const pickerWindow = typeof window === 'undefined' || getExternalDocuments() ? null : (window as IWindowWithBrowserFilePickers);
     const openFilePicker =
         typeof pickerWindow?.showOpenFilePicker === 'function' ? pickerWindow.showOpenFilePicker.bind(pickerWindow) : null;
     const saveFilePicker =

@@ -1,0 +1,26 @@
+# EVB Viewer for Android
+
+The Android app packages the same workspace and verified WASM artifacts as the browser app. It loads from `https://localhost` so updates keep the same browser storage. The app supports Android API 29 and later and requires Android System WebView 124 or later. It does not require Google Play Services.
+
+## Build and test
+
+Use this repository's pinned Node/pnpm versions, JDK 21, Android SDK 36 and Build Tools 36.0.0. Set `JAVA_HOME` and `ANDROID_HOME`. From the repository root:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm exec nuxt prepare
+node scripts/build-android-web.mjs
+./android/gradlew -p android :app:verifyNoPlayServices :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
+node scripts/android/assertAndroidBundle.mjs android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+Don't run workspace Nuxt preparation or typechecking concurrently with the build in the same checkout: they can replace the generated TypeScript config while Vite reads it. Use the generated `android/app/build/outputs/apk/debug/app-debug.apk` to test locally. On Linux with KVM, CI runs `scripts/android/run-emulator-smoke.sh` with that APK and `android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk` against a dedicated API 35 AOSP emulator. The runner refuses to take over an existing emulator on its test port.
+
+Check ordinary PDF import, edits, Save a Copy, and reopening after a process restart on an installed APK. Save a Copy leaves the SAF source untouched; it is not an overwrite operation. The background engine service currently rejects processing until a complete runtime is qualified; the existing workspace engines still run in the foreground.
+
+## Release
+
+- Keep `EVB_ANDROID_RELEASE_ENABLED` unset until the pre-release device gates pass. An Actions release with `dry_run=true` and `android=true` uses disposable keys, a code-1 APK, and an isolated mirror prefix. Its version label is not accepted by the public updater; this is a packaging drill, not an installed upgrade test.
+- For installed update QA, use the [offline signed-pair harness](../scripts/android/qa/README.md) on a fresh AOSP emulator. It feeds artifacts signed by disposable keys directly to the production verifier, tests rollback and real Android installation, and checks preserved app data. This is separate from an HTTP mirror/rollout drill and from physical-device verification.
+- Production needs a dedicated `android-release` environment restricted to protected `main`, a long-lived app signing certificate and private keystore, and a distinct Ed25519 OTA key. Keep an independently recoverable encrypted backup of both private keys before publication. Audit `ANDROID_SIGNING_CERT_SHA256` in `packages/contracts/androidRelease.ts` against the real signing certificate. The public repository variables are `EVB_ANDROID_SIGNING_CERT_SHA256`, `EVB_ANDROID_TRUSTED_OTA_KEYS`, `EVB_ANDROID_OTA_KEY_ID`, and `EVB_ANDROID_MIN_SHELL_VERSION_CODE`. Put private material only in the `android-release` environment secrets named by `.github/workflows/release.yml`. With Android enabled, new releases must use the protected-main exact candidate dispatch rather than direct tag pushes.
+- Only the release workflow can promote a public package. It binds the APK and signed web bundle to the exact commit and verifies mirror blobs before exposing the release through the stable channel. Don't call a fixture or local repository build a successful release drill.

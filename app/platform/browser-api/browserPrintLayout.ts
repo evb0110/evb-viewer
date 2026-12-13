@@ -1,3 +1,4 @@
+import { getBrowserHostPrinter } from '@app/platform/browser/externalDocuments';
 import type { TPdfViewMode, TPrintOrientation } from '@contracts/shared';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { IBrowserPageOpsWorkerResultMap } from '@contracts/browserPageOpsWorker';
@@ -105,6 +106,18 @@ export type TPreparePdfForBrowserPrintRequest =
  */
 export async function prepareBrowserPdfForPrint(request: TPreparePdfForBrowserPrintRequest): Promise<TPreparedBrowserPrintPdf> {
     if (request.mode === 'original-size') {
+        // A host spooler receives the whole PDF, unlike the iframe renderer.
+        // Materialize any selected pages *before* handing it to the system.
+        if (request.pageNumbers?.length && getBrowserHostPrinter()) {
+            return prepareBrowserPdfForPrint({
+                mode: 'composed',
+                source: request.source,
+                pageNumbers: request.pageNumbers,
+                viewMode: 'single',
+                orientation: 'auto',
+                signal: request.signal,
+            });
+        }
         const prepared = await preparePdfPrintAppearances(request.source, request.signal ? { signal: request.signal } : {});
         return {
             kind: 'source',

@@ -508,6 +508,12 @@
     border: 1px solid var(--landing-border);
   }
 
+  .installer-ios {
+    margin-bottom: 0.875rem;
+    color: var(--landing-accent);
+    text-decoration: underline;
+  }
+
   .installer-platform-button {
     min-width: 0;
     min-height: 2.25rem;
@@ -632,6 +638,21 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .installer-item-android {
+    height: auto;
+    min-height: var(--installer-row-height);
+  }
+
+  .installer-item-android .installer-item-header {
+    flex-wrap: wrap;
+    row-gap: 0.25rem;
+  }
+
+  .installer-item-android .installer-item-variant,
+  .installer-item-android .installer-item-detail {
+    white-space: normal;
   }
 
   .installer-badge {
@@ -1112,6 +1133,11 @@
 
     .installer-platforms {
       max-width: none;
+    }
+
+    .installer-platforms:has(:nth-child(5)) {
+      grid-auto-flow: row;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
     }
 
     /* Narrow phones have roughly 20rem of card to split between the download

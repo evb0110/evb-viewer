@@ -8,13 +8,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 interface IBuildBrowserExtensionModule {
     assertNoUsageAnalyticsArtifacts: (root: string) => void;
     assertPackagedWasmAbi: (root: string, members: ReadonlyArray<{ key: string; sourcePath: string; sha256: string }>) => void;
-    assertStoreReadableScripts: (root: string) => void;
     copyWorkspaceOutput: (sourceRoot: string, targetRoot: string, wasmKeys?: ReadonlySet<string>) => void;
 }
 
-const { assertNoUsageAnalyticsArtifacts, assertPackagedWasmAbi, assertStoreReadableScripts, copyWorkspaceOutput } = (await import(
-    pathToFileURL(resolve(process.cwd(), 'scripts/build-browser-extension.mjs')).href
+const { assertNoUsageAnalyticsArtifacts, assertPackagedWasmAbi, copyWorkspaceOutput } = (await import(
+    pathToFileURL(resolve(process.cwd(), 'scripts/lib/clientShellBundle.mjs')).href
 )) as IBuildBrowserExtensionModule;
+const { assertStoreReadableScripts }: { assertStoreReadableScripts: (root: string) => void } = await import(
+    pathToFileURL(resolve(process.cwd(), 'scripts/build-browser-extension.mjs')).href
+);
 
 const currentId = 'a'.repeat(64);
 const retainedId = 'b'.repeat(64);

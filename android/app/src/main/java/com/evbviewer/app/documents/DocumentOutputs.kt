@@ -1,0 +1,165 @@
+package com.evbviewer.app.documents
+
+import android.content.ClipData
+import android.content.Intent
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.print.PrintManager
+import android.webkit.WebView
+import androidx.activity.ComponentActivity
+import androidx.core.content.FileProvider
+import androidx.webkit.WebMessageCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import com.getcapacitor.JSObject
+import com.getcapacitor.PluginCall
+import java.io.File
+import java.io.OutputStream
+import java.util.UUID
+import java.util.concurrent.ExecutorService
+
+internal data class OutputSpec(val name: String, val mime: String, val purpose: String, val size: Long) {
+    companion object {
+        fun from(call: PluginCall): OutputSpec {
+            val purpose = requireNotNull(call.getString("purpose"))
+            require(purpose in setOf("print", "share", "save"))
+            val mime = requireNotNull(call.getString("mime"))
+            require(mime.length in 1..256 && mime.contains('/'))
+            val size = call.data.getLong("size")
+            require(size >= 0)
+            return OutputSpec(safeName(requireNotNull(call.getString("name"))), mime, purpose, size)
+        }
+    }
+}
+
+internal class DocumentOutputs(
+    private val activity: ComponentActivity,
+    private val webView: WebView,
+    private val worker: ExecutorService,
+) {
+    private class Transfer(
+        val spec: OutputSpec,
+        val uri: Uri?,
+        val file: File?,
+        val output: OutputStream,
+    ) {
+        val writer = DocumentWriter(output, spec.size)
+        fun abort() {
+            runCatching { output.close() }
+            file?.delete()
+        }
+    }
+
+    private val transfers = mutableMapOf<String, Transfer>()
+    private val supported = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
+        WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
+
+    init {
+        worker.execute {
+            for (root in listOf("document-shares", "document-print")) {
+                File(activity.cacheDir, root).listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86400000L }
+                    ?.forEach { it.deleteRecursively() }
+            }
+        }
+        if (supported) {
+            WebViewCompat.addWebMessageListener(webView, "EvbDocumentOutput", setOf("https://localhost")) { _, message, _, main, reply ->
+                if (!main || message.type != WebMessageCompat.TYPE_ARRAY_BUFFER) return@addWebMessageListener
+                val frame = message.arrayBuffer ?: return@addWebMessageListener
+                val separator = frame.indexOf(10.toByte())
+                if (separator !in 1..64) return@addWebMessageListener
+                val key = String(frame, 0, separator, Charsets.US_ASCII)
+                val id = key.substringBefore(':')
+                worker.execute {
+                    val result = try {
+                        val transfer = requireNotNull(transfers[id])
+                        transfer.writer.append(key.substringAfter(':').toInt(), frame, separator + 1)
+                        key
+                    } catch (_: Exception) {
+                        transfers.remove(id)?.abort()
+                        "error:$key"
+                    }
+                    webView.post { reply.postMessage(result) }
+                }
+            }
+        }
+    }
+
+    fun begin(call: PluginCall, spec: OutputSpec, uri: Uri?) {
+        worker.execute {
+            try {
+                check(supported && transfers.size < 4)
+                val id = UUID.randomUUID().toString()
+                val file = if (uri == null) {
+                    val dir = if (spec.purpose == "share") "document-shares" else "document-print"
+                    File(activity.cacheDir, "$dir/$id").also { check(it.mkdirs()) }.resolve(spec.name)
+                } else null
+                val output = if (uri == null) requireNotNull(file).outputStream() else {
+                    // CREATE_DOCUMENT only. Never request "w", "wt" or "rwt": providers can
+                    // truncate on open. Decline a non-empty or unverifiable destination.
+                    val fd = requireNotNull(activity.contentResolver.openFileDescriptor(uri, "rw"))
+                    if (fd.statSize != 0L) {
+                        fd.close()
+                        error("Expected a new empty document")
+                    }
+                    ParcelFileDescriptor.AutoCloseOutputStream(fd)
+                }
+                transfers[id] = Transfer(spec, uri, file, output)
+                call.resolve(JSObject().apply { put("id", id) })
+            } catch (_: Exception) {
+                call.reject("Choose a new, empty destination that supports verified copies")
+            }
+        }
+    }
+
+    fun finish(call: PluginCall) {
+        worker.execute {
+            val transfer = transfers.remove(call.getString("id").orEmpty())
+            if (call.getBoolean("abort") == true) {
+                transfer?.abort()
+                call.resolve(JSObject().apply { put("ok", true) })
+                return@execute
+            }
+            try {
+                requireNotNull(transfer)
+                transfer.output.close()
+                val input = transfer.uri?.let { activity.contentResolver.openInputStream(it) } ?: transfer.file?.inputStream()
+                requireNotNull(input).use(transfer.writer::verify)
+                activity.runOnUiThread {
+                    try {
+                        transfer.file?.let { present(it, transfer.spec) }
+                        call.resolve(JSObject().apply { put("ok", true) })
+                    } catch (_: Exception) {
+                        transfer.abort()
+                        call.reject("Cannot present the document")
+                    }
+                }
+            } catch (_: Exception) {
+                transfer?.abort()
+                call.reject("Document verification failed; the exported copy may be incomplete")
+            }
+        }
+    }
+
+    private fun present(file: File, spec: OutputSpec) {
+        if (spec.purpose == "print") {
+            activity.getSystemService(PrintManager::class.java).print(spec.name, PdfPrintAdapter(file), null)
+        } else {
+            val uri = FileProvider.getUriForFile(activity, activity.packageName + ".documents", file)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = spec.mime
+                clipData = ClipData.newUri(activity.contentResolver, spec.name, uri)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            activity.startActivity(Intent.createChooser(send, null))
+        }
+    }
+
+    fun close() {
+        if (supported) WebViewCompat.removeWebMessageListener(webView, "EvbDocumentOutput")
+        worker.execute {
+            transfers.values.forEach { it.abort() }
+            transfers.clear()
+        }
+    }
+}

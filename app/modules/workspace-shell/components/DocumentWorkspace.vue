@@ -191,6 +191,7 @@
 </template>
 
 <script setup lang="ts">
+import { useBackDismissal } from '@app/modules/workspace-shell/composables/androidBackStack';
 import '@app/assets/css/pdf-comment-markers.scss';
 import '@app/assets/css/pdf-comment-ui.scss';
 import '@app/assets/css/pdf-search-highlights.scss';
@@ -429,6 +430,24 @@ const compactMode = useCompactModeState({
         showSidebar.value = false;
     },
 });
+useBackDismissal(
+    () => isActive && compactMode.activeMode.value !== 'idle' && compactMode.activeMode.value !== 'search',
+    () => runToolbarAction(compactMode.exitCurrentMode),
+);
+useBackDismissal(() => isActive && context.isCompactSearchOpen.value, closeCompactSearch);
+useBackDismissal(() => isActive && (zoomDropdownOpen.value || pageDropdownOpen.value || ocrPopupOpen.value), closeAllDropdowns);
+useBackDismissal(
+    () => isActive && compactToolsOpen.value,
+    () => {
+        compactToolsOpen.value = false;
+    },
+);
+useBackDismissal(
+    () => isActive && compactStyleOpen.value,
+    () => {
+        compactStyleOpen.value = false;
+    },
+);
 watch(
     () => isActive,
     (active) => {

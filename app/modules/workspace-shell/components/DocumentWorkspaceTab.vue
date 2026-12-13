@@ -51,6 +51,7 @@
                 :start-section="startSection"
                 :settings-presentation="settingsPresentation"
                 can-combine-files
+                :open-camera-result="openCameraResult"
                 :open-combine-result="(result) => withWorkspace((workspace) => workspace.handleOpenFileWithResult(result))"
                 @update:start-section="emit('update:start-section', $event)"
                 @save-settings-presentation="emit('save-settings-presentation', $event)"
@@ -316,6 +317,18 @@ function withWorkspace(run: (workspace: IWorkspaceExpose) => Promise<boolean>) {
     return workspace
         ? run(workspace)
         : (documentView.value?.whenMounted() ?? Promise.resolve(null)).then((mounted) => (mounted ? run(mounted) : false));
+}
+
+// Cleanup previews rasterize a working PDF, not loose image files. Open the
+// generated copy first so crop and deskew operate on the same full-res pages.
+function openCameraResult(result: TOpenFileResult) {
+    return withWorkspace(async (workspace) => {
+        const opened = await workspace.handleOpenFileWithResult(result);
+        if (opened) {
+            workspace.handleOpenScanCleanup();
+        }
+        return opened;
+    });
 }
 
 // The page's shape is asked for when a Recent row is pressed; main answers a

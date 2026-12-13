@@ -12,6 +12,7 @@ import { createRevisionTokenCodec, OpenDocument, type TOpenMutationResult } from
 import type { IStoreFile } from '@document-store/storePort';
 import { BROWSER_DOCUMENT_CHUNK_SIZE, BROWSER_MAX_FULL_READ_BYTES } from '@app/platform/browser/browserDocumentConstants';
 import { browserDocumentRefId, createBrowserDocumentRef, getBrowserDocumentFileName } from '@app/platform/browser/browserDocumentRefs';
+import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
 import { canceledWrite, pushRevisionStream, streamWriter } from '@app/platform/browser/browserRevisionStream';
 import { BROWSER_DOCUMENT_FULL_READ_TOO_LARGE, BrowserDocumentReadError } from '@app/platform/browser/browserDocumentReadError';
 import { emitBrowserDocumentPersistenceWarning } from '@app/platform/browser/browserDocumentPersistenceWarnings';
@@ -160,7 +161,9 @@ export class BrowserDocumentStore {
     public onDirectoryEdited: (id: string) => Promise<boolean | undefined> = async () => false;
     private readonly createStoreWorker: (() => Worker) | undefined;
 
-    public constructor(createStoreWorker?: () => Worker) {
+    private readonly publication: IDocumentStore['publication'] | undefined;
+    public constructor(createStoreWorker?: () => Worker, publication?: IDocumentStore['publication']) {
+        this.publication = publication;
         this.createStoreWorker = createStoreWorker;
     }
 
@@ -168,7 +171,12 @@ export class BrowserDocumentStore {
         const opened = await openBrowserStorePort(this.createStoreWorker, onFault);
         return {
             opened,
-            durable: opened.durable ? ({ port: opened.port, publication: browserPublication } satisfies IDocumentStore) : null,
+            durable: opened.durable
+                ? ({
+                      port: opened.port,
+                      publication: this.publication ?? getExternalDocuments()?.publication ?? browserPublication,
+                  } satisfies IDocumentStore)
+                : null,
         };
     }
 
@@ -179,7 +187,10 @@ export class BrowserDocumentStore {
             const { opened, durable: d } = await this.openDurableStore(() => durable && void this.reopenDurableStore(durable));
             durable = d;
             this.hadDurable ||= durable !== null;
-            this.memoryStore ??= { port: opened.durable ? createMemoryStorePort() : opened.port, publication: browserPublication };
+            this.memoryStore ??= {
+                port: opened.durable ? createMemoryStorePort() : opened.port,
+                publication: this.publication ?? getExternalDocuments()?.publication ?? browserPublication,
+            };
             return { durable, memory: this.memoryStore };
         })());
         const res = await loading;
@@ -472,9 +483,12 @@ export class BrowserDocumentStore {
                         release();
                         throw error;
                     }
-                    // No room: copy into memory.
                     await store.port.remove(`documents/${id}`).catch(() => undefined);
                     release();
+                    if (getExternalDocuments()?.requireDurableStorage) {
+                        throw error;
+                    }
+                    // Ordinary browser sessions can still opt into a memory copy.
                     entry = await this.createEntry(workingRef, { source: await this.readableBlob(source.ref), imported: true }, meta);
                 }
                 entry.file = source.doc.state().current ? null : source.file;
@@ -1078,7 +1092,8 @@ export class BrowserDocumentStore {
         { memoryFallback = true }: { memoryFallback?: boolean } = {},
     ) {
         const { durable, memory } = await this.stores();
-        if (!durable && !memoryFallback) {
+        const mayUseMemory = memoryFallback && !getExternalDocuments()?.requireDurableStorage;
+        if (!durable && !mayUseMemory) {
             throw new DOMException('Durable browser storage is unavailable', 'QuotaExceededError');
         }
         const id = browserDocumentRefId(ref);
@@ -1093,7 +1108,7 @@ export class BrowserDocumentStore {
             try {
                 doc = await createDocument(store, documentInit);
             } catch (error) {
-                if (!durable || !memoryFallback || !isErrorName(error, 'QuotaExceededError')) {
+                if (!durable || !mayUseMemory || !isErrorName(error, 'QuotaExceededError')) {
                     throw error;
                 }
                 await cleanNew();

@@ -1,6 +1,9 @@
 import type { preparePdfPrintAppearances } from '@app/platform/browser-api/browserPageOpsCore';
 import type { prepareBrowserPdfForPrint } from '@app/platform/browser-api/browserPrintLayout';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+export { isSupportedBrowserOpenFileName } from '@app/platform/browser-api/browserFileName';
+export { storeHostLaunch } from '@app/platform/browser-api/storeHostLaunch';
+export { getBrowserHostPrinter } from '@app/platform/browser/externalDocuments';
 export { isBrowserFullReadTooLargeError } from '@app/platform/browser/browserDocumentReadError';
 export { isBrowserQpdfEngineUnavailableError } from '@app/utils/browserOpenErrors';
 export { isBrowserWorkerResetError } from '@app/platform/browser-api/browserWorkerClientLifecycle';
