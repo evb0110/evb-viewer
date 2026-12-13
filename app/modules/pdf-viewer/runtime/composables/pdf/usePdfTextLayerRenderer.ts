@@ -34,7 +34,7 @@ import {
     registerTextLayerTextMapping,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 import { BrowserLogger } from '@app/utils/browserLogger';
-import { PDF_SELECTABLE_TEXT_OPTIONS, UnsupportedPdfPageTextError } from '@pdf-core/pdfPageText';
+import { PDF_SELECTABLE_TEXT_OPTIONS, UnsupportedPdfPageTextError, type IPdfPageTextOptions } from '@pdf-core/pdfPageText';
 import { measureDevPerf } from '@app/modules/pdf-viewer/engine/devPerf';
 import { logPdfNav } from '@app/modules/pdf-viewer/runtime/logPdfNav';
 import { guardAsync } from '@app/utils/asyncGuard';
@@ -49,7 +49,7 @@ const HIGHLIGHT_REFRESH_MAX_PAGES_PER_SLICE = 4;
 const PDF_TEXT_LAYER_OPTIONS = {
     ...PDF_SELECTABLE_TEXT_OPTIONS,
     includeCharMetrics: true,
-} as const;
+} as const satisfies IPdfPageTextOptions;
 /** What a text-layer element holds; `textLayer` is set once its spans are complete. */
 interface IRenderedTextLayer {
     textLayer: IPdfTextLayer | null;
@@ -1111,76 +1111,84 @@ export const usePdfTextLayerRenderer = (deps: {
             container: textLayerDiv,
             viewport,
         });
+        let textLayerPublished = false;
         const abortTextLayer = () => {
             textLayer.cancel();
         };
         signal?.addEventListener('abort', abortTextLayer, { once: true });
         try {
-            await textLayer.render();
-        } finally {
-            signal?.removeEventListener('abort', abortTextLayer);
-        }
-        throwIfAborted(signal);
-        if (!isTextLayerRecordCurrent(record, textLayerDiv, wasConnected)) {
-            throw createAbortError();
-        }
+            try {
+                await textLayer.render();
+            } finally {
+                signal?.removeEventListener('abort', abortTextLayer);
+            }
+            throwIfAborted(signal);
+            if (!isTextLayerRecordCurrent(record, textLayerDiv, wasConnected)) {
+                throw createAbortError();
+            }
 
-        const deferStructTree =
-            typeof pdfPage.getStructTree === 'function' && scrollActivity.isMotionActive(resolveViewportContainer(textLayerDiv));
-        const structTreeResult = deferStructTree ? null : await loadStructTreeDom(record, signal);
+            const deferStructTree =
+                typeof pdfPage.getStructTree === 'function' && scrollActivity.isMotionActive(resolveViewportContainer(textLayerDiv));
+            const structTreeResult = deferStructTree ? null : await loadStructTreeDom(record, signal);
 
-        // A render that waited on optional structure past a cleanup, reuse, or
-        // a newer render of this element publishes nothing.
-        if (!isTextLayerRecordCurrent(record, textLayerDiv, wasConnected)) {
-            throw createAbortError();
-        }
-        throwIfAborted(signal);
-        if (structTreeResult) {
-            attachStructTreeDom(record, textLayerDiv, structTreeResult.structTreeLayer, structTreeResult.structTreeDom);
-        }
-
-        const heldTextLayerPublication = isAutomationSession()
-            ? (Reflect.get(window, '__heldTextLayerPublication') as Promise<unknown> | undefined)
-            : undefined;
-        if (heldTextLayerPublication) {
-            document.body.dataset.textLayerPublication = 'held';
-            await new Promise<void>((resolveHold, rejectHold) => {
-                if (signal?.aborted) {
-                    rejectHold(createAbortError());
-                    return;
-                }
-                const onAbort = () => {
-                    rejectHold(createAbortError());
-                };
-                signal?.addEventListener('abort', onAbort, { once: true });
-                void heldTextLayerPublication.then(
-                    () => {
-                        signal?.removeEventListener('abort', onAbort);
-                        resolveHold();
-                    },
-                    (error) => {
-                        signal?.removeEventListener('abort', onAbort);
-                        rejectHold(error);
-                    },
-                );
-            });
+            // A render that waited on optional structure past a cleanup, reuse, or
+            // a newer render of this element publishes nothing.
             if (!isTextLayerRecordCurrent(record, textLayerDiv, wasConnected)) {
                 throw createAbortError();
             }
             throwIfAborted(signal);
-        }
-        registerTextLayerTextMapping(textLayerDiv, {
-            textDivs: textLayer.textDivs,
-            textContentItemsStr: textLayer.textContentItemsStr,
-        });
-        record.textLayer = textLayer;
-        setupTextLayer(textLayerDiv);
-        if (heldTextLayerPublication) {
-            document.body.dataset.textLayerPublication = 'published';
-        }
+            if (structTreeResult) {
+                attachStructTreeDom(record, textLayerDiv, structTreeResult.structTreeLayer, structTreeResult.structTreeDom);
+            }
 
-        if (deferStructTree) {
-            scheduleDeferredStructTreeHydration(record, textLayerDiv);
+            const heldTextLayerPublication = isAutomationSession()
+                ? (Reflect.get(window, '__heldTextLayerPublication') as Promise<unknown> | undefined)
+                : undefined;
+            if (heldTextLayerPublication) {
+                document.body.dataset.textLayerPublication = 'held';
+                await new Promise<void>((resolveHold, rejectHold) => {
+                    if (signal?.aborted) {
+                        rejectHold(createAbortError());
+                        return;
+                    }
+                    const onAbort = () => {
+                        rejectHold(createAbortError());
+                    };
+                    signal?.addEventListener('abort', onAbort, { once: true });
+                    void heldTextLayerPublication.then(
+                        () => {
+                            signal?.removeEventListener('abort', onAbort);
+                            resolveHold();
+                        },
+                        (error) => {
+                            signal?.removeEventListener('abort', onAbort);
+                            rejectHold(error);
+                        },
+                    );
+                });
+                if (!isTextLayerRecordCurrent(record, textLayerDiv, wasConnected)) {
+                    throw createAbortError();
+                }
+                throwIfAborted(signal);
+            }
+            registerTextLayerTextMapping(textLayerDiv, {
+                textDivs: textLayer.textDivs,
+                textContentItemsStr: textLayer.textContentItemsStr,
+            });
+            record.textLayer = textLayer;
+            textLayerPublished = true;
+            setupTextLayer(textLayerDiv);
+            if (heldTextLayerPublication) {
+                document.body.dataset.textLayerPublication = 'published';
+            }
+
+            if (deferStructTree) {
+                scheduleDeferredStructTreeHydration(record, textLayerDiv);
+            }
+        } finally {
+            if (!textLayerPublished) {
+                textLayer.cancel();
+            }
         }
     }
 
@@ -1251,6 +1259,8 @@ export const usePdfTextLayerRenderer = (deps: {
         }
         rendered?.structTreeDom?.remove();
         if (rendered) {
+            rendered.textLayer?.cancel();
+            rendered.textLayer = null;
             rendered.structTreeLayer = null;
         }
         renderedTextLayers.delete(textLayerDiv);

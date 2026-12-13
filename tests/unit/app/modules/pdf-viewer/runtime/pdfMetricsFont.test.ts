@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     buildMetricsTrueTypeFont,
+    ensurePdfMetricsFont,
     measureMetricsFontTextWidth,
     resolveMetricsFontBaselineRatio,
 } from '@app/modules/pdf-viewer/runtime/rendering/pdfMetricsFont';
@@ -86,6 +87,7 @@ describe('pdfMetricsFont', () => {
                 ['A'.codePointAt(0)!, 600],
                 ['B'.codePointAt(0)!, 500],
             ]),
+            release: () => {},
         };
         // "A B" at 10px with +1px word-spacing delta -> (600 + 250 + 500)/1000 * 10 + 1 = 14.5
         expect(measureMetricsFontTextWidth(font, 'A B', 10, 1)).toBeCloseTo(14.5, 6);
@@ -194,5 +196,168 @@ describe('pdfMetricsFont', () => {
         expect(mathSpaceSpan!.style.getPropertyValue('--scale-x')).toBe('0.8');
         // Gutter space: untouched
         expect(gutterSpaceSpan!.style.getPropertyValue('--scale-x')).toBe('');
+        layer.cancel();
+    });
+
+    it('falls back to cmap format 12 when separated BMP segments exceed the 16-bit format-4 length limit', () => {
+        const charWidths: Record<string, number> = {};
+        for (let i = 0; i < 8192; i += 1) {
+            charWidths[String.fromCodePoint(0x0100 + 2 * i)] = 500;
+        }
+        const built = buildMetricsTrueTypeFont({
+            familyName: 'evb-pdf-m-large-bmp',
+            ascent: 0.75,
+            descent: -0.25,
+            charWidths,
+        });
+        expect(built).not.toBeNull();
+        const { bytes } = built!;
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        expect(computeSfntChecksum(bytes)).toBe(0xb1b0afba);
+
+        const numTables = view.getUint16(4, false);
+        let cmapOffset = 0;
+        for (let i = 0; i < numTables; i += 1) {
+            const off = 12 + i * 16;
+            const tag = String.fromCharCode(bytes[off]!, bytes[off + 1]!, bytes[off + 2]!, bytes[off + 3]!);
+            if (tag === 'cmap') {
+                cmapOffset = view.getUint32(off + 8, false);
+                break;
+            }
+        }
+        // Only Format 12 (Platform 3, Encoding 10) should be written; Format 4 is omitted.
+        expect(view.getUint16(cmapOffset + 2, false)).toBe(1);
+        expect(view.getUint16(cmapOffset + 4, false)).toBe(3);
+        expect(view.getUint16(cmapOffset + 6, false)).toBe(10);
+        const subtableOffset = cmapOffset + view.getUint32(cmapOffset + 8, false);
+        expect(view.getUint16(subtableOffset, false)).toBe(12);
+    });
+
+    it('keeps active metrics FontFaces registered past the 128-entry cache cap until released', async () => {
+        const registeredFaces = new Set<unknown>();
+        class FakeFontFace {
+            readonly family: string;
+            constructor(family: string, _source: BufferSource) {
+                this.family = family;
+            }
+            load() {
+                return Promise.resolve(this);
+            }
+        }
+        vi.stubGlobal('FontFace', FakeFontFace);
+        Object.defineProperty(document, 'fonts', {
+            configurable: true,
+            value: {
+                add(face: unknown) {
+                    registeredFaces.add(face);
+                },
+                delete(face: unknown) {
+                    return registeredFaces.delete(face);
+                },
+            },
+        });
+
+        // Hold an active lease on the first font, then load 135 distinct idle signatures.
+        const active = await ensurePdfMetricsFont(document, {
+            ascent: 0.75,
+            descent: -0.25,
+            charWidths: { A: 601 },
+        });
+        expect(active).not.toBeNull();
+        const firstFace = Array.from(registeredFaces).find((face) => (face as { family: string }).family === active!.familyName);
+        expect(firstFace).toBeDefined();
+
+        for (let i = 0; i < 135; i += 1) {
+            const loaded = await ensurePdfMetricsFont(document, {
+                ascent: 0.75,
+                descent: -0.25,
+                charWidths: { B: 400 + i },
+            });
+            expect(loaded).not.toBeNull();
+            loaded!.release();
+        }
+        // The actively leased face must still be registered in document.fonts.
+        expect(registeredFaces.has(firstFace)).toBe(true);
+        // Idle entries beyond the 128 cache limit were evicted.
+        expect(registeredFaces.size).toBeLessThanOrEqual(129);
+
+        // Once released, further pressure can evict it cleanly.
+        active!.release();
+        for (let i = 0; i < 135; i += 1) {
+            const loaded = await ensurePdfMetricsFont(document, {
+                ascent: 0.75,
+                descent: -0.25,
+                charWidths: { C: 400 + i },
+            });
+            loaded?.release();
+        }
+        expect(registeredFaces.has(firstFace)).toBe(false);
+    });
+
+    it('converts spaceWidth into the unscaled font domain under horizontal scaling (Tz)', async () => {
+        class FakeFontFace {
+            readonly family: string;
+            constructor(family: string, _source: BufferSource) {
+                this.family = family;
+            }
+            load() {
+                return Promise.resolve(this);
+            }
+        }
+        vi.stubGlobal('FontFace', FakeFontFace);
+        Object.defineProperty(document, 'fonts', {
+            configurable: true,
+            value: {
+                add() {},
+                delete() {
+                    return true;
+                },
+            },
+        });
+
+        const container = document.createElement('div');
+        container.className = 'text-layer textLayer';
+        document.body.append(container);
+
+        // 10pt glyphs (advance 600), 200 Tz (transform [20, 0, 0, 10, ...]),
+        // 250/1000 space => 5pt scaled spaces => total width = 3*(6*2) + 2*5 = 46pt.
+        const textContent: IPdfTextContent = {
+            lang: 'en',
+            styles: {
+                f_tz: {
+                    fontFamily: 'serif',
+                    ascent: 0.75,
+                    descent: -0.25,
+                    vertical: false,
+                    charWidths: { ' ': 250, A: 600, B: 600, C: 600 },
+                },
+            },
+            items: [
+                {
+                    str: 'A B C',
+                    dir: 'ltr',
+                    transform: [20, 0, 0, 10, 72, 700],
+                    width: 46,
+                    height: 10,
+                    fontName: 'f_tz',
+                    hasEOL: false,
+                    spaceWidth: 5,
+                },
+            ],
+        };
+
+        const layer = createPdfTextLayer({
+            textContentSource: textContent,
+            container,
+            viewport: createPdfPageViewport({ viewBox: [0, 0, 600, 800], scale: 1, rotation: 0 }),
+        });
+        await layer.render();
+
+        const [span] = layer.textDivs;
+        // spaceWidth/txScaleX = 5/2 = 2.5 matches font spaceAdvance 2.5 -> no extra word-spacing.
+        expect(span!.style.getPropertyValue('--word-spacing')).toBe('');
+        // Total unscaled advance = 6+2.5+6+2.5+6 = 23 -> scaleX = 46/23 = 2.
+        expect(Number(span!.style.getPropertyValue('--scale-x'))).toBeCloseTo(2, 4);
+        layer.cancel();
     });
 });

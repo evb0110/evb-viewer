@@ -6534,3 +6534,112 @@ fn include_char_metrics_emits_space_width_and_splits_nonuniform_justified_spaces
         "One two three\nA B C"
     );
 }
+
+#[test]
+fn type1_builtin_encoding_handles_unmatched_rparen_and_notdef_override() {
+    use serde_json::json;
+
+    // 1. Unmatched `)` before `/Encoding` must not stall the tokenizer, and a later
+    //    `dup 65 /.notdef put` must clear the earlier `dup 65 /A put` assignment.
+    let mut doc = Document::with_version("1.7");
+    let header = b"%!PS-AdobeFont-1.0: MalformedParenTest\n\
+11 dict begin\n\
+) ) /FontType 1 def\n\
+/Encoding 256 array\n\
+dup 65 /A put\n\
+dup 66 /B put\n\
+dup 65 /.notdef put\n\
+readonly def\n\
+currentdict end\n\
+currentfile eexec\n\
+\x80\x90";
+    let ff = doc.add_object(Stream::new(
+        dictionary! { "Length1" => header.len() as i64 },
+        header.to_vec(),
+    ));
+    let fd = doc.add_object(dictionary! {
+        "Type" => "FontDescriptor",
+        "FontName" => "ABCDEF+CustomT1",
+        "Flags" => 4,
+        "FontFile" => ff,
+    });
+    let f1 = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "ABCDEF+CustomT1",
+        "FirstChar" => 65,
+        "LastChar" => 66,
+        "Widths" => vec![600.into(), 600.into()],
+        "FontDescriptor" => fd,
+    });
+    let res = dictionary! { "Font" => dictionary! { "F1" => f1 } };
+    let (bytes, _) = build_text_page(&mut doc, res, b"BT /F1 10 Tf 72 700 Td <4142> Tj ET", &[]);
+    let resp = op54_text(&bytes, json!({ "omitUnmappedText": true }));
+    assert_eq!(resp["kind"], "text");
+    // Code 65 was overridden to `.notdef`, so only `B` (code 66) decodes and hasUnmappedText is set.
+    assert_eq!(joined_text(&resp["content"]), "B");
+    assert_eq!(resp["content"]["hasUnmappedText"], true);
+}
+
+#[test]
+fn char_widths_omits_conflicting_advances_and_scales_whitespace_under_ctm() {
+    use serde_json::json;
+
+    // Font maps codes 1 and 2 both to 'A' via /ToUnicode, with conflicting widths (500 vs 1000),
+    // and code 3 to 'B' (600).
+    let mut doc = Document::with_version("1.7");
+    let to_unicode = doc.add_object(Stream::new(
+        dictionary! {},
+        b"/CIDInit /ProcSet findresource begin\n\
+12 dict begin begincmap\n\
+1 begincodespacerange <01> <03> endcodespacerange\n\
+3 beginbfchar\n\
+<01> <0041>\n\
+<02> <0041>\n\
+<03> <0042>\n\
+endbfchar\n\
+endcmap CMapName currentdict /CMap defineresource pop end end"
+            .to_vec(),
+    ));
+    let f1 = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "ConflictWidthFont",
+        "FirstChar" => 1,
+        "LastChar" => 3,
+        "Widths" => vec![500.into(), 1000.into(), 600.into()],
+        "ToUnicode" => to_unicode,
+    });
+    let fh = add_helv_winansi(&mut doc);
+    let res = dictionary! { "Font" => dictionary! { "F1" => f1, "F2" => fh } };
+    // First line: conflicting A widths (500 and 1000) + B (600).
+    // Second line: under `2 0 0 2 0 0 cm`, non-uniform TJ spaces (-200 then -500) at 10 Tf:
+    // the split standalone space (-500 => 5pt in text space => 10pt in page space) must have width ~10.
+    let stream = b"BT /F1 10 Tf 72 700 Td <010203> Tj ET\n\
+q 2 0 0 2 0 0 cm BT /F2 10 Tf 36 320 Td [(A)-200(B)-500(C)] TJ ET Q";
+    let (bytes, _) = build_text_page(&mut doc, res, stream, &[]);
+
+    let resp = op54_text(&bytes, json!({ "includeCharMetrics": true }));
+    assert_eq!(resp["kind"], "text");
+    let styles = resp["content"]["styles"].as_object().unwrap();
+    let conflict_style = styles
+        .values()
+        .find(|s| s["charWidths"].get("B").is_some())
+        .expect("conflict font style should emit non-conflicting B width");
+    assert_eq!(conflict_style["charWidths"]["B"], 600);
+    assert!(
+        conflict_style["charWidths"].get("A").is_none(),
+        "conflicting 'A' advances must be omitted from charWidths: {conflict_style:?}"
+    );
+
+    let items = resp["content"]["items"].as_array().unwrap();
+    let split_space = items
+        .iter()
+        .find(|i| i["str"] == " ")
+        .expect("non-uniform space under 2x CTM should emit a standalone space item");
+    assert_approx(
+        split_space["width"].as_f64().unwrap(),
+        10.0,
+        "standalone space width in page units under 2x CTM",
+    );
+}

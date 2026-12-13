@@ -168,8 +168,8 @@ fn next_ps_token<'a>(data: &'a [u8], pos: &mut usize) -> Option<PsToken<'a>> {
                 *pos += 1;
                 return Some(PsToken::RBracket);
             }
-            b'{' | b'}' | b'<' | b'>' => {
-                // Skip brace/angle delimiters (we only need tokens around /Encoding).
+            b')' | b'{' | b'}' | b'<' | b'>' => {
+                // Skip unmatched/brace/angle delimiters (we only need tokens around /Encoding).
                 *pos += 1;
             }
             b'/' => {
@@ -184,6 +184,11 @@ fn next_ps_token<'a>(data: &'a [u8], pos: &mut usize) -> Option<PsToken<'a>> {
                 let start = *pos;
                 while *pos < len && !is_ps_delimiter(data[*pos]) {
                     *pos += 1;
+                }
+                if *pos == start {
+                    // Defensive progress guard so unexpected delimiters never loop.
+                    *pos += 1;
+                    continue;
                 }
                 return Some(PsToken::Word(&data[start..*pos]));
             }
@@ -262,9 +267,12 @@ pub(super) fn parse_type1_builtin_encoding(
                             if matches!(
                                 next_ps_token(header, &mut pos),
                                 Some(PsToken::Word(b"put"))
-                            ) && glyph_name != b".notdef"
-                            {
-                                map.insert(code, glyph_name.to_vec());
+                            ) {
+                                if glyph_name == b".notdef" {
+                                    map.remove(&code);
+                                } else {
+                                    map.insert(code, glyph_name.to_vec());
+                                }
                             }
                         }
                         _ => {}

@@ -17,6 +17,16 @@ export interface ILoadedPdfMetricsFont {
     readonly descender: number;
     readonly spaceAdvance: number;
     readonly charWidths: ReadonlyMap<number, number>;
+    /** Releases this text-layer lease so the FontFace may be evicted once unused. */
+    readonly release: () => void;
+}
+
+interface ILoadedPdfMetricsFontData {
+    readonly familyName: string;
+    readonly ascender: number;
+    readonly descender: number;
+    readonly spaceAdvance: number;
+    readonly charWidths: ReadonlyMap<number, number>;
 }
 
 const UNITS_PER_EM = 1000;
@@ -31,11 +41,12 @@ const MIN_VERTICAL_SPAN = 200;
 const MAX_CACHED_FONTS = 128;
 
 interface ICachedFontEntry {
-    readonly loaded: Promise<ILoadedPdfMetricsFont | null>;
+    readonly loaded: Promise<ILoadedPdfMetricsFontData | null>;
     face: FontFace | null;
+    activeRefs: number;
 }
 
-const fontCache = new Map<string, ICachedFontEntry>();
+const registriesByDocument = new WeakMap<Document, Map<string, ICachedFontEntry>>();
 let nextFontId = 1;
 
 function clampInt(value: number, min: number, max: number): number {
@@ -149,7 +160,7 @@ function buildNotdefGlyf(): Uint8Array {
     return buf;
 }
 
-function buildCmapFormat4(bmpEntries: ReadonlyArray<{ codePoint: number; gid: number }>): Uint8Array {
+function buildCmapFormat4(bmpEntries: ReadonlyArray<{ codePoint: number; gid: number }>): Uint8Array | null {
     interface ISegment {
         startCode: number;
         endCode: number;
@@ -175,6 +186,11 @@ function buildCmapFormat4(bmpEntries: ReadonlyArray<{ codePoint: number; gid: nu
     segments.push({ startCode: 0xffff, endCode: 0xffff, idDelta: 1 });
 
     const segCount = segments.length;
+    const length = 16 + segCount * 8;
+    // Format 4 stores table length in a uint16; fall back to Format 12 when exceeded.
+    if (length > 0xffff) {
+        return null;
+    }
     const segCountX2 = segCount * 2;
     let maxPow2 = 1;
     let entrySelector = 0;
@@ -184,7 +200,6 @@ function buildCmapFormat4(bmpEntries: ReadonlyArray<{ codePoint: number; gid: nu
     }
     const searchRange = maxPow2 * 2;
     const rangeShift = segCountX2 - searchRange;
-    const length = 16 + segCount * 8;
     const buf = new Uint8Array(length);
     const view = new DataView(buf.buffer);
     view.setUint16(0, 4, false); // format
@@ -255,34 +270,39 @@ function buildCmapTable(entries: ReadonlyArray<{ codePoint: number; gid: number 
     const bmpEntries = entries.filter((entry) => entry.codePoint <= 0xffff);
     const hasAstral = entries.some((entry) => entry.codePoint > 0xffff);
     const format4 = buildCmapFormat4(bmpEntries);
-    const format12 = hasAstral ? buildCmapFormat12(entries) : null;
+    const format12 = hasAstral || format4 === null ? buildCmapFormat12(entries) : null;
 
-    const numRecords = format12 ? 2 : 1;
+    const subtables: Array<{ encodingId: number; bytes: Uint8Array }> = [];
+    if (format4) {
+        // Platform 3 (Windows), Encoding 1 (Unicode BMP)
+        subtables.push({ encodingId: 1, bytes: format4 });
+    }
+    if (format12) {
+        // Platform 3 (Windows), Encoding 10 (Unicode full repertoire)
+        subtables.push({ encodingId: 10, bytes: format12 });
+    }
+
+    const numRecords = subtables.length;
     const headerSize = 4 + numRecords * 8;
-    const format4Offset = headerSize;
-    const format12Offset = format4Offset + format4.length;
-    const totalLen = format12Offset + (format12?.length ?? 0);
+    let totalLen = headerSize;
+    for (const sub of subtables) {
+        totalLen += sub.bytes.length;
+    }
 
     const buf = new Uint8Array(totalLen);
     const view = new DataView(buf.buffer);
     view.setUint16(0, 0, false); // version
     view.setUint16(2, numRecords, false);
 
-    // Record 0: Platform 3 (Windows), Encoding 1 (Unicode BMP)
-    view.setUint16(4, 3, false);
-    view.setUint16(6, 1, false);
-    view.setUint32(8, format4Offset, false);
-
-    if (format12) {
-        // Record 1: Platform 3 (Windows), Encoding 10 (Unicode full repertoire)
-        view.setUint16(12, 3, false);
-        view.setUint16(14, 10, false);
-        view.setUint32(16, format12Offset, false);
-    }
-
-    buf.set(format4, format4Offset);
-    if (format12) {
-        buf.set(format12, format12Offset);
+    let dataOffset = headerSize;
+    for (let i = 0; i < subtables.length; i += 1) {
+        const sub = subtables[i]!;
+        const recOffset = 4 + i * 8;
+        view.setUint16(recOffset, 3, false); // platformID: Windows
+        view.setUint16(recOffset + 2, sub.encodingId, false);
+        view.setUint32(recOffset + 4, dataOffset, false);
+        buf.set(sub.bytes, dataOffset);
+        dataOffset += sub.bytes.length;
     }
     return buf;
 }
@@ -551,28 +571,64 @@ function canRegisterFontFace(doc: Document): boolean {
     return typeof FontFace === 'function' && typeof doc.fonts?.add === 'function' && Boolean(view);
 }
 
-function evictOldestFontIfNeeded(doc: Document): void {
-    while (fontCache.size >= MAX_CACHED_FONTS) {
-        const oldestKey = fontCache.keys().next().value;
-        if (oldestKey === undefined) {
+function getDocumentRegistry(doc: Document): Map<string, ICachedFontEntry> {
+    let registry = registriesByDocument.get(doc);
+    if (!registry) {
+        registry = new Map<string, ICachedFontEntry>();
+        registriesByDocument.set(doc, registry);
+    }
+    return registry;
+}
+
+function deleteFaceFromDocument(doc: Document, face: FontFace | null): void {
+    if (!face || typeof doc.fonts?.delete !== 'function') {
+        return;
+    }
+    try {
+        doc.fonts.delete(face);
+    } catch {
+        // Ignore font-set teardown errors on detached documents.
+    }
+}
+
+function evictUnusedFontsIfNeeded(doc: Document, registry: Map<string, ICachedFontEntry>, maxEntries: number): void {
+    if (registry.size <= maxEntries) {
+        return;
+    }
+    for (const [key, entry] of registry) {
+        if (registry.size <= maxEntries) {
             break;
         }
-        const entry = fontCache.get(oldestKey);
-        fontCache.delete(oldestKey);
-        if (entry?.face && typeof doc.fonts?.delete === 'function') {
-            try {
-                doc.fonts.delete(entry.face);
-            } catch {
-                // Ignore font-set teardown errors on detached documents.
-            }
+        // Keep faces registered while any rendered text layer holds a lease.
+        if (entry.activeRefs > 0) {
+            continue;
         }
+        registry.delete(key);
+        deleteFaceFromDocument(doc, entry.face);
     }
+}
+
+function createFontLease(doc: Document, registry: Map<string, ICachedFontEntry>, signature: string, entry: ICachedFontEntry): () => void {
+    let released = false;
+    return () => {
+        if (released) {
+            return;
+        }
+        released = true;
+        entry.activeRefs = Math.max(0, entry.activeRefs - 1);
+        if (entry.activeRefs === 0 && registry.get(signature) === entry) {
+            registry.delete(signature);
+            registry.set(signature, entry);
+            evictUnusedFontsIfNeeded(doc, registry, MAX_CACHED_FONTS);
+        }
+    };
 }
 
 /**
  * Loads (or reuses from the bounded LRU cache) an OTS-valid metrics-only
- * `FontFace` for a PDF font style. Returns `null` when `FontFace` is
- * unavailable (e.g. headless DOM tests) or the spec has no usable metrics.
+ * `FontFace` for a PDF font style and acquires a lease keeping it registered
+ * in `doc.fonts` until `release()` is called. Returns `null` when `FontFace`
+ * is unavailable (e.g. headless DOM tests) or the spec has no usable metrics.
  */
 export function ensurePdfMetricsFont(doc: Document, spec: IPdfMetricsFontSpec): Promise<ILoadedPdfMetricsFont | null> {
     if (!canRegisterFontFace(doc)) {
@@ -584,16 +640,24 @@ export function ensurePdfMetricsFont(doc: Document, spec: IPdfMetricsFontSpec): 
         return Promise.resolve(null);
     }
 
+    const registry = getDocumentRegistry(doc);
     const signature = buildFontSignature(ascender, descender, entries);
-    const existing = fontCache.get(signature);
+    const existing = registry.get(signature);
     if (existing) {
+        existing.activeRefs += 1;
         // Refresh LRU order.
-        fontCache.delete(signature);
-        fontCache.set(signature, existing);
-        return existing.loaded;
+        registry.delete(signature);
+        registry.set(signature, existing);
+        const release = createFontLease(doc, registry, signature, existing);
+        return existing.loaded.then((base) => {
+            if (!base) {
+                release();
+                return null;
+            }
+            return { ...base, release };
+        });
     }
 
-    evictOldestFontIfNeeded(doc);
     const familyName = `evb-pdf-m-${nextFontId}`;
     nextFontId += 1;
 
@@ -607,16 +671,22 @@ export function ensurePdfMetricsFont(doc: Document, spec: IPdfMetricsFontSpec): 
         return Promise.resolve(null);
     }
 
-    const loaded = (async (): Promise<ILoadedPdfMetricsFont | null> => {
+    evictUnusedFontsIfNeeded(doc, registry, MAX_CACHED_FONTS - 1);
+
+    const entryHolder: { current: ICachedFontEntry | null } = { current: null };
+    const loaded = (async (): Promise<ILoadedPdfMetricsFontData | null> => {
         try {
             const face = new FontFace(familyName, built.bytes as BufferSource);
             await face.load();
-            const current = fontCache.get(signature);
-            if (!current) {
+            const current = entryHolder.current;
+            if (!current || registry.get(signature) !== current) {
                 return null;
             }
             current.face = face;
             doc.fonts.add(face);
+            if (current.activeRefs === 0) {
+                evictUnusedFontsIfNeeded(doc, registry, MAX_CACHED_FONTS);
+            }
             return {
                 familyName,
                 ascender: built.ascender,
@@ -625,16 +695,29 @@ export function ensurePdfMetricsFont(doc: Document, spec: IPdfMetricsFontSpec): 
                 charWidths: built.charWidths,
             };
         } catch {
-            fontCache.delete(signature);
+            const current = entryHolder.current;
+            if (current && registry.get(signature) === current) {
+                registry.delete(signature);
+            }
             return null;
         }
     })();
     const entry: ICachedFontEntry = {
         face: null,
         loaded,
+        activeRefs: 1,
     };
-    fontCache.set(signature, entry);
-    return loaded;
+    entryHolder.current = entry;
+    registry.set(signature, entry);
+
+    const release = createFontLease(doc, registry, signature, entry);
+    return loaded.then((base) => {
+        if (!base) {
+            release();
+            return null;
+        }
+        return { ...base, release };
+    });
 }
 
 /**

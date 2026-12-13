@@ -790,4 +790,48 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         };
         expect(coalesceMirroredRtlTextContent(normalContent)).toBe(normalContent);
     });
+
+    it('keeps non-uniform justified gaps as run boundaries when coalescing mirrored RTL items with spaceWidth', () => {
+        const items: IPdfTextLayerRawItem[] = [
+            {
+                str: 'אב גד',
+                dir: 'rtl',
+                transform: [-12, 0, 0, 12, 400, 600],
+                width: 30,
+                height: 12,
+                fontName: 'f_rtl',
+                hasEOL: false,
+                spaceWidth: 3.0,
+            },
+            {
+                str: ' ',
+                dir: 'ltr',
+                transform: [-12, 0, 0, 12, 370, 600],
+                width: 9.0,
+                height: 12,
+                fontName: 'f_rtl',
+                hasEOL: false,
+            },
+            {
+                str: 'הו זח',
+                dir: 'rtl',
+                transform: [-12, 0, 0, 12, 361, 600],
+                width: 30,
+                height: 12,
+                fontName: 'f_rtl',
+                hasEOL: true,
+                spaceWidth: 3.0,
+            },
+        ];
+        const result = coalesceMirroredRtlTextContent({
+            items,
+            styles: { f_rtl: { vertical: false } },
+            lang: 'he',
+        });
+        const out = result.items as IPdfTextLayerRawItem[];
+        expect(out.map((item) => item.str)).toEqual(['אב גד', ' ', 'הו זח']);
+        expect(out[0]!.spaceWidth).toBeCloseTo(3.0, 4);
+        expect(out[1]!.width).toBeCloseTo(9.0, 4);
+        expect(out[2]!.spaceWidth).toBeCloseTo(3.0, 4);
+    });
 });

@@ -242,7 +242,7 @@ struct TextExtractor<'a, 'b, S: ByteSource> {
     items: Vec<PdfTextContentEntry>,
     output_bytes: usize,
     styles: BTreeMap<String, PdfTextStyle>,
-    font_char_widths: HashMap<String, BTreeMap<String, u16>>,
+    font_char_widths: HashMap<String, BTreeMap<String, Option<u16>>>,
     has_unsupported_actual_text: bool,
     has_unmapped_text: bool,
     text_end: TextEnd,
@@ -302,7 +302,10 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
             for (name, style) in &mut styles {
                 if !style.vertical {
                     if let Some(widths) = self.font_char_widths.remove(name) {
-                        style.char_widths = widths;
+                        style.char_widths = widths
+                            .into_iter()
+                            .filter_map(|(ch, width)| width.map(|w| (ch, w)))
+                            .collect();
                     }
                 }
             }
@@ -352,6 +355,26 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
         }
         self.pending_boundary_eol = false;
         result
+    }
+
+    fn record_font_char_width(&mut self, style_name: &str, ch: String, em_w: u16) {
+        let entry = self
+            .font_char_widths
+            .entry(style_name.to_string())
+            .or_default()
+            .entry(ch);
+        match entry {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(Some(em_w));
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                if let Some(existing) = *slot.get() {
+                    if existing != em_w {
+                        slot.insert(None);
+                    }
+                }
+            }
+        }
     }
 
     fn push_entry(&mut self, entry: PdfTextContentEntry) -> Result<(), Decline> {
@@ -1216,11 +1239,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
                         && glyph_unicode == " "
                     {
                         if let Some(em_w) = font.em_advance(glyph.advance) {
-                            self.font_char_widths
-                                .entry(font.style_name.clone())
-                                .or_default()
-                                .entry(" ".to_string())
-                                .or_insert(em_w);
+                            self.record_font_char_width(&font.style_name, " ".to_string(), em_w);
                         }
                     }
                     save_last_char(two_last_chars, two_last_chars_pos, ' ');
@@ -1312,11 +1331,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
                             font.em_advance(glyph.advance)
                         };
                         if let Some(em_w) = em_w {
-                            self.font_char_widths
-                                .entry(font.style_name.clone())
-                                .or_default()
-                                .entry(ch.to_string())
-                                .or_insert(em_w);
+                            self.record_font_char_width(&font.style_name, ch.to_string(), em_w);
                         }
                     }
                 }
@@ -1588,8 +1603,13 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
                 reset_last_chars(two_last_chars, two_last_chars_pos);
                 let prev = chunk.prev_transform.unwrap_or(current_trm);
                 let font_name = chunk.font_name.clone();
+                let ws_width = if self.options.include_char_metrics {
+                    (advance_x * chunk.text_advance_scale).abs()
+                } else {
+                    advance_x.abs()
+                };
                 self.flush_chunk(chunk)?;
-                self.push_whitespace(advance_x.abs(), 0.0, prev, font_name)?;
+                self.push_whitespace(ws_width, 0.0, prev, font_name)?;
             } else {
                 chunk.width += advance_x;
                 if advance_x > 0.0 {
@@ -1608,7 +1628,12 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
                 reset_last_chars(two_last_chars, two_last_chars_pos);
                 let prev = chunk.prev_transform.unwrap_or(current_trm);
                 let font_name = chunk.font_name.clone();
-                self.push_whitespace(advance_x.abs(), 0.0, prev, font_name)?;
+                let ws_width = if self.options.include_char_metrics {
+                    (advance_x * chunk.text_advance_scale).abs()
+                } else {
+                    advance_x.abs()
+                };
+                self.push_whitespace(ws_width, 0.0, prev, font_name)?;
             } else {
                 chunk.width += advance_x;
             }
@@ -1657,6 +1682,8 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
         let font_name = chunk.font_name.clone();
         let (ws_width, ws_height) = if chunk.vertical {
             (0.0, width)
+        } else if self.options.include_char_metrics {
+            (width * chunk.text_advance_scale, 0.0)
         } else {
             (width, 0.0)
         };

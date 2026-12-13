@@ -309,6 +309,14 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
     let activeReader: ReadableStreamDefaultReader<IPdfTextContentChunk> | null = null;
     let ownsScaleCssVars = false;
     let minFontHeight = Number.POSITIVE_INFINITY;
+    const acquiredMetricsFonts: ILoadedPdfMetricsFont[] = [];
+
+    function releaseAcquiredMetricsFonts(): void {
+        while (acquiredMetricsFonts.length > 0) {
+            const font = acquiredMetricsFonts.pop();
+            font?.release();
+        }
+    }
 
     function syncContainerViewport(viewport: IPdfViewport, detectOwnership: boolean) {
         const rotation = normalizeQuarterRotation(viewport.rotation);
@@ -363,6 +371,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
         const metricsFontsByName = new Map<string, ILoadedPdfMetricsFont | null>();
         const markedContentStack: HTMLSpanElement[] = [];
 
+        releaseAcquiredMetricsFonts();
         textDivs.length = 0;
         textContentItemsStr.length = 0;
         minFontHeight = Number.POSITIVE_INFINITY;
@@ -385,6 +394,13 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                 const charWidths = style.charWidths;
                 pending.push(
                     ensurePdfMetricsFont(doc, { ascent, descent, charWidths }).then((loaded) => {
+                        if (loaded) {
+                            if (cancelled) {
+                                loaded.release();
+                                return;
+                            }
+                            acquiredMetricsFonts.push(loaded);
+                        }
                         metricsFontsByName.set(key, loaded);
                     }),
                 );
@@ -468,7 +484,8 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                     }
                     const tx = multiplyMatrices(pageMatrix, itemTransform);
                     const [m0, m1, m2, m3, m4, m5] = tx;
-                    const fontHeight = Math.hypot(m2, m3) || Math.hypot(m0, m1);
+                    const horizScale = Math.hypot(m0, m1);
+                    const fontHeight = Math.hypot(m2, m3) || horizScale;
 
                     if (fontHeight > 0) {
                         if (fontHeight < minFontHeight) {
@@ -490,9 +507,13 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
                             !isVertical && rawItem.fontName && rawItem.actualText !== true
                                 ? (metricsFontsByName.get(rawItem.fontName) ?? null)
                                 : null;
+                        // Convert extracted spaceWidth back into the unscaled font domain so
+                        // CSS scaleX applies horizontal scaling (e.g. PDF `Tz`) once to both
+                        // glyph advances and word spaces.
+                        const txScaleX = horizScale > 0 ? horizScale / fontHeight : 1;
                         const wordSpacingDeltaPx =
                             metricsFont && isFiniteNumber(rawItem.spaceWidth) && rawItem.spaceWidth > 0 && text.includes(' ')
-                                ? rawItem.spaceWidth - (metricsFont.spaceAdvance / 1000) * fontHeight
+                                ? rawItem.spaceWidth / txScaleX - (metricsFont.spaceAdvance / 1000) * fontHeight
                                 : 0;
                         const metricsMeasuredWidth = metricsFont
                             ? measureMetricsFontTextWidth(metricsFont, text, fontHeight, wordSpacingDeltaPx)
@@ -648,6 +669,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
         if (reader) {
             void reader.cancel(createCancellationError()).catch(() => {});
         }
+        releaseAcquiredMetricsFonts();
     }
 
     return {

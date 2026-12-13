@@ -295,6 +295,7 @@ export interface IPdfTextLayerRawItem {
     readonly fontName?: string | undefined;
     readonly hasEOL: boolean;
     readonly actualText?: boolean | undefined;
+    readonly spaceWidth?: number | undefined;
 }
 
 export interface IPdfTextLayerMarkedContentItem {
@@ -320,6 +321,7 @@ const MIRRORED_RTL_MAX_ALONG_GAP_RATIO = 2.5;
 const MIRRORED_RTL_MAX_ACROSS_STEP_RATIO = 0.45;
 const MIRRORED_RTL_MAX_ACROSS_DRIFT_RATIO = 1.2;
 const MIRRORED_RTL_IMPLICIT_SPACE_GAP_RATIO = 0.15;
+const MIRRORED_RTL_MAX_SPACE_WIDTH_DIFF_RATIO = 0.04;
 
 function isRawTextLayerItem(item: TPdfTextLayerContentItem): item is IPdfTextLayerRawItem {
     return 'str' in item && typeof item.str === 'string';
@@ -374,6 +376,21 @@ interface IMirroredRtlCoalesceRun<TItem extends IPdfTextLayerRawItem> {
     maxFontHeight: number;
     hasRtlDir: boolean;
     hasEOL: boolean;
+    minSpaceWidth: number;
+    maxSpaceWidth: number;
+    spaceWidthSum: number;
+    spaceWidthCount: number;
+}
+
+function resolvePositiveSpaceWidth(value: number | undefined): number | null {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function recordRunSpaceWidth<TItem extends IPdfTextLayerRawItem>(run: IMirroredRtlCoalesceRun<TItem>, width: number): void {
+    run.minSpaceWidth = Math.min(run.minSpaceWidth, width);
+    run.maxSpaceWidth = Math.max(run.maxSpaceWidth, width);
+    run.spaceWidthSum += width;
+    run.spaceWidthCount += 1;
 }
 
 function emitMirroredRtlRun<TItem extends IPdfTextLayerRawItem>(run: IMirroredRtlCoalesceRun<TItem>, output: TPdfTextLayerContentItem[]) {
@@ -390,6 +407,7 @@ function emitMirroredRtlRun<TItem extends IPdfTextLayerRawItem>(run: IMirroredRt
     const originX = run.startX + run.ux * totalAlong + ax * midAcrossOffset;
     const originY = run.startY + run.uy * totalAlong + ay * midAcrossOffset;
     const totalWidth = Math.max(run.lastItem.width, (run.startX - run.lastEndX) * -run.ux + (run.startY - run.lastEndY) * -run.uy);
+    const mergedSpaceWidth = run.spaceWidthCount > 0 ? run.spaceWidthSum / run.spaceWidthCount : undefined;
     output.push({
         ...first,
         str: run.text,
@@ -398,6 +416,7 @@ function emitMirroredRtlRun<TItem extends IPdfTextLayerRawItem>(run: IMirroredRt
         width: totalWidth,
         height: run.maxFontHeight,
         hasEOL: run.hasEOL,
+        ...(mergedSpaceWidth !== undefined ? { spaceWidth: mergedSpaceWidth } : {}),
     });
 }
 
@@ -410,10 +429,12 @@ function coalesceMirroredRtlRawSlice<TItem extends IPdfTextLayerRawItem>(
     const restoredTexts = restorePdfRtlItemTexts(adapterItems);
     let activeRun: IMirroredRtlCoalesceRun<TItem> | null = null;
     let hasPendingSpace = false;
+    let pendingSpaceItem: TItem | null = null;
 
     const flushRun = (forceEOL = false) => {
         if (!activeRun) {
             hasPendingSpace = false;
+            pendingSpaceItem = null;
             return;
         }
         if (forceEOL) {
@@ -422,6 +443,7 @@ function coalesceMirroredRtlRawSlice<TItem extends IPdfTextLayerRawItem>(
         emitMirroredRtlRun(activeRun, output);
         activeRun = null;
         hasPendingSpace = false;
+        pendingSpaceItem = null;
     };
 
     const canContinueRunAt = (
@@ -492,7 +514,22 @@ function coalesceMirroredRtlRawSlice<TItem extends IPdfTextLayerRawItem>(
 
         if (/^ +$/u.test(restored)) {
             if (activeRun) {
+                const wsWidth = resolvePositiveSpaceWidth(item.width);
+                const spaceTolerance = activeRun.fontHeight * MIRRORED_RTL_MAX_SPACE_WIDTH_DIFF_RATIO;
+                if (
+                    activeRun.spaceWidthCount > 0 &&
+                    wsWidth !== null &&
+                    (Math.abs(wsWidth - activeRun.minSpaceWidth) > spaceTolerance ||
+                        Math.abs(wsWidth - activeRun.maxSpaceWidth) > spaceTolerance)
+                ) {
+                    // Preserve non-uniform justified gaps as a run boundary so each
+                    // gap keeps its own spacing correction in the text layer.
+                    flushRun();
+                    output.push(item);
+                    continue;
+                }
                 hasPendingSpace = true;
+                pendingSpaceItem = item;
                 if (item.hasEOL) {
                     flushRun(true);
                 }
@@ -532,30 +569,68 @@ function coalesceMirroredRtlRawSlice<TItem extends IPdfTextLayerRawItem>(
                 (hasPendingSpace ||
                     (!areAdjacentPdfGlyphs(toPdfTextItem(activeRun.lastItem), activeRun.lastRestoredText, adapterItems[index]!) &&
                         alongDelta > Math.max(1, activeRun.fontHeight * MIRRORED_RTL_IMPLICIT_SPACE_GAP_RATIO)));
-            if (needsSpace) {
-                activeRun.text += ' ';
+            const candidateSpaceWidth = resolvePositiveSpaceWidth(item.spaceWidth);
+            const hasSpaceMetrics = activeRun.spaceWidthCount > 0 || candidateSpaceWidth !== null;
+            const gapWidth = needsSpace
+                ? (resolvePositiveSpaceWidth(pendingSpaceItem?.width) ?? (alongDelta > 0 ? alongDelta : null))
+                : null;
+            let hasConflictingSpaceWidth = false;
+            if (hasSpaceMetrics) {
+                const minW = Math.min(
+                    activeRun.minSpaceWidth,
+                    candidateSpaceWidth ?? Number.POSITIVE_INFINITY,
+                    gapWidth ?? Number.POSITIVE_INFINITY,
+                );
+                const maxW = Math.max(
+                    activeRun.maxSpaceWidth,
+                    candidateSpaceWidth ?? Number.NEGATIVE_INFINITY,
+                    gapWidth ?? Number.NEGATIVE_INFINITY,
+                );
+                if (maxW - minW > activeRun.fontHeight * MIRRORED_RTL_MAX_SPACE_WIDTH_DIFF_RATIO) {
+                    hasConflictingSpaceWidth = true;
+                }
             }
-            activeRun.text += restored;
-            activeRun.lastItem = item;
-            activeRun.lastRestoredText = restored;
-            activeRun.lastX = x;
-            activeRun.lastY = y;
-            activeRun.lastEndX = endX;
-            activeRun.lastEndY = endY;
-            activeRun.minAcross = Math.min(activeRun.minAcross, acrossFromStart);
-            activeRun.maxAcross = Math.max(activeRun.maxAcross, acrossFromStart);
-            activeRun.maxFontHeight = Math.max(activeRun.maxFontHeight, fontHeight);
-            activeRun.hasRtlDir = activeRun.hasRtlDir || item.dir === 'rtl';
-            activeRun.items.push(item);
-            hasPendingSpace = false;
-            if (item.hasEOL) {
-                flushRun(true);
+            if (!hasConflictingSpaceWidth) {
+                if (needsSpace) {
+                    activeRun.text += ' ';
+                }
+                if (hasSpaceMetrics) {
+                    if (gapWidth !== null) {
+                        recordRunSpaceWidth(activeRun, gapWidth);
+                    }
+                    if (candidateSpaceWidth !== null) {
+                        recordRunSpaceWidth(activeRun, candidateSpaceWidth);
+                    }
+                }
+                activeRun.text += restored;
+                activeRun.lastItem = item;
+                activeRun.lastRestoredText = restored;
+                activeRun.lastX = x;
+                activeRun.lastY = y;
+                activeRun.lastEndX = endX;
+                activeRun.lastEndY = endY;
+                activeRun.minAcross = Math.min(activeRun.minAcross, acrossFromStart);
+                activeRun.maxAcross = Math.max(activeRun.maxAcross, acrossFromStart);
+                activeRun.maxFontHeight = Math.max(activeRun.maxFontHeight, fontHeight);
+                activeRun.hasRtlDir = activeRun.hasRtlDir || item.dir === 'rtl';
+                activeRun.items.push(item);
+                hasPendingSpace = false;
+                pendingSpaceItem = null;
+                if (item.hasEOL) {
+                    flushRun(true);
+                }
+                continue;
             }
-            continue;
+            const preservedSpaceItem = pendingSpaceItem;
+            flushRun();
+            if (preservedSpaceItem) {
+                output.push(preservedSpaceItem);
+            }
+        } else {
+            flushRun();
         }
-
-        flushRun();
         const initialText = restored.replace(/^ +/u, '');
+        const initialSpaceWidth = resolvePositiveSpaceWidth(item.spaceWidth);
         activeRun = {
             items: [item],
             fontName: item.fontName,
@@ -576,6 +651,10 @@ function coalesceMirroredRtlRawSlice<TItem extends IPdfTextLayerRawItem>(
             maxFontHeight: fontHeight,
             hasRtlDir: item.dir === 'rtl',
             hasEOL: item.hasEOL,
+            minSpaceWidth: initialSpaceWidth ?? Number.POSITIVE_INFINITY,
+            maxSpaceWidth: initialSpaceWidth ?? Number.NEGATIVE_INFINITY,
+            spaceWidthSum: initialSpaceWidth ?? 0,
+            spaceWidthCount: initialSpaceWidth !== null ? 1 : 0,
         };
         if (item.hasEOL) {
             flushRun(true);
