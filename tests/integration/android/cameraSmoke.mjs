@@ -45,11 +45,19 @@ export async function captureDocumentPages(page) {
     await page.waitForFunction(
         () => {
             const image = document.querySelector('.cleaned-outputs img.preview-pixel:not(.is-outgoing):not(.is-incoming)');
-            return image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0;
+            // WebView can decode the image before the loading overlay clears.
+            return (
+                image instanceof HTMLImageElement &&
+                image.complete &&
+                image.naturalWidth > 0 &&
+                image.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) &&
+                !document.querySelector('.preview-empty-layer')
+            );
         },
         undefined,
         { timeout: 90_000 },
     );
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     return sizes;
 }
 
