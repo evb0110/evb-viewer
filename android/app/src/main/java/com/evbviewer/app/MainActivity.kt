@@ -18,6 +18,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.webkit.WebViewCompat
 import com.evbviewer.app.documents.AndroidSafDocuments
+import com.evbviewer.app.engine.EngineRoutes
 import com.evbviewer.app.ota.Ota
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.CapConfig
@@ -85,7 +86,9 @@ class MainActivity : BridgeActivity() {
         }
         view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         documents = AndroidSafDocuments(this, view)
-        bridge.setWebViewClient(EvbWebViewClient(bridge, major, documents::intercept, ::rendererGone))
+        bridge.setWebViewClient(EvbWebViewClient(bridge, major, { request ->
+            EngineRoutes.intercept(this, request) ?: documents.intercept(request)
+        }, ::rendererGone))
         view.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(
                 view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams,

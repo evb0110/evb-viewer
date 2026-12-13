@@ -39,7 +39,10 @@ android {
         buildConfigField 'String', 'SIGNING_CERT_SHA256', setting('SIGNING_CERT_SHA256')
         buildConfigField 'String', 'TRUSTED_OTA_KEYS', setting('TRUSTED_OTA_KEYS')
     }
-    buildFeatures { buildConfig true }
+    buildFeatures {
+        buildConfig true
+        aidl true
+    }
     buildTypes {
         debug { ndk { abiFilters 'arm64-v8a', 'x86_64' } }
         release { ndk { abiFilters 'arm64-v8a' } }
@@ -58,6 +61,7 @@ android {
 
 dependencies {
     implementation project(':capacitor-android')
+    debugImplementation 'androidx.javascriptengine:javascriptengine:1.1.1'
     implementation 'androidx.appcompat:appcompat:1.7.1'
     implementation "androidx.webkit:webkit:${rootProject.ext.androidxWebkitVersion}"
     implementation 'com.google.crypto.tink:tink-android:1.18.0'
@@ -88,6 +92,8 @@ def generateShell = tasks.register('generateShell') {
         assets.mkdirs()
         new File(assets, 'capacitor.config.json').text = tsx(['--input-type=module', '-e',
             'import config from "./capacitor.config.ts"; console.log(JSON.stringify(config))']).trim()
+        new File(assets, 'ocr-models.json').text = tsx(['--input-type=module', '-e',
+            'import { OCR_MODEL_CODES, OCR_LANGUAGE_MODEL_SHA256, OCR_LANGUAGE_MODEL_BYTES } from "./packages/contracts/ocrLanguages.ts"; console.log(JSON.stringify(Object.fromEntries(OCR_MODEL_CODES.map(code => [code, { sha256: OCR_LANGUAGE_MODEL_SHA256[code], size: OCR_LANGUAGE_MODEL_BYTES[code] }]))))']).trim()
         def abi = new JsonSlurper().parseText(tsx(['scripts/android/emitBridgeContract.ts']))
         def src = new File(generated, 'java/com/evbviewer/app')
         src.mkdirs()
