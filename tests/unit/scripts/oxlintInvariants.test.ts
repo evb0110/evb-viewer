@@ -769,3 +769,24 @@ tester.run('single-renderer-app-version-owner', rules['single-renderer-app-versi
         },
     ],
 });
+
+tester.run('no-shell-identity-branching', rules['no-shell-identity-branching']!, {
+    valid: [
+        { code: 'if (__EVB_ANDROID_SHELL__) {}', filename: 'app/utils/platform.ts' },
+        { code: "import {registerPlugin} from '@capacitor/core';", filename: 'app/platform/android/bridge.ts' },
+        { code: '/Android/u.test(navigator.userAgent);', filename: 'app/utils/performanceProfile.ts' },
+        { code: 'platform.updates?.check();', filename: 'app/pages/document.ts' },
+    ],
+    invalid: [
+        { code: 'window.Capacitor;', filename: 'app/utils/shell.ts' },
+        { code: "window['Capacitor'];", filename: 'app/utils/shell.ts' },
+        { code: "import('@capacitor/core');", filename: 'app/modules/shell.ts' },
+        { code: 'if (__EVB_ANDROID_SHELL__) {}', filename: 'app/modules/mobile.ts' },
+        { code: 'process.env.EVB_ANDROID_BUILD;', filename: 'app/pages/index.ts' },
+        { code: '/Android|Linux/u.test(navigator.userAgent);', filename: 'app/components/mobile.ts' },
+        { code: 'export const version = 1;', filename: 'app/components/picker.android.ts' },
+    ].map((fixture) => ({
+        ...fixture,
+        errors: [{ message: 'Select platform capabilities at the composition root, not by shell identity.' }],
+    })),
+});

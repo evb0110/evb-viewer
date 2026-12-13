@@ -1,0 +1,47 @@
+import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import { ANDROID_BRIDGE_METHODS } from '@contracts/androidBridge';
+import { appUpdateStatusSchema, type IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
+import * as v from 'valibot';
+
+type TMethods = typeof ANDROID_BRIDGE_METHODS;
+type TNativeShell = Record<keyof TMethods, (input: unknown) => Promise<unknown>> & {
+    addListener: (event: 'updateStatus', listener: (payload: unknown) => void) => Promise<PluginListenerHandle>;
+};
+
+const native = registerPlugin<TNativeShell>('EvbShell');
+
+async function invoke<TName extends keyof TMethods>(
+    name: TName,
+    input: v.InferInput<TMethods[TName]['input']>,
+): Promise<v.InferOutput<TMethods[TName]['output']>> {
+    const schema = ANDROID_BRIDGE_METHODS[name];
+    const result = await native[name](v.parse(schema.input, input));
+    // Capacitor resolves no-data PluginCall.resolve() with undefined.
+    return v.parse<TMethods[TName]['output']>(schema.output, result === undefined ? {} : result);
+}
+
+export const evbShell = {
+    pickDocuments: (input: v.InferInput<TMethods['pickDocuments']['input']>) => invoke('pickDocuments', input),
+    takeDocumentIntent: (input: v.InferInput<TMethods['takeDocumentIntent']['input']>) => invoke('takeDocumentIntent', input),
+    beginDocument: (input: v.InferInput<TMethods['beginDocument']['input']>) => invoke('beginDocument', input),
+    finishDocument: (input: v.InferInput<TMethods['finishDocument']['input']>) => invoke('finishDocument', input),
+    async markBundleHealthy() {
+        await invoke('markBundleHealthy', {});
+    },
+    async openExternal(input: { url: string }) {
+        await invoke('openExternal', input);
+    },
+    getUpdateState: () => invoke('getUpdateState', {}),
+    checkUpdate: () => invoke('checkUpdate', {}),
+    downloadUpdate: () => invoke('downloadUpdate', {}),
+    installUpdate: () => invoke('installUpdate', {}),
+    async deferUpdate() {
+        await invoke('deferUpdate', {});
+    },
+    async skipUpdateVersion(input: { version: string }) {
+        await invoke('skipUpdateVersion', input);
+    },
+    addListener(event: 'updateStatus', listener: (status: IAppUpdateStatus) => void) {
+        return native.addListener(event, (status) => listener(v.parse(appUpdateStatusSchema, status)));
+    },
+} satisfies Record<keyof TMethods | 'addListener', unknown>;
