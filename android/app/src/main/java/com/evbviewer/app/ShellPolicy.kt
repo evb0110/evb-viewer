@@ -7,6 +7,18 @@ internal object ShellPolicy {
 
     fun isLocal(url: String): Boolean = url == ORIGIN || url.startsWith("$ORIGIN/")
 
+    // This process-wide callback is not an alternate WebViewClient. Only
+    // immutable WASM, glue and generated worker chunks from the selected shell belong on this path.
+    private val cohortMember = Regex("""/wasm/by-content/[0-9a-f]{64}/evb-[a-z0-9-]+[.](wasm|mjs)""")
+
+    private val generatedScript = Regex("""/assets/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*[.]js""")
+
+    fun isWorkerAsset(method: String, url: String): Boolean {
+        if (method != "GET" || !isLocal(url)) return false
+        val path = url.removePrefix(ORIGIN)
+        return cohortMember.matches(path) || generatedScript.matches(path)
+    }
+
     fun isExternal(url: String): Boolean {
         val uri = runCatching { URI(url) }.getOrNull() ?: return false
         return when (uri.scheme) {

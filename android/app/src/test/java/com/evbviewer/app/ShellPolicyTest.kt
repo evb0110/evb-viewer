@@ -19,6 +19,24 @@ class ShellPolicyTest {
         assertFalse(server.has("allowNavigation"))
         assertFalse(server.getBoolean("cleartext"))
         assertFalse(config.getJSONObject("android").getBoolean("zoomEnabled"))
+        assertFalse(config.getJSONObject("android").getBoolean("resolveServiceWorkerRequests"))
+    }
+
+    @Test fun onlyCohortFilesAndGeneratedScriptsReachTheWorkerAssetServer() {
+        val base = "https://localhost/wasm/by-content/" + "a".repeat(64) + "/"
+        assertTrue(ShellPolicy.isWorkerAsset("GET", base + "evb-qpdf.mjs"))
+        assertTrue(ShellPolicy.isWorkerAsset("GET", base + "evb-scan-cleanup-threads.wasm"))
+        assertTrue(ShellPolicy.isWorkerAsset("GET", "https://localhost/assets/pdfPageEngine-C_Dv8gyu.js"))
+        assertTrue(ShellPolicy.isWorkerAsset("GET", "https://localhost/assets/chunks/example.worker-a12345.js"))
+        assertFalse(ShellPolicy.isWorkerAsset("POST", base + "evb-qpdf.wasm"))
+        for (url in listOf(
+            "https://localhost/assets/../secret.js", "https://localhost/assets/%2fsecret.js",
+            "https://localhost/assets/index.html", "https://localhost/assets", "https://localhost/index.js",
+            "https://localhost/_evb/documents/doc", "https://localhost/_capacitor_file_/private",
+            "https://localhost/wasm/evb-qpdf.wasm", base + "../evb-qpdf.wasm",
+            base + "evb-qpdf.mjs?x", base + "evb-qpdf%2fmjs", base + "evb-file.html",
+            base.replace("localhost", "example.org") + "evb-qpdf.mjs",
+        )) assertFalse(url, ShellPolicy.isWorkerAsset("GET", url))
     }
 
     @Test fun reflectedPluginMatchesContract() {
