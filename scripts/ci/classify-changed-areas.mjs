@@ -113,6 +113,7 @@ const LANDING_PATTERNS = Object.freeze([
     'packages/contracts/**',
     'packages/i18n-core/**',
     'packages/release-selection/**',
+    'packages/usage-analytics/**',
     'tests/integration/browser/browserIntegrationChromium.ts',
     LANDING_BROWSER_ENTRY_TEST,
 ]);

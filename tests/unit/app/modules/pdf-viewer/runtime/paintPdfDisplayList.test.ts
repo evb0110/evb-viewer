@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as v from 'valibot';
-import { PDF_PAGE_DISPLAY_LIST_SCHEMA, type TPdfPageDisplayList } from '@contracts/pdfPageDisplayList';
+import { PDF_PAGE_DISPLAY_LIST_SCHEMA, type TPdfPageDisplayList, type TPdfPageImageCommand } from '@contracts/pdfPageDisplayList';
 import { paintPdfDisplayList } from '@app/modules/pdf-viewer/runtime/rendering/paintPdfDisplayList';
+import { paintPdfPageImage } from '@app/modules/pdf-viewer/runtime/rendering/paintPdfPageImage';
 import { cast } from '@tests/helpers/cast';
 
 interface IRecordedOp {
@@ -316,5 +317,127 @@ describe('paintPdfDisplayList separate fill/stroke alpha and isolated blend back
                 strokeStyle: '#000',
             },
         ]);
+    });
+});
+
+function createImagePaintContext(initial: readonly [number, number, number, number, number, number]) {
+    let m: [number, number, number, number, number, number] = [...initial];
+    let smoothing = true;
+    const drawn: Array<{ imageSmoothingEnabled: boolean }> = [];
+
+    function mul(
+        left: readonly [number, number, number, number, number, number],
+        right: readonly [number, number, number, number, number, number],
+    ): [number, number, number, number, number, number] {
+        const [a, b, c, d, e, f] = left;
+        const [u, v, w, x, y, z] = right;
+        return [a * u + c * v, b * u + d * v, a * w + c * x, b * w + d * x, a * y + c * z + e, b * y + d * z + f];
+    }
+
+    function invert([a, b, c, d, e, f]: readonly [number, number, number, number, number, number]) {
+        const det = a * d - b * c;
+        return {
+            a: d / det,
+            b: -b / det,
+            c: -c / det,
+            d: a / det,
+            e: (c * f - d * e) / det,
+            f: (b * e - a * f) / det,
+        };
+    }
+
+    const ctx = {
+        get imageSmoothingEnabled() {
+            return smoothing;
+        },
+        set imageSmoothingEnabled(value: boolean) {
+            smoothing = value;
+        },
+        save: vi.fn(),
+        restore: vi.fn(),
+        transform: vi.fn((a: number, b: number, c: number, d: number, e: number, f: number) => {
+            m = mul(m, [a, b, c, d, e, f]);
+        }),
+        scale: vi.fn((sx: number, sy: number) => {
+            m = mul(m, [sx, 0, 0, sy, 0, 0]);
+        }),
+        setTransform: vi.fn((a: number, b: number, c: number, d: number, e: number, f: number) => {
+            m = [a, b, c, d, e, f];
+        }),
+        getTransform: vi.fn(() => {
+            const [a, b, c, d, e, f] = m;
+            return { a, b, c, d, e, f, inverse: () => invert(m) };
+        }),
+        drawImage: vi.fn(() => {
+            drawn.push({ imageSmoothingEnabled: smoothing });
+        }),
+    };
+
+    return { ctx, drawn };
+}
+
+describe('paintPdfPageImage smoothing policy', () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    const scanImage = (overrides: Partial<TPdfPageImageCommand> = {}): TPdfPageImageCommand => ({
+        op: 'image',
+        resource: 'Im71',
+        width: 1920,
+        height: 2560,
+        matrix: [4766.8965, 0, 0, 6355.8623, 0, 0],
+        interpolate: false,
+        ...overrides,
+    });
+
+    const fakeBitmap = (width = 1920, height = 2560) => cast<ImageBitmap>({ width, height });
+
+    it('disables smoothing when upscaling non-interpolated images even below dpr * 96/72', () => {
+        vi.stubGlobal('devicePixelRatio', 2);
+        // 40% zoom at 2x DPR on a 1920x2560 scan spanning 4766.9x6355.86 pt (~1.985 device px per source px).
+        const { ctx, drawn } = createImagePaintContext([0.8, 0, 0, -0.8, 0, 5084]);
+        paintPdfPageImage(cast(ctx), scanImage(), fakeBitmap());
+        expect(drawn).toEqual([{ imageSmoothingEnabled: false }]);
+    });
+
+    it('enables smoothing when downscaling and stays unsmoothed at exact 1:1', () => {
+        vi.stubGlobal('devicePixelRatio', 2);
+        // 20% zoom at 2x DPR (~0.993 device px per source px -> downscaling).
+        const down = createImagePaintContext([0.4, 0, 0, -0.4, 0, 2542]);
+        paintPdfPageImage(cast(down.ctx), scanImage(), fakeBitmap());
+        expect(down.drawn).toEqual([{ imageSmoothingEnabled: true }]);
+
+        // Exact 1:1 mapping (1920x2560 -> 1920x2560 device pixels).
+        const exact = createImagePaintContext([1, 0, 0, -1, 0, 2560]);
+        paintPdfPageImage(cast(exact.ctx), scanImage({ matrix: [1920, 0, 0, 2560, 0, 0] }), fakeBitmap());
+        expect(exact.drawn).toEqual([{ imageSmoothingEnabled: false }]);
+    });
+
+    it('smooths anisotropic images when either axis downscales and honors PDF /Interpolate when upscaling', () => {
+        vi.stubGlobal('devicePixelRatio', 2);
+        // Horizontal downscale (0.7x) with vertical upscale (1.4x) must smooth so thin vertical strokes survive.
+        const anisotropic = createImagePaintContext([1, 0, 0, -1, 0, 140]);
+        paintPdfPageImage(
+            cast(anisotropic.ctx),
+            scanImage({ width: 100, height: 100, matrix: [70, 0, 0, 140, 0, 0] }),
+            fakeBitmap(100, 100),
+        );
+        expect(anisotropic.drawn).toEqual([{ imageSmoothingEnabled: true }]);
+
+        // Explicit PDF /Interpolate true keeps smoothing enabled while upscaling.
+        const interpolated = createImagePaintContext([0.8, 0, 0, -0.8, 0, 5084]);
+        paintPdfPageImage(cast(interpolated.ctx), scanImage({ interpolate: true }), fakeBitmap());
+        expect(interpolated.drawn).toEqual([{ imageSmoothingEnabled: true }]);
+
+        // Quarter-turn upscaling stays unsmoothed without /Interpolate.
+        const rotated = createImagePaintContext([0, 0.8, 0.8, 0, 0, 0]);
+        paintPdfPageImage(cast(rotated.ctx), scanImage(), fakeBitmap());
+        expect(rotated.drawn).toEqual([{ imageSmoothingEnabled: false }]);
+
+        // Highly unequal upscaling axes must not cancel minScaleSq to 0.
+        const extreme = createImagePaintContext([1, 0, 0, -1, 0, 3]);
+        paintPdfPageImage(cast(extreme.ctx), scanImage({ width: 2, height: 2, matrix: [400_000_000, 0, 0, 3, 0, 0] }), fakeBitmap(2, 2));
+        expect(extreme.drawn).toEqual([{ imageSmoothingEnabled: false }]);
     });
 });

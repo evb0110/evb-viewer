@@ -84,11 +84,12 @@
 
 <script setup lang="ts">
 import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
+import { resolveRendererAppVersion } from '@app/utils/appVersion';
 import { resolveUpdateStatusPresentation } from '@app/modules/workspace-shell/updateStatusPresentation';
 
-const { status, appVersion } = defineProps<{
+const { status, appVersion = resolveRendererAppVersion() } = defineProps<{
     status: IAppUpdateStatus;
-    appVersion: string;
+    appVersion?: string;
 }>();
 
 const emit = defineEmits<{

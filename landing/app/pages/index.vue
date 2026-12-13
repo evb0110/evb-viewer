@@ -391,7 +391,7 @@
 </template>
 
 <script setup lang="ts">
-import { track } from '@vercel/analytics';
+import { buildUmamiPayload, parseUsageAnalyticsConfig, sendUsageEvent } from '@usageAnalytics';
 import { CHROME_WEB_STORE_URL } from '~/constants/chromeWebStoreUrl';
 import { GITHUB_REPOSITORY_URL } from '~/constants/githubRepositoryUrl';
 import {
@@ -428,6 +428,7 @@ type TInstallerTab = TReleasePlatform | 'chrome';
 const { t, locale } = useTypedI18n();
 const localePath = useLocalePath();
 const nuxtApp = useNuxtApp();
+const runtimeConfig = useRuntimeConfig();
 const colorMode = useColorMode();
 const requestUrl = useRequestURL();
 const browserEntryUrl = new URL('/app', requestUrl).href;
@@ -704,12 +705,34 @@ async function detectClientProfile(): Promise<IUserAgentProfile> {
 }
 
 function trackInstallerDownload(installer: IReleaseInstaller, source: 'github' | 'mirror') {
-  track('download', {
-    platform: installer.platform,
-    arch: installer.arch,
-    version: releaseData.value?.release.tag ?? 'unknown',
-    source,
+  if (typeof window === 'undefined') {
+    return;
+  }
+  const pub = runtimeConfig.public;
+  const config = parseUsageAnalyticsConfig({
+    enabled: pub.analyticsEnabled,
+    endpoint: pub.analyticsEndpoint,
+    websiteId: pub.analyticsWebsiteId,
   });
+  if (!config) {
+    return;
+  }
+
+  const payload = buildUmamiPayload({
+    websiteId: config.websiteId,
+    hostname: window.location.hostname,
+    path: window.location.pathname,
+    language: navigator.language,
+    screen: `${window.screen.width}x${window.screen.height}`,
+    name: 'download',
+    data: {
+      platform: installer.platform,
+      arch: installer.arch,
+      version: releaseData.value?.release.tag ?? 'unknown',
+      source,
+    },
+  });
+  void sendUsageEvent(config.endpoint, payload);
 }
 
 function isRecommendedInstaller(installer: IReleaseInstaller) {

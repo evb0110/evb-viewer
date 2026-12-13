@@ -2020,6 +2020,9 @@ export default {
         clientDiagnosticsDescription:
             'Invia a Sentry codici di errore, messaggi di errore ripuliti, versione dell’app, piattaforma e frame dello stack dell’applicazione EVB Viewer. Documenti, nomi di file, percorsi, testo dei documenti, annotazioni, ricerche, schermate, registri locali e informazioni sull’account non vengono inviati.',
         clientDiagnosticsPrivacyNotice: 'Leggi l’informativa sulla privacy completa',
+        usageCount: 'Invia un conteggio giornaliero anonimo di utilizzo',
+        usageCountDescription:
+            'Invia un conteggio anonimo al giorno al nostro server di analisi con versione dell’app, sistema operativo, architettura, distribuzione e se è il primo conteggio della settimana o del mese. Non viene inviato alcun identificativo, dato di documento o percorso di file.',
         general: 'Generale',
         author: 'Nome autore',
         authorPlaceholder: 'Il tuo nome per le annotazioni',

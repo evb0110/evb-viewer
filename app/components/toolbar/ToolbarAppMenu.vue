@@ -83,6 +83,7 @@ import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
 import { getReaderCommandMenuIcon } from '@app/utils/readerCommandIcons';
 import { useMenuFocusPreservation } from '@app/composables/useMenuFocusPreservation';
 import { keepMovedFocus } from '@app/utils/menuFocus';
+import { resolveRendererAppVersion } from '@app/utils/appVersion';
 import { useRecentFiles } from '@app/composables/useRecentFiles';
 import {
     dispatchBrowserMenuEvent,
@@ -94,7 +95,7 @@ import {
 
 const { t } = useTypedI18n();
 const { isBrowserRuntime } = useRuntimeEnvironment();
-const appVersion = String(useRuntimeConfig().public.appVersion);
+const appVersion = resolveRendererAppVersion();
 const { recentFiles } = useRecentFiles();
 
 type TToolbarAppMenuItem = IToolbarAppMenuStructuralItem | IToolbarAppMenuCommandItem | IToolbarAppMenuSubmenuItem;

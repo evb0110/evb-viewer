@@ -209,6 +209,30 @@ export function assertStoreReadableScripts(root) {
     }
 }
 
+const EXTENSION_FORBIDDEN_ANALYTICS_MARKERS = ['stats.evb-viewer.com', 'api/send'];
+
+/**
+ * Fails the build when the Chrome extension bundle carries any usage analytics endpoint or sender marker.
+ * @param {string} root
+ */
+export function assertNoUsageAnalyticsArtifacts(root) {
+    const failures = [];
+    for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile() || !/\.(?:m?js|html|json)$/u.test(entry.name)) {
+            continue;
+        }
+        const file = path.join(entry.parentPath, entry.name);
+        const source = readFileSync(file, 'utf8');
+        const markers = EXTENSION_FORBIDDEN_ANALYTICS_MARKERS.filter((marker) => source.includes(marker));
+        if (markers.length > 0) {
+            failures.push(`${path.relative(root, file).split(path.sep).join('/')} (${markers.join(', ')})`);
+        }
+    }
+    if (failures.length > 0) {
+        throw new Error(`Chrome extension build must not contain usage analytics artifacts, found in: ${failures.join('; ')}`);
+    }
+}
+
 /**
  * An extension page runs only its own script files, so each inline script becomes one.
  * @param {string} htmlPath
@@ -389,6 +413,7 @@ async function main() {
     }
     assertLoadableNames(unpackedRoot);
     assertStoreReadableScripts(unpackedRoot);
+    assertNoUsageAnalyticsArtifacts(unpackedRoot);
     assertPackagedWasmAbi(unpackedRoot, wasmMembers);
 
     const zipPath = path.join(outputRoot, `evb-viewer-chrome-${manifest.version_name ?? manifest.version}.zip`);

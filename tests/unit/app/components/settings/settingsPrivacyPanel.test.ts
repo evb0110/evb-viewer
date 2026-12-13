@@ -74,8 +74,12 @@ const LinkStub = defineComponent({
 });
 const activeUnmounts = new Set<() => void>();
 
-function mount(preference = DEFAULT_SETTINGS.clientDiagnosticsPreference) {
+function mount(
+    preference = DEFAULT_SETTINGS.clientDiagnosticsPreference,
+    options: { showUsageCount?: boolean; usageCountEnabled?: boolean } = {},
+) {
     const emitted: string[] = [];
+    const usageEmitted: boolean[] = [];
     const host = document.createElement('div');
     document.body.append(host);
     const app = createApp(
@@ -85,8 +89,11 @@ function mount(preference = DEFAULT_SETTINGS.clientDiagnosticsPreference) {
                     settings: {
                         ...DEFAULT_SETTINGS,
                         clientDiagnosticsPreference: preference,
+                        usageCountEnabled: options.usageCountEnabled ?? DEFAULT_SETTINGS.usageCountEnabled,
                     },
+                    showUsageCount: options.showUsageCount,
                     'onUpdate:clientDiagnosticsPreference': (value: string) => emitted.push(value),
+                    'onUpdate:usageCountEnabled': (value: boolean) => usageEmitted.push(value),
                 }),
         }),
     );
@@ -102,6 +109,7 @@ function mount(preference = DEFAULT_SETTINGS.clientDiagnosticsPreference) {
     activeUnmounts.add(unmount);
     return {
         emitted,
+        usageEmitted,
         host,
     };
 }
@@ -122,6 +130,17 @@ describe('SettingsPrivacyPanel', () => {
         const enabled = mount('granted');
         enabled.host.querySelector('button')?.click();
         expect(enabled.emitted).toEqual(['denied']);
+    });
+
+    it('renders and toggles the anonymous desktop daily usage count only when showUsageCount is true', () => {
+        const webView = mount();
+        expect(webView.host.querySelectorAll('button')).toHaveLength(1);
+
+        const desktopView = mount('unknown', { showUsageCount: true, usageCountEnabled: true });
+        const buttons = desktopView.host.querySelectorAll('button');
+        expect(buttons).toHaveLength(2);
+        buttons[1]?.click();
+        expect(desktopView.usageEmitted).toEqual([false]);
     });
 });
 

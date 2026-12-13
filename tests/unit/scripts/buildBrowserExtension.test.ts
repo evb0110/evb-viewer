@@ -6,12 +6,13 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
 interface IBuildBrowserExtensionModule {
+    assertNoUsageAnalyticsArtifacts: (root: string) => void;
     assertPackagedWasmAbi: (root: string, members: ReadonlyArray<{ key: string; sourcePath: string; sha256: string }>) => void;
     assertStoreReadableScripts: (root: string) => void;
     copyWorkspaceOutput: (sourceRoot: string, targetRoot: string, wasmKeys?: ReadonlySet<string>) => void;
 }
 
-const { assertPackagedWasmAbi, assertStoreReadableScripts, copyWorkspaceOutput } = (await import(
+const { assertNoUsageAnalyticsArtifacts, assertPackagedWasmAbi, assertStoreReadableScripts, copyWorkspaceOutput } = (await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/build-browser-extension.mjs')).href
 )) as IBuildBrowserExtensionModule;
 
@@ -117,6 +118,14 @@ describe('build-browser-extension', () => {
             'notes.txt': 'ActiveXObject in a non-script file is not executed',
         });
         expect(() => assertStoreReadableScripts(root)).not.toThrow();
+
+        await writeTree(root, {
+            'assets/vendor.js': 'const host = "https://stats.evb-viewer.com/api/send";',
+        });
+        expect(() => assertNoUsageAnalyticsArtifacts(root)).toThrow('Chrome extension build must not contain usage analytics artifacts');
+
+        await rm(path.join(root, 'assets/vendor.js'));
+        expect(() => assertNoUsageAnalyticsArtifacts(root)).not.toThrow();
 
         await writeTree(root, {
             'assets/vendor-legacy.js': 'var IE_PROTO = sharedKey("IE_PROTO"); var doc = new ActiveXObject("htmlfile");',

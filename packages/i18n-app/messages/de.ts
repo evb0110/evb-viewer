@@ -2034,6 +2034,9 @@ export default {
         clientDiagnosticsDescription:
             'Fehlercodes, bereinigte Fehlermeldungen, App-Version, Plattform und EVB-Viewer-Anwendungs-Stackframes an Sentry senden. Dokumente, Dateinamen, Pfade, Dokumenttext, Anmerkungen, Suchen, Screenshots, lokale Protokolle und Kontoinformationen werden nicht gesendet.',
         clientDiagnosticsPrivacyNotice: 'Vollständigen Datenschutzhinweis lesen',
+        usageCount: 'Anonyme tägliche Nutzungszählung senden',
+        usageCountDescription:
+            'Sendet einmal täglich eine anonyme Zählung an unseren eigenen Analyseserver mit App-Version, Betriebssystem, Architektur, Distribution und ob es die erste Zählung in dieser Woche oder diesem Monat ist. Es werden keine Kennungen, Dokumentdaten oder Dateipfade gesendet.',
         general: 'Allgemein',
         author: 'Autorenname',
         authorPlaceholder: 'Ihr Name für Anmerkungen',

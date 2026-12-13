@@ -15,6 +15,20 @@
             />
         </UFormField>
 
+        <UFormField
+            v-if="showUsageCount"
+            :help="t('settings.usageCountDescription')"
+            :ui="settingsFormFieldUi"
+        >
+            <USwitch
+                :model-value="settings.usageCountEnabled"
+                :label="t('settings.usageCount')"
+                size="sm"
+                :ui="settingsControlUi"
+                @update:model-value="emit('update:usage-count-enabled', Boolean($event))"
+            />
+        </UFormField>
+
         <NuxtLink
             class="settings-privacy-link"
             to="/privacy"
@@ -28,9 +42,15 @@
 import type { ISettingsData } from '@contracts/shared';
 import type { TClientDiagnosticsPreference } from '@contracts/diagnostics/diagnosticsPreference';
 
-defineProps<{ settings: ISettingsData }>();
+defineProps<{
+    settings: ISettingsData;
+    showUsageCount?: boolean;
+}>();
 
-const emit = defineEmits<{ 'update:client-diagnostics-preference': [value: TClientDiagnosticsPreference] }>();
+const emit = defineEmits<{
+    'update:client-diagnostics-preference': [value: TClientDiagnosticsPreference];
+    'update:usage-count-enabled': [value: boolean];
+}>();
 
 const { t } = useTypedI18n();
 const settingsControlUi = { label: 'settings-control-label' } as const;

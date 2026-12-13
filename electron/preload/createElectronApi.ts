@@ -82,6 +82,7 @@ async function invokeWithStartupTrace<T>(label: string, invoke: () => Promise<T>
 export { decodeSystemMemoryInfo };
 
 interface ICreateElectronApiOptions {
+    appVersion?: string | null;
     diagnosticsPolicy?: IPreloadDiagnosticsApi['startupPolicy'];
     hostEnvironment?: IHostEnvironmentSnapshot | null;
     resourceProfile?: IHostResourceProfileSnapshot | null;
@@ -502,6 +503,7 @@ export function createElectronApi(
         },
 
         diagnostics: { startupPolicy: options.diagnosticsPolicy ?? Object.freeze({ mode: 'unknown' }) },
+        startupAppVersion: options.appVersion ?? null,
         startupHostEnvironment: options.hostEnvironment ?? null,
         startupUiScalePreference: options.uiScalePreference ?? null,
 

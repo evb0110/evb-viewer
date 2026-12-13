@@ -47,6 +47,7 @@ const { WORKER_BUNDLES } = await import(new URL('../packages/electron-worker-bun
 // Maps are emitted for local debugging or for a release build that uploads
 // them to Sentry (scripts/upload-sentry-sourcemaps.mjs deletes them).
 const buildEnv = readBuildEnvironment(process.env);
+const effectiveAppVersion = buildEnv.EVB_APP_VERSION?.trim() || rootAppVersion;
 const emitSourceMaps = buildEnv.EVB_ELECTRON_SOURCEMAP === '1' || Boolean(buildEnv.SENTRY_AUTH_TOKEN);
 const buildGitSha = resolveBuildGitSha(buildEnv);
 const buildGitShaDefine = {
@@ -56,7 +57,7 @@ const buildGitShaDefine = {
 const desktopWasmManifest = readDesktopWasmManifest(REPO_ROOT, { allowMissing: true });
 const buildMetadataDefine = {
     ...buildGitShaDefine,
-    __EVB_APP_VERSION__: JSON.stringify(rootAppVersion),
+    __EVB_APP_VERSION__: JSON.stringify(effectiveAppVersion),
     ...desktopWasmDefines(REPO_ROOT, desktopWasmManifest),
     __EVB_NATIVE_BUILD_IDS__: JSON.stringify(computeNativeBuildIds(REPO_ROOT)),
 };

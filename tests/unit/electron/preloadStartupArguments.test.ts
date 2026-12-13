@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IHostResourceProfileSnapshot } from '@contracts/hostResourceProfile';
 import { encodeHostResourceProfileArgument } from '@electron/resources/hostResourceProfile';
-import { encodeDiagnosticsPolicyArgument } from '@electron/platform-ipc/coreContract';
-import { readHostEnvironmentArgument, readHostResourceProfileArgument } from '@electron/preload/startupArguments';
+import {
+    APP_VERSION_ARGUMENT_PREFIX,
+    encodeAppVersionArgument,
+    encodeDiagnosticsPolicyArgument,
+} from '@electron/platform-ipc/coreContract';
+import { readAppVersionArgument, readHostEnvironmentArgument, readHostResourceProfileArgument } from '@electron/preload/startupArguments';
 import { HOST_ENVIRONMENT_ARGUMENT_PREFIX } from '@contracts/hostPlatformFeature';
 
 function encodeHostEnvironment(value: unknown) {
@@ -27,12 +31,14 @@ describe('readHostResourceProfileArgument', () => {
         } satisfies IHostResourceProfileSnapshot;
         const argument = encodeHostResourceProfileArgument(profile);
         const diagnosticsArgument = encodeDiagnosticsPolicyArgument('granted');
+        const appVersionArgument = encodeAppVersionArgument('0.1.586');
 
         vi.resetModules();
         vi.stubGlobal('Buffer', undefined);
 
         const fresh = await import('@electron/preload/startupArguments');
 
+        expect(fresh.readAppVersionArgument(['electron', appVersionArgument])).toBe('0.1.586');
         expect(fresh.readHostResourceProfileArgument(['electron', argument])).toEqual(profile);
         expect(fresh.readDiagnosticsPolicyArgument([diagnosticsArgument])).toEqual({ mode: 'granted' });
     });
@@ -67,5 +73,18 @@ describe('readHostEnvironmentArgument', () => {
             ]),
         ).toBeNull();
         expect(readHostEnvironmentArgument([`${HOST_ENVIRONMENT_ARGUMENT_PREFIX}not-base64!`])).toBeNull();
+    });
+});
+
+describe('readAppVersionArgument', () => {
+    it('rejects absent, duplicate, or malformed version arguments', () => {
+        const valid = encodeAppVersionArgument('0.1.586');
+        const invalidEncoded = `${APP_VERSION_ARGUMENT_PREFIX}${Buffer.from(JSON.stringify('0.1.586 evil'), 'utf8').toString('base64url')}`;
+
+        expect(readAppVersionArgument([])).toBeNull();
+        expect(readAppVersionArgument([valid, valid])).toBeNull();
+        expect(readAppVersionArgument([invalidEncoded])).toBeNull();
+        expect(readAppVersionArgument([`${APP_VERSION_ARGUMENT_PREFIX}not-base64!`])).toBeNull();
+        expect(() => encodeAppVersionArgument('   ')).toThrow(/Invalid startup application version/u);
     });
 });

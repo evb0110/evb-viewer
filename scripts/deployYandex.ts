@@ -518,7 +518,7 @@ async function deploy() {
             NODE_ENV: 'production',
             EVB_APP_VERSION: version,
             NUXT_PUBLIC_SITE_URL: `https://${bucket}.website.yandexcloud.net`,
-            NUXT_PUBLIC_ANALYTICS_ENABLED: '0',
+            NUXT_PUBLIC_ANALYTICS_ENABLED: '1',
             GITHUB_SHA: sha,
             EVB_CONSUME_WASM_TRANSFER: '1',
             GIT_CEILING_DIRECTORIES: scratch,

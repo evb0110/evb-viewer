@@ -1,9 +1,10 @@
-import { screen } from 'electron';
+import { app, screen } from 'electron';
+import { resolveDisplayApplicationVersion } from '@electron/appVersion';
 import { config } from '@electron/config';
 import { runtimeConfig } from '@electron/runtimeConfig';
 import { encodeHostResourceProfileArgument, getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
 import { getMainDiagnosticsPreference } from '@electron/features/diagnostics/public';
-import { encodeDiagnosticsPolicyArgument } from '@electron/platform-ipc/coreContract';
+import { encodeAppVersionArgument, encodeDiagnosticsPolicyArgument } from '@electron/platform-ipc/coreContract';
 import { encodeHostEnvironmentArgument } from '@electron/hostEnvironment';
 import { encodeUiScalePreferenceArgument } from '@electron/settings';
 
@@ -27,6 +28,7 @@ export function createWindowStartupOptions() {
     return {
         bounds,
         additionalArguments: [
+            encodeAppVersionArgument(resolveDisplayApplicationVersion(app)),
             encodeHostResourceProfileArgument(getHostResourceProfileSnapshot()),
             encodeDiagnosticsPolicyArgument(getMainDiagnosticsPreference()),
             encodeHostEnvironmentArgument(bounds),

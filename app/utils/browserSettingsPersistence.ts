@@ -24,7 +24,17 @@ export const BROWSER_THEME_COOKIE_KEY = 'nuxt-color-mode';
 export const BROWSER_LOCALE_COOKIE_KEY = 'i18n_redirected';
 export const BROWSER_UI_SCALE_COOKIE_KEY = 'evb_viewer_ui_scale';
 
-type TBrowserSettingsCookiePayload = Omit<ISettingsData, 'agentMcpEnabled' | 'clientDiagnosticsPreference' | 'theme' | 'locale'>;
+type TBrowserSettingsCookiePayload = Omit<
+    ISettingsData,
+    | 'agentMcpEnabled'
+    | 'clientDiagnosticsPreference'
+    | 'usageCountEnabled'
+    | 'usageCountLastSentDay'
+    | 'usageCountLastSentWeek'
+    | 'usageCountLastSentMonth'
+    | 'theme'
+    | 'locale'
+>;
 const SUPPORTED_LOCALES: ReadonlySet<string> = new Set<TAppLocale>(LOCALE_CODES);
 
 function parseRawBrowserSettingsPayload(raw: unknown): Record<PropertyKey, unknown> | null {
@@ -122,12 +132,29 @@ function isAppTheme(value: unknown): value is TAppTheme {
 
 function omitCookieBackedSettingsFields<T extends Record<PropertyKey, unknown> | null>(
     settings: T,
-): Omit<NonNullable<T>, 'clientDiagnosticsPreference' | 'theme' | 'locale'> | null {
+): Omit<
+    NonNullable<T>,
+    | 'clientDiagnosticsPreference'
+    | 'usageCountEnabled'
+    | 'usageCountLastSentDay'
+    | 'usageCountLastSentWeek'
+    | 'usageCountLastSentMonth'
+    | 'theme'
+    | 'locale'
+> | null {
     if (!settings) {
         return null;
     }
 
-    return omit(settings, ['theme', 'locale', 'clientDiagnosticsPreference']);
+    return omit(settings, [
+        'theme',
+        'locale',
+        'clientDiagnosticsPreference',
+        'usageCountEnabled',
+        'usageCountLastSentDay',
+        'usageCountLastSentWeek',
+        'usageCountLastSentMonth',
+    ]);
 }
 
 function parseStoredBrowserSettingsSnapshot(raw: string | null) {

@@ -89,6 +89,7 @@ describe('useSettings', () => {
             agentMcpEnabled: false,
             assistantPanelEnabled: false,
             clientDiagnosticsPreference: 'unknown',
+            usageCountEnabled: true,
         });
 
         const { useSettings } = await import('@app/composables/useSettings');
@@ -152,6 +153,7 @@ describe('useSettings', () => {
             agentMcpEnabled: false,
             assistantPanelEnabled: true,
             clientDiagnosticsPreference: 'granted',
+            usageCountEnabled: true,
             suppressUnencryptedSaveNotice: false,
         };
         mockGet.mockRejectedValueOnce(new Error('temporary read failure'));

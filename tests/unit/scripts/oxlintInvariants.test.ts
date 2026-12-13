@@ -735,3 +735,37 @@ tester.run('ts-interface-naming', rules['ts-interface-naming']!, {
         },
     ],
 });
+
+tester.run('single-renderer-app-version-owner', rules['single-renderer-app-version-owner']!, {
+    valid: [
+        {
+            code: 'const version = useRuntimeConfig().public.appVersion;',
+            filename: 'app/utils/appVersion.ts',
+        },
+        {
+            code: 'const version = useRuntimeConfig().public.appVersion;',
+            filename: 'tests/unit/app/pages/aboutPage.test.ts',
+        },
+        {
+            code: 'const siteUrl = useRuntimeConfig().public.siteUrl;',
+            filename: 'app/pages/about.vue',
+        },
+    ],
+    invalid: [
+        {
+            code: 'const appVersion = String(useRuntimeConfig().public.appVersion);',
+            filename: 'app/pages/about.vue',
+            errors: 1,
+        },
+        {
+            code: 'const runtimeConfig = useRuntimeConfig(); const appVersion = runtimeConfig.public.appVersion;',
+            filename: 'app/components/settings/SettingsContent.vue',
+            errors: 1,
+        },
+        {
+            code: 'const { appVersion } = useRuntimeConfig().public;',
+            filename: 'app/components/toolbar/ToolbarAppMenu.vue',
+            errors: 1,
+        },
+    ],
+});

@@ -1,5 +1,6 @@
 import { app, BrowserWindow, powerMonitor } from 'electron';
 import { parseDocumentRef } from '@contracts/documentRef';
+import { initializeUsagePing, shutdownUsagePing } from '@electron/features/usage/public';
 import { UPDATES_PLATFORM_FEATURE } from '@contracts/updatesPlatformFeature';
 import type { TPerformanceMode } from '@contracts/hostResourceProfile';
 import { isRecord } from '@contracts/runtimeGuards';
@@ -569,6 +570,12 @@ const shutdownPhaseRunners = createShutdownPhaseRunners(logger, {
             },
         },
         {
+            label: 'usage-ping',
+            run: () => {
+                shutdownUsagePing();
+            },
+        },
+        {
             label: 'updates',
             run: () => (updatesModulePromise ? updatesModulePromise.then((updates) => updates.shutdownUpdates()) : undefined),
         },
@@ -837,8 +844,10 @@ void runInitSequence({
         if (isShutdownActive()) {
             return;
         }
+        initializeUsagePing();
         const updates = await loadUpdatesModule();
         if (isShutdownActive()) {
+            shutdownUsagePing();
             await updates.shutdownUpdates();
             return;
         }
