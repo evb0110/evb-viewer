@@ -64,6 +64,11 @@ export function buildWorkspace(target, appVersion, consumeTransfer) {
                 EVB_BROWSER_EXTENSION_BUILD: target === 'chrome-extension' ? '1' : '0',
                 EVB_ANDROID_BUILD: target === 'android' ? '1' : '0',
                 EVB_DESKTOP_ONLY_BUILD: '0',
+                // Nitro applies NUXT_PUBLIC_* again while prerendering index.html,
+                // after nuxt.config.ts has disabled the hosted site's analytics.
+                NUXT_PUBLIC_ANALYTICS_ENABLED: 'false',
+                NUXT_PUBLIC_ANALYTICS_ENDPOINT: '',
+                NUXT_PUBLIC_ANALYTICS_WEBSITE_ID: '',
                 EVB_NUXT_BUILD_DIR: path.join(cacheRoot, 'nuxt-build'),
                 EVB_NUXT_OUTPUT_DIR: nuxtOutputRoot,
                 EVB_NUXT_VITE_CACHE_DIR: path.join(cacheRoot, 'vite'),
