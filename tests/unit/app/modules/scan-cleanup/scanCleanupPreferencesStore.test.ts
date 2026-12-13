@@ -812,6 +812,66 @@ describe('scan cleanup renderer preference store', () => {
         host.remove();
     });
 
+    it('keeps page layout per document and defaults new files to auto', async () => {
+        const { filePath, store } = await createDurableSettingsStore();
+        connectMainProcessSettings(store);
+        const hashA = 'a'.repeat(64);
+        const hashB = 'b'.repeat(64);
+        const source = ref(hashA);
+        let settings!: ReturnType<typeof useScanCleanupDocumentSettings>;
+        let selection!: ReturnType<typeof useScanCleanupSelection>;
+        const host = document.createElement('div');
+        const app = createApp(
+            defineComponent({
+                setup() {
+                    settings = useScanCleanupDocumentSettings({
+                        documentLifecycleKey: computed(() => source.value),
+                        sourceSha256: computed(() => source.value),
+                        legacyDocumentKey: computed(() => `/documents/${source.value}.pdf`),
+                    });
+                    selection = useScanCleanupSelection({
+                        initialPage: 1,
+                        previewTotalPages: () => 2,
+                        marginsLinked: settings.marginsLinked,
+                        settings: settings.values,
+                        editDocumentSettings: settings.editDocumentSettings,
+                    });
+                    return () => h('output', settings.values.layoutMode);
+                },
+            }),
+        );
+        app.mount(host);
+        try {
+            await vi.waitFor(() => expect(settings.documentSettingsReady.value).toBe(true));
+            expect(settings.values.layoutMode).toBe('auto');
+
+            selection.updateScopeLayout('force-two-page');
+            await nextTick();
+            expect(settings.values.layoutMode).toBe('force-two-page');
+            await flushScanCleanupDocumentPreferencesStore();
+            await flushScanCleanupPreferencesStore();
+
+            source.value = hashB;
+            await nextTick();
+            await vi.waitFor(() => expect(settings.documentSettingsReady.value).toBe(true));
+            expect(settings.values.layoutMode).toBe('auto');
+
+            source.value = hashA;
+            await nextTick();
+            await vi.waitFor(() => expect(settings.documentSettingsReady.value).toBe(true));
+            expect(settings.values.layoutMode).toBe('force-two-page');
+
+            const saved = JSON.parse(await readFile(filePath, 'utf8'));
+            expect(saved.settings).not.toHaveProperty('layoutMode');
+            expect(saved.documentOverrides[hashA]?.layoutMode).toBe('force-two-page');
+            expect(saved.documentOverrides[hashB]).toBeUndefined();
+        } finally {
+            app.unmount();
+            host.remove();
+            await flushScanCleanupDocumentPreferencesStore();
+        }
+    });
+
     it.each(['initial', 'document'] as const)(
         'retries failed %s hydration without persisting defaults and retains edits during the recovered write',
         async (stage) => {

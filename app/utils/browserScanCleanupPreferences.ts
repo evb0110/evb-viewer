@@ -2,6 +2,7 @@ import { runBrowserLock } from '@app/platform/browser/runBrowserLock';
 import type {
     IScanCleanupMarginsMm,
     IScanCleanupPageOverride,
+    TScanCleanupLayoutMode,
     TScanCleanupOutputModeSetting,
     TScanCleanupPageOverrides,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
@@ -34,6 +35,7 @@ import {
 const SETTINGS_KEY = 'evb.scanCleanup.settings.v1';
 const OVERRIDES_KEY = 'evb.scanCleanup.documentOverrides.v1';
 const MAX_DOCUMENTS = 50;
+export const DEFAULT_SCAN_CLEANUP_DOCUMENT_LAYOUT_MODE: TScanCleanupLayoutMode = 'auto';
 export const DEFAULT_SCAN_CLEANUP_DOCUMENT_OUTPUT_MODE: TScanCleanupOutputModeSetting = 'auto';
 export const SCAN_CLEANUP_PREFERENCES_PERSISTENCE_DEBOUNCE_MS = 300;
 
@@ -282,6 +284,20 @@ export function loadScanCleanupDocumentPageOverrideDefaults(
     }
 }
 
+export function loadScanCleanupDocumentLayoutMode(
+    documentKey: string | null | undefined,
+    storage: IScanCleanupPreferenceStorage = browserStorage,
+): TScanCleanupLayoutMode {
+    if (!documentKey) {
+        return DEFAULT_SCAN_CLEANUP_DOCUMENT_LAYOUT_MODE;
+    }
+    const entry = scanCleanupPreferenceRecord(loadDocumentEntries(storage)[documentKey]);
+    const layoutMode = entry?.layoutMode;
+    return layoutMode === 'auto' || layoutMode === 'force-single' || layoutMode === 'force-two-page'
+        ? layoutMode
+        : DEFAULT_SCAN_CLEANUP_DOCUMENT_LAYOUT_MODE;
+}
+
 export function loadScanCleanupDocumentOutputMode(
     documentKey: string | null | undefined,
     storage: IScanCleanupPreferenceStorage = browserStorage,
@@ -312,6 +328,7 @@ export function loadScanCleanupDocumentEntry(
         overrides: loadScanCleanupDocumentOverrides(documentKey, storage),
         ...(pageOverrideDefaults === null ? {} : { pageOverrideDefaults }),
         ...(marginsMm === null ? {} : { marginsMm }),
+        ...(entry.layoutMode === undefined ? {} : { layoutMode: loadScanCleanupDocumentLayoutMode(documentKey, storage) }),
         ...(entry.outputMode === undefined ? {} : { outputMode: loadScanCleanupDocumentOutputMode(documentKey, storage) }),
         lastUsedAtMs: typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt) ? entry.updatedAt : 0,
     };
@@ -323,6 +340,9 @@ export async function saveScanCleanupDocumentPreferences(
     storage: IScanCleanupPreferenceStorage = browserStorage,
 ) {
     if (!documentKey) {
+        return;
+    }
+    if (patch.layoutMode !== undefined && !['auto', 'force-single', 'force-two-page'].includes(patch.layoutMode)) {
         return;
     }
     if (patch.outputMode !== undefined && !['auto', 'bw', 'mixed', 'grayscale', 'color'].includes(patch.outputMode)) {
@@ -382,6 +402,14 @@ export function saveScanCleanupDocumentMargins(
     return saveScanCleanupDocumentPreferences(documentKey, { marginsMm }, storage);
 }
 
+export function saveScanCleanupDocumentLayoutMode(
+    documentKey: string | null | undefined,
+    layoutMode: TScanCleanupLayoutMode,
+    storage: IScanCleanupPreferenceStorage = browserStorage,
+) {
+    return saveScanCleanupDocumentPreferences(documentKey, { layoutMode }, storage);
+}
+
 export function saveScanCleanupDocumentOutputMode(
     documentKey: string | null | undefined,
     outputMode: TScanCleanupOutputModeSetting,
@@ -400,7 +428,7 @@ export async function resetScanCleanupDocumentOverrides(
     return runSerializedScanCleanupPreferencesMutation(() => {
         const entries = loadDocumentEntries(storage);
         const entry = scanCleanupPreferenceRecord(entries[documentKey]);
-        if (entry?.marginsMm !== undefined || entry?.outputMode !== undefined) {
+        if (entry?.marginsMm !== undefined || entry?.layoutMode !== undefined || entry?.outputMode !== undefined) {
             Reflect.deleteProperty(entry, 'overrides');
             Reflect.deleteProperty(entry, 'pageOverrideDefaults');
             entries[documentKey] = {

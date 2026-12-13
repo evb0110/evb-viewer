@@ -2,6 +2,7 @@ import { createRequestId, type TRequestId } from '@contracts/shared';
 import type {
     IScanCleanupMarginsMm,
     IScanCleanupPageOverride,
+    TScanCleanupLayoutMode,
     TScanCleanupOutputModeSetting,
     TScanCleanupPageOverrides,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
@@ -25,6 +26,7 @@ import {
     exportScanCleanupLegacyStorage,
     hasScanCleanupLegacyDocumentEntry,
     loadScanCleanupDocumentMargins,
+    loadScanCleanupDocumentLayoutMode,
     loadScanCleanupDocumentPageOverrideDefaults,
     loadScanCleanupDocumentOutputMode,
     loadScanCleanupDocumentOverrides,
@@ -46,6 +48,7 @@ export interface IScanCleanupDocumentSettingsSnapshot {
     overrides: TScanCleanupPageOverrides;
     pageOverrideDefaults: IScanCleanupPageOverride | null;
     marginsMm: IScanCleanupMarginsMm | null;
+    layoutMode: TScanCleanupLayoutMode;
     outputMode: TScanCleanupOutputModeSetting;
 }
 
@@ -202,6 +205,9 @@ export function extractPendingScanCleanupDocumentDefaultsPatch(
         const next: IScanCleanupDocumentPreferencePatch = {};
         if (patch.marginsMm !== undefined) {
             next.marginsMm = cloneScanCleanupPreferenceValue(patch.marginsMm);
+        }
+        if (patch.layoutMode !== undefined) {
+            next.layoutMode = patch.layoutMode;
         }
         if (patch.outputMode !== undefined) {
             next.outputMode = patch.outputMode;
@@ -706,6 +712,7 @@ export function loadScanCleanupDocumentSettings(
             overrides: loadScanCleanupDocumentOverrides(browserDocumentKey),
             pageOverrideDefaults: loadScanCleanupDocumentPageOverrideDefaults(browserDocumentKey),
             marginsMm: loadScanCleanupDocumentMargins(browserDocumentKey),
+            layoutMode: loadScanCleanupDocumentLayoutMode(browserDocumentKey),
             outputMode: loadScanCleanupDocumentOutputMode(browserDocumentKey),
         }));
     }
@@ -717,6 +724,7 @@ export function loadScanCleanupDocumentSettings(
                 overrides: {},
                 pageOverrideDefaults: null,
                 marginsMm: null,
+                layoutMode: 'auto' as const,
                 outputMode: 'auto' as const,
             };
         }
@@ -744,6 +752,7 @@ export function loadScanCleanupDocumentSettings(
             pageOverrideDefaults:
                 entry?.pageOverrideDefaults === undefined ? null : cloneScanCleanupPreferenceValue(entry.pageOverrideDefaults),
             marginsMm: entry?.marginsMm === undefined ? null : cloneScanCleanupPreferenceValue(entry.marginsMm),
+            layoutMode: entry?.layoutMode ?? 'auto',
             outputMode: entry?.outputMode ?? 'auto',
         };
     });

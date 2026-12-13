@@ -41,7 +41,7 @@ export function resolveScanCleanupNonDefaultSettings(options: IScanCleanupOption
     if (options.preserveOriginalQuality !== defaults.preserveOriginalQuality) {
         addBadge(badges, 'preserveOriginalQuality', String(options.preserveOriginalQuality));
     }
-    if (options.layoutMode !== defaults.layoutMode) {
+    if (options.layoutMode !== 'auto') {
         addBadge(badges, 'layoutMode', options.layoutMode);
     }
     if (options.binarization !== defaults.binarization) {
@@ -91,6 +91,7 @@ export function resolveScanCleanupNonDefaultSettings(options: IScanCleanupOption
 export function resetScanCleanupOptionsToDefaults(options: IScanCleanupOptions) {
     const defaults = cloneScanCleanupPreferenceValue(DEFAULT_SCAN_CLEANUP_PREFERENCES);
     Object.assign(options, defaults, {
+        layoutMode: 'auto' as const,
         outputMode: 'auto' as const,
         pageOverrides: {},
         pageOverrideDefaults: cloneScanCleanupPreferenceValue(DEFAULT_SCAN_CLEANUP_PAGE_OVERRIDE),
