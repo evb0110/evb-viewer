@@ -1089,6 +1089,60 @@ it.each([
         await tools.getByRole('button', { name: 'Draw', exact: true }).click();
         await page.getByRole('button', { name: 'Done', exact: true }).click();
         expect(await page.locator('#compact-bottom-modebar-host').textContent()).toBe('');
+
+        if (viewport.width === 390) {
+            await chip.click();
+            await jumpDialog.getByRole('button', { name: 'First Page' }).click();
+            await expect.poll(() => chip.textContent()).toContain('1 / 4');
+            const viewportBox = (await reader.boundingBox())!;
+            const monitor = await reader.evaluateHandle((element) => {
+                const samples = { count: 0 };
+                let initial = true;
+                const observer = new ResizeObserver(() => {
+                    if (initial) {
+                        initial = false;
+                    } else {
+                        samples.count += 1;
+                    }
+                });
+                observer.observe(element);
+                return { samples, disconnect: () => observer.disconnect() };
+            });
+            await page.mouse.move(viewportBox.x + viewportBox.width / 2, viewportBox.y + viewportBox.height / 2);
+            await page.mouse.wheel(0, 125);
+            await expect.poll(() => reader.evaluate((element) => element.scrollTop)).toBeGreaterThan(50);
+            await page.mouse.wheel(0, 125);
+            await page.locator('.editor-global-toolbar-shell.is-immersive-chrome-hidden').waitFor();
+            expect(await reader.boundingBox()).toEqual(viewportBox);
+            await page.mouse.wheel(0, -700);
+            await page.locator('.editor-global-toolbar-shell.is-immersive-chrome-hidden').waitFor({ state: 'detached' });
+            expect(await reader.boundingBox()).toEqual(viewportBox);
+            expect(
+                await monitor.evaluate(({ samples, disconnect }) => {
+                    disconnect();
+                    return samples.count;
+                }),
+            ).toBe(0);
+            await monitor.dispose();
+
+            await page.getByRole('button', { name: 'More tools' }).click();
+            await page.getByRole('menuitem', { name: 'Zoom In', exact: true }).click();
+            const fitWidth = page.locator('#compact-bottom-chips-host').getByRole('button', { name: 'Fit Width' });
+            await fitWidth.waitFor();
+            expect(await fitWidth.textContent()).toMatch(/\d+%/u);
+            await fitWidth.click();
+            await fitWidth.waitFor({ state: 'hidden' });
+
+            await page.getByRole('button', { name: 'More tools' }).click();
+            await page.getByRole('menuitem', { name: 'Text Review' }).click();
+            await page.locator('.review').waitFor();
+            await page.getByRole('radio', { name: 'Page', exact: true }).click();
+            await reader.waitFor();
+            await page.getByRole('radio', { name: 'Text', exact: true }).click();
+            await page.locator('.review').waitFor();
+            await page.getByRole('button', { name: 'Done', exact: true }).click();
+            await page.locator('.review').waitFor({ state: 'hidden' });
+        }
     } finally {
         await context.close();
     }

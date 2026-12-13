@@ -34,6 +34,7 @@
         ref="workspaceSurface"
         class="scan-cleanup-surface"
         :aria-label="t('scanCleanup.workspaceTitle')"
+        :data-compact-footer-teleported="toolbarActive && isCompactViewport && canTeleportToolbar"
         :data-detection-status="detectionTerminalStatus ?? (detectionPending ? 'pending' : 'idle')"
     >
         <div
@@ -233,42 +234,48 @@
                 />
             </div>
         </div>
-        <div
-            class="compact-scan-mode-bar"
-            role="group"
-            :aria-label="t('scanCleanup.workspaceTitle')"
+        <Teleport
+            v-if="toolbarActive && isCompactViewport"
+            to="#compact-bottom-modebar-host"
+            :disabled="!canTeleportToolbar"
         >
-            <UButton
-                variant="ghost"
-                color="neutral"
-                :label="t('mobile.cleanupControls')"
-                icon="i-ph-sliders-horizontal"
-                aria-haspopup="dialog"
-                @click="controlsOpen = true"
-            />
-            <UButton
-                v-if="isRunning"
-                variant="outline"
-                color="neutral"
-                :label="t('common.cancel')"
-                :disabled="cancelRequested || finishing"
-                @click="cancel"
-            />
-            <UButton
-                v-else
-                color="primary"
-                :label="runLabel"
-                :disabled="!canRun"
-                :title="runDisabledReason || undefined"
-                @click="run"
-            />
-            <UButton
-                variant="ghost"
-                color="neutral"
-                :label="t('mobile.modeDone')"
-                @click="done"
-            />
-        </div>
+            <div
+                class="compact-scan-mode-bar"
+                role="group"
+                :aria-label="t('scanCleanup.workspaceTitle')"
+            >
+                <UButton
+                    variant="ghost"
+                    color="neutral"
+                    :label="t('mobile.cleanupControls')"
+                    icon="i-ph-sliders-horizontal"
+                    aria-haspopup="dialog"
+                    @click="controlsOpen = true"
+                />
+                <UButton
+                    v-if="isRunning"
+                    variant="outline"
+                    color="neutral"
+                    :label="t('common.cancel')"
+                    :disabled="cancelRequested || finishing"
+                    @click="cancel"
+                />
+                <UButton
+                    v-else
+                    color="primary"
+                    :label="runLabel"
+                    :disabled="!canRun"
+                    :title="runDisabledReason || undefined"
+                    @click="run"
+                />
+                <UButton
+                    variant="ghost"
+                    color="neutral"
+                    :label="t('mobile.modeDone')"
+                    @click="done"
+                />
+            </div>
+        </Teleport>
         <UModal
             v-if="isCompactViewport"
             v-model:open="controlsOpen"
@@ -1350,6 +1357,10 @@ whenever(isRunning, () => {
     }
 }
 
+.scan-cleanup-surface[data-compact-footer-teleported='true'] {
+    padding-block-end: var(--app-bottom-lane-inset);
+}
+
 .compact-scan-mode-bar {
     display: none;
 
@@ -1360,7 +1371,6 @@ whenever(isRunning, () => {
         justify-content: center;
         gap: var(--app-compact-modebar-gap);
         min-block-size: var(--app-compact-modebar-height);
-        padding-block-end: env(safe-area-inset-bottom, 0);
         border-block-start: var(--app-hairline-height) solid var(--app-toolbar-border);
     }
 }

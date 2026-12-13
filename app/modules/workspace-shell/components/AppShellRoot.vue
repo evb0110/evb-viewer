@@ -245,7 +245,7 @@
 
         <!-- The window, not the active document, owns update progress, so it
              stays in place across tabs. -->
-        <CompactBottomLane :inert-overlay="shellToolbarSnapshot.showSidebar" />
+        <CompactBottomLane :inert-overlay="showShellMenus && shellToolbarSnapshot.showSidebar" />
         <div class="editor-global-status-row">
             <div
                 id="editor-global-status-host"
