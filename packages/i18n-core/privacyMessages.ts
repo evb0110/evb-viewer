@@ -38,7 +38,7 @@ export const PRIVACY_MESSAGES = {
         hero: {
             title: 'Privacy Policy',
             subtitle: 'How EVB Viewer handles documents, settings, analytics, and optional assistant features.',
-            effectiveDate: 'Effective November 11, 2026',
+            effectiveDate: 'Effective December 13, 2026',
         },
         documents: {
             heading: 'Documents and local processing',
@@ -54,7 +54,7 @@ export const PRIVACY_MESSAGES = {
         },
         analytics: {
             heading: 'Analytics and technical information',
-            body: 'The EVB Viewer website and browser app use Vercel Web Analytics. It records page paths without query strings, the referrer, country, browser, operating system, and device type, plus a few feature events such as the type of document opened or an installer download. Visitors are counted with a hash that resets daily; no cookies are set, and document names, paths, and contents are never included. The desktop app sends no analytics.',
+            body: 'The EVB Viewer website, the browser app and its mirror send usage statistics to Umami, which runs on our own server hosted by OVHcloud. No third-party analytics service is used. They record page paths without query strings, the referring site’s address, country and region, browser, operating system and device type, plus a few feature events: the type of document opened and how, an installer download (platform, architecture, version), and use of the install hint. Visitors are counted with a hash of the IP address and browser that resets monthly. The IP address itself is not stored, no cookies are set, and document names, paths and contents are never included. The desktop app sends one anonymous count per day: app version, operating system, architecture, distribution, and whether it is the first count that week or month. It has no identifier and can be turned off in Settings. The Chrome extension sends no analytics.',
         },
         extension: {
             heading: 'Chrome extension',
@@ -70,7 +70,7 @@ export const PRIVACY_MESSAGES = {
         },
         retention: {
             heading: 'Retention and choices',
-            body: 'Local app data remains on your device until you remove it or uninstall the app. You control which documents and attachments are opened or sent to optional assistant services. Website analytics are aggregated by Vercel and kept within the retention limits of its Web Analytics service.',
+            body: 'Local app data remains on your device until you remove it or uninstall the app. You control which documents and attachments are opened or sent to optional assistant services. Usage statistics are kept on our server for up to 25 months and then deleted.',
         },
         contact: {
             heading: 'Contact',
@@ -86,7 +86,7 @@ export const PRIVACY_MESSAGES = {
         hero: {
             title: 'Datenschutzerklärung',
             subtitle: 'Wie EVB Viewer Dokumente, Einstellungen, Analysedaten und optionale Assistentenfunktionen behandelt.',
-            effectiveDate: 'Gültig ab 11. November 2026',
+            effectiveDate: 'Gültig ab 13. Dezember 2026',
         },
         documents: {
             heading: 'Dokumente und lokale Verarbeitung',
@@ -102,7 +102,7 @@ export const PRIVACY_MESSAGES = {
         },
         analytics: {
             heading: 'Analyse- und technische Informationen',
-            body: 'Die EVB-Viewer-Website und die Browser-App verwenden Vercel Web Analytics. Erfasst werden Seitenpfade ohne Abfrageparameter, Referrer, Land, Browser, Betriebssystem und Gerätetyp sowie einige Funktionsereignisse, etwa der Typ eines geöffneten Dokuments oder ein Installer-Download. Besucher werden über einen täglich neu erzeugten Hash gezählt; es werden keine Cookies gesetzt, und Dokumentnamen, Pfade und Inhalte werden nie übermittelt. Die Desktop-App sendet keine Analysedaten.',
+            body: 'Die EVB-Viewer-Website, die Browser-App und ihr Mirror senden Nutzungsstatistiken an Umami, das auf unserem eigenen Server bei OVHcloud läuft. Es wird kein Analysedienst von Drittanbietern verwendet. Erfasst werden Seitenpfade ohne Abfrageparameter, die Adresse der verweisenden Website, Land und Region, Browser, Betriebssystem und Gerätetyp sowie einige Funktionsereignisse: der Typ und die Öffnungsart eines Dokuments, ein Installer-Download (Plattform, Architektur, Version) und die Nutzung des Installationshinweises. Besucher werden über einen monatlich neu erzeugten Hash aus IP-Adresse und Browser gezählt. Die IP-Adresse selbst wird nicht gespeichert, es werden keine Cookies gesetzt, und Dokumentnamen, Pfade und Inhalte werden nie übermittelt. Die Desktop-App sendet einmal täglich eine anonyme Zählung: App-Version, Betriebssystem, Architektur, Distribution und ob es die erste Zählung in dieser Woche oder diesem Monat ist. Sie enthält keine Kennung und lässt sich in den Einstellungen abschalten. Die Chrome-Erweiterung sendet keine Analysedaten.',
         },
         extension: {
             heading: 'Chrome-Erweiterung',
@@ -118,7 +118,7 @@ export const PRIVACY_MESSAGES = {
         },
         retention: {
             heading: 'Aufbewahrung und Wahlmöglichkeiten',
-            body: 'Lokale App-Daten verbleiben auf deinem Gerät, bis du sie entfernst oder die App deinstallierst. Du entscheidest, welche Dokumente und Anhänge geöffnet oder an optionale Assistentendienste gesendet werden. Website-Analysedaten werden von Vercel zusammengefasst und innerhalb der Aufbewahrungsgrenzen seines Web-Analytics-Dienstes gespeichert.',
+            body: 'Lokale App-Daten verbleiben auf deinem Gerät, bis du sie entfernst oder die App deinstallierst. Du entscheidest, welche Dokumente und Anhänge geöffnet oder an optionale Assistentendienste gesendet werden. Nutzungsstatistiken werden auf unserem Server bis zu 25 Monate gespeichert und anschließend gelöscht.',
         },
         contact: {
             heading: 'Kontakt',
@@ -135,7 +135,7 @@ export const PRIVACY_MESSAGES = {
             title: 'Política de privacidad',
             subtitle:
                 'Cómo gestiona EVB Viewer los documentos, la configuración, los datos analíticos y las funciones opcionales de asistente.',
-            effectiveDate: 'En vigor desde el 11 de noviembre de 2026',
+            effectiveDate: 'En vigor desde el 13 de diciembre de 2026',
         },
         documents: {
             heading: 'Documentos y procesamiento local',
@@ -151,7 +151,7 @@ export const PRIVACY_MESSAGES = {
         },
         analytics: {
             heading: 'Datos analíticos e información técnica',
-            body: 'El sitio y la aplicación web de EVB Viewer usan Vercel Web Analytics. Registra rutas de páginas sin parámetros de consulta, sitio de referencia, país, navegador, sistema operativo y tipo de dispositivo, además de algunos eventos de funciones, como el tipo de documento abierto o la descarga de un instalador. Los visitantes se cuentan con un hash que se renueva cada día; no se instalan cookies y nunca se incluyen nombres, rutas ni contenido de documentos. La aplicación de escritorio no envía datos analíticos.',
+            body: 'El sitio web de EVB Viewer, la aplicación web y su réplica envían estadísticas de uso a Umami, que se ejecuta en nuestro propio servidor alojado en OVHcloud. No se utiliza ningún servicio de analítica de terceros. Se registran rutas de páginas sin parámetros de consulta, la dirección del sitio de referencia, el país y la región, el navegador, el sistema operativo y el tipo de dispositivo, además de algunos eventos de funciones: el tipo de documento abierto y cómo se abrió, la descarga de un instalador (plataforma, arquitectura, versión) y el uso del aviso de instalación. Los visitantes se cuentan mediante un hash de la dirección IP y del navegador que se renueva cada mes. La dirección IP en sí no se guarda, no se instalan cookies y nunca se incluyen nombres, rutas ni contenido de documentos. La aplicación de escritorio envía un recuento anónimo al día: versión de la aplicación, sistema operativo, arquitectura, distribución y si es el primer recuento de esa semana o mes. No contiene ningún identificador y puede desactivarse en Configuración. La extensión de Chrome no envía datos analíticos.',
         },
         extension: {
             heading: 'Extensión de Chrome',
@@ -167,7 +167,7 @@ export const PRIVACY_MESSAGES = {
         },
         retention: {
             heading: 'Conservación y opciones',
-            body: 'Los datos locales de la aplicación permanecen en tu dispositivo hasta que los eliminas o desinstalas la aplicación. Tú controlas qué documentos y archivos adjuntos se abren o se envían a los servicios opcionales de asistente. Vercel agrega los datos analíticos del sitio y los conserva dentro de los límites de retención de su servicio Web Analytics.',
+            body: 'Los datos locales de la aplicación permanecen en tu dispositivo hasta que los eliminas o desinstalas la aplicación. Tú controlas qué documentos y archivos adjuntos se abren o se envían a los servicios opcionales de asistente. Las estadísticas de uso se conservan en nuestro servidor durante un máximo de 25 meses y luego se eliminan.',
         },
         contact: {
             heading: 'Contacto',
@@ -184,7 +184,7 @@ export const PRIVACY_MESSAGES = {
             title: 'Politique de confidentialité',
             subtitle:
                 'Comment EVB Viewer traite les documents, les réglages, les données analytiques et les fonctions d’assistant optionnelles.',
-            effectiveDate: 'En vigueur le 11 novembre 2026',
+            effectiveDate: 'En vigueur le 13 décembre 2026',
         },
         documents: {
             heading: 'Documents et traitement local',
@@ -200,7 +200,7 @@ export const PRIVACY_MESSAGES = {
         },
         analytics: {
             heading: 'Données analytiques et techniques',
-            body: 'Le site et l’application web EVB Viewer utilisent Vercel Web Analytics. Il enregistre les chemins de pages sans paramètres de requête, le site référent, le pays, le navigateur, le système d’exploitation et le type d’appareil, ainsi que quelques événements de fonctionnalités, comme le type de document ouvert ou le téléchargement d’un programme d’installation. Les visiteurs sont comptés au moyen d’un hachage renouvelé chaque jour ; aucun cookie n’est déposé et les noms, chemins et contenus des documents ne sont jamais inclus. L’application de bureau n’envoie aucune donnée analytique.',
+            body: 'Le site web d’EVB Viewer, l’application web et son miroir envoient des statistiques d’utilisation à Umami, qui fonctionne sur notre propre serveur hébergé par OVHcloud. Aucun service d’analyse tiers n’est utilisé. Ils enregistrent les chemins de pages sans paramètres de requête, l’adresse du site référent, le pays et la région, le navigateur, le système d’exploitation et le type d’appareil, ainsi que quelques événements de fonctionnalités : le type de document ouvert et la manière dont il a été ouvert, le téléchargement d’un programme d’installation (plateforme, architecture, version) et l’utilisation de l’invite d’installation. Les visiteurs sont comptés au moyen d’un hachage de l’adresse IP et du navigateur renouvelé chaque mois. L’adresse IP elle-même n’est pas conservée, aucun cookie n’est déposé et les noms, chemins et contenus des documents ne sont jamais inclus. L’application de bureau envoie un comptage anonyme par jour : version de l’application, système d’exploitation, architecture, distribution et s’il s’agit du premier comptage de la semaine ou du mois. Il ne comporte aucun identifiant et peut être désactivé dans les réglages. L’extension Chrome n’envoie aucune donnée analytique.',
         },
         extension: {
             heading: 'Extension Chrome',
@@ -216,7 +216,7 @@ export const PRIVACY_MESSAGES = {
         },
         retention: {
             heading: 'Conservation et choix',
-            body: 'Les données locales de l’application restent sur votre appareil jusqu’à ce que vous les supprimiez ou désinstalliez l’application. Vous choisissez les documents et pièces jointes ouverts ou envoyés aux services d’assistant optionnels. Les données analytiques du site sont agrégées par Vercel et conservées dans les limites de durée de son service Web Analytics.',
+            body: 'Les données locales de l’application restent sur votre appareil jusqu’à ce que vous les supprimiez ou désinstalliez l’application. Vous choisissez les documents et pièces jointes ouverts ou envoyés aux services d’assistant optionnels. Les statistiques d’utilisation sont conservées sur notre serveur pendant 25 mois au maximum, puis supprimées.',
         },
         contact: {
             heading: 'Contact',
@@ -232,7 +232,7 @@ export const PRIVACY_MESSAGES = {
         hero: {
             title: 'Informativa sulla privacy',
             subtitle: 'Come EVB Viewer gestisce documenti, impostazioni, dati analitici e funzionalità opzionali dell’assistente.',
-            effectiveDate: 'In vigore dall’11 novembre 2026',
+            effectiveDate: 'In vigore dal 13 dicembre 2026',
         },
         documents: {
             heading: 'Documenti ed elaborazione locale',
@@ -248,7 +248,7 @@ export const PRIVACY_MESSAGES = {
         },
         analytics: {
             heading: 'Dati analitici e informazioni tecniche',
-            body: 'Il sito e l’app browser di EVB Viewer usano Vercel Web Analytics. Registra i percorsi delle pagine senza parametri di query, il referrer, il paese, il browser, il sistema operativo e il tipo di dispositivo, oltre ad alcuni eventi delle funzionalità, come il tipo di documento aperto o il download di un programma di installazione. I visitatori vengono conteggiati con un hash che si rinnova ogni giorno; non vengono impostati cookie e nomi, percorsi e contenuti dei documenti non vengono mai inclusi. L’app desktop non invia dati analitici.',
+            body: 'Il sito web di EVB Viewer, l’app browser e il suo mirror inviano statistiche di utilizzo a Umami, in esecuzione sul nostro server ospitato da OVHcloud. Non viene utilizzato alcun servizio di analisi di terze parti. Registrano i percorsi delle pagine senza parametri di query, l’indirizzo del sito di provenienza, paese e regione, browser, sistema operativo e tipo di dispositivo, oltre ad alcuni eventi delle funzionalità: il tipo di documento aperto e come è stato aperto, il download di un programma di installazione (piattaforma, architettura, versione) e l’uso del suggerimento di installazione. I visitatori vengono conteggiati con un hash dell’indirizzo IP e del browser che si rinnova ogni mese. L’indirizzo IP non viene memorizzato, non vengono impostati cookie e nomi, percorsi e contenuti dei documenti non vengono mai inclusi. L’app desktop invia un conteggio anonimo al giorno: versione dell’app, sistema operativo, architettura, distribuzione e se si tratta del primo conteggio della settimana o del mese. Non contiene alcun identificativo e può essere disattivato nelle Impostazioni. L’estensione per Chrome non invia dati analitici.',
         },
         extension: {
             heading: 'Estensione per Chrome',
@@ -264,7 +264,7 @@ export const PRIVACY_MESSAGES = {
         },
         retention: {
             heading: 'Conservazione e scelte',
-            body: 'I dati locali dell’app rimangono sul dispositivo finché non li rimuovi o disinstalli l’app. Sei tu a decidere quali documenti e allegati aprire o inviare ai servizi opzionali dell’assistente. I dati analitici del sito sono aggregati da Vercel e conservati entro i limiti di conservazione del suo servizio Web Analytics.',
+            body: 'I dati locali dell’app rimangono sul dispositivo finché non li rimuovi o disinstalli l’app. Sei tu a decidere quali documenti e allegati aprire o inviare ai servizi opzionali dell’assistente. Le statistiche di utilizzo sono conservate sul nostro server per un massimo di 25 mesi e poi eliminate.',
         },
         contact: {
             heading: 'Contatti',
@@ -279,7 +279,7 @@ export const PRIVACY_MESSAGES = {
         hero: {
             title: 'Privacybeleid',
             subtitle: 'Hoe EVB Viewer omgaat met documenten, instellingen, analysegegevens en optionele assistentfuncties.',
-            effectiveDate: 'Van kracht vanaf 11 november 2026',
+            effectiveDate: 'Van kracht vanaf 13 december 2026',
         },
         documents: {
             heading: 'Documenten en lokale verwerking',
@@ -295,7 +295,7 @@ export const PRIVACY_MESSAGES = {
         },
         analytics: {
             heading: 'Analyse- en technische gegevens',
-            body: 'De website en browser-app van EVB Viewer gebruiken Vercel Web Analytics. Dit registreert paginapaden zonder queryparameters, de verwijzende site, het land, de browser, het besturingssysteem en het apparaattype, plus enkele functiegebeurtenissen, zoals het type geopend document of het downloaden van een installatieprogramma. Bezoekers worden geteld met een hash die dagelijks wordt vernieuwd; er worden geen cookies geplaatst en documentnamen, paden en inhoud worden nooit meegestuurd. De desktop-app verstuurt geen analysegegevens.',
+            body: 'De website, de browser-app en de mirror van EVB Viewer verzenden gebruiksstatistieken naar Umami, dat draait op onze eigen server bij OVHcloud. Er wordt geen externe analysedienst gebruikt. Ze registreren paginapaden zonder queryparameters, het adres van de verwijzende site, land en regio, browser, besturingssysteem en apparaattype, plus enkele functiegebeurtenissen: het type geopend document en hoe het is geopend, het downloaden van een installatieprogramma (platform, architectuur, versie) en het gebruik van de installatietip. Bezoekers worden geteld met een hash van het IP-adres en de browser die maandelijks wordt vernieuwd. Het IP-adres zelf wordt niet opgeslagen, er worden geen cookies geplaatst en documentnamen, paden en inhoud worden nooit meegestuurd. De desktop-app verzendt één anonieme telling per dag: appversie, besturingssysteem, architectuur, distributie en of dit de eerste telling van die week of maand is. Deze bevat geen identificatiecode en kan in Instellingen worden uitgeschakeld. De Chrome-extensie verstuurt geen analysegegevens.',
         },
         extension: {
             heading: 'Chrome-extensie',
@@ -311,7 +311,7 @@ export const PRIVACY_MESSAGES = {
         },
         retention: {
             heading: 'Bewaartermijnen en keuzes',
-            body: 'Lokale appgegevens blijven op je apparaat totdat je ze verwijdert of de app deïnstalleert. Je bepaalt zelf welke documenten en bijlagen worden geopend of naar optionele assistentdiensten worden gestuurd. Analysegegevens van de website worden door Vercel samengevoegd en bewaard binnen de bewaartermijnen van zijn Web Analytics-dienst.',
+            body: 'Lokale appgegevens blijven op je apparaat totdat je ze verwijdert of de app deïnstalleert. Je bepaalt zelf welke documenten en bijlagen worden geopend of naar optionele assistentdiensten worden gestuurd. Gebruiksstatistieken worden maximaal 25 maanden op onze server bewaard en daarna verwijderd.',
         },
         contact: {
             heading: 'Contact',
@@ -327,7 +327,7 @@ export const PRIVACY_MESSAGES = {
         hero: {
             title: 'Política de privacidade',
             subtitle: 'Como o EVB Viewer trata documentos, definições, dados analíticos e funcionalidades opcionais do assistente.',
-            effectiveDate: 'Em vigor desde 11 de novembro de 2026',
+            effectiveDate: 'Em vigor desde 13 de dezembro de 2026',
         },
         documents: {
             heading: 'Documentos e processamento local',
@@ -343,7 +343,7 @@ export const PRIVACY_MESSAGES = {
         },
         analytics: {
             heading: 'Dados analíticos e informações técnicas',
-            body: 'O site e a aplicação no navegador do EVB Viewer utilizam o Vercel Web Analytics. Este regista caminhos de páginas sem parâmetros de consulta, o referenciador, o país, o navegador, o sistema operativo e o tipo de dispositivo, além de alguns eventos de funcionalidades, como o tipo de documento aberto ou a transferência de um instalador. Os visitantes são contados com um hash renovado diariamente; não são definidos cookies e os nomes, caminhos e conteúdos dos documentos nunca são incluídos. A aplicação para computador não envia dados analíticos.',
+            body: 'O site do EVB Viewer, a aplicação no navegador e o seu espelho enviam estatísticas de utilização para o Umami, alojado no nosso próprio servidor na OVHcloud. Não é utilizado nenhum serviço de análise de terceiros. Estes registam caminhos de páginas sem parâmetros de consulta, o endereço do site referenciador, país e região, navegador, sistema operativo e tipo de dispositivo, além de alguns eventos de funcionalidades: o tipo de documento aberto e como foi aberto, a transferência de um instalador (plataforma, arquitetura, versão) e a utilização da sugestão de instalação. Os visitantes são contados com um hash do endereço IP e do navegador que é renovado mensalmente. O endereço IP em si não é guardado, não são definidos cookies e os nomes, caminhos e conteúdos dos documentos nunca são incluídos. A aplicação para computador envia uma contagem anónima por dia: versão da aplicação, sistema operativo, arquitetura, distribuição e se é a primeira contagem dessa semana ou mês. Não contém qualquer identificador e pode ser desativada nas Definições. A extensão para o Chrome não envia dados analíticos.',
         },
         extension: {
             heading: 'Extensão para o Chrome',
@@ -359,7 +359,7 @@ export const PRIVACY_MESSAGES = {
         },
         retention: {
             heading: 'Conservação e opções',
-            body: 'Os dados locais da aplicação permanecem no seu dispositivo até os remover ou desinstalar a aplicação. Controla quais os documentos e anexos que são abertos ou enviados para serviços opcionais do assistente. Os dados analíticos do site são agregados pela Vercel e conservados dentro dos limites de retenção do seu serviço Web Analytics.',
+            body: 'Os dados locais da aplicação permanecem no seu dispositivo até os remover ou desinstalar a aplicação. Controla quais os documentos e anexos que são abertos ou enviados para serviços opcionais do assistente. As estatísticas de utilização são mantidas no nosso servidor durante até 25 meses e depois eliminadas.',
         },
         contact: {
             heading: 'Contacto',
@@ -375,7 +375,7 @@ export const PRIVACY_MESSAGES = {
         hero: {
             title: 'Política de privacidade',
             subtitle: 'Como o EVB Viewer trata documentos, configurações, dados analíticos e recursos opcionais do assistente.',
-            effectiveDate: 'Em vigor desde 11 de novembro de 2026',
+            effectiveDate: 'Em vigor desde 13 de dezembro de 2026',
         },
         documents: {
             heading: 'Documentos e processamento local',
@@ -391,7 +391,7 @@ export const PRIVACY_MESSAGES = {
         },
         analytics: {
             heading: 'Dados analíticos e informações técnicas',
-            body: 'O site e o aplicativo web do EVB Viewer usam o Vercel Web Analytics. Ele registra caminhos de páginas sem parâmetros de consulta, o referenciador, o país, o navegador, o sistema operacional e o tipo de dispositivo, além de alguns eventos de recursos, como o tipo de documento aberto ou o download de um instalador. Os visitantes são contados com um hash renovado diariamente; nenhum cookie é definido e nomes, caminhos e conteúdos de documentos nunca são incluídos. O aplicativo para desktop não envia dados analíticos.',
+            body: 'O site do EVB Viewer, o aplicativo web e seu espelho enviam estatísticas de uso para o Umami, que roda em nosso próprio servidor hospedado na OVHcloud. Nenhum serviço de análise de terceiros é usado. Eles registram caminhos de páginas sem parâmetros de consulta, o endereço do site de origem, país e região, navegador, sistema operacional e tipo de dispositivo, além de alguns eventos de recursos: o tipo de documento aberto e como foi aberto, o download de um instalador (plataforma, arquitetura, versão) e o uso da dica de instalação. Os visitantes são contados com um hash do endereço IP e do navegador que é renovado mensalmente. O endereço IP em si não é armazenado, nenhum cookie é definido e nomes, caminhos e conteúdos de documentos nunca são incluídos. O aplicativo para desktop envia uma contagem anônima por dia: versão do aplicativo, sistema operacional, arquitetura, distribuição e se é a primeira contagem da semana ou do mês. Ela não contém nenhum identificador e pode ser desativada em Configurações. A extensão para o Chrome não envia dados analíticos.',
         },
         extension: {
             heading: 'Extensão para o Chrome',
@@ -407,7 +407,7 @@ export const PRIVACY_MESSAGES = {
         },
         retention: {
             heading: 'Retenção e escolhas',
-            body: 'Os dados locais do aplicativo permanecem no seu dispositivo até que você os remova ou desinstale o aplicativo. Você controla quais documentos e anexos são abertos ou enviados aos serviços opcionais do assistente. Os dados analíticos do site são agregados pela Vercel e mantidos dentro dos limites de retenção do seu serviço Web Analytics.',
+            body: 'Os dados locais do aplicativo permanecem no seu dispositivo até que você os remova ou desinstale o aplicativo. Você controla quais documentos e anexos são abertos ou enviados aos serviços opcionais do assistente. As estatísticas de uso são mantidas em nosso servidor por até 25 meses e depois excluídas.',
         },
         contact: {
             heading: 'Contato',
@@ -423,7 +423,7 @@ export const PRIVACY_MESSAGES = {
         hero: {
             title: 'Политика конфиденциальности',
             subtitle: 'Как EVB Viewer обрабатывает документы, настройки, аналитику и данные опциональных функций ассистента.',
-            effectiveDate: 'Действует с 11 ноября 2026 года',
+            effectiveDate: 'Действует с 13 декабря 2026 года',
         },
         documents: {
             heading: 'Документы и локальная обработка',
@@ -439,7 +439,7 @@ export const PRIVACY_MESSAGES = {
         },
         analytics: {
             heading: 'Аналитика и техническая информация',
-            body: 'Сайт и браузерная версия EVB Viewer используют Vercel Web Analytics. Сервис учитывает пути страниц без параметров запроса, источник перехода, страну, браузер, операционную систему и тип устройства, а также несколько событий функций, например тип открытого документа или скачивание установщика. Посетители учитываются по хешу, который обновляется каждый день; файлы cookie не устанавливаются, а имена, пути и содержимое документов никогда не передаются. Настольное приложение не отправляет аналитику.',
+            body: 'Сайт EVB Viewer, браузерная версия и её зеркало отправляют статистику использования в Umami, развёрнутый на нашем собственном сервере в OVHcloud. Сторонние сервисы аналитики не используются. Учитываются пути страниц без параметров запроса, адрес сайта-источника, страна и регион, браузер, операционная система и тип устройства, а также несколько событий функций: тип открытого документа и способ открытия, скачивание установщика (платформа, архитектура, версия) и взаимодействие с подсказкой об установке. Посетители учитываются по хешу IP-адреса и браузера, который обновляется ежемесячно. Сам IP-адрес не сохраняется, файлы cookie не устанавливаются, а имена, пути и содержимое документов никогда не передаются. Настольное приложение отправляет один анонимный счётчик в день: версию приложения, операционную систему, архитектуру, канал распространения и признак первого запуска за неделю или месяц. В нём нет идентификаторов, и его можно отключить в настройках. Расширение для Chrome не отправляет аналитику.',
         },
         extension: {
             heading: 'Расширение для Chrome',
@@ -455,7 +455,7 @@ export const PRIVACY_MESSAGES = {
         },
         retention: {
             heading: 'Хранение данных и ваш выбор',
-            body: 'Локальные данные приложения остаются на устройстве, пока вы их не удалите или не удалите приложение. Вы сами выбираете, какие документы и вложения открывать или отправлять опциональным сервисам ассистента. Аналитические данные сайта агрегируются Vercel и хранятся в пределах сроков хранения его сервиса Web Analytics.',
+            body: 'Локальные данные приложения остаются на устройстве, пока вы их не удалите или не удалите приложение. Вы сами выбираете, какие документы и вложения открывать или отправлять опциональным сервисам ассистента. Статистика использования хранится на нашем сервере до 25 месяцев, после чего удаляется.',
         },
         contact: {
             heading: 'Связаться с нами',

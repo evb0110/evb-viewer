@@ -2023,6 +2023,9 @@ export default {
         clientDiagnosticsDescription:
             'Enviar para a Sentry códigos de erro, mensagens de erro depuradas, versão da aplicação, plataforma e frames da pilha da aplicação EVB Viewer. Documentos, nomes de ficheiros, caminhos, texto dos documentos, anotações, pesquisas, capturas de ecrã, registos locais e informações da conta não são enviados.',
         clientDiagnosticsPrivacyNotice: 'Ler o aviso de privacidade completo',
+        usageCount: 'Enviar uma contagem diária anónima de utilização',
+        usageCountDescription:
+            'Envia uma contagem anónima por dia para o nosso próprio servidor de análise com a versão da aplicação, o sistema operativo, a arquitetura, a distribuição e se é a primeira contagem dessa semana ou mês. Não são enviados identificadores, dados de documentos nem caminhos de ficheiros.',
         general: 'Geral',
         author: 'Nome do Autor',
         authorPlaceholder: 'O seu nome para anotações',

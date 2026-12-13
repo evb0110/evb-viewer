@@ -2012,6 +2012,9 @@ export default {
         clientDiagnosticsDescription:
             'Foutcodes, opgeschoonde foutmeldingen, appversie, platform en stackframes van de EVB Viewer-app naar Sentry verzenden. Documenten, bestandsnamen, paden, documenttekst, annotaties, zoekopdrachten, schermafbeeldingen, lokale logboeken en accountgegevens worden niet verzonden.',
         clientDiagnosticsPrivacyNotice: 'De volledige privacyverklaring lezen',
+        usageCount: 'Een anonieme dagelijkse gebruikstelling verzenden',
+        usageCountDescription:
+            'Verzendt eenmaal per dag een anonieme telling naar onze eigen analyseserver met appversie, besturingssysteem, architectuur, distributie en of dit de eerste telling van die week of maand is. Er worden geen identificatiegegevens, documentgegevens of bestandspaden verzonden.',
         general: 'Algemeen',
         author: 'Auteursnaam',
         authorPlaceholder: 'Uw naam voor annotaties',

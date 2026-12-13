@@ -42,6 +42,8 @@
       "@i18n-app/*": ["./packages/i18n-app/*"],
       "@releaseSelection": ["./packages/release-selection/index.ts"],
       "@releaseSelection/*": ["./packages/release-selection/*"],
+      "@usageAnalytics": ["./packages/usage-analytics/index.ts"],
+      "@usageAnalytics/*": ["./packages/usage-analytics/*"],
       "@scripts/*": ["./scripts/*"],
       "@server/*": ["./server/*"],
       "@landing/*": ["./landing/*"],

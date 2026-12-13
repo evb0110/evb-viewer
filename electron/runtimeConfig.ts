@@ -125,6 +125,15 @@ export const runtimeConfig = {
     get startupTrace() {
         return boolean(process.env.EVB_STARTUP_TRACE);
     },
+    get usagePingDisabled() {
+        return boolean(process.env.EVB_USAGE_PING_DISABLED);
+    },
+    get usagePingEndpoint() {
+        return process.env.EVB_USAGE_PING_ENDPOINT?.trim();
+    },
+    get usagePingWebsiteId() {
+        return process.env.EVB_USAGE_PING_WEBSITE_ID?.trim();
+    },
     get test() {
         return {
             get e2eOpenDialogPath() {

@@ -21,8 +21,12 @@ const TAB_MEMORY_POLICIES = ['conservative', 'aggressive'] as const satisfies re
 const PERFORMANCE_MODES = ['auto', 'low', 'medium', 'high'] as const satisfies readonly TPerformanceMode[];
 const MAX_AUTHOR_NAME_LENGTH = 256;
 const MAX_SKIPPED_UPDATE_VERSION_LENGTH = 128;
+const USAGE_DAY_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
+const USAGE_WEEK_KEY_PATTERN = /^\d{4}-W\d{2}$/u;
+const USAGE_MONTH_KEY_PATTERN = /^\d{4}-\d{2}$/u;
 
-type TSettingsSaveManagedKey = 'agentMcpEnabled' | 'skippedUpdateVersion';
+type TSettingsSaveManagedKey =
+    'agentMcpEnabled' | 'skippedUpdateVersion' | 'usageCountLastSentDay' | 'usageCountLastSentWeek' | 'usageCountLastSentMonth';
 export type TSettingsSaveKey = Exclude<keyof ISettingsData, TSettingsSaveManagedKey>;
 export type TSettingsSavePatch = Partial<Pick<ISettingsData, TSettingsSaveKey>>;
 
@@ -50,6 +54,7 @@ export const SETTINGS_SAVE_KEYS = [
     'optimizePdfOnSaveAs',
     'assistantPanelEnabled',
     'clientDiagnosticsPreference',
+    'usageCountEnabled',
     'suppressDefaultViewerPrompt',
     'suppressUnencryptedSaveNotice',
 ] as const satisfies readonly TSettingsSaveKey[];
@@ -88,6 +93,7 @@ export const DEFAULT_SETTINGS: ISettingsData = {
     assistantPanelEnabled: false,
     agentMcpEnabled: false,
     clientDiagnosticsPreference: 'unknown',
+    usageCountEnabled: true,
 };
 
 export class UnsupportedSettingsSchemaError extends Error {
@@ -195,7 +201,17 @@ export function sanitizeSettings(raw: unknown): ISettingsData {
             : DEFAULT_SETTINGS.assistantPanelEnabled,
         agentMcpEnabled: isBoolean(value?.agentMcpEnabled) ? value.agentMcpEnabled : DEFAULT_SETTINGS.agentMcpEnabled,
         clientDiagnosticsPreference: parseClientDiagnosticsPreference(value?.clientDiagnosticsPreference),
+        usageCountEnabled: isBoolean(value?.usageCountEnabled) ? value.usageCountEnabled : DEFAULT_SETTINGS.usageCountEnabled,
     };
+    if (isString(value?.usageCountLastSentDay) && USAGE_DAY_KEY_PATTERN.test(value.usageCountLastSentDay)) {
+        settings.usageCountLastSentDay = value.usageCountLastSentDay;
+    }
+    if (isString(value?.usageCountLastSentWeek) && USAGE_WEEK_KEY_PATTERN.test(value.usageCountLastSentWeek)) {
+        settings.usageCountLastSentWeek = value.usageCountLastSentWeek;
+    }
+    if (isString(value?.usageCountLastSentMonth) && USAGE_MONTH_KEY_PATTERN.test(value.usageCountLastSentMonth)) {
+        settings.usageCountLastSentMonth = value.usageCountLastSentMonth;
+    }
     if (isBoolean(value?.suppressDefaultViewerPrompt)) {
         settings.suppressDefaultViewerPrompt = value.suppressDefaultViewerPrompt;
     }
@@ -220,7 +236,14 @@ const SETTINGS_MIGRATIONS: Readonly<Record<number, TSettingsMigration>> = {
     }),
 };
 
-const SETTINGS_STORAGE_KNOWN_KEYS: ReadonlySet<string> = new Set([...SETTINGS_SAVE_KEYS, 'agentMcpEnabled', 'skippedUpdateVersion']);
+const SETTINGS_STORAGE_KNOWN_KEYS: ReadonlySet<string> = new Set([
+    ...SETTINGS_SAVE_KEYS,
+    'agentMcpEnabled',
+    'skippedUpdateVersion',
+    'usageCountLastSentDay',
+    'usageCountLastSentWeek',
+    'usageCountLastSentMonth',
+]);
 
 function sanitizeSettingsForStorage(raw: unknown): ISettingsData {
     const sanitized = sanitizeSettings(raw);

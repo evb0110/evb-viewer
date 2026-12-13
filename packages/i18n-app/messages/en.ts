@@ -1984,6 +1984,9 @@ export default {
         clientDiagnosticsDescription:
             'Send error codes, sanitized error messages, app version, platform, and EVB Viewer application stack frames to Sentry. Documents, filenames, paths, document text, annotations, searches, screenshots, local logs, and account information are not sent.',
         clientDiagnosticsPrivacyNotice: 'Read the complete privacy notice',
+        usageCount: 'Send an anonymous daily usage count',
+        usageCountDescription:
+            'Send one anonymous count per day to our own analytics server with app version, operating system, architecture, distribution, and whether it is the first count that week or month. No identifier, document data, or file path is sent.',
         general: 'General',
         author: 'Author Name',
         authorPlaceholder: 'Your name for annotations',

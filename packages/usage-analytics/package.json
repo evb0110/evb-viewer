@@ -1,0 +1,12 @@
+{
+  "name": "@evb/usageAnalytics",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./*": "./*.ts"
+  },
+  "dependencies": {
+    "valibot": "1.5.0"
+  }
+}

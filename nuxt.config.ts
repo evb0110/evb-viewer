@@ -5,6 +5,8 @@ import { DEFAULT_LOCALE } from './packages/i18n-core/localeCodes';
 import { LOCALE_DEFINITIONS } from './packages/i18n-core/localeDefinitions';
 import { BROWSER_WASM_IMMUTABLE_CACHE } from './scripts/stage-browser-wasm.mjs';
 import { isVercelBuildOutput, nuxtOutputDirectory, readBuildEnvironment, resolveBuildGitSha } from './scripts/lib/build-environment.mjs';
+import { USAGE_ANALYTICS_DEFAULT_ENDPOINT, USAGE_ANALYTICS_WEBSITE_IDS } from './packages/usage-analytics/defaults';
+import { parseUsageAnalyticsOrigin } from './packages/usage-analytics/usageAnalytics';
 
 const requireFromConfig = createRequire(import.meta.url);
 
@@ -124,6 +126,14 @@ const isolatedNuxtBuildDir = buildEnv.EVB_NUXT_BUILD_DIR?.trim();
 // /index.html (scripts/build-browser-extension.mjs). Chrome reserves file names
 // that start with "_", and an extension serves no route but its own files.
 const isBrowserExtensionBuild = buildEnv.EVB_BROWSER_EXTENSION_BUILD === '1';
+const analyticsEnabled = !isBrowserExtensionBuild && buildEnv.NUXT_PUBLIC_ANALYTICS_ENABLED === '1';
+const analyticsEndpoint = isBrowserExtensionBuild
+    ? ''
+    : buildEnv.NUXT_PUBLIC_ANALYTICS_ENDPOINT?.trim() || USAGE_ANALYTICS_DEFAULT_ENDPOINT;
+const analyticsWebsiteId = isBrowserExtensionBuild
+    ? ''
+    : buildEnv.NUXT_PUBLIC_ANALYTICS_WEBSITE_ID?.trim() || USAGE_ANALYTICS_WEBSITE_IDS.web;
+const analyticsOrigin = parseUsageAnalyticsOrigin(analyticsEndpoint);
 // Release shared builds only pack `nuxt-output/public` for the Electron
 // desktop shell (`/electron`). Skipping SSR, Nitro `node-server` bundling, and
 // web-only prerendered routes avoids ~33s of unused server work on every cut;
@@ -152,7 +162,7 @@ const appContentSecurityPolicy = [
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
     // Browser OCR downloads its pinned language models from GitHub (getOcrModelDownloadUrl).
-    `connect-src 'self' blob: https://raw.githubusercontent.com/evb0110/evb-ocr-models/${isDev ? ' ws: wss:' : ''}${sentryBrowserIngestOrigin ? ` ${sentryBrowserIngestOrigin}` : ''}`,
+    `connect-src 'self' blob: https://raw.githubusercontent.com/evb0110/evb-ocr-models/${isDev ? ' ws: wss:' : ''}${sentryBrowserIngestOrigin ? ` ${sentryBrowserIngestOrigin}` : ''}${analyticsOrigin ? ` ${analyticsOrigin}` : ''}`,
     "worker-src 'self' blob:",
     "frame-src 'self' blob:",
     "object-src 'none'",
@@ -334,8 +344,8 @@ export default defineNuxtConfig({
         'resources/poppler/**',
         'resources/qpdf/**',
         'resources/tesseract/**',
-        // The extension sends no web analytics, and the Chrome Web Store
-        // refuses code that can load the analytics script from Vercel.
+        // The extension sends no web analytics; exclude the client plugin and omit
+        // the analytics endpoint and website ID from its runtime config.
         ...(isBrowserExtensionBuild ? ['**/plugins/webAnalytics.client.ts'] : []),
     ],
 
@@ -371,6 +381,7 @@ export default defineNuxtConfig({
         '@i18n-core': fileURLToPath(new URL('./packages/i18n-core', import.meta.url)),
         '@i18n-app': fileURLToPath(new URL('./packages/i18n-app', import.meta.url)),
         '@releaseSelection': fileURLToPath(new URL('./packages/release-selection', import.meta.url)),
+        '@usageAnalytics': fileURLToPath(new URL('./packages/usage-analytics', import.meta.url)),
         '@root-package': fileURLToPath(new URL('./package.json', import.meta.url)),
         '@server': fileURLToPath(new URL('./server', import.meta.url)),
     },
@@ -383,7 +394,9 @@ export default defineNuxtConfig({
                 release: `evb-viewer-web@${appVersion}`,
                 environment: buildEnv.VERCEL_ENV || 'development',
             },
-            analyticsEnabled: buildEnv.NUXT_PUBLIC_ANALYTICS_ENABLED === '1',
+            analyticsEnabled,
+            analyticsEndpoint,
+            analyticsWebsiteId,
             landingUrl: buildEnv.NUXT_PUBLIC_LANDING_URL || 'https://evb-viewer.com',
             siteUrl: buildEnv.NUXT_PUBLIC_SITE_URL || 'https://web.evb-viewer.com',
         },
@@ -732,8 +745,6 @@ export default defineNuxtConfig({
             include: [
                 '@vueuse/core',
                 '@vueuse/math',
-                '@vercel/analytics',
-                '@vercel/analytics/nuxt/runtime',
                 'agentation-vue3',
                 'entities',
                 'es-toolkit',

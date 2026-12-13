@@ -2,9 +2,14 @@ import { fileURLToPath } from 'node:url';
 
 import { DEFAULT_LOCALE, LOCALE_CODES } from '../packages/i18n-core/localeCodes';
 import { LOCALE_DEFINITIONS } from '../packages/i18n-core/localeDefinitions';
+import { USAGE_ANALYTICS_DEFAULT_ENDPOINT, USAGE_ANALYTICS_WEBSITE_IDS } from '../packages/usage-analytics/defaults';
+import { parseUsageAnalyticsOrigin } from '../packages/usage-analytics/usageAnalytics';
 
 const isolatedNuxtBuildDir = process.env.EVB_NUXT_BUILD_DIR?.trim();
 const enableNuxtCompatibilityV5 = process.env.EVB_NUXT_COMPATIBILITY_VERSION === '5';
+const landingAnalyticsEndpoint = process.env.NUXT_PUBLIC_ANALYTICS_ENDPOINT?.trim() || USAGE_ANALYTICS_DEFAULT_ENDPOINT;
+const landingAnalyticsWebsiteId = process.env.NUXT_PUBLIC_ANALYTICS_WEBSITE_ID?.trim() || USAGE_ANALYTICS_WEBSITE_IDS.landing;
+const landingAnalyticsOrigin = parseUsageAnalyticsOrigin(landingAnalyticsEndpoint);
 const landingContentSecurityPolicy = [
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline'",
@@ -12,7 +17,7 @@ const landingContentSecurityPolicy = [
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:",
     "font-src 'self' data:",
-    "connect-src 'self'",
+    `connect-src 'self'${landingAnalyticsOrigin ? ` ${landingAnalyticsOrigin}` : ''}`,
     "frame-src 'none'",
     "object-src 'none'",
     "base-uri 'self'",
@@ -43,7 +48,7 @@ export default defineNuxtConfig({
     ...(isolatedNuxtBuildDir ? { buildDir: isolatedNuxtBuildDir } : {}),
     ...(enableNuxtCompatibilityV5 ? { future: { compatibilityVersion: 5 as const } } : {}),
 
-    modules: ['@nuxt/ui', '@nuxtjs/i18n', '@nuxtjs/sitemap', '@vercel/analytics/nuxt'],
+    modules: ['@nuxt/ui', '@nuxtjs/i18n', '@nuxtjs/sitemap'],
 
     colorMode: {
         storage: 'cookie',
@@ -96,10 +101,10 @@ export default defineNuxtConfig({
         '@contracts': fileURLToPath(new URL('../packages/contracts', import.meta.url)),
         '@i18n-core': fileURLToPath(new URL('../packages/i18n-core', import.meta.url)),
         '@releaseSelection': fileURLToPath(new URL('../packages/release-selection', import.meta.url)),
+        '@usageAnalytics': fileURLToPath(new URL('../packages/usage-analytics', import.meta.url)),
     },
 
     runtimeConfig: {
-        databaseUrl: process.env.DATABASE_URL || '',
         githubApiBase: process.env.NUXT_GITHUB_API_BASE || 'https://api.github.com',
         githubOwner: process.env.NUXT_GITHUB_OWNER || 'evb0110',
         githubRepo: process.env.NUXT_GITHUB_REPO || 'evb-viewer',
@@ -111,6 +116,9 @@ export default defineNuxtConfig({
         releaseCanaryTag: process.env.NUXT_RELEASE_CANARY_TAG || '',
         releaseCanaryPercent: process.env.NUXT_RELEASE_CANARY_PERCENT || '0',
         public: {
+            analyticsEnabled: process.env.NUXT_PUBLIC_ANALYTICS_ENABLED === '1',
+            analyticsEndpoint: landingAnalyticsEndpoint,
+            analyticsWebsiteId: landingAnalyticsWebsiteId,
             siteUrl: process.env.NUXT_PUBLIC_SITE_URL || process.env.NUXT_SITE_URL || 'https://evb-viewer.com',
             webAppUrl: process.env.NUXT_PUBLIC_WEB_APP_URL || 'https://web.evb-viewer.com',
         },
