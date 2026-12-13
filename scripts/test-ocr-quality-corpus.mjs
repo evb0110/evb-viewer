@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { tsImport } from 'tsx/esm/api';
-import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
+import { GlobalFonts } from '@napi-rs/canvas';
 import { build } from 'esbuild';
 import { PDFDocument } from 'pdf-lib';
 import { findExternalExecutableOnPath, isBundledPopplerResourcePath, resolveExternalPdfOracle } from './externalPdfOracle.mjs';
@@ -22,7 +22,7 @@ import {
 } from './ocrQualityMetrics.mjs';
 import {
     DEGRADATION_PROFILES,
-    encodeOcrQualityPng,
+    renderCorpusImage,
     generateOcrLanguageQualityFixture,
     generateSelectedOcrLanguageQualityPages,
     LANGUAGE_CODES,
@@ -92,50 +92,6 @@ let runEngine;
 let cliAdapters;
 function loadCliAdapters() {
     return (cliAdapters ??= tsImport('./scanCleanupCliAdapters.ts', import.meta.url));
-}
-
-function deterministicNoise(seed) {
-    let state = seed >>> 0;
-    return () => {
-        state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
-        return state / 0x1_0000_0000;
-    };
-}
-
-function renderCorpusImage(testCase, index) {
-    const width = 1_440;
-    const height = 480;
-    const canvas = createCanvas(width, height);
-    const context = canvas.getContext('2d');
-    const { profile } = testCase;
-    context.fillStyle = `rgb(${profile.background}, ${profile.background - 2}, ${profile.background - 5})`;
-    context.fillRect(0, 0, width, height);
-    context.save();
-    context.translate(width / 2, height / 2);
-    context.rotate((profile.rotationDegrees * Math.PI) / 180);
-    context.translate(-width / 2, -height / 2);
-    context.fillStyle = `rgb(${profile.foreground}, ${profile.foreground}, ${profile.foreground})`;
-    context.font = '50px EvbOcrCorpus';
-    context.textBaseline = 'alphabetic';
-    testCase.lines.forEach((line, lineIndex) => {
-        context.fillText(line, 94, 130 + lineIndex * 112);
-    });
-    context.restore();
-
-    const image = context.getImageData(0, 0, width, height);
-    const random = deterministicNoise(0x45564200 + index);
-    for (let pixel = 0; pixel < width * height; pixel += 1) {
-        const offset = pixel * 4;
-        const noise = Math.round((random() - 0.5) * profile.noiseAmplitude * 2);
-        const row = Math.floor(pixel / width);
-        const scanLine = row % profile.scanLineEvery === 0 ? -10 : 0;
-        const speckle = pixel % profile.speckleEvery === 0 ? -55 : 0;
-        for (let channel = 0; channel < 3; channel += 1) {
-            image.data[offset + channel] = Math.max(0, Math.min(255, image.data[offset + channel] + noise + scanLine + speckle));
-        }
-    }
-    context.putImageData(image, 0, 0);
-    return encodeOcrQualityPng(canvas);
 }
 
 async function loadProductionRunner() {

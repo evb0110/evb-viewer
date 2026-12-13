@@ -142,7 +142,20 @@ export async function probeStagedAndroidRoute(options, fetchFn = fetch) {
         throw new Error('Staged Android OTA blob length differs from its signed manifest');
     }
     const response = await readPublic(transport, url, { headers });
-    verifyAndroidBlobBytes(Buffer.from(await response.arrayBuffer()), entry);
+    const gzip = Buffer.from(await response.arrayBuffer());
+    verifyAndroidBlobBytes(gzip, entry);
+
+    // Resume at the eight-byte gzip trailer. A proxy returning the whole file
+    // or stripping Range on the redirect must fail before promotion.
+    const start = entry.gzSize - 8;
+    const partial = await readPublic(transport, url, { headers: { ...headers, Range: `bytes=${start}-` } });
+    if (partial.status !== 206 || partial.headers.get('content-range') !== `bytes ${start}-${entry.gzSize - 1}/${entry.gzSize}`) {
+        await partial.body?.cancel();
+        throw new Error('Staged Android OTA blob range response is missing or invalid');
+    }
+    if (!gzip.subarray(start).equals(Buffer.from(await partial.arrayBuffer()))) {
+        throw new Error('Staged Android OTA blob range differs from the verified gzip');
+    }
 }
 
 /** @param {{tag: string, drillRunId?: string, env?: NodeJS.ProcessEnv, fetchFn?: typeof fetch, delayFn?: TDelay, createMirrorClientFn?: typeof createMirrorClient}} options */

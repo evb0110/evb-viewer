@@ -11,6 +11,7 @@ repositories {
     mavenCentral()
 }
 
+def engineQa = project.findProperty('evbEngineQa') == 'true'
 def repo = rootDir.parentFile
 def generated = layout.buildDirectory.dir('generated/evb').get().asFile
 def setting = { String name -> JsonOutput.toJson(System.getenv("EVB_ANDROID_" + name) ?: '') }
@@ -44,13 +45,21 @@ android {
         aidl true
     }
     buildTypes {
-        debug { ndk { abiFilters 'arm64-v8a', 'x86_64' } }
-        release { ndk { abiFilters 'arm64-v8a' } }
+        debug {
+            ndk { abiFilters 'arm64-v8a', 'x86_64' }
+            buildConfigField 'boolean', 'ENGINE_QA', engineQa.toString()
+        }
+        release {
+            ndk { abiFilters 'arm64-v8a' }
+            buildConfigField 'boolean', 'ENGINE_QA', 'false'
+        }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_21
         targetCompatibility JavaVersion.VERSION_21
     }
+    sourceSets.release.java.srcDir 'src/disabledEngine/java'
+    sourceSets.debug.java.srcDir(engineQa ? 'src/engineQa/java' : 'src/disabledEngine/java')
     sourceSets.main {
         java.srcDir new File(generated, 'java')
         res.srcDir new File(generated, 'res')
@@ -140,4 +149,32 @@ def requireWebBundle = tasks.register('requireWebBundle') {
 }
 tasks.matching { it.name in ['packageDebug', 'packageRelease'] }.configureEach {
     dependsOn requireWebBundle
+}
+
+// The qualification harness and fixture rasters never enter a release APK.
+if (engineQa) {
+    android.sourceSets.debug.assets.srcDir 'src/engineQa/assets'
+    def qa = layout.buildDirectory.dir('generated/engineQa').get().asFile
+    android.sourceSets.debug.assets.srcDir new File(qa, 'debug')
+    // The signed-pair drill sets testBuildType 'release' later in the DSL.
+    androidComponents.finalizeDsl { dsl ->
+        if (dsl.testBuildType == 'debug') {
+            dsl.sourceSets.androidTest.java.srcDir 'src/engineQaTest/java'
+            dsl.sourceSets.androidTest.assets.srcDir new File(qa, 'androidTest')
+        }
+    }
+    def generateEngineQa = tasks.register('generateEngineQa') {
+        inputs.files(fileTree(new File(repo, 'packages/contracts')), fileTree(new File(repo, 'packages/ocr-core')),
+            new File(repo, 'scripts/android/generateEngineQa.mjs'), new File(repo, 'scripts/ocrLanguageQualityFixtures.mjs'),
+            new File(repo, 'scripts/fixtures/ocr-quality-corpus.json'),
+            new File(repo, 'tests/fixtures/fonts/liberation-sans/LiberationSans-Regular.ttf'))
+        outputs.dir qa
+        doLast {
+            delete qa
+            tsx(['scripts/android/generateEngineQa.mjs', qa.absolutePath])
+        }
+    }
+    tasks.matching { it.name in ['preDebugBuild', 'preDebugAndroidTestBuild'] }.configureEach {
+        dependsOn generateEngineQa
+    }
 }
