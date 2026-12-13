@@ -904,6 +904,8 @@ export default {
         facingFirstShort: '1.',
     },
     textReview: {
+        title: 'Textprüfung',
+        resize: 'Textbereich skalieren',
         open: 'Öffnen',
         direction: 'Absatzrichtung',
         auto: 'Auto',
@@ -921,7 +923,6 @@ export default {
         unavailable: 'Seitentext nicht verfügbar',
     },
     sidebar: {
-        text: 'Text',
         annotations: 'Anmerkungen',
         notes: 'Notizen',
         pages: 'Seiten',

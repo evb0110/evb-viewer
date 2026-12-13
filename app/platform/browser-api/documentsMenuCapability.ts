@@ -101,6 +101,7 @@ export const browserDocumentsMenuCapability = {
     onMenuActualSize: subscribeBrowserMenuEvent('onMenuActualSize'),
     onMenuFitWidth: subscribeBrowserMenuEvent('onMenuFitWidth'),
     onMenuFitHeight: subscribeBrowserMenuEvent('onMenuFitHeight'),
+    onMenuToggleTextReview: subscribeBrowserMenuEvent('onMenuToggleTextReview'),
     onMenuToggleContinuousScroll: subscribeBrowserMenuEvent('onMenuToggleContinuousScroll'),
     onMenuViewModeSingle: subscribeBrowserMenuEvent('onMenuViewModeSingle'),
     onMenuViewModeFacing: subscribeBrowserMenuEvent('onMenuViewModeFacing'),

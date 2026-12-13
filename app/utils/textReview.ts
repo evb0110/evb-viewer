@@ -1,6 +1,7 @@
 import type {
     IDocumentTextCatalogPage,
     IDocumentTextPageLayout,
+    IDocumentTextTableCell,
     TDocumentTextDirection,
     TDocumentTextRegionKind,
 } from '@contracts/documentTextCatalog';
@@ -39,43 +40,42 @@ function pageLayout(page: IDocumentTextCatalogPage): IDocumentTextPageLayout {
     return { regions: [{ columns: [page.text.trim().split(/\r?\n\s*\r?\n/gu)], direction: 'ltr' }] };
 }
 
-// Visit table cells instead of their flattened fallback so corrections keep
-// the actual grid and each column's reading order through DOCX export.
-function mapParagraphs(
-    page: IDocumentTextCatalogPage,
-    visit: (texts: readonly string[], kind?: TDocumentTextRegionKind) => readonly string[],
-) {
-    return {
-        regions: pageLayout(page).regions.map((region) => {
-            if (region.table) {
-                return {
-                    ...region,
-                    table: {
-                        ...region.table,
-                        cells: region.table.cells.map((cell) => ({ ...cell, paragraphs: visit(cell.paragraphs, region.kind) })),
-                    },
-                };
-            }
-            return { ...region, columns: region.columns.map((column) => visit(column, region.kind)) };
-        }),
-    };
-}
-
-export function reviewParagraphs(page: IDocumentTextCatalogPage) {
+// A grid and a flat reading order share the very same editable paragraphs.
+// Column order is already logical, including for right-to-left regions.
+export function createReviewLayout(page: IDocumentTextCatalogPage) {
     const paragraphs: IReviewParagraph[] = [];
-    mapParagraphs(page, (texts, kind) => {
-        for (const source of texts) {
-            paragraphs.push({ id: paragraphs.length, source, text: source, direction: 'auto', ...(kind ? { kind } : {}) });
+    const regions = pageLayout(page).regions.map((region, id) => {
+        function group(texts: readonly string[], index: number, cell?: IDocumentTextTableCell) {
+            const items = texts.map((source) => {
+                const paragraph: IReviewParagraph = {
+                    id: paragraphs.length,
+                    source,
+                    text: source,
+                    direction: 'auto',
+                    ...(region.kind ? { kind: region.kind } : {}),
+                };
+                paragraphs.push(paragraph);
+                return paragraph;
+            });
+            return { id: index, paragraphs: items, cell };
         }
-        return texts;
+        return {
+            id,
+            direction: region.direction,
+            kind: region.kind,
+            columns: region.table?.cols ?? region.columns.length,
+            groups: region.table
+                ? region.table.cells.map((cell, index) => group(cell.paragraphs, index, cell))
+                : region.columns.map((texts, index) => group(texts, index)),
+        };
     });
-    return paragraphs;
+    return { paragraphs, regions };
 }
 
 export function reviewedPage(page: IDocumentTextCatalogPage, paragraphs: readonly IReviewParagraph[]): Exclude<TDocxTextPage, string> {
     const directions = new Map<readonly string[], Map<number, boolean>>();
     let cursor = 0;
-    const layout = mapParagraphs(page, (texts) => {
+    function review(texts: readonly string[]) {
         const overrides = new Map<number, boolean>();
         const values = texts.map((source, index) => {
             const paragraph = paragraphs[cursor++];
@@ -91,7 +91,20 @@ export function reviewedPage(page: IDocumentTextCatalogPage, paragraphs: readonl
             directions.set(values, overrides);
         }
         return values;
-    });
+    }
+    const layout = {
+        regions: pageLayout(page).regions.map((region) =>
+            region.table
+                ? {
+                      ...region,
+                      table: {
+                          ...region.table,
+                          cells: region.table.cells.map((cell) => ({ ...cell, paragraphs: review(cell.paragraphs) })),
+                      },
+                  }
+                : { ...region, columns: region.columns.map(review) },
+        ),
+    };
     return { text: paragraphs.map((p) => p.text).join('\n\n'), layout, directions };
 }
 

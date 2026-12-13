@@ -47,6 +47,8 @@ const EMPTY_MENU_DOCUMENT_STATE: TResolvedApplicationMenuDocumentState = {
     canMutatePages: false,
     selectedPageCount: 0,
     totalPages: 0,
+    supportsTextReview: false,
+    showTextReview: false,
     supportsContinuousScroll: false,
     canContinuousScroll: false,
     continuousScroll: false,
@@ -694,6 +696,21 @@ function getViewMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                 channel: DOCUMENTS_EVENT_CHANNELS.onMenuNavigateForward,
                 id: 'navigate-forward',
             }),
+            ...(state.supportsTextReview
+                ? [
+                      { type: 'separator' as const },
+                      {
+                          ...createWindowMenuAction({
+                              id: 'text-review',
+                              label: te('textReview.title'),
+                              enabled: documentActionsEnabled,
+                              channel: DOCUMENTS_EVENT_CHANNELS.onMenuToggleTextReview,
+                          }),
+                          type: 'checkbox' as const,
+                          checked: state.showTextReview,
+                      },
+                  ]
+                : []),
             ...(state.canToggleAssistant
                 ? [
                       { type: 'separator' as const },
@@ -989,6 +1006,8 @@ function normalizeMenuDocumentState(state: boolean | IApplicationMenuDocumentSta
         canMutatePages: value?.canMutatePages ?? hasDocument,
         selectedPageCount: value?.selectedPageCount ?? 0,
         totalPages: value?.totalPages ?? 0,
+        supportsTextReview: value?.supportsTextReview ?? false,
+        showTextReview: value?.showTextReview ?? false,
         supportsContinuousScroll: value?.supportsContinuousScroll ?? canContinuousScroll,
         canContinuousScroll: interactive && canContinuousScroll,
         continuousScroll: value?.continuousScroll ?? false,

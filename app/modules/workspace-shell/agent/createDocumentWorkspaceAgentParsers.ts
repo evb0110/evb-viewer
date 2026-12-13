@@ -32,7 +32,7 @@ export function createDocumentWorkspaceAgentParsers(options: IDocumentWorkspaceA
     function parseAgentSidebarTab(input: Record<string, unknown>) {
         const nextTab = getAgentStringInput(input, 'tab') ?? getAgentStringInput(input, 'sidebarTab');
         if (!isAgentSidebarTab(nextTab)) {
-            throw new Error('ui.open_sidebar_tab requires input.tab: annotations, bookmarks, thumbnails, or search.');
+            throw new Error('ui.open_sidebar_tab requires input.tab: annotations, bookmarks, thumbnails, search, or text.');
         }
         return nextTab;
     }

@@ -786,6 +786,15 @@ function buildViewItems(): TToolbarAppMenuItem[] {
             }),
         );
     }
+    if (state?.supportsTextReview) {
+        items.push(
+            { type: 'separator' },
+            createMenuEventItem('onMenuToggleTextReview', t('textReview.title'), getReaderCommandMenuIcon('toggle-text-review'), {
+                disabled,
+                checked: state.showTextReview === true,
+            }),
+        );
+    }
     if (state?.supportsViewMode ?? hasDocument) {
         const viewMode = state?.viewMode ?? 'single';
         items.push(

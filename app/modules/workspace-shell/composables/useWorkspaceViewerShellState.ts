@@ -327,6 +327,8 @@ export const useWorkspaceViewerShellState = (
     const dragMode = ref(false);
     const continuousScroll = ref(initialState?.continuousScroll ?? true);
     const showSidebar = ref(initialState?.showSidebar ?? false);
+    const showTextReview = ref(initialState?.showTextReview ?? false);
+    const textReviewWidth = ref(initialState?.textReviewWidth);
     const sidebarTab = ref<TDocumentSidebarTab>(initialState?.sidebarTab ?? 'thumbnails');
 
     return {
@@ -368,5 +370,7 @@ export const useWorkspaceViewerShellState = (
         continuousScroll,
         showSidebar,
         sidebarTab,
+        showTextReview,
+        textReviewWidth,
     };
 };

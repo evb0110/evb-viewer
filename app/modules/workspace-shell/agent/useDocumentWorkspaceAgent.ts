@@ -322,6 +322,11 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             ids: ['ui.open_sidebar_tab'],
             parse: parseAgentSidebarTab,
             async run(nextTab: TWorkspaceAgentSidebarTab) {
+                if (nextTab === 'text') {
+                    options.showTextReview.value = true;
+                    await nextTick();
+                    return { showSidebar: showSidebar.value, sidebarTab: sidebarTab.value, showTextReview: true };
+                }
                 showSidebar.value = true;
                 sidebarTab.value = nextTab;
                 await nextTick();

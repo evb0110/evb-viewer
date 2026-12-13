@@ -114,6 +114,8 @@
                     :can-toggle-continuous-scroll="shellToolbarSnapshot.viewerCapabilities.continuousScroll"
                     :can-use-view-modes="shellToolbarSnapshot.viewerCapabilities.viewMode"
                     :show-sidebar="shellToolbarSnapshot.showSidebar"
+                    :show-text-review="shellToolbarSnapshot.showTextReview === true"
+                    :can-review-text="shellToolbarSnapshot.viewerCapabilities.pdfDocument && !shellToolbarSnapshot.isDjvuMode"
                     :drag-mode="shellToolbarSnapshot.dragMode"
                     :continuous-scroll="shellToolbarSnapshot.continuousScroll"
                     :view-mode="shellToolbarSnapshot.viewMode"

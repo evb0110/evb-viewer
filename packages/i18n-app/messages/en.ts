@@ -338,6 +338,8 @@ export default {
         facingFirstShort: '1st',
     },
     textReview: {
+        title: 'Text Review',
+        resize: 'Resize text panel',
         open: 'Open',
         direction: 'Paragraph direction',
         auto: 'Auto',
@@ -355,7 +357,6 @@ export default {
         unavailable: 'Page text unavailable',
     },
     sidebar: {
-        text: 'Text',
         annotations: 'Annotations',
         notes: 'Notes',
         pages: 'Pages',
