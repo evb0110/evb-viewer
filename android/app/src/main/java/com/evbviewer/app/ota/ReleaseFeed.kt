@@ -29,7 +29,7 @@ private class Bounded(source: InputStream, private var remaining: Long) : Filter
         super.read(buffer, offset, length).also { consume(it) }
 }
 
-internal class ReleaseFeed(context: Context, private val verifier: ManifestVerifier) : Artifacts {
+internal class ReleaseFeed(context: Context, private val verifier: ManifestVerifier) : UpdateChannel {
     private val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
 
     private fun <T> get(
@@ -78,12 +78,13 @@ internal class ReleaseFeed(context: Context, private val verifier: ManifestVerif
         ByteArrayOutputStream().use { input.copyTo(it); it.toByteArray() }
     }
 
-    fun latest(): String? {
+    override fun latest(allowMirror: Boolean): String? {
         val metadata = try {
             bytes(LATEST, MAX_MANIFEST)
         } catch (_: RolloutPaused) {
             return null
-        } catch (_: IOException) {
+        } catch (failure: IOException) {
+            if (!allowMirror) throw failure
             bytes("$MIRROR/channels/stable.json", MAX_MANIFEST)
         }
         val json = JSONObject(metadata.decodeToString())
@@ -94,7 +95,7 @@ internal class ReleaseFeed(context: Context, private val verifier: ManifestVerif
         return tag.drop(1).also { versionCode(it) }
     }
 
-    fun manifest(version: String): Bundle {
+    override fun manifest(version: String): Bundle {
         versionCode(version)
         fun fetch(base: String): Bundle {
             val url = "$base/v$version/EVB-Viewer-$version-android-web-manifest.json"

@@ -2,6 +2,8 @@ package com.evbviewer.app.ota
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import com.evbviewer.app.BridgeAbi
 import com.evbviewer.app.BuildConfig
 import com.evbviewer.app.documents.DocumentsPlugin
@@ -107,40 +109,30 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
         }
     }
 
+    private fun canTransferInBackground(): Boolean {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return false
+        val network = manager.activeNetwork ?: return false
+        val caps = manager.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING)
+    }
+
     private fun checkLatest(call: PluginCall?) = launch(call, "check-failed") {
-        val store = Ota.store(context)
-        val state = store.state()
-        // Initial getState can run while the newly activated workspace is mounting.
-        if (state.pending == state.active) return@launch
         candidate = null
         publish(status("checking"))
-        val version = feed.latest()
-        if (state.pending != null && state.candidate != null) {
-            if (state.candidate == version) {
-                candidate = store.read(state.pending)
-                publish(status("downloaded"))
-                return@launch
-            }
-            store.cancelStaged(state.candidate)
-        }
-        if (version == null || versionCode(version) <= maxOf(BuildConfig.VERSION_CODE, state.floor) ||
-            version in state.quarantined || (!manual && version == prefs.getString("skip", null))) {
-            publish(status("no-update"))
-            return@launch
-        }
-        val bundle = feed.manifest(version)
-        if (bundle.runtime.minWebView > Ota.webView || !state.writes.all { it in bundle.runtime.reads }) {
-            publish(status("unsupported", "runtime-unsupported", version))
-            return@launch
-        }
-        candidate = bundle
-        publish(status("available"))
+        val check = UpdateCheck(Ota.store(context), feed, BuildConfig.VERSION_CODE,
+            BridgeAbi.VERSION, Ota.webView, ::canTransferInBackground)
+        val offer = check.run(automatic = call == null, skipped = prefs.getString("skip", null))
+        candidate = offer.bundle
+        publish(if (offer.unsupported != null) status("unsupported", "runtime-unsupported", offer.unsupported)
+            else status(offer.phase))
     }
 
     @PluginMethod
     fun checkUpdate(call: PluginCall) = checkLatest(call)
 
-    private fun Bundle.requiresApk() = runtime.abi != BridgeAbi.VERSION || minShell > BuildConfig.VERSION_CODE
+    private fun Bundle.requiresApk() = requiresApk(BridgeAbi.VERSION, BuildConfig.VERSION_CODE)
 
     @PluginMethod
     fun downloadUpdate(call: PluginCall) = launch(call, "download-failed") {
@@ -148,7 +140,7 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
         require(feed.latest() == bundle.runtime.version)
         publish(status("downloading"))
         if (bundle.requiresApk()) updater.download(bundle, feed, ::progress)
-        else Ota.store(context).stage(bundle, feed, ::progress)
+        else Ota.store(context).stage(bundle, feed, progress = ::progress)
         publish(status("downloaded"))
     }
 

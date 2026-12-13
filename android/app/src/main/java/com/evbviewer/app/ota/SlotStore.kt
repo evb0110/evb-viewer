@@ -39,6 +39,14 @@ internal interface Artifacts {
     fun zip(bundle: Bundle, consume: (InputStream) -> Unit)
 }
 
+internal enum class StageResult { STAGED, DEFERRED, WITHDRAWN }
+
+internal class BackgroundTransfer(
+    val maxBytes: Long,
+    val canTransfer: () -> Boolean,
+    val stillCurrent: () -> Boolean,
+)
+
 internal class SlotStore(
     private val root: File,
     private val verifier: ManifestVerifier,
@@ -113,16 +121,23 @@ internal class SlotStore(
         }
     }
 
-    fun stage(bundle: Bundle, remote: Artifacts, progress: (Long, Long) -> Unit) {
+    fun stage(
+        bundle: Bundle,
+        remote: Artifacts,
+        background: BackgroundTransfer? = null,
+        progress: (Long, Long) -> Unit,
+    ): StageResult {
         val before = state()
         require(before.pending == null && bundle.runtime.version !in before.quarantined)
         require(bundle.runtime.code > before.floor && before.writes.all { it in bundle.runtime.reads })
         val name = if (before.active == "A") "B" else "A"
         val missing = bundle.assets.distinctBy { it.hash }.filterNot(::available)
         val total = missing.sumOf { it.gzSize }
+        if (background != null && total > background.maxBytes) return StageResult.DEFERRED
         var downloaded = 0L
         try {
             for (asset in missing) {
+                if (background != null && !background.canTransfer()) return StageResult.DEFERRED
                 remote.blob(asset) { stream ->
                     GZIPInputStream(stream).use { cache(it, asset) }
                 }
@@ -130,9 +145,13 @@ internal class SlotStore(
                 progress(downloaded, total)
             }
         } catch (_: java.io.IOException) {
+            // Never turn a small background delta into a full bundle transfer.
+            if (background != null) return StageResult.DEFERRED
             remote.zip(bundle) { unpack(bundle, it) }
         }
-        val staging = File(root, "staging/" + bundle.runtime.version)
+        // The single updater worker owns this scratch path. Reclaim even a
+        // prior interrupted or withdrawn version on the next attempt.
+        val staging = File(root, "staging")
         check(staging.deleteRecursively() && staging.mkdirs())
         val public = File(staging, "public")
         for (asset in bundle.assets) {
@@ -150,6 +169,10 @@ internal class SlotStore(
         staging.walkBottomUp().filter { it.isDirectory }.forEach { it.syncDir() }
         File(staging, "manifest").atomicWrite(bundle.raw)
         File(staging, "signature").atomicWrite(bundle.signature)
+        if (background != null) {
+            if (!background.canTransfer()) return StageResult.DEFERRED
+            if (!background.stillCurrent()) return StageResult.WITHDRAWN
+        }
         val target = slot(name)
         target.parentFile!!.mkdirs()
         check(target.deleteRecursively())
@@ -164,6 +187,7 @@ internal class SlotStore(
         val keep = bundle.assets.mapTo(mutableSetOf()) { it.hash }
         if (before.active != "apk") read(before.active).assets.mapTo(keep) { it.hash }
         cas.walk().filter { it.isFile && it.name !in keep }.forEach { it.delete() }
+        return StageResult.STAGED
     }
 }
 
