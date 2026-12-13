@@ -620,6 +620,7 @@ const BadgeStub = defineComponent({
 });
 const IconStub = defineComponent({ setup: () => () => h('span', { 'data-ui-icon': '' }) });
 const SkeletonStub = defineComponent({ setup: () => () => h('span', { 'data-ui-skeleton': '' }) });
+const retainPopoverContentOnClose = ref(false);
 const PopoverStub = defineComponent({
     props: {
         open: {
@@ -630,6 +631,7 @@ const PopoverStub = defineComponent({
     emits: ['update:open'],
     setup(props, { emit, slots }) {
         const localOpen = ref(false);
+        let opened = false;
         const isOpen = computed(() => (props.open === undefined ? localOpen.value : props.open));
         const setOpen = (next: boolean) => {
             if (props.open === undefined) {
@@ -637,8 +639,12 @@ const PopoverStub = defineComponent({
             }
             emit('update:open', next);
         };
-        return () =>
-            h('span', [
+        return () => {
+            if (isOpen.value) {
+                opened = true;
+            }
+            const showContent = isOpen.value || (opened && retainPopoverContentOnClose.value);
+            return h('span', [
                 h(
                     'span',
                     {
@@ -651,8 +657,9 @@ const PopoverStub = defineComponent({
                     },
                     slots.default?.({ open: isOpen.value }),
                 ),
-                isOpen.value ? slots.content?.({ close: () => setOpen(false) }) : null,
+                showContent ? slots.content?.({ close: () => setOpen(false) }) : null,
             ]);
+        };
     },
 });
 const CheckboxStub = defineComponent({
@@ -2844,6 +2851,33 @@ describe('Scan cleanup components', () => {
             expect(view.group()).toBeNull();
             expect(view.trigger().textContent?.trim()).toBe(EN_MESSAGES.scanCleanup.pageSize.ink);
         });
+
+        it('marks the placement radiogroup inert while exiting and restores interactivity on reopen', async () => {
+            onTestFinished(() => {
+                retainPopoverContentOnClose.value = false;
+            });
+            const view = mountPlacementPanel({ value: 'ink' });
+
+            view.trigger().click();
+            await nextTick();
+            await nextTick();
+            expect(view.group()?.inert).toBe(false);
+            expect(document.activeElement).toBe(view.option('ink'));
+
+            // Keep the popover content mounted across close to simulate exit transitions.
+            retainPopoverContentOnClose.value = true;
+            view.trigger().click();
+            await nextTick();
+            expect(view.trigger().getAttribute('aria-expanded')).toBe('false');
+            expect(view.group()).not.toBeNull();
+            expect(view.group()?.inert).toBe(true);
+
+            view.trigger().click();
+            await nextTick();
+            await nextTick();
+            expect(view.group()?.inert).toBe(false);
+            expect(document.activeElement).toBe(view.option('ink'));
+        });
     });
 
     it('closes open popovers and disables the B&W threshold slider while locked, then re-enables both', async () => {
@@ -2909,6 +2943,47 @@ describe('Scan cleanup components', () => {
         expect(placementGroup()).not.toBeNull();
         expect(onThicknessInput).toHaveBeenCalledWith(2);
         expect(settings.thickness).toBe(2);
+    });
+
+    it('marks the document reset confirmation inert while exiting and restores normal confirm on reopen', async () => {
+        onTestFinished(() => {
+            retainPopoverContentOnClose.value = false;
+        });
+        const onResetSettings = vi.fn();
+        const harness = mountInspectorSettingsPanel(
+            createInspectorSettings({ outputMode: 'bw' }),
+            'all',
+            () => ({ changedSettings: ['Output mode'] }),
+            { 'onReset-settings': onResetSettings },
+        );
+
+        const resetTrigger = () => harness.host.querySelector<HTMLButtonElement>('[data-reset-document]')!;
+        const confirmation = () => harness.host.querySelector<HTMLElement>('.scan-cleanup-reset-confirmation');
+        const cancelButton = () =>
+            Array.from(confirmation()?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
+                (button) => button.textContent?.trim() === 'Cancel',
+            )!;
+        const confirmButton = () => harness.host.querySelector<HTMLButtonElement>('[data-reset-document-confirm]')!;
+
+        resetTrigger().click();
+        await nextTick();
+        expect(confirmation()?.inert).toBe(false);
+        expect(confirmButton().disabled).toBe(false);
+
+        retainPopoverContentOnClose.value = true;
+        cancelButton().click();
+        await nextTick();
+        expect(confirmation()).not.toBeNull();
+        expect(confirmation()?.inert).toBe(true);
+        expect(onResetSettings).not.toHaveBeenCalled();
+
+        resetTrigger().click();
+        await nextTick();
+        expect(confirmation()?.inert).toBe(false);
+        confirmButton().click();
+        await nextTick();
+        expect(onResetSettings).toHaveBeenCalledTimes(1);
+        expect(confirmation()?.inert).toBe(true);
     });
 
     describe('inspector rail row layout and margins toggle stability', () => {

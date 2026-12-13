@@ -383,6 +383,7 @@
                                     class="scan-cleanup-placement-popover app-floating-scroll-region app-scrollbar"
                                     role="radiogroup"
                                     :aria-label="t('scanCleanup.settings.contentPlacement')"
+                                    :inert="!placementOpen"
                                     @keydown.escape.prevent.stop="closePlacementPopover(true)"
                                 >
                                     <button
@@ -646,7 +647,10 @@
                                 :ui="FOOTER_ACTION_UI"
                             />
                             <template #content>
-                                <div class="scan-cleanup-reset-confirmation">
+                                <div
+                                    class="scan-cleanup-reset-confirmation"
+                                    :inert="!resetOpen"
+                                >
                                     <strong>{{ t('scanCleanup.settings.resetDocument.confirm') }}</strong>
                                     <span>{{ t('scanCleanup.settings.resetDocument.body') }}</span>
                                     <span v-if="changedSettings.length > 0">{{ changedSettingsSummary }}</span>
