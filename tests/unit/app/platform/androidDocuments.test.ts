@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { androidSafPublication, installAndroidDocuments } from '@app/platform/android/androidExternalDocuments';
 import { sendDocument, blobChunks } from '@app/platform/android/androidDocumentTransport';
 import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
+import { BrowserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
 import { createMemoryStorePort } from '@app/platform/browser/browserStorePort';
 import { downloadDestination, handleDestination } from '@app/platform/browser/browserPublication';
 import { pickSaveTarget } from '@app/platform/browser-api/browserFilePickerAdapter';
@@ -90,5 +91,24 @@ describe('Android SAF publication', () => {
         ).rejects.toMatchObject({ name: 'AbortError' });
         expect(stage).not.toHaveBeenCalled();
         expect(shell.finishDocument).not.toHaveBeenCalled();
+    });
+    it('does not downgrade an imported document to a volatile working copy when a fork runs out of quota', async () => {
+        installAndroidDocuments();
+        const store = new BrowserDocumentStore();
+        const durable = { port: createMemoryStorePort(), publication: androidSafPublication };
+        const memory = { port: createMemoryStorePort(), publication: androidSafPublication };
+        vi.spyOn(store, 'stores').mockResolvedValue({ durable, memory });
+        const source = await store.createStoredDocument('source.pdf', new Uint8Array([1, 2, 3]), {
+            kind: 'source',
+            retention: 'durable',
+            mimeType: 'application/pdf',
+            memoryFallback: false,
+        });
+        const full = new DOMException('Storage full', 'QuotaExceededError');
+        vi.spyOn(durable.port, 'copy').mockRejectedValue(full);
+        await expect(store.cloneAsWorkingCopy(source)).rejects.toThrow(full);
+        expect(await memory.port.list('documents')).toEqual([]);
+        expect(await store.read(source)).toEqual(new Uint8Array([1, 2, 3]));
+        await store.remove(source);
     });
 });

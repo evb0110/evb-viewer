@@ -116,6 +116,7 @@ export function installAndroidDocuments() {
     void navigator.storage?.persist?.().catch(() => false);
     installExternalDocuments({
         publication: androidSafPublication,
+        requireDurableStorage: true,
         subscribe,
         async pickSources(accept) {
             const { files } = await evbShell.pickDocuments({ accept, multiple: true });

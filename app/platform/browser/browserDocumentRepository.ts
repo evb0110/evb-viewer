@@ -483,9 +483,12 @@ export class BrowserDocumentStore {
                         release();
                         throw error;
                     }
-                    // No room: copy into memory.
                     await store.port.remove(`documents/${id}`).catch(() => undefined);
                     release();
+                    if (getExternalDocuments()?.requireDurableStorage) {
+                        throw error;
+                    }
+                    // Ordinary browser sessions can still opt into a memory copy.
                     entry = await this.createEntry(workingRef, { source: await this.readableBlob(source.ref), imported: true }, meta);
                 }
                 entry.file = source.doc.state().current ? null : source.file;
@@ -1089,7 +1092,8 @@ export class BrowserDocumentStore {
         { memoryFallback = true }: { memoryFallback?: boolean } = {},
     ) {
         const { durable, memory } = await this.stores();
-        if (!durable && !memoryFallback) {
+        const mayUseMemory = memoryFallback && !getExternalDocuments()?.requireDurableStorage;
+        if (!durable && !mayUseMemory) {
             throw new DOMException('Durable browser storage is unavailable', 'QuotaExceededError');
         }
         const id = browserDocumentRefId(ref);
@@ -1104,7 +1108,7 @@ export class BrowserDocumentStore {
             try {
                 doc = await createDocument(store, documentInit);
             } catch (error) {
-                if (!durable || !memoryFallback || !isErrorName(error, 'QuotaExceededError')) {
+                if (!durable || !mayUseMemory || !isErrorName(error, 'QuotaExceededError')) {
                     throw error;
                 }
                 await cleanNew();

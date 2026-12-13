@@ -5,6 +5,7 @@ import type { IDocumentsPdfCapability } from '@contracts/electronApiDocuments';
 /** The host owns grants; the browser owns the imported document, working copy and Recent entries. */
 export interface IExternalDocuments {
     publication: IPublicationPort;
+    requireDurableStorage: boolean;
     pickFiles: (accept: string, multiple: boolean) => Promise<File[]>;
     pickSources: (accept: string) => Promise<TDocumentRef[]>;
     subscribe: (receive: (refs: TDocumentRef[]) => void) => () => void;

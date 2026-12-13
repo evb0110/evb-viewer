@@ -35,18 +35,26 @@ export async function runDocumentSmoke(page, serial) {
             async ({ fileName, size }) => {
                 const root = await navigator.storage.getDirectory();
                 const directory = await root.getDirectoryHandle('documents').catch(() => null);
-                if (!directory) return false;
+                if (!directory) {
+                    return false;
+                }
                 for await (const entry of directory.values()) {
-                    if (entry.kind !== 'directory') continue;
+                    if (entry.kind !== 'directory') {
+                        continue;
+                    }
                     const handle = await entry.getFileHandle('manifest.json').catch(() => null);
-                    if (!handle) continue;
+                    if (!handle) {
+                        continue;
+                    }
                     const manifest = await (
                         await handle.getFile()
                     )
                         .text()
                         .then(JSON.parse)
                         .catch(() => null);
-                    if (manifest?.name === fileName && manifest.current?.length === size) return true;
+                    if (manifest?.name === fileName && manifest.current?.length === size) {
+                        return true;
+                    }
                 }
                 return false;
             },
