@@ -196,4 +196,39 @@ describe('exportTextAsDocx reveal action', () => {
             expect(mocks.showItemInFolder).toHaveBeenCalledExactlyOnceWith(outPath);
         });
     });
+
+    it('invokes onExportStarted only after the save picker returns a destination path', async () => {
+        const onExportStarted = vi.fn();
+        mocks.saveDocxAs.mockResolvedValueOnce(null);
+        expect(
+            await exportTextAsDocx({
+                workingCopyPath: WORKING_COPY,
+                documentRevisionToken: REVISION,
+                pdfDocument: { numPages: 1 } as never,
+                onExportStarted,
+                buildDocxChunks: () => singleChunk(),
+                t,
+                toast: { add: toastAdd } as never,
+                setError,
+                localizeError: String,
+            }),
+        ).toBe(false);
+        expect(onExportStarted).not.toHaveBeenCalled();
+
+        mocks.saveDocxAs.mockResolvedValueOnce(requireDocumentRef('/Users/tester/Documents/Report.docx'));
+        expect(
+            await exportTextAsDocx({
+                workingCopyPath: WORKING_COPY,
+                documentRevisionToken: REVISION,
+                pdfDocument: { numPages: 1 } as never,
+                onExportStarted,
+                buildDocxChunks: () => singleChunk(),
+                t,
+                toast: { add: toastAdd } as never,
+                setError,
+                localizeError: String,
+            }),
+        ).toBe(true);
+        expect(onExportStarted).toHaveBeenCalledOnce();
+    });
 });

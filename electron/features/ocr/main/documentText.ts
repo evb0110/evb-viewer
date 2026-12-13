@@ -65,6 +65,7 @@ async function readTextPages(
             text: page.text,
             source: 'pdf-native',
             ...(page.textUnavailable ? { textUnavailable: true } : {}),
+            ...(page.incompleteText ? { incompleteText: true } : {}),
             ...(page.layout === undefined ? {} : { layout: page.layout }),
             contentDigest: digest([String(page.pageNumber), page.text]),
         });

@@ -150,7 +150,7 @@ describe('shared pdfPageText owner', () => {
         }
     });
 
-    it('keeps mapped spans only for visible search, including omissions reported on an empty final chunk', async () => {
+    it('keeps mapped spans for visible search and catalog while keeping ocr-probe strict, including omissions on an empty final chunk', async () => {
         const page: IPdfPageTextSource = {
             getTextContent: async () => {
                 throw new Error('expected streaming');
@@ -164,19 +164,24 @@ describe('shared pdfPageText owner', () => {
                     },
                 }),
         };
-        await expect(readPdfPageText(page, { purpose: 'visible-search' })).resolves.toEqual({
-            status: 'available',
-            text: 'legible',
-            incompleteText: true,
-        });
-        for (const purpose of ['ocr-probe', 'catalog'] as const) {
-            await expect(readPdfPageText(page, { purpose })).resolves.toMatchObject({ status: 'unavailable', reason: 'unsupported-text' });
+        for (const purpose of ['visible-search', 'catalog'] as const) {
+            await expect(readPdfPageText(page, { purpose })).resolves.toEqual({
+                status: 'available',
+                text: 'legible',
+                incompleteText: true,
+            });
         }
-        const unmapped = { getTextContent: async () => ({ items: [], hasUnmappedText: true }) };
-        await expect(readPdfPageText(unmapped, { purpose: 'visible-search' })).resolves.toMatchObject({
+        await expect(readPdfPageText(page, { purpose: 'ocr-probe' })).resolves.toMatchObject({
             status: 'unavailable',
             reason: 'unsupported-text',
         });
+        const unmapped = { getTextContent: async () => ({ items: [], hasUnmappedText: true }) };
+        for (const purpose of ['visible-search', 'catalog', 'ocr-probe'] as const) {
+            await expect(readPdfPageText(unmapped, { purpose })).resolves.toMatchObject({
+                status: 'unavailable',
+                reason: 'unsupported-text',
+            });
+        }
     });
 
     it('returns discriminated unavailable status on unsupported ActualText and extraction failures, and propagates abort/stale/unproven errors', async () => {

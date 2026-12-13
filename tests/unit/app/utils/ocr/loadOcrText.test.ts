@@ -93,11 +93,11 @@ describe('loadOcrText', () => {
         ]);
     });
 
-    it('reports unreadable pages before and after the first readable window once each', async () => {
+    it('reports unreadable and incomplete pages before and after the first readable window once each', async () => {
         const unreadable = (pageNumber: number) => ({ pageNumber, text: '', textUnavailable: true });
         resolveDocumentTextCatalogWindowMock
             .mockResolvedValueOnce({ pages: [unreadable(2)] })
-            .mockResolvedValueOnce({ pages: [unreadable(65), { pageNumber: 70, text: 'Readable' }] })
+            .mockResolvedValueOnce({ pages: [unreadable(65), { pageNumber: 70, text: 'Readable', incompleteText: true }] })
             .mockResolvedValueOnce({ pages: [{ pageNumber: 129, text: '' }, unreadable(130)] });
         const missing: number[] = [];
         const pages = await prepareDocumentTextCatalogTextPages(
@@ -112,7 +112,7 @@ describe('loadOcrText', () => {
             text.push(page.text);
         }
         expect(text).toEqual(['Readable']);
-        expect(missing).toEqual([2, 65, 130]);
+        expect(missing).toEqual([2, 65, 70, 130]);
     });
 
     it('cancels an in-flight catalog window with the request id sent to the renderer capability', async () => {

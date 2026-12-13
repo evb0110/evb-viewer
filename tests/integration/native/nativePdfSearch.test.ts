@@ -64,7 +64,7 @@ import { readDocumentTextSnapshot } from '@electron/features/ocr/main/documentTe
 import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
 import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
 import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
-import { buildPdfWithUnsupportedText, EXPECTED_PARTIAL_PDF_TEXT } from '@tests/helpers/pdfWithUnsupportedText';
+import { buildPdfWithUnsupportedText, EXPECTED_VISIBLE_PDF_TEXT } from '@tests/helpers/pdfWithUnsupportedText';
 import { getAppTempDir } from '@electron/utils/appTempDir';
 
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
@@ -1250,7 +1250,7 @@ describe('native PDF search integration', () => {
         try {
             const pdfPath = join(tempDir, 'mixed.pdf');
             await writeFile(pdfPath, await buildPdfWithUnsupportedText());
-            expect(await readPdfPageTexts(pdfPath, [1, 2, 3, 4, 5])).toEqual(EXPECTED_PARTIAL_PDF_TEXT);
+            expect(await readPdfPageTexts(pdfPath, [1, 2, 3, 4, 5])).toEqual(EXPECTED_VISIBLE_PDF_TEXT);
             const document: ISearchIndexedDocument = {
                 indexPath: join(tempDir, 'mixed.evb-search-index'),
                 documentRevision: 'mixed',
@@ -1271,7 +1271,7 @@ describe('native PDF search integration', () => {
             const snapshot = await runWithWorkingCopyReadBacking(opened.ref, (physicalPath) =>
                 readDocumentTextSnapshot(opened.ref, physicalPath, requireDocumentRevisionToken(opened.session.token()), 5),
             );
-            expect(snapshot.pages).toMatchObject(EXPECTED_PARTIAL_PDF_TEXT.filter((page) => page.pageNumber !== 4));
+            expect(snapshot.pages).toMatchObject(EXPECTED_VISIBLE_PDF_TEXT.filter((page) => page.pageNumber !== 4));
             expectNativeCommandSlotsFree();
         } finally {
             await setDocumentStoreRootForTests(null);

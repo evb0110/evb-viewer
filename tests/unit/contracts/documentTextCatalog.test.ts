@@ -37,8 +37,19 @@ describe('document text catalog page-scoped decoders', () => {
             contentDigest: 'all',
         };
         expect(decodeDocumentTextCatalogWindow(payload)).toEqual(payload);
-        for (const extra of [{ text: 'text' }, { words: [] }, { layout: { regions: [] } }, { textUnavailable: 'true' }]) {
+        for (const extra of [
+            { text: 'text' },
+            { incompleteText: true },
+            { words: [] },
+            { layout: { regions: [] } },
+            { textUnavailable: 'true' },
+        ]) {
             expect(decodeDocumentTextCatalogWindow({ ...payload, pages: [{ ...page, ...extra }] })).toBeNull();
+        }
+        const incomplete = { pageNumber: 2, text: 'readable', source: 'pdf-native', incompleteText: true, contentDigest: 'digest-2' };
+        expect(decodeDocumentTextCatalogWindow({ ...payload, pages: [incomplete] })).toEqual({ ...payload, pages: [incomplete] });
+        for (const extra of [{ text: '' }, { text: '   ' }, { incompleteText: 'true' }]) {
+            expect(decodeDocumentTextCatalogWindow({ ...payload, pages: [{ ...incomplete, ...extra }] })).toBeNull();
         }
     });
 

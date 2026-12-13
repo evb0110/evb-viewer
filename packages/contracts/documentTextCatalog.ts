@@ -62,6 +62,8 @@ export interface IDocumentTextCatalogPage {
     readonly source: TDocumentTextSource;
     /** The reader declined this page. Its text is empty and the export is incomplete. */
     readonly textUnavailable?: true;
+    /** Some glyphs on this page had no usable Unicode mapping and were omitted. */
+    readonly incompleteText?: true;
     readonly words?: readonly IOcrWord[];
     readonly generation?: string;
     readonly render?: {
@@ -247,8 +249,10 @@ function decodeDocumentTextCatalogPage(
         (candidate.textUnavailable !== undefined &&
             (candidate.textUnavailable !== true ||
                 candidate.text !== '' ||
+                candidate.incompleteText !== undefined ||
                 candidate.words !== undefined ||
                 candidate.layout !== undefined)) ||
+        (candidate.incompleteText !== undefined && (candidate.incompleteText !== true || candidate.text.trim().length === 0)) ||
         candidate.text.length > MAX_DOCUMENT_TEXT_CATALOG_PAGE_TEXT_LENGTH ||
         !isOneOf(DOCUMENT_TEXT_SOURCES, candidate.source) ||
         typeof candidate.contentDigest !== 'string' ||
@@ -290,6 +294,7 @@ function decodeDocumentTextCatalogPage(
         pageNumber,
         text: candidate.text,
         ...(candidate.textUnavailable === true ? { textUnavailable: true } : {}),
+        ...(candidate.incompleteText === true ? { incompleteText: true } : {}),
         source: candidate.source,
         contentDigest: candidate.contentDigest,
         ...(candidate.words === undefined ? {} : { words: candidate.words }),
