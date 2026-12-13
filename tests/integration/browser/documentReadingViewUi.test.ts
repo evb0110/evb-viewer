@@ -236,6 +236,10 @@ describe('browser document lifecycle UI', () => {
                 },
             });
             await page.addInitScript(() => {
+                // Sandboxed dev-tool frames have no sessionStorage; only the viewer needs the picker fixture.
+                if (window !== window.top) {
+                    return;
+                }
                 Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
                 Reflect.set(window, 'showSaveFilePicker', undefined);
                 window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
@@ -501,6 +505,10 @@ it.each(['context-lost-while-hidden', 'silent-eviction-on-resume'] as const)(
             }, pageNumber);
         try {
             await page.addInitScript(() => {
+                // Sandboxed dev-tool frames have no sessionStorage; only the viewer needs the picker fixture.
+                if (window !== window.top) {
+                    return;
+                }
                 Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
                 window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
             });
@@ -590,6 +598,10 @@ it('keeps mixed-width pages horizontally centered and bounded through mobile tou
     const problems = collectConsoleProblems(page);
     try {
         await page.addInitScript(() => {
+            // Sandboxed dev-tool frames have no sessionStorage; only the viewer needs the picker fixture.
+            if (window !== window.top) {
+                return;
+            }
             Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
             Reflect.set(window, 'showSaveFilePicker', undefined);
             window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
@@ -843,6 +855,10 @@ it('preserves native mobile text selection helpers and overlay accessibility on 
     const problems = collectConsoleProblems(page);
     try {
         await page.addInitScript(() => {
+            // Sandboxed dev-tool frames have no sessionStorage; only the viewer needs the picker fixture.
+            if (window !== window.top) {
+                return;
+            }
             Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
             window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
         });
