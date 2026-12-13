@@ -1717,6 +1717,13 @@ export default {
         },
     },
     combinePdf: {
+        scanPages: 'Сканировать страницы',
+        startCamera: 'Включить камеру',
+        takePhoto: 'Снять страницу',
+        usePhoto: 'Выбрать фото',
+        torch: 'Фонарик',
+        cameraUnavailable: 'Камера недоступна. Выберите фото.',
+        previewScan: 'Просмотр и очистка',
         title: 'Объединить файлы в PDF',
         pageEyebrow: 'Инструменты PDF',
         dropTitle: 'Перетащите файлы для объединения',

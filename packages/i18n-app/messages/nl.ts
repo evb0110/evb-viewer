@@ -1693,6 +1693,13 @@ export default {
         },
     },
     combinePdf: {
+        scanPages: 'Pagina’s scannen',
+        startCamera: 'Camera starten',
+        takePhoto: 'Foto maken',
+        usePhoto: 'Foto gebruiken',
+        torch: 'Zaklamp',
+        cameraUnavailable: 'Camera niet beschikbaar. Gebruik een foto.',
+        previewScan: 'Voorbeeld en opschonen',
         title: 'Bestanden samenvoegen tot PDF',
         pageEyebrow: 'PDF-gereedschap',
         dropTitle: 'Sleep bestanden om samen te voegen',

@@ -1684,6 +1684,13 @@ export default {
         },
     },
     combinePdf: {
+        scanPages: 'Escanear páginas',
+        startCamera: 'Activar cámara',
+        takePhoto: 'Hacer foto',
+        usePhoto: 'Usar una foto',
+        torch: 'Linterna',
+        cameraUnavailable: 'Cámara no disponible. Usa una foto.',
+        previewScan: 'Vista previa y limpieza',
         title: 'Combinar archivos en PDF',
         pageEyebrow: 'Herramientas PDF',
         dropTitle: 'Suelte los archivos para combinar',

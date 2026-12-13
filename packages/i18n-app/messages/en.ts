@@ -1668,6 +1668,13 @@ export default {
         },
     },
     combinePdf: {
+        scanPages: 'Scan pages',
+        startCamera: 'Start camera',
+        takePhoto: 'Take photo',
+        usePhoto: 'Use a photo',
+        torch: 'Torch',
+        cameraUnavailable: 'Live capture is unavailable. Use a photo instead.',
+        previewScan: 'Preview and clean up',
         title: 'Combine Files to PDF',
         pageEyebrow: 'PDF tools',
         dropTitle: 'Drop files to combine',

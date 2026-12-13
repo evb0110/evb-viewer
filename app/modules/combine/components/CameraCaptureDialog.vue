@@ -1,0 +1,253 @@
+<template>
+    <UModal
+        :open="visible"
+        :title="t('combinePdf.scanPages')"
+        :dismissible="!isCombining"
+        :close="!isCombining"
+        @update:open="if (!$event) emit('close');"
+    >
+        <template #description>
+            <span class="sr-only">{{ t('combinePdf.previewScan') }}</span>
+        </template>
+        <template #body>
+            <div class="camera-body">
+                <video
+                    v-if="stream"
+                    :srcObject="stream"
+                    playsinline
+                    autoplay
+                    muted
+                    class="camera-view"
+                />
+                <p
+                    v-if="failed || !canUseCamera"
+                    role="status"
+                    >{{ t('combinePdf.cameraUnavailable') }}</p
+                >
+                <div
+                    v-if="!queueMutationLocked"
+                    class="camera-actions"
+                >
+                    <UButton
+                        v-if="canUseCamera"
+                        data-camera-start
+                        :loading="busy"
+                        icon="i-ph-scan"
+                        :label="stream ? t('combinePdf.takePhoto') : t('combinePdf.startCamera')"
+                        @click="stream ? capture() : start()"
+                    />
+                    <UButton
+                        v-if="hasTorch"
+                        color="neutral"
+                        :variant="torch ? 'solid' : 'outline'"
+                        :aria-pressed="torch"
+                        :label="t('combinePdf.torch')"
+                        @click="toggleTorch"
+                    />
+                    <input
+                        ref="input"
+                        type="file"
+                        accept="image/*"
+                        capture="environment"
+                        hidden
+                        data-camera-input
+                        @change="onFile"
+                    />
+                    <UButton
+                        color="neutral"
+                        variant="outline"
+                        icon="i-ph-image"
+                        :label="t('combinePdf.usePhoto')"
+                        @click="chooseFile"
+                    />
+                </div>
+                <ol
+                    v-if="files.length"
+                    class="camera-tray"
+                >
+                    <li
+                        v-for="(page, index) in files"
+                        :key="page.id"
+                        data-camera-page
+                    >
+                        <img
+                            :src="page.url"
+                            alt=""
+                            loading="lazy"
+                        />
+                        <span>{{ index + 1 }}</span>
+                        <UButton
+                            color="neutral"
+                            variant="ghost"
+                            icon="i-ph-x"
+                            :disabled="queueMutationLocked"
+                            :aria-label="t('combinePdf.removeFile') + ' ' + (index + 1)"
+                            @click="removePage(page.id)"
+                        />
+                    </li>
+                </ol>
+                <p
+                    v-if="invalid || combineError"
+                    role="alert"
+                    >{{ combineError || t('errors.file.invalid') }}</p
+                >
+            </div>
+        </template>
+        <template #footer>
+            <UButton
+                v-if="phase === 'combining'"
+                color="neutral"
+                variant="outline"
+                :label="t('common.cancel')"
+                @click="cancel"
+            />
+            <UButton
+                v-if="pendingCombinedResult && !isCombining"
+                color="neutral"
+                variant="ghost"
+                :label="t('combinePdf.discardPending')"
+                @click="discardPendingResult"
+            />
+            <UButton
+                data-camera-preview
+                :disabled="!files.length || busy"
+                :loading="isCombining"
+                :label="pendingCombinedResult ? t('common.retry') : t('combinePdf.previewScan')"
+                @click="preview"
+            />
+        </template>
+    </UModal>
+</template>
+
+<script setup lang="ts">
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import { useCombinePdfOperation } from '@app/modules/combine/useCombinePdfOperation';
+import { useDocumentCamera } from '@app/modules/combine/useDocumentCamera';
+import { createBrowserSafeId } from '@app/utils/browserSafe';
+
+const props = defineProps<{ visible: boolean; openResult: (result: TOpenFileResult) => Promise<boolean> }>();
+const emit = defineEmits<{ close: []; 'running-change': [running: boolean] }>();
+const { t } = useTypedI18n();
+const input = useTemplateRef<HTMLInputElement>('input');
+const files = shallowRef<Array<{ id: string; file: File; name: string; url: string }>>([]);
+const invalid = ref(false);
+const { canUseCamera, busy, failed, stream, hasTorch, torch, start, capture, stop, toggleTorch } = useDocumentCamera(
+    toRef(props, 'visible'),
+    addPage,
+);
+const { combine, isCombining, phase, combineError, pendingCombinedResult, queueMutationLocked, discardPendingResult, cancel } =
+    useCombinePdfOperation({
+        files,
+        openResult: props.openResult,
+        emitOpenResult: () => emit('close'),
+        translate: t,
+    });
+watch(isCombining, (running) => emit('running-change', running), { flush: 'sync' });
+
+function chooseFile() {
+    stop();
+    input.value?.click();
+}
+
+function onFile() {
+    const source = input.value;
+    const file = source?.files?.[0];
+    if (source && file) {
+        addPage(file);
+        source.value = '';
+    }
+}
+
+function addPage(blob: Blob) {
+    if (queueMutationLocked.value) {
+        return;
+    }
+    const extension = new Map([
+        ['image/jpeg', 'jpg'],
+        ['image/png', 'png'],
+        ['image/webp', 'webp'],
+    ]).get(blob.type);
+    invalid.value = !extension || !blob.size;
+    if (invalid.value) {
+        return;
+    }
+    combineError.value = null;
+    const id = createBrowserSafeId();
+    const file = new File([blob], `scan-${id}.${extension}`, { type: blob.type });
+    files.value = [...files.value, { id, file, name: file.name, url: URL.createObjectURL(file) }];
+}
+
+function removePage(id: string) {
+    files.value = files.value.filter((page) => page.id !== id);
+}
+
+watch(
+    files,
+    (current, previous) => {
+        const kept = new Set(current.map((page) => page.id));
+        for (const page of previous) {
+            if (!kept.has(page.id)) {
+                URL.revokeObjectURL(page.url);
+            }
+        }
+    },
+    { flush: 'sync' },
+);
+
+async function preview() {
+    stop();
+    await combine();
+    if (!files.value.length) {
+        emit('close');
+    }
+}
+
+onScopeDispose(() => {
+    cancel();
+    emit('running-change', false);
+    for (const page of files.value) {
+        URL.revokeObjectURL(page.url);
+    }
+});
+</script>
+
+<style scoped>
+.camera-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--app-space-md);
+}
+
+.camera-view {
+    width: 100%;
+    max-height: 40dvh;
+    object-fit: contain;
+}
+
+.camera-actions,
+.camera-tray,
+.camera-tray li {
+    display: flex;
+    align-items: center;
+    gap: var(--app-space-sm);
+}
+
+.camera-actions {
+    flex-wrap: wrap;
+}
+
+.camera-tray {
+    overflow-x: auto;
+}
+
+.camera-tray li {
+    flex: none;
+    flex-direction: column;
+}
+
+.camera-tray img {
+    width: calc(2 * var(--app-document-icon-width));
+    height: calc(2 * var(--app-document-icon-height));
+    object-fit: contain;
+}
+</style>

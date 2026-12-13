@@ -1698,6 +1698,13 @@ export default {
         },
     },
     combinePdf: {
+        scanPages: 'Numériser des pages',
+        startCamera: 'Activer la caméra',
+        takePhoto: 'Prendre une photo',
+        usePhoto: 'Utiliser une photo',
+        torch: 'Lampe',
+        cameraUnavailable: 'La caméra est indisponible. Utilisez une photo.',
+        previewScan: 'Aperçu et nettoyage',
         title: 'Combiner des fichiers en PDF',
         pageEyebrow: 'Outils PDF',
         dropTitle: 'Déposez des fichiers à combiner',

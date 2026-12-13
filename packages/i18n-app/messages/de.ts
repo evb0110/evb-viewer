@@ -1706,6 +1706,13 @@ export default {
         },
     },
     combinePdf: {
+        scanPages: 'Seiten scannen',
+        startCamera: 'Kamera starten',
+        takePhoto: 'Foto aufnehmen',
+        usePhoto: 'Foto verwenden',
+        torch: 'Taschenlampe',
+        cameraUnavailable: 'Kamera nicht verfügbar. Verwenden Sie stattdessen ein Foto.',
+        previewScan: 'Vorschau und Bereinigung',
         title: 'Dateien zu PDF zusammenführen',
         pageEyebrow: 'PDF-Werkzeuge',
         dropTitle: 'Dateien zum Zusammenführen ablegen',
