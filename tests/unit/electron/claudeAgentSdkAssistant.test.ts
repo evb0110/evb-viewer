@@ -1472,7 +1472,7 @@ describe('claudeAgentSdkAssistant', () => {
             type: 'result',
             subtype: 'error_during_execution',
             is_error: true,
-            errors: [],
+            errors: [''],
             api_error_status: 502,
             usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
         });

@@ -489,6 +489,23 @@ describe('createDocxFromTextChunks', () => {
         const wrappedDraft = createReviewLayout(wrapped);
         wrappedDraft.paragraphs[0]!.text = 'A misred extra word';
         expect(reviewLines(wrapped, wrappedDraft.paragraphs)).toBe('A misred extra\nword\nNext line');
+
+        // Whitespace-only edits (indentation or removed line breaks) are preserved directly.
+        const indentedDraft = createReviewLayout({
+            ...wrapped,
+            text: 'A B',
+            layout: { regions: [{ direction: 'ltr' as const, columns: [['A B']] }] },
+        });
+        indentedDraft.paragraphs[0]!.text = ' A B';
+        expect(reviewLines({ ...wrapped, text: 'A B' }, indentedDraft.paragraphs)).toBe(' A B');
+
+        const joinedDraft = createReviewLayout({
+            ...wrapped,
+            text: 'A\nB',
+            layout: { regions: [{ direction: 'ltr' as const, columns: [['A\nB']] }] },
+        });
+        joinedDraft.paragraphs[0]!.text = 'A B';
+        expect(reviewLines({ ...wrapped, text: 'A\nB' }, joinedDraft.paragraphs)).toBe('A B');
     });
 
     it('keeps Latin witness labels on the right of Syriac prose and English headings LTR', async () => {

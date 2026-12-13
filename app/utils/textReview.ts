@@ -240,8 +240,10 @@ function formatEditedSpan(pageText: string, spanTokens: readonly ITextTokenSpan[
         }
         return out + pageText.slice(cursor, spanEnd);
     }
-    // Honor explicit newlines or custom whitespace edits directly.
-    if (/[\r\n]/u.test(paragraph.text) || paragraph.text.trim() !== after.join(' ')) {
+    // Preserve whitespace-only edits (such as added indentation or a removed line break),
+    // explicit newlines, or custom spacing directly before reconstructing tokens.
+    const sameWords = before.length === after.length && before.every((word, index) => word === after[index]);
+    if (sameWords || /[\r\n]/u.test(paragraph.text) || paragraph.text !== after.join(' ')) {
         return paragraph.text;
     }
     let prefixLen = 0;

@@ -407,7 +407,7 @@ function isInterruptedErrorMessage(text: string) {
     );
 }
 
-function getResultErrorMessage(message: SDKResultMessage) {
+function getResultErrorMessage(message: SDKResultMessage, fallbackErrorText?: string | null) {
     if (message.subtype === 'success' && message.is_error === false) {
         return null;
     }
@@ -422,7 +422,17 @@ function getResultErrorMessage(message: SDKResultMessage) {
     }
 
     if ('errors' in message && message.errors.length) {
-        return message.errors.join('\n');
+        const joined = message.errors
+            .map((entry) => entry.trim())
+            .filter(Boolean)
+            .join('\n');
+        if (joined) {
+            return joined;
+        }
+    }
+
+    if (fallbackErrorText) {
+        return fallbackErrorText;
     }
 
     const apiErrorStatus = 'api_error_status' in message && message.api_error_status ? ` (${message.api_error_status})` : '';
@@ -885,19 +895,13 @@ export class ClaudeAgentAssistantSession {
             this.options.callbacks.onUsage(this.currentTurnId, extractClaudeTokenUsage(message));
             const fallbackErrorText = this.lastAssistantErrorText;
             this.lastAssistantErrorText = null;
-            const error = getResultErrorMessage(message);
+            const error = getResultErrorMessage(message, fallbackErrorText);
             if (error) {
-                const resolvedError =
-                    'result' in message && typeof message.result === 'string' && message.result.trim()
-                        ? error
-                        : 'errors' in message && message.errors.length
-                          ? error
-                          : (fallbackErrorText ?? error);
                 // Adapted from T3 Code ClaudeAdapterV2 providerFailureFromResult (0b6f482dc5), MIT.
                 const status = 'api_error_status' in message ? message.api_error_status : undefined;
                 this.retireUnexpectedQuery(
                     queryToConsume,
-                    typeof status === 'number' ? { message: resolvedError, status, code: `api_error_${status}` } : resolvedError,
+                    typeof status === 'number' ? { message: error, status, code: `api_error_${status}` } : error,
                 );
                 return;
             }
