@@ -100,6 +100,7 @@
                 class="compact-shell-button"
                 data-compact-search-trigger
                 :aria-label="t('menu.find')"
+                :disabled="!activeWorkspace || shellToolbarDocumentBusy"
                 @click="openCompactSearch"
                 ><UIcon name="i-ph-magnifying-glass"
             /></button>
@@ -914,10 +915,13 @@ const hideImmersiveToolbar = computed(
 const compactSearchHost = useTemplateRef<HTMLElement>('compactSearchHost');
 
 function openCompactSearch() {
-    if (compactSearchHost.value) {
-        compactSearchHost.value.dataset.open = 'true';
+    const workspace = activeWorkspace.value;
+    const host = compactSearchHost.value;
+    if (!workspace || !host) {
+        return;
     }
-    activeWorkspace.value?.focusCompactSearch();
+    host.dataset.open = 'true';
+    workspace.focusCompactSearch();
 }
 
 const compactTabGroups = computed<ICompactTabGroup[]>(() =>
