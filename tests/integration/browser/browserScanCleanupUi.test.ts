@@ -1018,6 +1018,7 @@ describe('browser Scan Cleanup workspace', () => {
                 const overlay = page.locator('.zone-editor-overlay');
                 const polygons = page.locator('.zone-editor-polygons');
                 await polygons.waitFor({ state: 'visible' });
+                await expect.poll(() => overlay.evaluate((element) => element.closest('[inert]') === null)).toBe(true);
                 await waitForPixels(page, 1);
 
                 const drawBox = (await polygons.boundingBox())!;
@@ -1032,6 +1033,10 @@ describe('browser Scan Cleanup workspace', () => {
                     exact: true,
                 });
                 await zone.waitFor({ state: 'visible' });
+                // Drawing a zone invalidates detection and the preview frame; wait for both to
+                // settle so .drag-overlay-layer cannot flip inert and blur the focused zone mid-check.
+                await assertBrowserScope(page);
+                await expect.poll(() => overlay.evaluate((element) => element.closest('[inert]') === null)).toBe(true);
                 await waitForPixels(page, 1);
 
                 const overlayBox = (await polygons.boundingBox())!;
