@@ -8,44 +8,115 @@
         @keydown="handlePanelKeydown"
     >
         <header class="review-header flex flex-col gap-2 border-b border-default p-2">
-            <div class="flex flex-wrap items-center gap-1">
-                <div class="mr-auto flex items-center gap-1">
-                    <strong class="text-sm">{{ t('textReview.title') }}</strong>
-                    <UPopover>
-                        <UButton
-                            size="xs"
-                            color="neutral"
-                            variant="ghost"
-                            icon="i-ph-info"
-                            :aria-label="t('textReview.draft')"
-                        />
-                        <template #content>
-                            <p class="m-0 max-w-64 p-3 text-sm">{{ t('textReview.draft') }}</p>
-                        </template>
-                    </UPopover>
+            <div class="flex items-start gap-2">
+                <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
+                    <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                        <div class="flex min-w-0 items-center gap-1">
+                            <strong class="truncate text-sm">{{ t('textReview.title') }}</strong>
+                            <UPopover>
+                                <UButton
+                                    size="xs"
+                                    class="shrink-0"
+                                    color="neutral"
+                                    variant="ghost"
+                                    icon="i-ph-info"
+                                    :aria-label="t('textReview.draft')"
+                                />
+                                <template #content>
+                                    <p class="m-0 max-w-64 p-3 text-sm">{{ t('textReview.draft') }}</p>
+                                </template>
+                            </UPopover>
+                        </div>
+                        <div class="flex min-w-0 items-center gap-1">
+                            <UButton
+                                size="xs"
+                                class="shrink-0"
+                                color="neutral"
+                                variant="ghost"
+                                icon="i-ph-caret-left"
+                                :aria-label="t('pageDropdown.previousPage')"
+                                :disabled="currentPage <= 1"
+                                @click="navigation.handleGoToPage(currentPage - 1)"
+                            />
+                            <span class="min-w-0 truncate text-xs tabular-nums">{{ pageCaption }}</span>
+                            <UButton
+                                size="xs"
+                                class="shrink-0"
+                                color="neutral"
+                                variant="ghost"
+                                icon="i-ph-caret-right"
+                                :aria-label="t('pageDropdown.nextPage')"
+                                :disabled="currentPage >= totalPages"
+                                @click="navigation.handleGoToPage(currentPage + 1)"
+                            />
+                        </div>
+                    </div>
+                    <div
+                        v-if="draft && draft.paragraphs.length && page"
+                        class="flex min-w-0 flex-auto flex-wrap items-center gap-2"
+                    >
+                        <div class="flex min-w-0 flex-wrap items-center gap-1">
+                            <USelect
+                                class="min-w-0"
+                                size="xs"
+                                :aria-label="t('textReview.direction')"
+                                :items="directions"
+                                :model-value="active?.direction ?? 'auto'"
+                                :disabled="!active"
+                                @update:model-value="active && draft.edit(active, active.text, $event)"
+                            />
+                            <UButton
+                                size="xs"
+                                variant="ghost"
+                                color="neutral"
+                                icon="i-ph-arrow-counter-clockwise"
+                                :aria-label="t('toolbar.undo')"
+                                :title="t('toolbar.undo')"
+                                :disabled="!draft.undo.length"
+                                @click="draft.move(true)"
+                            />
+                            <UButton
+                                size="xs"
+                                variant="ghost"
+                                color="neutral"
+                                icon="i-ph-arrow-clockwise"
+                                :aria-label="t('toolbar.redo')"
+                                :title="t('toolbar.redo')"
+                                :disabled="!draft.redo.length"
+                                @click="draft.move(false)"
+                            />
+                            <UButton
+                                size="xs"
+                                variant="ghost"
+                                color="neutral"
+                                :label="t('textReview.reset')"
+                                :disabled="!active || (active.text === active.source && active.direction === 'auto')"
+                                @click="active && draft.edit(active, active.source, 'auto')"
+                            />
+                        </div>
+                        <div class="ms-auto flex min-w-0 flex-wrap items-center gap-2">
+                            <UDropdownMenu :items="copyItems">
+                                <UButton
+                                    size="xs"
+                                    variant="outline"
+                                    color="neutral"
+                                    trailing-icon="i-ph-caret-down"
+                                    :label="t('menu.copy')"
+                                />
+                            </UDropdownMenu>
+                            <UButton
+                                size="xs"
+                                color="primary"
+                                :disabled="locked"
+                                :label="t('toolbar.exportDocx')"
+                                @click="djvuProjection.handleExportDocx()"
+                            />
+                        </div>
+                    </div>
                 </div>
                 <UButton
                     size="xs"
-                    color="neutral"
-                    variant="ghost"
-                    icon="i-ph-caret-left"
-                    :aria-label="t('pageDropdown.previousPage')"
-                    :disabled="currentPage <= 1"
-                    @click="navigation.handleGoToPage(currentPage - 1)"
-                />
-                <span class="text-xs tabular-nums">{{ pageCaption }}</span>
-                <UButton
-                    size="xs"
-                    color="neutral"
-                    variant="ghost"
-                    icon="i-ph-caret-right"
-                    :aria-label="t('pageDropdown.nextPage')"
-                    :disabled="currentPage >= totalPages"
-                    @click="navigation.handleGoToPage(currentPage + 1)"
-                />
-                <UButton
-                    size="xs"
-                    class="ml-2"
+                    class="shrink-0"
                     color="neutral"
                     variant="ghost"
                     icon="i-ph-x"
@@ -55,65 +126,6 @@
                 />
             </div>
             <template v-if="draft && draft.paragraphs.length && page">
-                <div class="flex flex-wrap items-center gap-2">
-                    <div class="flex min-w-0 flex-wrap items-center gap-1">
-                        <USelect
-                            class="min-w-0"
-                            size="xs"
-                            :aria-label="t('textReview.direction')"
-                            :items="directions"
-                            :model-value="active?.direction ?? 'auto'"
-                            :disabled="!active"
-                            @update:model-value="active && draft.edit(active, active.text, $event)"
-                        />
-                        <UButton
-                            size="xs"
-                            variant="ghost"
-                            color="neutral"
-                            icon="i-ph-arrow-counter-clockwise"
-                            :aria-label="t('toolbar.undo')"
-                            :title="t('toolbar.undo')"
-                            :disabled="!draft.undo.length"
-                            @click="draft.move(true)"
-                        />
-                        <UButton
-                            size="xs"
-                            variant="ghost"
-                            color="neutral"
-                            icon="i-ph-arrow-clockwise"
-                            :aria-label="t('toolbar.redo')"
-                            :title="t('toolbar.redo')"
-                            :disabled="!draft.redo.length"
-                            @click="draft.move(false)"
-                        />
-                        <UButton
-                            size="xs"
-                            variant="ghost"
-                            color="neutral"
-                            :label="t('textReview.reset')"
-                            :disabled="!active || (active.text === active.source && active.direction === 'auto')"
-                            @click="active && draft.edit(active, active.source, 'auto')"
-                        />
-                    </div>
-                    <div class="ml-auto flex flex-wrap items-center gap-2">
-                        <UDropdownMenu :items="copyItems">
-                            <UButton
-                                size="xs"
-                                variant="outline"
-                                color="neutral"
-                                trailing-icon="i-ph-caret-down"
-                                :label="t('menu.copy')"
-                            />
-                        </UDropdownMenu>
-                        <UButton
-                            size="xs"
-                            color="primary"
-                            :disabled="locked"
-                            :label="t('toolbar.exportDocx')"
-                            @click="djvuProjection.handleExportDocx()"
-                        />
-                    </div>
-                </div>
                 <UButton
                     v-if="correction"
                     size="xs"
