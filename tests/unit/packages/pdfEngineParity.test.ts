@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { compileWasmBinary, openDocument, type IPdfDocument, type IPdfTextContent } from '@evb/pdf-engine';
+import { compileWasmBinary, openDocument, type IPdfDocument, type IPdfTextContent } from 'evb-pdf-rs';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 const READER_WASM_PATH = resolve(REPO_ROOT, 'public/wasm/evb-pdf-reader.wasm');
@@ -89,7 +89,7 @@ beforeAll(async () => {
     const pairs = await Promise.all(
         PARITY_FIXTURES.map(async (spec) => {
             const rawBytes = new Uint8Array(readFileSync(resolve(REPO_ROOT, spec.relativePath)));
-            // Pass independent byte buffers so pdf.js worker transfer cannot detach @evb/pdf-engine input.
+            // Pass independent byte buffers so pdf.js worker transfer cannot detach evb-pdf-rs input.
             const engineBytes = rawBytes.slice();
             const pdfjsBytes = rawBytes.slice();
             const loadingTask = pdfjs.getDocument({
@@ -124,7 +124,7 @@ afterAll(async () => {
     loadedPairs.clear();
 });
 
-describe('@evb/pdf-engine differential parity against pdfjs-dist (standalone, zero Electron)', () => {
+describe('evb-pdf-rs differential parity against pdfjs-dist (standalone, zero Electron)', () => {
     for (const fixture of PARITY_FIXTURES) {
         it(`matches pdfjs-dist geometry, viewports, text, labels, outline, and annotations on ${fixture.name}`, async () => {
             const pair = loadedPairs.get(fixture.name);

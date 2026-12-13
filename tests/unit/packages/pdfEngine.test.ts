@@ -23,8 +23,8 @@ import {
     type IPdfDocument,
     type IPdfTextContent,
     type IPdfWorkerLike,
-} from '@evb/pdf-engine';
-import { openBytes, openFile, openRange } from '@evb/pdf-engine/node';
+} from 'evb-pdf-rs';
+import { openBytes, openFile, openRange } from 'evb-pdf-rs/node';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 const READER_WASM_PATH = resolve(REPO_ROOT, 'public/wasm/evb-pdf-reader.wasm');
@@ -221,7 +221,7 @@ afterAll(() => {
     }
 });
 
-describe('@evb/pdf-engine standalone package (evb-pdf-reader.wasm + evb-pdf-tile.wasm)', () => {
+describe('evb-pdf-rs standalone package (evb-pdf-reader.wasm + evb-pdf-tile.wasm)', () => {
     it('produces identical geometry, text, annotations, structure tree, metadata, outline, and RGBA pixel hashes across sync Uint8Array, Node fs positional openFile, and JSPI readRange hosts', async () => {
         const rangeCalls: Array<{ offset: number; length: number }> = [];
         const maxRangeBytes = 4096;

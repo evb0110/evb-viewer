@@ -12,8 +12,9 @@ texts are included in the `licenses/` directory alongside this file.
   `hayro-postscript` 0.2.0)
 - License: Apache License 2.0 or MIT (`licenses/Apache-2.0.txt`,
   `licenses/Hayro-and-Rust-PDF-Crates.txt`)
-- Bundled as: `evb-pdf-tile.wasm` in the application archive, built from
-  `native/pdf-tile` with Hayro features `embed-fonts` and `embed-cmaps`.
+- Bundled as: `evb-pdf-tile.wasm` in the application archive, consumed from
+  `evb0110/evb-pdf-rs` (`v0.1.0`, commit `47abae265a29958ecbae28d6eccfde9944ee2c36`)
+  with Hayro features `embed-fonts` and `embed-cmaps`.
 - Embedded third-party assets compiled into `evb-pdf-tile.wasm`:
   - **PDFium / Foxit Standard 14 Type 1 fonts** (`hayro-font` 0.6.0 `embed-fonts`:
     `FoxitSans*.pfb`, `FoxitFixed*.pfb`, `FoxitSerif*.pfb`, `FoxitSymbol.pfb`,

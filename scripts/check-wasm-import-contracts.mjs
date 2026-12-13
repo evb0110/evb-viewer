@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { assertWasmBinaryAbi } from './lib/wasm-binary-abi.mjs';
 import { assertWasmImportContract } from './lib/wasmImportContracts.mjs';
-import { getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS } from './wasm-artifacts.mjs';
+import { getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, REQUIRED_WEB_WASM_ASSETS, WASM_ARTIFACTS } from './wasm-artifacts.mjs';
 
 const defaultProjectRoot = fileURLToPath(new URL('../', import.meta.url));
 
@@ -27,13 +28,23 @@ function assertPinnedFile(relativePath, bytes, pin) {
 const prebuiltByName = new Map(
     PREBUILT_WASM_FILES.flatMap((pin) => getPrebuiltWasmPublicPaths(pin).map((relativePath) => [path.basename(relativePath), pin])),
 );
+const firstPartyAbiByName = new Map(
+    REQUIRED_WEB_WASM_ASSETS.flatMap((asset) => (asset.abi ? [[path.basename(asset.relativePath), asset.abi]] : [])),
+);
 
-/** @param {string} root @param {string} relativePath @param {Uint8Array} wasmBytes */
+/** @param {string} root @param {string} relativePath @param {Uint8Array<ArrayBuffer>} wasmBytes */
 export function assertBrowserWasmImportContract(root, relativePath, wasmBytes) {
     const name = path.basename(relativePath);
     const wasmPin = prebuiltByName.get(name);
     assertWasmImportContract(wasmPin ? path.basename(wasmPin.publicRelativePath) : name, wasmBytes);
     if (!wasmPin) {
+        return;
+    }
+    assertPinnedFile(relativePath, wasmBytes, wasmPin);
+
+    const firstPartyAbi = firstPartyAbiByName.get(path.basename(wasmPin.publicRelativePath));
+    if (firstPartyAbi) {
+        assertWasmBinaryAbi(wasmBytes, firstPartyAbi, relativePath);
         return;
     }
 
@@ -42,7 +53,6 @@ export function assertBrowserWasmImportContract(root, relativePath, wasmBytes) {
     if (gluePin?.url !== wasmPin.url.replace(/\.wasm$/u, '.mjs')) {
         throw new Error(`No matching Emscripten glue pin for ${relativePath}`);
     }
-    assertPinnedFile(relativePath, wasmBytes, wasmPin);
     assertPinnedFile(gluePath, readStagedFile(root, gluePath), gluePin);
 }
 

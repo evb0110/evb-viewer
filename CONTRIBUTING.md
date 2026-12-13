@@ -31,9 +31,9 @@ Common commands:
 
 ## PDF runtime and oracle
 
-Desktop, browser, and extension builds use the Rust page reader and writer
-in `native/pdf-page-ops`, the tile renderer in `native/pdf-tile`, and the
-search index in `native/pdf-search`. The pinned PDF.js fork in `vendor/pdfjs-dist/`
+Desktop, browser, and extension builds use the Rust page tool in
+`native/pdf-page-ops`, the standalone PDF reader and tile renderer from
+`evb0110/evb-pdf-rs`, and the search index in `native/pdf-search`. The pinned PDF.js fork in `vendor/pdfjs-dist/`
 is a development dependency. Tests compare Rust results against it, and
 product builds exclude its runtime and worker.
 
