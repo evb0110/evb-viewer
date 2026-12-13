@@ -588,6 +588,8 @@ export default {
         interrupted: 'Interrompu',
         conversation: 'Conversation',
         workingFor: 'Travail en cours depuis {seconds}s',
+        retryingConnection: 'Nouvelle tentative de connexion ({attempt}/{max})',
+        retryingStatus: 'Nouvelle tentative après HTTP {status} ({attempt}/{max})',
         scrollToEnd: 'Aller à la fin',
         searchModels: 'Rechercher des modèles',
         favorites: 'Favoris',

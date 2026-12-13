@@ -196,15 +196,7 @@ describe('Cargo artifact staging', () => {
             expect(plan.rustTarget).toBe('aarch64-pc-windows-msvc');
         }
 
-        for (const crateName of [
-            'evb-raster-io',
-            'pdf-image-combine',
-            'pdf-page-ops',
-            'pdf-reader',
-            'pdf-search',
-            'pdf-tile',
-            'scan-cleanup',
-        ]) {
+        for (const crateName of ['evb-raster-io', 'pdf-image-combine', 'pdf-page-ops', 'pdf-search', 'scan-cleanup']) {
             for (const artifact of getWasmArtifactsByCrateName(crateName)) {
                 const plan = createWasmToolBuildPlan({
                     artifact,
@@ -221,13 +213,6 @@ describe('Cargo artifact staging', () => {
         expect(getWasmArtifactsByCrateName('evb-raster-io').map((artifact) => [artifact.publicRelativePath, artifact.rustTarget])).toEqual([
             ['public/wasm/evb-raster-io.wasm', 'wasm32-unknown-unknown'],
         ]);
-        expect(
-            getWasmArtifactsByCrateName('pdf-reader').map((artifact) => [
-                artifact.publicRelativePath,
-                artifact.rustTarget,
-                artifact.cargoFeatures ?? [],
-            ]),
-        ).toEqual([['public/wasm/evb-pdf-reader.wasm', 'wasm32-unknown-unknown', ['wasm']]]);
         expect(
             getWasmArtifactsByCrateName('pdf-image-combine').map((artifact) => [
                 artifact.publicRelativePath,

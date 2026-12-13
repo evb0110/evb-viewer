@@ -599,6 +599,8 @@ export default {
         interrupted: 'Unterbrochen',
         conversation: 'Unterhaltung',
         workingFor: 'Arbeitet seit {seconds}s',
+        retryingConnection: 'Verbindung wird erneut versucht ({attempt}/{max})',
+        retryingStatus: 'Erneuter Versuch nach HTTP {status} ({attempt}/{max})',
         scrollToEnd: 'Zum Ende',
         searchModels: 'Modelle suchen',
         favorites: 'Favoriten',

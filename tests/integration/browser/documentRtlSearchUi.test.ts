@@ -539,4 +539,53 @@ describe('saved RTL OCR search', () => {
             await page.context().close();
         }
     });
+
+    it('keeps RTL OCR line order and single line breaks in Text Review after appending a word', async () => {
+        const saved = readFileSync(resolve('tests/fixtures/browser/rtl-ocr/saved-rtl-ocr.pdf'));
+        const page = await lifecycle.browser.newPage({
+            viewport: {
+                width: 1440,
+                height: 1000,
+            },
+        });
+        try {
+            await page.addInitScript(() => {
+                (window as unknown as { __copiedText?: string }).__copiedText = '';
+                Object.defineProperty(navigator, 'clipboard', {
+                    configurable: true,
+                    value: {
+                        writeText: async (text: string) => {
+                            (window as unknown as { __copiedText?: string }).__copiedText = text;
+                        },
+                    },
+                });
+            });
+            await openPdfFromChooser(page, {
+                name: 'saved-rtl-ocr.pdf',
+                mimeType: 'application/pdf',
+                buffer: saved,
+            });
+            await page.locator('.page_container--rendered canvas').first().waitFor();
+            const toggleReview = page.locator('.toolbar-action--text-review button');
+            await expect.poll(() => toggleReview.isEnabled()).toBe(true);
+            await toggleReview.click();
+
+            const review = page.getByTestId('text-review');
+            await review.waitFor();
+            const editors = review.locator('textarea');
+            await expect.poll(() => editors.count()).toBe(2);
+            expect(await editors.nth(0).inputValue()).toBe('السلام عليكم');
+            expect(await editors.nth(1).inputValue()).toBe('اللغة العربية جميلة');
+
+            await editors.nth(0).fill('السلام عليكم اختبار');
+            await review.getByRole('button', { name: 'Copy', exact: true }).click();
+            await page.getByRole('menuitem', { name: 'Copy text with line breaks', exact: true }).click();
+
+            await expect
+                .poll(() => page.evaluate(() => (window as unknown as { __copiedText?: string }).__copiedText ?? ''))
+                .toBe('السلام عليكم اختبار\nاللغة العربية جميلة');
+        } finally {
+            await page.context().close();
+        }
+    });
 });

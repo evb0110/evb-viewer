@@ -278,6 +278,7 @@ function parseArguments(argv: readonly string[]): IScanCleanupCliArguments {
     const options: IScanCleanupOptions = {
         ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
         marginsMm: { ...DEFAULT_SCAN_CLEANUP_PREFERENCES.marginsMm },
+        layoutMode: 'auto',
         outputMode: 'auto',
         pageOverrides: {},
     };

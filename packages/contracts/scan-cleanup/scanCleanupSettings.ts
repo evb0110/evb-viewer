@@ -6,6 +6,7 @@ import type {
     IScanCleanupPageOverride,
     TScanCleanupBinarizationMethod,
     TScanCleanupDespeckleLevel,
+    TScanCleanupLayoutMode,
     TScanCleanupOutputModeSetting,
     TScanCleanupPageOverrides,
 } from '@contracts/scan-cleanup/domain';
@@ -55,6 +56,7 @@ export interface IScanCleanupGlobalPreferences extends Omit<
     | 'binarization'
     | 'despeckle'
     | 'despeckleLevel'
+    | 'layoutMode'
     | 'normalizeIllumination'
     | 'outputMode'
     | 'pageOverrides'
@@ -69,7 +71,6 @@ export interface IScanCleanupGlobalPreferences extends Omit<
 
 export const DEFAULT_SCAN_CLEANUP_PREFERENCES: Readonly<IScanCleanupGlobalPreferences> = Object.freeze({
     preserveOriginalQuality: false,
-    layoutMode: 'auto',
     binarization: 'auto',
     normalizeIllumination: true,
     readingOrder: 'ltr',
@@ -93,6 +94,7 @@ export interface IScanCleanupDocumentOverrideEntry {
     overrides?: TScanCleanupPageOverrides;
     pageOverrideDefaults?: IScanCleanupPageOverride;
     marginsMm?: IScanCleanupMarginsMm;
+    layoutMode?: TScanCleanupLayoutMode;
     outputMode?: TScanCleanupOutputModeSetting;
     lastUsedAtMs: number;
 }
@@ -136,6 +138,7 @@ export interface IScanCleanupDocumentPreferencePatch {
     overrideEdits?: Record<string, IScanCleanupPageOverride | null>;
     pageOverrideDefaults?: IScanCleanupPageOverride;
     marginsMm?: IScanCleanupMarginsMm;
+    layoutMode?: TScanCleanupLayoutMode;
     outputMode?: TScanCleanupOutputModeSetting;
     resetOverrides?: boolean;
 }
@@ -223,6 +226,10 @@ function decodeDocumentPatch(value: unknown): IScanCleanupDocumentPreferencePatc
     if (!stored) {
         throw new Error('Invalid scan-cleanup document settings patch');
     }
+    const layoutMode = decodeLayoutMode(stored.layoutMode);
+    if (stored.layoutMode !== undefined && layoutMode === undefined) {
+        throw new Error('Invalid scan-cleanup document layout mode');
+    }
     const outputMode = decodeOutputMode(stored.outputMode);
     if (stored.outputMode !== undefined && outputMode === undefined) {
         throw new Error('Invalid scan-cleanup document output mode');
@@ -240,6 +247,7 @@ function decodeDocumentPatch(value: unknown): IScanCleanupDocumentPreferencePatc
         ...(overrideEdits === undefined ? {} : { overrideEdits }),
         ...(pageOverrideDefaults === undefined ? {} : { pageOverrideDefaults }),
         ...(marginsMm === undefined ? {} : { marginsMm }),
+        ...(layoutMode === undefined ? {} : { layoutMode }),
         ...(outputMode === undefined ? {} : { outputMode }),
         ...(stored.resetOverrides === undefined ? {} : { resetOverrides: stored.resetOverrides }),
     };
@@ -318,6 +326,10 @@ export function applyScanCleanupDocumentPreferencePatch(
     }
     if (patch.marginsMm !== undefined) {
         entry.marginsMm = cloneScanCleanupPreferenceValue(patch.marginsMm);
+        wrote = true;
+    }
+    if (patch.layoutMode !== undefined) {
+        entry.layoutMode = patch.layoutMode;
         wrote = true;
     }
     if (patch.outputMode !== undefined) {
@@ -458,7 +470,6 @@ export function decodeScanCleanupGlobalPreferences(
                   rightMm: legacyMarginMm,
                   bottomMm: legacyMarginMm,
               };
-    const layoutMode = isOneOf(SCAN_CLEANUP_LAYOUT_MODES, stored.layoutMode) ? stored.layoutMode : defaults.layoutMode;
     const binarization = isOneOf(SCAN_CLEANUP_BINARIZATION_METHODS, stored.binarization) ? stored.binarization : defaults.binarization;
     const pageAlignment =
         isOneOf(SCAN_CLEANUP_ALIGNMENTS, stored.pageAlignment) && !(preInkAlignment && stored.pageAlignment === PRE_INK_DEFAULT_ALIGNMENT)
@@ -474,7 +485,6 @@ export function decodeScanCleanupGlobalPreferences(
     return {
         preserveOriginalQuality:
             typeof stored.preserveOriginalQuality === 'boolean' ? stored.preserveOriginalQuality : defaults.preserveOriginalQuality,
-        layoutMode,
         binarization,
         normalizeIllumination:
             typeof stored.normalizeIllumination === 'boolean' ? stored.normalizeIllumination : defaults.normalizeIllumination,
@@ -547,13 +557,16 @@ export function assertFiniteScanCleanupPreferences(value: IScanCleanupGlobalPref
     }
 }
 
+function decodeLayoutMode(value: unknown): TScanCleanupLayoutMode | undefined {
+    return isOneOf(SCAN_CLEANUP_LAYOUT_MODES, value) ? value : undefined;
+}
+
 function decodeOutputMode(value: unknown): TScanCleanupOutputModeSetting | undefined {
     return isOneOf(SCAN_CLEANUP_OUTPUT_MODE_SETTINGS, value) ? value : undefined;
 }
 
 const SCAN_CLEANUP_SETTINGS_RESULT_GLOBAL_KEYS = [
     'preserveOriginalQuality',
-    'layoutMode',
     'binarization',
     'normalizeIllumination',
     'readingOrder',
@@ -572,6 +585,7 @@ const SCAN_CLEANUP_DOCUMENT_OVERRIDE_KEYS: ReadonlySet<string> = new Set([
     'overrides',
     'pageOverrideDefaults',
     'marginsMm',
+    'layoutMode',
     'outputMode',
     'lastUsedAtMs',
 ]);
@@ -600,17 +614,16 @@ function hasStoredScanCleanupGlobalRepair(value: unknown): boolean {
         return true;
     }
     // Retired fields older files may still carry: `marginMm` and `despeckle` are
-    // read into their successors, and `firstRunGuidanceDismissed` is ignored.
+    // read into their successors, and `firstRunGuidanceDismissed` and
+    // `layoutMode` are ignored.
     const allowedKeys = new Set<string>([
         ...SCAN_CLEANUP_SETTINGS_RESULT_GLOBAL_KEYS,
         'marginMm',
         'despeckle',
         'firstRunGuidanceDismissed',
+        'layoutMode',
     ]);
     if (Object.keys(stored).some((key) => !allowedKeys.has(key))) {
-        return true;
-    }
-    if (stored.layoutMode !== undefined && !isOneOf(SCAN_CLEANUP_LAYOUT_MODES, stored.layoutMode)) {
         return true;
     }
     if (stored.binarization !== undefined && !isOneOf(SCAN_CLEANUP_BINARIZATION_METHODS, stored.binarization)) {
@@ -687,8 +700,10 @@ function decodeDocumentOverrideEntryWithRepair(value: unknown): {
     }
     const repaired =
         Object.keys(stored).some((key) => !SCAN_CLEANUP_DOCUMENT_OVERRIDE_KEYS.has(key)) ||
+        (stored.layoutMode !== undefined && !isOneOf(SCAN_CLEANUP_LAYOUT_MODES, stored.layoutMode)) ||
         (stored.outputMode !== undefined && !isOneOf(SCAN_CLEANUP_OUTPUT_MODE_SETTINGS, stored.outputMode)) ||
         (stored.marginsMm !== undefined && hasStoredScanCleanupMarginRepair(stored.marginsMm));
+    const layoutMode = decodeLayoutMode(stored.layoutMode);
     const outputMode = decodeOutputMode(stored.outputMode);
     const marginsMm = stored.marginsMm === undefined ? undefined : decodeScanCleanupMarginsMm(stored.marginsMm);
     const budget = createScanCleanupInputBudget();
@@ -712,6 +727,7 @@ function decodeDocumentOverrideEntryWithRepair(value: unknown): {
             ...(overrides === undefined ? {} : { overrides }),
             ...(pageOverrideDefaults === undefined ? {} : { pageOverrideDefaults }),
             ...(marginsMm === undefined ? {} : { marginsMm }),
+            ...(layoutMode === undefined ? {} : { layoutMode }),
             ...(outputMode === undefined ? {} : { outputMode }),
             lastUsedAtMs,
         },

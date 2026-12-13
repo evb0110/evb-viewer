@@ -6,6 +6,7 @@ import { access, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node
 import { basename, dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decode as decodePng } from 'fast-png';
+import { readDesktopWasmPins } from './desktopWasmManifest.mjs';
 import {
     findExternalExecutableOnPath,
     isBundledPopplerResourcePath,
@@ -1196,7 +1197,7 @@ export function createCliRustRenderers(
                     loadPdfTileWasmModule({
                         wasmPath: tileWasmPath,
                         pageOpsWasmPath,
-                        expectedSha256: options.expectedTileSha256,
+                        expectedSha256: options.expectedTileSha256 ?? readDesktopWasmPins(repoRoot)['pdf-tile'],
                     }),
                 ]);
                 return {

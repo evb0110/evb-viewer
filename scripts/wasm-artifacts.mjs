@@ -198,18 +198,6 @@ const artifactBuilds = [
         rustflags: WASM_TARGET_RUSTFLAGS,
     },
     {
-        builtFileName: 'evb_pdf_reader.wasm',
-        cargoFeatures: ['wasm'],
-        crateName: 'pdf-reader',
-        id: 'pdf-reader',
-        label: 'PDF reader WASM',
-        manifestPath: 'native/pdf-reader/Cargo.toml',
-        packageName: 'evb-pdf-reader',
-        publicRelativePath: 'public/wasm/evb-pdf-reader.wasm',
-        rustTarget: WASM_TARGET,
-        rustflags: WASM_TARGET_RUSTFLAGS,
-    },
-    {
         builtFileName: 'evb_pdf_search.wasm',
         crateName: 'pdf-search',
         id: 'pdf-search',
@@ -217,17 +205,6 @@ const artifactBuilds = [
         manifestPath: 'native/pdf-search/Cargo.toml',
         packageName: 'evb-pdf-search',
         publicRelativePath: 'public/wasm/evb-pdf-search.wasm',
-        rustTarget: WASM_TARGET,
-        rustflags: WASM_TARGET_RUSTFLAGS,
-    },
-    {
-        builtFileName: 'evb_pdf_tile.wasm',
-        crateName: 'pdf-tile',
-        id: 'pdf-tile',
-        label: 'PDF tile renderer WASM',
-        manifestPath: 'native/pdf-tile/Cargo.toml',
-        packageName: 'evb-pdf-tile',
-        publicRelativePath: 'public/wasm/evb-pdf-tile.wasm',
         rustTarget: WASM_TARGET,
         rustflags: WASM_TARGET_RUSTFLAGS,
     },
@@ -297,6 +274,7 @@ export const WASM_ARTIFACTS = artifactBuilds.map((artifact) => {
 });
 
 const PREBUILT_WASM_BASE_URL = 'https://github.com/evb0110/evb-viewer/releases/download/runtime-binaries-v2';
+const EVB_PDF_RS_RELEASE_URL = 'https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.0';
 
 /**
  * Browser files built by a pinned toolchain outside cargo, fetched by digest.
@@ -305,6 +283,21 @@ const PREBUILT_WASM_BASE_URL = 'https://github.com/evb0110/evb-viewer/releases/d
  * @type {IPrebuiltWasmFile[]}
  */
 export const PREBUILT_WASM_FILES = [
+    // Upstream evb0110/evb-pdf-rs v0.1.0 (47abae265a29958ecbae28d6eccfde9944ee2c36).
+    {
+        bytes: 4261256,
+        label: 'PDF reader WASM',
+        publicRelativePath: 'public/wasm/evb-pdf-reader.wasm',
+        sha256: '81776b2a4061c2c0e6fbb1d11b3e14541d12e6ab3ee7848acc530054e432be1b',
+        url: `${EVB_PDF_RS_RELEASE_URL}/evb-pdf-reader.wasm`,
+    },
+    {
+        bytes: 4922897,
+        label: 'PDF tile renderer WASM',
+        publicRelativePath: 'public/wasm/evb-pdf-tile.wasm',
+        sha256: 'c9a987e014d3d576309f47c2f1f5dae609b01f0d34ce7edda053a7aa4f3ada51',
+        url: `${EVB_PDF_RS_RELEASE_URL}/evb-pdf-tile.wasm`,
+    },
     {
         bytes: 2537574,
         label: 'Tesseract OCR engine WASM',
@@ -382,7 +375,7 @@ export const BROWSER_WASM_ENGINES = [
         mv3: true,
         mirror: id !== 'scan-cleanup-threads',
     })),
-    ...['tesseract', 'qpdf', 'djvulibre'].map((id) => ({
+    ...['pdf-reader', 'pdf-tile', 'tesseract', 'qpdf', 'djvulibre'].map((id) => ({
         id,
         members: PREBUILT_WASM_FILES.filter(
             ({ publicRelativePath }) => publicRelativePath.slice('public/wasm/'.length).split('.')[0] === `evb-${id}`,

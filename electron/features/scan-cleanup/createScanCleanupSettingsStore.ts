@@ -1,6 +1,6 @@
 import { getErrorMessage } from '@electron/utils/error';
 import { readFile, unlink, writeFile } from 'node:fs/promises';
-import { isErrnoException } from '@contracts/runtimeGuards';
+import { isErrnoException, isOneOf } from '@contracts/runtimeGuards';
 import {
     assertScanCleanupLegacyStorageByteLimit,
     cloneScanCleanupPreferenceValue,
@@ -26,7 +26,7 @@ import {
 import { createScanCleanupInputBudget, type IScanCleanupInputBudget } from '@contracts/scan-cleanup/inputLimits';
 import { SCAN_CLEANUP_MANUAL_SPLIT_MAX, SCAN_CLEANUP_MANUAL_SPLIT_MIN } from '@contracts/scan-cleanup/geometry';
 import { decodeScanCleanupPageOverrides } from '@contracts/scan-cleanup/ipcRequestCodecs';
-import type { TScanCleanupOutputModeSetting } from '@contracts/scan-cleanup/domain';
+import { SCAN_CLEANUP_LAYOUT_MODES, type TScanCleanupOutputModeSetting } from '@contracts/scan-cleanup/domain';
 import { atomicReplace, makeSiblingTempPath } from '@electron/utils/atomicReplace';
 import { createLogger, type ILogger } from '@electron/utils/createLogger';
 import { quarantineCorruptFile } from '@electron/utils/quarantineCorruptFile';
@@ -119,6 +119,7 @@ function decodeLegacyDocumentEntry(
                   }),
               );
     const overrides = stored.overrides === undefined ? undefined : decodeScanCleanupPageOverrides(migratedOverrides, budget);
+    const layoutMode = isOneOf(SCAN_CLEANUP_LAYOUT_MODES, stored.layoutMode) ? stored.layoutMode : undefined;
     const outputMode = ['auto', 'bw', 'mixed', 'grayscale', 'color'].includes(String(stored.outputMode))
         ? (stored.outputMode as TScanCleanupOutputModeSetting)
         : undefined;
@@ -126,6 +127,7 @@ function decodeLegacyDocumentEntry(
     return {
         ...(overrides === undefined ? {} : { overrides }),
         ...(marginsMm === undefined ? {} : { marginsMm }),
+        ...(layoutMode === undefined ? {} : { layoutMode }),
         ...(outputMode === undefined ? {} : { outputMode }),
         lastUsedAtMs: legacyTimestamp(stored, fallbackTimestamp),
     };
@@ -489,6 +491,7 @@ export function createScanCleanupSettingsStore(options: IScanCleanupSettingsStor
                     nextEntry.overrides !== undefined ||
                     nextEntry.pageOverrideDefaults !== undefined ||
                     nextEntry.marginsMm !== undefined ||
+                    nextEntry.layoutMode !== undefined ||
                     nextEntry.outputMode !== undefined;
                 if (hasDocumentValues) {
                     state.documentOverrides[sourceSha256] = nextEntry;

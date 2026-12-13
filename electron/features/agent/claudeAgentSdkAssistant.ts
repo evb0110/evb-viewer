@@ -37,7 +37,9 @@ import {
 import { te } from '@electron/te';
 import { createLogger } from '@electron/utils/createLogger';
 import { getErrorMessage } from '@electron/utils/error';
+import type { IAssistantTurnRetry } from '@contracts/assistant';
 import {
+    extractClaudeAssistantErrorText,
     extractClaudeMessageItems,
     extractClaudeTokenUsage,
     type IClaudeAssistantToolActivity,
@@ -72,6 +74,7 @@ export interface IClaudeAgentAssistantCallbacks {
     onReasoningDelta(turnId: string | null, delta: string): void;
     onToolActivity(turnId: string | null, activity: IClaudeAssistantToolActivity): void;
     onUsage(turnId: string | null, usage: IAgentAssistantTokenUsage): void;
+    onApiRetry?(turnId: string | null, retry: IAssistantTurnRetry): void;
     onAssistantMessage(turnId: string | null, messageId: string, text: string): void;
     onTurnCompleted(turnId: string | null): void;
     onError(turnId: string | null, message: unknown): void;
@@ -404,7 +407,7 @@ function isInterruptedErrorMessage(text: string) {
     );
 }
 
-function getResultErrorMessage(message: SDKResultMessage) {
+function getResultErrorMessage(message: SDKResultMessage, fallbackErrorText?: string | null) {
     if (message.subtype === 'success' && message.is_error === false) {
         return null;
     }
@@ -419,7 +422,17 @@ function getResultErrorMessage(message: SDKResultMessage) {
     }
 
     if ('errors' in message && message.errors.length) {
-        return message.errors.join('\n');
+        const joined = message.errors
+            .map((entry) => entry.trim())
+            .filter(Boolean)
+            .join('\n');
+        if (joined) {
+            return joined;
+        }
+    }
+
+    if (fallbackErrorText) {
+        return fallbackErrorText;
     }
 
     const apiErrorStatus = 'api_error_status' in message && message.api_error_status ? ` (${message.api_error_status})` : '';
@@ -462,6 +475,7 @@ export class ClaudeAgentAssistantSession {
     private account: AccountInfo | null = null;
     private modelOptions: readonly IAgentAssistantModelOption[] | null = null;
     private toolCount = 0;
+    private lastAssistantErrorText: string | null = null;
     private readonly activeToolNames = new Map<string, string>();
 
     private readonly options: IClaudeAgentAssistantSessionOptions;
@@ -562,6 +576,7 @@ export class ClaudeAgentAssistantSession {
         }
         const turnId = randomUUID();
         this.currentTurnId = turnId;
+        this.lastAssistantErrorText = null;
         this.options.callbacks.onTurnStarted(turnId);
         promptQueue.push(buildClaudeUserMessage(text, attachments));
         return turnId;
@@ -822,6 +837,17 @@ export class ClaudeAgentAssistantSession {
             return;
         }
 
+        if (message.type === 'system' && message.subtype === 'api_retry') {
+            this.options.callbacks.onApiRetry?.(this.currentTurnId, {
+                attempt: Math.max(1, Math.trunc(message.attempt)),
+                maxRetries: Math.max(1, Math.trunc(message.max_retries)),
+                delayMs: Math.max(0, Number.isFinite(message.retry_delay_ms) ? message.retry_delay_ms : 0),
+                errorStatus: typeof message.error_status === 'number' ? Math.trunc(message.error_status) : null,
+                error: message.error,
+            });
+            return;
+        }
+
         if (message.type === 'stream_event') {
             const thinkingDelta = extractThinkingDelta(message);
             if (thinkingDelta) {
@@ -840,6 +866,13 @@ export class ClaudeAgentAssistantSession {
         }
 
         if (message.type === 'assistant' || message.type === 'user') {
+            if (message.type === 'assistant' && message.error) {
+                const errorText = extractClaudeAssistantErrorText(message);
+                if (errorText) {
+                    this.lastAssistantErrorText = errorText;
+                }
+                return;
+            }
             for (const item of extractClaudeMessageItems(message)) {
                 if ('text' in item) {
                     // T3 emitAssistantTextArtifacts: a completed SDK snapshot is one completed item.
@@ -860,7 +893,9 @@ export class ClaudeAgentAssistantSession {
 
         if (message.type === 'result') {
             this.options.callbacks.onUsage(this.currentTurnId, extractClaudeTokenUsage(message));
-            const error = getResultErrorMessage(message);
+            const fallbackErrorText = this.lastAssistantErrorText;
+            this.lastAssistantErrorText = null;
+            const error = getResultErrorMessage(message, fallbackErrorText);
             if (error) {
                 // Adapted from T3 Code ClaudeAdapterV2 providerFailureFromResult (0b6f482dc5), MIT.
                 const status = 'api_error_status' in message ? message.api_error_status : undefined;
@@ -884,6 +919,7 @@ export class ClaudeAgentAssistantSession {
         this.promptQueue?.close();
         this.promptQueue = null;
         this.currentTurnId = null;
+        this.lastAssistantErrorText = null;
         this.activeToolNames.clear();
         try {
             queryToRetire.close();

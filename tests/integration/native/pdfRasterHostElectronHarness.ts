@@ -288,7 +288,7 @@ async function runHarness() {
             };
         }
 
-        // 3. Cancel during tile render (high-DPI + 64px tiles so abort fires mid-tiling).
+        // 3. Cancel during tile render: abort deterministically right after render dispatch.
         {
             const controller = new AbortController();
             const job = await openPdfRasterJob({
@@ -297,6 +297,9 @@ async function runHarness() {
                 broker,
                 ownerId: 'harness:cancel-render',
                 limits: { maxTilePx: 64 },
+                onPageRenderDispatched: () => {
+                    controller.abort(new DOMException('Cancel during tile render', 'AbortError'));
+                },
             });
             const renderPromise = job.renderPage({
                 page: 1,
@@ -309,7 +312,6 @@ async function runHarness() {
                 channels: 3,
                 signal: controller.signal,
             });
-            setTimeout(() => controller.abort(new DOMException('Cancel during tile render', 'AbortError')), 25);
             let rejectedName: string | null = null;
             try {
                 await renderPromise;
@@ -389,6 +391,11 @@ async function runHarness() {
                 onRendererReady: ({ webContents }) => {
                     targetWebContents = webContents;
                 },
+                onPageRenderDispatched: () => {
+                    if (targetWebContents && !targetWebContents.isDestroyed()) {
+                        targetWebContents.forcefullyCrashRenderer();
+                    }
+                },
             });
             const renderPromise = job.renderPage({
                 page: 1,
@@ -400,11 +407,6 @@ async function runHarness() {
                 annotations: 'disable',
                 channels: 3,
             });
-            setTimeout(() => {
-                if (targetWebContents && !targetWebContents.isDestroyed()) {
-                    targetWebContents.forcefullyCrashRenderer();
-                }
-            }, 20);
             let rejectedCode: string | null = null;
             try {
                 await renderPromise;

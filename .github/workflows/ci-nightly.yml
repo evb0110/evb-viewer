@@ -57,6 +57,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
           runtime-data-cache: 'false'
 
       - name: Identify Playwright version
@@ -762,13 +763,11 @@ jobs:
       - name: Install lane-required PDF test tools
         env:
           E2E_LANE: ${{ matrix.lane }}
-        # Only e2e-annotations uses ImageMagick; all other lanes need poppler + qpdf only.
+        # Derive Homebrew packages from scripts/electron-e2e-lanes.mjs so recording
+        # (ffmpeg/ffprobe) and ImageMagick requirements stay aligned with Linux shards.
         run: |
-          if [ "$E2E_LANE" = 'e2e-annotations' ]; then
-            brew install poppler qpdf imagemagick
-          else
-            brew install poppler qpdf
-          fi
+          read -r -a brew_packages <<< "$(node scripts/electron-e2e-lanes.mjs --macos-brew-packages "$E2E_LANE")"
+          brew install "${brew_packages[@]}"
 
       - name: Electron E2E ${{ matrix.lane }}
         run: bash scripts/test-electron-e2e-headless.sh --no-build "${{ matrix.lane }}" --reporter verbose

@@ -226,6 +226,7 @@ function parseArgs(argv) {
 
 const defaultOptions = {
     ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
+    layoutMode: 'auto',
     outputMode: 'auto',
     pageOverrides: {},
 };

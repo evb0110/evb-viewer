@@ -6,7 +6,9 @@ import { DEFAULT_SCAN_CLEANUP_PREFERENCES, toPlainScanCleanupOptions } from '@co
 import {
     adoptScanCleanupDocumentKey,
     copyScanCleanupDocumentPreferences,
+    DEFAULT_SCAN_CLEANUP_DOCUMENT_LAYOUT_MODE,
     DEFAULT_SCAN_CLEANUP_DOCUMENT_OUTPUT_MODE,
+    loadScanCleanupDocumentLayoutMode,
     loadScanCleanupDocumentMargins,
     loadScanCleanupDocumentOutputMode,
     loadScanCleanupDocumentOverrides,
@@ -14,6 +16,7 @@ import {
     loadScanCleanupPreferences,
     resetScanCleanupDocumentOverrides,
     saveScanCleanupDocumentPreferences,
+    saveScanCleanupDocumentLayoutMode,
     saveScanCleanupDocumentOverrides,
     saveScanCleanupDocumentMargins,
     saveScanCleanupDocumentOutputMode,
@@ -139,7 +142,7 @@ describe('scan cleanup preferences', () => {
         expect(loadScanCleanupDocumentOutputMode(sourceSha256, storage)).toBe('grayscale');
     });
 
-    it('saves and restores global settings without persisting document output mode', async () => {
+    it('saves and restores global settings without persisting document output mode or layout mode', async () => {
         const storage = memoryStorage();
         const preferencesWithLegacyField = {
             ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
@@ -151,6 +154,7 @@ describe('scan cleanup preferences', () => {
                 bottomMm: 9,
             },
             runOcrAfterCleanup: true,
+            layoutMode: 'force-two-page' as const,
             outputMode: 'bw' as const,
         };
         await saveScanCleanupPreferences(preferencesWithLegacyField, storage);
@@ -165,7 +169,9 @@ describe('scan cleanup preferences', () => {
             },
         });
         expect(loaded).not.toHaveProperty('runOcrAfterCleanup');
+        expect(loaded).not.toHaveProperty('layoutMode');
         expect(loaded).not.toHaveProperty('outputMode');
+        expect(JSON.parse(storage.get('evb.scanCleanup.settings.v1') ?? '{}')).not.toHaveProperty('layoutMode');
         expect(JSON.parse(storage.get('evb.scanCleanup.settings.v1') ?? '{}')).not.toHaveProperty('outputMode');
         expect(JSON.parse(storage.get('evb.scanCleanup.settings.v1') ?? '{}')).not.toHaveProperty('runOcrAfterCleanup');
     });
@@ -192,6 +198,7 @@ describe('scan cleanup preferences', () => {
             bottomMm: 4,
         };
         await saveScanCleanupDocumentMargins('document-a', marginsMm, storage);
+        await saveScanCleanupDocumentLayoutMode('document-a', 'force-two-page', storage);
         await saveScanCleanupDocumentOutputMode('document-a', 'color', storage);
         await saveScanCleanupDocumentOverrides(
             'document-a',
@@ -225,6 +232,8 @@ describe('scan cleanup preferences', () => {
         await resetScanCleanupDocumentOverrides('document-a', storage);
         expect(loadScanCleanupDocumentOverrides('document-a', storage)).toEqual({});
         expect(loadScanCleanupDocumentMargins('document-a', storage)).toEqual(marginsMm);
+        expect(loadScanCleanupDocumentLayoutMode('document-a', storage)).toBe('force-two-page');
+        expect(loadScanCleanupDocumentLayoutMode('document-b', storage)).toBe(DEFAULT_SCAN_CLEANUP_DOCUMENT_LAYOUT_MODE);
         expect(loadScanCleanupDocumentOutputMode('document-a', storage)).toBe('color');
     });
 
@@ -390,6 +399,7 @@ describe('scan cleanup preferences', () => {
     it('converts reactive cleanup options into structured-clone-safe data', () => {
         const options = reactive({
             ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
+            layoutMode: DEFAULT_SCAN_CLEANUP_DOCUMENT_LAYOUT_MODE,
             outputMode: DEFAULT_SCAN_CLEANUP_DOCUMENT_OUTPUT_MODE,
             pageOverrides: {
                 '2': {

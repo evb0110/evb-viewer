@@ -35,6 +35,8 @@ export default {
         interrupted: 'Прервано',
         conversation: 'Переписка',
         workingFor: 'Работа: {seconds} с',
+        retryingConnection: 'Повторное подключение ({attempt}/{max})',
+        retryingStatus: 'Повтор после HTTP {status} ({attempt}/{max})',
         scrollToEnd: 'К концу переписки',
         searchModels: 'Поиск моделей',
         favorites: 'Избранное',

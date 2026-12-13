@@ -19,10 +19,10 @@ export async function discardScanCleanupDocumentState(documentKey: string | null
     if (!documentKey && !sourceSha256) {
         return;
     }
-    // Preserve any debounced document-wide defaults (margins, output mode,
-    // all-page defaults) before invalidating the pending patch so closing a
-    // warm tab inside the debounce window keeps document defaults while
-    // dropping stale per-page overrides.
+    // Preserve any debounced document-wide defaults (margins, layout mode,
+    // output mode, all-page defaults) before invalidating the pending patch so
+    // closing a warm tab inside the debounce window keeps document defaults
+    // while dropping stale per-page overrides.
     const pendingDocumentDefaults = extractPendingScanCleanupDocumentDefaultsPatch(sourceSha256, documentKey);
     // Invalidate any debounced component-owned patch before resetting the
     // durable entry. Otherwise scope disposal can flush the old overrides
