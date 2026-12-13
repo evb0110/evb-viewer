@@ -3,7 +3,7 @@ import type { IDiagnosticsRendererCapability } from '@contracts/diagnostics/diag
 import { createPlatformApiFixture, type TDeepPartial, type TPlatformApiFixtureOverrides } from '@tests/helpers/createPlatformApiFixture';
 
 type TElectronPlatformApiFixtureOverrides = TPlatformApiFixtureOverrides &
-    Partial<Pick<IElectronAPI, 'startupHostEnvironment' | 'startupUiScalePreference'>> & {
+    Partial<Pick<IElectronAPI, 'startupAppVersion' | 'startupHostEnvironment' | 'startupUiScalePreference'>> & {
         diagnostics?: TDeepPartial<IDiagnosticsRendererCapability>;
     };
 
@@ -14,7 +14,7 @@ export function createElectronPlatformApiFixture<
 >(overrides: TOverrides = {} as TOverrides) {
     const diagnosticsOverrides = overrides.diagnostics;
     const platformOverrides = { ...overrides };
-    for (const electronKey of ['diagnostics', 'startupHostEnvironment', 'startupUiScalePreference'] as const) {
+    for (const electronKey of ['diagnostics', 'startupAppVersion', 'startupHostEnvironment', 'startupUiScalePreference'] as const) {
         Reflect.deleteProperty(platformOverrides, electronKey);
     }
     const platformApi = createPlatformApiFixture({
@@ -32,6 +32,7 @@ export function createElectronPlatformApiFixture<
                 ...diagnosticsOverrides?.startupPolicy,
             },
         },
+        startupAppVersion: overrides.startupAppVersion ?? null,
         startupHostEnvironment: overrides.startupHostEnvironment ?? null,
         startupUiScalePreference: overrides.startupUiScalePreference ?? null,
         updates: platformApi.updates,

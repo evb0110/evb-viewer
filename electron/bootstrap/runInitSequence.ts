@@ -9,7 +9,7 @@ import type { ISettingsData } from '@contracts/shared';
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import { PACKAGED_STARTUP_READY_MARKER } from '@contracts/packagedStartupReadyMarker';
 import { isSecondInstanceLaunch, type ISecondInstanceLaunch } from '@contracts/secondInstanceLaunch';
-import { resolveApplicationVersion } from '@electron/appVersion';
+import { resolveDisplayApplicationVersion } from '@electron/appVersion';
 import { runtimeConfig } from '@electron/runtimeConfig';
 import { setNativeWindowCloseCancelHandler } from '@electron/window';
 import { resetWindowStartupPhase } from '@electron/window/rendererReady';
@@ -284,7 +284,7 @@ async function bootDevDockIcon(options: IRunInitSequenceOptions) {
 }
 
 function bootAboutPanel(options: IRunInitSequenceOptions) {
-    const appVersion = resolveApplicationVersion(options.app).split('+', 1)[0]!;
+    const appVersion = resolveDisplayApplicationVersion(options.app);
     options.app.setAboutPanelOptions({
         applicationName: 'EVB Viewer',
         applicationVersion: appVersion,

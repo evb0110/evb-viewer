@@ -238,6 +238,7 @@
     "invariants/no-useless-async": "error",
     "invariants/no-core-correctness-timers": "error",
     "invariants/object-curly-spacing": "error",
+    "invariants/single-renderer-app-version-owner": "error",
     "no-restricted-imports": [
       "error",
       {
@@ -306,6 +307,10 @@
               }
             ],
             "paths": [
+              {
+                "name": "@root-package",
+                "message": "Read the application version through resolveRendererAppVersion() from @app/utils/appVersion instead of importing root package.json."
+              },
               {
                 "name": "vue",
                 "importNames": ["queuePostFlushCb", "queueJob", "queuePreFlushCb"],

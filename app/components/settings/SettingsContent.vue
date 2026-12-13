@@ -155,6 +155,7 @@ import SettingsShortcutsPanel from '@app/components/settings/SettingsShortcutsPa
 import SettingsUpdatesPanel from '@app/components/settings/SettingsUpdatesPanel.vue';
 import SettingsViewerDefaultsPanel from '@app/components/settings/SettingsViewerDefaultsPanel.vue';
 import { useShortcutHelpItems } from '@app/constants/shortcuts';
+import { resolveRendererAppVersion } from '@app/utils/appVersion';
 import { setRendererDiagnosticsPreference } from '@app/utils/failureReporter';
 import type { TSettingsDisclosure } from '@app/types/startSection';
 // The panels hand these classes to Nuxt UI slots through `:ui`. Slot
@@ -168,7 +169,7 @@ function setDisclosure(disclosure: TSettingsDisclosure, open: boolean) {
 }
 
 const { isDesktopRuntime } = useRuntimeEnvironment();
-const appVersion = String(useRuntimeConfig().public.appVersion);
+const appVersion = resolveRendererAppVersion();
 const LOCALE_FLAGS = {
     en: 'i-circle-flags-gb',
     ru: 'i-circle-flags-ru',

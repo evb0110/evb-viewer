@@ -90,13 +90,14 @@
 import { captureFailureForPresentation } from '@app/utils/failureReporter';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { BrowserLogger } from '@app/utils/browserLogger';
+import { resolveRendererAppVersion } from '@app/utils/appVersion';
 import { getShellCapability } from '@app/utils/getShellCapability';
 
 const SENTRY_OPEN_SOURCE_URL = 'https://sentry.io/for/open-source/';
 const SENTRY_WORDMARK_PATH = '/sentry-wordmark.svg';
 const LICENSE_URL = 'https://github.com/evb0110/evb-viewer/blob/main/LICENSE';
 const THIRD_PARTY_NOTICES_URL = 'https://github.com/evb0110/evb-viewer/blob/main/THIRD_PARTY_NOTICES.md';
-const appVersion = String(useRuntimeConfig().public.appVersion);
+const appVersion = resolveRendererAppVersion();
 
 const { t } = useTypedI18n();
 const { presentFailureToast } = useFailureToast();

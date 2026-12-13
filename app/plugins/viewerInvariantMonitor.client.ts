@@ -1,5 +1,6 @@
 import type { TLocale } from '@i18n-app';
 import { isLocaleMessageSource } from '@i18n-core';
+import { resolveRendererAppVersion } from '@app/utils/appVersion';
 import { createPluginTranslate } from '@app/utils/createPluginTranslate';
 import { isAutomationSession } from '@app/utils/isAutomationSession';
 
@@ -37,11 +38,13 @@ export default defineNuxtPlugin(async (nuxtApp) => {
         import.meta.hot.dispose(cleanup);
     }
 
+    const appVersion = resolveRendererAppVersion();
     const { installViewerInvariantMonitor } = await import('@app/modules/viewer-invariants/public');
     if (disposed) {
         return;
     }
     monitor = installViewerInvariantMonitor({
+        appVersion,
         announceBugReport: (result) => {
             toast.add({
                 color: result.written ? 'success' : 'warning',

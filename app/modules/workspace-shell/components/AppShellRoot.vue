@@ -212,7 +212,6 @@
             <AppUpdateStatusItem
                 v-if="isUpdateSupported"
                 :status="updatesStatus"
-                :app-version="appVersion"
                 @check="checkForUpdates"
                 @download="updatesDialogBindings.handleDownloadUpdate"
                 @open-ready="showUpdateDialog"
@@ -494,7 +493,6 @@ const {
     skipUpdateVersion,
     status: updatesStatus,
 } = provideAppUpdates();
-const appVersion = String(useRuntimeConfig().public.appVersion);
 const documentSessions = useWorkspaceDocumentSessions({
     activeTabId,
     tabs,

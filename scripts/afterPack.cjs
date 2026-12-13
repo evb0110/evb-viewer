@@ -371,10 +371,17 @@ exports.default = async function afterPack(context) {
     moveMacNativeToolResources(context);
     const { assertPackagedBrowserWasmAliases, assertPackagedDesktopWasm, readDesktopWasmManifest } =
         await import('./desktopWasmManifest.mjs');
+    const { assertPackagedVersionConsistency } = await import('./release/assert-packaged-version.mjs');
     const asar = await import('@electron/asar');
     const asarPath = path.join(resourcesDirForContext(context), 'app.asar');
     assertPackagedDesktopWasm(asarPath, readDesktopWasmManifest(projectRoot), asar);
     assertPackagedBrowserWasmAliases(asarPath, projectRoot, asar);
+    assertPackagedVersionConsistency({
+        asarPath,
+        asar,
+        infoPlistPath:
+            context.electronPlatformName === 'darwin' ? path.join(appPathForContext(context), 'Contents', 'Info.plist') : undefined,
+    });
     await bundleWindowsMsvcRuntime(context);
 
     if (context.electronPlatformName !== 'darwin') {
