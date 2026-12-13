@@ -1559,21 +1559,30 @@ xlargeDescribe('Electron E2E - xlarge document acceptance', () => {
                         async () => {
                             const state = await readWorkspaceStateValues<{
                                 documentRevisionToken?: string | null;
+                                originalPath?: string | null;
                                 pdfSourceState?: IPdfSourceStateSnapshot;
                                 workingCopyPath?: string | null;
-                            }>(sessionB!.page, ['documentRevisionToken', 'pdfSourceState', 'workingCopyPath']);
+                            }>(sessionB!.page, ['documentRevisionToken', 'originalPath', 'pdfSourceState', 'workingCopyPath']);
                             const reopenedPath = state.pdfSourceState?.reloadPath ?? state.workingCopyPath ?? null;
-                            return typeof reopenedPath === 'string' && existsSync(reopenedPath);
+                            return (
+                                state.originalPath === saveEventPath &&
+                                state.pdfSourceState?.reloadKind === 'path' &&
+                                typeof reopenedPath === 'string' &&
+                                reopenedPath.length > 0 &&
+                                existsSync(saveEventPath)
+                            );
                         },
                         { timeout: XLARGE_SAVE_TIMEOUT_MS },
                     )
                     .toBe(true);
                 const reopenedState = await readWorkspaceStateValues<{
                     documentRevisionToken?: string | null;
+                    originalPath?: string | null;
                     pdfSourceState?: IPdfSourceStateSnapshot;
                     workingCopyPath?: string | null;
-                }>(sessionB.page, ['documentRevisionToken', 'pdfSourceState', 'workingCopyPath']);
+                }>(sessionB.page, ['documentRevisionToken', 'originalPath', 'pdfSourceState', 'workingCopyPath']);
                 expect(reopenedState.documentRevisionToken).toBe(savedState.documentRevisionToken);
+                expect(reopenedState.originalPath).toBe(saveEventPath);
                 expect(reopenedState.pdfSourceState).toEqual({
                     hasInMemoryData: false,
                     reloadKind: 'path',
@@ -1584,10 +1593,10 @@ xlargeDescribe('Electron E2E - xlarge document acceptance', () => {
                 if (!reopenedPath) {
                     throw new Error('Reopened workspace state did not expose a working-copy path');
                 }
-                expect(existsSync(reopenedPath)).toBe(true);
-                // A fresh renderer reload may rematerialize the disposable working
-                // copy, so its path is not a durable identity. The saved bytes and
-                // revision remain the real save/reopen contract.
+                // A clean reopen uses an unmaterialized revision-1 document-store
+                // working-copy identity backed directly by the saved destination
+                // file rather than copying the 2 GiB PDF onto disk.
+                expect(existsSync(saveEventPath)).toBe(true);
                 expect(await hashPath(saveEventPath)).toBe(savedContentHash);
                 await waitForDetachedEditorLayers(sessionB.page);
                 const finalIndex = await timed(telemetry, 'fresh-renderer-read-final-annotation-index', () =>
