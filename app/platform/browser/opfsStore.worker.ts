@@ -10,6 +10,8 @@ import { handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWa
 import { isStorageQuotaError } from '@app/utils/storageQuotaError';
 import type { IOcrTextLayerAppendRequest, IPdfAppendRequest } from '@app/platform/browser/pdfPageEngine';
 
+declare const __EVB_ALLOW_OPFS_SWAP_PROBE__: boolean;
+
 type TSyncOrAsync<T> = T | Promise<T>;
 type TOpfsFileOperations = {
     [K in keyof IStoreFile]: (id: number, ...args: Parameters<IStoreFile[K]>) => TSyncOrAsync<Awaited<ReturnType<IStoreFile[K]>>>;
@@ -196,8 +198,13 @@ async function writeAtomic(path: string, bytes: Uint8Array) {
     if (useWritableSwap) {
         return writeSwap(dir, name, bytes);
     }
+    return writeByMove(dir, name, bytes, false);
+}
+
+async function writeByMove(dir: FileSystemDirectoryHandle, name: string, bytes: Uint8Array, probe: boolean) {
     const tempName = `${name}.${crypto.randomUUID()}.tmp`;
     const temp = await dir.getFileHandle(tempName, { create: true });
+    let moving = false;
     try {
         const handle = await temp.createSyncAccessHandle();
         try {
@@ -207,9 +214,24 @@ async function writeAtomic(path: string, bytes: Uint8Array) {
         } finally {
             handle.close();
         }
+        moving = true;
         await (temp as FileSystemFileHandle & { move(dir: FileSystemDirectoryHandle, name: string): Promise<void> }).move(dir, name);
     } catch (error) {
         await dir.removeEntry(tempName).catch(() => undefined);
+        // WebView 124 denies rename even after a successful sync write. Neither
+        // startup storage denial nor an actual manifest failure is recoverable here.
+        if (
+            typeof __EVB_ALLOW_OPFS_SWAP_PROBE__ !== 'undefined' &&
+            __EVB_ALLOW_OPFS_SWAP_PROBE__ &&
+            probe &&
+            moving &&
+            error instanceof DOMException &&
+            error.name === 'NotAllowedError'
+        ) {
+            await probeSwap(dir);
+            useWritableSwap = true;
+            return;
+        }
         throw error;
     }
 }
@@ -293,23 +315,7 @@ const operations = {
     async probe(): Promise<boolean> {
         const path = `probe-${crypto.randomUUID()}`;
         try {
-            await writeAtomic(`${path}/probe.bin`, new Uint8Array([1]));
-        } catch (error) {
-            if (!(error instanceof DOMException && error.name === 'NotAllowedError')) {
-                throw error;
-            }
-            const dir = await directory([path], false);
-            // A denied sync handle is not recoverable via manifest swaps.
-            const file = await dir.getFileHandle('sync.bin', { create: true });
-            const handle = await file.createSyncAccessHandle();
-            try {
-                writeAll(handle, new Uint8Array([1]), 0);
-                handle.flush();
-            } finally {
-                handle.close();
-            }
-            await probeSwap(dir);
-            useWritableSwap = true;
+            await writeByMove(await directory([path], true), 'probe.bin', new Uint8Array([1]), true);
         } finally {
             await remove(path).catch(() => undefined);
         }

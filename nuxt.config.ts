@@ -729,7 +729,11 @@ export default defineNuxtConfig({
             },
         ],
         // Scan Cleanup provenance names the source revision, as desktop does.
-        define: { __EVB_BUILD_GIT_SHA__: JSON.stringify(buildGitSha), __EVB_ANDROID_SHELL__: isAndroidBuild },
+        define: {
+            __EVB_BUILD_GIT_SHA__: JSON.stringify(buildGitSha),
+            __EVB_ANDROID_SHELL__: isAndroidBuild,
+            __EVB_ALLOW_OPFS_SWAP_PROBE__: isAndroidBuild,
+        },
         $client: {
             build: {
                 rollupOptions: {

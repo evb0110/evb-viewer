@@ -22,11 +22,12 @@ function openPort() {
 const probePaused = Promise.withResolvers<void>();
 let pausedWorker: Worker | undefined;
 
-async function probePort(mode: 'normal' | 'pause' | 'denied' | 'crash') {
+async function probePort(mode: 'normal' | 'pause' | 'denied' | 'crash' | 'move-denied' | 'sync-denied') {
     const faults: string[] = [];
     const { port, durable } = await openBrowserStorePort(
         () => {
-            const worker = new Worker(`/opfs-store-worker.js?${mode}`, { type: 'module' });
+            const script = mode === 'move-denied' || mode === 'sync-denied' ? 'android-store-worker.js' : 'opfs-store-worker.js';
+            const worker = new Worker(`/${script}?${mode}`, { type: 'module' });
             if (mode === 'pause') {
                 pausedWorker = worker;
                 worker.addEventListener('message', (event) => {
@@ -40,7 +41,7 @@ async function probePort(mode: 'normal' | 'pause' | 'denied' | 'crash') {
         (error) => faults.push(error.name),
     );
     const path = 'acceptance/probe-marker';
-    if (mode === 'normal' || !durable) {
+    if (mode === 'normal' || mode === 'move-denied' || !durable) {
         await port.writeAtomic(path, Uint8Array.of(57));
     }
     return { durable, marker: Array.from(await port.read(path)), faults };
