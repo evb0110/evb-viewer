@@ -115,10 +115,11 @@ const buildChunkHashSalt = resolveBuildChunkHashSalt({
 if (isVercelBuildOutput(buildEnv) && !buildEnv.EVB_APP_VERSION?.trim()) {
     throw new Error('Hosted viewer builds need EVB_APP_VERSION; deploy with `pnpm run deploy:web`, which names it from the release tag.');
 }
+const isAndroidBuild = buildEnv.EVB_ANDROID_BUILD === '1';
 // Hosted browser builds report to Sentry only when a DSN is configured; the
 // desktop renderer sends through Electron main instead. Source maps are
 // emitted only for a build that uploads them (scripts/upload-sentry-sourcemaps.mjs).
-const sentryBrowserDsn = buildEnv.SENTRY_BROWSER_DSN?.trim() ?? '';
+const sentryBrowserDsn = (isAndroidBuild ? buildEnv.SENTRY_ANDROID_DSN : buildEnv.SENTRY_BROWSER_DSN)?.trim() ?? '';
 const sentryBrowserIngestOrigin = sentryBrowserDsn ? new URL(sentryBrowserDsn).origin : '';
 const emitSourceMaps = Boolean(buildEnv.SENTRY_AUTH_TOKEN);
 const nitroOutputDir = nuxtOutputDirectory(buildEnv);
@@ -133,17 +134,13 @@ const nitroOutput = isVercelBuildOutput(buildEnv)
 
 const isDev = buildEnv.NODE_ENV !== 'production';
 const isolatedNuxtBuildDir = buildEnv.EVB_NUXT_BUILD_DIR?.trim();
-// The Chrome extension ships the browser workspace as a client-only page at
-// /index.html (scripts/build-browser-extension.mjs). Chrome reserves file names
-// that start with "_", and an extension serves no route but its own files.
+// Both client shells serve /index.html. Chrome reserves root names that
+// start with "_", and Android's asset packager skips underscore directories.
 const isBrowserExtensionBuild = buildEnv.EVB_BROWSER_EXTENSION_BUILD === '1';
-const analyticsEnabled = !isBrowserExtensionBuild && buildEnv.NUXT_PUBLIC_ANALYTICS_ENABLED === '1';
-const analyticsEndpoint = isBrowserExtensionBuild
-    ? ''
-    : buildEnv.NUXT_PUBLIC_ANALYTICS_ENDPOINT?.trim() || USAGE_ANALYTICS_DEFAULT_ENDPOINT;
-const analyticsWebsiteId = isBrowserExtensionBuild
-    ? ''
-    : buildEnv.NUXT_PUBLIC_ANALYTICS_WEBSITE_ID?.trim() || USAGE_ANALYTICS_WEBSITE_IDS.web;
+const isClientShellBuild = isBrowserExtensionBuild || isAndroidBuild;
+const analyticsEnabled = !isClientShellBuild && buildEnv.NUXT_PUBLIC_ANALYTICS_ENABLED === '1';
+const analyticsEndpoint = isClientShellBuild ? '' : buildEnv.NUXT_PUBLIC_ANALYTICS_ENDPOINT?.trim() || USAGE_ANALYTICS_DEFAULT_ENDPOINT;
+const analyticsWebsiteId = isClientShellBuild ? '' : buildEnv.NUXT_PUBLIC_ANALYTICS_WEBSITE_ID?.trim() || USAGE_ANALYTICS_WEBSITE_IDS.web;
 const analyticsOrigin = parseUsageAnalyticsOrigin(analyticsEndpoint);
 // Release shared builds only pack `nuxt-output/public` for the Electron
 // desktop shell (`/electron`). Skipping SSR, Nitro `node-server` bundling, and
@@ -153,8 +150,8 @@ const isDesktopOnlyBuild = buildEnv.EVB_DESKTOP_ONLY_BUILD === '1';
 // Dynamic web hosts (Nitro / Vercel) render `/` with request-time SSR using
 // first-party state cookies so menubar tools, theme, UI scale, install hint,
 // and Recent Files paint without jumps. Static-only targets (Yandex Object
-// Storage mirror and the Chrome extension) explicitly opt into prerendering `/`.
-const shouldPrerenderRoot = isBrowserExtensionBuild || (!isDesktopOnlyBuild && buildEnv.NUXT_PRERENDER_ROOT === '1');
+// Storage mirror and client shells) explicitly opt into prerendering `/`.
+const shouldPrerenderRoot = isClientShellBuild || (!isDesktopOnlyBuild && buildEnv.NUXT_PRERENDER_ROOT === '1');
 const isolatedNuxtViteCacheDir = buildEnv.EVB_NUXT_VITE_CACHE_DIR?.trim();
 const enableNuxtCompatibilityV5 = buildEnv.EVB_NUXT_COMPATIBILITY_VERSION === '5';
 const appShellCacheHeaders = {
@@ -234,7 +231,7 @@ export default defineNuxtConfig({
     ...(enableNuxtCompatibilityV5 ? { future: { compatibilityVersion: 5 as const } } : {}),
 
     app: {
-        ...(isBrowserExtensionBuild ? { buildAssetsDir: '/assets/' } : {}),
+        ...(isClientShellBuild ? { buildAssetsDir: '/assets/' } : {}),
         head: {
             meta: [
                 { charset: 'utf-8' },
@@ -353,7 +350,7 @@ export default defineNuxtConfig({
     // Keep Nuxt's server renderer active so `/` renders personalized browser
     // state directly from first-party cookies on dynamic web hosts (Vercel /
     // Node), while static-only targets opt into prerendering via NUXT_PRERENDER_ROOT=1.
-    ssr: !isBrowserExtensionBuild && !isDesktopOnlyBuild,
+    ssr: !isClientShellBuild && !isDesktopOnlyBuild,
     // An extension page runs no inline script, and an inline import map counts as one.
     ...(isBrowserExtensionBuild
         ? {
@@ -373,9 +370,9 @@ export default defineNuxtConfig({
         'resources/poppler/**',
         'resources/qpdf/**',
         'resources/tesseract/**',
-        // The extension sends no web analytics; exclude the client plugin and omit
-        // the analytics endpoint and website ID from its runtime config.
-        ...(isBrowserExtensionBuild ? ['**/plugins/webAnalytics.client.ts'] : []),
+        // Client shells send no web analytics; exclude the client plugin and omit
+        // the analytics endpoint and website ID from their runtime config.
+        ...(isClientShellBuild ? ['**/plugins/webAnalytics.client.ts'] : []),
     ],
 
     colorMode: {
@@ -418,7 +415,7 @@ export default defineNuxtConfig({
     runtimeConfig: {
         public: {
             appVersion,
-            standaloneWebAppEnabled: !isBrowserExtensionBuild && !isDesktopOnlyBuild,
+            standaloneWebAppEnabled: !isClientShellBuild && !isDesktopOnlyBuild,
             sentry: {
                 dsn: sentryBrowserDsn,
                 release: `evb-viewer-web@${appVersion}`,
@@ -721,7 +718,7 @@ export default defineNuxtConfig({
             },
         ],
         // Scan Cleanup provenance names the source revision, as desktop does.
-        define: { __EVB_BUILD_GIT_SHA__: JSON.stringify(buildGitSha) },
+        define: { __EVB_BUILD_GIT_SHA__: JSON.stringify(buildGitSha), __EVB_ANDROID_SHELL__: isAndroidBuild },
         $client: {
             build: {
                 rollupOptions: {
