@@ -8,9 +8,25 @@ export interface IClaudeAssistantToolActivity {
     phase: 'running' | 'completed' | 'failed';
 }
 
+export function extractClaudeAssistantErrorText(message: SDKAssistantMessage): string {
+    const content = message.message.content;
+    if (!Array.isArray(content)) {
+        return '';
+    }
+    return content
+        .flatMap((block) => (isRecord(block) && block.type === 'text' && typeof block.text === 'string' ? [block.text] : []))
+        .join('\n\n')
+        .trim();
+}
+
 // Adapted from T3 Code ClaudeAdapterV2.ts (0b6f482dc5), MIT:
 // assistantTextFromSdkMessage and claudeToolResultEntriesFromMessage.
 export function extractClaudeMessageItems(message: SDKAssistantMessage | SDKUserMessage) {
+    // Synthetic API error frames are followed by an is_error result; emitting
+    // them here duplicates the error as a completed assistant reply.
+    if (message.type === 'assistant' && message.error) {
+        return [];
+    }
     const content = message.message.content;
     if (!Array.isArray(content)) {
         return [];

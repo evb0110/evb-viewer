@@ -1605,6 +1605,9 @@ function claudeCallbacks(session: IChatSession, claudeConfigDir: string | undefi
             if (!turnId) {
                 return;
             }
+            if (session.turn?.retry) {
+                setTurn(session, { ...session.turn, retry: null });
+            }
             reasoningItemId ??= randomUUID();
             setPhase(session, 'thinking');
             appendToItem(
@@ -1629,6 +1632,9 @@ function claudeCallbacks(session: IChatSession, claudeConfigDir: string | undefi
             if (!turnId) {
                 return;
             }
+            if (session.turn?.retry) {
+                setTurn(session, { ...session.turn, retry: null });
+            }
             reasoningItemId = null;
             setPhase(session, activity.phase === 'running' ? 'tool-running' : 'thinking');
             const existing = session.items.find((candidate) => candidate.id === activity.toolId);
@@ -1651,10 +1657,21 @@ function claudeCallbacks(session: IChatSession, claudeConfigDir: string | undefi
                 });
             }
         },
+        onApiRetry: (providerTurnId: string | null, retry: NonNullable<IAssistantTurn['retry']>) => {
+            if (session.turn && currentTurn(providerTurnId)) {
+                setTurn(session, {
+                    ...session.turn,
+                    retry,
+                });
+            }
+        },
         onAssistantMessage: (providerTurnId: string | null, messageId: string, text: string) => {
             const turnId = currentTurn(providerTurnId);
             if (!turnId) {
                 return;
+            }
+            if (session.turn?.retry) {
+                setTurn(session, { ...session.turn, retry: null });
             }
             reasoningItemId = null;
             const existing = session.items.find((candidate) => candidate.id === messageId);

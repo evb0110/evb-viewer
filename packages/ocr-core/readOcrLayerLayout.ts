@@ -420,6 +420,7 @@ export function readOcrLayerLayout(lines: readonly IPdfOcrLayerLine[]): IDocumen
         const slack = GUTTER_SLACK_SHARE * (right - left);
         const sideOf = (block: IBlock): TSide | null =>
             block.high <= gutter + slack ? 'left' : block.low >= gutter - slack ? 'right' : null;
+        const hasTwoColumns = flowBlocks.some((block) => sideOf(block) === 'left') && flowBlocks.some((block) => sideOf(block) === 'right');
         let open: Map<TSide, IBlock[]> | null = null;
         const close = () => {
             const current = open;
@@ -474,7 +475,13 @@ export function readOcrLayerLayout(lines: readonly IPdfOcrLayerLine[]): IDocumen
                 regions.push(headingRegionOf(block, bodySize));
                 continue;
             }
-            if (side === null && block.role === undefined && letterCount(block) < FULL_WIDTH_MIN_LETTERS) {
+            if (
+                hasTwoColumns &&
+                open !== null &&
+                side === null &&
+                block.role === undefined &&
+                letterCount(block) < FULL_WIDTH_MIN_LETTERS
+            ) {
                 asideBlocks.push(block);
                 continue;
             }

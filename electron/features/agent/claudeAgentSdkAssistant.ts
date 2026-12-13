@@ -37,7 +37,9 @@ import {
 import { te } from '@electron/te';
 import { createLogger } from '@electron/utils/createLogger';
 import { getErrorMessage } from '@electron/utils/error';
+import type { IAssistantTurnRetry } from '@contracts/assistant';
 import {
+    extractClaudeAssistantErrorText,
     extractClaudeMessageItems,
     extractClaudeTokenUsage,
     type IClaudeAssistantToolActivity,
@@ -72,6 +74,7 @@ export interface IClaudeAgentAssistantCallbacks {
     onReasoningDelta(turnId: string | null, delta: string): void;
     onToolActivity(turnId: string | null, activity: IClaudeAssistantToolActivity): void;
     onUsage(turnId: string | null, usage: IAgentAssistantTokenUsage): void;
+    onApiRetry?(turnId: string | null, retry: IAssistantTurnRetry): void;
     onAssistantMessage(turnId: string | null, messageId: string, text: string): void;
     onTurnCompleted(turnId: string | null): void;
     onError(turnId: string | null, message: unknown): void;
@@ -462,6 +465,7 @@ export class ClaudeAgentAssistantSession {
     private account: AccountInfo | null = null;
     private modelOptions: readonly IAgentAssistantModelOption[] | null = null;
     private toolCount = 0;
+    private lastAssistantErrorText: string | null = null;
     private readonly activeToolNames = new Map<string, string>();
 
     private readonly options: IClaudeAgentAssistantSessionOptions;
@@ -562,6 +566,7 @@ export class ClaudeAgentAssistantSession {
         }
         const turnId = randomUUID();
         this.currentTurnId = turnId;
+        this.lastAssistantErrorText = null;
         this.options.callbacks.onTurnStarted(turnId);
         promptQueue.push(buildClaudeUserMessage(text, attachments));
         return turnId;
@@ -822,6 +827,17 @@ export class ClaudeAgentAssistantSession {
             return;
         }
 
+        if (message.type === 'system' && message.subtype === 'api_retry') {
+            this.options.callbacks.onApiRetry?.(this.currentTurnId, {
+                attempt: Math.max(1, Math.trunc(message.attempt)),
+                maxRetries: Math.max(1, Math.trunc(message.max_retries)),
+                delayMs: Math.max(0, Number.isFinite(message.retry_delay_ms) ? message.retry_delay_ms : 0),
+                errorStatus: typeof message.error_status === 'number' ? Math.trunc(message.error_status) : null,
+                error: message.error,
+            });
+            return;
+        }
+
         if (message.type === 'stream_event') {
             const thinkingDelta = extractThinkingDelta(message);
             if (thinkingDelta) {
@@ -840,6 +856,13 @@ export class ClaudeAgentAssistantSession {
         }
 
         if (message.type === 'assistant' || message.type === 'user') {
+            if (message.type === 'assistant' && message.error) {
+                const errorText = extractClaudeAssistantErrorText(message);
+                if (errorText) {
+                    this.lastAssistantErrorText = errorText;
+                }
+                return;
+            }
             for (const item of extractClaudeMessageItems(message)) {
                 if ('text' in item) {
                     // T3 emitAssistantTextArtifacts: a completed SDK snapshot is one completed item.
@@ -860,13 +883,21 @@ export class ClaudeAgentAssistantSession {
 
         if (message.type === 'result') {
             this.options.callbacks.onUsage(this.currentTurnId, extractClaudeTokenUsage(message));
+            const fallbackErrorText = this.lastAssistantErrorText;
+            this.lastAssistantErrorText = null;
             const error = getResultErrorMessage(message);
             if (error) {
+                const resolvedError =
+                    'result' in message && typeof message.result === 'string' && message.result.trim()
+                        ? error
+                        : 'errors' in message && message.errors.length
+                          ? error
+                          : (fallbackErrorText ?? error);
                 // Adapted from T3 Code ClaudeAdapterV2 providerFailureFromResult (0b6f482dc5), MIT.
                 const status = 'api_error_status' in message ? message.api_error_status : undefined;
                 this.retireUnexpectedQuery(
                     queryToConsume,
-                    typeof status === 'number' ? { message: error, status, code: `api_error_${status}` } : error,
+                    typeof status === 'number' ? { message: resolvedError, status, code: `api_error_${status}` } : resolvedError,
                 );
                 return;
             }
@@ -884,6 +915,7 @@ export class ClaudeAgentAssistantSession {
         this.promptQueue?.close();
         this.promptQueue = null;
         this.currentTurnId = null;
+        this.lastAssistantErrorText = null;
         this.activeToolNames.clear();
         try {
             queryToRetire.close();

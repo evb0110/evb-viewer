@@ -591,6 +591,8 @@ export default {
         interrupted: 'Interrotto',
         conversation: 'Conversazione',
         workingFor: 'Al lavoro da {seconds}s',
+        retryingConnection: 'Nuovo tentativo di connessione ({attempt}/{max})',
+        retryingStatus: 'Nuovo tentativo dopo HTTP {status} ({attempt}/{max})',
         scrollToEnd: 'Vai alla fine',
         searchModels: 'Cerca modelli',
         favorites: 'Preferiti',
