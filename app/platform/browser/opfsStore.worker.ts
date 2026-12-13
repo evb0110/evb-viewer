@@ -155,10 +155,47 @@ async function* blobChunks(blob: Blob) {
     }
 }
 
-// Temporary file, flush, close, then the two-argument move, the one form that is atomic in every engine.
+// Some WebViews support synchronous OPFS files but reject both move overloads.
+// Probe *once*, on disposable data: never retry a real failed manifest write
+// via another method. createWritable uses an OPFS swap file until close.
+let useWritableSwap = false;
+
+async function writeSwap(dir: FileSystemDirectoryHandle, name: string, bytes: Uint8Array) {
+    const file = await dir.getFileHandle(name, { create: true });
+    const stream = await file.createWritable();
+    try {
+        await stream.write(bytes.slice());
+        await stream.close();
+    } catch (error) {
+        await stream.abort().catch(() => undefined);
+        throw error;
+    }
+}
+
+async function probeSwap(dir: FileSystemDirectoryHandle) {
+    const name = 'swap.bin';
+    await writeSwap(dir, name, new Uint8Array([1, 2]));
+    await writeSwap(dir, name, new Uint8Array([3]));
+    const file = await dir.getFileHandle(name);
+    const stream = await file.createWritable();
+    try {
+        await stream.write(new Uint8Array([4]));
+    } finally {
+        await stream.abort();
+    }
+    const bytes = new Uint8Array(await (await file.getFile()).arrayBuffer());
+    if (bytes.length !== 1 || bytes[0] !== 3) {
+        throw new Error('OPFS atomic replacement unavailable');
+    }
+}
+
+// Temporary file, flush, close, then the two-argument move on engines supporting it.
 async function writeAtomic(path: string, bytes: Uint8Array) {
     const { dirs, name } = split(path);
     const dir = await directory(dirs, true);
+    if (useWritableSwap) {
+        return writeSwap(dir, name, bytes);
+    }
     const tempName = `${name}.${crypto.randomUUID()}.tmp`;
     const temp = await dir.getFileHandle(tempName, { create: true });
     try {
@@ -219,6 +256,11 @@ async function finishCombineScratch(path: string, output?: string, waitForReleas
         handle.close();
         if (output === undefined) {
             await dir.removeEntry(name);
+        } else if (useWritableSwap) {
+            // A scratch output is a fresh, unpublished revision. Stream it
+            // into its new file before retiring the worker's original.
+            await writeNew(output, storeChunks(path));
+            await dir.removeEntry(name).catch(() => undefined);
         } else {
             const target = split(output);
             await (file as FileSystemFileHandle & { move(dir: FileSystemDirectoryHandle, name: string): Promise<void> }).move(
@@ -253,10 +295,24 @@ const operations = {
         try {
             await writeAtomic(`${path}/probe.bin`, new Uint8Array([1]));
         } catch (error) {
+            if (!(error instanceof DOMException && error.name === 'NotAllowedError')) {
+                throw error;
+            }
+            const dir = await directory([path], false);
+            // A denied sync handle is not recoverable via manifest swaps.
+            const file = await dir.getFileHandle('sync.bin', { create: true });
+            const handle = await file.createSyncAccessHandle();
+            try {
+                writeAll(handle, new Uint8Array([1]), 0);
+                handle.flush();
+            } finally {
+                handle.close();
+            }
+            await probeSwap(dir);
+            useWritableSwap = true;
+        } finally {
             await remove(path).catch(() => undefined);
-            throw error;
         }
-        await remove(path);
         return true;
     },
     async list(dir: string) {
