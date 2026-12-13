@@ -1,26 +1,9 @@
 use super::*;
+#[cfg(test)]
+pub(crate) use crate::types::RawStreamSource;
 
 /// Where a base read through the indexed reader reads the streams it left
 /// unread: their byte ranges in its source.
-pub(crate) type StructuralSource<'a> = &'a dyn RawStreamSource;
-
-/// A source that reads a stream's encoded bytes, as the file holds them.
-pub(crate) trait RawStreamSource {
-    fn raw_stream(&self, object_id: ObjectId, max_bytes: usize) -> Result<Vec<u8>>;
-}
-
-pub(crate) type RealSpellingEntry = (Box<[u8]>, u32, Box<str>);
-
-pub(crate) fn lookup_real_spelling<'a>(
-    reals: &'a HashMap<ObjectId, RealSpellings>,
-    id: ObjectId,
-    path: &[u8],
-    value: f32,
-) -> Option<&'a str> {
-    let (bits, text) = reals.get(&id)?.get(path)?;
-    (*bits == value.to_bits()).then_some(&**text)
-}
-
 /// Pairs an in-memory `Document` with optional retained decimal spellings from
 /// its indexed `SourcePdf` so geometry reads can resolve exact `f64` values.
 pub(crate) struct DocumentWithSpellings<'a> {
@@ -495,18 +478,6 @@ fn object_exceeds_nesting_limit(object: &Object, max_depth: usize) -> bool {
 /// bytes at position 0; an eager load always records the stream's real file
 /// offset. Such a stand-in's bytes are unknown, unless its declared /Length
 /// says there are none.
-pub(crate) fn is_unread_base_stream(document: &impl PdfObjectSource, stream: &Stream) -> bool {
-    stream.content.is_empty()
-        && stream.start_position == Some(0)
-        && stream
-            .dict
-            .get(b"Length")
-            .ok()
-            .and_then(|length| document.resolved(length).ok())
-            .and_then(|length| length.as_i64().ok())
-            != Some(0)
-}
-
 /// What a fresh reader sees after an incremental append: the objects the
 /// appended revision rewrote, over the base revision that is still in memory.
 /// An `IncrementalDocument` is this view of itself; this form pairs two
@@ -654,13 +625,11 @@ pub(crate) fn read_last_byte_from_file(file: &mut File, len: u64) -> Result<Opti
     Ok(Some(byte[0]))
 }
 
-pub(crate) fn io_domain_error(error: std::io::Error) -> Box<dyn Error> {
-    domain_error(NativeErrorCode::Io, error.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(test)]
+    pub(crate) use crate::types::RawStreamSource;
 
     #[test]
     fn indexed_base_reads_indirect_inherited_rotate_values() {

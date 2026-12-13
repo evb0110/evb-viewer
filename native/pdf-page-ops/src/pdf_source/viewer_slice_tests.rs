@@ -1878,7 +1878,7 @@ fn choice_widgets_resolve_indices_locally_and_retain_the_stored_appearance_when_
     let pages = doc.new_object_id();
     let export = doc.add_object(Object::string_literal("private-export"));
     let repeated = doc.add_object(Object::string_literal(vec![b'x'; 64 * 1024]));
-    let label = crate::annotations::text_object("אב");
+    let label = crate::types::text_object("אב");
     let field = doc.add_object(dictionary! {
         "FT" => "Ch", "Ff" => 1 << 17, "V" => export,
         "Opt" => vec![Object::Array(vec![export.into(),Object::string_literal("ignored")]),

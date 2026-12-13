@@ -410,17 +410,12 @@ fn stream_extent<S: ByteSource + ?Sized>(
     stream_id: ObjectId,
     source_len: u64,
 ) -> std::result::Result<(u64, u64), StampError> {
-    let (offset, stream_len) = target
-        .loader
-        .streams
-        .get(&stream_id)
-        .copied()
-        .ok_or_else(|| {
-            StampError::Fatal(domain_error(
-                NativeErrorCode::CorruptXref,
-                "PDF stream is not backed by a readable byte range",
-            ))
-        })?;
+    let (offset, stream_len) = target.stream_range(stream_id).ok_or_else(|| {
+        StampError::Fatal(domain_error(
+            NativeErrorCode::CorruptXref,
+            "PDF stream is not backed by a readable byte range",
+        ))
+    })?;
     if offset
         .checked_add(stream_len)
         .is_none_or(|end| end > source_len)

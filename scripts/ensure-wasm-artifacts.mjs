@@ -276,6 +276,7 @@ async function buildWasmArtifactBatch(group, cargoTargetDirectory) {
         rustTarget: first.rustTarget,
         targetDirectory: cargoTargetDirectory,
     });
+    const features = group.flatMap(({ artifact }) => (artifact.cargoFeatures ?? []).map((feature) => `${artifact.packageName}/${feature}`));
     const cargoArgs = [
         'build',
         '--manifest-path',
@@ -286,6 +287,7 @@ async function buildWasmArtifactBatch(group, cargoTargetDirectory) {
         first.rustTarget,
         '--lib',
         ...group.flatMap(({ artifact }) => ['-p', artifact.packageName]),
+        ...(features.length > 0 ? ['--features', features.join(',')] : []),
     ];
     await runCargo(cargoArgs, {
         cwd: projectRoot,

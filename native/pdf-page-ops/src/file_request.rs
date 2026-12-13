@@ -404,19 +404,24 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             ReadViewerSlice => finish_framed_bytes(
                 RESPONSE_VIEWER_SLICE,
                 self.with_viewer_session(after_page, len, |session| {
-                    session.read_viewer_slice_with_prefix(pages[0], tail, BYTES_HEADER.bytes)
+                    pdf_source::viewer::evb_read_viewer_slice_with_prefix(
+                        session,
+                        pages[0],
+                        tail,
+                        BYTES_HEADER.bytes,
+                    )
                 })?,
             ),
             ReadViewerData => encode_bytes(
                 RESPONSE_JSON,
                 self.with_viewer_session(after_page, len, |session| {
-                    session.read_viewer_data(tail)
+                    pdf_source::viewer::evb_read_viewer_data(session, tail)
                 })?,
             ),
             ReadPageDisplayList => encode_bytes(
                 RESPONSE_JSON,
                 self.with_viewer_session(after_page, len, |session| {
-                    session.read_page_display_list(pages[0])
+                    pdf_source::viewer::evb_read_page_display_list(session, pages[0])
                 })?,
             ),
             GetPageGeometry => encode_bytes(
@@ -1050,7 +1055,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         let len = self.source_len(0)?;
         self.sink_len.set(0);
         let report = self.with_viewer_session(after_page, len, |session| {
-            session.decode_page_image(tail, &mut self.sink())
+            pdf_source::viewer::evb_decode_page_image(session, tail, &mut self.sink())
         })?;
         let written_pages = match &report {
             DecodePageImageReport::Decoded { .. } => 1,

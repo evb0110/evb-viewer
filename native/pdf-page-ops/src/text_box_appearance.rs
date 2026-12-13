@@ -6,20 +6,18 @@ use crate::annotation_parse::{
     read_annotation_date, read_annotation_rect, read_optional, read_optional_annotation_author,
     read_optional_annotation_text,
 };
-use crate::content_parse::{scan_content_tokens, ContentToken, ContentTokenKind};
 use crate::free_text_frame::{entry, free_text_frame, FreeTextFrame};
 use crate::text_box_font::{
     self, baseline_from_top, layout, Geometry, Line, FONTS, LINE_HEIGHT, PADDING_X, PADDING_Y,
 };
+pub(crate) use crate::types::parse_default_appearance_bytes;
 use lopdf::dictionary;
 use serde::Serialize;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::{FontRef, MetadataProvider};
-use std::ops::Range;
 
 const MAX_TEXT_BOXES: usize = 256;
 const MAX_TEXT_BOX_TEXT_BYTES: usize = 64 * 1024;
-const MAX_DEFAULT_APPEARANCE_BYTES: usize = 64 * 1024;
 const AUTOSIZE_MIN_PT: f64 = 4.0;
 const AUTOSIZE_MAX_PT: f64 = 72.0;
 
@@ -384,228 +382,6 @@ pub(crate) struct TextBoxAppearance {
     pub(crate) font_size: f64,
     line_count: usize,
     text_bounds: [f64; 4],
-}
-
-/// What a DA says, read through the bounded PDF content lexer: the last
-/// complete `/Name n Tf` (keeping finite zero distinct from missing or
-/// unsupported sizes) and the active stroking/nonstroking device colors.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct DefaultAppearance {
-    pub(crate) font: Option<Vec<u8>>,
-    pub(crate) size: Option<f64>,
-    pub(crate) fill: Option<Vec<f64>>,
-    pub(crate) stroke: Option<Vec<f64>>,
-}
-
-impl DefaultAppearance {
-    /// The fixed size, where EVB can draw text at it.
-    pub(crate) fn font_size(&self) -> Option<f64> {
-        self.size
-            .filter(|v| v.is_finite() && *v > 0.0 && *v <= 512.0)
-    }
-
-    /// Whether the last complete `Tf` explicitly declared PDF `0` autosize.
-    pub(crate) fn is_autosize(&self) -> bool {
-        self.size == Some(0.0)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct TfSizeSpan {
-    pub(crate) span: Range<usize>,
-    pub(crate) numeric: Option<f64>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ParsedDefaultAppearance {
-    pub(crate) da: DefaultAppearance,
-    pub(crate) tf_size_spans: Vec<TfSizeSpan>,
-    pub(crate) has_malformed_tf: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DeviceColorSpace {
-    Gray,
-    Rgb,
-    Cmyk,
-}
-
-impl DeviceColorSpace {
-    fn from_name(name: &[u8]) -> Option<Self> {
-        match name {
-            b"DeviceGray" => Some(Self::Gray),
-            b"DeviceRGB" => Some(Self::Rgb),
-            b"DeviceCMYK" => Some(Self::Cmyk),
-            _ => None,
-        }
-    }
-
-    fn arity(self) -> usize {
-        match self {
-            Self::Gray => 1,
-            Self::Rgb => 3,
-            Self::Cmyk => 4,
-        }
-    }
-
-    fn initial_color(self) -> Vec<f64> {
-        match self {
-            Self::Gray => vec![0.0],
-            Self::Rgb => vec![0.0, 0.0, 0.0],
-            Self::Cmyk => vec![0.0, 0.0, 0.0, 1.0],
-        }
-    }
-}
-
-fn unit_color_operands(operands: &[&ContentToken], arity: usize) -> Option<Vec<f64>> {
-    if operands.len() != arity {
-        return None;
-    }
-    operands
-        .iter()
-        .map(|token| match token.kind {
-            ContentTokenKind::Number(value)
-                if value.is_finite() && (0.0..=1.0).contains(&value) =>
-            {
-                Some(value)
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-pub(crate) fn parse_default_appearance_bytes(bytes: &[u8]) -> Option<ParsedDefaultAppearance> {
-    let tokens = scan_content_tokens(bytes, MAX_DEFAULT_APPEARANCE_BYTES).ok()?;
-    let mut parsed = ParsedDefaultAppearance::default();
-    let mut operands: Vec<&ContentToken> = Vec::new();
-    let mut nonstroking_space = Some(DeviceColorSpace::Gray);
-    let mut stroking_space = Some(DeviceColorSpace::Gray);
-
-    for (index, token) in tokens.iter().enumerate() {
-        match &token.kind {
-            ContentTokenKind::Name(_)
-            | ContentTokenKind::Number(_)
-            | ContentTokenKind::OtherObject => {
-                operands.push(token);
-            }
-            ContentTokenKind::StrayDelimiter => {
-                operands.clear();
-            }
-            ContentTokenKind::Operator(op) => {
-                match op.as_slice() {
-                    b"Tf" => {
-                        if let [name_tok, size_tok] = operands.as_slice() {
-                            if let (ContentTokenKind::Name(font), ContentTokenKind::Number(size)) =
-                                (&name_tok.kind, &size_tok.kind)
-                            {
-                                parsed.da.font = Some(font.clone());
-                                parsed.da.size = Some(*size);
-                                parsed.tf_size_spans.push(TfSizeSpan {
-                                    span: size_tok.span.clone(),
-                                    numeric: Some(*size),
-                                });
-                            } else {
-                                parsed.has_malformed_tf = true;
-                            }
-                        } else {
-                            parsed.has_malformed_tf = true;
-                            // Preserve recognizable malformed-size repair (e.g.
-                            // `/Helv nope Tf`) for the patcher without giving
-                            // the malformed operation valid semantics.
-                            if index >= 2
-                                && matches!(tokens[index - 2].kind, ContentTokenKind::Name(_))
-                                && !matches!(
-                                    tokens[index - 1].kind,
-                                    ContentTokenKind::Name(_) | ContentTokenKind::StrayDelimiter
-                                )
-                            {
-                                parsed.tf_size_spans.push(TfSizeSpan {
-                                    span: tokens[index - 1].span.clone(),
-                                    numeric: None,
-                                });
-                            }
-                        }
-                    }
-                    b"g" => {
-                        if let Some(values) = unit_color_operands(&operands, 1) {
-                            nonstroking_space = Some(DeviceColorSpace::Gray);
-                            parsed.da.fill = Some(values);
-                        }
-                    }
-                    b"rg" => {
-                        if let Some(values) = unit_color_operands(&operands, 3) {
-                            nonstroking_space = Some(DeviceColorSpace::Rgb);
-                            parsed.da.fill = Some(values);
-                        }
-                    }
-                    b"k" => {
-                        if let Some(values) = unit_color_operands(&operands, 4) {
-                            nonstroking_space = Some(DeviceColorSpace::Cmyk);
-                            parsed.da.fill = Some(values);
-                        }
-                    }
-                    b"G" => {
-                        if let Some(values) = unit_color_operands(&operands, 1) {
-                            stroking_space = Some(DeviceColorSpace::Gray);
-                            parsed.da.stroke = Some(values);
-                        }
-                    }
-                    b"RG" => {
-                        if let Some(values) = unit_color_operands(&operands, 3) {
-                            stroking_space = Some(DeviceColorSpace::Rgb);
-                            parsed.da.stroke = Some(values);
-                        }
-                    }
-                    b"K" => {
-                        if let Some(values) = unit_color_operands(&operands, 4) {
-                            stroking_space = Some(DeviceColorSpace::Cmyk);
-                            parsed.da.stroke = Some(values);
-                        }
-                    }
-                    b"cs" => {
-                        let space = match operands.as_slice() {
-                            [name_tok] => match &name_tok.kind {
-                                ContentTokenKind::Name(name) => DeviceColorSpace::from_name(name),
-                                _ => None,
-                            },
-                            _ => None,
-                        };
-                        nonstroking_space = space;
-                        parsed.da.fill = space.map(DeviceColorSpace::initial_color);
-                    }
-                    b"CS" => {
-                        let space = match operands.as_slice() {
-                            [name_tok] => match &name_tok.kind {
-                                ContentTokenKind::Name(name) => DeviceColorSpace::from_name(name),
-                                _ => None,
-                            },
-                            _ => None,
-                        };
-                        stroking_space = space;
-                        parsed.da.stroke = space.map(DeviceColorSpace::initial_color);
-                    }
-                    b"sc" | b"scn" => {
-                        if let Some(space) = nonstroking_space {
-                            if let Some(values) = unit_color_operands(&operands, space.arity()) {
-                                parsed.da.fill = Some(values);
-                            }
-                        }
-                    }
-                    b"SC" | b"SCN" => {
-                        if let Some(space) = stroking_space {
-                            if let Some(values) = unit_color_operands(&operands, space.arity()) {
-                                parsed.da.stroke = Some(values);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                operands.clear();
-            }
-        }
-    }
-
-    Some(parsed)
 }
 
 /// Appends a PDF instruction to `/DA` on a fresh line when needed so a trailing

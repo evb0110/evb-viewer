@@ -309,6 +309,13 @@ const IMPORT_CONTRACTS = new Map([
             ['evb_host_source_len', 'i32', 'f64'],
         ]),
     ],
+    [
+        'evb-pdf-reader.wasm',
+        functions('evb_host', [
+            ['evb_host_source_read', 'i32 f64 i32 i32', 'i32'],
+            ['evb_host_source_len', 'i32', 'f64'],
+        ]),
+    ],
     ['evb-pdf-search.wasm', []],
     ['evb-pdf-tile.wasm', []],
     [
