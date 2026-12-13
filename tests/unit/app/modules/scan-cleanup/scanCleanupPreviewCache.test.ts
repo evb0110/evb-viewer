@@ -679,4 +679,29 @@ describe('scan cleanup renderer preview cache', () => {
             scanCleanupMatchedCanvasOverridesSignature({ '40': sparse({}) }, previewOptions.pageOverrideDefaults, previewOptions.marginsMm),
         ).toBe('');
     });
+
+    it('preserves exact preview result identity on cache hits while retaining buffer deduplication and byte accounting', () => {
+        const cache = createScanCleanupPreviewCache();
+        const sharedBuffer = new ArrayBuffer(1024);
+        const sharedRaw = new Uint8Array(sharedBuffer);
+        const sharedOutput = new Uint8Array(sharedBuffer);
+        const sharedResult = result(sharedRaw, [sharedOutput]);
+        const sharedKey = createScanCleanupPreviewCacheKey(1, previewOptions, SOURCE_PATH, 'rev');
+
+        const distinctRaw = new Uint8Array(new ArrayBuffer(512));
+        const distinctOutput = new Uint8Array(new ArrayBuffer(2048));
+        const distinctResult = result(distinctRaw, [distinctOutput]);
+        const distinctKey = createScanCleanupPreviewCacheKey(2, previewOptions, SOURCE_PATH, 'rev');
+
+        cache.set(sharedKey, sharedResult);
+        expect(cache.byteLength).toBe(1024);
+        expect(cache.get(sharedKey)).toBe(sharedResult);
+        expect(cache.get(sharedKey)?.rawImageData).toBe(sharedRaw);
+        expect(cache.get(sharedKey)?.outputs).toBe(sharedResult.outputs);
+
+        cache.set(distinctKey, distinctResult);
+        expect(cache.byteLength).toBe(1024 + 512 + 2048);
+        expect(cache.get(distinctKey)).toBe(distinctResult);
+        expect(cache.get(distinctKey)?.rawImageData).toBe(distinctRaw);
+    });
 });

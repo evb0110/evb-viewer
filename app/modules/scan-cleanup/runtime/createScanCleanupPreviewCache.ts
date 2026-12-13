@@ -135,8 +135,7 @@ export function createScanCleanupDetailTileCacheKey(
 
 interface ICachedPreview {
     byteLength: number;
-    rawOutputIndex: number | null;
-    result: Omit<IScanCleanupPreviewResult, 'rawImageData'> & { rawImageData?: Uint8Array };
+    result: IScanCleanupPreviewResult;
     validity: string;
 }
 
@@ -153,12 +152,7 @@ function splitCacheKey(key: string) {
           };
 }
 
-function sameBytes(left: Uint8Array, right: Uint8Array) {
-    return left.buffer === right.buffer && left.byteOffset === right.byteOffset && left.byteLength === right.byteLength;
-}
-
-function compactPreview(result: IScanCleanupPreviewResult, validity: string): ICachedPreview {
-    const rawOutputIndex = result.outputs.findIndex((output) => sameBytes(output.imageData, result.rawImageData));
+function measurePreviewBytes(result: IScanCleanupPreviewResult): number {
     const retainedBuffers = new Set<ArrayBufferLike>();
     let byteLength = 0;
     const addBytes = (bytes: Uint8Array) => {
@@ -170,33 +164,8 @@ function compactPreview(result: IScanCleanupPreviewResult, validity: string): IC
     for (const output of result.outputs) {
         addBytes(output.imageData);
     }
-    if (rawOutputIndex < 0) {
-        addBytes(result.rawImageData);
-    }
-    const { rawImageData, ...rest } = result;
-    return {
-        byteLength,
-        rawOutputIndex: rawOutputIndex < 0 ? null : rawOutputIndex,
-        result:
-            rawOutputIndex < 0
-                ? {
-                      ...rest,
-                      rawImageData,
-                  }
-                : rest,
-        validity,
-    };
-}
-
-function materializePreview(entry: ICachedPreview): IScanCleanupPreviewResult {
-    const rawImageData = entry.rawOutputIndex === null ? entry.result.rawImageData : entry.result.outputs[entry.rawOutputIndex]?.imageData;
-    if (!rawImageData) {
-        throw new Error('Scan cleanup preview cache entry lost its source raster');
-    }
-    return {
-        ...entry.result,
-        rawImageData,
-    };
+    addBytes(result.rawImageData);
+    return byteLength;
 }
 
 export interface IScanCleanupPreviewCache {
@@ -267,13 +236,17 @@ export function createScanCleanupPreviewCache(
             }
             entries.delete(current.identity);
             entries.set(current.identity, current.entry);
-            return materializePreview(current.entry);
+            return current.entry.result;
         },
         has: (key) => revalidate(key, false) !== null,
         set(key, result) {
             const { identity, validity } = splitCacheKey(key);
             remove(identity);
-            const entry = compactPreview(result, validity);
+            const entry: ICachedPreview = {
+                byteLength: measurePreviewBytes(result),
+                result,
+                validity,
+            };
             entries.set(identity, entry);
             totalBytes += entry.byteLength;
             while (entries.size > maxEntries || totalBytes > maxBytes) {
