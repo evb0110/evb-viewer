@@ -4,6 +4,7 @@ export interface IImmersiveScrollSample {
     readonly top: number;
     readonly max: number;
     readonly interactionEpoch: number;
+    readonly baselineOnly?: boolean;
 }
 
 export const immersiveScrollSampleKey: InjectionKey<(sample: IImmersiveScrollSample) => void> = Symbol('immersive-scroll-sample');
@@ -26,7 +27,14 @@ export function useImmersiveScrollChrome(locked: () => boolean) {
         }
     });
 
-    function sample({ top, max, interactionEpoch }: IImmersiveScrollSample) {
+    function sample({ top, max, interactionEpoch, baselineOnly }: IImmersiveScrollSample) {
+        if (baselineOnly) {
+            if (top !== lastTop) {
+                lastTop = top;
+                distance = 0;
+            }
+            return;
+        }
         if (interactionEpoch <= lastEpoch) {
             return;
         }

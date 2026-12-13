@@ -280,6 +280,8 @@
             v-if="isCompactViewport"
             v-model:open="controlsOpen"
             :title="t('mobile.cleanupControls')"
+            @after:enter="focusCompactSizeFindings"
+            @after:leave="focusCompactCropPreview"
             :ui="{ content: 'top-auto bottom-0 translate-y-0 w-full max-w-lg rounded-b-none', body: 'min-h-0 flex flex-col' }"
         >
             <template #body>
@@ -407,6 +409,8 @@ const { isCompactViewport } = useCompactViewport();
 const controlsOpen = ref(false);
 const controlsView = ref<'settings' | 'pages'>('settings');
 const controlsTarget = useTemplateRef<HTMLElement>('controlsTarget');
+let compactSizeFindingsPage: number | undefined;
+let compactCropPreviewHalf: TScanCleanupOutputHalf | undefined;
 watch(isCompactViewport, (compact) => {
     if (!compact) {
         controlsOpen.value = false;
@@ -1095,15 +1099,45 @@ async function reviewSizePage(page: number) {
     }
     inspectPage(page);
     thumbnailRail.value?.showNeedsReview();
+    if (isCompactViewport.value) {
+        compactSizeFindingsPage = page;
+        controlsView.value = 'settings';
+        controlsOpen.value = true;
+        return;
+    }
     await nextTick();
-    const surface = workspaceSurface.value;
+    focusSizeFindings(workspaceSurface.value, page);
+}
+
+function focusSizeFindings(surface: HTMLElement | null, page: number) {
     (
         surface?.querySelector<HTMLElement>(`[data-page-findings="${String(page)}"]`) ??
         surface?.querySelector<HTMLElement>('[data-settings-tab-panel="pages"]')
     )?.focus();
 }
 
+function focusCompactSizeFindings() {
+    const page = compactSizeFindingsPage;
+    compactSizeFindingsPage = undefined;
+    if (page !== undefined && controlsView.value === 'settings') {
+        focusSizeFindings(controlsTarget.value, page);
+    }
+}
+
+function focusCompactCropPreview() {
+    const half = compactCropPreviewHalf;
+    compactCropPreviewHalf = undefined;
+    if (half !== undefined && !controlsOpen.value) {
+        void previewPane.value?.focusContentBox(half);
+    }
+}
+
 function checkCrop(half: TScanCleanupOutputHalf) {
+    if (isCompactViewport.value && controlsOpen.value) {
+        compactCropPreviewHalf = half;
+        controlsOpen.value = false;
+        return;
+    }
     void previewPane.value?.focusContentBox(half);
 }
 

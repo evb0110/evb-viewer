@@ -30,3 +30,16 @@ it('ignores authored scrolling, uses directional hysteresis, and reveals when bl
     await nextTick();
     expect(chrome.hidden.value).toBe(false);
 });
+
+it('anchors on an authored jump without counting it in the next physical gesture', () => {
+    const scope = effectScope();
+    onTestFinished(() => scope.stop());
+    const chrome = scope.run(() => useImmersiveScrollChrome(() => false))!;
+    chrome.sample({ top: 1000, max: 3000, interactionEpoch: 1 });
+    chrome.sample({ top: 1800, max: 3000, interactionEpoch: 1, baselineOnly: true });
+    expect(chrome.hidden.value).toBe(false);
+    chrome.sample({ top: 1825, max: 3000, interactionEpoch: 2 });
+    expect(chrome.hidden.value).toBe(false);
+    chrome.sample({ top: 1850, max: 3000, interactionEpoch: 3 });
+    expect(chrome.hidden.value).toBe(true);
+});

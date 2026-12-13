@@ -21,7 +21,11 @@
                 :aria-label="t('menu.find')"
                 @input="readInput"
             />
-            <output aria-live="polite">{{ position }}</output>
+            <output
+                aria-live="polite"
+                :title="position"
+                >{{ position }}</output
+            >
             <button
                 v-if="session.query.value"
                 type="button"
@@ -58,14 +62,22 @@ const emit = defineEmits<{ close: [] }>();
 const { t } = useTypedI18n();
 const input = useTemplateRef<HTMLInputElement>('input');
 const total = computed(() => (session.results.value.at(-1)?.matchIndex ?? -1) + 1);
-const position = computed(() =>
-    total.value > 0
-        ? t(session.isTruncated.value ? 'search.matchPositionTruncated' : 'search.matchPosition', {
-              current: (session.results.value[session.currentResultIndex.value]?.matchIndex ?? -1) + 1,
-              total: total.value,
-          })
-        : '',
-);
+const position = computed(() => {
+    if (session.isSearching.value) {
+        return t('searchResults.searching');
+    }
+    if (session.error.value) {
+        return session.error.value;
+    }
+    if (total.value > 0) {
+        return t(session.isTruncated.value ? 'search.matchPositionTruncated' : 'search.matchPosition', {
+            current: (session.results.value[session.currentResultIndex.value]?.matchIndex ?? -1) + 1,
+            total: total.value,
+        });
+    }
+    const query = session.submittedQuery.value;
+    return query.length >= session.minQueryLength.value ? t('searchResults.noResults') : '';
+});
 function readInput(event: Event) {
     if (event.target instanceof HTMLInputElement) {
         session.setQuery(event.target.value);
@@ -79,7 +91,16 @@ function clear() {
     focusInput();
 }
 function submit() {
-    if (session.query.value === session.submittedQuery.value && session.navigate('next')) {
+    const submitted = session.submittedOptions?.value;
+    const { matchCase, wholeWord, useRegex } = session.options.value;
+    if (
+        !session.isSearching.value &&
+        session.query.value === session.submittedQuery.value &&
+        submitted?.matchCase === matchCase &&
+        submitted.wholeWord === wholeWord &&
+        submitted.useRegex === useRegex &&
+        session.navigate('next')
+    ) {
         return;
     }
     void session.run();
@@ -128,6 +149,9 @@ defineExpose({ focusInput });
 }
 
 .compact-search output {
+    max-inline-size: 50%;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
     font-size: var(--app-text-size-caption);

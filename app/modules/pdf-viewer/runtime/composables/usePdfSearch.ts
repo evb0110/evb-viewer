@@ -170,6 +170,7 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
     const { t } = useTypedI18n();
     const searchQuery = ref('');
     const submittedSearchQuery = ref('');
+    const submittedSearchOptions = shallowRef<IResolvedSearchMatchOptions>();
     const searchOptions = shallowRef<IResolvedSearchMatchOptions>({
         matchCase: false,
         wholeWord: false,
@@ -637,6 +638,7 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
             isSearching.value = true;
             searchError.value = null;
             submittedSearchQuery.value = query;
+            submittedSearchOptions.value = options;
             if (!direction) {
                 isTruncated.value = false;
                 results.value = [];
@@ -777,6 +779,7 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
             isTruncated.value = false;
             searchError.value = queryError ? t(queryError.key, { count: queryError.count }) : null;
             submittedSearchQuery.value = resolvedQuery;
+            submittedSearchOptions.value = { ...searchOptions.value };
             results.value = [];
             pageMatches.value = new Map();
             currentResultIndex.value = -1;
@@ -868,6 +871,7 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
         isSearching.value = false;
         searchQuery.value = '';
         submittedSearchQuery.value = '';
+        submittedSearchOptions.value = undefined;
         searchError.value = null;
         results.value = [];
         pageMatches.value = new Map();
@@ -956,6 +960,7 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
     return {
         searchQuery,
         submittedSearchQuery,
+        submittedSearchOptions,
         searchOptions,
         results,
         pageMatches,

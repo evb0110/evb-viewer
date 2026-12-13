@@ -1072,6 +1072,11 @@ it.each([
         await search.press('Enter');
         await expect.poll(() => page.locator('#editor-global-search-host output').textContent(), { timeout: 20_000 }).toBe('1 / 4');
         expect(await page.locator('.sidebar-wrapper[aria-modal="true"]').count()).toBe(0);
+        await search.fill('does not exist in this document');
+        await search.press('Enter');
+        await expect
+            .poll(() => page.locator('#editor-global-search-host output').textContent(), { timeout: 20_000 })
+            .toBe('No results found');
         await page.getByRole('button', { name: 'Close search', exact: true }).click();
 
         const before = await reader.boundingBox();
@@ -1158,8 +1163,17 @@ it.each([
             await page.locator('.review').waitFor();
             await page.getByRole('radio', { name: 'Page', exact: true }).click();
             await reader.waitFor();
+            const readingArea = page.locator('.reading-area.is-compact-review');
+            expect((await reader.boundingBox())!.height).toBeGreaterThan((await readingArea.boundingBox())!.height * 0.8);
             await page.getByRole('radio', { name: 'Text', exact: true }).click();
             await page.locator('.review').waitFor();
+            await page.getByRole('button', { name: 'More tools' }).click();
+            await page.getByRole('menuitem', { name: 'Crop Pages' }).click();
+            await reader.waitFor();
+            const cropOverlay = page.locator('.crop-overlay.is-active');
+            await cropOverlay.waitFor();
+            await cropOverlay.getByRole('button', { name: 'Cancel' }).click();
+            await cropOverlay.waitFor({ state: 'hidden' });
             await page.getByRole('button', { name: 'Done', exact: true }).click();
             await page.locator('.review').waitFor({ state: 'hidden' });
         }

@@ -142,7 +142,12 @@ export const usePdfScale = (
         // clientHeight rounds fractional CSS pixels up at some UI zoom
         // levels. Fit inside the physical box or Chromium still exposes
         // a subpixel scroll range and paints a vertical scrollbar.
-        const baseRawHeight = Math.min(container.clientHeight, Math.floor(container.getBoundingClientRect().height));
+        const style = typeof getComputedStyle === 'function' ? getComputedStyle(container) : null;
+        const px = (value: string | undefined) => Number.parseFloat(value ?? '') || 0;
+        const baseRawHeight = Math.max(
+            0,
+            Math.min(container.clientHeight, Math.floor(container.getBoundingClientRect().height)) - px(style?.paddingTop),
+        );
         // While opening suppresses overflow (`overflow: hidden`), classic
         // scrollbars are not yet subtracted from `clientHeight`. Subtract the
         // reserved horizontal bar thickness so initial fit and placement match
@@ -153,8 +158,6 @@ export const usePdfScale = (
             scalePage !== undefined &&
             shouldReserveFitHeightHorizontalScrollbar(container, scalePage)
         ) {
-            const style = typeof getComputedStyle === 'function' ? getComputedStyle(container) : null;
-            const px = (value: string | undefined) => Number.parseFloat(value ?? '') || 0;
             const offsetHeight = typeof container.offsetHeight === 'number' ? container.offsetHeight : container.clientHeight;
             const bar = readScrollbarGutterThickness(container);
             const shown = Math.max(0, offsetHeight - container.clientHeight - px(style?.borderTopWidth) - px(style?.borderBottomWidth));

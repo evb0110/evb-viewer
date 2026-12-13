@@ -51,6 +51,7 @@ export const useWorkspaceSearchSidebar = (options: IWorkspaceSearchSidebarOption
 
     return {
         ...pdfSearch,
+        clearSearch,
         ...pageSearch,
         ...sidebarResize,
         sidebarMaxWidth,

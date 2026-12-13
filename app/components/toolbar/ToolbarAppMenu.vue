@@ -72,6 +72,9 @@
                     class="compact-tab-close"
                     :aria-label="`${t('menu.closeTab')}: ${getCompactTab(item)?.label}`"
                     @pointerdown.stop
+                    @pointerup.stop
+                    @keydown.enter.stop
+                    @keydown.space.stop
                     @click.stop.prevent="closeCompactTab(item)"
                     ><UIcon name="i-ph-x"
                 /></button>

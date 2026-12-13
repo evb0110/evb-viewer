@@ -479,7 +479,9 @@ function buildCompactDocumentMenu(): TToolbarOverflowMenuItem[][] {
                   createMenuEventItem('onMenuRotateCcw', t('menu.rotateCounterclockwise'), 'i-ph-arrow-counter-clockwise', {
                       disabled: !selected,
                   }),
-                  createMenuEventItem('onMenuInsertPages', t('menu.insertPages'), 'i-ph-file-plus', { disabled: !selected }),
+                  createMenuEventItem('onMenuInsertPages', t('menu.insertPages'), 'i-ph-file-plus', {
+                      disabled: menuState.value?.canMutatePages !== true,
+                  }),
               ]
             : [],
         view: [

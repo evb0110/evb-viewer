@@ -1,5 +1,5 @@
 import { requirePageNumber } from '@contracts/pageNumbers';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ref } from 'vue';
 import { usePdfScale } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScale';
 import { ZOOM } from '@app/constants/pdfLayout';
@@ -221,6 +221,16 @@ describe('usePdfScale', () => {
 
         expect(scale.fitWidthScale.value).toBeCloseTo(1.92, 6);
         expect(scale.effectiveScale.value).toBe(1);
+    });
+
+    it('fits the page below the compact browser top inset', () => {
+        vi.stubGlobal('getComputedStyle', () => ({ paddingTop: '44px' }));
+        onTestFinished(() => {
+            vi.unstubAllGlobals();
+        });
+        const { scale } = createScaleComposable({ width: 500, height: 700, mode: 'height' });
+        scale.computeFitWidthScale(createContainer(390, 600));
+        expect(scale.effectiveScale.value * 700).toBeCloseTo(600 - 44 - 40, 6);
     });
 
     it('preserves the BHS fit-height scale when switching to manual zoom', () => {

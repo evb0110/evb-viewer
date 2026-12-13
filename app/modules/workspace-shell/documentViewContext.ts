@@ -265,6 +265,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
     );
     let latestSearchRequest = 0;
     let activeSearchWaitController: AbortController | null = null;
+    const searchWaitingForDocument = ref(false);
     // A search typed while the document opens runs once it is searchable.
     async function searchWhenReady(searchOptions?: IPageSearchOptions) {
         activeSearchWaitController?.abort();
@@ -274,6 +275,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         const identity = [file.workingCopyPath.value, file.documentRevisionToken.value];
         const query = search.searchQuery.value;
         const options = { ...search.searchOptions.value };
+        searchWaitingForDocument.value = !searchDocumentReady.value;
         try {
             if (!(await waitForCondition(() => searchDocumentReady.value, { signal: controller.signal }))) {
                 return;
@@ -281,6 +283,7 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
         } finally {
             if (activeSearchWaitController === controller) {
                 activeSearchWaitController = null;
+                searchWaitingForDocument.value = false;
             }
         }
         if (
@@ -301,11 +304,12 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
     const pdfSearchSession = createPdfDocumentSearchSession({
         query: search.searchQuery,
         submittedQuery: search.submittedSearchQuery,
+        submittedOptions: search.submittedSearchOptions,
         options: search.searchOptions,
         results: search.results,
         currentResultIndex: search.currentResultIndex,
         currentResultNavigationId: search.currentResultNavigationId,
-        isSearching: search.isSearching,
+        isSearching: computed(() => searchWaitingForDocument.value || search.isSearching.value),
         error: search.searchError,
         progress: search.searchProgress,
         isTruncated: search.isTruncated,
@@ -320,8 +324,11 @@ export const createDocumentViewContext = (deps: IDocumentViewContextDeps) => {
             void searchWhenReady({ revealSidebar: false });
         },
         clear: () => {
-            search.searchQuery.value = '';
-            void search.handleSearch({ revealSidebar: false });
+            latestSearchRequest += 1;
+            activeSearchWaitController?.abort();
+            activeSearchWaitController = null;
+            searchWaitingForDocument.value = false;
+            search.clearSearch();
         },
         cancel: search.cancelSearch,
         select: search.handleGoToResult,

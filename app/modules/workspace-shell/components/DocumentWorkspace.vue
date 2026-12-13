@@ -333,7 +333,9 @@ watch(reviewVisible, (open) => {
         compactReviewPane.value = 'text';
     }
 });
-const reviewStacked = computed(() => reviewVisible.value && readingWidth.value < reviewBounds.minWidth + reviewBounds.minNeighborWidth);
+const reviewStacked = computed(
+    () => reviewVisible.value && !compactReview.value && readingWidth.value < reviewBounds.minWidth + reviewBounds.minNeighborWidth,
+);
 const reviewResize = useResizablePanelWidth({
     edge: 'start',
     bounds: reviewBounds,
@@ -465,8 +467,15 @@ const showCompactPageChip = computed(() => {
         mode !== 'capture'
     );
 });
+async function revealPageForCompactSelection() {
+    if (compactReview.value && compactReviewPane.value === 'text') {
+        compactReviewPane.value = 'page';
+        await nextTick();
+    }
+}
 const handleCropAction = async () => {
     if (context.crop.isCropSelecting.value || (await compactMode.prepareSelection('crop'))) {
+        await revealPageForCompactSelection();
         await runPdfEditAction(context.crop.handleCrop);
     }
 };
@@ -474,6 +483,7 @@ async function handleCaptureAction() {
     if (view.pdfViewerRef.value?.isCapturingRegion && context.isCompactViewport.value) {
         view.pdfViewerRef.value.cancelRegionCapture?.();
     } else if (await compactMode.prepareSelection('capture')) {
+        await revealPageForCompactSelection();
         handleCaptureRegion();
     }
 }
@@ -577,10 +587,12 @@ const { runAgentAction, readAgentResource } = useDocumentWorkspaceAgent(document
 const inlineSearch = useTemplateRef('inlineSearch');
 function focusCompactSearch() {
     const host = document.getElementById('editor-global-search-host');
-    if (host) {
-        host.dataset.open = 'true';
+    const search = inlineSearch.value;
+    if (!host || !search || !context.isCompactViewport.value) {
+        return;
     }
-    inlineSearch.value?.focusInput();
+    host.dataset.open = 'true';
+    search.focusInput();
     context.isCompactSearchOpen.value = true;
 }
 function closeCompactSearch() {

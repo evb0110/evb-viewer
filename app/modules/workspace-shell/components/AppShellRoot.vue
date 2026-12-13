@@ -84,6 +84,7 @@
                 class="compact-shell-button"
                 :aria-label="t('toolbar.toggleSidebar')"
                 :aria-pressed="shellToolbarSnapshot.showSidebar"
+                :disabled="!shellToolbarSnapshot.canToggleSidebar"
                 @click="activeWorkspace?.handleToggleSidebar()"
                 ><UIcon name="i-ph-sidebar-simple"
             /></button>
@@ -107,7 +108,6 @@
             /></button>
             <div
                 id="editor-global-search-host"
-                ref="compactSearchHost"
                 :data-open="shellToolbarSnapshot.compactSearchOpen"
             />
             <!-- One reader toolbar for the window: the active view lends it its
@@ -916,16 +916,8 @@ const hideImmersiveToolbar = computed(
 );
 const route = useRoute();
 const isBrowserShellRoute = computed(() => !isElectronRoutePath(route.path));
-const compactSearchHost = useTemplateRef<HTMLElement>('compactSearchHost');
-
 function openCompactSearch() {
-    const workspace = activeWorkspace.value;
-    const host = compactSearchHost.value;
-    if (!workspace || !host) {
-        return;
-    }
-    host.dataset.open = 'true';
-    workspace.focusCompactSearch();
+    activeWorkspace.value?.focusCompactSearch();
 }
 
 const compactTabGroups = computed<ICompactTabGroup[]>(() =>

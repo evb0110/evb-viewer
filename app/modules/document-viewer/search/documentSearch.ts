@@ -51,6 +51,7 @@ export type TDocumentSearchDirection = 'next' | 'previous';
 export interface IDocumentSearchSession {
     readonly query: Readonly<Ref<string>>;
     readonly submittedQuery: Readonly<Ref<string>>;
+    readonly submittedOptions?: Readonly<Ref<IResolvedSearchMatchOptions | undefined>>;
     readonly options: Readonly<Ref<IResolvedSearchMatchOptions>>;
     readonly results: Readonly<Ref<IDocumentSearchMatch[]>>;
     readonly currentResultIndex: Readonly<Ref<number>>;

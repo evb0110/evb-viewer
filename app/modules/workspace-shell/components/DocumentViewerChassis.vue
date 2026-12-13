@@ -162,11 +162,12 @@ function handleViewportScroll(event: Event) {
     const before = port.interactionEpochSignal.value;
     chassisAuthority.dispatchViewportEvent('scroll', event);
     const viewport = chassisAuthority.viewportElement.value;
-    if (viewport && publishImmersiveScroll && port.interactionEpochSignal.value > before) {
+    if (viewport && publishImmersiveScroll) {
         publishImmersiveScroll({
             top: viewport.scrollTop,
             max: Math.max(0, viewport.scrollHeight - viewport.clientHeight),
             interactionEpoch: port.interactionEpochSignal.value,
+            baselineOnly: port.interactionEpochSignal.value <= before,
         });
     }
 }
