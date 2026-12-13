@@ -86,7 +86,15 @@ if [[ "${EVB_QA_BOOT_DRILL:-0}" == 1 ]]; then
     install_package+=(-r)
 fi
 cp "$assets/public/index.html" "$work/index.html"
-echo '<!-- local OTA N+1 -->' >> "$assets/public/index.html"
+python3 - "$assets/public/index.html" <<'PYTHON'
+from pathlib import Path
+import sys
+index = Path(sys.argv[1])
+html = index.read_text()
+if html.count('</head>') != 1:
+    raise SystemExit('Expected exactly one HTML head')
+index.write_text(html.replace('</head>', '<meta name="qa-ota" content="0.1.611"></head>'))
+PYTHON
 build 0.1.611 106110
 cp "$apk" "$work/feed/EVB-Viewer-0.1.611-android-arm64.apk"
 node --input-type=module - "$work" "$assets" "$source_commit" <<'NODE'
@@ -101,6 +109,33 @@ await createAndroidReleaseArtifacts({
 });
 NODE
 cp "$work/feed/"*.{apk,json,json.sig,zip} "$work/android/app/src/androidTest/assets/"
+# Only the scratch N build receives these constructor dependencies. Fail if
+# the injection site changes. No shipped app code, verification, or URL edits.
+cp scripts/android/qa/SignedStartup.kt "$work/android/app/src/androidTest/java/"
+python3 - "$work" <<'PYTHON'
+from pathlib import Path
+import hashlib
+import shutil
+import sys
+work = Path(sys.argv[1])
+source = work / 'android/app/src'
+index = source / 'main/assets/public/index.html'
+digest = hashlib.sha256(index.read_bytes()).hexdigest()
+shutil.copyfile(work / 'blobs' / (digest + '.gz'), source / 'androidTest/assets/index-delta.bin')
+plugin = source / 'main/java/com/evbviewer/app/ota/UpdaterPlugin.kt'
+text = plugin.read_text()
+anchor = """        val check = UpdateCheck(Ota.store(context), feed, BuildConfig.VERSION_CODE,
+            BridgeAbi.VERSION, Ota.webView, ::canTransferInBackground)"""
+if text.count(anchor) != 1:
+    raise SystemExit('Unexpected UpdaterPlugin dependency site; refusing to patch')
+plugin.write_text(text.replace(anchor, """        val inputs = QaStartup.dependencies
+        val check = UpdateCheck(Ota.store(context), inputs?.first ?: feed, BuildConfig.VERSION_CODE,
+            BridgeAbi.VERSION, Ota.webView, inputs?.second ?: ::canTransferInBackground)""") + """
+internal object QaStartup {
+    @Volatile var dependencies: Pair<UpdateChannel, () -> Boolean>? = null
+}
+""")
+PYTHON
 cp "$work/index.html" "$assets/public/index.html"
 build 0.1.610 106100 :app:assembleReleaseAndroidTest
 echo "QA source $source_commit; APK SHA-256 (106100 followed by 106110)"
@@ -112,6 +147,10 @@ grep -q '^OK (' "$work/rollback"
 # Start the independent successful fixture from a clean install. Only the
 # just-installed disposable app is reset; no production device is accepted.
 "$adb" shell pm clear com.evbviewer.app | grep -q '^Success'
+"$adb" shell am instrument -w -e class com.evbviewer.app.ota.SignedStartup com.evbviewer.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$work/startup"
+grep -q '^OK (' "$work/startup"
+# Keep private state. The next test must start a new app process.
+"$adb" shell am force-stop com.evbviewer.app
 "$adb" shell am instrument -w -e class com.evbviewer.app.ota.SignedPair com.evbviewer.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$work/result"
 grep -q '^OK (' "$work/result"
 "$adb" shell am instrument -w -e class com.evbviewer.app.RendererRecoveryTest com.evbviewer.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$work/renderer"

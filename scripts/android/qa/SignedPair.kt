@@ -40,16 +40,10 @@ class SignedPair {
             verifyArchive(app.packageManager, apk, signed.apk, BuildConfig.SIGNING_CERT_SHA256)
         }
         assertEquals(DENIED, permissionFailure(app.packageManager))
-        val source = object : Artifacts {
-            override fun blob(asset: Asset, consume: (InputStream) -> Unit) = throw IOException("local zip only")
-            override fun zip(bundle: Bundle, consume: (InputStream) -> Unit) {
-                assets.open("$prefix.zip").use(consume)
-            }
-        }
+        // This fresh instrumentation process has not yet launched a WebView.
         val store = Ota.store(app)
-        assertNull(Ota.boot(app, 124))
-        Ota.markHealthy(app)
-        store.stage(signed, source) { _, _ -> }
+        assertEquals("apk", store.state().active)
+        assertEquals(signed.runtime.version, store.state().candidate)
         assertEquals("A", store.state().pending)
         val activity = instrumentation.startActivitySync(Intent(app, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -61,6 +55,14 @@ class SignedPair {
         assertEquals("A", store.state().lastGood)
         assertNull(store.state().pending)
         assertFalse(Ota.failed(app))
+        val marker = java.util.concurrent.ArrayBlockingQueue<String>(1)
+        instrumentation.runOnMainSync {
+            (activity as MainActivity).bridge.webView.evaluateJavascript(
+                "document.querySelector('meta[name=qa-ota]')?.content === '0.1.611' && !window.qaLive"
+            ) { marker.offer(it) }
+        }
+        assertEquals("true", marker.poll(5, java.util.concurrent.TimeUnit.SECONDS))
+        android.util.Log.i("EvbPair", "Fresh process: N+1 marker in healthy workspace; active and lastGood A")
         instrumentation.runOnMainSync { activity.finish() }
     }
 }
