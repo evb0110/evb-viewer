@@ -46,10 +46,9 @@ export async function runDocumentSmoke(page, serial) {
                     if (!handle) {
                         continue;
                     }
-                    const manifest = await (
-                        await handle.getFile()
-                    )
-                        .text()
+                    const manifest = await handle
+                        .getFile()
+                        .then((file) => file.text())
                         .then(JSON.parse)
                         .catch(() => null);
                     if (manifest?.name === fileName && manifest.current?.length === size) {
@@ -61,7 +60,11 @@ export async function runDocumentSmoke(page, serial) {
             { fileName: name, size: fixture.length },
             { timeout: 60_000, polling: 500 },
         );
-        await page.locator('[data-page-number="1"]').first().waitFor({ state: 'visible', timeout: 60_000 });
+        await page.waitForFunction((fileName) => document.title.includes(fileName), name, { timeout: 60_000 });
+        await page
+            .locator('.editor-pane.is-active .page_container[data-page="1"][data-page-visual="ready"]')
+            .first()
+            .waitFor({ state: 'visible', timeout: 60_000 });
         assert.deepEqual(adb(['exec-out', 'content', 'read', '--uri', uri]), fixture);
         console.log('Android VIEW opened the fixture, persisted the document manifest and left the source unchanged.');
     } finally {
