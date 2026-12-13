@@ -434,5 +434,10 @@ describe('paintPdfPageImage smoothing policy', () => {
         const rotated = createImagePaintContext([0, 0.8, 0.8, 0, 0, 0]);
         paintPdfPageImage(cast(rotated.ctx), scanImage(), fakeBitmap());
         expect(rotated.drawn).toEqual([{ imageSmoothingEnabled: false }]);
+
+        // Highly unequal upscaling axes must not cancel minScaleSq to 0.
+        const extreme = createImagePaintContext([1, 0, 0, -1, 0, 3]);
+        paintPdfPageImage(cast(extreme.ctx), scanImage({ width: 2, height: 2, matrix: [400_000_000, 0, 0, 3, 0, 0] }), fakeBitmap(2, 2));
+        expect(extreme.drawn).toEqual([{ imageSmoothingEnabled: false }]);
     });
 });

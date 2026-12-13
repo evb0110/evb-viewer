@@ -47,10 +47,16 @@ function downsample(original: TImage, matrix: DOMMatrix) {
 const DOWNSCALE_SMOOTH_THRESHOLD_SQ = (1 - 1e-4) ** 2;
 
 function shouldSmooth({ a, b, c, d }: DOMMatrix) {
-    // The minimum singular value includes rotation, shear and non-uniform scaling.
+    // Derive the squared minimum singular value via det(M)^2 / maxScaleSq
+    // to avoid catastrophic cancellation when axis scales differ sharply.
     const x = a * a + b * b;
     const y = c * c + d * d;
-    const minScaleSq = (x + y - Math.hypot(x - y, 2 * (a * c + b * d))) / 2;
+    const maxScaleSq = (x + y + Math.hypot(x - y, 2 * (a * c + b * d))) / 2;
+    if (maxScaleSq === 0) {
+        return true;
+    }
+    const det = a * d - b * c;
+    const minScaleSq = (det * det) / maxScaleSq;
     return minScaleSq < DOWNSCALE_SMOOTH_THRESHOLD_SQ;
 }
 
