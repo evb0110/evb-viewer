@@ -8,8 +8,9 @@ import type {
     TDocumentNavigationTarget,
 } from '@app/modules/document-viewer/public';
 import {
-    createTextLayerRangeForSearchMatch,
-    createTextLayerRangeForSearchOccurrence,
+    createTextLayerRangesForSearchMatch,
+    createTextLayerRangesForSearchOccurrence,
+    createTextLayerRangesForUniqueLiteralSearchTarget,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
 import { resolveBookmarkDestinationTarget } from '@app/utils/pdfOutlineHelpers';
 
@@ -18,13 +19,87 @@ export interface IResolvedPdfNavigationTarget {
     rect: IAnnotationMarkerRect | null;
 }
 
-function rangeMatchesSearchText(range: Range | null, text: string, matchCase: boolean) {
-    if (!range) {
-        return false;
+interface IClientRectBox {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+}
+
+function normalizeComparableSearchText(value: string, matchCase: boolean) {
+    const normalized = value.normalize('NFC').replace(/\p{White_Space}+/gu, ' ');
+    return matchCase ? normalized : normalized.toLocaleLowerCase();
+}
+
+function matchedTextMatchesSearchTarget(matchedText: string, targetText: string, matchCase: boolean) {
+    return normalizeComparableSearchText(matchedText, matchCase) === normalizeComparableSearchText(targetText, matchCase);
+}
+
+function toClientRectBox(rect: DOMRect): IClientRectBox {
+    const right = typeof rect.right === 'number' ? rect.right : rect.left + rect.width;
+    const bottom = typeof rect.bottom === 'number' ? rect.bottom : rect.top + rect.height;
+    return {
+        left: rect.left,
+        top: rect.top,
+        right,
+        bottom,
+        width: right - rect.left,
+        height: bottom - rect.top,
+    };
+}
+
+function unionClientRectBoxes(first: IClientRectBox, second: IClientRectBox): IClientRectBox {
+    const left = Math.min(first.left, second.left);
+    const top = Math.min(first.top, second.top);
+    const right = Math.max(first.right, second.right);
+    const bottom = Math.max(first.bottom, second.bottom);
+    return {
+        left,
+        top,
+        right,
+        bottom,
+        width: right - left,
+        height: bottom - top,
+    };
+}
+
+function collectRangesClientRectBox(ranges: readonly Range[], container: HTMLElement): IClientRectBox | null {
+    const rawBoxes: IClientRectBox[] = [];
+    for (const range of ranges) {
+        const clientRects = Array.from(range.getClientRects?.() ?? []);
+        if (clientRects.length > 0) {
+            for (const clientRect of clientRects) {
+                rawBoxes.push(toClientRectBox(clientRect));
+            }
+            continue;
+        }
+        const bounding = range.getBoundingClientRect?.();
+        if (bounding) {
+            rawBoxes.push(toClientRectBox(bounding));
+        }
     }
-    const rangeText = range.toString().normalize('NFC');
-    const targetText = text.normalize('NFC');
-    return matchCase ? rangeText === targetText : rangeText.toLocaleLowerCase() === targetText.toLocaleLowerCase();
+    const positiveArea = rawBoxes.filter((box) => box.width > 0 && box.height > 0);
+    const boxes = positiveArea.length > 0 ? positiveArea : rawBoxes.filter((box) => box.width > 0 || box.height > 0);
+    const first = boxes[0];
+    if (!first) {
+        return null;
+    }
+
+    // Frame the full multi-span match when it fits the viewport; when zoomed in
+    // tighter than a wrapped match's span across margins, center on its start.
+    let selected = first;
+    for (let index = 1; index < boxes.length; index += 1) {
+        const candidate = unionClientRectBoxes(selected, boxes[index]!);
+        const fitsWidth = container.clientWidth <= 0 || candidate.width <= container.clientWidth;
+        const fitsHeight = container.clientHeight <= 0 || candidate.height <= container.clientHeight;
+        if (!fitsWidth || !fitsHeight) {
+            break;
+        }
+        selected = candidate;
+    }
+    return selected;
 }
 
 function normalizedPointRect(top: number): IAnnotationMarkerRect {
@@ -132,39 +207,33 @@ export function resolveTextAnchorRect(
     }
     const spans = Array.from(textLayer.querySelectorAll<HTMLElement>('span'));
     if (target.searchRange) {
-        const exactRange = createTextLayerRangeForSearchMatch(textLayer, target.searchRange);
         const matchCase = target.searchOptions?.matchCase ?? false;
-        const pageLocalRange =
+        const pageLocalMatch =
             !target.searchOptions?.useRegex &&
             Number.isSafeInteger(target.pageMatchIndex) &&
             Number.isSafeInteger(target.expectedPageMatchCount)
-                ? createTextLayerRangeForSearchOccurrence(textLayer, target)
+                ? createTextLayerRangesForSearchOccurrence(textLayer, target)
                 : null;
-        const range =
-            pageLocalRange && rangeMatchesSearchText(pageLocalRange, target.text, matchCase)
-                ? pageLocalRange
-                : rangeMatchesSearchText(exactRange, target.text, matchCase)
-                  ? exactRange
+        const exactMatch = createTextLayerRangesForSearchMatch(textLayer, target.searchRange);
+        const match =
+            pageLocalMatch && matchedTextMatchesSearchTarget(pageLocalMatch.matchedText, target.text, matchCase)
+                ? pageLocalMatch
+                : exactMatch && matchedTextMatchesSearchTarget(exactMatch.matchedText, target.text, matchCase)
+                  ? exactMatch
                   : target.searchOptions?.useRegex
-                    ? null
-                    : createTextLayerRangeForSearchOccurrence(textLayer, {
+                    ? createTextLayerRangesForUniqueLiteralSearchTarget(textLayer, {
+                          text: target.text,
+                          prefix: target.prefix,
+                          suffix: target.suffix,
+                          matchCase,
+                      })
+                    : createTextLayerRangesForSearchOccurrence(textLayer, {
                           text: target.text,
                           pageMatchIndex: target.pageMatchIndex,
                           searchQuery: target.searchQuery,
                           searchOptions: target.searchOptions,
                       });
-        const rects = range ? Array.from(range.getClientRects()).filter((rect) => rect.width > 0 || rect.height > 0) : [];
-        const rect =
-            rects.length > 0
-                ? {
-                      left: Math.min(...rects.map((item) => item.left)),
-                      top: Math.min(...rects.map((item) => item.top)),
-                      right: Math.max(...rects.map((item) => item.right)),
-                      bottom: Math.max(...rects.map((item) => item.bottom)),
-                      width: Math.max(...rects.map((item) => item.right)) - Math.min(...rects.map((item) => item.left)),
-                      height: Math.max(...rects.map((item) => item.bottom)) - Math.min(...rects.map((item) => item.top)),
-                  }
-                : range?.getBoundingClientRect();
+        const rect = match ? collectRangesClientRectBox(match.ranges, container) : null;
         if (rect && (rect.width > 0 || rect.height > 0)) {
             const pageRect = page.getBoundingClientRect();
             if (pageRect.width > 0 && pageRect.height > 0) {
