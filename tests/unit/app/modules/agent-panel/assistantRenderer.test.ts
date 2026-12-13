@@ -935,4 +935,50 @@ describe('timeline viewport', () => {
             model: 'sonnet',
         });
     });
+
+    it('renders transport and HTTP retry progress on the active turn indicator', async () => {
+        const host = mount();
+        await settle();
+        listener({
+            type: 'turn',
+            sessionKey: 'codex:a',
+            turn: {
+                id: 'turn-retry',
+                phase: 'thinking',
+                startedAtMs: Date.now(),
+                usage: null,
+                retry: {
+                    attempt: 2,
+                    maxRetries: 10,
+                    delayMs: 4000,
+                    errorStatus: null,
+                    error: 'unknown',
+                },
+            },
+        });
+        await settle();
+        expect(host.querySelector('.timeline-working')?.textContent).toContain('assistant.retryingConnection{"attempt":2,"max":10}');
+
+        listener({
+            type: 'turn',
+            sessionKey: 'codex:a',
+            turn: {
+                id: 'turn-retry',
+                phase: 'thinking',
+                startedAtMs: Date.now(),
+                usage: null,
+                retry: {
+                    attempt: 3,
+                    maxRetries: 10,
+                    delayMs: 8000,
+                    errorStatus: 503,
+                    error: 'overloaded',
+                },
+            },
+        });
+        await settle();
+        expect(host.querySelector('.timeline-working')?.textContent).toContain(
+            'assistant.retryingStatus{"status":503,"attempt":3,"max":10}',
+        );
+    });
 });

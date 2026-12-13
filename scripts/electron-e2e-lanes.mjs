@@ -539,10 +539,32 @@ export function listNightlyElectronE2ELanes() {
     return listLaneDirectories(`${E2E_ROOT}/nightly`);
 }
 
+/**
+ * Resolve Homebrew packages required to run a full required Electron E2E lane on macOS.
+ * Derived from the same per-spec tool annotations used by Linux shard planning so
+ * macOS nightly lanes cannot drift from spec tool requirements.
+ *
+ * @param {string} lane
+ * @returns {string[]}
+ */
+export function resolveElectronE2EMacosBrewPackages(lane) {
+    const baseNames = listLaneSpecFiles(lane).map((file) => file.slice(file.lastIndexOf('/') + 1, -'.e2e.test.ts'.length));
+    const packages = ['poppler', 'qpdf'];
+    if (baseNames.some((name) => IMAGEMAGICK_SPECS.has(name))) {
+        packages.push('imagemagick');
+    }
+    if (baseNames.some((name) => FFMPEG_SPECS.has(name))) {
+        packages.push('ffmpeg');
+    }
+    return packages;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const [, , command, lane = '', shard = ''] = process.argv;
     if (command === '--lane-shard') {
         console.log(resolveElectronE2EShardArguments(lane, shard).join('\n'));
+    } else if (command === '--macos-brew-packages') {
+        console.log(resolveElectronE2EMacosBrewPackages(lane).join(' '));
     } else {
         // The nightly workflow still runs each required lane unsharded.
         console.log(`lanes=${JSON.stringify(listRequiredElectronE2ELanes().map((requiredLane) => requiredLane.name))}`);

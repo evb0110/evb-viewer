@@ -562,6 +562,15 @@ describe('OCR layer layout', () => {
         expect(readOcrLayerLayout([...page, note]).regions[0]?.columns[0]?.at(-1)).toBe('הערה');
     });
 
+    it('preserves short single-column lines in reading order instead of demoting them as asides', () => {
+        // Matches saved-rtl-ocr.pdf page 1: an 11-letter Arabic greeting above a 17-letter line.
+        const arabicPage: IPdfOcrLayerLine[] = [
+            { block: 0, text: 'السلام عليكم', left: 1707, right: 1432, baseline: 549, size: 96 },
+            { block: 1, text: 'اللغة العربية جميلة', left: 1707, right: 1313, baseline: 383, size: 108 },
+        ];
+        expect(readOcrLayerLayout(arabicPage).regions).toEqual([{ columns: [['السلام عليكم', 'اللغة العربية جميلة']], direction: 'rtl' }]);
+    });
+
     it('reads Georgian as left to right, beside Arabic too', () => {
         expect(strongTextDirection('მშვიდი არქივი')).toBe('ltr');
         expect(strongTextDirection('მშვიდი არქივი يسجل الأرشيف')).toBe('ltr');

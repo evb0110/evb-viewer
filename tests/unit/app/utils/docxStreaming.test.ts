@@ -449,6 +449,65 @@ describe('createDocxFromTextChunks', () => {
         expect(joinTextLines('First hy-\nphenated line\nwraps.\n\nSection II')).toBe('First hyphenated line wraps.\n\nSection II');
     });
 
+    it('keeps original line order and breaks when copying structurally edited OCR lines', () => {
+        const arabic = {
+            pageNumber: requirePageNumber(1),
+            source: 'evb-ocr' as const,
+            text: 'السلام عليكم\nاللغة العربية جميلة',
+            contentDigest: 'rtl-lines',
+            layout: {
+                regions: [{ direction: 'rtl' as const, columns: [['السلام عليكم', 'اللغة العربية جميلة']] }],
+            },
+        };
+        const { paragraphs } = createReviewLayout(arabic);
+        paragraphs[0]!.text = 'السلام عليكم اختبار';
+        expect(ocrCorrection(arabic, paragraphs)).toBeUndefined();
+        expect(reviewLines(arabic, paragraphs)).toBe('السلام عليكم اختبار\nاللغة العربية جميلة');
+
+        // Even when page.layout orders blocks differently from page.text, editing one paragraph
+        // patches only that span in page.text without swapping lines or inserting blank lines.
+        const reorderedLayout = {
+            ...arabic,
+            layout: {
+                regions: [{ direction: 'rtl' as const, columns: [['اللغة العربية جميلة', 'السلام عليكم']] }],
+            },
+        };
+        const reordered = createReviewLayout(reorderedLayout);
+        reordered.paragraphs[1]!.text = 'السلام عليكم اختبار';
+        expect(reviewLines(reorderedLayout, reordered.paragraphs)).toBe('السلام عليكم اختبار\nاللغة العربية جميلة');
+
+        // Inserting a word at a line-break boundary preserves the single line break.
+        const wrapped = {
+            pageNumber: requirePageNumber(1),
+            source: 'evb-ocr' as const,
+            text: 'A misred\nword\nNext line',
+            contentDigest: 'wrapped',
+            layout: {
+                regions: [{ direction: 'ltr' as const, columns: [['A misred word', 'Next line']] }],
+            },
+        };
+        const wrappedDraft = createReviewLayout(wrapped);
+        wrappedDraft.paragraphs[0]!.text = 'A misred extra word';
+        expect(reviewLines(wrapped, wrappedDraft.paragraphs)).toBe('A misred extra\nword\nNext line');
+
+        // Whitespace-only edits (indentation or removed line breaks) are preserved directly.
+        const indentedDraft = createReviewLayout({
+            ...wrapped,
+            text: 'A B',
+            layout: { regions: [{ direction: 'ltr' as const, columns: [['A B']] }] },
+        });
+        indentedDraft.paragraphs[0]!.text = ' A B';
+        expect(reviewLines({ ...wrapped, text: 'A B' }, indentedDraft.paragraphs)).toBe(' A B');
+
+        const joinedDraft = createReviewLayout({
+            ...wrapped,
+            text: 'A\nB',
+            layout: { regions: [{ direction: 'ltr' as const, columns: [['A\nB']] }] },
+        });
+        joinedDraft.paragraphs[0]!.text = 'A B';
+        expect(reviewLines({ ...wrapped, text: 'A\nB' }, joinedDraft.paragraphs)).toBe('A B');
+    });
+
     it('keeps Latin witness labels on the right of Syriac prose and English headings LTR', async () => {
         const body = ['L', 'P', 'V', 'NV'].map((label) => label + ' ܟܕ ܕܝܢ ܟܬܒܐ ܣܓܝ̈ܐܐ ܐܟܬܒ ܗܘܐ.');
         const xml = await collectDocumentXml([

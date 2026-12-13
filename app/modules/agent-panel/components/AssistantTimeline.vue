@@ -32,7 +32,7 @@
                         v-if="running && row.id === activeTurnFirstRowId"
                         class="timeline-working"
                         role="status"
-                        >{{ t('assistant.workingFor', { seconds: elapsed }) }}</p
+                        >{{ workingStatusText }}</p
                     >
                     <AssistantWorkGroup
                         v-if="row.kind === 'work'"
@@ -95,7 +95,7 @@
                     v-if="running && !activeTurnFirstRowId"
                     class="timeline-working"
                     role="status"
-                    >{{ t('assistant.workingFor', { seconds: elapsed }) }}</p
+                    >{{ workingStatusText }}</p
                 >
             </div>
             <div
@@ -148,6 +148,18 @@ const viewport = useTemplateRef<HTMLElement>('viewport');
 const content = useTemplateRef<HTMLElement>('content');
 const now = ref(Date.now());
 const elapsed = computed(() => Math.max(0, Math.floor((now.value - (turn?.startedAtMs ?? now.value)) / 1000)));
+const workingStatusText = computed(() => {
+    const base = t('assistant.workingFor', { seconds: elapsed.value });
+    const retry = turn?.retry;
+    if (!retry) {
+        return base;
+    }
+    const detail =
+        retry.errorStatus !== null
+            ? t('assistant.retryingStatus', { status: retry.errorStatus, attempt: retry.attempt, max: retry.maxRetries })
+            : t('assistant.retryingConnection', { attempt: retry.attempt, max: retry.maxRetries });
+    return `${base} · ${detail}`;
+});
 const { pause, resume } = useIntervalFn(
     () => {
         now.value = Date.now();

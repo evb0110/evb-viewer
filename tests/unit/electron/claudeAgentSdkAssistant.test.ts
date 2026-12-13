@@ -1361,4 +1361,128 @@ describe('claudeAgentSdkAssistant', () => {
             },
         );
     });
+
+    it('suppresses synthetic error assistant messages and surfaces api_retry progress', async () => {
+        const fakeQuery = new FakeClaudeQuery();
+        sdkMocks.query.mockReturnValue(fakeQuery);
+        const onAssistantMessage = vi.fn();
+        const onApiRetry = vi.fn();
+        const onError = vi.fn();
+        const session = new ClaudeAgentAssistantSession({
+            cwd: '/tmp',
+            model: 'haiku',
+            effort: 'low',
+            speedMode: 'standard',
+            mcpServerName: 'evb_viewer_embedded',
+            mcpServerUrl: 'http://127.0.0.1:4123/mcp',
+            mcpToken: 'tok',
+            executablePath: '/opt/claude/bin/claude',
+            env: {},
+            callbacks: {
+                onInitialized: vi.fn(),
+                onTurnStarted: vi.fn(),
+                onReasoningDelta: vi.fn(),
+                onToolActivity: vi.fn(),
+                onUsage: vi.fn(),
+                onApiRetry,
+                onAssistantMessage,
+                onTurnCompleted: vi.fn(),
+                onError,
+            },
+        });
+
+        await session.sendMessage('Add bookmarks', [], 'haiku');
+        fakeQuery.push({
+            type: 'system',
+            subtype: 'api_retry',
+            attempt: 2,
+            max_retries: 10,
+            retry_delay_ms: 4000,
+            error_status: null,
+            error: 'unknown',
+            uuid: 'retry-1',
+            session_id: 'sess-1',
+        });
+        fakeQuery.push({
+            type: 'assistant',
+            uuid: 'synthetic-err',
+            error: 'unknown',
+            message: {
+                content: [{ type: 'text', text: 'API Error: Connection refused (ECONNREFUSED)' }],
+            },
+        });
+        fakeQuery.push({
+            type: 'result',
+            subtype: 'success',
+            is_error: true,
+            result: 'API Error: Connection refused (ECONNREFUSED)',
+            errors: [],
+            usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        });
+        await settleAsyncTicks();
+
+        expect(onApiRetry).toHaveBeenCalledWith(expect.any(String), {
+            attempt: 2,
+            maxRetries: 10,
+            delayMs: 4000,
+            errorStatus: null,
+            error: 'unknown',
+        });
+        expect(onAssistantMessage).not.toHaveBeenCalled();
+        expect(onError).toHaveBeenCalledWith(expect.any(String), 'API Error: Connection refused (ECONNREFUSED)');
+    });
+
+    it('falls back to synthetic error assistant text when result has empty error payload', async () => {
+        const fakeQuery = new FakeClaudeQuery();
+        sdkMocks.query.mockReturnValue(fakeQuery);
+        const onAssistantMessage = vi.fn();
+        const onError = vi.fn();
+        const session = new ClaudeAgentAssistantSession({
+            cwd: '/tmp',
+            model: 'haiku',
+            effort: 'low',
+            speedMode: 'standard',
+            mcpServerName: 'evb_viewer_embedded',
+            mcpServerUrl: 'http://127.0.0.1:4123/mcp',
+            mcpToken: 'tok',
+            executablePath: '/opt/claude/bin/claude',
+            env: {},
+            callbacks: {
+                onInitialized: vi.fn(),
+                onTurnStarted: vi.fn(),
+                onReasoningDelta: vi.fn(),
+                onToolActivity: vi.fn(),
+                onUsage: vi.fn(),
+                onAssistantMessage,
+                onTurnCompleted: vi.fn(),
+                onError,
+            },
+        });
+
+        await session.sendMessage('Check', [], 'haiku');
+        fakeQuery.push({
+            type: 'assistant',
+            uuid: 'synthetic-err-2',
+            error: 'server_error',
+            message: {
+                content: [{ type: 'text', text: 'Upstream 502 error' }],
+            },
+        });
+        fakeQuery.push({
+            type: 'result',
+            subtype: 'error_during_execution',
+            is_error: true,
+            errors: [''],
+            api_error_status: 502,
+            usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        });
+        await settleAsyncTicks();
+
+        expect(onAssistantMessage).not.toHaveBeenCalled();
+        expect(onError).toHaveBeenCalledWith(expect.any(String), {
+            message: 'Upstream 502 error',
+            status: 502,
+            code: 'api_error_502',
+        });
+    });
 });
