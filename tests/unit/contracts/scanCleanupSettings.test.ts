@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
     createDefaultScanCleanupSettingsFile,
     decodeScanCleanupSettingsFile,
+    decodeScanCleanupSettingsFileWithDiagnostics,
     SCAN_CLEANUP_SETTINGS_SCHEMA_VERSION,
 } from '@contracts/scan-cleanup/scanCleanupSettings';
 
@@ -76,6 +77,31 @@ describe('scan-cleanup settings file decoder', () => {
                 outputMode: 'grayscale',
                 lastUsedAtMs: 30,
             },
+        });
+    });
+
+    it('drops retired global layoutMode without flagging repair and preserves per-document layoutMode', () => {
+        const hash = 'a'.repeat(64);
+        const base = createDefaultScanCleanupSettingsFile();
+        const decoded = decodeScanCleanupSettingsFileWithDiagnostics({
+            ...base,
+            settings: {
+                ...base.settings,
+                layoutMode: 'force-two-page',
+            },
+            documentOverrides: {
+                [hash]: {
+                    layoutMode: 'force-two-page',
+                    lastUsedAtMs: 10,
+                },
+            },
+        });
+
+        expect(decoded.repaired).toBe(false);
+        expect(decoded.settingsFile.settings).not.toHaveProperty('layoutMode');
+        expect(decoded.settingsFile.documentOverrides[hash]).toEqual({
+            layoutMode: 'force-two-page',
+            lastUsedAtMs: 10,
         });
     });
 });

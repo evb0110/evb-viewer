@@ -14,7 +14,10 @@ import {
     getScanCleanupPageOverride,
     setScanCleanupPageOverride,
 } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import { DEFAULT_SCAN_CLEANUP_DOCUMENT_OUTPUT_MODE } from '@app/utils/browserScanCleanupPreferences';
+import {
+    DEFAULT_SCAN_CLEANUP_DOCUMENT_LAYOUT_MODE,
+    DEFAULT_SCAN_CLEANUP_DOCUMENT_OUTPUT_MODE,
+} from '@app/utils/browserScanCleanupPreferences';
 import {
     cloneScanCleanupPreferenceValue,
     isScanCleanupSourceSha256,
@@ -112,7 +115,7 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
     let documentLoadGeneration = 0;
     const documentSettingsReady = ref(false);
     const documentSettingsLoadFailure = shallowRef<IFailurePresentation | null>(null);
-    const documentIntents = new Set<'overrides' | 'pageOverrideDefaults' | 'marginsMm' | 'outputMode'>();
+    const documentIntents = new Set<'overrides' | 'pageOverrideDefaults' | 'marginsMm' | 'layoutMode' | 'outputMode'>();
     let marginIntent: Partial<IScanCleanupMarginsMm> = {};
     let defaultsIntent: Partial<IScanCleanupPageOverride> = {};
     const overrideIntents = new Map<string, Partial<IScanCleanupPageOverride> | null>();
@@ -149,6 +152,7 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
             overrides: snapshot.overrides,
             pageOverrideDefaults: createScanCleanupPageOverride(snapshot.pageOverrideDefaults ?? {}),
             marginsMm: snapshot.marginsMm ?? preferences.marginsMm,
+            layoutMode: snapshot.layoutMode,
             outputMode: snapshot.outputMode === 'mixed' ? DEFAULT_SCAN_CLEANUP_DOCUMENT_OUTPUT_MODE : snapshot.outputMode,
         });
     }
@@ -167,7 +171,7 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
     // while document settings are still loading therefore reaches that owner.
     const values: IScanCleanupOptions = reactive({
         preserveOriginalQuality: toRef(preferences, 'preserveOriginalQuality'),
-        layoutMode: toRef(preferences, 'layoutMode'),
+        layoutMode: DEFAULT_SCAN_CLEANUP_DOCUMENT_LAYOUT_MODE,
         outputMode: DEFAULT_SCAN_CLEANUP_DOCUMENT_OUTPUT_MODE,
         binarization: toRef(preferences, 'binarization'),
         normalizeIllumination: toRef(preferences, 'normalizeIllumination'),
@@ -250,6 +254,7 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
                 overrides: Object.fromEntries(pageKeys.map((page) => [page, values.pageOverrides[page]])),
                 pageOverrideDefaults: values.pageOverrideDefaults,
                 marginsMm: values.marginsMm,
+                layoutMode: values.layoutMode,
                 outputMode: values.outputMode,
             });
         const before = read();
@@ -284,7 +289,7 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
             before.pageOverrideDefaults ?? createScanCleanupPageOverride(),
         );
         recordEditedFields(marginIntent, after.marginsMm, before.marginsMm);
-        for (const field of ['pageOverrideDefaults', 'marginsMm', 'outputMode'] as const) {
+        for (const field of ['pageOverrideDefaults', 'marginsMm', 'layoutMode', 'outputMode'] as const) {
             if (isEqual(after[field], before[field])) {
                 continue;
             }
@@ -387,6 +392,9 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
             ...(overridesReset ? {} : snapshot.pageOverrideDefaults),
             ...defaultsIntent,
         });
+        if (!documentIntents.has('layoutMode')) {
+            values.layoutMode = lastStored.layoutMode;
+        }
         // A stored `mixed` shows as the default; loading does not rewrite it.
         if (!documentIntents.has('outputMode')) {
             values.outputMode = lastStored.outputMode;
@@ -426,6 +434,9 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
         if (documentIntents.has('marginsMm')) {
             patch.marginsMm = values.marginsMm;
         }
+        if (documentIntents.has('layoutMode')) {
+            patch.layoutMode = values.layoutMode;
+        }
         if (documentIntents.has('outputMode')) {
             patch.outputMode = values.outputMode;
         }
@@ -462,6 +473,7 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
                     overrides: {},
                     pageOverrideDefaults: null,
                     marginsMm: null,
+                    layoutMode: DEFAULT_SCAN_CLEANUP_DOCUMENT_LAYOUT_MODE,
                     outputMode: DEFAULT_SCAN_CLEANUP_DOCUMENT_OUTPUT_MODE,
                 });
             }
@@ -538,7 +550,7 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
                 const pages = [...new Set([...Object.keys(previous.overrides), ...Object.keys(stored.overrides)])].filter((page) =>
                     takesStored(overrides[page], previous.overrides[page], stored.overrides[page]),
                 );
-                const fields = (['outputMode', 'marginsMm', 'pageOverrideDefaults'] as const).filter((field) =>
+                const fields = (['layoutMode', 'outputMode', 'marginsMm', 'pageOverrideDefaults'] as const).filter((field) =>
                     takesStored(values[field], previous[field], stored[field]),
                 );
                 if (pages.length === 0 && fields.length === 0) {
@@ -553,6 +565,9 @@ export const useScanCleanupDocumentSettings = (options: IUseScanCleanupDocumentS
                     }
                 }
                 values.pageOverrides = overrides;
+                if (fields.includes('layoutMode')) {
+                    values.layoutMode = stored.layoutMode;
+                }
                 if (fields.includes('outputMode')) {
                     values.outputMode = stored.outputMode;
                 }

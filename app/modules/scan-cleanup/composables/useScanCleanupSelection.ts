@@ -70,7 +70,7 @@ interface IScanCleanupDocumentReplacement {
 export type TScanCleanupSettingsTab = 'document' | 'pages';
 export type TScanCleanupOverrideControl = 'layout' | 'output-mode' | 'rotation' | 'margins' | 'placement';
 
-// Shared document-level preferences (`layoutMode`, `pageAlignment`) span open
+// Shared document-level preference (`pageAlignment`) spans open
 // workspaces, while undo ledgers belong to one document. Track the last command
 // that wrote each shared field so undo/redo never clobbers another document's edit.
 const sharedFieldOwner = new Map<string, symbol>();
@@ -128,7 +128,7 @@ export const useScanCleanupSelection = (options: IUseScanCleanupSelectionOptions
     // of `pages` it changed, so a later edit of another page stays.
     function recordOverrideEdit(pages: readonly number[], edit: () => void) {
         const fields = ['pageOverrideDefaults', 'pageAlignment', 'marginsMm', 'layoutMode'];
-        const sharedFields = new Set(['pageAlignment', 'layoutMode']);
+        const sharedFields = new Set(['pageAlignment']);
         const keys = [...fields, ...pages.map(String)];
         const target = (key: string) => (fields.includes(key) ? settings : settings.pageOverrides);
         const read = () => keys.map((key) => cloneScanCleanupPreferenceValue<unknown>(Reflect.get(target(key), key)));

@@ -123,9 +123,6 @@ const APP_PATTERNS = Object.freeze(['app/**']);
 // scripts/build-browser-extension.mjs, which selects the full gate set.
 const CHROME_EXTENSION_PATTERNS = Object.freeze(['packages/chrome-extension/**']);
 
-// Stage 1 standalone package; not yet imported by app/, electron/, or server/.
-const PDF_ENGINE_PATTERNS = Object.freeze(['packages/pdf-engine/**']);
-
 const PRODUCT_PATTERNS = Object.freeze([
     'packages/**',
     'server/**',
@@ -1162,8 +1159,8 @@ export function classifyChangedFiles(files, options = {}) {
         }
 
         // Checked before the generic `packages/**` product pattern so an
-        // extension-only or Stage-1 pdf-engine edit runs lint and unit tests alone.
-        if (matchesAny(file, CHROME_EXTENSION_PATTERNS) || matchesAny(file, PDF_ENGINE_PATTERNS)) {
+        // extension-only edit runs lint and unit tests alone.
+        if (matchesAny(file, CHROME_EXTENSION_PATTERNS)) {
             continue;
         }
 

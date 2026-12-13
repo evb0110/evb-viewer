@@ -200,7 +200,7 @@ describe('file-backed scan-cleanup settings store', () => {
         });
     });
 
-    it('resets only page overrides while preserving document margins and output mode', async () => {
+    it('resets only page overrides while preserving document margins, layout mode, and output mode', async () => {
         const filePath = await createStoreFile();
         const sourceSha256 = 'd'.repeat(64);
         const initial = createDefaultScanCleanupSettingsFile();
@@ -219,6 +219,7 @@ describe('file-backed scan-cleanup settings store', () => {
                 rightMm: 6,
                 bottomMm: 7,
             },
+            layoutMode: 'force-two-page',
             outputMode: 'color',
             lastUsedAtMs: 1,
         };
@@ -237,6 +238,7 @@ describe('file-backed scan-cleanup settings store', () => {
 
         expect(updated.documentOverrides[sourceSha256]).toEqual({
             marginsMm: initial.documentOverrides[sourceSha256]!.marginsMm,
+            layoutMode: 'force-two-page',
             outputMode: 'color',
             lastUsedAtMs: 2,
         });

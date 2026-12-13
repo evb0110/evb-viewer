@@ -31,4 +31,7 @@ unknown-git = "deny"
 # The decoder pin and its zune-core dependency come from one upstream.
 # Require a revision even for the explicitly listed Git source.
 required-git-spec = "rev"
-allow-git = ["https://github.com/etemesi254/zune-image"]
+allow-git = [
+    "https://github.com/etemesi254/zune-image",
+    "https://github.com/evb0110/evb-pdf-rs",
+]

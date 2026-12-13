@@ -192,6 +192,9 @@ importers:
       es-toolkit:
         specifier: ^1.52.0
         version: 1.52.0
+      evb-pdf-rs:
+        specifier: https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.0/evb-pdf-rs-0.1.0.tgz
+        version: https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.0/evb-pdf-rs-0.1.0.tgz(typescript@6.0.3)
       fast-png:
         specifier: ^8.0.0
         version: 8.0.0
@@ -511,12 +514,6 @@ importers:
       es-toolkit:
         specifier: ^1.52.0
         version: 1.52.0
-
-  packages/pdf-engine:
-    dependencies:
-      valibot:
-        specifier: 1.5.0
-        version: 1.5.0(typescript@7.0.2)
 
   packages/release-selection:
     dependencies:
@@ -5773,6 +5770,11 @@ packages:
   etag@1.8.1:
     resolution: {integrity: sha512-aIL5Fx7mawVa300al2BnEE4iNvo1qETxLrPI/o05L7z6go7fCw1J6EQmbK4FmJ2AS7kgVF/KEZWufBfdClMcPg==}
     engines: {node: '>= 0.6'}
+
+  evb-pdf-rs@https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.0/evb-pdf-rs-0.1.0.tgz:
+    resolution: {integrity: sha512-iR9aQpumboaJ1YckgvdfRd58uMTwAm3M/gSSpsd8bhsZ9eUYuDksYjcB56SSSKLqnApSNxrN+Dd7wARgWxGUYA==, tarball: https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.0/evb-pdf-rs-0.1.0.tgz}
+    version: 0.1.0
+    engines: {node: '>=22.0.0'}
 
   event-target-shim@5.0.1:
     resolution: {integrity: sha512-i/2XbnSz/uxRCU6+NdVJgKWDTM427+MqYbkQzD321DuCQJUqOuJKIA0IM2+W2xtYHdKOmZ4dR6fExsd4SXL+WQ==}
@@ -15580,6 +15582,12 @@ snapshots:
   esutils@2.0.3: {}
 
   etag@1.8.1: {}
+
+  evb-pdf-rs@https://github.com/evb0110/evb-pdf-rs/releases/download/v0.1.0/evb-pdf-rs-0.1.0.tgz(typescript@6.0.3):
+    dependencies:
+      valibot: 1.5.0(typescript@6.0.3)
+    transitivePeerDependencies:
+      - typescript
 
   event-target-shim@5.0.1: {}
 
