@@ -1,6 +1,8 @@
 import { inject, provide, toValue, watch, type InjectionKey, type MaybeRefOrGetter } from 'vue';
 import { defaultWindow, useEventListener } from '@vueuse/core';
 
+const ANDROID_BACK_EVENT_NAME = 'evb:back';
+
 export function createBackStack() {
     const entries = new Set<{ dismiss: () => void }>();
 
@@ -40,7 +42,7 @@ const backStackKey: InjectionKey<ReturnType<typeof createBackStack>> = Symbol('b
 export function provideBackStack(active: () => boolean) {
     const stack = createBackStack();
     provide(backStackKey, stack);
-    useEventListener(defaultWindow, 'evb:back', (event: Event) => {
+    useEventListener(defaultWindow, ANDROID_BACK_EVENT_NAME, (event: Event) => {
         if (active()) {
             stack.handleBack(event);
         }

@@ -1115,16 +1115,16 @@ jobs:
       contents: write
       id-token: write
     steps:
-      - name: Require selected Android package before any publication
-        if: ${{ needs.gate.outputs.android == 'true' && needs.package_android.result != 'success' }}
-        run: |
-          echo '::error::The selected Android package did not pass; nothing will be published.'
-          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.gate.outputs.target_sha }}
           fetch-depth: 1
           persist-credentials: false
+      - name: Require selected Android package before any publication
+        if: ${{ needs.gate.outputs.android == 'true' && needs.package_android.result != 'success' }}
+        run: |
+          echo '::error::The selected Android package did not pass; nothing will be published.'
+          exit 1
       - name: Detect finalize script capabilities
         id: finalize_caps
         shell: bash
