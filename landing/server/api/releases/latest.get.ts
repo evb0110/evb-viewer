@@ -1,3 +1,4 @@
+import { createApkChecksumLoader } from '../../utils/apkChecksums';
 import { isIsoTimestamp, type TIsoTimestamp } from '@contracts/timestamps';
 import {
     createReleaseCatalogLoader,
@@ -39,6 +40,7 @@ const MIRROR_PROBE_TIMEOUT_MS = 1_200;
 const MIRROR_PROBE_HIT_TTL_MS = 60 * 60_000;
 const MIRROR_PROBE_MISS_TTL_MS = 5 * 60_000;
 const MIRROR_PROBE_CACHE_LIMIT = 32;
+const getApkChecksums = createApkChecksumLoader();
 const mirrorProbeCache = new Map<
     string,
     {
@@ -165,6 +167,12 @@ function isPublishedGithubRelease(release: IGithubRelease): release is TPublishe
 }
 
 async function toInstallers(release: IGithubRelease, mirrorBaseUrl: string) {
+    const manifest = release.assets?.find((asset) => asset.name === 'SHA256SUMS');
+    const manifestUrl = manifest && parseHttpsUrl(manifest.browser_download_url);
+    const checksums =
+        manifestUrl && release.assets?.some((asset) => getAssetExtension(asset.name) === 'apk')
+            ? getApkChecksums(JSON.stringify([release.tag_name, manifestUrl, manifest.updated_at]), manifestUrl)
+            : null;
     const installers = await Promise.all(
         (release.assets ?? [])
             .filter(
@@ -173,7 +181,10 @@ async function toInstallers(release: IGithubRelease, mirrorBaseUrl: string) {
             )
             .map(async (asset) => {
                 const mirrorDownloadUrl = await resolveMirrorDownloadUrl(release.tag_name, asset.name, mirrorBaseUrl);
+                const extension = getAssetExtension(asset.name);
+                const sha256 = extension === 'apk' ? (await checksums)?.get(asset.name) : undefined;
                 const installer: IReleaseInstaller = {
+                    ...(sha256 ? { sha256 } : {}),
                     id: asset.id,
                     name: asset.name,
                     downloadUrl: asset.browser_download_url,
@@ -181,7 +192,7 @@ async function toInstallers(release: IGithubRelease, mirrorBaseUrl: string) {
                     size: asset.size,
                     updatedAt: asset.updated_at,
                     contentType: asset.content_type,
-                    extension: getAssetExtension(asset.name),
+                    extension,
                     platform: detectPlatform(asset.name),
                     arch: detectArchitecture(asset.name),
                 };
