@@ -9,6 +9,7 @@ import {
 } from '@app/utils/browserRuntimePersistence';
 import { safeDecodeURIComponent } from '@app/utils/browserSafe';
 import { safeGetLocalStorageItem, safeSetLocalStorageItem } from '@app/utils/localStorage';
+import { canOfferDesktopInstall } from '@app/utils/platform';
 import { trackWebEvent } from '@app/utils/trackWebEvent';
 
 const BROWSER_INSTALL_HINT_AUTO_DISMISS_MS = 60_000;
@@ -41,7 +42,7 @@ export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) =>
     );
     const didTrackInstallHintShown = useState('analytics:install-hint-shown', () => false);
     const browserInstallUrl = computed(() => {
-        if (!options.isBrowserRuntime.value) {
+        if (!options.isBrowserRuntime.value || !canOfferDesktopInstall()) {
             return undefined;
         }
 
@@ -116,6 +117,9 @@ export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) =>
     }
 
     onMounted(() => {
+        if (!browserInstallUrl.value) {
+            return;
+        }
         if (browserInstallHintDismissed.value) {
             // Keep localStorage mirrored alongside the SSR cookie.
             safeSetLocalStorageItem(BROWSER_INSTALL_HINT_STORAGE_KEY, 'true');
@@ -131,10 +135,6 @@ export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) =>
         }
 
         hasResolvedClientInstallHintState.value = true;
-        if (!options.isBrowserRuntime.value) {
-            return;
-        }
-
         recordInstallHintShownIfVisible();
         startBrowserInstallHintAutoDismiss();
     });
