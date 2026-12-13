@@ -89,6 +89,7 @@ for (const [source, allowed] of [
     ['packages/scan-cleanup', ['scan-cleanup', 'contracts']],
     ['packages/chrome-extension', ['chrome-extension', 'contracts']],
     ['packages/document-store', ['document-store']],
+    ['packages/pdf-engine', ['pdf-engine']],
     [
         'packages/node-runtime',
         [
@@ -324,6 +325,29 @@ boundaryRules.push(
         },
         // Every WASM host owner keeps its own local job telemetry.
         to: { path: '^packages/wasm-runtime/', pathNot: '^packages/wasm-runtime/wasmJobTelemetry\\.ts$' },
+    },
+);
+
+// Standalone `@evb/pdf-engine` must stay framework-agnostic with `valibot` as its only npm dependency,
+// and Node builtins confined to its explicit `./node` entrypoint.
+boundaryRules.push(
+    {
+        name: 'pdf-engine-core-no-node-builtins',
+        severity: 'error',
+        from: {
+            path: '^packages/pdf-engine/',
+            pathNot: '^packages/pdf-engine/node\\.ts$',
+        },
+        to: { dependencyTypes: ['core'] },
+    },
+    {
+        name: 'pdf-engine-only-valibot-npm',
+        severity: 'error',
+        from: { path: '^packages/pdf-engine/' },
+        to: {
+            path: '(^|/)node_modules/',
+            pathNot: '(^|/)node_modules/valibot(/|$)',
+        },
     },
 );
 

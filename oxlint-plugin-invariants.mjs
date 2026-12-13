@@ -253,6 +253,7 @@ export const RAW_WASM_INSTANTIATION_OWNERS = new Set([
     'packages/node-runtime/pdfImageCombineHostBindings.ts',
     'packages/node-runtime/verifiedWasmLoader.ts',
     'packages/node-runtime/pdfPageOpsWasmRunner.ts',
+    'packages/pdf-engine/wasmTool.ts',
     'packages/wasm-runtime/nativeWasmTool.ts',
     'scripts/benchmark-wasm-engines.mjs',
     'scripts/qualifyPdfPageOpsRaster.ts',

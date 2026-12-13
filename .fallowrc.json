@@ -27,6 +27,7 @@
     "electron/features/ocr/main/ocrEngineWorker.ts",
     "electron/features/ocr/pipeline/runProductionOcrQualityCase.ts",
     "packages/**/index.ts",
+    "packages/pdf-engine/node.ts",
     // The Chrome extension's service worker and open page load as their own scripts.
     "packages/chrome-extension/src/serviceWorker.ts",
     "packages/chrome-extension/src/openPage.ts",
