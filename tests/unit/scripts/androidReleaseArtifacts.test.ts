@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { probeStagedAndroidRoute } from '../../../scripts/release/verifyReleaseMirror.mjs';
 import {
     androidAssetNames,
     assertAndroidReleaseAssets,
@@ -69,6 +70,28 @@ describe.skipIf(process.platform === 'win32')('Android release assets', () => {
             });
             expect(await assertAndroidReleaseAssets({ ...settings, commitSha: 'f'.repeat(40) })).toEqual(all);
             await expect(assertAndroidReleaseAssets({ ...settings, commitSha: 'd'.repeat(40) })).rejects.toThrow('expected commit');
+            const entry = all.files.find((file) => file.path === 'index.html')!;
+            const blob = await readVerifiedAndroidBlob(join(blobDirectory, `${entry.sha256}.gz`), entry);
+            const requests: string[] = [];
+            const gateway: typeof fetch = async (url, init) => {
+                expect(String(url).endsWith(`/evb-viewer/android-web/blobs/sha256/${entry.sha256.slice(0, 2)}/${entry.sha256}.gz`)).toBe(
+                    true,
+                );
+                expect(new Headers(init?.headers).get('Accept-Encoding')).toBe('identity');
+                requests.push(init?.method ?? 'GET');
+                return init?.method === 'HEAD'
+                    ? new Response(null, { headers: { 'content-length': String(entry.gzSize) } })
+                    : new Response(new Uint8Array(blob));
+            };
+            await probeStagedAndroidRoute(settings, gateway);
+            expect(requests).toEqual(['HEAD', 'GET']);
+            await expect(probeStagedAndroidRoute(settings, async () => new Response(null, { status: 404 }))).rejects.toThrow('HTTP 404');
+            await expect(
+                probeStagedAndroidRoute(settings, async (url, init) =>
+                    init?.method === 'HEAD' ? gateway(url, init) : new Response('wrong bytes'),
+                ),
+            ).rejects.toThrow('compressed size mismatch');
+            await expect(probeStagedAndroidRoute({ ...settings, tag: 'v0.0.0-drill.99' }, gateway)).rejects.toThrow('numeric');
             const provenancePath = join(artifactDirectory, names.provenance);
             const provenanceBytes = await readFile(provenancePath, 'utf8');
             const provenance = JSON.parse(provenanceBytes);

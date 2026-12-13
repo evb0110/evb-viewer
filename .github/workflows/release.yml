@@ -1502,6 +1502,20 @@ jobs:
           fi
           rc="$(cat "$stage_dir/exit-code")"
           exit "$rc"
+      - name: Probe staged Android CAS over public HTTP
+        if: ${{ needs.package.result == 'success' && needs.gate.outputs.android == 'true' && needs.gate.outputs.drill != 'true' }}
+        env:
+          TAG: ${{ needs.gate.outputs.tag }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { probeStagedAndroidRoute } from './scripts/release/verifyReleaseMirror.mjs';
+          await probeStagedAndroidRoute({
+            artifactDirectory: 'artifacts',
+            tag: process.env.TAG,
+            trustedKeys: process.env.EVB_ANDROID_TRUSTED_OTA_KEYS,
+            certificate: process.env.EVB_ANDROID_SIGNING_CERT_SHA256,
+          });
+          NODE
       - name: Promote real release draft
         id: promote
         if: ${{ needs.package.result == 'success' && needs.gate.outputs.drill != 'true' }}

@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 
 import { GetObjectCommand, HeadObjectCommand } from './s3-sigv4-client.mjs';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createMirrorClient } from './publish-release-mirror.mjs';
-import { androidAssetNames, verifySignedAndroidManifest } from './androidReleaseArtifacts.mjs';
+import { RELEASE_TAG_PATTERN } from './releaseTag.mjs';
+import { androidAssetNames, verifyAndroidBlobBytes, verifySignedAndroidManifest } from './androidReleaseArtifacts.mjs';
 import {
     DEFAULT_UPDATES_MIRROR_METADATA_URL,
     DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL,
@@ -113,6 +115,36 @@ async function readPublic(transport, url, init) {
     return response;
 }
 
+/** @param {string} releaseBase @param {string} sha256 */
+function androidBlobUrl(releaseBase, sha256) {
+    return `${releaseBase.replace(/\/releases$/u, '/android-web/blobs/sha256')}/${sha256.slice(0, 2)}/${sha256}.gz`;
+}
+
+// Staging verifies all S3 bytes, but that does not exercise the public HTTP gateway.
+// Probe one real signed entry before publication, without consulting or changing stable.
+/** @param {{artifactDirectory: string, tag: string, trustedKeys: string, certificate: string}} options @param {typeof fetch} [fetchFn] */
+export async function probeStagedAndroidRoute(options, fetchFn = fetch) {
+    if (!RELEASE_TAG_PATTERN.test(options.tag)) {
+        throw new Error('A public Android route probe requires a numeric release tag');
+    }
+    const names = androidAssetNames(options.tag);
+    const manifest = verifySignedAndroidManifest(
+        await readFile(path.join(options.artifactDirectory, names.manifest)),
+        await readFile(path.join(options.artifactDirectory, names.signature), 'utf8'),
+        options,
+    );
+    const entry = manifest.files.find((/** @type {{path: string}} */ file) => file.path === manifest.entry);
+    const url = androidBlobUrl(DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL, entry.sha256);
+    const transport = { fetchFn, delayFn: wait };
+    const headers = { 'Accept-Encoding': 'identity' };
+    const head = await readPublic(transport, url, { method: 'HEAD', headers });
+    if (Number(head.headers.get('content-length')) !== entry.gzSize) {
+        throw new Error('Staged Android OTA blob length differs from its signed manifest');
+    }
+    const response = await readPublic(transport, url, { headers });
+    verifyAndroidBlobBytes(Buffer.from(await response.arrayBuffer()), entry);
+}
+
 /** @param {{tag: string, drillRunId?: string, env?: NodeJS.ProcessEnv, fetchFn?: typeof fetch, delayFn?: TDelay, createMirrorClientFn?: typeof createMirrorClient}} options */
 async function verifyMirrorObjects({
     tag,
@@ -171,13 +203,12 @@ async function verifyMirrorObjects({
                 trustedKeys: env.EVB_ANDROID_TRUSTED_OTA_KEYS ?? '',
                 certificate: env.EVB_ANDROID_SIGNING_CERT_SHA256 ?? '',
             });
-            const blobs = releaseBase.replace(/\/releases$/u, '/android-web/blobs/sha256');
             /** @type {Array<{sha256: string, gzSize: number}>} */
             const unique = [
                 ...new Map(ota.files.map((/** @type {{sha256: string, gzSize: number}} */ file) => [file.sha256, file])).values(),
             ];
             await runOrderedWithConcurrency(unique, ASSET_VERIFY_CONCURRENCY, async ({ sha256, gzSize }) => {
-                const response = await readPublic(transport, `${blobs}/${sha256.slice(0, 2)}/${sha256}.gz`, { method: 'HEAD' });
+                const response = await readPublic(transport, androidBlobUrl(releaseBase, sha256), { method: 'HEAD' });
                 if (Number(response.headers.get('content-length')) !== gzSize) {
                     throw new Error(`Public Android OTA blob length differs from its signed manifest: ${sha256}`);
                 }

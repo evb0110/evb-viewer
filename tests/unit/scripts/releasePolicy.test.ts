@@ -794,6 +794,7 @@ describe('release policy', () => {
         const uploadAssetsIdx = finalizeSteps.findIndex((step) => step.name === 'Upload immutable assets to draft release');
         const attestIdx = finalizeSteps.findIndex((step) => step.name === 'Attest final release assets');
         const mirrorWaitIdx = finalizeSteps.findIndex((step) => step.name === 'Wait for mirror staging');
+        const androidProbeIdx = finalizeSteps.findIndex((step) => step.name === 'Probe staged Android CAS over public HTTP');
         const promoteIdx = finalizeSteps.findIndex((step) => step.name === 'Promote real release draft');
         const activateIdx = finalizeSteps.findIndex((step) => step.name === 'Activate mirror transaction');
         expect(verdictStartIdx).toBeGreaterThan(-1);
@@ -806,7 +807,10 @@ describe('release policy', () => {
         expect(uploadAssetsIdx).toBeGreaterThan(mirrorStartIdx);
         expect(attestIdx).toBeGreaterThan(uploadAssetsIdx);
         expect(mirrorWaitIdx).toBeGreaterThan(attestIdx);
-        expect(promoteIdx).toBeGreaterThan(mirrorWaitIdx);
+        expect(androidProbeIdx).toBeGreaterThan(mirrorWaitIdx);
+        expect(finalizeSteps[androidProbeIdx]?.if).toContain("needs.gate.outputs.android == 'true'");
+        expect(finalizeSteps[androidProbeIdx]?.if).toContain("needs.gate.outputs.drill != 'true'");
+        expect(promoteIdx).toBeGreaterThan(androidProbeIdx);
         expect(activateIdx).toBeGreaterThan(promoteIdx);
         expect(finalizeSteps[verdictStartIdx]?.if).toBe(
             "${{ needs.package.result == 'success' || needs.gate.outputs.public_release == 'true' }}",
