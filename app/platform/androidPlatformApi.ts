@@ -1,5 +1,7 @@
 import { installAndroidDocuments } from '@app/platform/android/androidExternalDocuments';
 import { androidUpdatesCapability, onShutdownSaveFlushRequest } from '@app/platform/android/androidUpdatesCapability';
+import { bootProbePdf } from '@app/platform/android/bootProbePdf';
+import { parseQpdfPageCount } from '@pdf-core/qpdfCommands';
 import { evbShell } from '@app/platform/android/bridge';
 import { browserPlatformApi } from '@app/platform/browserPlatformApi';
 import { sanitizeAllowedExternalUrl } from '@contracts/externalUrl';
@@ -34,8 +36,12 @@ export function initializeAndroidPlatform() {
 }
 
 export async function markBundleHealthy() {
-    const { loadPdfPageOpsWasm, discardPdfPageOpsWasm } = await import('@app/platform/browser/pdfPageEngine');
-    const tool = await loadPdfPageOpsWasm();
-    discardPdfPageOpsWasm(tool);
+    // A main-thread WASM load does not exercise WebView worker routing.
+    // Include queue time in the deadline and leave room for the native boot watchdog.
+    const { runBrowserQpdfCommand } = await import('@app/platform/browser-api/browserQpdfEngineClient');
+    const result = await runBrowserQpdfCommand('page-count', bootProbePdf(), { timeoutMs: 15_000 });
+    if (result.exitCode !== 0 || parseQpdfPageCount(result.stdout) !== 1) {
+        throw new Error('The qpdf worker failed the Android bundle health check');
+    }
     await evbShell.markBundleHealthy();
 }
