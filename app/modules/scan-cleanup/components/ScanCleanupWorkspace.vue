@@ -445,6 +445,7 @@ const {
     pageSource = null,
     pageSourcePending = false,
     pdfPageBorrow = null,
+    ownerId = null,
     sessionState = null,
     active = undefined,
     toolbarActive = true,
@@ -460,6 +461,8 @@ const {
     pageSource?: IDocumentPageSource | null;
     pageSourcePending?: boolean;
     pdfPageBorrow?: IScanCleanupPdfPageBorrow | null;
+    /** Stable per-tab owner id when view session state starts fresh. */
+    ownerId?: string | null;
     sessionState?: IScanCleanupTabSessionState | null;
     /** Whether this workspace is visible on screen (even when another split pane has focus). */
     active?: boolean | undefined;
@@ -493,7 +496,7 @@ const workspaceSession = useScanCleanupWorkspaceSession({
     documentRevision: () => documentRevision,
     pageMapping: () => sessionState?.pageMapping,
     sourceSha256: () => sourceSha256,
-    ownerId: () => sessionState?.ownerId,
+    ownerId: () => sessionState?.ownerId ?? ownerId ?? undefined,
     currentPage: () => currentPage,
     totalPages: () => totalPages,
     initialPreviewPage: () => sessionState?.previewPage,

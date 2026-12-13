@@ -43,6 +43,7 @@ import {
     discardScanCleanupDetectionStateForAliases,
     isScanCleanupLifecycleIdentityPromotion,
     promoteScanCleanupDetectionState,
+    retireScanCleanupDetectionCacheForStartedJob,
     retireSupersededScanCleanupDetectionState,
     type IScanCleanupDetectionSessionCacheEntry as IDetectionSessionCacheEntry,
 } from '@app/modules/scan-cleanup/runtime/scanCleanupDetectionSessionCache';
@@ -915,6 +916,32 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         }
     }
 
+    function applyResolvedDetectionState(
+        state: TScanCleanupDetectionJobState,
+        documentPageCount: number,
+        completedPageNumbers: readonly number[],
+    ) {
+        // The state payload carries the latest bounded window of results.
+        // Large renderer projections omit completedPageNumbers, but every
+        // result is still a settled page.
+        recordResults(state.results, completedPageNumbers, documentPageCount);
+        if (state.reviewEvidence !== undefined && detectionDocumentSignature === documentSignature.value) {
+            adoptReviewEvidence(state.reviewEvidence);
+        }
+        jobState.value = state;
+        if (state.detectionResultStoreId !== undefined) {
+            detectionResultStoreId.value = state.detectionResultStoreId;
+        } else if (state.status === 'completed') {
+            detectionResultStoreId.value = null;
+        }
+        placementAnchorSummary.value = state.placementAnchorSummary ?? null;
+        placementAnchorCalibrationError.value = '';
+        if (state.status === 'completed') {
+            error.value = '';
+            errorCode.value = null;
+        }
+    }
+
     function applyState(state: TScanCleanupDetectionJobState | IScanCleanupJobClosure) {
         if (isScanCleanupJobClosure(state)) {
             abandonUnobservedDetection(state.jobId);
@@ -966,19 +993,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             detectionDocumentPageCount.value = documentPageCount;
         }
         detectionResultCount.value = Math.max(detectionResultCount.value, reportedResultCount);
-        // The state payload carries the latest bounded window of results.
-        // Large renderer projections omit completedPageNumbers, but every
-        // result is still a settled page.
-        recordResults(state.results, state.progress.completedPageNumbers ?? [], documentPageCount);
-        if (state.reviewEvidence !== undefined && detectionDocumentSignature === documentSignature.value) {
-            adoptReviewEvidence(state.reviewEvidence);
-        }
-        jobState.value = state;
-        if (state.detectionResultStoreId !== undefined) {
-            detectionResultStoreId.value = state.detectionResultStoreId;
-        }
-        placementAnchorSummary.value = state.placementAnchorSummary ?? null;
-        placementAnchorCalibrationError.value = '';
+        applyResolvedDetectionState(state, documentPageCount, state.progress.completedPageNumbers ?? []);
         const completedWithCurrentEvidence = state.status === 'completed' && evidenceIsCurrent(documentPageCount);
         if (state.status === 'failed') {
             // A scratch refusal is the one detection failure the user can act
@@ -989,20 +1004,13 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
                     ? formatScanCleanupScratchMessage(i18n, state.scratchShortfall)
                     : formatScanCleanupErrorByCode(i18n, state.errorCode, state.error);
             errorCode.value = state.errorCode;
-        } else if (state.status === 'completed') {
-            error.value = '';
-            errorCode.value = null;
         } else if (state.status === 'canceled') {
             error.value = '';
             errorCode.value = null;
         }
         const key = options.lifecycleDocumentKey.value;
-        if (
-            !lifecycle.isDisposed() &&
-            key &&
-            completedWithCurrentEvidence &&
-            documentPageCount <= DETECTION_RESULT_ARRAY_COMPATIBILITY_LIMIT
-        ) {
+        const canCacheCompleted = documentPageCount <= DETECTION_RESULT_ARRAY_COMPATIBILITY_LIMIT || Boolean(state.detectionResultStoreId);
+        if (!lifecycle.isDisposed() && key && completedWithCurrentEvidence && canCacheCompleted) {
             detectionSessionCache.set(key, {
                 ownerId: options.ownerId,
                 documentSignature: detectionDocumentSignature,
@@ -1038,6 +1046,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             detectionPageOverrideSignatureToken === pageOverrideSignatureToken.value &&
             withoutMargins(detectionDocumentSignature) === withoutMargins(documentSignature.value);
         captureDetectionSignatures();
+        const requestLifecycleKey = options.lifecycleDocumentKey.value;
         const requestSourcePath = options.sourcePath.value;
         const requestDocumentRevision = options.documentRevision.value;
         const generation = ++requestGeneration;
@@ -1071,6 +1080,21 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             if (!lifecycle.isDisposed()) {
                 starting.value = false;
             }
+        }
+        if (result.started) {
+            // Starting a replacement job retires any prior result store held for
+            // this owner in the main process, and the live session has already
+            // dropped its previous evidence. Drop retired cache entries here so
+            // canceling or remounting cannot restore a dead store or stale state.
+            retireScanCleanupDetectionCacheForStartedJob({
+                ownerId: options.ownerId,
+                lifecycleKeys: [
+                    requestLifecycleKey,
+                    ...(options.sourcePath.value === requestSourcePath && options.documentRevision.value === requestDocumentRevision
+                        ? [options.lifecycleDocumentKey.value]
+                        : []),
+                ],
+            });
         }
         if (isStale()) {
             if (result.started) {
@@ -1401,16 +1425,30 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         // Vue publishes path, key and hash separately: a key that still names
         // the previous source must not restore its evidence for this path.
         if (
+            documentPageCount <= 0 ||
             entry.sourcePath !== options.sourcePath.value ||
-            (!authoritativeIdentity && entry.ownerId !== options.ownerId) ||
             entry.totalPages !== documentPageCount ||
-            documentPageCount > DETECTION_RESULT_ARRAY_COMPATIBILITY_LIMIT ||
             entry.documentSignature !== documentSignature.value ||
-            entry.signatureToken !== pageOverrideSignatureToken.value
+            entry.signatureToken !== pageOverrideSignatureToken.value ||
+            entry.state.status !== 'completed'
         ) {
             return false;
         }
-        return entry.state.status === 'completed' && entry.state.results.length === documentPageCount;
+        if (entry.state.detectionResultStoreId) {
+            // Main leases a detection result store only to the ownerId that
+            // produced it, so cross-owner restores cannot reuse it even on a
+            // matching source SHA-256.
+            return (
+                entry.ownerId === options.ownerId &&
+                entry.state.progress.totalUnits === documentPageCount &&
+                entry.state.resultCount === documentPageCount
+            );
+        }
+        return (
+            (authoritativeIdentity || entry.ownerId === options.ownerId) &&
+            documentPageCount <= DETECTION_RESULT_ARRAY_COMPATIBILITY_LIMIT &&
+            entry.state.results.length === documentPageCount
+        );
     }
 
     function restoreSession(key: string | null) {
@@ -1422,13 +1460,11 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         if (!cached || !cacheIsFresh(cached, key)) {
             return false;
         }
-        jobState.value = cached.state;
-        placementAnchorSummary.value = cached.state.placementAnchorSummary ?? null;
-        placementAnchorCalibrationError.value = '';
         detectionResultCount.value = cached.state.resultCount ?? cached.state.results.length;
         detectionDocumentPageCount.value = cached.totalPages;
         records.value = new Map();
-        recordResults(cached.state.results, [], cached.totalPages);
+        reviewIndex.value = EMPTY_REVIEW_INDEX;
+        applyResolvedDetectionState(cached.state, cached.totalPages, []);
         return true;
     }
 

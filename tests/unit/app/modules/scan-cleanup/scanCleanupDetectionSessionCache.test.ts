@@ -6,12 +6,13 @@ import {
     discardScanCleanupDetectionStateForAliases,
     isScanCleanupLifecycleIdentityPromotion,
     promoteScanCleanupDetectionState,
+    retireScanCleanupDetectionCacheForStartedJob,
     retireSupersededScanCleanupDetectionState,
     scanCleanupAutoDetectionCanceledDocuments,
     scanCleanupDetectionSessionCache,
 } from '@app/modules/scan-cleanup/runtime/scanCleanupDetectionSessionCache';
 
-function entry(ownerId = 'owner') {
+function entry(ownerId = 'owner', detectionResultStoreId?: string) {
     return {
         ownerId,
         state: {
@@ -24,6 +25,7 @@ function entry(ownerId = 'owner') {
                 percent: 100,
                 completedPageNumbers: [1],
             },
+            ...(detectionResultStoreId === undefined ? {} : { detectionResultStoreId }),
             results: [],
             updatedAtMs: requireEpochMs(0),
         },
@@ -141,5 +143,22 @@ describe('scan cleanup detection session cache', () => {
 
         expect(scanCleanupDetectionSessionCache.size).toBe(0);
         expect(scanCleanupAutoDetectionCanceledDocuments.size).toBe(0);
+    });
+
+    it('retires owner store-backed entries and current small entries when a job starts', () => {
+        scanCleanupDetectionSessionCache.set('/docs/large-a.pdf\u0000rev-1', entry('owner-a', 'store-a'));
+        scanCleanupDetectionSessionCache.set('/docs/large-b.pdf\u0000rev-1', entry('owner-b', 'store-b'));
+        scanCleanupDetectionSessionCache.set('/docs/small-a.pdf\u0000rev-1', entry('owner-a'));
+        scanCleanupDetectionSessionCache.set('/docs/small-other.pdf\u0000rev-1', entry('owner-a'));
+
+        retireScanCleanupDetectionCacheForStartedJob({
+            ownerId: 'owner-a',
+            lifecycleKeys: ['/docs/small-a.pdf\u0000rev-1', '/docs/large-b.pdf\u0000rev-1'],
+        });
+
+        expect(scanCleanupDetectionSessionCache.has('/docs/large-a.pdf\u0000rev-1')).toBe(false);
+        expect(scanCleanupDetectionSessionCache.has('/docs/small-a.pdf\u0000rev-1')).toBe(false);
+        expect(scanCleanupDetectionSessionCache.has('/docs/large-b.pdf\u0000rev-1')).toBe(true);
+        expect(scanCleanupDetectionSessionCache.has('/docs/small-other.pdf\u0000rev-1')).toBe(true);
     });
 });

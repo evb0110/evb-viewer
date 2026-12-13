@@ -14,6 +14,7 @@
             :source-sha256="scanCleanupSourceSha256"
             :current-page="view.currentPage.value"
             :total-pages="totalPages"
+            :owner-id="documentView.tabId"
             :session-state="scanCleanup.scanCleanupSessionState.value"
             :active="isShown"
             :toolbar-active="isActive"
