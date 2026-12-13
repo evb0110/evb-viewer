@@ -4,7 +4,13 @@ import { getIcons } from '@iconify/utils';
 import { DEFAULT_LOCALE } from './packages/i18n-core/localeCodes';
 import { LOCALE_DEFINITIONS } from './packages/i18n-core/localeDefinitions';
 import { BROWSER_WASM_IMMUTABLE_CACHE } from './scripts/stage-browser-wasm.mjs';
-import { isVercelBuildOutput, nuxtOutputDirectory, readBuildEnvironment, resolveBuildGitSha } from './scripts/lib/build-environment.mjs';
+import {
+    isVercelBuildOutput,
+    nuxtOutputDirectory,
+    readBuildEnvironment,
+    resolveBuildChunkHashSalt,
+    resolveBuildGitSha,
+} from './scripts/lib/build-environment.mjs';
 import { USAGE_ANALYTICS_DEFAULT_ENDPOINT, USAGE_ANALYTICS_WEBSITE_IDS } from './packages/usage-analytics/defaults';
 import { parseUsageAnalyticsOrigin } from './packages/usage-analytics/usageAnalytics';
 
@@ -101,6 +107,11 @@ const packageJson = requireFromConfig('./package.json') as { version?: unknown }
 // untagged main commit, so scripts/deployVercelPrivate.mjs names it instead, and
 // a hosted build without that name would report a stale version.
 const appVersion = buildEnv.EVB_APP_VERSION?.trim() || String(packageJson.version);
+const buildGitSha = resolveBuildGitSha(buildEnv);
+const buildChunkHashSalt = resolveBuildChunkHashSalt({
+    appVersion,
+    buildGitSha,
+});
 if (isVercelBuildOutput(buildEnv) && !buildEnv.EVB_APP_VERSION?.trim()) {
     throw new Error('Hosted viewer builds need EVB_APP_VERSION; deploy with `pnpm run deploy:web`, which names it from the release tag.');
 }
@@ -673,6 +684,16 @@ export default defineNuxtConfig({
         ...(isolatedNuxtViteCacheDir ? { cacheDir: isolatedNuxtViteCacheDir } : {}),
         plugins: [
             {
+                // Vite's preload-helper substitutes __VITE_PRELOAD__ dependency
+                // maps during generateBundle after Rolldown finalizes chunk
+                // hashes. Salting chunk hashes by release version and commit
+                // SHA isolates immutable _nuxt/* cohorts so unchanged chunks
+                // with updated preload maps never collide across releases.
+                name: 'evb:release-chunk-hash',
+                apply: 'build',
+                augmentChunkHash: () => buildChunkHashSalt,
+            },
+            {
                 // In development Vite serves /_nuxt/, worker scripts included,
                 // before Nitro's route rules apply, and an isolated page starts
                 // only workers whose script carries COEP. Set ahead of Vite's own
@@ -700,7 +721,7 @@ export default defineNuxtConfig({
             },
         ],
         // Scan Cleanup provenance names the source revision, as desktop does.
-        define: { __EVB_BUILD_GIT_SHA__: JSON.stringify(resolveBuildGitSha(buildEnv)) },
+        define: { __EVB_BUILD_GIT_SHA__: JSON.stringify(buildGitSha) },
         $client: {
             build: {
                 rollupOptions: {
@@ -716,12 +737,13 @@ export default defineNuxtConfig({
         },
         worker: {
             format: 'es',
-            // Salt worker chunk hashes once after enabling COOP/COEP headers so
-            // returning browsers never reuse immutable-cached pre-COEP worker scripts.
+            // Salt worker chunk hashes for COOP/COEP isolation and per-release
+            // cohort separation so returning browsers and immutable mirrors
+            // never reuse a prior build's worker chunk under the same URL.
             plugins: () => [
                 {
                     name: 'evb:worker-coep-hash-salt',
-                    augmentChunkHash: () => 'evb-coep-worker-v1',
+                    augmentChunkHash: () => `evb-coep-worker-v1:${buildChunkHashSalt}`,
                 },
             ],
             rolldownOptions: {
