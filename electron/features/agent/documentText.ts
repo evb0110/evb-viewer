@@ -288,6 +288,7 @@ function buildPageTextResponse(page: IPageText, maxCharsPerPage: number) {
         page: page.pageNumber,
         hasText: normalizedText.length > 0,
         ...(page.textUnavailable ? { textUnavailable: true } : {}),
+        ...(page.incompleteText ? { incompleteText: true } : {}),
         textLength: normalizedText.length,
         truncated,
         source: 'direct-pdf' as const,

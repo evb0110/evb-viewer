@@ -170,7 +170,7 @@ async function readTextPages(
         let textLength = 0;
         const pages: IDocumentTextCatalogPage[] = [];
 
-        const recordCatalogPage = async (pageNumber: number, text: string, layout?: IDocumentTextPageLayout) => {
+        const recordCatalogPage = async (pageNumber: number, text: string, layout?: IDocumentTextPageLayout, incompleteText?: true) => {
             if (!text.trim()) {
                 return;
             }
@@ -185,6 +185,7 @@ async function readTextPages(
                 pageNumber: requirePageNumber(pageNumber),
                 text,
                 source: 'pdf-native',
+                ...(incompleteText ? { incompleteText: true } : {}),
                 ...(layout === undefined ? {} : { layout }),
                 contentDigest: await digest([String(pageNumber), text]),
             });
@@ -225,6 +226,7 @@ async function readTextPages(
                 const page = await getPdfPageWithAbort(activePdf, pageNumber, pageSignal);
                 let pageText: string;
                 let pageLayout: IDocumentTextPageLayout | undefined;
+                let pageIncompleteText: true | undefined;
                 try {
                     const streamTextContent = page.streamTextContent;
                     const getStructTree = page.getStructTree;
@@ -270,10 +272,11 @@ async function readTextPages(
                     }
                     pageText = result.text;
                     pageLayout = result.layout;
+                    pageIncompleteText = result.incompleteText;
                 } finally {
                     page.cleanup();
                 }
-                await recordCatalogPage(pageNumber, pageText, pageLayout);
+                await recordCatalogPage(pageNumber, pageText, pageLayout, pageIncompleteText);
                 readSignal.throwIfAborted();
             }
         }

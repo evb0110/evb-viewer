@@ -1037,6 +1037,7 @@ describe('browser document text catalog requests', () => {
                 applyActualText: true,
                 includeAnnotationText: true,
                 disableNormalization: true,
+                omitUnmappedText: true,
             },
         ]);
     });

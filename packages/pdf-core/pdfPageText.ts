@@ -138,8 +138,8 @@ export interface IPdfPageTextOptions {
     includeAnnotationText?: boolean | undefined;
 }
 
-// Selection, saved highlights and search all use the same positioned runs.
-// Only these consumers can work with a partial Unicode mapping.
+// Selection, saved highlights, search, and catalog preserve mapped spans on
+// mixed-font pages; only OCR probing requires every glyph to map to Unicode.
 export const PDF_SELECTABLE_TEXT_OPTIONS = {
     includeMarkedContent: true,
     disableNormalization: true,
@@ -796,6 +796,7 @@ async function readWholePageText(
               })
             : null;
     const markedStack: Array<string | null> = [];
+    let hasUnmappedText = false;
     let accumulatedBytes = 0;
     let primaryItemCount = 0;
 
@@ -804,7 +805,10 @@ async function readWholePageText(
         yieldControl,
         onChunk(chunk) {
             if (chunk.hasUnmappedText) {
-                return { cancelReason: UNMAPPED_TEXT.message, result: UNMAPPED_TEXT };
+                if (purpose === 'ocr-probe') {
+                    return { cancelReason: UNMAPPED_TEXT.message, result: UNMAPPED_TEXT };
+                }
+                hasUnmappedText = true;
             }
             if (chunk.hasUnsupportedActualText === true) {
                 const message = 'Page contains /ActualText that cannot be associated with a source text span';
@@ -869,6 +873,9 @@ async function readWholePageText(
         }
     }
     const finalText = finalizer.finish();
+    if (hasUnmappedText && !finalText.trim()) {
+        return UNMAPPED_TEXT;
+    }
     if (maxOutputBytes !== undefined && measureUtf8Bytes(finalText) > maxOutputBytes) {
         return {
             status: 'unavailable',
@@ -879,6 +886,7 @@ async function readWholePageText(
     return {
         status: 'available',
         text: finalText,
+        ...(hasUnmappedText ? { incompleteText: true as const } : {}),
     };
 }
 
@@ -1165,6 +1173,7 @@ export async function readPdfPageText(page: IPdfPageTextSource, options: IReadPd
             applyActualText: true,
             includeAnnotationText: true,
             disableNormalization: true,
+            ...(options.purpose === 'catalog' ? { omitUnmappedText: true } : {}),
         };
 
         return await readWholePageText(page, textContentOptions, {

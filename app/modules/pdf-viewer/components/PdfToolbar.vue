@@ -300,8 +300,9 @@
                 <div class="toolbar-action toolbar-action--export-docx">
                     <ToolbarButton
                         v-if="isCommandInline('export-docx')"
-                        :icon="isExportingDocx ? 'ph:stop' : getReaderCommandToolbarIcon('export-docx')"
-                        :tooltip="isExportingDocx ? t('toolbar.cancelDocxExport') : t('toolbar.exportDocx')"
+                        :icon="getReaderCommandToolbarIcon('export-docx')"
+                        :loading="isExportingDocx"
+                        :tooltip="t('toolbar.exportDocx')"
                         :shortcut="shortcutLabels.exportDocx"
                         :disabled="isExportDocxCommandDisabled"
                         @click="handleToolbarCommand('export-docx')"
@@ -472,7 +473,7 @@ const isUndoCommandDisabled = computed(() => isPdfMutationDisabled.value || !can
 const isRedoCommandDisabled = computed(() => isPdfMutationDisabled.value || !canRedo);
 const isNavigateBackCommandDisabled = computed(() => !hasInteractiveDocument.value || !canNavigateBack);
 const isNavigateForwardCommandDisabled = computed(() => !hasInteractiveDocument.value || !canNavigateForward);
-const isExportDocxCommandDisabled = computed(() => !isExportingDocx && (isDocumentWorkDisabled.value || !canExportDocx));
+const isExportDocxCommandDisabled = computed(() => isExportingDocx || isDocumentWorkDisabled.value || !canExportDocx);
 const isPrintCommandDisabled = computed(() =>
     isReaderPrintCommandDisabled({
         hasInteractiveDocument: hasInteractiveDocument.value && !mutationLocked,

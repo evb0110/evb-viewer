@@ -27,12 +27,11 @@ export const useDocxExport = () => {
         selectedLanguages?: string[];
         textOptions?: ITextExportOptions;
     }) {
-        if (isExportingDocx.value) {
+        if (activeAbortController !== null) {
             return false;
         }
 
         const selectedLanguages = params.selectedLanguages ?? [];
-        isExportingDocx.value = true;
         docxExportError.value = null;
         const abortController = new AbortController();
         activeAbortController = abortController;
@@ -44,6 +43,11 @@ export const useDocxExport = () => {
                 documentRevisionToken: params.documentRevisionToken,
                 pdfDocument: params.pdfDocument,
                 signal: abortController.signal,
+                onExportStarted: () => {
+                    if (activeAbortController === abortController) {
+                        isExportingDocx.value = true;
+                    }
+                },
                 hasRtl,
                 ...(params.textOptions ? { textOptions: params.textOptions } : {}),
                 buildDocxChunks: createDocxFromTextChunks,

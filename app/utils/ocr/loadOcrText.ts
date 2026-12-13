@@ -192,7 +192,7 @@ export async function prepareDocumentTextCatalogTextPages(
                 const window = await loadDocumentTextCatalogWindow(capability, workingCopyPath, token, first, last, pageCount, signal);
                 for (const page of window.pages) {
                     throwIfAborted(signal);
-                    if (page.textUnavailable) {
+                    if (page.textUnavailable || page.incompleteText) {
                         onTextUnavailable?.(page.pageNumber);
                     }
                     const output = options.reviewPage?.(page) ?? page;

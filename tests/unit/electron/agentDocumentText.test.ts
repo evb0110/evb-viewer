@@ -183,17 +183,19 @@ describe('agent documentText', () => {
         expect(result.recommendations).toEqual([]);
     });
 
-    it('distinguishes an unreadable page from a blank page while retaining available text', async () => {
+    it('distinguishes unreadable and incomplete pages from blank pages while retaining available text', async () => {
         mocks.readPdfPageTexts.mockResolvedValueOnce([
             { pageNumber: 1, text: 'Search me' },
             { pageNumber: 2, text: '', textUnavailable: true },
             { pageNumber: 3, text: '' },
+            { pageNumber: 4, text: 'Mixed math text', incompleteText: true },
         ]);
-        const result = await readAgentDocumentPages(fakeWindow, { tab: createPdfTab({ totalPages: 3 }), options: { pages: [1, 2, 3] } });
+        const result = await readAgentDocumentPages(fakeWindow, { tab: createPdfTab({ totalPages: 4 }), options: { pages: [1, 2, 3, 4] } });
         expect(result.pages).toMatchObject([
             { page: 1, hasText: true, text: 'Search me' },
             { page: 2, hasText: false, textUnavailable: true },
             { page: 3, hasText: false },
+            { page: 4, hasText: true, text: 'Mixed math text', incompleteText: true },
         ]);
         expect(result.pages[2]).not.toHaveProperty('textUnavailable');
         expect(result.textStatus).toMatchObject({ status: 'partial', missingTextPages: [2, 3] });

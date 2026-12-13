@@ -118,6 +118,7 @@ export async function exportTextAsDocx(params: {
     textOptions?: ITextExportOptions;
     buildDocxChunks: TDocxChunkBuilder;
     signal?: AbortSignal;
+    onExportStarted?: () => void;
     t: TTranslateFn;
     toast: ReturnType<typeof useToast>;
     setError: (message: string) => void;
@@ -140,6 +141,7 @@ export async function exportTextAsDocx(params: {
 
         try {
             throwIfAborted(params.signal);
+            params.onExportStarted?.();
             // Keep a short sample even when streaming a very large document.
             const unavailable: number[] = [];
             const noteUnavailable = (pageNumber: number) => {
@@ -187,7 +189,7 @@ export async function exportTextAsDocx(params: {
                     return false;
                 }
                 for (const page of catalogPages ?? []) {
-                    if (page.textUnavailable) {
+                    if (page.textUnavailable || page.incompleteText) {
                         noteUnavailable(page.pageNumber);
                     }
                 }

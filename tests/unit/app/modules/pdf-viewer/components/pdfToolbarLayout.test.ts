@@ -135,3 +135,11 @@ it('bounds the compact app menu panel independently of the current submenu conte
     expect(source).toMatch(/@media \(width <= 640px\) \{\s*(?::global\()?\.app-menu\.toolbar-menu-panel\)? \{\s*inline-size: min\([^;]+;/u);
     expect(source).toMatch(/(?::global\()?\.app-menu \.app-menu-label\)? \{\s*@include app\.truncate-single-line;/u);
 });
+
+it('shows a loading spinner instead of swapping the DOCX export toolbar button to a stop icon', () => {
+    const toolbar = readFileSync('app/modules/pdf-viewer/components/PdfToolbar.vue', 'utf8');
+    const block = toolbar.match(/class="toolbar-action toolbar-action--export-docx"[\s\S]*?<\/div>/u)?.[0] ?? '';
+    expect(block).toContain(':icon="getReaderCommandToolbarIcon(\'export-docx\')"');
+    expect(block).toContain(':loading="isExportingDocx"');
+    expect(block).not.toContain('ph:stop');
+});

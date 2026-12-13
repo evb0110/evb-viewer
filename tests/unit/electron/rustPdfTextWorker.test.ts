@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { buildPdfWithUnsupportedText, EXPECTED_PARTIAL_PDF_TEXT, EXPECTED_VISIBLE_PDF_TEXT } from '@tests/helpers/pdfWithUnsupportedText';
+import { buildPdfWithUnsupportedText, EXPECTED_VISIBLE_PDF_TEXT } from '@tests/helpers/pdfWithUnsupportedText';
 import { PDFDocument, StandardFonts, degrees } from 'pdf-lib';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
@@ -446,9 +446,8 @@ describe('Rust EPPO op54 desktop search worker integration', () => {
                 },
             );
             expect(progressMessages.map((m) => m.pageNumber)).toEqual([1, 2, 3, 4, 5]);
-            const expected = purpose === 'visible-search' ? EXPECTED_VISIBLE_PDF_TEXT : EXPECTED_PARTIAL_PDF_TEXT;
-            expect(batch.pages).toEqual(expected);
-            expect(await extractPdfDocumentText(pdfPath, {}, { purpose, maxBatchBytes: 20 })).toEqual(expected);
+            expect(batch.pages).toEqual(EXPECTED_VISIBLE_PDF_TEXT);
+            expect(await extractPdfDocumentText(pdfPath, {}, { purpose, maxBatchBytes: 20 })).toEqual(EXPECTED_VISIBLE_PDF_TEXT);
         }
     });
 

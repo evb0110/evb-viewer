@@ -50,15 +50,10 @@ export async function buildPdfWithUnsupportedText() {
     return pdf.save();
 }
 
-export const EXPECTED_PARTIAL_PDF_TEXT = [
+export const EXPECTED_VISIBLE_PDF_TEXT = [
     { pageNumber: 1, text: 'First readable page' },
     { pageNumber: 2, text: '', textUnavailable: true },
     { pageNumber: 3, text: 'Third readable page' },
     { pageNumber: 4, text: '' },
-    { pageNumber: 5, text: '', textUnavailable: true },
-];
-
-export const EXPECTED_VISIBLE_PDF_TEXT = [
-    ...EXPECTED_PARTIAL_PDF_TEXT.slice(0, 4),
     { pageNumber: 5, text: 'Fifth readable page', incompleteText: true },
 ];
