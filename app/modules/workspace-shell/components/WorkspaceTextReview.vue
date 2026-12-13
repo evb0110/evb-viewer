@@ -1,8 +1,11 @@
 <template>
     <section
+        ref="reviewSection"
         class="review flex min-h-0 min-w-0 flex-col"
         :aria-label="t('textReview.title')"
         data-testid="text-review"
+        @pointerdown="handlePanelPointerDown"
+        @keydown="handlePanelKeydown"
     >
         <header class="review-header flex flex-col gap-2 border-b border-default p-2">
             <div class="flex flex-wrap items-center gap-1">
@@ -51,7 +54,7 @@
                     @click="view.showTextReview.value = false"
                 />
             </div>
-            <template v-if="draft && active && page">
+            <template v-if="draft && draft.paragraphs.length && page">
                 <div class="flex flex-wrap items-center gap-2">
                     <div class="flex min-w-0 flex-wrap items-center gap-1">
                         <USelect
@@ -59,8 +62,9 @@
                             size="xs"
                             :aria-label="t('textReview.direction')"
                             :items="directions"
-                            :model-value="active.direction"
-                            @update:model-value="draft.edit(active, active.text, $event)"
+                            :model-value="active?.direction ?? 'auto'"
+                            :disabled="!active"
+                            @update:model-value="active && draft.edit(active, active.text, $event)"
                         />
                         <UButton
                             size="xs"
@@ -87,8 +91,8 @@
                             variant="ghost"
                             color="neutral"
                             :label="t('textReview.reset')"
-                            :disabled="active.text === active.source && active.direction === 'auto'"
-                            @click="draft.edit(active, active.source, 'auto')"
+                            :disabled="!active || (active.text === active.source && active.direction === 'auto')"
+                            @click="active && draft.edit(active, active.source, 'auto')"
                         />
                     </div>
                     <div class="ml-auto flex flex-wrap items-center gap-2">
@@ -129,7 +133,7 @@
                 >
             </template>
         </header>
-        <template v-if="draft && active && page">
+        <template v-if="draft && draft.paragraphs.length && page">
             <div
                 :key="page.contentDigest"
                 class="review-scroll min-h-0 grow overflow-auto"
@@ -188,6 +192,7 @@
     </section>
 </template>
 <script setup lang="ts">
+import { useEventListener } from '@vueuse/core';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { captureFailureForPresentation } from '@app/utils/failureReporter';
 import { getVisiblePageLabel } from '@app/modules/document-viewer/public';
@@ -227,13 +232,52 @@ const pageCaption = computed(() => {
     const physical = t('common.pdfPage', { page: currentPage.value });
     return label && label !== String(currentPage.value) ? [label, physical].join(' · ') : physical;
 });
-const selected = ref(0);
+const reviewSection = useTemplateRef<HTMLElement>('reviewSection');
+const selected = ref<number | null>(null);
 const loading = ref(false);
 const failed = ref(false);
 const applying = ref(false);
 const locked = computed(() => isMutationLocked.value || applying.value || editState.value.isAnySaving || editState.value.isHistoryBusy);
 const draft = computed(() => (page.value ? textReview.draft(page.value) : null));
-const active = computed(() => draft.value?.paragraphs[selected.value]);
+const active = computed(() => (selected.value === null ? undefined : draft.value?.paragraphs[selected.value]));
+const INTERACTIVE_CONTROL_SELECTOR =
+    'textarea, button, a, input, select, [role="button"], [role="combobox"], [role="menuitem"], [role="option"]';
+function clearSelection() {
+    selected.value = null;
+    if (document.activeElement instanceof HTMLTextAreaElement && reviewSection.value?.contains(document.activeElement)) {
+        document.activeElement.blur();
+    }
+}
+function handlePanelPointerDown(event: PointerEvent) {
+    if (selected.value === null) {
+        return;
+    }
+    if (event.target instanceof Element && event.target.closest(INTERACTIVE_CONTROL_SELECTOR)) {
+        return;
+    }
+    clearSelection();
+}
+function handlePanelKeydown(event: KeyboardEvent) {
+    if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        selected.value === null
+    ) {
+        return;
+    }
+    if (event.target instanceof Element && event.target.closest('[aria-expanded="true"]')) {
+        return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    clearSelection();
+}
+useEventListener(() => viewerHost, 'pointerdown', clearSelection, { capture: true, passive: true });
 function editParagraph(paragraph: IReviewParagraph, event: Event) {
     if (event.currentTarget instanceof HTMLTextAreaElement) {
         draft.value?.edit(paragraph, event.currentTarget.value);
@@ -247,8 +291,9 @@ const correction = computed(() =>
 const directions = computed<Array<{ value: TReviewDirection; label: string }>>(() => [
     {
         value: 'auto',
-        label:
-            t('textReview.auto') + ' · ' + (active.value ? paragraphDirection({ ...active.value, direction: 'auto' }).toUpperCase() : ''),
+        label: active.value
+            ? t('textReview.auto') + ' · ' + paragraphDirection({ ...active.value, direction: 'auto' }).toUpperCase()
+            : t('textReview.auto'),
     },
     { value: 'ltr', label: 'LTR' },
     { value: 'rtl', label: 'RTL' },
@@ -257,7 +302,7 @@ watch(
     [file.workingCopyPath, file.documentRevisionToken, currentPage, totalPages],
     async ([path, revision, number, count], _, cleanup) => {
         page.value = null;
-        selected.value = 0;
+        selected.value = null;
         failed.value = false;
         loading.value = false;
         if (!path || !revision || number < 1 || number > count) {
@@ -303,13 +348,13 @@ useReviewHighlight(
 );
 
 const copyItems = computed(() => [
-    { label: t('textReview.copyParagraph'), onSelect: () => copy('paragraph') },
+    { label: t('textReview.copyParagraph'), disabled: !active.value, onSelect: () => copy('paragraph') },
     { label: t('textReview.lines'), onSelect: () => copy('lines') },
     { label: t('textReview.paragraphs'), onSelect: () => copy('paragraphs') },
     { label: t('textReview.formatted'), onSelect: () => copy('formatted') },
 ]);
 async function copy(mode: 'paragraph' | 'lines' | 'paragraphs' | 'formatted') {
-    if (!page.value || !draft.value) {
+    if (!page.value || !draft.value || (mode === 'paragraph' && !active.value)) {
         return;
     }
     const paragraphs = mode === 'paragraph' && active.value ? [active.value] : draft.value.paragraphs;

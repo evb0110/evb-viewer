@@ -6,15 +6,19 @@ export function useReviewHighlight(
     host: () => HTMLElement | null,
     page: Readonly<Ref<number>>,
     paragraphs: () => IReviewParagraph[] | undefined,
-    selected: Ref<number>,
+    selected: Readonly<Ref<number | null>>,
 ) {
     watch(
         [host, page, paragraphs, selected],
         ([root, number, items, index], _, cleanup) => {
-            const source = items?.[index]?.source;
-            if (!root || !source || typeof Highlight === 'undefined') {
+            if (!root || index === null) {
                 return;
             }
+            const source = items?.[index]?.source;
+            if (!source || typeof Highlight === 'undefined') {
+                return;
+            }
+            const preceding = items?.slice(0, index) ?? [];
             const name = 'review-paragraph';
             const highlight = CSS.highlights.get(name) ?? new Highlight();
             let range: Range | undefined;
@@ -42,7 +46,7 @@ export function useReviewHighlight(
                     }
                 }
                 let from = 0;
-                for (const previous of items?.slice(0, index) ?? []) {
+                for (const previous of preceding) {
                     const segment = clean(previous.source);
                     const position = text.indexOf(segment, from);
                     if (position >= 0) {
