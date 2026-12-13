@@ -130,15 +130,52 @@ describe('browser document lifecycle UI', () => {
             await openView();
             await menuItem.click();
             const text = review.getByRole('textbox').first();
+            const direction = review.getByRole('combobox', { name: 'Paragraph direction' });
             await text.waitFor();
+            const reviewHighlightCount = () =>
+                page.evaluate(() => (typeof CSS !== 'undefined' ? (CSS.highlights?.get('review-paragraph')?.size ?? 0) : 0));
             expect(await text.inputValue()).toContain('C12 selectable PDF text');
             expect(await sidebar.getAttribute('aria-pressed')).toBe('false');
             expect(await toggle.getAttribute('aria-pressed')).toBe('true');
+            expect(await reviewHighlightCount()).toBe(0);
+            expect(await direction.isDisabled()).toBe(true);
+
+            // Focusing a paragraph highlights it in the PDF; non-interactive panel clicks,
+            // PDF clicks, and Escape each clear the selection and highlight.
+            await text.click();
+            await expect.poll(reviewHighlightCount).toBe(1);
+            expect(await direction.isDisabled()).toBe(false);
+
+            // Interacting with header controls keeps the paragraph selected.
+            await direction.click();
+            await page.getByRole('option', { name: 'RTL', exact: true }).click();
+            expect(await text.getAttribute('dir')).toBe('rtl');
+            expect(await reviewHighlightCount()).toBe(1);
+
+            // Clicking non-interactive header space clears selection and PDF highlight.
+            await review.locator('header strong').click();
+            await expect.poll(reviewHighlightCount).toBe(0);
+            expect(await direction.isDisabled()).toBe(true);
+
+            // Clicking in the PDF viewer clears selection and PDF highlight.
+            await text.click();
+            await expect.poll(reviewHighlightCount).toBe(1);
+            await page.locator('.workspace-viewer-host').click({ position: { x: 24, y: 24 } });
+            await expect.poll(reviewHighlightCount).toBe(0);
+
+            // Pressing Escape inside the paragraph blurs it and clears the PDF highlight.
+            await text.click();
+            await expect.poll(reviewHighlightCount).toBe(1);
+            await page.keyboard.press('Escape');
+            await expect.poll(reviewHighlightCount).toBe(0);
+            expect(await text.evaluate((element) => document.activeElement === element)).toBe(false);
+
             await text.fill('Edited paragraph');
             await toggle.click();
             await review.waitFor({ state: 'hidden' });
             await toggle.click();
             expect(await text.inputValue()).toBe('Edited paragraph');
+            expect(await reviewHighlightCount()).toBe(0);
             await openView();
             expect(await menuItem.getAttribute('aria-checked')).toBe('true');
             await menuItem.click();
