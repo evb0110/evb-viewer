@@ -860,6 +860,37 @@ describe('OCR engine pool initKey affinity', () => {
             pool.terminate();
         }
     });
+
+    it('keeps a warm idle worker for one script when spawning a second lane for a different script fits inside the pool cap', async () => {
+        const pool = createOcrEnginePool({
+            size: () => 2,
+            tessdataDir: '/unused/models',
+            startLane: startFakeLane,
+            broker: new JobBroker(POOL_CAPACITY),
+        });
+        try {
+            const [english] = enginePasses('eng');
+            const [french] = enginePasses('fra');
+            const [german] = enginePasses('deu');
+
+            // Sequential passes on two scripts: worker 1 stays warm on `eng`, worker 2 opens for `fra`.
+            await pool.run({ image: new Uint8Array([0]), passes: [english!] }, new AbortController().signal);
+            await pool.run({ image: new Uint8Array([0]), passes: [french!] }, new AbortController().signal);
+            expect(boundary.workers).toHaveLength(2);
+
+            // Returning to `eng` and `fra` reuses each script's own warm worker without re-instantiating.
+            await pool.run({ image: new Uint8Array([0]), passes: [english!] }, new AbortController().signal);
+            await pool.run({ image: new Uint8Array([0]), passes: [french!] }, new AbortController().signal);
+            expect(boundary.workers[0]!.initKeys).toEqual([english!.initKey, english!.initKey]);
+            expect(boundary.workers[1]!.initKeys).toEqual([french!.initKey, french!.initKey]);
+
+            // Once the pool is at capacity (2/2), a third script reuses an idle worker rather than exceeding `size`.
+            await pool.run({ image: new Uint8Array([0]), passes: [german!] }, new AbortController().signal);
+            expect(boundary.workers).toHaveLength(2);
+        } finally {
+            pool.terminate();
+        }
+    });
 });
 
 describe('createTesseractEngine WASM memory introspection', () => {
