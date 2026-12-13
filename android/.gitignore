@@ -7,3 +7,4 @@ local.properties
 *.keystore
 app/src/main/assets/public/
 app/src/main/assets/evb-web-manifest.json
+.kotlin/

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createMirrorClient } from './publish-release-mirror.mjs';
+import { androidAssetNames, verifySignedAndroidManifest } from './androidReleaseArtifacts.mjs';
 import {
     DEFAULT_UPDATES_MIRROR_METADATA_URL,
     DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL,
@@ -156,6 +157,32 @@ async function verifyMirrorObjects({
                 throw new Error(`Mirror release asset ${asset.name} returned HTTP ${assetResponse.status}`);
             }
         });
+        const androidNames = androidAssetNames(tag);
+        if (manifest.assets.some((/** @type {{name: string}} */ asset) => asset.name === androidNames.apk)) {
+            const base = `${releaseBase}/${encodeURIComponent(tag)}`;
+            const [raw, signature] = await Promise.all([
+                readPublic(transport, `${base}/${androidNames.manifest}`).then(async (response) =>
+                    Buffer.from(await response.arrayBuffer()),
+                ),
+                readPublic(transport, `${base}/${androidNames.signature}`).then((response) => response.text()),
+            ]);
+            const ota = verifySignedAndroidManifest(raw, signature, {
+                tag,
+                trustedKeys: env.EVB_ANDROID_TRUSTED_OTA_KEYS ?? '',
+                certificate: env.EVB_ANDROID_SIGNING_CERT_SHA256 ?? '',
+            });
+            const blobs = releaseBase.replace(/\/releases$/u, '/android-web/blobs/sha256');
+            /** @type {Array<{sha256: string, gzSize: number}>} */
+            const unique = [
+                ...new Map(ota.files.map((/** @type {{sha256: string, gzSize: number}} */ file) => [file.sha256, file])).values(),
+            ];
+            await runOrderedWithConcurrency(unique, ASSET_VERIFY_CONCURRENCY, async ({ sha256, gzSize }) => {
+                const response = await readPublic(transport, `${blobs}/${sha256.slice(0, 2)}/${sha256}.gz`, { method: 'HEAD' });
+                if (Number(response.headers.get('content-length')) !== gzSize) {
+                    throw new Error(`Public Android OTA blob length differs from its signed manifest: ${sha256}`);
+                }
+            });
+        }
     } catch (error) {
         if (!drillRunId) {
             throw error;
@@ -206,6 +233,34 @@ async function verifyMirrorObjects({
                 }),
             );
         });
+        const androidNames = androidAssetNames(tag);
+        if (manifest.assets.some((/** @type {{name: string}} */ asset) => asset.name === androidNames.apk)) {
+            const signed = await client.send(new GetObjectCommand({ Bucket: bucket, Key: `${releaseKey}/${androidNames.manifest}` }));
+            const sig = await client.send(new GetObjectCommand({ Bucket: bucket, Key: `${releaseKey}/${androidNames.signature}` }));
+            if (!signed.Body || !sig.Body) {
+                throw new Error('Signed Android drill metadata is missing', { cause: error });
+            }
+            const ota = verifySignedAndroidManifest(
+                Buffer.from(await signed.Body.transformToByteArray()),
+                await sig.Body.transformToString(),
+                {
+                    tag,
+                    trustedKeys: env.EVB_ANDROID_TRUSTED_OTA_KEYS ?? '',
+                    certificate: env.EVB_ANDROID_SIGNING_CERT_SHA256 ?? '',
+                },
+            );
+            /** @type {Array<{sha256: string, gzSize: number}>} */
+            const unique = [
+                ...new Map(ota.files.map((/** @type {{sha256: string, gzSize: number}} */ file) => [file.sha256, file])).values(),
+            ];
+            await runOrderedWithConcurrency(unique, ASSET_VERIFY_CONCURRENCY, async ({ sha256, gzSize }) => {
+                const key = `evb-viewer/drill/${drillRunId}/android-web/blobs/sha256/${sha256.slice(0, 2)}/${sha256}.gz`;
+                const blob = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+                if (blob.ContentLength !== gzSize) {
+                    throw new Error(`Private Android drill blob length mismatch: ${key}`, { cause: error });
+                }
+            });
+        }
     }
     if (manifest?.release?.tag !== tag) {
         throw new Error(`Mirror release object does not name ${tag}`);

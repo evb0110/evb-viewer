@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { assertPublishUpdaterMetadataPolicy, assertPublishUpdaterMetadataReferences, assertUpdaterMetadataVersion } from './policy.mjs';
 import { assertMacUpdaterMetadataHashes } from './notarize-macos-dmgs.mjs';
+import { androidAssetNames, assertAndroidReleaseAssets } from './androidReleaseArtifacts.mjs';
 import { assertUpdaterArtifactIntegrity, createCachedArtifactInfoReader } from './assert-updater-artifact-integrity.mjs';
 
 const artifactsDir = path.resolve(process.argv[2] ?? 'artifacts');
@@ -44,6 +45,21 @@ if (signedMac) {
         artifactsDir,
         readArtifactInfo,
         readMetadataText: readMetadata,
+    });
+}
+const androidTag = `v${version}`;
+const actualAndroid = files.filter((file) => /^EVB-Viewer-.+-android-/u.test(file));
+if (process.env.EVB_RELEASE_REQUIRE_ANDROID === 'true' || actualAndroid.length) {
+    const wanted = Object.values(androidAssetNames(androidTag)).sort();
+    if (actualAndroid.sort().join('\n') !== wanted.join('\n')) {
+        throw new Error('Android release artifact set is incomplete or contains unexpected files');
+    }
+    await assertAndroidReleaseAssets({
+        artifactDirectory: artifactsDir,
+        tag: androidTag,
+        trustedKeys: process.env.EVB_ANDROID_TRUSTED_OTA_KEYS ?? '',
+        certificate: process.env.EVB_ANDROID_SIGNING_CERT_SHA256 ?? '',
+        commitSha: process.env.EVB_RELEASE_TARGET_SHA,
     });
 }
 process.stdout.write(`Final release assets validated for ${version}: ${files.length} files.\n`);

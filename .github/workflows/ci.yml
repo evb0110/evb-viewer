@@ -1466,7 +1466,7 @@ jobs:
           fi
 
       - name: Run Android unit tests and assemble APKs
-        run: ./android/gradlew -p android :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+        run: ./android/gradlew -p android :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
 
       - name: Validate APK contents and exercise v2/v3 signing with an isolated CI key
         shell: bash
@@ -1479,9 +1479,11 @@ jobs:
             -dname CN=EVB-CI -keystore "$CI_KEYSTORE/test.p12" -storetype PKCS12 \
             -storepass android -keypass android -noprompt
           apksigner sign --ks "$CI_KEYSTORE/test.p12" --ks-key-alias evb-ci --ks-pass pass:android \
-            --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true \
+            --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true --v4-signing-enabled false \
             --out "$CI_KEYSTORE/ci-signed.apk" "$dir/release/app-release-unsigned.apk"
-          apksigner verify --min-sdk-version 29 "$CI_KEYSTORE/ci-signed.apk"
+          receipt="$(apksigner verify --min-sdk-version 24 --verbose "$CI_KEYSTORE/ci-signed.apk")"
+          grep -Fxq 'Verified using v2 scheme (APK Signature Scheme v2): true' <<<"$receipt"
+          grep -Fxq 'Verified using v3 scheme (APK Signature Scheme v3): true' <<<"$receipt"
           node scripts/android/assertAndroidBundle.mjs "$CI_KEYSTORE/ci-signed.apk"
           node scripts/android/assertAndroidBundle.mjs "$dir/debug/app-debug.apk"
 
@@ -1490,7 +1492,9 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: android-ci-debug-${{ github.run_attempt }}
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           if-no-files-found: error
 
   android_e2e:
@@ -1521,13 +1525,15 @@ jobs:
         with:
           name: android-ci-debug-${{ github.run_attempt }}
           path: .tmp/android-e2e
-      - run: bash scripts/android/run-emulator-smoke.sh .tmp/android-e2e/app-debug.apk
+      - run: bash scripts/android/run-emulator-smoke.sh .tmp/android-e2e/debug/app-debug.apk .tmp/android-e2e/androidTest/debug/app-debug-androidTest.apk
       - name: Upload Android emulator logs
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: android-e2e-logs-${{ github.run_attempt }}
-          path: .tmp/android-e2e/*.log
+          path: |
+            .tmp/android-e2e/*.log
+            .tmp/android-e2e/*.txt
           if-no-files-found: ignore
 
   gates_ok:

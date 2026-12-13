@@ -18,6 +18,12 @@ import {
     UploadPartCommand,
 } from './s3-sigv4-client.mjs';
 import { hashFile } from './release-hash.mjs';
+import {
+    androidAssetNames,
+    readVerifiedAndroidBlob,
+    verifyAndroidBlobBytes,
+    verifySignedAndroidManifest,
+} from './androidReleaseArtifacts.mjs';
 import { DRILL_TAG_PATTERN, RELEASE_TAG_PATTERN } from './releaseTag.mjs';
 
 const RELEASE_PREFIX = 'evb-viewer/releases/';
@@ -136,7 +142,28 @@ export async function publishReleaseMirror({
         assets = staged.assets;
         manifest = staged.manifest;
     } else {
-        const regularFiles = await listLocalReleaseFiles(/** @type {string} */ (artifactDirectory));
+        const directory = /** @type {string} */ (artifactDirectory);
+        const regularFiles = await listLocalReleaseFiles(directory);
+        const androidNames = androidAssetNames(releaseTag);
+        if (regularFiles.some(({ name }) => name === androidNames.apk || name === androidNames.manifest)) {
+            const ota = verifySignedAndroidManifest(
+                await readFile(join(directory, androidNames.manifest)),
+                await readFile(join(directory, androidNames.signature), 'utf8'),
+                {
+                    tag: releaseTag,
+                    trustedKeys: requireEnvironment(environment, 'EVB_ANDROID_TRUSTED_OTA_KEYS'),
+                    certificate: requireEnvironment(environment, 'EVB_ANDROID_SIGNING_CERT_SHA256'),
+                },
+            );
+            await stageAndroidWebBlobs({
+                client,
+                bucket,
+                files: ota.files,
+                releasePrefix: mirrorPaths.releasePrefix,
+                localDirectory: environment.EVB_ANDROID_WEB_BLOBS,
+                options: { bodyReadTimeouts, partBytes, readBackThresholdBytes, retryDelayMs: uploadRetryDelayMs },
+            });
+        }
 
         // One upfront prefix listing replaces N per-file HeadObject pre-checks on
         // fresh releases while still routing pre-existing keys through verification.
@@ -272,6 +299,60 @@ export async function publishReleaseMirror({
         manifest,
         prunedTags,
     };
+}
+
+/**
+ * Upload and verify CAS bytes before the discoverable release manifest.
+ * Resume a previously published release with its existing verified blobs if
+ * the isolated package job's gzip archive is no longer available.
+ * @param {{client: TMirrorClient, bucket: string, files: Array<{sha256: string, size: number, gzSize: number}>,
+ * releasePrefix: string, localDirectory?: string | undefined, options: {bodyReadTimeouts: IBodyReadTimeouts,
+ * partBytes: number, readBackThresholdBytes: number, retryDelayMs: number}}} input
+ */
+async function stageAndroidWebBlobs({ client, bucket, files, releasePrefix, localDirectory, options }) {
+    const blobPrefix = releasePrefix.replace(/releases\/$/u, 'android-web/blobs/sha256/');
+    if (blobPrefix === releasePrefix) {
+        throw new Error('Android CAS mirror requires a canonical releases prefix');
+    }
+    /** @type {Map<string, {sha256: string, size: number, gzSize: number}>} */
+    const unique = new Map();
+    for (const file of files) {
+        const previous = unique.get(file.sha256);
+        if (previous && (previous.size !== file.size || previous.gzSize !== file.gzSize)) {
+            throw new Error('One Android web blob hash refers to inconsistent lengths');
+        }
+        unique.set(file.sha256, file);
+    }
+    const existing = localDirectory ? await listExistingKeySet(client, bucket, blobPrefix) : new Set();
+    await runWithConcurrency([...unique.values()], FILE_UPLOAD_CONCURRENCY, async (file) => {
+        const name = `${file.sha256}.gz`;
+        const key = `${blobPrefix}${file.sha256.slice(0, 2)}/${name}`;
+        if (localDirectory) {
+            const filePath = join(localDirectory, name);
+            try {
+                await readVerifiedAndroidBlob(filePath, file);
+                await mirrorImmutableAsset(
+                    client,
+                    bucket,
+                    key,
+                    { filePath, name, size: file.gzSize },
+                    { ...options, keyPreExists: existing.has(key) },
+                );
+                return;
+            } catch (error) {
+                if (!isMirrorError(error) || error.code !== 'ENOENT') {
+                    throw error;
+                }
+            }
+        }
+        const head = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+        if (head.ContentLength !== file.gzSize) {
+            throw new Error(`Existing mirror Android blob length mismatch: ${key}`);
+        }
+        const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
+        const bytes = await readBoundedObjectBodyBytes(response.Body, options.bodyReadTimeouts);
+        verifyAndroidBlobBytes(bytes, file);
+    });
 }
 
 /** @param {NodeJS.ProcessEnv} environment @param {string} name @returns {string} */
@@ -1811,11 +1892,14 @@ export function contentTypeFor(filename) {
     const extension = basename(filename).toLowerCase().split('.').at(-1);
     return (
         {
+            apk: 'application/vnd.android.package-archive',
             blockmap: 'application/octet-stream',
             deb: 'application/vnd.debian.binary-package',
             dmg: 'application/x-apple-diskimage',
             exe: 'application/vnd.microsoft.portable-executable',
+            gz: 'application/gzip',
             json: 'application/json',
+            sig: 'application/octet-stream',
             yml: 'text/yaml; charset=utf-8',
             zip: 'application/zip',
         }[extension ?? ''] ?? 'application/octet-stream'

@@ -1,0 +1,95 @@
+import { generateKeyPairSync } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+    androidAssetNames,
+    assertAndroidReleaseAssets,
+    createAndroidReleaseArtifacts,
+    readVerifiedAndroidBlob,
+    verifySignedAndroidManifest,
+} from '../../../scripts/release/androidReleaseArtifacts.mjs';
+
+describe.skipIf(process.platform === 'win32')('Android release assets', () => {
+    it('signs exact manifest bytes and verifies ZIP, APK digest and CAS before publication', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'evb-android-release-'));
+        try {
+            const tag = 'v0.1.459';
+            const names = androidAssetNames(tag);
+            const artifactDirectory = join(root, 'artifacts');
+            const bundle = join(root, 'web');
+            const blobDirectory = join(root, 'blobs');
+            await mkdir(artifactDirectory);
+            await mkdir(join(bundle, 'assets'), { recursive: true });
+            const apkFixture = join(root, 'apk-fixture');
+            await mkdir(apkFixture);
+            await writeFile(join(apkFixture, 'AndroidManifest.xml'), '<manifest/>');
+            await writeFile(join(bundle, 'index.html'), '<!DOCTYPE html>Android fixture');
+            await writeFile(join(bundle, 'assets/-1_Z4qxW.js'), '"asset";');
+            await mkdir(join(apkFixture, 'assets/public/assets'), { recursive: true });
+            for (const name of ['index.html', 'assets/-1_Z4qxW.js']) {
+                await writeFile(join(apkFixture, 'assets/public', name), await readFile(join(bundle, name)));
+            }
+            // Fixture only: package-release.sh separately requires apksigner and aapt2 on an actual APK.
+            execFileSync('zip', ['-q', '-r', join(artifactDirectory, names.apk), 'AndroidManifest.xml', 'assets/public'], {
+                cwd: apkFixture,
+            });
+            const metadataFile = join(root, 'meta.json');
+            await writeFile(
+                metadataFile,
+                JSON.stringify({
+                    version: tag.slice(1),
+                    bridgeAbi: 1,
+                    minWebViewMajor: 124,
+                    storageSchema: { writes: 1, reads: [1] },
+                    entry: 'index.html',
+                }),
+            );
+            const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+            const privateKeyFile = join(root, 'drill-key.pem');
+            await writeFile(privateKeyFile, privateKey.export({ type: 'pkcs8', format: 'pem' }));
+            const trustedKeys = `drill:${publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('base64')}`;
+            const certificate = 'e'.repeat(64);
+            const settings = { artifactDirectory, tag, trustedKeys, certificate };
+            const all = await createAndroidReleaseArtifacts({
+                tag,
+                artifactDirectory,
+                bundle,
+                metadataFile,
+                blobDirectory,
+                apkSigningCert: certificate,
+                apkVersionCode: 104590,
+                minShellVersionCode: 104580,
+                keyId: 'drill',
+                privateKeyFile,
+                trustedKeys,
+                commitSha: 'f'.repeat(40),
+            });
+            expect(await assertAndroidReleaseAssets({ ...settings, commitSha: 'f'.repeat(40) })).toEqual(all);
+            await expect(assertAndroidReleaseAssets({ ...settings, commitSha: 'd'.repeat(40) })).rejects.toThrow('expected commit');
+            const provenancePath = join(artifactDirectory, names.provenance);
+            const provenanceBytes = await readFile(provenancePath, 'utf8');
+            const provenance = JSON.parse(provenanceBytes);
+            await writeFile(provenancePath, JSON.stringify({ ...provenance, apkEntries: [] }));
+            await expect(assertAndroidReleaseAssets(settings)).rejects.toThrow('provenance');
+            await writeFile(provenancePath, provenanceBytes);
+            const original = await readFile(join(artifactDirectory, names.manifest));
+            const detached = await readFile(join(artifactDirectory, names.signature), 'utf8');
+            expect(() => verifySignedAndroidManifest(Buffer.concat([original, Buffer.from('\n')]), detached, settings)).toThrow(
+                'signature verification failed',
+            );
+            const asset = all.files[0]!;
+            const gzPath = join(blobDirectory, `${asset.sha256}.gz`);
+            const gz = await readVerifiedAndroidBlob(gzPath, asset);
+            await writeFile(gzPath, gz.subarray(1));
+            await expect(readVerifiedAndroidBlob(gzPath, asset)).rejects.toThrow('compressed size mismatch');
+            await expect(assertAndroidReleaseAssets({ ...settings, certificate: 'd'.repeat(64) })).rejects.toThrow('APK identity');
+            await writeFile(join(artifactDirectory, names.apk), 'different APK bytes');
+            await expect(assertAndroidReleaseAssets(settings)).rejects.toThrow('APK bytes do not match');
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+});

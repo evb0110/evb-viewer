@@ -1905,7 +1905,7 @@ describe('changed-area classifier', () => {
             expect(classification.files).toEqual(expect.arrayContaining([removedElectronTest, removedBrowserTest]));
             const expectedSplitBrowser = expandSplitBrowserIntegrationShards(ALL_BROWSER_SPECS);
             expect(readFileSync(outputFile, 'utf8').trim().split('\n')).toEqual([
-                `selected=${JSON.stringify(BROWSER_AND_ELECTRON_JOBS)}`,
+                `selected=${JSON.stringify(BROWSER_AND_ELECTRON_JOBS.filter((job) => job !== 'android_build'))}`,
                 'docs_only=false',
                 'verified_tree=false',
                 'wasm_cache_hit=false',

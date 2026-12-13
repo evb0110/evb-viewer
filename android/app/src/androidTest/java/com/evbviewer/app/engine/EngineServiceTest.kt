@@ -29,7 +29,7 @@ class EngineServiceTest {
         assertTrue(app.bindService(Intent(app, EngineService::class.java), callback, Context.BIND_AUTO_CREATE))
         try {
             val binder = connection.get(15, SECONDS)
-            assertNull(binder.queryLocalInterface(binder.interfaceDescriptor))
+            assertNull(binder.queryLocalInterface(requireNotNull(binder.interfaceDescriptor)))
             val engine = IEngine.Stub.asInterface(binder)
             assertEquals("[]", engine.capabilities())
             val file = File.createTempFile("engine-input-", ".bin", app.cacheDir)
