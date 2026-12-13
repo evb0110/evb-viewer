@@ -119,6 +119,7 @@ export interface IPdfRawTextStyle {
     readonly ascent?: number | undefined;
     readonly descent?: number | undefined;
     readonly vertical?: boolean | undefined;
+    readonly charWidths?: Readonly<Record<string, number>> | undefined;
 }
 
 export interface IPdfRawTextContent {
@@ -136,6 +137,7 @@ export interface IPdfPageTextOptions {
     textBox?: 'view' | 'media' | undefined;
     applyActualText?: boolean | undefined;
     includeAnnotationText?: boolean | undefined;
+    includeCharMetrics?: boolean | undefined;
 }
 
 // Selection, saved highlights, search, and catalog preserve mapped spans on

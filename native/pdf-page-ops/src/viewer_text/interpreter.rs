@@ -117,6 +117,35 @@ struct PendingChunk {
     has_eol: bool,
     is_actual_text: bool,
     has_content: bool,
+    space_count: u32,
+    space_width_sum: f64,
+    min_space_width: f64,
+    max_space_width: f64,
+    last_space_gap: Option<f64>,
+}
+
+impl PendingChunk {
+    fn record_space_width(&mut self, width: f64) {
+        if !width.is_finite() || width <= 0.0 {
+            return;
+        }
+        self.space_count = self.space_count.saturating_add(1);
+        self.space_width_sum += width;
+        if width < self.min_space_width {
+            self.min_space_width = width;
+        }
+        if width > self.max_space_width {
+            self.max_space_width = width;
+        }
+    }
+
+    fn reset_space_metrics(&mut self) {
+        self.space_count = 0;
+        self.space_width_sum = 0.0;
+        self.min_space_width = f64::INFINITY;
+        self.max_space_width = 0.0;
+        self.last_space_gap = None;
+    }
 }
 
 impl Default for PendingChunk {
@@ -142,6 +171,11 @@ impl Default for PendingChunk {
             has_eol: false,
             is_actual_text: false,
             has_content: false,
+            space_count: 0,
+            space_width_sum: 0.0,
+            min_space_width: f64::INFINITY,
+            max_space_width: 0.0,
+            last_space_gap: None,
         }
     }
 }
@@ -208,6 +242,7 @@ struct TextExtractor<'a, 'b, S: ByteSource> {
     items: Vec<PdfTextContentEntry>,
     output_bytes: usize,
     styles: BTreeMap<String, PdfTextStyle>,
+    font_char_widths: HashMap<String, BTreeMap<String, Option<u16>>>,
     has_unsupported_actual_text: bool,
     has_unmapped_text: bool,
     text_end: TextEnd,
@@ -242,6 +277,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
             items: Vec::new(),
             output_bytes: 0,
             styles: BTreeMap::new(),
+            font_char_widths: HashMap::new(),
             has_unsupported_actual_text: false,
             has_unmapped_text: false,
             text_end: TextEnd::LineStart,
@@ -261,9 +297,22 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
         for appearance in annotation_appearances {
             self.eval_annotation_appearance(appearance, resources)?;
         }
+        let mut styles = std::mem::take(&mut self.styles);
+        if self.options.include_char_metrics && self.intersector.is_none() {
+            for (name, style) in &mut styles {
+                if !style.vertical {
+                    if let Some(widths) = self.font_char_widths.remove(name) {
+                        style.char_widths = widths
+                            .into_iter()
+                            .filter_map(|(ch, width)| width.map(|w| (ch, w)))
+                            .collect();
+                    }
+                }
+            }
+        }
         Ok(PdfTextContent {
             items: std::mem::take(&mut self.items),
-            styles: std::mem::take(&mut self.styles),
+            styles,
             lang: self.lang.take(),
             has_unsupported_actual_text: self.has_unsupported_actual_text,
             has_unmapped_text: self.has_unmapped_text,
@@ -308,6 +357,26 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
         result
     }
 
+    fn record_font_char_width(&mut self, style_name: &str, ch: String, em_w: u16) {
+        let entry = self
+            .font_char_widths
+            .entry(style_name.to_string())
+            .or_default()
+            .entry(ch);
+        match entry {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(Some(em_w));
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                if let Some(existing) = *slot.get() {
+                    if existing != em_w {
+                        slot.insert(None);
+                    }
+                }
+            }
+        }
+    }
+
     fn push_entry(&mut self, entry: PdfTextContentEntry) -> Result<(), Decline> {
         if let PdfTextContentEntry::Item(ref item) = entry {
             let new_line = std::mem::take(&mut self.pending_boundary_eol);
@@ -328,6 +397,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
                     font_name: item.font_name.clone(),
                     has_eol: new_line,
                     actual_text: false,
+                    space_width: None,
                 }))?;
             }
             if item.has_eol {
@@ -1163,6 +1233,15 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
                         self.text_end = TextEnd::Omission;
                     }
                 } else {
+                    if self.options.include_char_metrics
+                        && !vertical
+                        && self.intersector.is_none()
+                        && glyph_unicode == " "
+                    {
+                        if let Some(em_w) = font.em_advance(glyph.advance) {
+                            self.record_font_char_width(&font.style_name, " ".to_string(), em_w);
+                        }
+                    }
                     save_last_char(two_last_chars, two_last_chars_pos, ' ');
                 }
                 if vertical {
@@ -1239,6 +1318,22 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
             } else {
                 if pending_space {
                     chunk.str_buf.push_space();
+                    if let Some(gap) = chunk.last_space_gap.take() {
+                        chunk.record_space_width(gap);
+                    }
+                }
+                if self.options.include_char_metrics && !vertical {
+                    let mut chars = glyph_unicode.chars();
+                    if let (Some(ch), None) = (chars.next(), chars.next()) {
+                        let em_w = if category.is_zero_width_diacritic {
+                            Some(0)
+                        } else {
+                            font.em_advance(glyph.advance)
+                        };
+                        if let Some(em_w) = em_w {
+                            self.record_font_char_width(&font.style_name, ch.to_string(), em_w);
+                        }
+                    }
                 }
                 chunk.str_buf.push_glyph(
                     &glyph_unicode,
@@ -1302,6 +1397,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
         chunk.has_eol = false;
         chunk.is_actual_text = false;
         chunk.has_content = false;
+        chunk.reset_space_metrics();
         chunk.initialized = true;
         Ok(())
     }
@@ -1507,10 +1603,18 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
                 reset_last_chars(two_last_chars, two_last_chars_pos);
                 let prev = chunk.prev_transform.unwrap_or(current_trm);
                 let font_name = chunk.font_name.clone();
+                let ws_width = if self.options.include_char_metrics {
+                    (advance_x * chunk.text_advance_scale).abs()
+                } else {
+                    advance_x.abs()
+                };
                 self.flush_chunk(chunk)?;
-                self.push_whitespace(advance_x.abs(), 0.0, prev, font_name)?;
+                self.push_whitespace(ws_width, 0.0, prev, font_name)?;
             } else {
                 chunk.width += advance_x;
+                if advance_x > 0.0 {
+                    chunk.last_space_gap = Some((advance_x * chunk.text_advance_scale).abs());
+                }
             }
         } else if !self.add_fake_spaces(
             state,
@@ -1524,7 +1628,12 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
                 reset_last_chars(two_last_chars, two_last_chars_pos);
                 let prev = chunk.prev_transform.unwrap_or(current_trm);
                 let font_name = chunk.font_name.clone();
-                self.push_whitespace(advance_x.abs(), 0.0, prev, font_name)?;
+                let ws_width = if self.options.include_char_metrics {
+                    (advance_x * chunk.text_advance_scale).abs()
+                } else {
+                    advance_x.abs()
+                };
+                self.push_whitespace(ws_width, 0.0, prev, font_name)?;
             } else {
                 chunk.width += advance_x;
             }
@@ -1548,20 +1657,33 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
         if text_orientation * chunk.space_in_flow_min <= width
             && width <= text_orientation * chunk.space_in_flow_max
         {
-            if chunk.initialized {
-                reset_last_chars(two_last_chars, two_last_chars_pos);
-                if let Some(intersector) = self.intersector.as_deref_mut() {
-                    intersector.add_extra_char(" ");
-                } else {
-                    chunk.str_buf.push_space();
+            let space_w = (width * chunk.text_advance_scale).abs();
+            let non_uniform_space = self.options.include_char_metrics
+                && !chunk.vertical
+                && chunk.initialized
+                && chunk.space_count > 0
+                && chunk.height > 0.0
+                && ((space_w - chunk.min_space_width).abs() > 0.04 * chunk.height
+                    || (space_w - chunk.max_space_width).abs() > 0.04 * chunk.height);
+            if !non_uniform_space {
+                if chunk.initialized {
+                    reset_last_chars(two_last_chars, two_last_chars_pos);
+                    if let Some(intersector) = self.intersector.as_deref_mut() {
+                        intersector.add_extra_char(" ");
+                    } else {
+                        chunk.str_buf.push_space();
+                        chunk.record_space_width(space_w);
+                    }
+                    chunk.has_content = true;
                 }
-                chunk.has_content = true;
+                return Ok(false);
             }
-            return Ok(false);
         }
         let font_name = chunk.font_name.clone();
         let (ws_width, ws_height) = if chunk.vertical {
             (0.0, width)
+        } else if self.options.include_char_metrics {
+            (width * chunk.text_advance_scale, 0.0)
         } else {
             (width, 0.0)
         };
@@ -1601,6 +1723,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
                 font_name,
                 has_eol: true,
                 actual_text: false,
+                space_width: None,
             }))?;
         }
         Ok(())
@@ -1626,6 +1749,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
             font_name,
             has_eol: false,
             actual_text: false,
+            space_width: None,
         }))
     }
 
@@ -1647,6 +1771,14 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
         }
         let text = std::mem::take(&mut chunk.str_buf);
         let (final_str, dir) = run_bidi_transform(&text, chunk.is_actual_text, chunk.vertical);
+        let space_width =
+            if self.options.include_char_metrics && !chunk.vertical && chunk.space_count > 0 {
+                let avg = chunk.space_width_sum / f64::from(chunk.space_count);
+                (avg.is_finite() && avg > 0.0)
+                    .then(|| normalize_zero((avg * 10_000.0).round() / 10_000.0))
+            } else {
+                None
+            };
         let item = PdfTextItem {
             str: final_str,
             dir: dir.to_string(),
@@ -1656,11 +1788,13 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
             font_name: chunk.font_name.clone(),
             has_eol: chunk.has_eol,
             actual_text: chunk.is_actual_text,
+            space_width,
         };
         chunk.initialized = false;
         chunk.is_actual_text = false;
         chunk.has_eol = false;
         chunk.has_content = false;
+        chunk.reset_space_metrics();
         self.push_entry(PdfTextContentEntry::Item(item))
     }
 

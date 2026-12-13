@@ -169,6 +169,7 @@ fn text_options_deserializes_camel_case_defaults_and_rejects_unknown_fields() {
             apply_actual_text: false,
             include_annotation_text: false,
             omit_unmapped_text: false,
+            include_char_metrics: false,
         }
     );
 
@@ -179,7 +180,8 @@ fn text_options_deserializes_camel_case_defaults_and_rejects_unknown_fields() {
             "textBox": "media",
             "applyActualText": true,
             "includeAnnotationText": true,
-            "omitUnmappedText": true
+            "omitUnmappedText": true,
+            "includeCharMetrics": true
         }"#,
     )
     .unwrap();
@@ -189,6 +191,7 @@ fn text_options_deserializes_camel_case_defaults_and_rejects_unknown_fields() {
     assert!(full.apply_actual_text);
     assert!(full.include_annotation_text);
     assert!(full.omit_unmapped_text);
+    assert!(full.include_char_metrics);
 
     let bad = serde_json::from_str::<TextOptions>(r#"{"unknownFlag": true}"#);
     assert!(bad.is_err());
@@ -6369,4 +6372,274 @@ fn actual_text_can_cover_unmapped_glyphs_but_cannot_bypass_limits() {
     assert_eq!(joined_text(&ok), "A");
     let def = TextOptions::default();
     assert_eq!(read_page_text(&pdf, pid, &def).unwrap(), b"null");
+}
+
+#[test]
+fn embedded_type1_builtin_encoding_and_symbol_c_names_decode_math_glyphs() {
+    use serde_json::json;
+
+    // 1. Embedded Type 1 font (Computer Modern-style CMMI10 + CMSY10 + MSAM10) with no
+    //    /Encoding and no /ToUnicode: built-in /Encoding in clear-text header must decode
+    //    math glyphs cleanly across both PFA/raw and PFB headers via range-backed op 54.
+    let mut doc = Document::with_version("1.7");
+    let type1_header = b"%!PS-AdobeFont-1.0: CMMI10 003.002\n\
+11 dict begin\n\
+/FontType 1 def\n\
+/Encoding 256 array\n\
+0 1 255 {1 index exch /.notdef put} for\n\
+dup 14 /delta put\n\
+dup 34 /epsilon put\n\
+dup 54 /lessorequalslant put\n\
+dup 60 /less put\n\
+dup 62 /greater put\n\
+dup 106 /bar put\n\
+dup 120 /x put\n\
+readonly def\n\
+currentdict end\n\
+currentfile eexec\n\
+\x80\x90\xA0\xB0";
+    let ff1 = doc.add_object(Stream::new(
+        dictionary! { "Length1" => type1_header.len() as i64 },
+        type1_header.to_vec(),
+    ));
+    let fd1 = doc.add_object(dictionary! {
+        "Type" => "FontDescriptor",
+        "FontName" => "SXQQOU+CMMI10",
+        "Flags" => 4,
+        "Ascent" => 694,
+        "Descent" => -194,
+        "FontFile" => ff1,
+    });
+    let mut widths1 = vec![Object::Integer(500); 121];
+    widths1[14] = 444.into(); // delta
+    widths1[34] = 406.into(); // epsilon
+    widths1[54] = 778.into(); // lessorequalslant
+    widths1[60] = 778.into(); // less
+    widths1[62] = 778.into(); // greater
+    widths1[106] = 278.into(); // bar
+    widths1[120] = 572.into(); // x
+    let f_math = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "SXQQOU+CMMI10",
+        "FirstChar" => 0,
+        "LastChar" => 120,
+        "Widths" => widths1,
+        "FontDescriptor" => fd1,
+    });
+
+    // 2. Embedded Type 1C SymbolMT / EuclidSymbol with /Differences [2 /c45 /c61]
+    let enc_sym = doc.add_object(dictionary! {
+        "Type" => "Encoding",
+        "Differences" => vec![2.into(), Object::Name(b"c45".to_vec()), Object::Name(b"c61".to_vec())],
+    });
+    let ff3 = doc.add_object(Stream::new(
+        dictionary! { "Subtype" => "Type1C" },
+        b"dummy-cff".to_vec(),
+    ));
+    let fd_sym = doc.add_object(dictionary! {
+        "Type" => "FontDescriptor",
+        "FontName" => "KBIFJG+EuclidSymbol",
+        "Flags" => 4,
+        "FontFile3" => ff3,
+    });
+    let f_sym = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "KBIFJG+EuclidSymbol",
+        "FirstChar" => 2,
+        "LastChar" => 3,
+        "Widths" => vec![549.into(), 549.into()],
+        "Encoding" => enc_sym,
+        "FontDescriptor" => fd_sym,
+    });
+
+    let res = dictionary! { "Font" => dictionary! { "F1" => f_math, "F2" => f_sym } };
+    // Draws: |x| < δ ⩽ ε − =
+    let stream = b"BT /F1 10 Tf 72 700 Td <6A786A> Tj 18 0 Td <3C> Tj 10 0 Td <0E> Tj 8 0 Td <36> Tj 10 0 Td <22> Tj /F2 10 Tf 8 0 Td <0203> Tj ET";
+    let (bytes, _) = build_text_page(&mut doc, res, stream, &[]);
+
+    let resp = op54_text(
+        &bytes,
+        json!({ "omitUnmappedText": true, "includeCharMetrics": true }),
+    );
+    assert_eq!(resp["kind"], "text");
+    let content = &resp["content"];
+    assert!(content.get("hasUnmappedText").is_none());
+    let text = joined_text(content);
+    assert!(text.contains("|x|"), "missing |x| in {text:?}");
+    assert!(text.contains('<'), "missing < in {text:?}");
+    assert!(text.contains('\u{03B4}'), "missing delta in {text:?}");
+    assert!(text.contains('\u{2A7D}'), "missing <=slant in {text:?}");
+    assert!(text.contains('\u{03B5}'), "missing epsilon in {text:?}");
+    assert!(
+        text.contains("\u{2212}="),
+        "missing minus/equals in {text:?}"
+    );
+
+    // Verify per-font charWidths emitted when includeCharMetrics: true.
+    let math_style = content["styles"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|s| s["charWidths"].get("x").is_some())
+        .expect("math style should contain charWidths");
+    assert_eq!(math_style["charWidths"]["x"], 572);
+    assert_eq!(math_style["charWidths"]["\u{03B5}"], 406);
+}
+
+#[test]
+fn include_char_metrics_emits_space_width_and_splits_nonuniform_justified_spaces() {
+    use serde_json::json;
+
+    let mut doc = Document::with_version("1.7");
+    let fh = add_helv_winansi(&mut doc);
+    let res = dictionary! { "Font" => dictionary! { "F1" => fh } };
+    // Line 1: uniform TJ -350 spaces (3.5pt at 10pt font size) -> merged with spaceWidth == 3.5.
+    // Line 2: non-uniform spaces (-200 then -500) -> split so each run keeps uniform spacing.
+    let stream =
+        b"BT /F1 10 Tf 72 700 Td [(One)-350(two)-350(three)] TJ 0 -20 Td [(A)-200(B)-500(C)] TJ ET";
+    let (bytes, _) = build_text_page(&mut doc, res, stream, &[]);
+
+    let plain = op54_text(&bytes, json!({}));
+    assert!(plain["content"]["styles"]
+        .as_object()
+        .unwrap()
+        .values()
+        .all(|s| s.get("charWidths").is_none()));
+    assert!(plain["content"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|i| i.get("spaceWidth").is_none()));
+
+    let with_metrics = op54_text(&bytes, json!({ "includeCharMetrics": true }));
+    let items = with_metrics["content"]["items"].as_array().unwrap();
+    let line1 = items
+        .iter()
+        .find(|i| i["str"] == "One two three")
+        .expect("uniform TJ spaces should stay merged");
+    assert_approx(
+        line1["spaceWidth"].as_f64().unwrap(),
+        3.5,
+        "uniform TJ spaceWidth",
+    );
+    // Line 2 should NOT merge A B C with mismatched 2pt vs 5pt spaces into a single span.
+    assert!(
+        items.iter().all(|i| i["str"] != "A B C"),
+        "non-uniform justified spaces should split into separate positioned runs: {items:?}"
+    );
+    assert_eq!(
+        joined_text(&with_metrics["content"]),
+        "One two three\nA B C"
+    );
+}
+
+#[test]
+fn type1_builtin_encoding_handles_unmatched_rparen_and_notdef_override() {
+    use serde_json::json;
+
+    // 1. Unmatched `)` before `/Encoding` must not stall the tokenizer, and a later
+    //    `dup 65 /.notdef put` must clear the earlier `dup 65 /A put` assignment.
+    let mut doc = Document::with_version("1.7");
+    let header = b"%!PS-AdobeFont-1.0: MalformedParenTest\n\
+11 dict begin\n\
+) ) /FontType 1 def\n\
+/Encoding 256 array\n\
+dup 65 /A put\n\
+dup 66 /B put\n\
+dup 65 /.notdef put\n\
+readonly def\n\
+currentdict end\n\
+currentfile eexec\n\
+\x80\x90";
+    let ff = doc.add_object(Stream::new(
+        dictionary! { "Length1" => header.len() as i64 },
+        header.to_vec(),
+    ));
+    let fd = doc.add_object(dictionary! {
+        "Type" => "FontDescriptor",
+        "FontName" => "ABCDEF+CustomT1",
+        "Flags" => 4,
+        "FontFile" => ff,
+    });
+    let f1 = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "ABCDEF+CustomT1",
+        "FirstChar" => 65,
+        "LastChar" => 66,
+        "Widths" => vec![600.into(), 600.into()],
+        "FontDescriptor" => fd,
+    });
+    let res = dictionary! { "Font" => dictionary! { "F1" => f1 } };
+    let (bytes, _) = build_text_page(&mut doc, res, b"BT /F1 10 Tf 72 700 Td <4142> Tj ET", &[]);
+    let resp = op54_text(&bytes, json!({ "omitUnmappedText": true }));
+    assert_eq!(resp["kind"], "text");
+    // Code 65 was overridden to `.notdef`, so only `B` (code 66) decodes and hasUnmappedText is set.
+    assert_eq!(joined_text(&resp["content"]), "B");
+    assert_eq!(resp["content"]["hasUnmappedText"], true);
+}
+
+#[test]
+fn char_widths_omits_conflicting_advances_and_scales_whitespace_under_ctm() {
+    use serde_json::json;
+
+    // Font maps codes 1 and 2 both to 'A' via /ToUnicode, with conflicting widths (500 vs 1000),
+    // and code 3 to 'B' (600).
+    let mut doc = Document::with_version("1.7");
+    let to_unicode = doc.add_object(Stream::new(
+        dictionary! {},
+        b"/CIDInit /ProcSet findresource begin\n\
+12 dict begin begincmap\n\
+1 begincodespacerange <01> <03> endcodespacerange\n\
+3 beginbfchar\n\
+<01> <0041>\n\
+<02> <0041>\n\
+<03> <0042>\n\
+endbfchar\n\
+endcmap CMapName currentdict /CMap defineresource pop end end"
+            .to_vec(),
+    ));
+    let f1 = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "ConflictWidthFont",
+        "FirstChar" => 1,
+        "LastChar" => 3,
+        "Widths" => vec![500.into(), 1000.into(), 600.into()],
+        "ToUnicode" => to_unicode,
+    });
+    let fh = add_helv_winansi(&mut doc);
+    let res = dictionary! { "Font" => dictionary! { "F1" => f1, "F2" => fh } };
+    // First line: conflicting A widths (500 and 1000) + B (600).
+    // Second line: under `2 0 0 2 0 0 cm`, non-uniform TJ spaces (-200 then -500) at 10 Tf:
+    // the split standalone space (-500 => 5pt in text space => 10pt in page space) must have width ~10.
+    let stream = b"BT /F1 10 Tf 72 700 Td <010203> Tj ET\n\
+q 2 0 0 2 0 0 cm BT /F2 10 Tf 36 320 Td [(A)-200(B)-500(C)] TJ ET Q";
+    let (bytes, _) = build_text_page(&mut doc, res, stream, &[]);
+
+    let resp = op54_text(&bytes, json!({ "includeCharMetrics": true }));
+    assert_eq!(resp["kind"], "text");
+    let styles = resp["content"]["styles"].as_object().unwrap();
+    let conflict_style = styles
+        .values()
+        .find(|s| s["charWidths"].get("B").is_some())
+        .expect("conflict font style should emit non-conflicting B width");
+    assert_eq!(conflict_style["charWidths"]["B"], 600);
+    assert!(
+        conflict_style["charWidths"].get("A").is_none(),
+        "conflicting 'A' advances must be omitted from charWidths: {conflict_style:?}"
+    );
+
+    let items = resp["content"]["items"].as_array().unwrap();
+    let split_space = items
+        .iter()
+        .find(|i| i["str"] == " ")
+        .expect("non-uniform space under 2x CTM should emit a standalone space item");
+    assert_approx(
+        split_space["width"].as_f64().unwrap(),
+        10.0,
+        "standalone space width in page units under 2x CTM",
+    );
 }

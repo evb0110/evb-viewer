@@ -1148,19 +1148,31 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
             }
         }
 
+        let needs_type1_builtin_encoding = !load_font_programs
+            && crate::viewer_text::font_needs_builtin_ps_encoding_skeleton(
+                &self.document,
+                &font_dict,
+            );
         if let Ok(descriptor_obj) = font_dict.get(b"FontDescriptor").cloned() {
             let desc_id = self.try_resolve_ref_id(&descriptor_obj)?;
             let should_load_desc = match desc_id {
                 Some(id) => visited_descriptors.insert(id),
                 None => true,
             };
-            if should_load_desc {
+            if should_load_desc || load_font_programs || needs_type1_builtin_encoding {
                 if let Some(Object::Dictionary(descriptor)) =
                     self.try_resolve_object(descriptor_obj)?
                 {
-                    self.load_dict_keys_shallow(&descriptor, FONT_DESCRIPTOR_KEYS)?;
-                    if load_font_programs {
-                        for &font_file_key in FONT_FILE_KEYS {
+                    if should_load_desc {
+                        self.load_dict_keys_shallow(&descriptor, FONT_DESCRIPTOR_KEYS)?;
+                    }
+                    if load_font_programs || needs_type1_builtin_encoding {
+                        let keys: &[&[u8]] = if load_font_programs {
+                            FONT_FILE_KEYS
+                        } else {
+                            &[b"FontFile", b"FontFile3"]
+                        };
+                        for &font_file_key in keys {
                             if let Ok(file_obj) = descriptor.get(font_file_key).cloned() {
                                 if let Some(Object::Stream(stream)) =
                                     self.try_resolve_object(file_obj)?
@@ -3145,6 +3157,7 @@ mod viewer_source {
             apply_actual_text: true,
             include_annotation_text: true,
             omit_unmapped_text: false,
+            include_char_metrics: false,
         };
         let raw = crate::viewer_text::read_page_text(&pdf, resolved_id, &opts).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&raw).unwrap();
@@ -3179,6 +3192,7 @@ mod viewer_source {
             apply_actual_text: true,
             include_annotation_text: true,
             omit_unmapped_text: false,
+            include_char_metrics: false,
         };
         let expected: &[(&str, u32, &str)] = &[
             (

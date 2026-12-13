@@ -392,6 +392,7 @@ function normalizeTextQueryOptions(options: IPdfPageTextOptions | undefined) {
         ...(options?.textBox === undefined ? {} : { textBox: options.textBox }),
         ...(options?.applyActualText === undefined ? {} : { applyActualText: options.applyActualText }),
         ...(options?.includeAnnotationText === undefined ? {} : { includeAnnotationText: options.includeAnnotationText }),
+        ...(options?.includeCharMetrics === undefined ? {} : { includeCharMetrics: options.includeCharMetrics }),
     };
 }
 
