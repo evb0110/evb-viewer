@@ -298,7 +298,7 @@ export function verifySignedAndroidManifest(bytes, detachedSignature, { tag, tru
     return manifest;
 }
 
-/** @param {{artifactDirectory: string, tag: string, trustedKeys: string, certificate: string, commitSha?: string}} options */
+/** @param {{artifactDirectory: string, tag: string, trustedKeys: string, certificate: string, commitSha?: string | undefined}} options */
 export async function assertAndroidReleaseAssets({ artifactDirectory, tag, trustedKeys, certificate, commitSha }) {
     const names = androidAssetNames(tag);
     const path = (/** @type {string} */ name) => join(artifactDirectory, name);

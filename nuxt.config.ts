@@ -204,6 +204,12 @@ const electronShellHeaders = withAppSecurityHeaders({
     'Cross-Origin-Embedder-Policy': 'unsafe-none',
     'X-Robots-Tag': 'noindex, nofollow',
 });
+// The workspace scanner asks for camera access only after a user chooses
+// Capture. Chrome-extension/static documents and non-workspace routes retain
+// the default camera denial; microphone access is never needed.
+const workspaceCameraHeaders = isBrowserExtensionBuild
+    ? {}
+    : { 'Permissions-Policy': appSecurityHeaders['Permissions-Policy'].replace('camera=()', 'camera=(self)') };
 const appDir = fileURLToPath(new URL('./app', import.meta.url));
 const knownSourcemapWarningPlugins = new Set([
     '@tailwindcss/vite:generate:build',
@@ -235,7 +241,10 @@ export default defineNuxtConfig({
         head: {
             meta: [
                 { charset: 'utf-8' },
-                { name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover' },
+                {
+                    name: 'viewport',
+                    content: 'width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content',
+                },
                 { name: 'theme-color', content: '#ffffff', media: '(prefers-color-scheme: light)' },
                 { name: 'theme-color', content: '#1a1a1a', media: '(prefers-color-scheme: dark)' },
                 { name: 'format-detection', content: 'telephone=no' },
@@ -458,7 +467,7 @@ export default defineNuxtConfig({
               '/': shouldPrerenderRoot
                   ? {
                         prerender: true,
-                        headers: withAppSecurityHeaders(appShellCacheHeaders),
+                        headers: withAppSecurityHeaders({ ...appShellCacheHeaders, ...workspaceCameraHeaders }),
                     }
                   : {
                         // DO NOT REVERT `/` TO PRERENDERING on dynamic web hosts:
@@ -471,6 +480,7 @@ export default defineNuxtConfig({
                             ...appShellCacheHeaders,
                             'cache-control': 'private, no-cache, max-age=0, must-revalidate',
                             vary: 'Cookie',
+                            ...workspaceCameraHeaders,
                         }),
                     },
               '/_payload.json': {
@@ -491,6 +501,7 @@ export default defineNuxtConfig({
                   redirect: { to: '/', statusCode: 302 },
                   headers: withAppSecurityHeaders({
                       ...appShellCacheHeaders,
+                      ...workspaceCameraHeaders,
                       'X-Robots-Tag': 'noindex, nofollow',
                   }),
               },
