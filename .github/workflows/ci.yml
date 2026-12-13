@@ -1047,7 +1047,7 @@ jobs:
       - name: Test Windows job launcher and native support crates
         run: >-
           cargo test --manifest-path native/Cargo.toml --package evb-windows-job-launcher
-          --package evb-native-support --locked
+          --package evb-pdf-wasm-support --package evb-native-support --locked
 
       - name: Run document publication and save witness unit tests
         run: >-
