@@ -1,0 +1,140 @@
+package com.evbviewer.app.ota
+
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.nio.file.Files
+import java.security.GeneralSecurityException
+import java.util.zip.GZIPOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class OtaTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val fixture = JSONObject(generateSequence(File("").absoluteFile) { it.parentFile }
+        .map { File(it, "tests/fixtures/android/ota/vectors.json") }.first { it.isFile }.readText())
+    private val body = fixture.getString("body").toByteArray()
+    private val verifier = ManifestVerifier("test:" + fixture.getString("key"))
+    private fun vector(id: String): Bundle {
+        val vector = fixture.getJSONObject("vectors").getJSONObject(id)
+        return verifier.verify(vector.getString("raw").toByteArray(), vector.getJSONObject("signature").toString().toByteArray())
+    }
+    private val bundle = vector("valid")
+    private val embedded = Runtime("0.1.459", 1, 124, 1, setOf(1))
+    private fun store() = SlotStore(tmp.root, verifier) { source, target -> Files.createLink(target.toPath(), source.toPath()) }
+    private fun boot(runtime: Runtime = embedded) = store().select(runtime, runtime.code, 1, 124).first
+
+    private fun feed(payload: ByteArray = body, fallback: Boolean = false) = object : Artifacts {
+        override fun blob(asset: Asset, consume: (InputStream) -> Unit) {
+            if (fallback) throw IOException("mirror unavailable")
+            val output = ByteArrayOutputStream()
+            GZIPOutputStream(output).use { it.write(payload) }
+            consume(output.toByteArray().inputStream())
+        }
+        override fun zip(bundle: Bundle, consume: (InputStream) -> Unit) {
+            val output = ByteArrayOutputStream()
+            ZipOutputStream(output).use {
+                it.putNextEntry(ZipEntry("index.html"))
+                it.write(payload)
+            }
+            consume(output.toByteArray().inputStream())
+        }
+    }
+
+    @Test fun authenticateExactBytesBeforeParsing() {
+        assertEquals(106120, bundle.apk.code)
+        assertThrows(GeneralSecurityException::class.java) {
+            verifier.verify("invalid JSON".toByteArray(), bundle.signature)
+        }
+        assertThrows(GeneralSecurityException::class.java) {
+            verifier.verify(bundle.raw + 32.toByte(), bundle.signature)
+        }
+        assertThrows(NoSuchElementException::class.java) {
+            ManifestVerifier("").verify(bundle.raw, bundle.signature)
+        }
+        for (id in listOf("absolute", "traversal", "encoded")) {
+            assertThrows(IllegalArgumentException::class.java) { vector(id) }
+        }
+    }
+
+    @Test fun digestAndSizeFailureNeverPublishPending() {
+        assertNull(boot())
+        val initial = store().state()
+        for (payload in listOf(ByteArray(body.size), body + 0.toByte(), body.dropLast(1).toByteArray())) {
+            assertThrows(IllegalArgumentException::class.java) {
+                store().stage(bundle, feed(payload)) { _, _ -> }
+            }
+            assertEquals(initial, store().state())
+            assertNull(boot())
+        }
+    }
+
+    @Test fun twoProcessDeathsRollBackOnlyToCompatibleReader() {
+        val compatible = embedded.copy(reads = setOf(1, 2))
+        assertNull(boot(compatible))
+        store().stage(bundle, feed(fallback = true)) { _, _ -> }
+        repeat(2) {
+            assertArrayEquals(body, File(boot(compatible), "index.html").readBytes())
+            assertEquals(it + 1, store().state().bootAttempts)
+        }
+        assertNull(boot(compatible))
+        assertEquals(setOf("0.1.612"), store().state().quarantined)
+        assertThrows(IllegalArgumentException::class.java) { store().stage(bundle, feed()) { _, _ -> } }
+    }
+
+    @Test fun incompatibleRollbackRequiresRecoveryAndNewEmbeddedCanRecover() {
+        boot()
+        store().stage(bundle, feed()) { _, _ -> }
+        repeat(2) { assertNotNull(boot()) }
+        assertThrows(IllegalArgumentException::class.java) { boot() }
+        assertThrows(IllegalArgumentException::class.java) { boot() }
+        assertNull(boot(bundle.runtime.copy(version = "0.1.613")))
+        assertFalse(store().publicDir("A").exists())
+    }
+
+    @Test fun healthySlotSurvivesRendererDeathsAndOlderApkUpgrade() {
+        boot()
+        store().stage(bundle, feed()) { _, _ -> }
+        val active = boot()
+        store().persist(store().state().healthy(bundle.runtime))
+        repeat(4) { assertEquals(active, boot()) }
+        assertEquals(active, boot(embedded.copy(version = "0.1.600")))
+        assertNull(store().state().pending)
+        assertEquals(0, store().state().bootAttempts)
+        assertTrue(store().state().quarantined.isEmpty())
+    }
+
+    @Test fun interruptedPublicationNeverSelectsOrphanedSlot() {
+        boot()
+        val original = store().state()
+        store().stage(bundle, feed()) { _, _ -> }
+        val published = store().state()
+        store().persist(original)
+        File(tmp.root, "state.json.tmp").writeText(published.json().toString())
+        assertNull(boot())
+        store().persist(published)
+        File(store().publicDir("A"), "index.html").writeText("corruption")
+        assertNull(boot())
+        assertTrue(bundle.runtime.version in store().state().quarantined)
+    }
+
+    @Test fun rejectsWrongPackageCertVersionAndMultipleSigners() {
+        val apk = bundle.apk
+        val installed = Identity("com.evbviewer.app", 104590, listOf(apk.cert))
+        val candidate = installed.copy(code = apk.code.toLong())
+        verifyIdentity(apk, installed, candidate, apk.cert)
+        for (invalid in listOf(candidate.copy(name = "wrong"), candidate.copy(code = 104589),
+            candidate.copy(code = 106130), candidate.copy(signers = listOf("d".repeat(64))),
+            candidate.copy(signers = listOf(apk.cert, apk.cert)))) {
+            assertThrows(IllegalArgumentException::class.java) { verifyIdentity(apk, installed, invalid, apk.cert) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { verifyIdentity(apk, candidate, candidate, apk.cert) }
+        assertThrows(IllegalArgumentException::class.java) { verifyIdentity(apk, installed, candidate, "a".repeat(64)) }
+    }
+}
