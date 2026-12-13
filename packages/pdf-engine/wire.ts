@@ -1,5 +1,5 @@
 import { PdfEngineError } from './errors';
-import { PDF_VIEWER_DATA_MAX_JSON_BYTES, PDF_VIEWER_SLICE_MAX_BYTES, type TPdfPageTileRequest } from './schemas';
+import { PDF_VIEWER_DATA_MAX_JSON_BYTES, PDF_VIEWER_SLICE_MAX_BYTES, type TPdfPageTileRequest, type TPdfViewerQuery } from './schemas';
 
 /**
  * Binary wire layout for `evb-pdf-page-ops.wasm` (and `pdf-reader.wasm`)
@@ -136,19 +136,34 @@ export function parseViewerDataJsonFrame(output: Uint8Array): { readonly ok: tru
     }
 }
 
-/** Encodes the JSON slice options tail for `readViewerSlice` (op 55). */
-export function encodePdfViewerSliceOptions({
-    intent,
-    box,
-    layerPolicy,
-    layerIntent,
-    hiddenAnnotationIds,
-    annotationId,
-    stamp,
-    edits,
-}: TPdfPageTileRequest): Uint8Array {
+/**
+ * Encodes a viewer data query payload for `readViewerData` (op 54), optionally
+ * attaching a top-level `"password"` field for `evb-pdf-reader.wasm`.
+ */
+export function encodePdfViewerQueryPayload(query: TPdfViewerQuery, password?: string): Uint8Array {
+    return new TextEncoder().encode(JSON.stringify(password === undefined ? query : { ...query, password }));
+}
+
+/**
+ * Encodes the JSON slice options tail for `readViewerSlice` (op 55), optionally
+ * attaching `"password"` for `evb-pdf-reader.wasm`.
+ */
+export function encodePdfViewerSliceOptions(
+    { intent, box, layerPolicy, layerIntent, hiddenAnnotationIds, annotationId, stamp, edits }: TPdfPageTileRequest,
+    password?: string,
+): Uint8Array {
     return new TextEncoder().encode(
-        JSON.stringify({ intent, box, layerPolicy, layerIntent, hiddenAnnotationIds, annotationId, stamp, edits }),
+        JSON.stringify({
+            intent,
+            box,
+            layerPolicy,
+            layerIntent,
+            hiddenAnnotationIds,
+            annotationId,
+            stamp,
+            edits,
+            ...(password === undefined ? {} : { password }),
+        }),
     );
 }
 

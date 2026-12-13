@@ -1,5 +1,58 @@
 import type { TPdfRasterLayerPolicy, TPdfViewerAnnotation } from './schemas';
 
+export interface IPdfDocumentMetadata {
+    readonly title: string | null;
+    readonly author: string | null;
+    readonly subject: string | null;
+    readonly keywords: string | null;
+    readonly creator: string | null;
+    readonly producer: string | null;
+    readonly creationDate: string | null;
+    readonly modDate: string | null;
+    readonly pdfVersion: string;
+    readonly isEncrypted: boolean;
+}
+
+export type TPdfOutlineDestinationKind = 'XYZ' | 'Fit' | 'FitH' | 'FitV' | 'FitR' | 'FitB' | 'FitBH' | 'FitBV';
+
+export interface IPdfOutlineOriginalDestination {
+    readonly kind: TPdfOutlineDestinationKind;
+    readonly sourceTarget: number | IPdfRef;
+    readonly coordinates: readonly (number | null)[];
+}
+
+export type TPdfOutlineNameValue =
+    { readonly name: string } | { readonly literal: readonly number[] } | { readonly hex: readonly number[] };
+
+export type TPdfOutlineActionValue =
+    | null
+    | boolean
+    | number
+    | { readonly real: number }
+    | TPdfOutlineNameValue
+    | { readonly dict: ReadonlyArray<readonly [string, unknown]> }
+    | readonly unknown[];
+
+export interface IPdfOutlineAction {
+    readonly dict: ReadonlyArray<readonly [string, TPdfOutlineActionValue]>;
+}
+
+export interface IPdfOutlineItem {
+    readonly title: string;
+    readonly pageIndex: number | null;
+    readonly pageYRatio?: number | null;
+    readonly namedDest: string | null;
+    readonly originalDestination?: IPdfOutlineOriginalDestination;
+    readonly originalAction?: IPdfOutlineAction;
+    readonly originalNamedDest?: TPdfOutlineNameValue;
+    readonly bold: boolean;
+    readonly italic: boolean;
+    readonly color: string | null;
+    readonly items: readonly IPdfOutlineItem[];
+}
+
+export type TPdfOutlineItem = IPdfOutlineItem;
+
 /**
  * A PDF document session. `cleanup()` reclaims transient caches on an open
  * document while `loadingTask.destroy()` disposes the document, closes its
@@ -11,6 +64,8 @@ export interface IPdfDocument {
     readonly loadingTask: IPdfLoadingTask;
     getPage(pageNumber: number): Promise<IPdfPage>;
     getPageLabels(): Promise<string[] | null>;
+    getOutline(): Promise<readonly TPdfOutlineItem[] | null>;
+    getMetadata(): Promise<IPdfDocumentMetadata>;
     getDestination(destination: string): Promise<unknown[] | null>;
     getPageIndex(pageRef: IPdfRef): Promise<number>;
     cleanup(): Promise<void>;
@@ -262,6 +317,7 @@ export interface IPdfWorkerLike {
 export interface IOpenPdfDocumentBaseOptions {
     readonly readerWasm: TWasmBinarySource;
     readonly tileWasm: TWasmBinarySource;
+    readonly password?: string | undefined;
     readonly signal?: AbortSignal | undefined;
     readonly workerFactory?: (() => IPdfWorkerLike) | undefined;
     readonly workerUrl?: string | URL | undefined;

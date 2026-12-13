@@ -4,6 +4,7 @@ import {
     type IPdfPageViewport,
     type IPdfPageViewportCloneOptions,
     type IPdfPageViewportOptions,
+    type IPdfPageViewportRawDims,
 } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
 import { PDFDocument, PDFName, PDFNumber, degrees } from 'pdf-lib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -269,12 +270,13 @@ describe('createPdfPageViewport', () => {
         expect(viewport.offsetY).toBe(0);
         expect(viewport.viewBox).toEqual([10, 20, 210, 320]);
         expect(viewport.rawDims).toBe(viewport.rawDims);
-        expect(viewport.rawDims).toEqual({
+        const expectedRawDims: IPdfPageViewportRawDims = {
             pageWidth: 200,
             pageHeight: 300,
             pageX: 10,
             pageY: 20,
-        });
+        };
+        expect(viewport.rawDims).toEqual(expectedRawDims);
 
         expect(() => createPdfPageViewport({ viewBox: [0, 0, 100], scale: 1, rotation: 0 })).toThrow(RangeError);
         expect(() => createPdfPageViewport({ viewBox: [0, 0, 100, 200], scale: 1, rotation: 45 })).toThrow();

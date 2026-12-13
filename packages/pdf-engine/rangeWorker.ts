@@ -47,6 +47,7 @@ import {
     buildCloseViewerSessionFrame,
     buildReaderFileRequestFrame,
     decodePdfViewerSliceResponse,
+    encodePdfViewerQueryPayload,
     encodePdfViewerSliceOptions,
     parseViewerDataJsonFrame,
     toTransferableUint8Array,
@@ -185,6 +186,7 @@ export function createPdfEngineWorkerController(postReply: TPdfEngineWorkerPostR
     let jspiTool: IWasmToolExports | null = null;
     let jspiApi: IWasmJspiApi | null = null;
     let activeSource: TActiveSource | null = null;
+    let activePassword: string | undefined = undefined;
     let activeHostError: unknown = undefined;
     let pendingRange: IPendingRangeRequest | null = null;
     let activeOperationId: number | null = null;
@@ -429,7 +431,10 @@ export function createPdfEngineWorkerController(postReply: TPdfEngineWorkerPostR
         }
     }
 
-    async function runReaderFileRequest(request: IReaderFileRequest): Promise<TWasmCallResult> {
+    async function runReaderFileRequest(
+        request: IReaderFileRequest,
+        requestOptions?: { readonly scrubPayload?: boolean | undefined },
+    ): Promise<TWasmCallResult> {
         const source = activeSource;
         if (source === null) {
             return {
@@ -441,6 +446,9 @@ export function createPdfEngineWorkerController(postReply: TPdfEngineWorkerPostR
             ...request,
             sessionId: source.sessionId,
         });
+        const scrubPayload = requestOptions?.scrubPayload === true;
+        const payloadBytes = request.payload?.byteLength ?? 0;
+        const scrubRange = scrubPayload && payloadBytes > 0 ? { offset: frame.byteLength - payloadBytes, length: payloadBytes } : undefined;
         const limits = {
             label: 'PDF reader',
             maxRequestBytes: PDF_READER_WIRE.maxBufferBytes,
@@ -451,6 +459,7 @@ export function createPdfEngineWorkerController(postReply: TPdfEngineWorkerPostR
             const tool = ensureSyncTool();
             try {
                 const result = callWasmTool(tool, limits, frame, {
+                    ...(scrubRange === undefined ? {} : { scrubRange }),
                     afterRun: () => {
                         if (activeHostError !== undefined) {
                             throw activeHostError;
@@ -474,12 +483,16 @@ export function createPdfEngineWorkerController(postReply: TPdfEngineWorkerPostR
                 }
                 throw error;
             } finally {
+                if (scrubPayload) {
+                    frame.fill(0);
+                }
                 activeHostError = undefined;
             }
         }
         const { tool, jspi } = ensureJspiTool();
         try {
             const result = await callWasmToolJspi(tool, jspi, limits, frame, {
+                ...(scrubRange === undefined ? {} : { scrubRange }),
                 afterRun: () => {
                     if (activeHostError !== undefined) {
                         throw activeHostError;
@@ -503,6 +516,9 @@ export function createPdfEngineWorkerController(postReply: TPdfEngineWorkerPostR
             }
             throw error;
         } finally {
+            if (scrubPayload) {
+                frame.fill(0);
+            }
             activeHostError = undefined;
         }
     }
@@ -534,11 +550,23 @@ export function createPdfEngineWorkerController(postReply: TPdfEngineWorkerPostR
             return;
         }
         try {
-            const result = await runReaderFileRequest({
-                operation: PDF_READER_WIRE.operationReadViewerData,
-                sourceCount: 1,
-                payload: new TextEncoder().encode(JSON.stringify(query)),
-            });
+            const scrubPayload = activePassword !== undefined;
+            const payload = encodePdfViewerQueryPayload(query, activePassword);
+            let result: TWasmCallResult;
+            try {
+                result = await runReaderFileRequest(
+                    {
+                        operation: PDF_READER_WIRE.operationReadViewerData,
+                        sourceCount: 1,
+                        payload,
+                    },
+                    scrubPayload ? { scrubPayload: true } : undefined,
+                );
+            } finally {
+                if (scrubPayload) {
+                    payload.fill(0);
+                }
+            }
             if (disposed) {
                 return;
             }
@@ -578,23 +606,31 @@ export function createPdfEngineWorkerController(postReply: TPdfEngineWorkerPostR
         pageNumber: number,
         tail: Uint8Array,
         optionsKey: TPreparedSliceOptionsKey,
+        scrubPayload: boolean,
     ): Promise<TPrepareSessionResult> {
         disposePreparedPageSession();
         const loadEpoch = sessionEpoch;
 
         let result: TWasmCallResult;
         try {
-            result = await runReaderFileRequest({
-                operation: PDF_READER_WIRE.operationReadViewerSlice,
-                sourceCount: 1,
-                pages: [pageNumber],
-                payload: tail,
-            });
+            result = await runReaderFileRequest(
+                {
+                    operation: PDF_READER_WIRE.operationReadViewerSlice,
+                    sourceCount: 1,
+                    pages: [pageNumber],
+                    payload: tail,
+                },
+                scrubPayload ? { scrubPayload: true } : undefined,
+            );
         } catch (error) {
             if (disposed) {
                 return { status: 'expired' };
             }
             throw error;
+        } finally {
+            if (scrubPayload) {
+                tail.fill(0);
+            }
         }
         if (cancelledIds.has(id)) {
             return { status: 'aborted' };
@@ -664,8 +700,8 @@ export function createPdfEngineWorkerController(postReply: TPdfEngineWorkerPostR
             return;
         }
         try {
-            const tail = encodePdfViewerSliceOptions(request);
-            const maybeKey = createSliceOptionsKey(tail);
+            const cacheTail = encodePdfViewerSliceOptions(request);
+            const maybeKey = createSliceOptionsKey(cacheTail);
             const optionsKey = maybeKey instanceof Promise ? await maybeKey : maybeKey;
             if (disposed) {
                 return;
@@ -684,7 +720,9 @@ export function createPdfEngineWorkerController(postReply: TPdfEngineWorkerPostR
             ) {
                 clearPageSessionIdleTimer();
             } else {
-                const prepared = await preparePageSession(id, request.pageNumber, tail, optionsKey);
+                const scrubPayload = activePassword !== undefined;
+                const requestTail = scrubPayload ? encodePdfViewerSliceOptions(request, activePassword) : cacheTail;
+                const prepared = await preparePageSession(id, request.pageNumber, requestTail, optionsKey, scrubPayload);
                 if (prepared.status === 'expired' || disposed) {
                     if (!disposed) {
                         postOperationFailure('tile-result', id, createAbortError('Page tile load expired'));
@@ -776,6 +814,7 @@ export function createPdfEngineWorkerController(postReply: TPdfEngineWorkerPostR
             activeSource.reader.clear();
         }
         activeSource = null;
+        activePassword = undefined;
     }
 
     async function processQueuedMessage(
@@ -788,6 +827,7 @@ export function createPdfEngineWorkerController(postReply: TPdfEngineWorkerPostR
             case 'init-range': {
                 await resetActiveSource();
                 await loadModules(message.readerWasm, message.tileWasm, message.wasmHighWaterBytes);
+                activePassword = message.password;
                 activeSource = {
                     kind: 'range',
                     sessionId: allocateSessionId(),
@@ -807,6 +847,7 @@ export function createPdfEngineWorkerController(postReply: TPdfEngineWorkerPostR
                     FileReaderSyncCtor !== null
                         ? createSyncBlobSource(message.blob, new FileReaderSyncCtor())
                         : createBytesSyncSource(new Uint8Array(await message.blob.arrayBuffer()));
+                activePassword = message.password;
                 activeSource = {
                     kind: 'sync',
                     sessionId: allocateSessionId(),
@@ -817,6 +858,7 @@ export function createPdfEngineWorkerController(postReply: TPdfEngineWorkerPostR
             case 'init-bytes': {
                 await resetActiveSource();
                 await loadModules(message.readerWasm, message.tileWasm, message.wasmHighWaterBytes);
+                activePassword = message.password;
                 activeSource = {
                     kind: 'sync',
                     sessionId: allocateSessionId(),
@@ -903,6 +945,7 @@ export function createPdfEngineWorkerController(postReply: TPdfEngineWorkerPostR
             current.reader.clear();
         }
         activeSource = null;
+        activePassword = undefined;
         syncTool = null;
         jspiTool = null;
         readerModule = null;
