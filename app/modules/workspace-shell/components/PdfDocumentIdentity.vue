@@ -4,6 +4,7 @@
         type="button"
         class="compact-document-identity compact-document-button"
         :aria-label="title"
+        :aria-describedby="hasSaveStatus ? saveDescriptionId : undefined"
         aria-haspopup="menu"
         @click="emit('open')"
     >
@@ -14,10 +15,9 @@
             <span class="compact-name-start">{{ name.start }}</span><span class="compact-name-end">{{ name.end }}</span>
         </span>
         <span
-            v-if="saveState !== 'idle' && saveState !== 'clean'"
+            v-if="hasSaveStatus"
             class="compact-save-status"
-            role="img"
-            :aria-label="saveLabel"
+            aria-hidden="true"
         >
             <UIcon
                 v-if="saveState === 'failed'"
@@ -33,6 +33,12 @@
                 class="compact-save-dot"
             />
         </span>
+        <span
+            v-if="hasSaveStatus"
+            :id="saveDescriptionId"
+            class="sr-only"
+            >{{ saveLabel }}</span
+        >
     </button>
     <span
         v-else
@@ -55,6 +61,8 @@ const { title, hasDocument, saveState, saveLabel } = defineProps<{
 const emit = defineEmits<{ open: [] }>();
 const { t } = useTypedI18n();
 const name = computed(() => truncateMiddleFileName(title));
+const hasSaveStatus = computed(() => saveState !== 'idle' && saveState !== 'clean');
+const saveDescriptionId = useId();
 </script>
 
 <style lang="scss" scoped>

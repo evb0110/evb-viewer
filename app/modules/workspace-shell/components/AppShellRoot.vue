@@ -79,7 +79,7 @@
                 />
             </div>
             <button
-                v-if="shellToolbarHasPdf"
+                v-if="isBrowserShellRoute && shellToolbarHasPdf"
                 type="button"
                 class="compact-shell-button"
                 :aria-label="t('toolbar.toggleSidebar')"
@@ -88,6 +88,7 @@
                 ><UIcon name="i-ph-sidebar-simple"
             /></button>
             <PdfDocumentIdentity
+                v-if="isBrowserShellRoute"
                 :has-document="shellToolbarHasPdf"
                 :title="shellToolbarSnapshot.documentTitle"
                 :save-state="shellToolbarSnapshot.saveDotState"
@@ -95,7 +96,7 @@
                 @open="shellToolbarOverflowMenuOpen = true"
             />
             <button
-                v-if="shellToolbarHasPdf"
+                v-if="isBrowserShellRoute && shellToolbarHasPdf"
                 type="button"
                 class="compact-shell-button"
                 data-compact-search-trigger
@@ -371,6 +372,7 @@ import { pruneStartPresentationByTabId } from '@app/modules/workspace-shell/tabs
 import type { ISettingsPresentation, IStartPresentation, TStartSection } from '@app/types/startSection';
 import type { ICompactTabGroup, ITab } from '@app/types/tabs';
 import { defaultWindow, useMutationObserver } from '@vueuse/core';
+import { isElectronRoutePath } from '@app/utils/platform';
 import { resolveTabRow } from '@app/modules/workspace-shell/composables/useTabRows';
 import { hasRunningDocumentActivity } from '@app/modules/workspace-shell/documentActivity';
 import type { IHostZenModeState } from '@contracts/hostPlatformFeature';
@@ -912,6 +914,8 @@ const hideImmersiveToolbar = computed(
         !shellToolbarSnapshot.value.showSidebar &&
         !shellToolbarSnapshot.value.compactSearchOpen,
 );
+const route = useRoute();
+const isBrowserShellRoute = computed(() => !isElectronRoutePath(route.path));
 const compactSearchHost = useTemplateRef<HTMLElement>('compactSearchHost');
 
 function openCompactSearch() {
