@@ -1,4 +1,3 @@
-import { markSearchablePdf } from '@app/utils/managedDocuments';
 import type {
     IOcrCompleteResult,
     IOcrDiagnostic,
@@ -302,9 +301,9 @@ export async function commitBrowserOcrResult(
     if (expectedDocumentRevisionToken === undefined || expectedDocumentRevisionToken !== staged.sourceRevisionToken) {
         throw new Error('The document changed after OCR read it');
     }
-    await browserDocumentStore.commitAppend(workingCopyPath, expectedDocumentRevisionToken, staged.lease);
+    await browserDocumentStore.commitAppend(workingCopyPath, expectedDocumentRevisionToken, staged.lease, { ocrApplied: true });
     staged.committed = true;
-    markSearchablePdf(workingCopyPath, true);
+
     return true;
 }
 

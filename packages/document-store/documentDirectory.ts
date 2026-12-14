@@ -141,7 +141,7 @@ export type TDraftsAfter = 'keep' | 'clear' | { replace: unknown };
 export type TReplacement =
     | { kind: 'rewrite'; source: TExternalSource | TRevisionWriter; imported?: boolean; openOnly?: boolean }
     | { kind: 'move'; file: string }
-    | { kind: 'extend' };
+    | { kind: 'extend'; ocrApplied?: boolean };
 export type TTextIdentityChange = 'inherit' | 'refresh';
 export type TMutation = ({ kind: 'append'; bytes: Uint8Array } | TReplacement) & {
     drafts: TDraftsAfter;
@@ -750,7 +750,13 @@ export class DocumentDirectory {
             }
             await this.currentFile().flush();
             const length = mutation.kind === 'append' ? extended.length + mutation.bytes.byteLength : await this.currentFile().size();
-            revision = { id, file: extended.file, length, textIdentity };
+            revision = {
+                id,
+                file: extended.file,
+                length,
+                textIdentity,
+                ...((mutation.kind === 'extend' && mutation.ocrApplied) || extended.ocrApplied ? { ocrApplied: true as const } : {}),
+            };
         } else if (mutation.kind === 'extend') {
             throw new Error(`Document ${this.id} cannot extend a file another revision extends`);
         } else {

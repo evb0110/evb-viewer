@@ -36,6 +36,9 @@ export async function listManagedPdfs(): Promise<IManagedPdf[]> {
         const dir = DOCUMENTS_DIR + '/' + id;
         try {
             if (!(await durable.port.list(dir)).includes(MANIFEST_NAME)) {
+                if (!navigator.locks) {
+                    continue;
+                }
                 const release = await holdBrowserLock(browserDocumentLockName(id));
                 if (release) {
                     try {
@@ -130,36 +133,48 @@ export function publishManagedPdf(
     stage: (witness: string) => Promise<void>,
 ): Promise<TPublishResult> {
     return withLibraryPdf(ref, async () => {
-        const entry = await store.requireEntry(ref);
-        const doc = entry.doc;
-        if (!doc || entry.memoryOnly || !sameWitness(doc.state().current?.witness, expected)) {
-            return { status: 'conflict' };
+        const held = store.openEntries().some((item) => item.ref === ref);
+        try {
+            const entry = await store.requireEntry(ref);
+            const doc = entry.doc;
+            if (!doc || entry.memoryOnly || !sameWitness(doc.state().current?.witness, expected)) {
+                return { status: 'conflict' };
+            }
+            const witness = await source.file.witness(source.length);
+            const revision = doc.state().current!.id;
+            await stage(witness);
+            // Write a fresh revision, verify it, then swap the source manifest.
+            // The working manifest's pending witness settles either crash boundary.
+            const result = await doc.mutate(revision, {
+                kind: 'rewrite',
+                imported: true,
+                drafts: 'clear',
+                source: async (file) => {
+                    let offset = 0;
+                    for await (const chunk of sourceChunks(source)) {
+                        await file.writeAt(offset, new Uint8Array(chunk));
+                        offset += chunk.byteLength;
+                    }
+                    if (offset !== source.length || !sameWitness(await file.witness(offset), witness)) {
+                        throw new Error('Managed PDF revision could not be verified');
+                    }
+                },
+            });
+            if (result.status !== 'committed') {
+                return { status: 'conflict' };
+            }
+            entry.fileSize = result.revision.length;
+            entry.updatedAt = Date.now();
+            await store
+                .touchRecentFile(ref)
+                .catch((error: unknown) => BrowserLogger.warn('documents', 'Could not refresh the saved library entry', { error }));
+            return { status: 'published', witness };
+        } finally {
+            if (!held) {
+                await store
+                    .release(ref)
+                    .catch((error: unknown) => BrowserLogger.warn('documents', 'Could not release the saved library entry', { error }));
+            }
         }
-        const witness = await source.file.witness(source.length);
-        const revision = doc.state().current!.id;
-        await stage(witness);
-        // Write a fresh revision, verify it, then swap the source manifest.
-        // The working manifest's pending witness settles either crash boundary.
-        const result = await doc.mutate(revision, {
-            kind: 'rewrite',
-            imported: true,
-            drafts: 'clear',
-            source: async (file) => {
-                let offset = 0;
-                for await (const chunk of sourceChunks(source)) {
-                    await file.writeAt(offset, new Uint8Array(chunk));
-                    offset += chunk.byteLength;
-                }
-                if (offset !== source.length || !sameWitness(await file.witness(offset), witness)) {
-                    throw new Error('Managed PDF revision could not be verified');
-                }
-            },
-        });
-        if (result.status !== 'committed') {
-            return { status: 'conflict' };
-        }
-        entry.fileSize = result.revision.length;
-        entry.updatedAt = Date.now();
-        return { status: 'published', witness };
     });
 }

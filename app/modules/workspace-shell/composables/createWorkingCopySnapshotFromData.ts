@@ -1,3 +1,4 @@
+import { getManagedDocuments } from '@app/utils/managedDocuments';
 import { IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES } from '@contracts/electronApiDocuments';
 import type { IDocumentsFileIoCapability, IDocumentsWorkingCopyCapability } from '@contracts/electronApiDocuments';
 import type { TDocumentRef } from '@contracts/documentRef';
@@ -16,7 +17,10 @@ export async function createWorkingCopySnapshotFromData(input: {
     files: TSnapshotFileCapability;
     workingCopies: TSnapshotWorkingCopyCapability;
 }) {
-    if (input.data.byteLength <= IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES) {
+    // Even small split snapshots of an EVB-managed file must fork the opening
+    // baseline, not re-read a source another tab may already have changed.
+    const managed = input.originalPath && getManagedDocuments()?.manages(input.originalPath);
+    if (!managed && input.data.byteLength <= IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES) {
         return input.workingCopies.createWorkingCopyFromData(input.fileName, input.data, input.originalPath);
     }
 

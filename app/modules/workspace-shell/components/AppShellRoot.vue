@@ -423,6 +423,7 @@ const { t } = useTypedI18n();
 const { presentNoticeToast } = useFailureToast();
 onScopeDispose(
     onPdfSaved(({ name, open }) => {
+        libraryOpen.value = false;
         presentNoticeToast({
             tone: 'success',
             title: name ? t('localPdf.savedCopy', { name }) : t('localPdf.savedUnnamed'),

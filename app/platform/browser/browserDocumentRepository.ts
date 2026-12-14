@@ -1,3 +1,4 @@
+import { markSearchablePdf } from '@app/utils/managedDocuments';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import {
     createDocument,
@@ -857,12 +858,14 @@ export class BrowserDocumentStore {
         return outcome.status === 'staged' ? outcome.lease : null;
     }
 
-    public async commitAppend(ref: string, token: TExpectedToken, lease: string) {
+    public async commitAppend(ref: string, token: TExpectedToken, lease: string, options: { ocrApplied?: boolean } = {}) {
         const entry = await this.requireEntry(ref);
         return this.settleOutcome(
             entry,
             token,
-            await this.withReopen(this.requireSession(entry).commitAppend(token, lease, { requireToken: entry.kind === 'working' })),
+            await this.withReopen(
+                this.requireSession(entry).commitAppend(token, lease, { requireToken: entry.kind === 'working', ...options }),
+            ),
             'write',
         );
     }
@@ -890,7 +893,7 @@ export class BrowserDocumentStore {
             throw new Error('Not a managed PDF');
         }
         if (
-            this.openEntries().some((other) => other.sourceRef === ref && !other.closed) ||
+            this.openEntries().some((other) => !other.closed && (other.sourceRef === ref || other.doc?.state().destination === ref)) ||
             [...this.opening].some((refs) => refs.includes(ref))
         ) {
             throw new DOMException('Close the document before deleting it', 'InvalidStateError');
@@ -1036,6 +1039,7 @@ export class BrowserDocumentStore {
     }
 
     private attach(entry: IBrowserDocumentEntry) {
+        markSearchablePdf(entry.ref, entry.doc?.state().current?.ocrApplied === true);
         this.entries.set(entry.ref, entry);
         return entry;
     }
@@ -1215,6 +1219,7 @@ export class BrowserDocumentStore {
             this.entries.delete(entry.ref);
         }
         entry.closed = true;
+        markSearchablePdf(entry.ref, false);
         try {
             await entry.endStream?.(canceledWrite());
             await entry.doc?.close();
@@ -1346,6 +1351,7 @@ export class BrowserDocumentStore {
     }
 
     private commitEntry(entry: IBrowserDocumentEntry, size: number, prev?: TDocumentRevisionToken, reason?: TDocumentRevisionChangeReason) {
+        markSearchablePdf(entry.ref, entry.doc?.state().current?.ocrApplied === true);
         entry.file = null;
         entry.fileSize = size;
         entry.updatedAt = Date.now();

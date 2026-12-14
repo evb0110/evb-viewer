@@ -233,14 +233,15 @@ async function saveWorkingBytesToSourceWithOutcome(
             recordRefreshFailure('handle adoption', error);
         }
     }
-    const source = sourceRef ? await browserDocumentStore.ensureEntry(sourceRef).catch(() => null) : null;
+    const source =
+        sourceRef && !getExternalDocuments()?.exportPdf ? await browserDocumentStore.ensureEntry(sourceRef).catch(() => null) : null;
     const publishedDestination = saveAs ?? entry.doc?.state().destination ?? null;
-    if (!getExternalDocuments()?.exportPdf && source?.doc && !source.saveHandle && publishedDestination?.startsWith('download:')) {
+    if (source?.doc && !source.saveHandle && publishedDestination?.startsWith('download:')) {
         await browserDocumentStore
             .replaceContent(source.ref, workingCopyPath)
             .catch((error: unknown) => recordRefreshFailure('recent copy refresh', error));
     }
-    if (sourceRef) {
+    if (sourceRef && !getExternalDocuments()?.exportPdf) {
         await browserDocumentStore.touchRecentFile(sourceRef).catch((error: unknown) => warnRecentWriteFailure(sourceRef, error));
     }
     if (source?.doc) {

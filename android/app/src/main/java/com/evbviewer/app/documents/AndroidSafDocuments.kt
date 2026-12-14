@@ -55,7 +55,11 @@ class AndroidSafDocuments(private val activity: ComponentActivity, private val w
 
     private fun open(multiple: Boolean, accept: String) = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
         addCategory(Intent.CATEGORY_OPENABLE)
-        type = if (accept.contains("image/") && !accept.contains("pdf", true) && !accept.contains("djv", true)) "image/*" else "*/*"
+        type = when {
+            accept == "application/pdf" -> accept
+            accept.contains("image/") && !accept.contains("pdf", true) && !accept.contains("djv", true) -> "image/*"
+            else -> "*/*"
+        }
         putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
         // OPFS owns the durable snapshot. Never retain access to the original,
         // even when DocumentsUI offers a persistable grant in the result.

@@ -117,7 +117,8 @@ function offerCopy(file: TSource | undefined, witness: string) {
     reportSavedPdf({
         name: file.name,
         async open() {
-            const [ref] = await importSources([file], 'saf');
+            const name = /\.pdf$/iu.test(file.name) ? file.name : file.name + '.pdf';
+            const [ref] = await importSources([{ ...file, name, mime: 'application/pdf' }], 'saf');
             if (!ref) {
                 throw new Error('Missing exported PDF');
             }

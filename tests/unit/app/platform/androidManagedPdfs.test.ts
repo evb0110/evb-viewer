@@ -102,6 +102,57 @@ describe('Android managed PDF publication', () => {
         expect(await save(work)).toMatchObject({ ok: true });
         expect(await store.read(ref)).toEqual(bytes('%PDF-changed'));
     });
+    it('tracks a committed OCR append through Undo, Redo and crash recovery, not through filenames', async () => {
+        const ref = await store.createStoredDocument('Scan.pdf', bytes('%PDF-plain'), { kind: 'source', mimeType: 'application/pdf' });
+        const working = await store.cloneAsWorkingCopy(ref);
+        const initial = (await store.getDocumentRevision(working)).token;
+        await store.retainRevisions(working, [initial]);
+        const layer = bytes('text-layer');
+        const lease = await store.stageAppend(working, initial, async (file, base) => {
+            await file.writeAt(base, layer);
+            return base + layer.length;
+        });
+        expect(lease).not.toBeNull();
+        const ocr = await store.commitAppend(working, initial, lease!, { ocrApplied: true });
+        expect(localPdfSaveKey(ref, working)).toBe('localPdf.saveSearchable');
+        await store.retainRevisions(working, [initial, ocr.token]);
+        await store.restoreRevision(working, initial, ocr.token);
+        expect(localPdfSaveKey(ref, working)).toBe('localPdf.saveCopy');
+        await store.restoreRevision(working, ocr.token, initial);
+        expect(localPdfSaveKey(ref, working)).toBe('localPdf.saveSearchable');
+        await store.release(working);
+        expect(localPdfSaveKey(ref, working)).toBe('localPdf.saveCopy');
+        await store.requireEntry(working);
+        expect(localPdfSaveKey(ref, working)).toBe('localPdf.saveSearchable');
+    });
+    it('settles a lost acknowledgement from the newly opened worker, without reentering the repository', async () => {
+        const { ref } = await importManagedPdf('Lost.pdf', stream());
+        const work = await store.cloneAsWorkingCopy(ref);
+        await edit(work, '%PDF-published');
+        const write = durable.port.writeAtomic.bind(durable.port);
+        let committed = false;
+        const fail = vi.spyOn(durable.port, 'writeAtomic').mockImplementation(async (path, data) => {
+            if (committed && path.startsWith('documents/' + browserDocumentRefId(work) + '/')) {
+                throw new Error('worker stopped');
+            }
+            await write(path, data);
+            if (path.startsWith('documents/' + browserDocumentRefId(ref) + '/')) {
+                committed = true;
+            }
+        });
+        expect(await save(work)).toMatchObject({ ok: true, workingCopyRefreshed: false });
+        fail.mockRestore();
+        await store.release(work);
+        await store.release(ref);
+        const unavailable = vi.spyOn(store, 'requireEntry').mockRejectedValue(new Error('store reopening'));
+        const { openDocument } = await import('@document-store/documentDirectory');
+        const rebound = await openDocument(durable, browserDocumentRefId(work));
+        expect(rebound.state().dirty).toBe(false);
+        await rebound.close();
+        expect(unavailable).not.toHaveBeenCalled();
+        unavailable.mockRestore();
+        expect(await store.read(ref)).toEqual(bytes('%PDF-published'));
+    });
     it('suggests independent names for shared OCR and ordinary saves', async () => {
         const ref = (await importManagedPdf('Book.pdf', stream())).ref;
         expect(pdfCopyName('Book.pdf', ref)).toBe('Book – copy.pdf');
