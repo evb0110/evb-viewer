@@ -371,6 +371,9 @@ it('keeps Russian tutorial links shareable and playback opt-in on phones', async
     const context = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true });
     try {
         const page = await context.newPage();
+        await page.addInitScript(() => {
+            Object.defineProperty(navigator, 'clipboard', { value: undefined });
+        });
         await page.goto(origin + '/ru');
         await page.getByRole('link', { name: 'Видеоуроки', exact: true }).tap();
         await page.waitForURL(origin + '/ru/tutorials');
@@ -385,6 +388,10 @@ it('keeps Russian tutorial links shareable and playback opt-in on phones', async
         expect(await video.getAttribute('src')).toBe('/films/extract-pages/ru.mp4');
         expect(await page.getByRole('listitem').count()).toBe(3);
         expect(await page.locator('main').evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+        await page.getByRole('button', { name: 'Скопировать ссылку' }).tap();
+        const link = page.getByRole('textbox', { name: 'Скопируйте ссылку вручную:' });
+        expect(new URL(await link.inputValue()).pathname).toBe(lesson);
+        expect(await page.getByText('Ссылка скопирована').count()).toBe(0);
         const media = await context.request.head(origin + '/films/extract-pages/ru.mp4');
         expect(media.headers()['content-type']).toContain('video/mp4');
     } finally {

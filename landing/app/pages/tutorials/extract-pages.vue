@@ -44,14 +44,27 @@
             icon="i-ph-globe"
           />
           <UButton
-            v-if="isSupported"
             color="neutral"
             variant="outline"
             icon="i-ph-link"
             aria-live="polite"
-            :label="copied && text === canonicalUrl ? t('tutorials.copied') : t('tutorials.copy')"
-            @click="copy(canonicalUrl)"
+            :label="copiedUrl === canonicalUrl ? t('tutorials.copied') : t('tutorials.copy')"
+            @click="copyLink"
           />
+        </div>
+        <div role="status">
+          <label
+            v-if="manualUrl === canonicalUrl"
+            class="manual-copy"
+          >
+            {{ t('tutorials.manualCopy') }}
+            <input
+              type="text"
+              readonly
+              :value="canonicalUrl"
+              @focus="selectLink"
+            />
+          </label>
         </div>
       </div>
       <ol>
@@ -74,7 +87,7 @@
 </template>
 
 <script setup lang="ts">
-import { useClipboard } from '@vueuse/core';
+import { useTimeoutFn } from '@vueuse/core';
 
 const { t, locale } = useTypedI18n();
 const localePath = useLocalePath();
@@ -83,7 +96,35 @@ const { canonicalUrl } = useLandingPageSeo({
   title: () => t('tutorials.extractPages.title'),
   description: () => t('tutorials.extractPages.description'),
 });
-const { copy, copied, text, isSupported } = useClipboard({ legacy: true });
+const copiedUrl = ref('');
+const manualUrl = ref('');
+const { start: resetCopied } = useTimeoutFn(
+  () => {
+    copiedUrl.value = '';
+  },
+  1800,
+  { immediate: false },
+);
+
+async function copyLink() {
+  const url = canonicalUrl.value;
+  copiedUrl.value = '';
+  try {
+    await navigator.clipboard.writeText(url);
+    manualUrl.value = '';
+    copiedUrl.value = url;
+    resetCopied();
+  } catch {
+    manualUrl.value = url;
+  }
+}
+
+function selectLink(event: FocusEvent) {
+  if (event.target instanceof HTMLInputElement) {
+    event.target.select();
+  }
+}
+
 const steps = [
   { id: 'open', icon: 'i-ph-sidebar-simple' },
   { id: 'select', icon: 'i-ph-check-square' },
@@ -121,6 +162,21 @@ p {
   grid-template-columns: minmax(0, 1.45fr) minmax(19rem, 1fr);
   gap: clamp(1.5rem, 4vw, 3.5rem);
   margin-top: clamp(1.25rem, 3vw, 2rem);
+}
+
+.manual-copy {
+  display: grid;
+  gap: 0.3rem;
+  margin-top: 0.75rem;
+}
+
+.manual-copy input {
+  width: 100%;
+  min-width: 0;
+  padding: 0.5rem;
+  border: 1px solid var(--landing-border-strong);
+  border-radius: 0.375rem;
+  background: var(--landing-surface);
 }
 
 video {

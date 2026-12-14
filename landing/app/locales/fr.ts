@@ -32,6 +32,7 @@ export default {
         overview: 'De courtes vidéos et des instructions pas à pas pour EVB Viewer.',
         copy: 'Copier le lien',
         copied: 'Lien copié',
+        manualCopy: 'Copiez ce lien manuellement :',
         extractPages: {
             title: 'Sélectionner et extraire des pages d’un PDF',
             description: 'Enregistrez les pages de votre choix dans un PDF distinct. Dans la vidéo, nous gardons les pages 2, 3 et 5.',
