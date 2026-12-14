@@ -2209,6 +2209,13 @@ export default {
         signedBuildRequired: 'Updates erfordern eine signierte, verpackte Anwendungsversion.',
         unsupportedTitle: 'Updates nicht verfügbar',
         unsupportedDescription: 'Updates sind für diesen Build nicht verfügbar.',
+        systemInstallAction: 'Update installieren',
+        systemReadyDescription:
+            'Version {version} ist bereit. Speichern Sie zuerst Ihre Arbeit. Bei einem vollständigen App-Update bittet Android um Bestätigung.',
+        systemInstallPermission:
+            'Erlauben Sie EVB Viewer in den Android-Einstellungen, Apps aus dieser Quelle zu installieren. Kehren Sie zurück und tippen Sie erneut auf „Update installieren“.',
+        systemInstallRetry: 'Die Installation wurde nicht abgeschlossen. Tippen Sie erneut auf „Update installieren“.',
+        systemInstalling: 'Update wird installiert…',
         installAction: 'Installieren und neu starten',
         downloadAction: 'Herunterladen',
         deferAction: 'Später',

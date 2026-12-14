@@ -2210,6 +2210,13 @@ export default {
         signedBuildRequired: 'Les mises à jour nécessitent une version de l’application distribuée et signée.',
         unsupportedTitle: 'Mises à jour indisponibles',
         unsupportedDescription: 'Les mises à jour ne sont pas disponibles pour ce build.',
+        systemInstallAction: 'Installer la mise à jour',
+        systemReadyDescription:
+            'La version {version} est prête. Enregistrez votre travail. Pour une mise à jour complète de l’application, Android vous demandera de confirmer l’installation.',
+        systemInstallPermission:
+            'Dans les paramètres Android, autorisez EVB Viewer à installer des applications de cette source. Revenez ici et appuyez à nouveau sur « Installer la mise à jour ».',
+        systemInstallRetry: 'L’installation n’a pas abouti. Appuyez sur « Installer la mise à jour » pour réessayer.',
+        systemInstalling: 'Installation de la mise à jour…',
         installAction: 'Installer et redémarrer',
         downloadAction: 'Télécharger',
         deferAction: 'Plus tard',

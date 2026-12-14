@@ -31,13 +31,18 @@
                     @click="handleDefer"
                 />
                 <UButton
+                    v-if="!systemInstaller"
                     :label="t('updates.skipAction')"
                     color="neutral"
                     variant="outline"
                     @click="handleSkip"
                 />
                 <UButton
-                    :label="available ? t('updates.downloadAction') : t('updates.installAction')"
+                    :label="
+                        available
+                            ? t('updates.downloadAction')
+                            : t(systemInstaller ? 'updates.systemInstallAction' : 'updates.installAction')
+                    "
                     color="primary"
                     @click="available ? handleDownload() : handleInstall()"
                 />
@@ -55,6 +60,7 @@
 </template>
 
 <script setup lang="ts">
+import { usesSystemUpdateInstaller } from '@app/utils/platform';
 import type { TAppUpdatePhase } from '@contracts/updatesPlatformFeature';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
 
@@ -76,6 +82,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useTypedI18n();
+const systemInstaller = usesSystemUpdateInstaller();
 
 function handleOpenUpdate(open: boolean) {
     emit('update:open', open);

@@ -2160,6 +2160,13 @@ export default {
         signedBuildRequired: 'Updates require a signed packaged build.',
         unsupportedTitle: 'Updates unavailable',
         unsupportedDescription: 'Updates are not available for this build.',
+        systemInstallAction: 'Install update',
+        systemReadyDescription:
+            'Version {version} is ready. Save your work first. For a full app update, Android will ask you to confirm installation.',
+        systemInstallPermission:
+            'In Android settings, allow EVB Viewer to install apps from this source. Return here and tap Install update again.',
+        systemInstallRetry: 'Installation did not finish. Tap Install update to try again.',
+        systemInstalling: 'Installing update…',
         installAction: 'Install and Restart',
         downloadAction: 'Download',
         deferAction: 'Later',

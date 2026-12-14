@@ -2,7 +2,11 @@
     <fieldset class="settings-section">
         <legend class="settings-section-title app-inspector-title">{{ t('settings.updates') }}</legend>
         <!-- Two stable rows in every phase: a status line, then the actions or progress. -->
-        <p class="settings-updates-status">{{ statusText }}</p>
+        <p
+            class="settings-updates-status"
+            role="status"
+            >{{ statusText }}</p
+        >
         <div class="settings-updates-actions">
             <AppProgressBar
                 v-if="status.phase === 'downloading'"
@@ -11,11 +15,12 @@
             />
             <template v-else-if="status.phase === 'downloaded'">
                 <UButton
-                    :label="t('updates.installAction')"
+                    :label="t(systemInstaller ? 'updates.systemInstallAction' : 'updates.installAction')"
                     color="primary"
                     @click="emit('install')"
                 />
                 <UButton
+                    v-if="!systemInstaller"
                     :label="t('updates.skipAction')"
                     color="neutral"
                     variant="outline"
@@ -29,6 +34,7 @@
                     @click="emit('download')"
                 />
                 <UButton
+                    v-if="!systemInstaller"
                     :label="t('updates.skipAction')"
                     color="neutral"
                     variant="outline"
@@ -36,7 +42,7 @@
                 />
             </template>
             <UButton
-                v-else-if="status.phase !== 'installing'"
+                v-if="canCheck"
                 :label="isCheckInProgress ? t('updates.checkingAction') : t('settings.checkForUpdates')"
                 color="neutral"
                 variant="outline"
@@ -49,6 +55,8 @@
 </template>
 
 <script setup lang="ts">
+import { usesSystemUpdateInstaller } from '@app/utils/platform';
+import { updateReadyDescription } from '@app/utils/platformUpdates';
 import { clamp } from 'es-toolkit/math';
 import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
@@ -66,6 +74,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useTypedI18n();
+const systemInstaller = usesSystemUpdateInstaller();
 
 const versionLabel = computed(() => status.version ?? t('updates.unknownVersion'));
 // No percentage yet while the download is being prepared: the bar is indeterminate.
@@ -78,6 +87,14 @@ const downloadPercent = computed(() => {
 const isDownloadable = computed(
     () => status.phase === 'available' || (status.phase === 'error' && status.reason === 'download-failed' && Boolean(status.version)),
 );
+// A signed web bundle can already be staged when the user explicitly checks
+// for a full app update. Keep that action reachable without discarding it.
+const canCheck = computed(
+    () =>
+        status.phase !== 'downloading' &&
+        status.phase !== 'installing' &&
+        (systemInstaller || (status.phase !== 'downloaded' && !isDownloadable.value)),
+);
 const statusText = computed(() => {
     switch (status.phase) {
         case 'downloading':
@@ -85,9 +102,14 @@ const statusText = computed(() => {
                 ? t('updates.preparingStatus')
                 : t('updates.downloadingDescription', { version: versionLabel.value, percent: downloadPercent.value });
         case 'installing':
-            return t('updates.restartingStatus');
+            return t(systemInstaller ? 'updates.systemInstalling' : 'updates.restartingStatus');
         case 'downloaded':
-            return t('updates.readyDescription', { version: versionLabel.value });
+            return updateReadyDescription(status, t);
+        case 'error':
+            if (systemInstaller) {
+                return t(status.reason === 'download-failed' ? 'updates.downloadFailed' : 'updates.errorTitle');
+            }
+            return isDownloadable.value ? t('updates.offerDescription', { version: versionLabel.value }) : '';
         case 'no-update':
             return t('updates.upToDateDescription', { version: versionLabel.value });
         default:
