@@ -7,6 +7,7 @@ import { fixture } from '../extract-pages/atlas.mjs';
 const [, , task, mode] = process.argv;
 const touch = mode === 'touch';
 const tasks = [
+    'print-pages',
     'insert-image',
     'add-text-arrow',
     'organize-pages',
@@ -132,6 +133,19 @@ try {
         Reflect.set(window, 'showOpenFilePicker', undefined);
         Reflect.set(window, 'showSaveFilePicker', undefined);
     });
+    if (task === 'print-pages') {
+        // A disposable browser context, including its rendered sheet frame.
+        // Replace native handoff before any viewer code runs; never talk to a printer.
+        await page.addInitScript(() => {
+            Object.defineProperty(window, 'print', {
+                configurable: false,
+                writable: false,
+                value: () => {
+                    document.documentElement.dataset.capturedSheet = 'true';
+                },
+            });
+        });
+    }
     await page.goto(process.env.VIEWER_ORIGIN || 'https://web.evb-viewer.com/', { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForFunction(() => Reflect.get(window, '__appReady') === true, null, { timeout: 30000 });
     const dismiss = page.getByRole('button', { name: /^Dismiss install/ });
@@ -165,7 +179,43 @@ try {
         await press('sidebar', btn('Toggle Sidebar'));
         await thumb(2).locator('img,canvas').first().waitFor();
         await shot('thumbs', null, 800);
-        if (task === 'insert-image') {
+        if (task === 'print-pages') {
+            await press('print', btn('Print'));
+            const dialog = page.getByRole('dialog');
+            const field = dialog.getByRole('textbox', { name: 'Page range' });
+            await shot('range', field);
+            await field.fill('2-3');
+            await shot('typed');
+            await press('facing', btn('Facing pages'));
+            await dialog.getByText(/^Printing 2 pages with Facing pages/).waitFor();
+            await shot('spread');
+            const proceed = dialog.getByRole('button', { name: 'Print...', exact: true });
+            await shot('proceed', proceed);
+            await proceed.click();
+            const frame = page.frameLocator('iframe[srcdoc]');
+            // The browser has already laid out both pages in a single image.
+            const image = frame.locator('html[data-captured-sheet="true"] img');
+            await image.first().waitFor({ state: 'attached', timeout: 18000 });
+            if ((await image.count()) !== 1) {
+                throw new Error('Expected one print sheet');
+            }
+            const data = await image.evaluate((img) => {
+                const canvas = document.createElement('canvas');
+                canvas.width = 1120;
+                canvas.height = Math.round((canvas.width * img.naturalHeight) / img.naturalWidth);
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                // In Atlas, the bottom edge of sheet 2 is red and 3 is teal.
+                const y = Math.round(canvas.height * 0.66);
+                const [red2, green2] = ctx.getImageData(280, y, 1, 1).data;
+                const [red3, green3] = ctx.getImageData(840, y, 1, 1).data;
+                if (!(red2 > green2 && green3 > red3)) {
+                    throw new Error('Expected Atlas 2 on the left and 3 on the right');
+                }
+                return canvas.toDataURL('image/png');
+            });
+            await writeFile(shots + 'sheet.png', Buffer.from(data.split(',')[1], 'base64'));
+        } else if (task === 'insert-image') {
             await page.mouse.move(567, 254);
             await shot('location', [567, 254]);
             await page.mouse.click(567, 254, { button: 'right' });

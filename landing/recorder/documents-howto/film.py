@@ -23,6 +23,15 @@ SAVE_AS = [(2, "save", SAVE), (3, "save-as", SAVE)]
 LABEL = (524, 155, 880, 397)
 IMAGE = (368, 100, 840, 433)
 STORY = {
+    "print-pages": [
+        [(2.1, "print", (0, 0, 475, 342), "1234"), (2.5, "print", (87, 0, 348, 178))],
+        [
+            (2.4, "range", (274, 174, 583, 409)),
+            (2.9, "typed", (277, 235, 561, 425), "23"),
+        ],
+        [(2.6, "facing", (284, 391, 647, 589)), (3.0, "spread", (287, 391, 647, 589))],
+        [(2.7, "proceed", (591, 626, 860, 795)), (4.0, "sheet.png", None)],
+    ],
     "add-text-arrow": [
         [(2.4, "sidebar", SIDE, "1"), (2.2, "annotations", SIDE)],
         [
@@ -155,12 +164,12 @@ def make(slug):
             # The demo uses a desktop browser. The phone alternative stays
             # in the written guide, not over an unrelated desktop frame.
             text = step["text"]
-            if i == 3 and slug != "export-pages":
+            if i == 3 and slug not in ("export-pages", "print-pages"):
                 text = text.split(". ")[0] + "."
             if slug == "export-pages" and i == 0:
                 text = text.rsplit(". ", 1)[0] + "."
             # Split longer directions at a sentence boundary for narrow players.
-            boundaries = [m.end() for m in re.finditer(r"[.?!] ", text)]
+            boundaries = [m.end() for m in re.finditer(r"[.?!…] ", text)]
             if len(text) > 63 and boundaries:
                 cut = min(boundaries, key=lambda n: abs(n - len(text) / 2))
                 mid = start + (end - start) * min(0.66, max(0.34, cut / len(text)))
@@ -311,6 +320,8 @@ def make(slug):
                     preview = (
                         name == "marked"
                         if slug == "add-text-arrow"
+                        else name == "sheet.png"
+                        if slug == "print-pages"
                         else name == "place-image"
                         if slug == "insert-image"
                         else i == 1 and seg == 0

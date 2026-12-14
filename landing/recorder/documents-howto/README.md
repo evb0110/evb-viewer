@@ -15,7 +15,7 @@ that viewer instead of the public web app.
 set -e
 dir=landing/recorder/documents-howto
 out=.devkit/extract-pages
-for lesson in combine-pdfs organize-pages insert-pages number-pages annotate-pdf export-pages add-text-arrow; do
+for lesson in combine-pdfs organize-pages insert-pages number-pages annotate-pdf export-pages add-text-arrow print-pages; do
   node "$dir/capture.mjs" "$lesson"
 done
 pdftoppm -scale-to 600 "$out/Atlas.pdf" "$out/page"
@@ -36,3 +36,10 @@ prefix or image type. The arrow and image captures also reopen the saved
 PDFs in a fresh browser profile and check the Annotations list. Verify the edited film visually: UI crops assume a
 1120 × 900 CSS pixel viewport and English desktop controls. For text changes
 alone, pass `--text` to film.py with the working capture folder available.
+
+The print example uses a disposable headless web session. Before loading
+the viewer it replaces the native print handoff in every frame. It records
+the actual single sheet that EVB composes from pages 2–3, not a system
+dialog or a physical print job. Check the sheet for 2 on the left, 3 on
+the right, and no cover. To render only this guide after preparing the
+sheets above, run `uv run --script "$dir/film.py" print-pages`.
