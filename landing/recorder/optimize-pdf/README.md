@@ -1,12 +1,19 @@
-# Smaller PDF demonstration
+# Make a PDF smaller
 
-Uses the public-domain Nöldeke scan already in the project. Run from the repository root, with Playwright Chromium, Poppler, the cpp-renderer skill, uv and FFmpeg installed:
+Run from the repository root with workspace dependencies, Playwright Chromium,
+Poppler, Python 3, FFmpeg, ImageMagick and the shared guide renderer prerequisites:
 
-```sh
-node landing/recorder/optimize-pdf/capture.mjs
-sh landing/recorder/optimize-pdf/art.sh
-uv run --script landing/recorder/optimize-pdf/film.py
-node landing/recorder/optimize-pdf/capture.mjs touch
-```
+    node landing/recorder/optimize-pdf/capture.mjs
+    python3 landing/recorder/optimize-pdf/film.py
+    node landing/recorder/guides/render.mjs .devkit/optimize-pdf/optimize-pdf.json
 
-The desktop recording and compact check use the production browser viewer unless VIEWER_ORIGIN is set. Disabling the optional file picker API selects the browser download path. Both runs check the output is smaller and still has all four pages. The rendered paper at the right uses the first page of the original PDF before compression and the saved result afterwards. Check the crop proof in .devkit/optimize-pdf/proof.jpg when the UI changes. Keep the nine WebVTT tracks in step with the seven shots.
+A fresh desktop browser opens the project's public-domain four-page Nöldeke
+scan in the public web app (or VIEWER_ORIGIN). With the native file picker
+unavailable, Save Copy triggers a download. The script compares byte counts,
+checks page counts with pdfinfo and reopens the download. Smaller size is
+a check for this fixture, not a promise for arbitrary input.
+
+The full 1152 × 860 desktop window stays visible. Check the live detail
+against the actual size labels, the same line of fine print in both 100%
+previews and the saved-copy confirmation. Match localized written steps to
+the generated manifest, not separate timed text tracks.

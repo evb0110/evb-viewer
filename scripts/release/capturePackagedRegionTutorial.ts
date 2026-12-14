@@ -45,9 +45,18 @@ try {
         });
         return state;
     });
-    const shot = async (name: string) => {
-        await delay(430);
-        await page.screenshot({ path: '.devkit/conversions/native-' + name + '.png', captureBeyondViewport: false });
+    // Keep the whole toolbar and document, excluding only the local file path in the status bar.
+    const viewport = await page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio].join(':'));
+    if (viewport !== '900:668:2') {
+        throw new Error('Expected the calibrated 900 × 668 window at 2×');
+    }
+    const shot = async (name: string, wait = 430) => {
+        await delay(wait);
+        await page.screenshot({
+            path: '.devkit/conversions/native-' + name + '.png',
+            captureBeyondViewport: false,
+            clip: { x: 0, y: 0, width: 900, height: 635 },
+        });
     };
     console.log('viewport', await page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio]));
     await shot('start');
@@ -69,10 +78,15 @@ try {
     await page.waitForSelector('.snip-overlay.is-active', { visible: true });
     const area = await page.$eval('.page_container[data-page="1"]', (n) => n.getBoundingClientRect().toJSON());
     console.log('bounds', area);
-    await page.mouse.move(area.x + area.width * 0.45, area.y + area.height * 0.15);
+    const x = area.x + area.width * 0.45;
+    const y = area.y + area.height * 0.15;
+    await page.mouse.move(x, y);
+    await shot('aim');
     await page.mouse.down();
-    await page.mouse.move(area.x + area.width * 0.84, area.y + area.height * 0.89, { steps: 20 });
-    await shot('drag');
+    for (let i = 1; i <= 12; i++) {
+        await page.mouse.move(x + (area.width * 0.39 * i) / 12, y + (area.height * 0.74 * i) / 12, { steps: 2 });
+        await shot('drag' + i, 45);
+    }
     await page.mouse.up();
     const confirm = await page.waitForSelector('::-p-aria([name="Capture and copy"][role="button"])', { visible: true, timeout: 6000 });
     if (!confirm) {
@@ -84,6 +98,8 @@ try {
     await confirm.click();
     await page.waitForFunction((state) => state.bytes.length > 0, { timeout: 12000 }, captured);
 
+    await page.waitForSelector('::-p-text(Copied)', { visible: true, timeout: 1400 });
+    await shot('copied', 120);
     const png = Buffer.from(await captured.evaluate((state) => state.bytes));
     await writeFile('.devkit/conversions/native-result.png', png);
     console.log('PASS', png.length, png.readUInt32BE(16), png.readUInt32BE(20));

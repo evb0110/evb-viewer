@@ -1,47 +1,42 @@
-# TIFF, DjVu, damaged PDF and screenshot guides
+# TIFF, DjVu, PDF repair and region capture
 
-The English desktop recordings are real actions on synthetic Atlas files.
-The translated five-step instructions in landing/app/tutorials also serve as
-the timed captions. The right-hand paper models are the same source pages
-projected onto the extraction lesson’s C++ surfaces. Only MP4, WebP and WebVTT
-are delivered to the browser.
+From the repository root, install workspace dependencies, Playwright Chromium,
+Poppler, DjVuLibre, ImageMagick, qpdf, FFmpeg, uv and the shared guide renderer
+prerequisites. Use the generated Atlas fixtures, never personal files.
+VIEWER_ORIGIN can select a local build instead of the public web viewer.
 
-From the repo root, install workspace dependencies, Playwright Chromium,
-Poppler, DjVuLibre, ImageMagick, qpdf, FFmpeg (libx264), uv and cpp-renderer.
-STUDIO may specify the skill directory. VIEWER_ORIGIN selects the web viewer
-to capture, defaulting to the current public app. The app is opened with OS
-file pickers unavailable, so this verifies the browser download path.
+## Browser on a computer
 
     sh landing/recorder/conversions/prepare.sh
     node landing/recorder/conversions/capture.mjs
-    uv run --script landing/recorder/conversions/film.py images-to-pdf djvu-to-pdf repair-pdf
+    uv run --script landing/recorder/conversions/film.py images djvu repair
+    node landing/recorder/guides/render.mjs .devkit/conversions/{images-to-pdf,djvu-to-pdf,repair-pdf}.json
 
-Use only generated fixtures. The first demonstration combines both frames
-of a two-page TIFF with a PNG. The second converts a two-page DjVu before
-using Save As. The third opens a disposable copy with startxref pointing
-into the PDF header. The viewer can recover this type of damage on open;
-the repair command saves the recovered document. This is not a recovery
-method for missing pages. No personal documents are used.
+Each workflow uses a fresh English browser context (1320 × 900, 1.5×) without
+OS file pickers. The recorder inspects the download and opens it in a second
+fresh context. It checks both pages of the TIFF before the PNG, both pages
+of a converted DjVu, and all six pages of a repaired PDF against the original
+artwork via Poppler. For the last case, the script damages only the cross-
+reference offset on a disposable copy. qpdf must warn about the input, find no
+errors in the saved file and the extracted text must keep the same page order.
+This demonstrates one recoverable fault, not restoration of missing content.
 
-The capture script checks qpdf diagnostics, PDF page counts and repaired
-text order, then reopens each result. Rendering compares every output page
-against the corresponding source via Poppler. Check the final encoded frames
-at all five captions: the crops are calibrated to 1320 × 900, zoom 100%,
-device scale 1.5. The bottom quarter is reserved for captions and controls.
+## Mac app
 
-## Copy part of a page (desktop app)
-
-After the same preparation, on macOS with a Retina display, set
-VIEWER_EXECUTABLE to the installed EVB Viewer binary inside the app bundle.
-Run the following in the repository root:
+Run the preparation above first. Set VIEWER_EXECUTABLE to the installed macOS
+binary inside the app bundle. Use a Retina display.
 
     pnpm exec tsx scripts/release/capturePackagedRegionTutorial.ts
-    uv run --script landing/recorder/conversions/film.py copy-region
+    uv run --script landing/recorder/conversions/film.py native
+    node landing/recorder/guides/render.mjs .devkit/conversions/copy-region.json
 
-This uses a hidden, isolated copy of the packaged app, not the web app.
-The script opens the generated Atlas, drags a selection and clicks Capture
-and copy. The renderer’s clipboard write is intercepted to inspect the real
-PNG without touching the system clipboard. This verifies the selected image,
-not pasting into an external app. The film compares that PNG against the
-expected region on the first page and shows it in the final shot. The
-calibrated 900 × 668, 2× crops exclude the local file path in the status bar.
+An isolated hidden copy opens the synthetic PDF and performs a single drag.
+The recorder keeps the toolbar, document and confirmation in view. Only the
+status bar containing the local path is excluded (900 × 635 at 2×).
+The PNG passed to the clipboard API is checked against the selected area
+without writing to the system clipboard. The film ends at the app’s Copied
+confirmation, not a paste into another app.
+
+Review the full picture and each linked detail together after encoding.
+Step IDs in landing/app/tutorials must match the generated chapter manifest.
+Localized instructions are rendered by the player, not painted into the video.

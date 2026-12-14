@@ -34,6 +34,7 @@ async function capture(task, expected) {
     let p = await openStart();
     const path = dir + task + '.pdf';
     const btn = (name) => p.getByRole('button', { name, exact: true }).first();
+    const targets = {};
     const shot = async (key, el) => {
         if (el) {
             await el.hover();
@@ -41,7 +42,9 @@ async function capture(task, expected) {
         await p.waitForTimeout(550);
         await p.screenshot({ path: dir + task + '-' + key + '.png' });
         if (el) {
-            console.log(key, JSON.stringify(await el.boundingBox()));
+            const { x, y, width, height } = await el.boundingBox();
+            targets[key] = [x, y, width, height].map(Math.round);
+            console.log(key, targets[key]);
         }
     };
     const choose = async (button, files) => {
@@ -57,6 +60,7 @@ async function capture(task, expected) {
     };
     try {
         if (!process.env.RECHECK) {
+            await shot('start');
             if (task === 'images') {
                 await shot('combine', btn('Combine Files'));
                 await btn('Combine Files').click();
@@ -104,16 +108,24 @@ async function capture(task, expected) {
             assert.equal(execFileSync('pdftotext', [path, '-'], { encoding: 'utf8' }).replace(/[^0-9]/g, ''), '123456');
         }
         execFileSync('pdftoppm', ['-scale-to', '600', path, dir + task]);
+        await shot('again', btn('Open File'));
         await choose(btn('Open File'), path);
         await loaded();
         await shot('reopen');
-        await btn('Last Page').click();
-        await p
-            .locator('.page_container[data-page="' + expected + '"] canvas')
-            .first()
-            .waitFor();
-        await p.waitForTimeout(600);
-        await shot('last');
+        const advance = task === 'repair' ? 'Last Page' : 'Next Page';
+        for (let n = task === 'repair' ? expected : 2; n <= expected; n++) {
+            const control = btn(advance);
+            await shot('to' + n, control);
+            await control.click();
+            await p
+                .locator('.page_container[data-page="' + n + '"] canvas')
+                .first()
+                .waitFor();
+            await p.mouse.move(0, 440);
+            await p.waitForTimeout(750);
+            await shot('page' + n);
+        }
+        await writeFile(dir + task + '-targets.json', JSON.stringify(targets, null, 2));
         console.log('PASS', task, expected);
     } finally {
         await p.close();

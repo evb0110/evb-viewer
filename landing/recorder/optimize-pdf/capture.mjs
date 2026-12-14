@@ -4,50 +4,48 @@ import { mkdir, stat, writeFile } from 'node:fs/promises';
 const base = '.devkit/optimize-pdf';
 await mkdir(base, { recursive: true });
 const fixture = 'landing/recorder/documents/noldeke-1880-raw-scan.pdf';
-const touch = process.argv.includes('touch');
+const origin = process.env.VIEWER_ORIGIN || 'https://web.evb-viewer.com/';
 const browser = await chromium.launch();
 try {
-    const page = await browser.newPage({
-        locale: 'en',
-        colorScheme: 'light',
-        viewport: touch ? { width: 390, height: 844 } : { width: 1280, height: 920 },
-        deviceScaleFactor: 2,
-        hasTouch: touch,
-        isMobile: touch,
-    });
-    page.setDefaultTimeout(15000);
-    const actions = [];
+    const open = async (source, archive = false) => {
+        const page = await browser.newPage({
+            locale: 'en',
+            colorScheme: 'light',
+            viewport: { width: 1152, height: 860 },
+            deviceScaleFactor: 2,
+        });
+        page.setDefaultTimeout(15000);
+        await page.addInitScript(() => {
+            Reflect.set(window, 'showSaveFilePicker', undefined);
+            Reflect.set(window, 'showOpenFilePicker', undefined);
+        });
+        await page.goto(origin, { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => Reflect.get(window, '__appReady') === true);
+        const chooser = page.waitForEvent('filechooser');
+        await page.getByRole('button', { name: 'Open File', exact: true }).first().click();
+        await (await chooser).setFiles(source);
+        await page.locator('.page_container--rendered canvas').first().waitFor();
+        const dismiss = page.getByRole('button', { name: /^Dismiss install/ });
+        if (await dismiss.isVisible()) {
+            await dismiss.click();
+        }
+        await page.waitForTimeout(720);
+        await page.screenshot({ path: base + '/' + (archive ? 'reopened' : 'opened') + '.png' });
+        return page;
+    };
+    const page = await open(fixture);
+    const actions = {};
     async function click(name, el) {
-        if (!touch) {
-            await el.hover();
-        }
-        await page.waitForTimeout(460);
-        const box = await el.boundingBox();
-        console.log(name, box);
-        actions.push({ name, ...box });
-        if (!touch) {
-            await page.screenshot({ path: base + '/' + name + '.png' });
-            await el.click();
-        } else {
-            await el.tap();
-        }
-    }
-    await page.addInitScript(() => {
-        Reflect.set(window, 'showSaveFilePicker', undefined);
-        Reflect.set(window, 'showOpenFilePicker', undefined);
-    });
-    await page.goto(process.env.VIEWER_ORIGIN || 'https://web.evb-viewer.com/', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => Reflect.get(window, '__appReady') === true);
-    const chooser = page.waitForEvent('filechooser');
-    await page.getByRole('button', { name: 'Open File', exact: true }).first().click();
-    await (await chooser).setFiles(fixture);
-    await page.locator('.page_container--rendered canvas').first().waitFor();
-    const dismiss = page.getByRole('button', { name: /^Dismiss install/ });
-    if (await dismiss.isVisible()) {
-        await dismiss.click();
+        await el.hover();
+        await page.waitForTimeout(600);
+        const { x, y, width, height } = await el.boundingBox();
+        actions[name] = [x, y, width, height].map(Math.round);
+        console.log(name, actions[name]);
+        await page.screenshot({ path: base + '/' + name + '.png' });
+        await el.click();
     }
     const button = (name) => page.getByRole('button', { name, exact: true });
-    await click('menu', button(touch ? 'More tools' : 'Menu'));
+    await click('menu', button('Menu'));
     await click('choose', page.getByRole('menuitem', { name: /^Optimize PDF/ }));
     const dialog = page.getByRole('dialog', { name: 'Optimize PDF' });
     await dialog.waitFor();
@@ -56,18 +54,31 @@ try {
     await click('run', dialog.getByRole('button', { name: 'Optimize', exact: true }));
     await dialog.getByRole('button', { name: /^Save Copy/ }).waitFor({ timeout: 60000 });
     await dialog.getByText('Rendering preview…').waitFor({ state: 'hidden' });
+    await page.waitForTimeout(700);
+    console.log('Comparison', await dialog.innerText());
+    await page.screenshot({ path: base + '/compare.png' });
+    await click('zoom', dialog.getByText('100%', { exact: true }).first());
+    await dialog.getByText('Rendering preview…').waitFor({ state: 'hidden' });
+    await page.waitForTimeout(850);
+    await page.screenshot({ path: base + '/zoomed.png' });
     const file = page.waitForEvent('download');
     await click('save', dialog.getByRole('button', { name: /^Save Copy/ }));
     const out = base + '/result.pdf';
-    await (await file).saveAs(out);
+    const download = await file;
+    await download.saveAs(out);
+    await dialog.waitFor({ state: 'hidden' });
+    await page.getByText(download.suggestedFilename(), { exact: true }).first().waitFor({ state: 'attached' });
+    await page.locator('.page_container--rendered canvas').first().waitFor();
+    await page.waitForTimeout(900);
+    await page.screenshot({ path: base + '/saved.png' });
     const pages = (path) => execFileSync('pdfinfo', [path], { encoding: 'utf8' }).match(/^Pages:\s+(\d+)/m)?.[1];
     if ((await stat(out)).size >= (await stat(fixture)).size || pages(out) !== '4' || pages(fixture) !== '4') {
         throw new Error('Invalid result');
     }
-    if (!touch) {
-        await writeFile(base + '/actions.json', JSON.stringify(actions));
-    }
-    console.log((await stat(out)).size);
+    await writeFile(base + '/actions.json', JSON.stringify(actions));
+    await page.close();
+    await open(out, true);
+    console.log('PASS', (await stat(fixture)).size, (await stat(out)).size, pages(out));
 } finally {
     await browser.close();
 }

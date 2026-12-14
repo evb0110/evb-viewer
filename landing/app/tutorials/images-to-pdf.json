@@ -1,243 +1,288 @@
 {
   "en": {
     "title": "Turn a multi-page TIFF and a PNG into one PDF",
-    "description": "A two-page scan and a photo make three PDF pages. Both TIFF pages stay together.",
+    "description": "The two pages in Coast.tif become pages 1 and 2. Ridge.png becomes page 3.",
     "steps": [
       {
-        "title": "Start",
-        "text": "On the start screen, click Combine Files."
+        "id": "combine",
+        "title": "Start combining files",
+        "text": "On the start screen, click Combine Files on the left."
       },
       {
+        "id": "choose",
         "title": "Add images",
         "text": "Click Choose Files. Pick the TIFF and PNG."
       },
       {
+        "id": "order",
         "title": "Set the order",
-        "text": "Put the TIFF first. Click Combine 2 files at the bottom."
+        "text": "Check that the TIFF is first in Output Order. Click Combine 2 files at the bottom right."
       },
       {
+        "id": "save",
         "title": "Save the PDF",
-        "text": "Use the arrow beside Save, then Save As."
+        "text": "Click the arrow beside Save and choose Save As. Give the PDF a new name if prompted."
       },
       {
+        "id": "check",
         "title": "Check the count",
-        "text": "Reopen the PDF. The PNG is on page 3."
+        "text": "Reopen the saved PDF. Use the single right arrow twice: the two TIFF pages come first, then the PNG."
       }
     ],
     "aliases": "convert photos pictures images into one pdf tiff tif png scan"
   },
   "ru": {
     "title": "Как собрать многостраничный TIFF и PNG в один PDF",
-    "description": "Из двухстраничного скана и фотографии получатся три страницы PDF. Обе страницы TIFF идут подряд.",
+    "description": "Обе страницы Coast.tif станут первой и второй страницами PDF, а изображение Ridge.png займёт третью.",
     "steps": [
       {
-        "title": "Начало",
-        "text": "На стартовом экране нажмите «Объединить файлы»."
+        "id": "combine",
+        "title": "Начните объединение",
+        "text": "На стартовом экране слева нажмите «Объединить файлы»."
       },
       {
+        "id": "choose",
         "title": "Добавьте изображения",
         "text": "Нажмите «Выбрать файлы». Укажите TIFF и PNG."
       },
       {
-        "title": "Порядок файлов",
-        "text": "Поставьте TIFF первым. Внизу нажмите «Объединить 2 файла»."
+        "id": "order",
+        "title": "Проверьте порядок",
+        "text": "Проверьте, что TIFF стоит первым. Справа внизу нажмите «Объединить 2 файла»."
       },
       {
+        "id": "save",
         "title": "Сохраните PDF",
-        "text": "Нажмите стрелку рядом с «Сохранить» и выберите «Сохранить как»."
+        "text": "Нажмите стрелку рядом с «Сохранить» и выберите «Сохранить как». Если появится запрос, укажите новое имя PDF."
       },
       {
+        "id": "check",
         "title": "Проверьте результат",
-        "text": "Откройте PDF снова. PNG на третьей странице."
+        "text": "Откройте сохранённый PDF. Дважды нажмите одинарную стрелку вправо: сначала идут две страницы TIFF, затем PNG."
       }
     ],
     "aliases": "как создать pdf из картинок фотографий фото изображений сканов тифф"
   },
   "fr": {
     "title": "Créer un PDF à partir d’un TIFF multipage et d’un PNG",
-    "description": "Un document numérisé de deux pages et une photo donnent trois pages de PDF. Les pages du TIFF se suivent.",
+    "description": "Les deux pages de Coast.tif restent en tête du PDF. Ridge.png devient la page 3.",
     "steps": [
       {
+        "id": "combine",
         "title": "Démarrer",
         "text": "À l’accueil, cliquez sur Combiner des fichiers."
       },
       {
+        "id": "choose",
         "title": "Ajouter les images",
         "text": "Cliquez sur Choisir des fichiers. Sélectionnez le TIFF et le PNG."
       },
       {
+        "id": "order",
         "title": "Définir l’ordre",
         "text": "Placez le TIFF en premier. En bas, combinez les deux fichiers."
       },
       {
+        "id": "save",
         "title": "Enregistrer le PDF",
-        "text": "Flèche à côté d’Enregistrer, puis Enregistrer sous."
+        "text": "Cliquez sur la flèche près d’Enregistrer puis sur Enregistrer sous. Si une boîte de dialogue s’ouvre, donnez un nouveau nom au PDF."
       },
       {
+        "id": "check",
         "title": "Vérifier",
-        "text": "Rouvrez le PDF. Le PNG est en page 3."
+        "text": "Rouvrez le PDF. Cliquez deux fois sur la flèche simple vers la droite : les deux pages TIFF précèdent le PNG."
       }
     ],
     "aliases": "convertir des photos images en pdf"
   },
   "de": {
     "title": "Mehrseitiges TIFF und PNG in einer PDF speichern",
-    "description": "Ein zweiseitiger Scan und ein Foto ergeben drei PDF-Seiten. Beide TIFF-Seiten bleiben zusammen.",
+    "description": "Die beiden Seiten aus Coast.tif stehen am Anfang der PDF. Ridge.png wird Seite 3.",
     "steps": [
       {
+        "id": "combine",
         "title": "Start",
         "text": "Auf der Startseite Dateien zusammenführen wählen."
       },
       {
+        "id": "choose",
         "title": "Bilder hinzufügen",
         "text": "Dateien auswählen anklicken und TIFF und PNG öffnen."
       },
       {
+        "id": "order",
         "title": "Reihenfolge festlegen",
         "text": "TIFF an die erste Stelle setzen. Unten beide Dateien zusammenführen."
       },
       {
+        "id": "save",
         "title": "PDF speichern",
-        "text": "Pfeil neben Speichern wählen, dann Speichern unter."
+        "text": "Pfeil neben Speichern wählen, dann Speichern unter. Vergeben Sie bei Nachfrage einen neuen Namen."
       },
       {
+        "id": "check",
         "title": "Seiten prüfen",
-        "text": "PDF erneut öffnen. Das PNG ist auf Seite 3."
+        "text": "Öffnen Sie die PDF erneut. Klicken Sie zweimal auf den einfachen Rechtspfeil. Auf die beiden TIFF-Seiten folgt das PNG."
       }
     ],
     "aliases": "bilder fotos in pdf umwandeln"
   },
   "nl": {
     "title": "Een TIFF met meerdere pagina’s en een PNG samen in één PDF",
-    "description": "Een scan van twee pagina’s en één foto leveren drie PDF-pagina’s op. De TIFF-pagina’s blijven bij elkaar.",
+    "description": "De twee pagina’s van Coast.tif komen vooraan in de PDF. Ridge.png wordt pagina 3.",
     "steps": [
       {
+        "id": "combine",
         "title": "Beginnen",
         "text": "Klik op het startscherm op Bestanden samenvoegen."
       },
       {
+        "id": "choose",
         "title": "Afbeeldingen toevoegen",
         "text": "Klik op Bestanden kiezen. Kies de TIFF en de PNG."
       },
       {
+        "id": "order",
         "title": "Volgorde instellen",
         "text": "Zet de TIFF bovenaan. Voeg onderaan beide bestanden samen."
       },
       {
+        "id": "save",
         "title": "PDF opslaan",
-        "text": "Klik op de pijl naast Opslaan en kies Opslaan als."
+        "text": "Klik op de pijl naast Opslaan en kies Opslaan als. Geef de PDF een nieuwe naam als daarom wordt gevraagd."
       },
       {
+        "id": "check",
         "title": "Controleren",
-        "text": "Open de PDF opnieuw. De PNG staat op pagina 3."
+        "text": "Open de PDF opnieuw. Klik twee keer op de enkele pijl naar rechts. Na de twee TIFF-pagina’s volgt de PNG."
       }
     ],
     "aliases": "foto afbeeldingen omzetten naar pdf"
   },
   "es": {
     "title": "Crear un PDF con un TIFF de varias páginas y un PNG",
-    "description": "Un escaneo de dos páginas y una foto dan tres páginas de PDF. Las dos páginas del TIFF quedan juntas.",
+    "description": "Las dos páginas de Coast.tif ocupan las páginas 1 y 2 del PDF. Ridge.png es la tercera.",
     "steps": [
       {
+        "id": "combine",
         "title": "Inicio",
         "text": "En la pantalla inicial, pulsa Combinar archivos."
       },
       {
+        "id": "choose",
         "title": "Añade las imágenes",
         "text": "Pulsa Elegir archivos. Selecciona el TIFF y el PNG."
       },
       {
+        "id": "order",
         "title": "Ordena los archivos",
         "text": "Coloca el TIFF primero. Abajo, combina los dos archivos."
       },
       {
+        "id": "save",
         "title": "Guarda el PDF",
-        "text": "Pulsa la flecha junto a Guardar y elige Guardar como."
+        "text": "Pulsa la flecha junto a Guardar y elige Guardar como. Si se te pide, ponle otro nombre al PDF."
       },
       {
+        "id": "check",
         "title": "Comprueba las páginas",
-        "text": "Abre el PDF de nuevo. El PNG está en la página 3."
+        "text": "Abre el PDF guardado. Pulsa dos veces la flecha simple hacia la derecha: tras las dos páginas TIFF viene el PNG."
       }
     ],
     "aliases": "convertir fotos imágenes a pdf"
   },
   "it": {
     "title": "Creare un PDF da un TIFF multipagina e un PNG",
-    "description": "Una scansione di due pagine e una foto formano un PDF di tre pagine. Le due pagine TIFF restano insieme.",
+    "description": "Le prime due pagine del PDF provengono da Coast.tif. Ridge.png diventa la terza.",
     "steps": [
       {
+        "id": "combine",
         "title": "Inizio",
         "text": "Nella schermata iniziale fai clic su Unisci file."
       },
       {
+        "id": "choose",
         "title": "Aggiungi le immagini",
         "text": "Fai clic su Scegli file. Seleziona il TIFF e il PNG."
       },
       {
+        "id": "order",
         "title": "Ordina i file",
         "text": "Metti il TIFF al primo posto. In basso, unisci i due file."
       },
       {
+        "id": "save",
         "title": "Salva il PDF",
-        "text": "Usa la freccia accanto a Salva e scegli Salva con nome."
+        "text": "Usa la freccia accanto a Salva e scegli Salva con nome. Se richiesto, dai un nuovo nome al PDF."
       },
       {
+        "id": "check",
         "title": "Controlla le pagine",
-        "text": "Riapri il PDF. Il PNG è a pagina 3."
+        "text": "Riapri il PDF. Fai due clic sulla freccia singola a destra: dopo le due pagine TIFF viene il PNG."
       }
     ],
     "aliases": "convertire immagini foto in pdf"
   },
   "pt": {
     "title": "Criar um PDF com um TIFF de várias páginas e um PNG",
-    "description": "Uma digitalização de duas páginas e uma fotografia dão três páginas de PDF. As páginas do TIFF ficam juntas.",
+    "description": "As duas páginas de Coast.tif ocupam as páginas 1 e 2 do PDF. Ridge.png fica na página 3.",
     "steps": [
       {
+        "id": "combine",
         "title": "Iniciar",
         "text": "No ecrã inicial, clique em Combinar ficheiros."
       },
       {
+        "id": "choose",
         "title": "Adicionar imagens",
         "text": "Clique em Escolher ficheiros. Selecione o TIFF e o PNG."
       },
       {
+        "id": "order",
         "title": "Ordenar ficheiros",
         "text": "Ponha o TIFF em primeiro lugar. Em baixo, combine os dois ficheiros."
       },
       {
+        "id": "save",
         "title": "Guardar o PDF",
-        "text": "Clique na seta junto a Guardar e escolha Guardar como."
+        "text": "Clique na seta junto a Guardar e escolha Guardar como. Se lhe for pedido, dê outro nome ao PDF."
       },
       {
+        "id": "check",
         "title": "Verificar",
-        "text": "Reabra o PDF. O PNG está na página 3."
+        "text": "Reabra o PDF. Clique duas vezes na seta simples para a direita. Depois das duas páginas do TIFF vem o PNG."
       }
     ],
     "aliases": "converter fotos imagens em pdf"
   },
   "pt-BR": {
     "title": "Criar um PDF com um TIFF de várias páginas e um PNG",
-    "description": "Uma digitalização de duas páginas e uma foto formam três páginas de PDF. As páginas do TIFF ficam juntas.",
+    "description": "As duas páginas de Coast.tif ficam no início do PDF. Ridge.png fica na página 3.",
     "steps": [
       {
+        "id": "combine",
         "title": "Início",
         "text": "Na tela inicial, clique em Combinar arquivos."
       },
       {
+        "id": "choose",
         "title": "Adicione as imagens",
         "text": "Clique em Escolher Arquivos. Selecione o TIFF e o PNG."
       },
       {
+        "id": "order",
         "title": "Ordene os arquivos",
         "text": "Coloque o TIFF primeiro. Na parte inferior, combine os dois arquivos."
       },
       {
+        "id": "save",
         "title": "Salve o PDF",
-        "text": "Clique na seta ao lado de Salvar e escolha Salvar como."
+        "text": "Clique na seta ao lado de Salvar e escolha Salvar como. Se solicitado, dê outro nome ao PDF."
       },
       {
+        "id": "check",
         "title": "Confira",
-        "text": "Abra o PDF de novo. O PNG está na página 3."
+        "text": "Abra o PDF salvo. Clique duas vezes na seta simples para a direita. Depois das duas páginas do TIFF vem o PNG."
       }
     ],
     "aliases": "converter fotos imagens em pdf"

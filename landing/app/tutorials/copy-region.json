@@ -1,243 +1,288 @@
 {
   "en": {
     "title": "Copy part of a PDF as an image",
-    "description": "Open the PDF in the desktop app. Copy just the illustration without cropping the page.",
+    "description": "Open the PDF in EVB Viewer for Mac. Copy the illustration as a PNG without cropping the page.",
     "steps": [
       {
+        "id": "more",
         "title": "Find the tool",
-        "text": "In a narrow window, click … (More tools)."
+        "text": "In a narrow window, click … (More tools) at the top right."
       },
       {
+        "id": "screenshot",
         "title": "Start a screenshot",
         "text": "Choose Screenshot."
       },
       {
+        "id": "drag",
         "title": "Select the area",
         "text": "Drag a rectangle around the illustration, then release."
       },
       {
+        "id": "copy",
         "title": "Copy",
         "text": "Click Capture and copy above the selection."
       },
       {
-        "title": "Use the image",
-        "text": "Paste the PNG into another document."
+        "id": "check",
+        "title": "Check the confirmation",
+        "text": "Look for “Copied” under the selection. The PDF itself hasn’t changed."
       }
     ],
     "aliases": "copy image snapshot screenshot selection"
   },
   "ru": {
     "title": "Как скопировать фрагмент PDF как изображение",
-    "description": "Откройте PDF в приложении для компьютера. Можно скопировать только рисунок, не обрезая страницу.",
+    "description": "Откройте PDF в приложении EVB Viewer для Mac. Рисунок можно скопировать в формате PNG, не обрезая страницу.",
     "steps": [
       {
+        "id": "more",
         "title": "Найдите инструмент",
-        "text": "В узком окне нажмите «…» («Ещё»)."
+        "text": "В узком окне справа вверху нажмите «…» («Ещё»)."
       },
       {
-        "title": "Начните снимок",
+        "id": "screenshot",
+        "title": "Выберите инструмент",
         "text": "Выберите «Скриншот»."
       },
       {
+        "id": "drag",
         "title": "Выделите область",
         "text": "Обведите рисунок рамкой и отпустите кнопку мыши."
       },
       {
+        "id": "copy",
         "title": "Скопируйте",
         "text": "Над рамкой нажмите «Захватить и скопировать»."
       },
       {
-        "title": "Вставьте изображение",
-        "text": "Вставьте изображение PNG в другой документ."
+        "id": "check",
+        "title": "Проверьте результат",
+        "text": "Под выделенной областью появится «Скопировано». Сам PDF не изменился."
       }
     ],
     "aliases": "как скопировать фрагмент часть страницы скриншот рисунок картинку"
   },
   "fr": {
     "title": "Copier une partie d’un PDF sous forme d’image",
-    "description": "Ouvrez le PDF dans l’application de bureau. Copiez l’illustration sans recadrer la page.",
+    "description": "Ouvrez le PDF dans EVB Viewer pour Mac. Copiez l’illustration au format PNG sans recadrer la page.",
     "steps": [
       {
+        "id": "more",
         "title": "Trouver l’outil",
-        "text": "Fenêtre étroite : cliquez sur … (Plus d’outils)."
+        "text": "Dans une fenêtre étroite, cliquez sur … (Plus d’outils) en haut à droite."
       },
       {
+        "id": "screenshot",
         "title": "Lancer la capture",
         "text": "Choisissez Capturer une zone."
       },
       {
+        "id": "drag",
         "title": "Délimiter la zone",
         "text": "Encadrez l’illustration avec la souris, puis relâchez."
       },
       {
+        "id": "copy",
         "title": "Copier",
         "text": "Au-dessus du cadre, cliquez sur Capturer et copier."
       },
       {
-        "title": "Utiliser l’image",
-        "text": "Collez l’image PNG dans un autre document."
+        "id": "check",
+        "title": "Vérifier la confirmation",
+        "text": "« Copié » apparaît sous la sélection. Le PDF n’a pas changé."
       }
     ],
     "aliases": "copier une zone capture écran"
   },
   "es": {
     "title": "Copiar parte de un PDF como imagen",
-    "description": "Abre el PDF en la aplicación de escritorio. Copia la ilustración sin recortar la página.",
+    "description": "Abre el PDF en EVB Viewer para Mac. Copia la ilustración como PNG sin recortar la página.",
     "steps": [
       {
+        "id": "more",
         "title": "Buscar la herramienta",
-        "text": "En una ventana estrecha, pulsa … (Más herramientas)."
+        "text": "En una ventana estrecha, pulsa … (Más herramientas) arriba a la derecha."
       },
       {
+        "id": "screenshot",
         "title": "Iniciar la captura",
         "text": "Elige Capturar región."
       },
       {
+        "id": "drag",
         "title": "Seleccionar el área",
         "text": "Arrastra el puntero alrededor de la ilustración y suelta el botón."
       },
       {
+        "id": "copy",
         "title": "Copiar",
         "text": "Sobre el recuadro, pulsa Capturar y copiar."
       },
       {
-        "title": "Usar la imagen",
-        "text": "Pega la imagen PNG en otro documento."
+        "id": "check",
+        "title": "Comprueba el mensaje",
+        "text": "Aparece «Copiado» bajo la selección. El PDF no ha cambiado."
       }
     ],
     "aliases": "copiar recorte captura pantalla"
   },
   "it": {
     "title": "Copiare parte di un PDF come immagine",
-    "description": "Apri il PDF nell’app desktop. Copia la figura senza ritagliare la pagina.",
+    "description": "Apri il PDF in EVB Viewer per Mac. Copia la figura in formato PNG senza ritagliare la pagina.",
     "steps": [
       {
+        "id": "more",
         "title": "Trova lo strumento",
-        "text": "Se la finestra è stretta, fai clic su … (Altri strumenti)."
+        "text": "In una finestra stretta, fai clic su … (Altri strumenti) in alto a destra."
       },
       {
+        "id": "screenshot",
         "title": "Avvia la cattura",
         "text": "Scegli Cattura area."
       },
       {
+        "id": "drag",
         "title": "Seleziona l’area",
         "text": "Traccia un rettangolo attorno alla figura e rilascia il mouse."
       },
       {
+        "id": "copy",
         "title": "Copia",
         "text": "Sopra la selezione, fai clic su Cattura e copia."
       },
       {
-        "title": "Usa l’immagine",
-        "text": "Incolla l’immagine PNG in un altro documento."
+        "id": "check",
+        "title": "Verifica la conferma",
+        "text": "Sotto la selezione appare «Copiato». Il PDF non è cambiato."
       }
     ],
     "aliases": "copiare area schermata"
   },
   "de": {
     "title": "Einen PDF-Ausschnitt als Bild kopieren",
-    "description": "Öffnen Sie die PDF in der Desktop-App. Kopieren Sie die Abbildung, ohne die Seite zuzuschneiden.",
+    "description": "Öffnen Sie die PDF in EVB Viewer für Mac. Kopieren Sie die Abbildung als PNG, ohne die Seite zuzuschneiden.",
     "steps": [
       {
+        "id": "more",
         "title": "Werkzeug finden",
-        "text": "Im schmalen Fenster: … (Weitere Werkzeuge)."
+        "text": "Klicken Sie im schmalen Fenster oben rechts auf … (Weitere Werkzeuge)."
       },
       {
+        "id": "screenshot",
         "title": "Aufnahme starten",
         "text": "Wählen Sie „Bereich aufnehmen“."
       },
       {
+        "id": "drag",
         "title": "Bereich auswählen",
         "text": "Ziehen Sie einen Rahmen um die Abbildung und lassen Sie die Maustaste los."
       },
       {
+        "id": "copy",
         "title": "Kopieren",
         "text": "Über dem Rahmen: „Aufnehmen und kopieren“."
       },
       {
-        "title": "Bild verwenden",
-        "text": "Fügen Sie das PNG in ein anderes Dokument ein."
+        "id": "check",
+        "title": "Bestätigung prüfen",
+        "text": "Unter der Auswahl erscheint „Kopiert“. Die PDF bleibt unverändert."
       }
     ],
     "aliases": "ausschnitt kopieren bildschirmfoto"
   },
   "nl": {
     "title": "Een deel van een PDF als afbeelding kopiëren",
-    "description": "Open de PDF in de desktopapp. Kopieer alleen de afbeelding zonder de pagina bij te snijden.",
+    "description": "Open de PDF in EVB Viewer voor Mac. Kopieer de afbeelding als PNG zonder de pagina bij te snijden.",
     "steps": [
       {
+        "id": "more",
         "title": "Zoek het gereedschap",
-        "text": "In een smal venster: klik op … (Meer gereedschap)."
+        "text": "Klik in een smal venster rechtsboven op … (Meer gereedschap)."
       },
       {
+        "id": "screenshot",
         "title": "Start de opname",
         "text": "Kies Gebied vastleggen."
       },
       {
+        "id": "drag",
         "title": "Selecteer het gebied",
         "text": "Sleep een kader om de afbeelding en laat de muisknop los."
       },
       {
+        "id": "copy",
         "title": "Kopieer",
         "text": "Klik boven het kader op Vastleggen en kopiëren."
       },
       {
-        "title": "Gebruik de afbeelding",
-        "text": "Plak de PNG in een ander document."
+        "id": "check",
+        "title": "Controleer de melding",
+        "text": "Onder de selectie verschijnt ‘Gekopieerd’. De PDF zelf is niet gewijzigd."
       }
     ],
     "aliases": "uitsnede kopiëren schermafbeelding"
   },
   "pt": {
     "title": "Copiar parte de um PDF como imagem",
-    "description": "Abra o PDF na aplicação para computador. Copie apenas a ilustração sem recortar a página.",
+    "description": "Abra o PDF no EVB Viewer para Mac. Copie a ilustração em PNG sem recortar a página.",
     "steps": [
       {
+        "id": "more",
         "title": "Localizar a ferramenta",
-        "text": "Numa janela estreita, clique em … (Mais ferramentas)."
+        "text": "Numa janela estreita, clique em … (Mais ferramentas) no canto superior direito."
       },
       {
+        "id": "screenshot",
         "title": "Iniciar a captura",
         "text": "Escolha Capturar região."
       },
       {
+        "id": "drag",
         "title": "Selecionar a área",
         "text": "Desenhe um retângulo à volta da ilustração e solte o botão do rato."
       },
       {
+        "id": "copy",
         "title": "Copiar",
         "text": "Acima da seleção, clique em Capturar e copiar."
       },
       {
-        "title": "Utilizar a imagem",
-        "text": "Cole a imagem PNG noutro documento."
+        "id": "check",
+        "title": "Confirme a cópia",
+        "text": "Aparece «Copiado» abaixo da seleção. O PDF não foi alterado."
       }
     ],
     "aliases": "copiar área captura ecrã"
   },
   "pt-BR": {
     "title": "Copiar parte de um PDF como imagem",
-    "description": "Abra o PDF no aplicativo para computador. Copie apenas a ilustração sem cortar a página.",
+    "description": "Abra o PDF no EVB Viewer para Mac. Copie a ilustração em PNG sem cortar a página.",
     "steps": [
       {
+        "id": "more",
         "title": "Encontre a ferramenta",
-        "text": "Em uma janela estreita, clique em … (Mais ferramentas)."
+        "text": "Em uma janela estreita, clique em … (Mais ferramentas) no canto superior direito."
       },
       {
+        "id": "screenshot",
         "title": "Inicie a captura",
         "text": "Escolha Capturar região."
       },
       {
+        "id": "drag",
         "title": "Selecione a área",
         "text": "Desenhe um retângulo ao redor da ilustração e solte o botão do mouse."
       },
       {
+        "id": "copy",
         "title": "Copie",
         "text": "Acima da seleção, clique em Capturar e copiar."
       },
       {
-        "title": "Use a imagem",
-        "text": "Cole a imagem PNG em outro documento."
+        "id": "check",
+        "title": "Confira a confirmação",
+        "text": "Aparece “Copiado” abaixo da seleção. O PDF não foi alterado."
       }
     ],
     "aliases": "copiar área captura tela"

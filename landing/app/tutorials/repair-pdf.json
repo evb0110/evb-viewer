@@ -4,24 +4,29 @@
     "description": "If a PDF still opens here but another app reports damage, try saving a repaired copy. This can fix some errors but cannot bring back missing content.",
     "steps": [
       {
+        "id": "copy",
         "title": "Protect the original",
-        "text": "Make a copy first. Open only the copy."
+        "text": "Duplicate the damaged PDF first. Click Open File and choose the copy, not the original."
       },
       {
+        "id": "check",
         "title": "Check the document",
-        "text": "Make sure the pages appear."
+        "text": "Check that a page appears and the page count looks right. This example has six pages."
       },
       {
+        "id": "menu",
         "title": "Find the command",
         "text": "Open Menu at the top left."
       },
       {
+        "id": "repair",
         "title": "Save the repair",
-        "text": "Choose Repair PDF and Save."
+        "text": "Choose Repair PDF and Save. Keep the original. Save the repaired copy under a different name if asked."
       },
       {
+        "id": "verify",
         "title": "Verify the result",
-        "text": "Reopen the saved file. Check the page count and the last page."
+        "text": "Reopen the saved copy. Check the page count, then use the double right arrow to inspect the last page."
       }
     ],
     "aliases": "fix broken file recovery"
@@ -31,24 +36,29 @@
     "description": "Если PDF открывается здесь, а другая программа сообщает об ошибке, попробуйте сохранить исправленную копию. Восстановить утраченное содержимое так не получится.",
     "steps": [
       {
-        "title": "Сохраните оригинал",
-        "text": "Сначала сделайте копию. Откройте только копию."
+        "id": "copy",
+        "title": "Сделайте копию",
+        "text": "Сделайте копию повреждённого PDF. Нажмите «Открыть файл» и выберите копию, а не оригинал."
       },
       {
+        "id": "check",
         "title": "Проверьте документ",
-        "text": "Убедитесь, что страницы видны."
+        "text": "Проверьте, что страница видна и число страниц верное. В примере их шесть."
       },
       {
+        "id": "menu",
         "title": "Найдите команду",
         "text": "Вверху слева откройте «Меню»."
       },
       {
+        "id": "repair",
         "title": "Запустите восстановление",
-        "text": "Выберите «Восстановить PDF и сохранить»."
+        "text": "Выберите «Восстановить PDF и сохранить». Если появится запрос, задайте новое имя копии. Сохраните оригинал."
       },
       {
+        "id": "verify",
         "title": "Проверьте результат",
-        "text": "Откройте сохранённый файл. Сверьте число страниц и последнюю страницу."
+        "text": "Откройте сохранённую копию. Сверьте число страниц и нажмите двойную стрелку вправо для перехода к последней."
       }
     ],
     "aliases": "как починить исправить битый файл восстановить повреждённый pdf ошибка"
@@ -58,24 +68,29 @@
     "description": "Si le PDF s’ouvre ici mais qu’une autre application signale une erreur, essayez d’enregistrer une copie réparée. Le contenu manquant ne peut pas être récupéré.",
     "steps": [
       {
+        "id": "copy",
         "title": "Protéger l’original",
         "text": "Faites une copie et ouvrez uniquement la copie."
       },
       {
+        "id": "check",
         "title": "Vérifier le fichier",
         "text": "Vérifiez que les pages s’affichent."
       },
       {
+        "id": "menu",
         "title": "Trouver la commande",
         "text": "Ouvrez Menu en haut à gauche."
       },
       {
+        "id": "repair",
         "title": "Lancer la réparation",
-        "text": "Cliquez sur Réparer le PDF et enregistrer."
+        "text": "Cliquez sur Réparer le PDF et enregistrer. Gardez l’original. Si nécessaire, donnez un autre nom à la copie."
       },
       {
+        "id": "verify",
         "title": "Contrôler le résultat",
-        "text": "Rouvrez le fichier. Vérifiez le nombre de pages et la dernière page."
+        "text": "Rouvrez la copie. Vérifiez le nombre de pages et cliquez sur la double flèche vers la droite pour voir la dernière."
       }
     ],
     "aliases": "corriger erreur fichier abîmé cassé"
@@ -85,24 +100,29 @@
     "description": "Wenn das PDF hier geöffnet wird, aber eine andere App einen Fehler meldet, speichern Sie eine reparierte Kopie. Fehlende Inhalte lassen sich so nicht wiederherstellen.",
     "steps": [
       {
+        "id": "copy",
         "title": "Original schützen",
         "text": "Eine Kopie erstellen und nur diese öffnen."
       },
       {
+        "id": "check",
         "title": "Dokument prüfen",
         "text": "Prüfen, ob die Seiten zu sehen sind."
       },
       {
+        "id": "menu",
         "title": "Befehl finden",
         "text": "Oben links das Menü öffnen."
       },
       {
+        "id": "repair",
         "title": "Reparieren",
-        "text": "PDF reparieren und speichern wählen."
+        "text": "PDF reparieren und speichern wählen. Behalten Sie das Original. Geben Sie der Kopie bei Nachfrage einen anderen Namen."
       },
       {
+        "id": "verify",
         "title": "Ergebnis prüfen",
-        "text": "Die Datei erneut öffnen. Seitenzahl und letzte Seite prüfen."
+        "text": "Öffnen Sie die Kopie erneut. Prüfen Sie die Seitenzahl und mit dem doppelten Rechtspfeil die letzte Seite."
       }
     ],
     "aliases": "fehler defekt beschädigt reparieren"
@@ -112,24 +132,29 @@
     "description": "Kun je de pdf hier wel openen, maar geeft een ander programma een foutmelding? Probeer een herstelde kopie op te slaan. Ontbrekende inhoud komt niet terug.",
     "steps": [
       {
+        "id": "copy",
         "title": "Origineel bewaren",
         "text": "Maak een kopie en open alleen die kopie."
       },
       {
+        "id": "check",
         "title": "Document controleren",
         "text": "Kijk of de pagina’s zichtbaar zijn."
       },
       {
+        "id": "menu",
         "title": "Opdracht zoeken",
         "text": "Open linksboven Menu."
       },
       {
+        "id": "repair",
         "title": "Herstel opslaan",
-        "text": "Kies PDF repareren en opslaan."
+        "text": "Kies PDF repareren en opslaan. Bewaar het origineel. Geef de kopie op verzoek een andere naam."
       },
       {
+        "id": "verify",
         "title": "Resultaat controleren",
-        "text": "Open het bestand opnieuw. Controleer het aantal pagina’s en de laatste pagina."
+        "text": "Open de kopie opnieuw. Controleer het aantal pagina’s en bekijk de laatste via de dubbele pijl naar rechts."
       }
     ],
     "aliases": "beschadigd bestand repareren"
@@ -139,24 +164,29 @@
     "description": "Si el PDF se abre aquí pero otra aplicación indica que está dañado, prueba a guardar una copia reparada. Esto no recupera el contenido perdido.",
     "steps": [
       {
+        "id": "copy",
         "title": "Protege el original",
         "text": "Haz una copia y abre solo la copia."
       },
       {
+        "id": "check",
         "title": "Comprueba el PDF",
         "text": "Comprueba que se ven las páginas."
       },
       {
+        "id": "menu",
         "title": "Busca la opción",
         "text": "Abre Menú arriba a la izquierda."
       },
       {
+        "id": "repair",
         "title": "Inicia la reparación",
-        "text": "Elige Reparar PDF y guardar."
+        "text": "Elige Reparar PDF y guardar. Conserva el original. Si te lo pide, pon otro nombre a la copia."
       },
       {
+        "id": "verify",
         "title": "Verifica el resultado",
-        "text": "Vuelve a abrir el archivo. Comprueba el número de páginas y la última página."
+        "text": "Abre la copia. Comprueba el número de páginas y usa la flecha doble hacia la derecha para ver la última."
       }
     ],
     "aliases": "arreglar archivo dañado"
@@ -166,24 +196,29 @@
     "description": "Se il PDF si apre qui ma un’altra app segnala un errore, prova a salvare una copia riparata. I contenuti mancanti non si possono recuperare in questo modo.",
     "steps": [
       {
+        "id": "copy",
         "title": "Proteggi l’originale",
         "text": "Crea una copia e apri solo quella."
       },
       {
+        "id": "check",
         "title": "Verifica il documento",
         "text": "Controlla che le pagine siano visibili."
       },
       {
+        "id": "menu",
         "title": "Trova il comando",
         "text": "Apri il menu in alto a sinistra."
       },
       {
+        "id": "repair",
         "title": "Avvia la riparazione",
-        "text": "Scegli Ripara PDF e salva."
+        "text": "Scegli Ripara PDF e salva. Conserva l’originale. Se richiesto, dai un nome diverso alla copia."
       },
       {
+        "id": "verify",
         "title": "Controlla il risultato",
-        "text": "Riapri il file salvato. Controlla il numero di pagine e l’ultima pagina."
+        "text": "Riapri la copia. Controlla il numero di pagine e usa la doppia freccia a destra per vedere l’ultima."
       }
     ],
     "aliases": "correggere file danneggiato"
@@ -193,24 +228,29 @@
     "description": "Se o PDF abrir aqui mas outra aplicação indicar um erro, tente guardar uma cópia reparada. Este método não recupera o conteúdo perdido.",
     "steps": [
       {
+        "id": "copy",
         "title": "Proteger o original",
         "text": "Faça uma cópia e abra apenas a cópia."
       },
       {
+        "id": "check",
         "title": "Verificar o ficheiro",
         "text": "Confirme que as páginas aparecem."
       },
       {
+        "id": "menu",
         "title": "Encontrar o comando",
         "text": "Abra o Menu no canto superior esquerdo."
       },
       {
+        "id": "repair",
         "title": "Iniciar a reparação",
-        "text": "Escolha Reparar PDF e guardar."
+        "text": "Escolha Reparar PDF e guardar. Guarde o original. Se lhe for pedido, dê outro nome à cópia."
       },
       {
+        "id": "verify",
         "title": "Verificar o resultado",
-        "text": "Reabra o ficheiro. Confira o número de páginas e a última página."
+        "text": "Reabra a cópia. Confira o número de páginas e use a seta dupla para a direita para ver a última."
       }
     ],
     "aliases": "corrigir ficheiro danificado"
@@ -220,24 +260,29 @@
     "description": "Se o PDF abrir aqui mas outro aplicativo indicar um erro, tente salvar uma cópia reparada. Esse método não recupera o conteúdo perdido.",
     "steps": [
       {
+        "id": "copy",
         "title": "Proteja o original",
         "text": "Faça uma cópia e abra só a cópia."
       },
       {
+        "id": "check",
         "title": "Confira o arquivo",
         "text": "Veja se as páginas aparecem."
       },
       {
+        "id": "menu",
         "title": "Encontre o comando",
         "text": "Abra o Menu no canto superior esquerdo."
       },
       {
+        "id": "repair",
         "title": "Inicie o reparo",
-        "text": "Escolha Reparar PDF e salvar."
+        "text": "Escolha Reparar PDF e salvar. Mantenha o original. Se solicitado, dê outro nome à cópia."
       },
       {
+        "id": "verify",
         "title": "Confira o resultado",
-        "text": "Abra o arquivo salvo. Confira a quantidade de páginas e a última página."
+        "text": "Abra a cópia salva. Confira o número de páginas e use a seta dupla para a direita para ver a última."
       }
     ],
     "aliases": "corrigir arquivo corrompido"
