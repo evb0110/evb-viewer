@@ -52,7 +52,7 @@ describe('Android SAF publication', () => {
         const result = await androidSafPublication.publish(downloadDestination('doc.pdf'), { file, path: 'doc', length }, null, stage);
         expect(result).toEqual({ status: 'published', witness: await file.witness(length) });
         expect(received).toEqual([length - 7, 7]);
-        expect(shell.finishDocument).toHaveBeenCalledWith({ id: 'test', abort: false });
+        expect(shell.finishDocument).toHaveBeenCalledWith({ id: 'test', abort: false, returnFile: true });
     });
     it('does not acknowledge a failed verification or fall back to overwriting', async () => {
         channel(() => undefined);

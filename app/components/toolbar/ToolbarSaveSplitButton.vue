@@ -80,6 +80,7 @@ import { getReaderCommandMenuIcon, getReaderCommandToolbarIcon } from '@app/util
 
 const {
     saveDisabled = false,
+    saveTooltip,
     saveAsDisabled = false,
     isSaving = false,
     isSavingAs = false,
@@ -124,7 +125,7 @@ const saveMenuUi = {
 
 const saveMenuItems = computed(() => [
     {
-        label: t('toolbar.save'),
+        label: saveTooltip,
         icon: getReaderCommandMenuIcon('save'),
         disabled: primaryDisabled.value,
         shortcut: saveShortcut,

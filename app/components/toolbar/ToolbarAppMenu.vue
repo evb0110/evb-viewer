@@ -133,6 +133,7 @@ interface IProps {
     hasPdf: boolean;
     canPrint?: boolean;
     canSave: boolean;
+    saveLabel?: string | undefined;
     canSaveAs?: boolean;
     canRepairSave: boolean;
     canOptimizePdf: boolean;
@@ -155,6 +156,7 @@ const {
     canOptimizePdf,
     canRepairSave,
     canSave,
+    saveLabel,
     canSaveAs = true,
     canPrint = true,
     canUndo,
@@ -641,7 +643,7 @@ function buildFileItems(): TToolbarAppMenuItem[] {
             shortcut: shortcutLabels.value.openFile,
         }),
         createSubmenu(t('menu.openRecent'), 'i-ph-clock', buildOpenRecentItems()),
-        createMenuEventItem('onMenuSave', t('menu.save'), getReaderCommandMenuIcon('save'), {
+        createMenuEventItem('onMenuSave', saveLabel ?? t('menu.save'), getReaderCommandMenuIcon('save'), {
             disabled: writeBlocked || !canSave || isDjvuMode,
             shortcut: shortcutLabels.value.save,
         }),

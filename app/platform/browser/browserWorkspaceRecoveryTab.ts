@@ -1,6 +1,11 @@
 import { decodeJson, decodeManifest, DOCUMENTS_DIR, MANIFEST_NAME } from '@document-store/documentDirectory';
 import type { IDocumentStore } from '@document-store/documentDirectory';
-import { browserDocumentRefId, createBrowserDocumentRef, getBrowserDocumentFileName } from '@app/platform/browser/browserDocumentRefs';
+import {
+    browserDocumentRefId,
+    createBrowserDocumentRef,
+    getBrowserDocumentFileName,
+    managedPdfSource,
+} from '@app/platform/browser/browserDocumentRefs';
 import { browserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
 import { fileHandleStore } from '@app/platform/browser/browserFileHandleStore';
 import { destinationFileName, handleKeyOf } from '@app/platform/browser/browserPublication';
@@ -73,6 +78,7 @@ export async function buildOrphanBrowserRecoveryTab(
                   })
                   .catch(() => null);
     const destination = manifest.destination ?? null;
+    const managed = managedPdfSource(destination);
     const key = handleKeyOf(destination);
     const stored = key === null ? undefined : await fileHandleStore.get(key).catch(() => undefined);
     const protectedOriginal = await readPersistedBrowserProtectedSignedOriginal(id, durable.port);
@@ -86,9 +92,9 @@ export async function buildOrphanBrowserRecoveryTab(
     return {
         ...base,
         fileName,
-        sourceRef: stored ? createBrowserDocumentRef(stored.name, key!) : (protectedOriginal?.sourceRef ?? workingCopyRef),
+        sourceRef: stored ? createBrowserDocumentRef(stored.name, key!) : (protectedOriginal?.sourceRef ?? managed ?? workingCopyRef),
         workingCopyRef,
-        requiresSaveAsOnFirstSave: key === null || protectedOriginal !== null,
+        requiresSaveAsOnFirstSave: (key === null && !managed) || protectedOriginal !== null,
         isDirty: true,
     };
 }

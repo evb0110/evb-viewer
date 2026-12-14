@@ -25,7 +25,7 @@ import {
     tryDeleteBrowserDjvuComponentGroup,
     type IBrowserDjvuGroupReadLease,
 } from '@app/platform/browser/browserDjvuComponentStore';
-import { tryBrowserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
+import { isManagedPdfId, tryBrowserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
 
 export const BROWSER_RECENT_FILES_STORAGE_LOCK_KEY = '__evb_recent_files_storage_lock__';
 
@@ -578,7 +578,7 @@ export async function collectOrInspectBrowserDocuments(
         return discoverUnsavedDocumentsReadOnly(durable, documentLockName);
     }
     const { unsaved, held, unreadable } = await collectDocuments(durable, (id) =>
-        roots.collectionProtectedIds.has(id) ? Promise.resolve(null) : holdBrowserLock(documentLockName(id)),
+        isManagedPdfId(id) || roots.collectionProtectedIds.has(id) ? Promise.resolve(null) : holdBrowserLock(documentLockName(id)),
     );
     for (const { path, error } of unreadable) {
         BrowserLogger.warn(RECOVERY_LOG_SECTION, 'Kept recovery data that cannot be read', { path, error });
@@ -590,7 +590,7 @@ export async function collectOrInspectBrowserDocuments(
     }
     return {
         unsaved: [...unsaved, ...unreadable.flatMap((entry) => entry.directory ?? [])],
-        held: held.filter((id) => !roots.recentIds.has(id)),
+        held: held.filter((id) => !isManagedPdfId(id) && !roots.recentIds.has(id)),
     };
 }
 

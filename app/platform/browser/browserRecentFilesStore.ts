@@ -15,7 +15,7 @@ import {
     serializeRecentFilesPayload,
     writeRecentFilesCookieSnapshot,
 } from '@app/utils/recentFilesPersistence';
-import { tryBrowserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
+import { managedPdfSource, tryBrowserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
 import { fileHandleStore } from '@app/platform/browser/browserFileHandleStore';
 import {
     BROWSER_RECENT_FILES_STORAGE_LOCK_KEY,
@@ -173,6 +173,7 @@ export class BrowserRecentFilesStore {
                 }
                 if (
                     handleIds &&
+                    !managedPdfSource(candidate.originalPath) &&
                     candidate.fileName === fileName &&
                     normalizeRecentFileSize(candidate.fileSize) === normalizedSize &&
                     !handleIds.includes(tryBrowserDocumentRefId(candidate.originalPath) ?? '')

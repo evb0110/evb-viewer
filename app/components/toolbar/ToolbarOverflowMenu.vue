@@ -416,7 +416,9 @@ function buildCompactDocumentMenu(): TToolbarOverflowMenuItem[][] {
     const mutationDisabled = !hasMutableDocument.value || isAnySaving || isHistoryBusy;
     const pageCount = info.selectedPageCount ?? 0;
     const selected = menuState.value?.canMutatePages === true && pageCount > 0;
-    const save = createMenuEventItem('onMenuSave', t('toolbar.save'), 'i-ph-floppy-disk', { disabled: mutationDisabled || !canSave });
+    const save = createMenuEventItem('onMenuSave', t(info.localPdfSaveKey ?? 'toolbar.save'), 'i-ph-floppy-disk', {
+        disabled: mutationDisabled || !canSave,
+    });
     if (info.saveDotState === 'dirty' || info.saveDotState === 'failed') {
         save.class = 'compact-save-primary';
     }
@@ -570,7 +572,11 @@ function buildDocumentItems() {
     }
 
     if (shouldShowRelocatedCommand('save')) {
-        items.push(createReaderCommandItem('save', 'save', t('toolbar.save'), { disabled: saveBaseDisabled || !canSave || isSaving }));
+        items.push(
+            createReaderCommandItem('save', 'save', t(documentInfo?.localPdfSaveKey ?? 'toolbar.save'), {
+                disabled: saveBaseDisabled || !canSave || isSaving,
+            }),
+        );
     }
 
     if (shouldShowRelocatedCommand('save-as')) {

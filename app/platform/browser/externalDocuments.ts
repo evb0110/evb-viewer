@@ -1,3 +1,4 @@
+import type { IStorePort } from '@document-store/storePort';
 import type { IPublicationPort } from '@document-store/documentDirectory';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { IDocumentsPdfCapability } from '@contracts/electronApiDocuments';
@@ -5,10 +6,12 @@ import type { IDocumentsPdfCapability } from '@contracts/electronApiDocuments';
 /** The host owns grants; the browser owns the imported document, working copy and Recent entries. */
 export interface IExternalDocuments {
     publication: IPublicationPort;
+    publicationForStore?: (port: IStorePort) => IPublicationPort;
     requireDurableStorage: boolean;
     pickFiles: (accept: string, multiple: boolean) => Promise<File[]>;
     pickSources: (accept: string) => Promise<TDocumentRef[]>;
     subscribe: (receive: (refs: TDocumentRef[]) => void) => () => void;
+    exportPdf?: (name: string, blob: Blob, signal?: AbortSignal) => Promise<string | undefined>;
     saveCopy: (fileName: string, blob: Blob, signal?: AbortSignal) => Promise<void>;
     printBlob: (blob: Blob, title: string, signal?: AbortSignal) => Promise<void>;
     printPdfData: IDocumentsPdfCapability['printPdfData'];

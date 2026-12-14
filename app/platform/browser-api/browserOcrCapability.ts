@@ -1,3 +1,4 @@
+import { markSearchablePdf } from '@app/utils/managedDocuments';
 import type {
     IOcrCompleteResult,
     IOcrDiagnostic,
@@ -303,6 +304,7 @@ export async function commitBrowserOcrResult(
     }
     await browserDocumentStore.commitAppend(workingCopyPath, expectedDocumentRevisionToken, staged.lease);
     staged.committed = true;
+    markSearchablePdf(workingCopyPath, true);
     return true;
 }
 
