@@ -57,7 +57,7 @@ export default {
             play: 'Riproduci la registrazione',
             pause: 'Metti in pausa la registrazione',
             position: 'Posizione nella registrazione',
-            caption: "Registrato nell'app reale con una scansione del 1880 di pubblico dominio.",
+            caption: 'Una scansione di un’opera del 1880 di pubblico dominio, prima in 3D e poi in EVB Viewer.',
         },
         installers: {
             heading: 'Download desktop',

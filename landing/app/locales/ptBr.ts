@@ -56,7 +56,7 @@ export default {
             play: 'Reproduzir gravação',
             pause: 'Pausar gravação',
             position: 'Posição da gravação',
-            caption: 'Gravado no aplicativo real com uma digitalização de 1880 em domínio público.',
+            caption: 'Uma digitalização de uma obra de 1880 em domínio público, primeiro em 3D e depois no EVB Viewer.',
         },
         installers: {
             heading: 'Downloads desktop',

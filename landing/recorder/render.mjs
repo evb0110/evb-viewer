@@ -2,6 +2,7 @@
 //   node recorder/render.mjs [flow] [--locale <code>] [--theme <light|dark>]
 // Reads the captures record.mjs wrote to ../.devkit/films/capture and writes, per locale/theme,
 // public/films/<flow>/<locale>-<theme>.mp4 with a poster and a still, plus app/films/<flow>.json.
+// The viewer needs a final camera pass: stage its masters separately (see film/finish.mjs).
 // The page plays a plain video, so the browser never rasterises the heavy SVG states itself.
 import { bundle } from '@remotion/bundler';
 import { renderMedia, renderStill, selectComposition } from '@remotion/renderer';
@@ -53,9 +54,10 @@ const serveUrl = await bundle({
     entryPoint: path.join(HERE, 'film/registerFilmRoot.tsx'),
     publicDir: CAPTURE,
 });
-const outDir = path.join(LANDING, 'public/films', flow);
+const destination = flow === 'viewer' ? path.resolve(LANDING, '../.devkit/films/takes/landing') : LANDING;
+const outDir = path.join(destination, 'public/films', flow);
 mkdirSync(outDir, { recursive: true });
-const indexPath = path.join(LANDING, 'app/films', `${flow}.json`);
+const indexPath = path.join(destination, 'app/films', `${flow}.json`);
 const index = existsSync(indexPath)
     ? JSON.parse(readFileSync(indexPath, 'utf8'))
     : {
