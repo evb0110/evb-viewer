@@ -175,7 +175,7 @@ def movie(lang):
     details = {}
     for state in ("open", "sidebar", "hover2", "s2", "hover3", "s3", "hover5", "s5", "ready", "result"):
         im = Image.open(ROOT / f"{lang}-{state}.png").convert("RGB")
-        if state in ("open", "result"):
+        if state in ("open", "result", "s5", "ready"):
             details[state] = im
         frames[state] = im.crop((0, 0, 560, 2400)).resize((630, 2700), Image.Resampling.LANCZOS)
 
@@ -196,11 +196,16 @@ def movie(lang):
         if t >= 18:
             pan = 0
         zoom = 1 - ease(t, 0.25, 1.2) if t < 2 else ease(t, 19.1, 20.25)
-        if zoom:
-            source_width = round(560 + 720 * zoom)
+        # The longest localized tooltips extend beyond the edge of the sidebar.
+        widen = ease(t, 13.75, 14.7) if lang in ("fr", "nl") and 13.75 <= t < 18 else 0
+        source_width = round(560 + 720 * zoom + 40 * widen)
+        if zoom or widen:
+            # Keep the camera inside the captured frame while pulling back.
+            pan = min(pan, round(2400 * 630 / source_width) - 840)
+            top = round(pan * source_width / 630)
             view = (
                 details[state]
-                .crop((0, 0, source_width, round(source_width * 4 / 3)))
+                .crop((0, top, source_width, top + round(source_width * 4 / 3)))
                 .resize((630, 840), Image.Resampling.LANCZOS)
             )
         else:
@@ -228,7 +233,10 @@ def movie(lang):
         ]
         for (a, p), (b, q) in pairwise(at):
             if a <= t < b:
-                x, y = (round((u + (v - u) * ease(t, a, b)) * 1260 / (560 + 720 * zoom)) for u, v in zip(p, q))
+                x, y = (
+                    round((u + (v - u) * ease(t, a, b)) * 1260 / (560 + 720 * zoom + 40 * widen))
+                    for u, v in zip(p, q)
+                )
                 cursor(frame, 34 + x, 56 + y - pan, t)
                 break
         if 3.1 <= t < 4.5:
