@@ -18,6 +18,8 @@
         </span>
       </div>
 
+      <TutorialsLink />
+
       <div class="home-actions">
         <UButton
           :label="t('home.hero.openInBrowser')"
@@ -29,7 +31,7 @@
           variant="ghost"
           size="md"
           icon="i-ph-globe"
-          :ui="{ label: 'max-sm:hidden' }"
+          :ui="{ label: 'max-[50rem]:hidden' }"
         />
 
         <UButton
@@ -42,7 +44,7 @@
           variant="ghost"
           size="md"
           icon="i-ph-google-chrome-logo"
-          :ui="{ label: 'max-sm:hidden' }"
+          :ui="{ label: 'max-lg:hidden' }"
         />
 
         <UColorModeButton
@@ -1079,23 +1081,6 @@ async function refreshReleaseData() {
 }
 
 @media (width <= 40rem) {
-  /* One row: the brand on the left, the icon-only actions on the right. */
-  .home-topbar {
-    align-items: center;
-    gap: 0.75rem;
-    padding-bottom: 0.75rem;
-    overflow-x: visible;
-  }
-
-  .home-brand {
-    gap: 0.6rem;
-    min-width: 0;
-  }
-
-  .home-actions {
-    gap: 0.125rem;
-  }
-
   .home-grid,
   .home-grid-four {
     grid-template-columns: minmax(0, 1fr);

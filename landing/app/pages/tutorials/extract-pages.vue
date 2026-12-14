@@ -1,15 +1,5 @@
 <template>
   <main aria-labelledby="lesson-title">
-    <NuxtLink
-      :to="localePath('/tutorials')"
-      class="back"
-    >
-      <UIcon
-        name="i-ph-arrow-left"
-        aria-hidden="true"
-      />
-      {{ t('tutorials.title') }}
-    </NuxtLink>
     <h1
       id="lesson-title"
       class="page-title"
@@ -90,7 +80,6 @@
 import { useTimeoutFn } from '@vueuse/core';
 
 const { t, locale } = useTypedI18n();
-const localePath = useLocalePath();
 const film = computed(() => `/films/extract-pages/${locale.value}`);
 const { canonicalUrl } = useLandingPageSeo({
   title: () => t('tutorials.extractPages.title'),
@@ -133,16 +122,11 @@ const steps = [
 </script>
 
 <style scoped>
-.back,
 h2 {
   display: inline-flex;
   align-items: center;
   gap: 0.55rem;
   font-weight: 650;
-}
-
-.back:hover {
-  text-decoration: underline;
 }
 
 .page-title {

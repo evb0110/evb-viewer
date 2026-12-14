@@ -268,6 +268,7 @@
   }
 
   .home-brand {
+    margin-inline-end: auto;
     display: inline-flex;
     align-items: baseline;
     flex: 0 0 auto;
@@ -289,12 +290,6 @@
     margin-bottom: 0;
     padding-bottom: clamp(1rem, 2vw, 1.4rem);
     border-bottom: 1px solid var(--landing-border);
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .home-topbar::-webkit-scrollbar {
-    display: none;
   }
 
   .home-actions {
@@ -303,6 +298,36 @@
     flex: 0 0 auto;
     gap: 0.7rem;
     white-space: nowrap;
+  }
+
+  @media (width <= 40rem) {
+    .home-topbar {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 0.25rem;
+      padding-bottom: 0.75rem;
+    }
+
+    .home-brand {
+      display: contents;
+    }
+
+    .home-brand .brand-link {
+      justify-self: start;
+    }
+
+    .home-topbar .tutorials-link {
+      justify-self: end;
+    }
+
+    .home-version {
+      grid-area: 2 / 1;
+    }
+
+    .home-actions {
+      grid-area: 2 / 2;
+      gap: 0.125rem;
+    }
   }
 
   .header-actions {
@@ -1088,11 +1113,6 @@
     .site-header {
       position: static;
       flex-wrap: wrap;
-    }
-
-    .home-topbar {
-      align-items: flex-start;
-      padding-bottom: 0.35rem;
     }
 
     .header-actions {
