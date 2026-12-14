@@ -389,7 +389,13 @@ it('finds a tutorial by its translated steps and serves a direct link', async ()
         const cards = main.getByRole('heading', { level: 3 });
         const total = await cards.count();
         expect(total).toBeGreaterThan(1);
-        expect(await main.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+        for (const size of ['200%', '']) {
+            await page.evaluate((fontSize) => {
+                document.documentElement.style.fontSize = fontSize;
+            }, size);
+            expect(await main.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+            expect(await cards.first().evaluate((el) => el.clientWidth)).toBeGreaterThan(100);
+        }
         await search.fill('no-matching-tutorial');
         const reset = main.getByRole('button');
         await reset.tap();
@@ -489,6 +495,7 @@ it('renders both named guides and opt-in native videos before enhancement', asyn
             expect(await guide.locator('ol li').count()).toBeGreaterThan(3);
             expect(await guide.locator('video[controls][preload=none]').getAttribute('src')).toBe('/films/clean-scans/v2-' + view + '.mp4');
             expect(await guide.locator('video[autoplay],track[default]').count()).toBe(0);
+            expect(await guide.locator('video').evaluate((el) => el.clientWidth)).toBeGreaterThan(250);
         }
         expect(await main.locator('#guide-computer img[src$="v2-wide.webp"]').count()).toBe(1);
         expect(await main.locator('#guide-phone img[src$="v2-wide.webp"]').count()).toBe(0);

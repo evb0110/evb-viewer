@@ -146,6 +146,11 @@ useLandingPageSeo({
 </script>
 
 <style scoped>
+main {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+
 .page-title,
 h2,
 h3 {
@@ -295,6 +300,14 @@ h3 {
 
   h3 {
     font-size: 1.0625rem;
+  }
+}
+
+@container (width < 17rem) {
+  .lesson {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
+    padding: 0.5rem;
   }
 }
 </style>

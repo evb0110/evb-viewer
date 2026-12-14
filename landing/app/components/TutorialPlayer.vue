@@ -3,7 +3,7 @@
     ref="stage"
     open
     class="stage"
-    :class="{ portrait: phone, expanded }"
+    :class="{ portrait: phone, native: !mounted, expanded }"
     :aria-label="title"
     @cancel.prevent="expand"
   >
@@ -821,7 +821,25 @@ select {
   }
 }
 
+/* The unenhanced native controls need the whole column, too. */
+.stage.native[open] {
+  display: block;
+}
+
+.stage.native[open] .picture video {
+  max-height: max(12rem, 100svh - 4rem);
+}
+
 @media (forced-colors: active) {
+  button :deep(.iconify) {
+    background-color: ButtonText;
+    forced-color-adjust: none;
+  }
+
+  button:disabled :deep(.iconify) {
+    background-color: GrayText;
+  }
+
   button,
   select {
     border: 1px solid ButtonText;
