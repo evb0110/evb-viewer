@@ -20,7 +20,34 @@ SAVE = (84, 0, 414, 230)
 SAVE_AS = [(2, "save", SAVE), (3, "save-as", SAVE)]
 # Four groups map one-to-one to the guide's four captions. The optional last
 # field is the arrangement of the rendered sheets (negative = rotated).
+LABEL = (524, 155, 880, 397)
+IMAGE = (368, 100, 840, 433)
 STORY = {
+    "add-text-arrow": [
+        [(2.4, "sidebar", SIDE, "1"), (2.2, "annotations", SIDE)],
+        [
+            (2.2, "text", (0, 85, 279, 294)),
+            (2.3, "place-text", LABEL),
+            (2.1, "entered", LABEL),
+        ],
+        [
+            (2.3, "arrow", (0, 85, 279, 294)),
+            (2.5, "tail", LABEL),
+            (2.1, "marked", LABEL),
+        ],
+        SAVE_AS,
+    ],
+    "insert-image": [
+        [(2.4, "location", (287, 70, 953, 562), "1"), (2.5, "location", IMAGE)],
+        [(2.4, "insert", (439, 163, 899, 484)), (2.3, "insert", (514, 199, 857, 443))],
+        [
+            (2.4, "position", IMAGE),
+            (2.4, "smaller", IMAGE),
+            (2.4, "place-image", IMAGE),
+            (1.6, "applied-image", IMAGE),
+        ],
+        SAVE_AS,
+    ],
     "combine-pdfs": [
         [
             (2.7, "start", (7, 82, 324, 314), "31"),
@@ -241,10 +268,25 @@ def make(slug):
                             my = targets["from"][1] + (my - targets["from"][1]) * eased
                         if name == "word":
                             mx += 80 * eased
+                        if name == "tail":
+                            mx += 113 * eased
+                            my += 38 * eased
+                        if name == "position":
+                            mx -= 70 * eased
+                            my -= 49 * eased
+                        if name == "smaller":
+                            mx += 70 * eased
+                            my += 61 * eased
                         px = round(x + (mx - crop[0]) * 1.5 * ratio)
                         py = round(y + (my - crop[1]) * 1.5 * ratio)
                         draw = ImageDraw.Draw(frame)
-                        if f >= count * 0.45 or name in ("to", "word"):
+                        if f >= count * 0.45 or name in (
+                            "to",
+                            "word",
+                            "tail",
+                            "position",
+                            "smaller",
+                        ):
                             radius = 24 + int(4 * eased)
                             draw.ellipse(
                                 (px - radius, py - radius, px + radius, py + radius),
@@ -266,7 +308,14 @@ def make(slug):
                         ]
                         draw.polygon(pts, fill="#0B2237")
                         draw.line(pts, fill="white", width=2, joint="curve")
-                    if i == 1 and seg == 0 and f == count - 1:
+                    preview = (
+                        name == "marked"
+                        if slug == "add-text-arrow"
+                        else name == "place-image"
+                        if slug == "insert-image"
+                        else i == 1 and seg == 0
+                    )
+                    if preview and f == count - 1:
                         frame.save(out / "demo.webp", quality=87)
                     proc.stdin.write(frame.tobytes())
         proc.stdin.close()

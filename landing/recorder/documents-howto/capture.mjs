@@ -6,7 +6,16 @@ import { fixture } from '../extract-pages/atlas.mjs';
 
 const [, , task, mode] = process.argv;
 const touch = mode === 'touch';
-const tasks = ['organize-pages', 'insert-pages', 'annotate-pdf', 'export-pages', 'number-pages', 'combine-pdfs'];
+const tasks = [
+    'insert-image',
+    'add-text-arrow',
+    'organize-pages',
+    'insert-pages',
+    'annotate-pdf',
+    'export-pages',
+    'number-pages',
+    'combine-pdfs',
+];
 if (!tasks.includes(task) || (touch && !['combine-pdfs', 'export-pages'].includes(task))) {
     throw new Error('Choose a lesson slug, with optional touch only for combine-pdfs or export-pages.');
 }
@@ -97,6 +106,25 @@ async function save() {
     console.log(nums, rotations);
     return { nums, rotations, result };
 }
+async function reopen() {
+    const reopened = await browser.newPage({ viewport: { width: 1120, height: 900 }, locale: 'en' });
+    await reopened.addInitScript(() => Reflect.set(window, 'showOpenFilePicker', undefined));
+    await reopened.goto(process.env.VIEWER_ORIGIN || 'https://web.evb-viewer.com/', { waitUntil: 'domcontentloaded' });
+    await reopened.waitForFunction(() => Reflect.get(window, '__appReady') === true);
+    const picker = reopened.waitForEvent('filechooser');
+    await reopened.getByRole('button', { name: 'Open File', exact: true }).first().click();
+    await (await picker).setFiles(shots + 'out.pdf');
+    await reopened.getByText('ATLAS', { exact: true }).first().waitFor({ state: 'attached' });
+    await reopened.getByRole('button', { name: 'Toggle Sidebar' }).first().click();
+    await reopened.getByRole('tab', { name: 'Annotations' }).first().click();
+    await reopened.waitForTimeout(900);
+    await reopened.screenshot({ path: shots + 'reopened.png' });
+    const expected = task === 'insert-image' ? ['Image'] : ['A1', 'Arrow'];
+    for (const label of expected) {
+        await reopened.getByText(label, { exact: true }).first().waitFor({ state: 'visible', timeout: 5000 });
+    }
+    await reopened.close();
+}
 const text = page.getByText('ATLAS', { exact: true }).first();
 const thumb = (n) => page.locator('[data-thumbnail-page="' + n + '"]');
 try {
@@ -137,7 +165,71 @@ try {
         await press('sidebar', btn('Toggle Sidebar'));
         await thumb(2).locator('img,canvas').first().waitFor();
         await shot('thumbs', null, 800);
-        if (task === 'number-pages') {
+        if (task === 'insert-image') {
+            await page.mouse.move(567, 254);
+            await shot('location', [567, 254]);
+            await page.mouse.click(567, 254, { button: 'right' });
+
+            const icon = page.getByText(/^Insert Image from File/).first();
+            await shot('insert', icon);
+            await choose(icon, '.devkit/extract-pages/art2.png');
+            await shot('position', [687, 338], 600);
+            await page.mouse.move(687, 338);
+            await page.mouse.down();
+            await page.mouse.move(617, 289, { steps: 10 });
+            await page.mouse.up();
+            await shot('smaller', [532, 230]);
+            await page.mouse.move(532, 230);
+            await page.mouse.down();
+            await page.mouse.move(602, 291, { steps: 12 });
+            await page.mouse.up();
+            await press('place-image', btn('Apply to Page'));
+            await page.mouse.move(810, 450);
+            await shot('applied-image', null, 800);
+            const { result } = await save();
+            const image = result
+                .getPage(0)
+                .node.Annots()
+                ?.asArray()
+                .map((item) => result.context.lookup(item))
+                .find((n) => n.get(PDFName.of('Subtype')).toString() === '/Stamp');
+            if (!image?.lookup(PDFName.of('AP'))?.lookup(PDFName.of('N'))) {
+                throw new Error('Missing image appearance');
+            }
+            await reopen();
+        } else if (task === 'add-text-arrow') {
+            await press('annotations', page.getByRole('tab', { name: 'Annotations' }));
+            await press('text', btn('Text'));
+            await shot('place-text', [592, 210]);
+            await page.mouse.click(592, 210);
+            const editor = page.locator('[contenteditable="true"]:visible').first();
+            await editor.fill('A1');
+            await shot('entered');
+            await page.mouse.click(748, 410);
+            await press('arrow', btn('Arrow'));
+            await page.mouse.move(638, 236);
+            await shot('tail', [638, 236]);
+            await page.mouse.down();
+            await page.mouse.move(751, 274, { steps: 16 });
+            await page.mouse.up();
+            await shot('tip', [751, 274]);
+            await page.mouse.click(730, 380);
+            await shot('marked');
+            const { result } = await save();
+            const notes = result
+                .getPage(0)
+                .node.Annots()
+                .asArray()
+                .map((item) => result.context.lookup(item));
+            if (
+                !notes.some(
+                    (n) => n.get(PDFName.of('Subtype')).toString() === '/FreeText' && n.get(PDFName.of('Contents'))?.decodeText() === 'A1',
+                ) ||
+                !notes.some((n) => n.get(PDFName.of('Subtype')).toString() === '/Line' && String(n.get(PDFName.of('LE'))).includes('Arrow'))
+            )
+                {throw new Error('Missing label or arrow');}
+            await reopen();
+        } else if (task === 'number-pages') {
             await press('numbers', btn('Number Pages'));
             await shot('form');
             await page.locator('#page-label-prefix-input').fill('A-');
