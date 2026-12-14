@@ -367,6 +367,53 @@ it('does not advertise Android on prerendered pages for a cohort without an APK'
     }
 });
 
+it('finds a captioned tutorial by its translated steps and serves a direct link', async () => {
+    const context = await browser.newContext({ viewport: { width: 320, height: 800 }, isMobile: true, hasTouch: true });
+    try {
+        const page = await context.newPage();
+        const main = page.getByRole('main');
+        const search = main.getByRole('searchbox');
+        const hydration = Promise.withResolvers<void>();
+        await page.route('**/_nuxt/*.js*', async (route) => {
+            await hydration.promise;
+            await route.continue();
+        });
+        try {
+            await page.goto(origin + '/fr/tutorials', { waitUntil: 'commit' });
+            await search.waitFor();
+            expect(await search.isDisabled()).toBe(true);
+            expect(await main.locator('a[href="/fr/tutorials/optimize-pdf"]').isVisible()).toBe(true);
+        } finally {
+            hydration.resolve();
+        }
+        const cards = main.getByRole('heading', { level: 3 });
+        const total = await cards.count();
+        expect(total).toBeGreaterThan(1);
+        expect(await main.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+        await search.fill('no-matching-tutorial');
+        const reset = main.getByRole('button');
+        await reset.tap();
+        await cards.first().waitFor();
+        expect(await cards.count()).toBe(total);
+        await search.fill('EQUILIBRE OPTIMISER');
+        const target = main.locator('a[href="/fr/tutorials/optimize-pdf"]');
+        await main.locator('a[href="/fr/tutorials/extract-pages"]').waitFor({ state: 'detached' });
+        expect(await cards.count()).toBe(1);
+        await target.tap();
+        await page.waitForURL(origin + '/fr/tutorials/optimize-pdf');
+        await page.reload();
+        const video = main.locator('video');
+        expect(await video.getAttribute('src')).toBe('/films/optimize-pdf/demo.mp4');
+        expect(await video.getAttribute('preload')).toBe('none');
+        expect(await video.locator('track[default][srclang="fr"]').getAttribute('src')).toBe('/films/optimize-pdf/fr.vtt');
+        const subtitles = await context.request.get(origin + '/films/optimize-pdf/fr.vtt');
+        expect(await subtitles.text()).toContain('Équilibré');
+        expect((await context.request.get(origin + '/tutorials/not-a-lesson')).status()).toBe(404);
+    } finally {
+        await context.close();
+    }
+});
+
 it('keeps Russian tutorial links shareable and playback opt-in on phones', async () => {
     const context = await browser.newContext({ viewport: { width: 320, height: 800 }, hasTouch: true, isMobile: true });
     try {
@@ -382,6 +429,9 @@ it('keeps Russian tutorial links shareable and playback opt-in on phones', async
         await tutorials.tap();
         await page.waitForURL(origin + '/ru/tutorials');
         expect(await tutorials.getAttribute('aria-current')).toBe('page');
+        const search = page.getByRole('searchbox');
+        await search.fill('Как извлечь страницы из пдфки?');
+        await page.locator('main a[href="/ru/tutorials/combine-pdfs"]').waitFor({ state: 'detached' });
         const tutorial = page.getByRole('link', { name: /Как выделить и извлечь страницы из PDF/u });
         await tutorial.tap();
         const lesson = '/ru/tutorials/extract-pages';

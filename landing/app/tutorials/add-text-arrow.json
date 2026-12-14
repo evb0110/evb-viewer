@@ -1,0 +1,200 @@
+{
+  "en": {
+    "title": "Add a label and an arrow",
+    "description": "On a computer, type a short label on a PDF and point to a detail. The original text stays in place.",
+    "steps": [
+      {
+        "title": "Find the tools",
+        "text": "Open the sidebar. Select the speech bubble for Annotations."
+      },
+      {
+        "title": "Type on the page",
+        "text": "Choose Text. Click on the page, type a label, then click outside the box."
+      },
+      {
+        "title": "Point at the detail",
+        "text": "Choose Arrow. Drag from beside the label to the detail and release."
+      },
+      {
+        "title": "Keep the original",
+        "text": "Use the arrow beside Save → Save As. Give the copy a new name."
+      }
+    ]
+  },
+  "ru": {
+    "title": "Как добавить надпись и стрелку",
+    "description": "На компьютере добавьте пояснение прямо на страницу PDF и укажите на деталь стрелкой. Исходный текст не изменится.",
+    "steps": [
+      {
+        "title": "Найдите инструменты",
+        "text": "Откройте боковую панель. Нажмите на значок реплики «Аннотации»."
+      },
+      {
+        "title": "Напишите на странице",
+        "text": "Выберите «Текст». Щёлкните на странице, введите текст и нажмите за пределами рамки."
+      },
+      {
+        "title": "Укажите на деталь",
+        "text": "Выберите «Стрелка». Проведите от надписи к нужному месту и отпустите кнопку мыши."
+      },
+      {
+        "title": "Сохраните копию",
+        "text": "Стрелка у кнопки сохранения → Сохранить как. Задайте новое имя."
+      }
+    ]
+  },
+  "fr": {
+    "title": "Ajouter un texte et une flèche",
+    "description": "Sur ordinateur, ajoutez une légende et indiquez un détail dans le PDF sans modifier le texte d’origine.",
+    "steps": [
+      {
+        "title": "Trouver les outils",
+        "text": "Ouvrez le panneau latéral. Cliquez sur la bulle Annotations."
+      },
+      {
+        "title": "Écrire sur la page",
+        "text": "Choisissez Texte. Cliquez sur la page, écrivez la légende et cliquez hors du cadre."
+      },
+      {
+        "title": "Indiquer le détail",
+        "text": "Choisissez Flèche. Partez du bord de la légende, faites glisser jusqu’au détail et relâchez."
+      },
+      {
+        "title": "Garder l’original",
+        "text": "Flèche près d’Enregistrer → Enregistrer sous. Changez le nom."
+      }
+    ]
+  },
+  "de": {
+    "title": "Text und Pfeil hinzufügen",
+    "description": "Beschrifte am Computer eine Stelle im PDF und zeige mit einem Pfeil darauf. Der ursprüngliche Text bleibt erhalten.",
+    "steps": [
+      {
+        "title": "Werkzeuge finden",
+        "text": "Öffne die Seitenleiste und klicke auf die Sprechblase für Anmerkungen."
+      },
+      {
+        "title": "Text eingeben",
+        "text": "Wähle Text. Klicke auf die Seite, tippe den Text und klicke außerhalb des Feldes."
+      },
+      {
+        "title": "Auf die Stelle zeigen",
+        "text": "Wähle Pfeil. Ziehe von neben dem Text zur gewünschten Stelle und lasse los."
+      },
+      {
+        "title": "Original behalten",
+        "text": "Pfeil neben Speichern → Speichern unter. Wähle einen neuen Namen."
+      }
+    ]
+  },
+  "es": {
+    "title": "Añade un texto y una flecha",
+    "description": "Desde el ordenador, escribe una aclaración en el PDF y señala un detalle sin cambiar el texto original.",
+    "steps": [
+      {
+        "title": "Busca las herramientas",
+        "text": "Abre el panel lateral y pulsa el bocadillo de Anotaciones."
+      },
+      {
+        "title": "Escribe en la página",
+        "text": "Elige Texto. Haz clic en la página, escribe y haz clic fuera del cuadro."
+      },
+      {
+        "title": "Señala el detalle",
+        "text": "Elige Flecha. Arrastra desde el lado del texto hasta el detalle y suelta."
+      },
+      {
+        "title": "Conserva el original",
+        "text": "Flecha junto a Guardar → Guardar como. Usa otro nombre."
+      }
+    ]
+  },
+  "it": {
+    "title": "Aggiungi un testo e una freccia",
+    "description": "Dal computer, scrivi una didascalia sul PDF e indica un dettaglio senza modificare il testo originale.",
+    "steps": [
+      {
+        "title": "Trova gli strumenti",
+        "text": "Apri la barra laterale e scegli il fumetto Annotazioni."
+      },
+      {
+        "title": "Scrivi sulla pagina",
+        "text": "Scegli Testo. Fai clic sulla pagina, scrivi e fai clic fuori dal riquadro."
+      },
+      {
+        "title": "Indica il dettaglio",
+        "text": "Scegli Freccia. Trascina da accanto al testo fino al dettaglio e rilascia."
+      },
+      {
+        "title": "Conserva l’originale",
+        "text": "Freccia accanto a Salva → Salva con nome. Cambia nome."
+      }
+    ]
+  },
+  "pt": {
+    "title": "Adicionar texto e uma seta",
+    "description": "No computador, escreva uma legenda no PDF e assinale um pormenor sem alterar o texto original.",
+    "steps": [
+      {
+        "title": "Encontrar as ferramentas",
+        "text": "Abra o painel lateral e clique no balão de Anotações."
+      },
+      {
+        "title": "Escrever na página",
+        "text": "Escolha Texto. Clique na página, escreva e clique fora da caixa."
+      },
+      {
+        "title": "Assinalar o pormenor",
+        "text": "Escolha Seta. Arraste da margem da legenda até ao pormenor e solte."
+      },
+      {
+        "title": "Manter o original",
+        "text": "Seta junto a Guardar → Guardar Como. Use outro nome."
+      }
+    ]
+  },
+  "pt-BR": {
+    "title": "Adicione um texto e uma seta",
+    "description": "No computador, escreva uma legenda no PDF e aponte para um detalhe sem alterar o texto original.",
+    "steps": [
+      {
+        "title": "Encontre as ferramentas",
+        "text": "Abra o painel lateral e clique no balão de Anotações."
+      },
+      {
+        "title": "Escreva na página",
+        "text": "Escolha Texto. Clique na página, digite e clique fora da caixa."
+      },
+      {
+        "title": "Aponte para o detalhe",
+        "text": "Escolha Seta. Arraste da borda da legenda até o detalhe e solte."
+      },
+      {
+        "title": "Mantenha o original",
+        "text": "Seta ao lado de Salvar → Salvar Como. Use outro nome."
+      }
+    ]
+  },
+  "nl": {
+    "title": "Tekst en een pijl toevoegen",
+    "description": "Zet op de computer een korte toelichting in de PDF en wijs een detail aan. De oorspronkelijke tekst blijft staan.",
+    "steps": [
+      {
+        "title": "Gereedschap vinden",
+        "text": "Open de zijbalk en klik op de tekstballon voor Annotaties."
+      },
+      {
+        "title": "Op de pagina typen",
+        "text": "Kies Tekst. Klik op de pagina, typ de toelichting en klik buiten het vak."
+      },
+      {
+        "title": "Detail aanwijzen",
+        "text": "Kies Pijl. Sleep van naast de tekst naar het detail en laat los."
+      },
+      {
+        "title": "Origineel behouden",
+        "text": "Pijl naast Opslaan → Opslaan als. Kies een andere naam."
+      }
+    ]
+  }
+}

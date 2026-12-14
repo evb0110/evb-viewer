@@ -1,0 +1,209 @@
+{
+  "en": {
+    "title": "Correct scan text and export to Word",
+    "description": "Fix a recognition error before exporting an editable DOCX. The draft correction shown here does not change the PDF.",
+    "steps": [
+      {
+        "title": "Open Text Review after OCR",
+        "text": "Go to the page you want. Choose Text Review on the toolbar or under More tools (…)."
+      },
+      {
+        "title": "Correct a word in the draft",
+        "text": "Compare the text with the scan. Click in the paragraph and replace the mistake. Here we restore the first letter of “jacobitische”."
+      },
+      {
+        "title": "Export the current page as DOCX",
+        "text": "Choose Export DOCX, select Current page, then confirm with Export DOCX. Use All pages for the whole book."
+      },
+      {
+        "title": "Open the saved DOCX",
+        "text": "Check the corrected word in Word or another editor. If your browser downloaded the file automatically, look in Downloads."
+      }
+    ],
+    "aliases": "convert pdf to word editable text edit ocr errors"
+  },
+  "ru": {
+    "title": "Как исправить текст скана и перенести его в Word",
+    "description": "Исправьте ошибку распознавания перед экспортом в DOCX. В этом примере правка остаётся в черновике и не меняет PDF.",
+    "steps": [
+      {
+        "title": "После OCR выберите «Проверка текста»",
+        "text": "Перейдите к нужной странице. Нажмите «Проверка текста» на панели инструментов или в меню «Ещё» (…)."
+      },
+      {
+        "title": "Исправьте слово в черновике",
+        "text": "Сверьте текст со сканом. Нажмите на абзац и исправьте ошибку. В примере возвращаем первую букву слова jacobitische."
+      },
+      {
+        "title": "Выберите «Экспорт DOCX» и страницу",
+        "text": "Нажмите «Экспорт DOCX», выберите «Текущая страница» и ещё раз нажмите «Экспорт DOCX». Для всей книги выберите «Все страницы»."
+      },
+      {
+        "title": "Откройте сохранённый DOCX",
+        "text": "Проверьте исправленное слово в Word или другом редакторе. Если браузер скачал файл автоматически, загляните в папку «Загрузки»."
+      }
+    ],
+    "aliases": "как перевести из pdf в ворд word docx редактировать текст скана ошибки распознавания"
+  },
+  "fr": {
+    "title": "Corriger un texte numérisé et l’exporter vers Word",
+    "description": "Corrigez une erreur de reconnaissance avant de créer un DOCX modifiable. Ici, la correction du brouillon ne modifie pas le PDF.",
+    "steps": [
+      {
+        "title": "Après l’OCR, ouvrez Révision du texte",
+        "text": "Affichez la page voulue. Choisissez Révision du texte dans la barre ou dans Plus d’outils (…)."
+      },
+      {
+        "title": "Corrigez un mot du brouillon",
+        "text": "Comparez le texte au scan. Cliquez dans le paragraphe et corrigez l’erreur. Ici, on rétablit la première lettre de « jacobitische »."
+      },
+      {
+        "title": "Exportez la page actuelle en DOCX",
+        "text": "Choisissez Exporter DOCX, puis Page actuelle et de nouveau Exporter DOCX. Pour le livre entier, choisissez Toutes les pages."
+      },
+      {
+        "title": "Ouvrez le DOCX enregistré",
+        "text": "Vérifiez la correction dans Word ou un autre éditeur. Si le téléchargement était automatique, regardez dans Téléchargements."
+      }
+    ],
+    "aliases": "convertir pdf en word texte modifiable"
+  },
+  "de": {
+    "title": "Scantext korrigieren und in Word bearbeiten",
+    "description": "Korrigieren Sie einen Lesefehler vor dem DOCX-Export. Die Änderung im Entwurf lässt das PDF in diesem Beispiel unverändert.",
+    "steps": [
+      {
+        "title": "Nach der OCR die Textprüfung öffnen",
+        "text": "Rufen Sie die gewünschte Seite auf. Wählen Sie Textprüfung in der Symbolleiste oder unter Weitere Werkzeuge (…)."
+      },
+      {
+        "title": "Ein Wort im Entwurf korrigieren",
+        "text": "Vergleichen Sie den Text mit dem Scan. Klicken Sie in den Absatz und korrigieren Sie den Fehler. Hier stellen wir das „j“ in „jacobitische“ wieder her."
+      },
+      {
+        "title": "Aktuelle Seite als DOCX exportieren",
+        "text": "Wählen Sie DOCX exportieren, dann Aktuelle Seite und nochmals DOCX exportieren. Für das ganze Buch wählen Sie Alle Seiten."
+      },
+      {
+        "title": "Gespeicherte DOCX-Datei öffnen",
+        "text": "Prüfen Sie die Korrektur in Word oder einem anderen Textprogramm. Bei automatischem Download finden Sie die Datei im Downloadordner."
+      }
+    ],
+    "aliases": "pdf in word umwandeln text bearbeiten"
+  },
+  "es": {
+    "title": "Corregir el texto escaneado y pasarlo a Word",
+    "description": "Corrige un error de reconocimiento antes de crear un DOCX editable. En este ejemplo, la corrección del borrador no modifica el PDF.",
+    "steps": [
+      {
+        "title": "Tras el OCR, abre Revisión de texto",
+        "text": "Ve a la página que te interesa. Elige Revisión de texto en la barra o en Más herramientas (…)."
+      },
+      {
+        "title": "Corrige una palabra del borrador",
+        "text": "Compara el texto con el escaneo. Pulsa en el párrafo y corrige el error. Aquí recuperamos la primera letra de «jacobitische»."
+      },
+      {
+        "title": "Exporta la página actual a DOCX",
+        "text": "Pulsa Exportar DOCX, elige Página actual y confirma con Exportar DOCX. Para el libro entero, elige Todas las páginas."
+      },
+      {
+        "title": "Abre el DOCX guardado",
+        "text": "Comprueba la corrección en Word u otro editor. Si el archivo se descargó automáticamente, mira en Descargas."
+      }
+    ],
+    "aliases": "convertir pdf a word texto editable"
+  },
+  "it": {
+    "title": "Correggere il testo scansionato e portarlo in Word",
+    "description": "Correggi un errore di riconoscimento prima di creare un DOCX modificabile. In questo caso la modifica alla bozza non cambia il PDF.",
+    "steps": [
+      {
+        "title": "Dopo l’OCR apri Revisione del testo",
+        "text": "Vai alla pagina che ti interessa. Scegli Revisione del testo sulla barra o in Altri strumenti (…)."
+      },
+      {
+        "title": "Correggi una parola nella bozza",
+        "text": "Confronta il testo con la scansione. Fai clic nel paragrafo e correggi l’errore. Qui ripristiniamo la prima lettera di «jacobitische»."
+      },
+      {
+        "title": "Esporta la pagina corrente in DOCX",
+        "text": "Scegli Esporta DOCX, poi Pagina corrente e di nuovo Esporta DOCX. Per l’intero libro scegli Tutte le pagine."
+      },
+      {
+        "title": "Apri il DOCX salvato",
+        "text": "Controlla la correzione in Word o in un altro editor. Se il download è stato automatico, cerca nella cartella Download."
+      }
+    ],
+    "aliases": "convertire pdf in word testo modificabile"
+  },
+  "pt": {
+    "title": "Corrigir o texto digitalizado e exportá-lo para o Word",
+    "description": "Corrija um erro de reconhecimento antes de criar um DOCX editável. Neste exemplo, a alteração no rascunho não afeta o PDF.",
+    "steps": [
+      {
+        "title": "Após o OCR, abra Revisão do texto",
+        "text": "Vá à página pretendida. Escolha Revisão do texto na barra ou em Mais ferramentas (…)."
+      },
+      {
+        "title": "Corrija uma palavra no rascunho",
+        "text": "Compare o texto com a imagem. Clique no parágrafo e corrija o erro. Aqui repomos a primeira letra de «jacobitische»."
+      },
+      {
+        "title": "Exporte a página atual para DOCX",
+        "text": "Selecione Exportar DOCX, escolha Página atual e confirme com Exportar DOCX. Para o livro inteiro, escolha Todas as páginas."
+      },
+      {
+        "title": "Abra o DOCX guardado",
+        "text": "Confira a correção no Word ou noutro editor. Se a transferência foi automática, procure na pasta Transferências."
+      }
+    ],
+    "aliases": "converter pdf em word texto editável"
+  },
+  "pt-BR": {
+    "title": "Corrigir o texto digitalizado e exportar para o Word",
+    "description": "Corrija um erro de reconhecimento antes de criar um DOCX editável. Neste exemplo, a correção no rascunho não altera o PDF.",
+    "steps": [
+      {
+        "title": "Após o OCR, abra Revisão do texto",
+        "text": "Vá até a página desejada. Escolha Revisão do texto na barra ou em Mais ferramentas (…)."
+      },
+      {
+        "title": "Corrija uma palavra no rascunho",
+        "text": "Compare o texto com a imagem. Clique no parágrafo e corrija o erro. Aqui restauramos a primeira letra de “jacobitische”."
+      },
+      {
+        "title": "Exporte a página atual para DOCX",
+        "text": "Clique em Exportar DOCX, escolha Página atual e confirme com Exportar DOCX. Para o livro inteiro, escolha Todas as páginas."
+      },
+      {
+        "title": "Abra o DOCX salvo",
+        "text": "Confira a correção no Word ou em outro editor. Se o arquivo foi baixado automaticamente, procure na pasta Downloads."
+      }
+    ],
+    "aliases": "converter pdf para word texto editável"
+  },
+  "nl": {
+    "title": "Scantekst verbeteren en naar Word exporteren",
+    "description": "Verbeter een herkenningsfout voordat je een bewerkbaar DOCX-bestand maakt. De wijziging in dit concept verandert de pdf niet.",
+    "steps": [
+      {
+        "title": "Open Tekstcontrole na OCR",
+        "text": "Ga naar de gewenste pagina. Kies Tekstcontrole op de werkbalk of onder Meer gereedschap (…)."
+      },
+      {
+        "title": "Verbeter een woord in het concept",
+        "text": "Vergelijk de tekst met de scan. Klik in de alinea en verbeter de fout. Hier herstellen we de eerste letter van ‘jacobitische’."
+      },
+      {
+        "title": "Exporteer de huidige pagina als DOCX",
+        "text": "Kies DOCX exporteren, dan Huidige pagina en opnieuw DOCX exporteren. Kies Alle pagina’s voor het hele boek."
+      },
+      {
+        "title": "Open het opgeslagen DOCX-bestand",
+        "text": "Controleer de verbetering in Word of een andere tekstverwerker. Kijk in Downloads als het bestand automatisch is gedownload."
+      }
+    ],
+    "aliases": "pdf naar word bewerkbare tekst"
+  }
+}

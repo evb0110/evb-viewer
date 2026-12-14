@@ -1,0 +1,209 @@
+{
+  "en": {
+    "title": "Trim wide PDF margins",
+    "description": "Make the text fill more of the screen by hiding the margins. Cropping does not erase the hidden content. Never use it to remove private information.",
+    "steps": [
+      {
+        "title": "Open Crop Pages",
+        "text": "Open the PDF at the page you want to trim. Choose Crop Pages on the toolbar or in More tools (…) on a phone."
+      },
+      {
+        "title": "Drag around the area to keep",
+        "text": "Drag from one corner to the opposite corner. Keep page numbers and footnotes inside the blue rectangle."
+      },
+      {
+        "title": "Choose Current page and Apply Crop",
+        "text": "Check the margins. Select Current page to leave the rest alone, or Page range for several pages. Choose Apply Crop."
+      },
+      {
+        "title": "Use Save As for a copy",
+        "text": "Open More tools (…) and choose Save As… with a new name. To bring back the margins, open Crop Pages again and choose Remove Crop."
+      }
+    ],
+    "aliases": "crop a page cut borders trim margins"
+  },
+  "ru": {
+    "title": "Как обрезать широкие поля PDF",
+    "description": "Скройте поля, чтобы текст занимал больше места на экране. Обрезка не удаляет скрытые данные. Так нельзя скрывать конфиденциальные сведения.",
+    "steps": [
+      {
+        "title": "Выберите «Обрезка страниц»",
+        "text": "Откройте нужную страницу PDF. На телефоне нажмите «Ещё» (…) и выберите «Обрезка страниц». На компьютере этот инструмент есть на панели."
+      },
+      {
+        "title": "Обведите то, что нужно оставить",
+        "text": "Проведите от одного угла до противоположного. Номера страниц и сноски должны остаться внутри синей рамки."
+      },
+      {
+        "title": "Выберите страницу и нажмите «Обрезать»",
+        "text": "Проверьте поля. Выберите «Текущая страница», чтобы не менять остальные, или «Диапазон страниц» для нескольких. Нажмите «Обрезать»."
+      },
+      {
+        "title": "Сохраните копию через «Сохранить как»",
+        "text": "В меню «Ещё» (…) выберите «Сохранить как…» и укажите новое имя. Чтобы вернуть поля, снова откройте «Обрезка страниц» и нажмите «Убрать обрезку»."
+      }
+    ],
+    "aliases": "обрезать страницу края убрать лишние поля"
+  },
+  "fr": {
+    "title": "Réduire les marges d’un PDF",
+    "description": "Masquez les marges pour agrandir le texte à l’écran. Le recadrage n’efface rien. Ne l’utilisez jamais pour supprimer des données confidentielles.",
+    "steps": [
+      {
+        "title": "Choisissez Recadrer les pages",
+        "text": "Affichez la page à recadrer. Choisissez Recadrer les pages dans la barre ou, sur téléphone, dans Plus d’outils (…)."
+      },
+      {
+        "title": "Encadrez la zone à conserver",
+        "text": "Faites glisser le doigt d’un coin au coin opposé. Gardez les numéros de page et les notes dans le cadre bleu."
+      },
+      {
+        "title": "Choisissez la page et appliquez le recadrage",
+        "text": "Vérifiez les marges. Choisissez Page actuelle pour préserver les autres pages ou Plage de pages pour en traiter plusieurs. Touchez Appliquer le recadrage."
+      },
+      {
+        "title": "Créez une copie avec Enregistrer sous",
+        "text": "Dans Plus d’outils (…), choisissez Enregistrer sous… et changez le nom. Pour rétablir les marges, ouvrez Recadrer les pages et choisissez Supprimer le recadrage."
+      }
+    ],
+    "aliases": "rogner recadrer une page"
+  },
+  "de": {
+    "title": "Breite PDF-Ränder beschneiden",
+    "description": "Blenden Sie die Ränder aus, damit der Text mehr Platz hat. Verborgene Inhalte bleiben erhalten. Nutzen Sie den Zuschnitt nie zum Schwärzen vertraulicher Daten.",
+    "steps": [
+      {
+        "title": "Seiten zuschneiden öffnen",
+        "text": "Rufen Sie die Seite auf. Wählen Sie Seiten zuschneiden in der Symbolleiste oder am Handy unter Weitere Werkzeuge (…)."
+      },
+      {
+        "title": "Den sichtbaren Bereich aufziehen",
+        "text": "Ziehen Sie von einer Ecke zur gegenüberliegenden Ecke. Seitenzahlen und Fußnoten sollten im blauen Rahmen bleiben."
+      },
+      {
+        "title": "Seite wählen und Zuschnitt anwenden",
+        "text": "Prüfen Sie die Ränder. Wählen Sie Aktuelle Seite, um nur diese Seite zu ändern, oder Seitenbereich für mehrere Seiten. Tippen Sie auf Zuschnitt anwenden."
+      },
+      {
+        "title": "Mit Speichern unter eine Kopie anlegen",
+        "text": "Wählen Sie unter Weitere Werkzeuge (…) die Option Speichern unter… und geben Sie einen neuen Namen ein. Unter Seiten zuschneiden bringt Zuschnitt entfernen die Ränder zurück."
+      }
+    ],
+    "aliases": "seite zuschneiden ränder"
+  },
+  "es": {
+    "title": "Recortar los márgenes de un PDF",
+    "description": "Oculta los márgenes para que el texto ocupe más espacio en pantalla. El recorte no borra el contenido oculto. Nunca lo uses para eliminar datos privados.",
+    "steps": [
+      {
+        "title": "Abre Recortar páginas",
+        "text": "Ve a la página que quieras ajustar. Elige Recortar páginas en la barra o, en el móvil, en Más herramientas (…)."
+      },
+      {
+        "title": "Marca la zona que quieres conservar",
+        "text": "Arrastra desde una esquina hasta la opuesta. Deja los números de página y las notas dentro del marco azul."
+      },
+      {
+        "title": "Elige la página y aplica el recorte",
+        "text": "Revisa los márgenes. Elige Página actual para no cambiar las demás o Rango de páginas para recortar varias. Pulsa Aplicar recorte."
+      },
+      {
+        "title": "Crea una copia con Guardar como",
+        "text": "En Más herramientas (…), elige Guardar como… y cambia el nombre. Para recuperar los márgenes, abre Recortar páginas y pulsa Quitar recorte."
+      }
+    ],
+    "aliases": "recortar una página márgenes"
+  },
+  "it": {
+    "title": "Ridurre i margini di un PDF",
+    "description": "Nascondi i margini per dare più spazio al testo sullo schermo. Il ritaglio non cancella i contenuti nascosti. Non usarlo mai per eliminare dati riservati.",
+    "steps": [
+      {
+        "title": "Apri Ritaglia pagine",
+        "text": "Vai alla pagina desiderata. Scegli Ritaglia pagine sulla barra o, sul telefono, in Altri strumenti (…)."
+      },
+      {
+        "title": "Traccia l’area da conservare",
+        "text": "Trascina da un angolo a quello opposto. Lascia i numeri di pagina e le note dentro il riquadro blu."
+      },
+      {
+        "title": "Scegli la pagina e applica il ritaglio",
+        "text": "Verifica i margini. Scegli Pagina corrente per non modificare le altre o Intervallo di pagine per ritagliarne diverse. Premi Applica ritaglio."
+      },
+      {
+        "title": "Crea una copia con Salva con nome",
+        "text": "In Altri strumenti (…) scegli Salva con nome… e cambia il nome. Per ripristinare i margini, apri Ritaglia pagine e premi Rimuovi ritaglio."
+      }
+    ],
+    "aliases": "ritagliare una pagina margini"
+  },
+  "pt": {
+    "title": "Reduzir as margens de um PDF",
+    "description": "Oculte as margens para dar mais espaço ao texto no ecrã. O recorte não apaga o conteúdo oculto. Nunca o utilize para eliminar dados confidenciais.",
+    "steps": [
+      {
+        "title": "Escolha Recortar páginas",
+        "text": "Abra a página pretendida. Escolha Recortar páginas na barra ou, no telemóvel, em Mais ferramentas (…)."
+      },
+      {
+        "title": "Delimite a área a manter",
+        "text": "Arraste de um canto ao canto oposto. Deixe a numeração e as notas de rodapé dentro da moldura azul."
+      },
+      {
+        "title": "Escolha a página e aplique o recorte",
+        "text": "Confira as margens. Escolha Página atual para não alterar as restantes ou Intervalo de páginas para recortar várias. Toque em Aplicar recorte."
+      },
+      {
+        "title": "Crie uma cópia com Guardar Como",
+        "text": "Em Mais ferramentas (…), escolha Guardar Como… e mude o nome. Para repor as margens, abra Recortar páginas e escolha Remover recorte."
+      }
+    ],
+    "aliases": "recortar uma página margens"
+  },
+  "pt-BR": {
+    "title": "Reduzir as margens de um PDF",
+    "description": "Oculte as margens para dar mais espaço ao texto na tela. O recorte não apaga o conteúdo oculto. Nunca use esse recurso para remover dados confidenciais.",
+    "steps": [
+      {
+        "title": "Abra Recortar páginas",
+        "text": "Vá até a página desejada. Escolha Recortar páginas na barra ou, no celular, em Mais ferramentas (…)."
+      },
+      {
+        "title": "Delimite a área que deseja manter",
+        "text": "Arraste de um canto até o canto oposto. Deixe a numeração e as notas de rodapé dentro do contorno azul."
+      },
+      {
+        "title": "Escolha a página e aplique o recorte",
+        "text": "Confira as margens. Escolha Página atual para não alterar as demais ou Intervalo de páginas para recortar várias. Toque em Aplicar recorte."
+      },
+      {
+        "title": "Crie uma cópia com Salvar Como",
+        "text": "Em Mais ferramentas (…), escolha Salvar Como… e mude o nome. Para restaurar as margens, abra Recortar páginas e toque em Remover recorte."
+      }
+    ],
+    "aliases": "cortar uma página margens"
+  },
+  "nl": {
+    "title": "Brede pdf-marges bijsnijden",
+    "description": "Verberg de marges om de tekst meer ruimte te geven op het scherm. Bijsnijden wist de verborgen inhoud niet. Gebruik het nooit om privégegevens te verwijderen.",
+    "steps": [
+      {
+        "title": "Open Pagina’s bijsnijden",
+        "text": "Ga naar de gewenste pagina. Kies Pagina’s bijsnijden op de werkbalk of op je telefoon onder Meer gereedschap (…)."
+      },
+      {
+        "title": "Omlijn het deel dat je wilt houden",
+        "text": "Sleep van een hoek naar de tegenoverliggende hoek. Houd paginanummers en voetnoten binnen het blauwe kader."
+      },
+      {
+        "title": "Kies de pagina en pas de uitsnede toe",
+        "text": "Controleer de marges. Kies Huidige pagina om de rest ongemoeid te laten of Paginabereik voor meerdere pagina’s. Tik op Bijsnijden toepassen."
+      },
+      {
+        "title": "Maak een kopie met Opslaan als",
+        "text": "Kies Opslaan als… onder Meer gereedschap (…) en geef een nieuwe naam op. Kies in Pagina’s bijsnijden de optie Bijsnijden verwijderen om de marges te herstellen."
+      }
+    ],
+    "aliases": "pagina bijsnijden marges"
+  }
+}

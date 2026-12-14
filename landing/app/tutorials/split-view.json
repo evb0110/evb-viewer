@@ -1,0 +1,173 @@
+{
+  "en": {
+    "title": "Compare two pages of the same PDF",
+    "description": "Keep a table or illustration in view while you read another section. Use a computer with the document tabs visible.",
+    "steps": [
+      {
+        "title": "Open the same PDF twice",
+        "text": "Right-click the document tab → Split Right."
+      },
+      {
+        "title": "Read side by side",
+        "text": "Scroll inside the right pane. The left side keeps your place."
+      },
+      {
+        "title": "Back to one view",
+        "text": "Close the right tab with ×."
+      }
+    ],
+    "aliases": "view compare two pages side by side split screen"
+  },
+  "ru": {
+    "title": "Сравнение двух страниц одного PDF",
+    "description": "Оставьте таблицу или рисунок перед глазами, пока читаете другой раздел. Нужен компьютер с видимыми вкладками.",
+    "steps": [
+      {
+        "title": "Два вида одного PDF",
+        "text": "Щёлкните правой кнопкой по вкладке документа → Разделить вправо."
+      },
+      {
+        "title": "Чтение в двух окнах",
+        "text": "Прокрутите страницу справа. Слева останется тот же фрагмент."
+      },
+      {
+        "title": "Снова один вид",
+        "text": "Закройте правую вкладку крестиком."
+      }
+    ],
+    "aliases": "как сравнить страницы рядом два окна разделить экран открыть две страницы одновременно"
+  },
+  "fr": {
+    "title": "Comparer deux pages du même PDF",
+    "description": "Gardez un tableau ou une image sous les yeux en lisant un autre passage. Utilisez un ordinateur avec les onglets visibles.",
+    "steps": [
+      {
+        "title": "Deux vues du même PDF",
+        "text": "Faites un clic droit sur l’onglet du document → Diviser à droite."
+      },
+      {
+        "title": "Lire côte à côte",
+        "text": "Faites défiler le volet de droite. Le volet de gauche ne bouge pas."
+      },
+      {
+        "title": "Retour à une seule vue",
+        "text": "Fermez l’onglet de droite avec ×."
+      }
+    ],
+    "aliases": "comparer deux pages côte à côte écran partagé"
+  },
+  "de": {
+    "title": "Zwei Seiten derselben PDF vergleichen",
+    "description": "Behalten Sie eine Tabelle im Blick, während Sie einen anderen Abschnitt lesen. Dafür müssen die Tabs am Computer sichtbar sein.",
+    "steps": [
+      {
+        "title": "Zwei Ansichten derselben PDF",
+        "text": "Rechtsklick auf den Dokumenttab → Bereich nach rechts teilen."
+      },
+      {
+        "title": "Nebeneinander lesen",
+        "text": "Scrollen Sie im rechten Bereich. Links bleibt Ihre Lesestelle sichtbar."
+      },
+      {
+        "title": "Zurück zu einer Ansicht",
+        "text": "Schließen Sie den rechten Tab mit ×."
+      }
+    ],
+    "aliases": "zwei seiten vergleichen nebeneinander geteilter bildschirm"
+  },
+  "es": {
+    "title": "Comparar dos páginas del mismo PDF",
+    "description": "Mantén una tabla a la vista mientras lees otro apartado. Usa un ordenador con las pestañas visibles.",
+    "steps": [
+      {
+        "title": "Dos vistas del mismo PDF",
+        "text": "Haz clic derecho en la pestaña del documento → Dividir a la derecha."
+      },
+      {
+        "title": "Leer en paralelo",
+        "text": "Desplázate por el panel derecho. El panel izquierdo no se mueve."
+      },
+      {
+        "title": "Volver a una sola vista",
+        "text": "Cierra la pestaña derecha con ×."
+      }
+    ],
+    "aliases": "comparar dos páginas lado a lado dividir pantalla"
+  },
+  "it": {
+    "title": "Confrontare due pagine dello stesso PDF",
+    "description": "Tieni in vista una tabella mentre leggi un altro passaggio. Usa un computer con le schede visibili.",
+    "steps": [
+      {
+        "title": "Due viste dello stesso PDF",
+        "text": "Fai clic destro sulla scheda del documento → Dividi a destra."
+      },
+      {
+        "title": "Lettura affiancata",
+        "text": "Scorri nel riquadro di destra. La pagina a sinistra resta ferma."
+      },
+      {
+        "title": "Torna alla vista singola",
+        "text": "Chiudi la scheda di destra con ×."
+      }
+    ],
+    "aliases": "confrontare due pagine affiancate dividere schermo"
+  },
+  "pt": {
+    "title": "Comparar duas páginas do mesmo PDF",
+    "description": "Mantenha uma tabela à vista enquanto lê outra secção. Use um computador com os separadores visíveis.",
+    "steps": [
+      {
+        "title": "Duas vistas do mesmo PDF",
+        "text": "Clique com o botão direito no separador do PDF → Dividir para a direita."
+      },
+      {
+        "title": "Ler lado a lado",
+        "text": "Desloque o conteúdo no painel direito. O painel esquerdo fica no mesmo sítio."
+      },
+      {
+        "title": "Voltar a uma só vista",
+        "text": "Feche o separador direito com ×."
+      }
+    ],
+    "aliases": "comparar duas páginas lado a lado dividir ecrã"
+  },
+  "pt-BR": {
+    "title": "Comparar duas páginas do mesmo PDF",
+    "description": "Mantenha uma tabela à vista ao ler outra seção. Use um computador com as abas visíveis.",
+    "steps": [
+      {
+        "title": "Duas visualizações do mesmo PDF",
+        "text": "Clique com o botão direito na aba do PDF → Dividir para a direita."
+      },
+      {
+        "title": "Ler lado a lado",
+        "text": "Role a página no painel direito. A página do lado esquerdo não se move."
+      },
+      {
+        "title": "Voltar à visualização única",
+        "text": "Feche a aba da direita com ×."
+      }
+    ],
+    "aliases": "comparar duas páginas lado a lado dividir tela"
+  },
+  "nl": {
+    "title": "Twee pagina’s van dezelfde pdf vergelijken",
+    "description": "Houd een tabel in beeld terwijl je een andere paragraaf leest. Gebruik een computer met zichtbare tabbladen.",
+    "steps": [
+      {
+        "title": "Twee weergaven van dezelfde pdf",
+        "text": "Klik met rechts op het tabblad van de pdf → Naar rechts splitsen."
+      },
+      {
+        "title": "Naast elkaar lezen",
+        "text": "Scrol in het rechterdeel. Links blijft de pagina op dezelfde plek."
+      },
+      {
+        "title": "Terug naar één weergave",
+        "text": "Sluit het rechtertabblad met ×."
+      }
+    ],
+    "aliases": "twee pagina’s naast elkaar vergelijken gesplitst scherm"
+  }
+}

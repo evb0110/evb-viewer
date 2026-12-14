@@ -1,0 +1,209 @@
+{
+  "en": {
+    "title": "Highlight text and add a note",
+    "description": "On a computer, mark a word and leave a comment beside it. Highlighting needs selectable text, not just a picture of a page.",
+    "steps": [
+      {
+        "title": "Find the tools",
+        "text": "Open the sidebar. Select the speech bubble for Annotations."
+      },
+      {
+        "title": "Mark a word",
+        "text": "Choose Highlight. Drag across the text and release the mouse."
+      },
+      {
+        "title": "Leave a comment",
+        "text": "Choose Sticky Note. Click beside the word, type your note, then minimize it."
+      },
+      {
+        "title": "Keep the original",
+        "text": "Use the arrow beside Save → Save As. On a phone, look under More tools. Use a new name."
+      }
+    ],
+    "aliases": "comment annotate markup highlight"
+  },
+  "ru": {
+    "title": "Как выделить текст цветом и добавить заметку",
+    "description": "На компьютере выделите слово и оставьте рядом комментарий. Маркер работает с текстом, который можно выделить, а не с картинкой.",
+    "steps": [
+      {
+        "title": "Найдите инструменты",
+        "text": "Откройте боковую панель. Нажмите на значок реплики «Аннотации»."
+      },
+      {
+        "title": "Выделите слово",
+        "text": "Выберите «Выделение». Проведите мышью по тексту и отпустите кнопку."
+      },
+      {
+        "title": "Оставьте комментарий",
+        "text": "Выберите «Заметка». Нажмите рядом со словом, введите текст и сверните заметку."
+      },
+      {
+        "title": "Сохраните копию",
+        "text": "Стрелка у кнопки сохранения → Сохранить как. На телефоне откройте «Ещё». Задайте новое имя."
+      }
+    ],
+    "aliases": "как добавить комментарий пометки примечания маркером выделить текст цветом"
+  },
+  "fr": {
+    "title": "Surligner du texte et ajouter une note",
+    "description": "Sur ordinateur, marquez un mot et commentez-le. Le surlignage nécessite du texte sélectionnable et non une simple image.",
+    "steps": [
+      {
+        "title": "Trouver les outils",
+        "text": "Ouvrez le panneau latéral. Cliquez sur la bulle Annotations."
+      },
+      {
+        "title": "Surligner un mot",
+        "text": "Choisissez Surlignage. Faites glisser sur le texte et relâchez la souris."
+      },
+      {
+        "title": "Laisser un commentaire",
+        "text": "Choisissez Note autocollante. Cliquez près du mot, saisissez la note et réduisez-la."
+      },
+      {
+        "title": "Garder l’original",
+        "text": "Flèche près d’Enregistrer → Enregistrer sous. Sur mobile, ouvrez Plus d’outils. Changez le nom."
+      }
+    ],
+    "aliases": "surligner commenter annoter"
+  },
+  "de": {
+    "title": "Text hervorheben und Notiz hinzufügen",
+    "description": "Markiere am Computer ein Wort und kommentiere es. Zum Hervorheben brauchst du auswählbaren Text, kein reines Bild.",
+    "steps": [
+      {
+        "title": "Werkzeuge finden",
+        "text": "Öffne die Seitenleiste und klicke auf die Sprechblase für Anmerkungen."
+      },
+      {
+        "title": "Wort hervorheben",
+        "text": "Wähle Hervorheben. Ziehe über den Text und lass die Maustaste los."
+      },
+      {
+        "title": "Kommentar schreiben",
+        "text": "Wähle Haftnotiz. Klicke neben das Wort, schreibe die Notiz und minimiere sie."
+      },
+      {
+        "title": "Original behalten",
+        "text": "Pfeil neben Speichern → Speichern unter. Am Handy unter Weitere Werkzeuge. Neuen Namen wählen."
+      }
+    ],
+    "aliases": "markieren kommentieren notiz"
+  },
+  "es": {
+    "title": "Resaltar texto y añadir una nota",
+    "description": "En el ordenador, marca una palabra y deja un comentario. Para resaltar necesitas texto seleccionable, no solo una imagen.",
+    "steps": [
+      {
+        "title": "Busca las herramientas",
+        "text": "Abre el panel lateral y pulsa el bocadillo de Anotaciones."
+      },
+      {
+        "title": "Marca una palabra",
+        "text": "Elige Resaltado. Arrastra el cursor sobre el texto y suelta el botón."
+      },
+      {
+        "title": "Deja un comentario",
+        "text": "Elige Nota adhesiva. Haz clic junto a la palabra, escribe y minimiza la nota."
+      },
+      {
+        "title": "Conserva el original",
+        "text": "Flecha junto a Guardar → Guardar como. En el móvil, abre Más herramientas. Usa otro nombre."
+      }
+    ],
+    "aliases": "resaltar comentar anotar"
+  },
+  "it": {
+    "title": "Evidenziare il testo e aggiungere una nota",
+    "description": "Sul computer, evidenzia una parola e commentala. Per evidenziare serve testo selezionabile, non solo un’immagine.",
+    "steps": [
+      {
+        "title": "Trova gli strumenti",
+        "text": "Apri la barra laterale e scegli il fumetto Annotazioni."
+      },
+      {
+        "title": "Evidenzia una parola",
+        "text": "Scegli Evidenzia. Trascina il cursore sul testo e rilascia il pulsante."
+      },
+      {
+        "title": "Lascia un commento",
+        "text": "Scegli Nota adesiva. Fai clic accanto alla parola, scrivi e riduci a icona la nota."
+      },
+      {
+        "title": "Conserva l’originale",
+        "text": "Freccia accanto a Salva → Salva con nome. Sul telefono, cerca in Altri strumenti. Cambia nome."
+      }
+    ],
+    "aliases": "evidenziare commentare annotare"
+  },
+  "pt": {
+    "title": "Realçar texto e adicionar uma nota",
+    "description": "No computador, realce uma palavra e deixe um comentário. Para realçar precisa de texto selecionável, não apenas de uma imagem.",
+    "steps": [
+      {
+        "title": "Encontrar as ferramentas",
+        "text": "Abra o painel lateral e clique no balão de Anotações."
+      },
+      {
+        "title": "Realçar uma palavra",
+        "text": "Escolha Realce. Arraste o rato sobre o texto e solte o botão."
+      },
+      {
+        "title": "Deixar um comentário",
+        "text": "Escolha Nota Adesiva. Clique junto à palavra, escreva e minimize a nota."
+      },
+      {
+        "title": "Manter o original",
+        "text": "Seta junto a Guardar → Guardar Como. No telemóvel, veja Mais ferramentas. Use outro nome."
+      }
+    ],
+    "aliases": "realçar comentar anotar"
+  },
+  "pt-BR": {
+    "title": "Destacar texto e adicionar uma nota",
+    "description": "No computador, destaque uma palavra e deixe um comentário. Para destacar, o texto precisa ser selecionável, não apenas uma imagem.",
+    "steps": [
+      {
+        "title": "Encontre as ferramentas",
+        "text": "Abra o painel lateral e clique no balão de Anotações."
+      },
+      {
+        "title": "Destaque uma palavra",
+        "text": "Escolha Destaque. Arraste o mouse sobre o texto e solte o botão."
+      },
+      {
+        "title": "Deixe um comentário",
+        "text": "Escolha Nota Adesiva. Clique ao lado da palavra, digite e minimize a nota."
+      },
+      {
+        "title": "Mantenha o original",
+        "text": "Seta ao lado de Salvar → Salvar Como. No celular, abra Mais ferramentas. Use outro nome."
+      }
+    ],
+    "aliases": "destacar comentar anotar"
+  },
+  "nl": {
+    "title": "Tekst markeren en een notitie toevoegen",
+    "description": "Markeer op de computer een woord en zet er een opmerking bij. Markeren vereist selecteerbare tekst en werkt niet op een losse afbeelding.",
+    "steps": [
+      {
+        "title": "Gereedschap vinden",
+        "text": "Open de zijbalk en klik op de tekstballon voor Annotaties."
+      },
+      {
+        "title": "Woord markeren",
+        "text": "Kies Markering. Sleep over de tekst en laat de muisknop los."
+      },
+      {
+        "title": "Opmerking toevoegen",
+        "text": "Kies Plaknotitie. Klik naast het woord, typ je notitie en minimaliseer deze."
+      },
+      {
+        "title": "Origineel behouden",
+        "text": "Pijl naast Opslaan → Opslaan als. Op de telefoon onder Meer gereedschap. Kies een andere naam."
+      }
+    ],
+    "aliases": "markeren opmerking notitie"
+  }
+}
