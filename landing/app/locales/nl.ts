@@ -74,7 +74,7 @@ export default {
             play: 'Opname afspelen',
             pause: 'Opname pauzeren',
             position: 'Positie in de opname',
-            caption: 'Opgenomen in de echte app met een scan uit 1880 uit het publieke domein.',
+            caption: 'Een scan van een boek uit 1880 in het publieke domein, eerst in 3D en daarna in EVB Viewer.',
         },
         installers: {
             heading: 'Desktopdownloads',

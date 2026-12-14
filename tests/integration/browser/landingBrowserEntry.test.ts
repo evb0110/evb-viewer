@@ -306,6 +306,48 @@ it.each([
     }
 });
 
+it('keeps a localized preview without fetching the movie for reduced-motion visitors', async () => {
+    const context = await browser.newContext({
+        colorScheme: 'dark',
+        reducedMotion: 'reduce',
+        isMobile: true,
+        hasTouch: true,
+        viewport: { width: 360, height: 800 },
+    });
+    try {
+        const page = await context.newPage();
+        const movies: string[] = [];
+        page.on('request', (request) => {
+            if (new URL(request.url()).pathname.endsWith('.mp4')) {
+                movies.push(request.url());
+            }
+        });
+        await page.goto(origin + '/ru');
+        const film = page.locator('figure.film');
+        const poster = film.locator('img');
+        await expect
+            .poll(() =>
+                poster.evaluate(
+                    (image) =>
+                        image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0 && new URL(image.currentSrc).pathname,
+                ),
+            )
+            .toBe('/films/viewer/ru-dark-still.jpg');
+        const movie = film.locator('video');
+        expect(
+            await movie.evaluate(
+                (element) => element instanceof HTMLVideoElement && [element.paused, element.preload, new URL(element.src).pathname],
+            ),
+        ).toEqual([true, 'none', '/films/viewer/ru-dark.mp4']);
+        expect(movies).toEqual([]);
+        expect(await film.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+        await film.getByRole('button', { name: 'Воспроизвести запись' }).tap();
+        await expect.poll(() => movies.map((url) => new URL(url).pathname)).toContain('/films/viewer/ru-dark.mp4');
+    } finally {
+        await context.close();
+    }
+});
+
 it('does not advertise Android on prerendered pages for a cohort without an APK', async () => {
     const context = await browser.newContext();
     try {

@@ -1,80 +1,79 @@
 {
   "fps": 30,
-  "intro": 10,
   "variants": {
     "de-dark": {
-      "frames": 846,
-      "still": 254
+      "frames": 819,
+      "still": 277
     },
     "de-light": {
-      "frames": 846,
-      "still": 254
+      "frames": 819,
+      "still": 277
     },
     "en-dark": {
-      "frames": 846,
-      "still": 254
+      "frames": 819,
+      "still": 277
     },
     "en-light": {
-      "frames": 846,
-      "still": 254
+      "frames": 819,
+      "still": 277
     },
     "es-dark": {
-      "frames": 846,
-      "still": 254
+      "frames": 819,
+      "still": 277
     },
     "es-light": {
-      "frames": 846,
-      "still": 254
+      "frames": 819,
+      "still": 277
     },
     "fr-dark": {
-      "frames": 846,
-      "still": 254
+      "frames": 819,
+      "still": 277
     },
     "fr-light": {
-      "frames": 846,
-      "still": 254
+      "frames": 819,
+      "still": 277
     },
     "it-dark": {
-      "frames": 824,
-      "still": 247
+      "frames": 797,
+      "still": 277
     },
     "it-light": {
-      "frames": 846,
-      "still": 254
+      "frames": 819,
+      "still": 277
     },
     "nl-dark": {
-      "frames": 846,
-      "still": 254
+      "frames": 819,
+      "still": 277
     },
     "nl-light": {
-      "frames": 846,
-      "still": 254
+      "frames": 819,
+      "still": 277
     },
     "pt-BR-dark": {
-      "frames": 824,
-      "still": 247
+      "frames": 797,
+      "still": 277
     },
     "pt-BR-light": {
-      "frames": 846,
-      "still": 254
+      "frames": 819,
+      "still": 277
     },
     "pt-dark": {
-      "frames": 846,
-      "still": 254
+      "frames": 819,
+      "still": 277
     },
     "pt-light": {
-      "frames": 846,
-      "still": 254
+      "frames": 819,
+      "still": 277
     },
     "ru-dark": {
-      "frames": 846,
-      "still": 254
+      "frames": 819,
+      "still": 277
     },
     "ru-light": {
-      "frames": 846,
-      "still": 254
+      "frames": 819,
+      "still": 277
     }
   },
-  "width": 1280,
-  "height": 800
+  "width": 1440,
+  "height": 900
 }

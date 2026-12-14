@@ -74,7 +74,7 @@ export default {
             play: 'Play recording',
             pause: 'Pause recording',
             position: 'Recording position',
-            caption: 'Recorded in the real app with a public-domain scan from 1880.',
+            caption: 'A public-domain scan from 1880, first in 3D and then in EVB Viewer.',
         },
         installers: {
             heading: 'Desktop downloads',

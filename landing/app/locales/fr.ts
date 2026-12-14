@@ -76,7 +76,7 @@ export default {
             play: "Lire l'enregistrement",
             pause: "Mettre l'enregistrement en pause",
             position: "Position dans l'enregistrement",
-            caption: 'Enregistré dans la vraie application avec un scan de 1880 du domaine public.',
+            caption: 'Un ouvrage de 1880 du domaine public, en 3D puis dans EVB Viewer.',
         },
         installers: {
             heading: 'Téléchargements bureau',

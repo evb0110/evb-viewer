@@ -75,7 +75,7 @@ export default {
             play: 'Aufnahme abspielen',
             pause: 'Aufnahme anhalten',
             position: 'Position in der Aufnahme',
-            caption: 'Aufgenommen in der echten App mit einem gemeinfreien Scan von 1880.',
+            caption: 'Ein gemeinfreier Scan von 1880, zuerst in 3D und dann in EVB Viewer.',
         },
         installers: {
             heading: 'Desktop-Downloads',
