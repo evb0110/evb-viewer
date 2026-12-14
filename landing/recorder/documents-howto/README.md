@@ -43,12 +43,12 @@ to appear. Coordinates in the story are CSS pixels; focus is an action target,
 and detail is a simultaneous magnification, never a replacement for the workspace.
 Inspect both at narrow width after any viewer layout change.
 
-* Use only the generated Atlas fixtures. The browser uses its download fallback
+- Use only the generated Atlas fixtures. The browser uses its download fallback
   instead of opening OS pickers. Check the unchanged input hashes in the log.
-* Saved PDFs are parsed and opened in a fresh session. Check order, orientation,
+- Saved PDFs are parsed and opened in a fresh session. Check order, orientation,
   labels or marks against the reopened result. The image export ends with the
   actual JPEG reopened in the browser. No native dialogs are simulated.
-* The print test replaces the browser print handoff before the viewer loads,
+- The print test replaces the browser print handoff before the viewer loads,
   including child frames. It checks that the prepared sheet contains Atlas 2
   on the left and 3 on the right, then displays the browser-composed sheet
   itself. It never sends a physical print job.
