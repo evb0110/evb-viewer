@@ -4,16 +4,34 @@
     "description": "Give a page a name so you can jump back to it later. This adds a bookmark to the PDF itself.",
     "steps": [
       {
-        "title": "Bookmarks",
-        "text": "Go to the page you need. Open the sidebar and choose the bookmark ribbon."
+        "id": "choose-page",
+        "title": "Go to page 2",
+        "text": "Click the current page number, type 2 and press Enter."
       },
       {
-        "title": "Add top-level bookmark",
+        "id": "bookmarks",
+        "title": "Bookmarks",
+        "text": "Click the sidebar button next to Menu, then the bookmark ribbon."
+      },
+      {
+        "id": "add-bookmark",
+        "title": "Name the bookmark Lagoon",
         "text": "Select the pencil. Press + to add a bookmark. Type a name and press Enter."
       },
       {
-        "title": "Save",
-        "text": "Select the pencil again. Save the PDF. On a phone, close the sidebar and use (…) → Save. Use Save As for a separate copy."
+        "id": "save",
+        "title": "Save the PDF",
+        "text": "Select the pencil again. Save the PDF. In this browser, Save downloads a copy."
+      },
+      {
+        "id": "reopen",
+        "title": "Reopen the saved copy",
+        "text": "Close the tab. Choose Open File and select the downloaded PDF. Open Bookmarks in the sidebar again."
+      },
+      {
+        "id": "jump",
+        "title": "Click Lagoon",
+        "text": "You’re back on page 2 without scrolling."
       }
     ]
   },
@@ -22,16 +40,34 @@
     "description": "Дайте странице имя, чтобы быстро к ней вернуться. Закладка сохраняется в самом PDF.",
     "steps": [
       {
-        "title": "Закладки",
-        "text": "Перейдите на нужную страницу. В боковой панели выберите значок закладки."
+        "id": "choose-page",
+        "title": "Перейдите на страницу 2",
+        "text": "Нажмите на номер текущей страницы, введите 2 и нажмите Enter."
       },
       {
-        "title": "Добавить закладку",
+        "id": "bookmarks",
+        "title": "Закладки",
+        "text": "Откройте боковую панель кнопкой рядом с меню и нажмите на значок закладки."
+      },
+      {
+        "id": "add-bookmark",
+        "title": "Назовите закладку Lagoon",
         "text": "Нажмите на карандаш. Нажмите +, чтобы добавить закладку. Введите имя и нажмите Enter."
       },
       {
-        "title": "Сохранить",
-        "text": "Снова нажмите на карандаш. Сохраните PDF. На телефоне закройте боковую панель и выберите (…) → Сохранить. Для отдельной копии выберите «Сохранить как»."
+        "id": "save",
+        "title": "Сохраните PDF",
+        "text": "Снова нажмите на карандаш. Сохраните PDF. В этом браузере кнопка «Сохранить» скачивает копию."
+      },
+      {
+        "id": "reopen",
+        "title": "Откройте сохранённую копию",
+        "text": "Закройте вкладку. Нажмите «Открыть файл» и выберите скачанный PDF. Снова откройте закладки в боковой панели."
+      },
+      {
+        "id": "jump",
+        "title": "Нажмите Lagoon",
+        "text": "Сразу откроется страница 2."
       }
     ]
   },
@@ -40,16 +76,34 @@
     "description": "Donnez un nom à une page pour la retrouver facilement. Le signet est enregistré dans le PDF.",
     "steps": [
       {
-        "title": "Signets",
-        "text": "Affichez la page voulue. Ouvrez le panneau latéral et sélectionnez le ruban des signets."
+        "id": "choose-page",
+        "title": "Allez à la page 2",
+        "text": "Cliquez sur le numéro de page, tapez 2 et appuyez sur Entrée."
       },
       {
-        "title": "Ajouter un signet principal",
+        "id": "bookmarks",
+        "title": "Signets",
+        "text": "Cliquez sur le bouton du panneau latéral à côté de Menu, puis sur le ruban des signets."
+      },
+      {
+        "id": "add-bookmark",
+        "title": "Nommez le signet Lagoon",
         "text": "Sélectionnez le crayon. Appuyez sur + pour ajouter un signet. Saisissez un nom et appuyez sur Entrée."
       },
       {
-        "title": "Enregistrer",
-        "text": "Sélectionnez de nouveau le crayon. Enregistrez le PDF. Sur téléphone, fermez le panneau et choisissez (…) → Enregistrer. Pour une copie, choisissez « Enregistrer sous »."
+        "id": "save",
+        "title": "Enregistrez le PDF",
+        "text": "Sélectionnez de nouveau le crayon. Enregistrez le PDF. Dans ce navigateur, Enregistrer télécharge une copie."
+      },
+      {
+        "id": "reopen",
+        "title": "Rouvrez la copie enregistrée",
+        "text": "Fermez l’onglet. Cliquez sur Ouvrir un fichier et choisissez le PDF téléchargé. Rouvrez les signets du panneau latéral."
+      },
+      {
+        "id": "jump",
+        "title": "Cliquez sur Lagoon",
+        "text": "La page 2 apparaît sans avoir à faire défiler le document."
       }
     ]
   },
@@ -58,16 +112,34 @@
     "description": "Geben Sie einer Seite einen Namen, um sie später wiederzufinden. Das Lesezeichen wird in der PDF gespeichert.",
     "steps": [
       {
-        "title": "Lesezeichen",
-        "text": "Öffnen Sie die gewünschte Seite und wählen Sie in der Seitenleiste das Lesezeichensymbol."
+        "id": "choose-page",
+        "title": "Gehen Sie zu Seite 2",
+        "text": "Klicken Sie auf die Seitenzahl, geben Sie 2 ein und drücken Sie die Eingabetaste."
       },
       {
-        "title": "Lesezeichen auf oberster Ebene hinzufügen",
+        "id": "bookmarks",
+        "title": "Lesezeichen",
+        "text": "Klicken Sie neben Menü auf die Schaltfläche für die Seitenleiste und dann auf das Lesezeichensymbol."
+      },
+      {
+        "id": "add-bookmark",
+        "title": "Nennen Sie das Lesezeichen Lagoon",
         "text": "Wählen Sie den Stift. Drücken Sie + für ein Lesezeichen. Namen eingeben und Enter drücken."
       },
       {
-        "title": "Speichern",
-        "text": "Wählen Sie erneut den Stift. Speichern Sie die PDF. Am Smartphone schließen Sie die Seitenleiste und wählen (…) → Speichern. Für eine Kopie wählen Sie „Speichern unter“."
+        "id": "save",
+        "title": "Speichern Sie die PDF",
+        "text": "Wählen Sie erneut den Stift. Speichern Sie die PDF. In diesem Browser lädt Speichern eine Kopie herunter."
+      },
+      {
+        "id": "reopen",
+        "title": "Öffnen Sie die gespeicherte Kopie",
+        "text": "Schließen Sie den Tab. Wählen Sie Datei öffnen und dann die heruntergeladene PDF. Öffnen Sie wieder die Lesezeichen in der Seitenleiste."
+      },
+      {
+        "id": "jump",
+        "title": "Klicken Sie auf Lagoon",
+        "text": "Sie gelangen direkt zu Seite 2."
       }
     ]
   },
@@ -76,16 +148,34 @@
     "description": "Ponle un nombre a una página para volver a ella. El marcador se guarda en el PDF.",
     "steps": [
       {
-        "title": "Marcadores",
-        "text": "Ve a la página que quieras. Abre el panel lateral y elige el icono de marcador."
+        "id": "choose-page",
+        "title": "Ve a la página 2",
+        "text": "Haz clic en el número de página, escribe 2 y pulsa Intro."
       },
       {
-        "title": "Añadir marcador de nivel superior",
+        "id": "bookmarks",
+        "title": "Marcadores",
+        "text": "Abre el panel lateral con el botón junto a Menú y haz clic en el icono de marcador."
+      },
+      {
+        "id": "add-bookmark",
+        "title": "Nombra el marcador Lagoon",
         "text": "Elige el lápiz. Pulsa + para añadir un marcador. Escribe un nombre y pulsa Intro."
       },
       {
-        "title": "Guardar",
-        "text": "Vuelve a elegir el lápiz. Guarda el PDF. En el móvil, cierra el panel lateral y elige (…) → Guardar. Para crear una copia, usa «Guardar como»."
+        "id": "save",
+        "title": "Guarda el PDF",
+        "text": "Vuelve a elegir el lápiz. Guarda el PDF. En este navegador, Guardar descarga una copia."
+      },
+      {
+        "id": "reopen",
+        "title": "Vuelve a abrir la copia guardada",
+        "text": "Cierra la pestaña. Elige Abrir archivo y selecciona el PDF descargado. Abre de nuevo los marcadores del panel lateral."
+      },
+      {
+        "id": "jump",
+        "title": "Haz clic en Lagoon",
+        "text": "Volverás directamente a la página 2."
       }
     ]
   },
@@ -94,16 +184,34 @@
     "description": "Dai un nome a una pagina per ritrovarla facilmente. Il segnalibro viene salvato nel PDF.",
     "steps": [
       {
-        "title": "Segnalibri",
-        "text": "Vai alla pagina desiderata. Apri la barra laterale e scegli l’icona del segnalibro."
+        "id": "choose-page",
+        "title": "Vai a pagina 2",
+        "text": "Fai clic sul numero di pagina, digita 2 e premi Invio."
       },
       {
-        "title": "Aggiungi segnalibro al primo livello",
+        "id": "bookmarks",
+        "title": "Segnalibri",
+        "text": "Apri la barra laterale con il pulsante accanto a Menu e scegli l’icona del segnalibro."
+      },
+      {
+        "id": "add-bookmark",
+        "title": "Chiama il segnalibro Lagoon",
         "text": "Seleziona la matita. Premi + per aggiungere un segnalibro. Scrivi un nome e premi Invio."
       },
       {
-        "title": "Salva",
-        "text": "Seleziona di nuovo la matita. Salva il PDF. Sul telefono chiudi la barra laterale e scegli (…) → Salva. Per una copia separata usa «Salva con nome»."
+        "id": "save",
+        "title": "Salva il PDF",
+        "text": "Seleziona di nuovo la matita. Salva il PDF. In questo browser, Salva scarica una copia."
+      },
+      {
+        "id": "reopen",
+        "title": "Riapri la copia salvata",
+        "text": "Chiudi la scheda. Scegli Apri file e seleziona il PDF scaricato. Riapri i segnalibri nella barra laterale."
+      },
+      {
+        "id": "jump",
+        "title": "Fai clic su Lagoon",
+        "text": "Torni direttamente a pagina 2."
       }
     ]
   },
@@ -112,16 +220,34 @@
     "description": "Dê um nome a uma página para voltar a ela mais tarde. O marcador fica guardado no PDF.",
     "steps": [
       {
-        "title": "Marcadores",
-        "text": "Abra a página pretendida e selecione o ícone de marcador no painel lateral."
+        "id": "choose-page",
+        "title": "Vá à página 2",
+        "text": "Clique no número de página, escreva 2 e prima Enter."
       },
       {
-        "title": "Adicionar marcador de nível superior",
+        "id": "bookmarks",
+        "title": "Marcadores",
+        "text": "Abra o painel lateral com o botão junto ao menu e clique no ícone de marcador."
+      },
+      {
+        "id": "add-bookmark",
+        "title": "Dê ao marcador o nome Lagoon",
         "text": "Selecione o lápis. Prima + para adicionar um marcador. Escreva um nome e prima Enter."
       },
       {
-        "title": "Guardar",
-        "text": "Selecione novamente o lápis. Guarde o PDF. No telemóvel, feche o painel lateral e escolha (…) → Guardar. Para uma cópia separada, use «Guardar Como»."
+        "id": "save",
+        "title": "Guarde o PDF",
+        "text": "Selecione novamente o lápis. Guarde o PDF. Neste navegador, Guardar descarrega uma cópia."
+      },
+      {
+        "id": "reopen",
+        "title": "Reabra a cópia guardada",
+        "text": "Feche o separador. Escolha Abrir ficheiro e selecione o PDF descarregado. Volte a abrir os marcadores no painel lateral."
+      },
+      {
+        "id": "jump",
+        "title": "Clique em Lagoon",
+        "text": "Regressa diretamente à página 2."
       }
     ]
   },
@@ -130,16 +256,34 @@
     "description": "Dê um nome a uma página para encontrá-la mais tarde. O marcador é salvo no PDF.",
     "steps": [
       {
-        "title": "Marcadores",
-        "text": "Abra a página desejada e escolha o ícone de marcador no painel lateral."
+        "id": "choose-page",
+        "title": "Vá para a página 2",
+        "text": "Clique no número da página, digite 2 e pressione Enter."
       },
       {
-        "title": "Adicionar marcador de nível superior",
+        "id": "bookmarks",
+        "title": "Marcadores",
+        "text": "Abra o painel lateral com o botão ao lado do menu e clique no ícone de marcador."
+      },
+      {
+        "id": "add-bookmark",
+        "title": "Dê ao marcador o nome Lagoon",
         "text": "Selecione o lápis. Use + para adicionar um marcador. Digite um nome e pressione Enter."
       },
       {
-        "title": "Salvar",
-        "text": "Selecione o lápis novamente. Salve o PDF. No celular, feche o painel lateral e escolha (…) → Salvar. Para criar uma cópia, use “Salvar Como”."
+        "id": "save",
+        "title": "Salve o PDF",
+        "text": "Selecione o lápis novamente. Salve o PDF. Neste navegador, Salvar baixa uma cópia."
+      },
+      {
+        "id": "reopen",
+        "title": "Abra a cópia salva",
+        "text": "Feche a aba. Escolha Abrir arquivo e selecione o PDF baixado. Abra os marcadores no painel lateral de novo."
+      },
+      {
+        "id": "jump",
+        "title": "Clique em Lagoon",
+        "text": "Você volta direto à página 2."
       }
     ]
   },
@@ -148,16 +292,34 @@
     "description": "Geef een pagina een naam om er snel naar terug te gaan. De bladwijzer wordt in de pdf opgeslagen.",
     "steps": [
       {
-        "title": "Bladwijzers",
-        "text": "Ga naar de gewenste pagina en kies het bladwijzerpictogram in de zijbalk."
+        "id": "choose-page",
+        "title": "Ga naar pagina 2",
+        "text": "Klik op het paginanummer, typ 2 en druk op Enter."
       },
       {
-        "title": "Bladwijzer op hoofdniveau toevoegen",
+        "id": "bookmarks",
+        "title": "Bladwijzers",
+        "text": "Klik naast Menu op de knop voor de zijbalk en dan op het bladwijzerpictogram."
+      },
+      {
+        "id": "add-bookmark",
+        "title": "Noem de bladwijzer Lagoon",
         "text": "Kies het potlood. Druk op + voor een nieuwe bladwijzer. Typ een naam en druk op Enter."
       },
       {
-        "title": "Opslaan",
-        "text": "Kies opnieuw het potlood. Sla de pdf op. Sluit op de telefoon de zijbalk en kies (…) → Opslaan. Gebruik ‘Opslaan als’ voor een aparte kopie."
+        "id": "save",
+        "title": "Sla de pdf op",
+        "text": "Kies opnieuw het potlood. Sla de pdf op. In deze browser download je met Opslaan een kopie."
+      },
+      {
+        "id": "reopen",
+        "title": "Open de opgeslagen kopie",
+        "text": "Sluit het tabblad. Kies Bestand openen en selecteer de gedownloade pdf. Open de bladwijzers in de zijbalk opnieuw."
+      },
+      {
+        "id": "jump",
+        "title": "Klik op Lagoon",
+        "text": "Je gaat meteen terug naar pagina 2."
       }
     ]
   }

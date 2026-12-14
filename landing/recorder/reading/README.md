@@ -1,37 +1,37 @@
 # Reading guides
 
-From the project root, with Chromium installed for Playwright, FFmpeg, uv, Poppler
-and cpp-renderer installed in the default skills directory:
+Run from the project root after installing the app dependencies, Chrome and the
+shared guide renderer prerequisites. For example:
 
 ```sh
-node landing/recorder/reading/capture.mjs
-node landing/recorder/reading/resume.mjs
-sh landing/recorder/reading/art.sh
-uv run --script landing/recorder/reading/film.py
+slug=equalize-widths
+view=phone
+node landing/recorder/reading/capture.mjs "$slug" "$view"
+node landing/recorder/guides/render.mjs ".devkit/tutorials/$slug/$view/en/story.json"
 ```
 
-The script opens generated PDFs in the public browser app (override with
-`VIEWER_ORIGIN`) and measures the real mixed-width pages and facing layout in
-desktop and touch viewports. Coast and Tides use the same artwork, but every
-other page in Tides is scaled by half. The small sheets beside the footage use
-the same PDF page textures and the extraction guide's C++ surface renderer in
-an isolated staging area. No user files or settings are used.
+Use `computer` for all six guides. Use `phone` only for **equalize-widths** and
+**facing-pages**. These are independent compact web captures with touch gestures,
+not native Android recordings. No browser profile or personal documents are
+needed. The default origin is the public web viewer; set `VIEWER_ORIGIN` for a
+local instance or `CHROME_CHANNEL` to select another Playwright Chromium channel.
 
-The UI captures are English; localized instructions and timed tracks use each
-locale's product terminology. To render one guide, pass its slug to film.py.
-Inspect the encoded MP4 at each cue before publication: fixed framing and
-pointer targets depend on the current UI. The final assets contain no audio.
+Each capture opens a fresh profile and generates a six-page PDF. The recording
+uses English controls. The nine localized guides in `landing/app/tutorials`
+have matching chapter IDs and separate phone instructions where applicable.
+Check the full shot, the action detail at narrow playback widths and the last
+frame before replacing the published assets.
 
-The desktop split-view example scrolls only the right pane and checks that
-the left page never moved. The sidebar search runs again after enabling W:
-BAY matches six pages before filtering, but only 2, 4 and 6 afterward.
-The bookmark demonstration uses page 2. The script opens the downloaded
-copy and checks the saved outline's name and exact page reference. The
-compact browser test checks the editing controls and menu; it does not
-exercise native file pickers.
+## What the recorder checks
 
-Run `node landing/recorder/reading/resume.mjs` after capture.mjs and before
-film.py for the resume-reading guide. The test uses a clean browser context,
-enables the reading preference, jumps to page 4, closes the tab, reloads and
-reopens the synthetic PDF from Recent Files. It checks the returned page
-rather than relying on a saved setting alone.
+- **equalize-widths**: alternate pages in Tides are half-size. Their displayed
+  widths match after enabling the option and differ again after disabling it.
+- **facing-pages**: the cover stays above the spread of pages 2 and 3.
+- **split-view**: scrolling in the right pane moves only the right page.
+- **find-text**: BAY initially matches all six pages including BAYVIEW. After
+  enabling W and searching again, three hits remain. Selecting the first goes
+  to page 2.
+- **bookmarks**: the downloaded PDF contains a Lagoon outline entry targeting
+  page 2. Reopening the saved copy and clicking Lagoon returns to that page.
+- **resume-reading**: after enabling the setting, reading page 4, closing the
+  tab and reloading, opening Coast.pdf from Recent Files returns to page 4.

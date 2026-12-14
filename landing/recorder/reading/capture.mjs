@@ -1,13 +1,10 @@
-import { mkdir, writeFile, readFile } from 'node:fs/promises';
-import { chromium } from 'playwright';
+import { readFile, writeFile } from 'node:fs/promises';
+import assert from 'node:assert/strict';
 import { PDFDocument, PDFName, StandardFonts, rgb } from 'pdf-lib';
+import { bounds, record } from './walkthrough.mjs';
 
-const dir = '.devkit/reading';
-await mkdir(dir, { recursive: true });
-const browser = await chromium.launch();
-async function capture(touch, mixed) {
+async function sample(dir, mixed) {
     const name = mixed ? 'Tides' : 'Coast';
-    const stem = dir + '/' + name + (touch ? '-phone' : '');
     const pdf = await PDFDocument.create();
     const font = await pdf.embedFont(StandardFonts.HelveticaBold);
     for (let i = 0; i < 6; i++) {
@@ -31,177 +28,286 @@ async function capture(touch, mixed) {
     }
     const fixture = dir + '/' + name + '.pdf';
     await writeFile(fixture, await pdf.save());
-    const page = await browser.newPage({
-        locale: 'en',
-        viewport: touch ? { width: 390, height: 844 } : { width: 1200, height: 1440 },
-        deviceScaleFactor: 1.5,
-        hasTouch: touch,
-        isMobile: touch,
-        colorScheme: 'light',
-    });
-    page.setDefaultTimeout(6500);
-    const shot = async (frame, ms = 430) => {
-        await page.waitForTimeout(ms);
-        await page.screenshot({ path: stem + '-' + frame + '.png' });
-    };
-    const button = (name) => page.getByRole('button', { name, exact: true }).first();
-    const item = (name) => page.getByRole('menuitem', { name, exact: true }).first();
+    return fixture;
+}
+async function layout({ page, dir, phone, button, act, open, shot, target, step, swipe }, mixed) {
+    await open(await sample(dir, mixed));
     const rects = () =>
-        page.locator('.page_container[data-page]').evaluateAll((els) =>
+        page.locator('.page_container[data-page]:visible').evaluateAll((els) =>
             els.slice(0, 4).map((el) => {
                 const { x, y, width, height } = el.getBoundingClientRect();
                 return [x, y, width, height].map(Math.round);
             }),
         );
-    await page.addInitScript(() => {
-        Reflect.set(window, 'showOpenFilePicker', undefined);
-        Reflect.set(window, 'showSaveFilePicker', undefined);
-    });
-    await page.goto(process.env.VIEWER_ORIGIN || 'https://web.evb-viewer.com/', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => Reflect.get(window, '__appReady') === true);
-    const dialog = page.waitForEvent('filechooser');
-    await button('Open File').click();
-    await (await dialog).setFiles(fixture);
-    await page.getByText('BAYVIEW', { exact: true }).first().waitFor({ state: 'attached' });
+    if (mixed && !phone) {
+        await page.mouse.move(525, 458);
+        await page.mouse.wheel(0, 320);
+        await page.waitForTimeout(520);
+    }
+    const before = await rects();
+    const zoom = phone ? button('More tools') : page.locator('.zoom-controls-display:visible').first();
+    const label = mixed ? 'Equalize page widths' : 'Facing (First Page Single)';
+    const control = phone ? page.getByRole('menuitem', { name: label, exact: true }) : button(label);
+    const menu = async () => {
+        await target(zoom, 2.8, phone ? [180, 0, 210, 76] : [566, 0, 265, 76]);
+        await act(zoom);
+        await shot(1.3);
+        console.log('Menu', await bounds(control));
+        if (phone) {
+            let i = 0;
+            while ((await bounds(control))[1] > 690) {
+                assert(++i < 5);
+                await swipe(250, 676, 406);
+                console.log('Scrolled to', await bounds(control));
+            }
+        }
+    };
+    const choose = async () => {
+        const [x, y, w] = await bounds(control);
+        const area = phone ? [x - 7, y - 43, w + 14, 133] : mixed ? [x - 8, y - 38, w + 16, 118] : [535, y - 39, 326, 92];
+        await target(control, 3.2, area);
+        await act(control);
+        if (!phone) {
+            await page.mouse.move(480, 338);
+            await page.waitForTimeout(320);
+            if (await page.locator('.zoom-dropdown:visible').count()) {
+                await page.keyboard.press('Escape');
+            }
+        }
+        await shot(1.5, {}, 780);
+    };
+    step(phone ? 'more-tools' : 'zoom');
+    await shot(2);
+    await menu();
+    step(mixed ? 'equalize' : 'facing');
+    await choose();
+    const after = await rects();
+    console.log('Layout check', before, after);
+    if (mixed) {
+        assert(before[0][2] > before[1][2] * 1.9 && after[0][2] === after[1][2]);
+        step('compare');
+        await shot(4);
+        step('restore');
+        await menu();
+        await choose();
+        await shot(3);
+        const restored = await rects();
+        console.log('Restored', restored);
+        assert.equal(restored[1][2], before[1][2]);
+    } else {
+        assert(after[1][1] === after[2][1] && after[0][1] < after[1][1]);
+        step('check-spread');
+        await shot(4);
+        await shot(2);
+    }
+}
+async function split({ page, dir, open, shot, target, step, wheel }) {
+    await open(await sample(dir, false));
+    step('split-right');
+    await shot(1.8);
+    const tab = page.locator('.tab-label').first();
+    await target(tab, 2.1, [0, 0, 265, 110]);
+    await tab.click({ button: 'right' });
+    const item = page.getByRole('menuitem', { name: 'Split Right', exact: true });
+    await target(item, 3.2);
+    await item.click();
+    const offsets = () =>
+        page.locator('.page_container[data-page="1"]').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().y));
+    await shot(1.8, {}, 900);
+    step('compare');
+    const before = await offsets();
+    await shot(2, { pointer: [805, 310], from: [325, 300], click: false });
+    await wheel(805, 310, 574, 16);
+    await shot(3.4, { pointer: [805, 310], from: [805, 310], click: false }, 850);
+    const after = await offsets();
+    console.log('Split offsets', before, after);
+    assert.equal(after.length, 2);
+    assert.equal(before[0], after[0]);
+    assert(before[1] - after[1] > 320);
+    step('close-pane');
+    const close = page.locator('.tab-close').last();
+    await target(close, 3, [521, 0, 267, 110]);
+    await close.click();
+    await shot(3.2, {}, 720);
+    assert.equal((await offsets()).length, 1);
+}
+async function sidebarTab(ctx, name) {
+    const { page, sidebar, target, shot } = ctx;
+    const tab = page.getByRole('tab', { name, exact: true }).first();
+    if (!(await tab.isVisible())) {
+        await target(sidebar, 2, [0, 0, 265, 92]);
+        await sidebar.click();
+        await shot(0.7, {}, 580);
+    }
+    await target(tab, 2.2, [0, 62, 272, 113]);
+    await tab.click();
+    await shot(1, { detail: [0, 86, 272, 128] }, 450);
+}
+async function type(ctx, field, word, area) {
+    const { page, shot } = ctx;
+    await field.press('ControlOrMeta+a');
+    for (const letter of word) {
+        await page.keyboard.type(letter);
+        await shot(0.15, { detail: area }, 50);
+    }
+    await shot(1.4, { detail: area });
+    await page.keyboard.press('Enter');
+}
+async function search(ctx) {
+    const { page, dir, button, open, shot, target, step } = ctx;
+    await open(await sample(dir, false));
+    step('search');
+    await shot(1.5);
+    await sidebarTab(ctx, 'Search');
+    step('query');
+    const input = page.getByRole('textbox').first();
+    await target(input, 1.6, [0, 89, 272, 132]);
+    await input.click();
+    await type(ctx, input, 'BAY', [0, 123, 272, 107]);
+    await button('Match 1 01 BAYVIEW').waitFor();
+    const matches = () => page.getByRole('button', { name: /^Match 1 / }).count();
+    assert.equal(await matches(), 6);
+    await shot(2.2, { detail: [0, 211, 272, 127] }, 560);
+    step('whole-word');
+    const whole = button('Whole word');
+    await target(whole, 2.9, [0, 127, 272, 128]);
+    await whole.click();
+    await target(button('Search'), 2.5, [0, 127, 272, 128]);
+    await button('Search').click();
+    await button('Match 1 01 BAYVIEW').waitFor({ state: 'hidden' });
+    await shot(2.3, { detail: [0, 211, 272, 127] }, 660);
+    assert.equal(await matches(), 3);
+    step('jump');
+    const hit = button('Match 1 02 BAY');
+    await target(hit, 2.7);
+    await hit.click();
+    await shot(3.8, { detail: [307, 373, 246, 125] }, 650);
+    console.log('Exact', await matches(), await page.locator('.page-controls-display').first().innerText());
+}
+async function jump(ctx, n) {
+    const { page, target, shot } = ctx;
+    const current = page.locator('.page-controls-display:visible').first();
+    await target(current, 2.1, [337, 0, 251, 81]);
+    await current.click();
+    const input = page.locator('.page-controls-inline-input');
+    await input.fill(String(n));
+    await shot(1.6, { detail: [337, 0, 251, 81] });
+    await page.keyboard.press('Enter');
+    await shot(2, { detail: [337, 0, 251, 81] }, 750);
+    assert((await current.innerText()).startsWith(String(n)));
+}
+async function bookmarks(ctx) {
+    const { page, dir, button, open, shot, target, step } = ctx;
+    await open(await sample(dir, false));
+    step('choose-page');
+    await shot(1.7);
+    await jump(ctx, 2);
+    step('bookmarks');
+    await sidebarTab(ctx, 'Bookmarks');
+    step('add-bookmark');
+    const edit = button('Enter bookmark edit mode');
+    await target(edit, 2.2, [0, 87, 272, 129]);
+    await edit.click();
+    const add = button('Add top-level bookmark');
+    await target(add, 2.2, [0, 87, 272, 129]);
+    await add.click();
+    const input = page.getByRole('textbox').first();
+    await input.waitFor();
+    await shot(1, { detail: [0, 113, 272, 125] });
+    await type(ctx, input, 'Lagoon', [0, 113, 272, 125]);
+    await shot(1, { detail: [0, 113, 272, 125] });
+    step('save');
+    const leave = button('Exit bookmark edit mode');
+    await target(leave, 2.2, [0, 96, 272, 134]);
+    await leave.click();
+    await target(button('Save'), 2.5, [0, 0, 268, 102]);
+    const event = page.waitForEvent('download');
+    await button('Save').click();
+    const download = await event;
+    const result = dir + '/saved/' + download.suggestedFilename();
+    await download.saveAs(result);
+    const saved = await PDFDocument.load(await readFile(result));
+    const bookmark = saved.catalog.lookup(PDFName.of('Outlines')).lookup(PDFName.of('First'));
+    assert.equal(bookmark.lookup(PDFName.of('Title')).decodeText(), 'Lagoon');
+    assert.equal(bookmark.lookup(PDFName.of('Dest')).get(0), saved.getPage(1).ref);
+    console.log('Saved', result, 'Lagoon 2');
+    await shot(1.5, {}, 680);
+    step('reopen');
+    const close = button('Close Tab');
+    await target(close, 1.8, [0, 0, 268, 104]);
+    await close.click();
+    await target(button('Open File'), 2.2);
+    await open(result);
+    await shot(1.3);
+    await sidebarTab(ctx, 'Bookmarks');
+    step('jump');
+    const lagoon = button('Lagoon');
+    await target(lagoon, 2.6, [0, 112, 272, 134]);
+    await lagoon.click();
+    await shot(3.6, { detail: [337, 0, 251, 81] }, 780);
+    const number = await page.locator('.page-controls-display').first().innerText();
+    assert(number.startsWith('2'));
+    console.log('Reopened', number);
+}
+async function resume(ctx) {
+    const { page, dir, button, open, shot, target, step } = ctx;
     const dismiss = page.getByRole('button', { name: /^Dismiss install/i });
     if (await dismiss.isVisible()) {
         await dismiss.click();
     }
-    await shot('open', 650);
-    const zoomMenu = async () => {
-        if (touch) {
-            await button('More tools').tap();
-        } else {
-            await page.locator('.zoom-controls-display:visible').first().click();
-        }
-    };
-    const change = async (what) => {
-        const target = touch ? item(what) : button(what);
-        if (touch) {
-            await target.tap();
-        } else {
-            await target.click();
-        }
-        await page.mouse.move(0, 600);
-        await page.waitForTimeout(350);
-        if (await page.locator('.zoom-dropdown:visible').count()) {
-            await page.keyboard.press('Escape');
-        }
-    };
-    console.log(stem, 'before', await rects());
-    const before = await rects();
-    await zoomMenu();
-    if (touch) {
-        const target = item(mixed ? 'Equalize page widths' : 'Facing (First Page Single)');
-        await target.evaluate((el) => el.scrollIntoView({ block: 'center' }));
-        console.log('touch target', await target.boundingBox());
-    }
-    await shot('view');
-    if (mixed) {
-        await change('Equalize page widths');
-        await shot('even', 650);
-        console.log('even', await rects());
-    } else {
-        await change('Facing (First Page Single)');
-        await shot('cover', 650);
-        console.log('cover', await rects());
-    }
-    const after = await rects();
-    if (mixed) {
-        if (before[0][2] <= before[1][2] * 1.9 || after[0][2] !== after[1][2]) {
-            throw new Error('Unequal widths');
-        }
-    } else if (after[1][1] !== after[2][1] || after[0][1] >= after[1][1]) {
-        throw new Error('Missing cover and spread');
-    }
-
-    if (!mixed) {
-        await zoomMenu();
-        await change('Single Page');
-        const act = async (el) => (touch ? el.tap() : el.click());
-        const tab = (name) => page.getByRole('tab', { name, exact: true });
-        if (!touch) {
-            await page.locator('.tab-label').first().click({ button: 'right' });
-            await shot('split');
-            await item('Split Right').click();
-            await shot('both', 800);
-            const offsets = () =>
-                page.locator('.page_container[data-page="1"]').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().y));
-            const beforeScroll = await offsets();
-            await page.mouse.move(875, 420);
-            await page.mouse.wheel(0, 656);
-            await shot('different', 700);
-            const afterScroll = await offsets();
-            if (afterScroll.length !== 2 || beforeScroll[0] !== afterScroll[0] || beforeScroll[1] - afterScroll[1] < 300) {
-                throw Error('Independent reading positions failed');
-            }
-            await page.locator('.tab-close').last().click();
-            await shot('joined');
-        }
-        await act(button('Toggle Sidebar'));
-        await shot('sidebar');
-        await act(tab('Search'));
-        await shot('search');
-        await page.getByRole('textbox').first().fill('BAY');
-        await page.keyboard.press('Enter');
-        await button('Match 1 01 BAYVIEW').waitFor();
-        await shot('bay');
-        await act(button('Whole word'));
-        await shot('selected');
-        await act(button('Search'));
-        await button('Match 1 01 BAYVIEW').waitFor({ state: 'hidden' });
-        await shot('whole', 650);
-        if ((await page.getByRole('button', { name: /^Match 1 / }).count()) !== 3) {
-            throw Error('Expected three exact hits');
-        }
-        await act(button('Match 1 02 BAY'));
-        await shot('jump');
-        if (touch) {
-            await button('Close search').tap();
-            await button('Toggle Sidebar').tap();
-        }
-        await act(tab('Bookmarks'));
-        await shot('empty');
-        await act(button('Enter bookmark edit mode'));
-        await shot('edit');
-        await act(button('Add top-level bookmark'));
-        await shot('new');
-        await page.getByRole('textbox').first().fill('Lagoon');
-        await page.keyboard.press('Enter');
-        await shot('typed');
-        await act(button('Exit bookmark edit mode'));
-        await shot('named');
-        await button('Lagoon').waitFor();
-        if (touch) {
-            await button('Close').tap();
-            await button('More tools').tap();
-            await shot('save-menu');
-        }
-        if (!touch) {
-            const download = page.waitForEvent('download');
-            await button('Save').click();
-            const result = dir + '/bookmarked.pdf';
-            await (await download).saveAs(result);
-            await shot('save');
-            const saved = await PDFDocument.load(await readFile(result));
-            const first = saved.catalog.lookup(PDFName.of('Outlines')).lookup(PDFName.of('First'));
-            if (
-                first.lookup(PDFName.of('Title')).decodeText() !== 'Lagoon' ||
-                first.lookup(PDFName.of('Dest')).get(0) !== saved.getPage(1).ref
-            ) {
-                throw Error('Bookmark did not point to page 2');
-            }
-            console.log('Checked saved Lagoon bookmark on page 2');
-        }
-    }
-    await page.close();
+    step('settings');
+    await shot(1.8);
+    const settings = page.locator('.rail-item', { hasText: 'Settings' });
+    await target(settings, 2.3);
+    await settings.click();
+    const remember = page.getByRole('switch', { name: 'Reopen documents where I left off' });
+    await remember.waitFor();
+    console.log('Setting position', await bounds(remember));
+    await shot(1.6);
+    const box = await bounds(remember);
+    const area = [box[0] - 10, Math.max(0, box[1] - 33), 289, 89];
+    assert.equal(await remember.getAttribute('aria-checked'), 'false');
+    await target(remember, 2.6, area);
+    await remember.click();
+    await shot(1.6, { detail: area });
+    assert.equal(await remember.getAttribute('aria-checked'), 'true');
+    step('open');
+    const recent = page.locator('.rail-item', { hasText: 'Recent Files' });
+    await target(recent, 2.5);
+    await recent.click();
+    await target(button('Open File'), 2.5);
+    await open(await sample(dir, false));
+    await shot(1.6);
+    step('jump');
+    await jump(ctx, 4);
+    const close = button('Close Tab');
+    await target(close, 2.2, [0, 0, 268, 108]);
+    await close.click();
+    const file = page.locator('[data-recent-open-actionable="true"] .recent-open').filter({ hasText: 'Coast.pdf' });
+    await file.waitFor();
+    await shot(1.3);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => Reflect.get(window, '__appReady') === true);
+    await file.waitFor();
+    step('reopen');
+    const [x, y] = await bounds(file);
+    await target(file, 3.1, [x - 9, y - 16, 276, 92], { focus: [x, y, 168, 36] });
+    await file.click();
+    await button('4 / 6').waitFor();
+    await shot(4, { detail: [337, 0, 251, 81] }, 880);
+    const indicator = await page.locator('.page-controls-display').first().innerText();
+    assert(indicator.startsWith('4'));
+    console.log('Reopened Coast.pdf after reload', indicator);
 }
-try {
-    for (const mixed of [true, false]) {
-        for (const touch of [false, true]) {
-            await capture(touch, mixed);
-        }
+const slug = process.argv[2],
+    view = process.argv[3] || 'computer';
+const scenarios = { 'split-view': split, 'find-text': search, 'resume-reading': resume, bookmarks };
+const layoutGuide = slug === 'equalize-widths' || slug === 'facing-pages';
+assert(view === 'computer' || view === 'phone');
+assert(layoutGuide || (view === 'computer' && Object.hasOwn(scenarios, slug)));
+await record(slug, view, 'en', async (ctx) => {
+    if (layoutGuide) {
+        return layout(ctx, slug === 'equalize-widths');
     }
-} finally {
-    await browser.close();
-}
+    await scenarios[slug](ctx);
+});

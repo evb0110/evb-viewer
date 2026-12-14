@@ -1,0 +1,76 @@
+{
+  "computer": {
+    "width": 1056,
+    "height": 762,
+    "duration": 16.79167,
+    "steps": [
+      {
+        "id": "zoom",
+        "start": 0
+      },
+      {
+        "id": "facing",
+        "start": 6.08333
+      },
+      {
+        "id": "check-spread",
+        "start": 10.79167
+      }
+    ],
+    "details": [
+      {
+        "start": 2,
+        "end": 4.79167,
+        "x": 566,
+        "y": 0,
+        "w": 265,
+        "h": 76
+      },
+      {
+        "start": 6.08333,
+        "end": 9.29167,
+        "x": 535,
+        "y": 171,
+        "w": 326,
+        "h": 92
+      }
+    ]
+  },
+  "phone": {
+    "width": 390,
+    "height": 844,
+    "duration": 19.79167,
+    "steps": [
+      {
+        "id": "more-tools",
+        "start": 0
+      },
+      {
+        "id": "facing",
+        "start": 9.08333
+      },
+      {
+        "id": "check-spread",
+        "start": 13.79167
+      }
+    ],
+    "details": [
+      {
+        "start": 2,
+        "end": 4.79167,
+        "x": 180,
+        "y": 0,
+        "w": 210,
+        "h": 76
+      },
+      {
+        "start": 9.08333,
+        "end": 12.29167,
+        "x": 63,
+        "y": 434,
+        "w": 318,
+        "h": 133
+      }
+    ]
+  }
+}

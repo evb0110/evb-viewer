@@ -4,16 +4,24 @@
     "description": "Search for BAY without also finding BAYVIEW. Use a PDF with selectable text.",
     "steps": [
       {
-        "title": "Search",
-        "text": "Open the sidebar and choose the magnifying glass, even on a phone. Enter BAY and press Enter."
+        "id": "search",
+        "title": "Open the sidebar and choose Search",
+        "text": "Click the sidebar button next to Menu, then the magnifying glass in the sidebar."
       },
       {
-        "title": "Whole word",
-        "text": "Turn on W for whole words. Press Search again."
+        "id": "query",
+        "title": "Type BAY and press Enter",
+        "text": "The sample has six matches, including BAYVIEW."
       },
       {
-        "title": "Choose a result",
-        "text": "Six matches become three. The matching word is highlighted."
+        "id": "whole-word",
+        "title": "Turn on W and press Search again",
+        "text": "Turn on W for whole words. Press Search again. Six matches become three."
+      },
+      {
+        "id": "jump",
+        "title": "Choose the page 2 match",
+        "text": "Click the first result in the list. The matching word is highlighted."
       }
     ]
   },
@@ -22,16 +30,24 @@
     "description": "Найдите BAY, исключив BAYVIEW. В PDF должен быть текст, который можно выделить.",
     "steps": [
       {
-        "title": "Поиск",
-        "text": "Откройте боковую панель и нажмите на лупу внутри неё. На телефоне путь тот же. Введите BAY и нажмите Enter."
+        "id": "search",
+        "title": "Откройте поиск в боковой панели",
+        "text": "Нажмите кнопку рядом с «Меню», затем лупу на боковой панели."
       },
       {
-        "title": "Целое слово",
-        "text": "Включите W для поиска целого слова. Снова нажмите кнопку поиска."
+        "id": "query",
+        "title": "Введите BAY и нажмите Enter",
+        "text": "В примере найдено шесть совпадений, в том числе в слове BAYVIEW."
       },
       {
-        "title": "Выберите результат",
-        "text": "Останется три совпадения из шести. Найденное слово подсветится."
+        "id": "whole-word",
+        "title": "Включите W и повторите поиск",
+        "text": "Включите W для поиска целого слова. Снова нажмите кнопку поиска. Останется три совпадения из шести."
+      },
+      {
+        "id": "jump",
+        "title": "Выберите совпадение на странице 2",
+        "text": "Нажмите на первый результат в списке. Найденное слово подсветится."
       }
     ]
   },
@@ -40,16 +56,24 @@
     "description": "Trouvez BAY sans inclure BAYVIEW dans un PDF dont le texte est sélectionnable.",
     "steps": [
       {
-        "title": "Recherche",
-        "text": "Ouvrez le panneau latéral et choisissez la loupe, même sur téléphone. Saisissez BAY et appuyez sur Entrée."
+        "id": "search",
+        "title": "Ouvrez la recherche dans le panneau latéral",
+        "text": "Cliquez sur le bouton du panneau à côté du menu, puis sur la loupe du panneau."
       },
       {
-        "title": "Mot entier",
-        "text": "Activez W pour les mots entiers. Relancez la recherche."
+        "id": "query",
+        "title": "Tapez BAY et appuyez sur Entrée",
+        "text": "L’exemple contient six résultats, dont BAYVIEW."
       },
       {
-        "title": "Choisissez un résultat",
-        "text": "Les six résultats passent à trois. Le mot trouvé est surligné."
+        "id": "whole-word",
+        "title": "Activez W et relancez la recherche",
+        "text": "Activez W pour les mots entiers. Relancez la recherche. Les six résultats passent à trois."
+      },
+      {
+        "id": "jump",
+        "title": "Choisissez le résultat de la page 2",
+        "text": "Cliquez sur le premier résultat de la liste. Le mot trouvé est surligné."
       }
     ]
   },
@@ -58,16 +82,24 @@
     "description": "Finden Sie BAY, aber nicht BAYVIEW. Der Text in der PDF muss markierbar sein.",
     "steps": [
       {
-        "title": "Suche",
-        "text": "Öffnen Sie auch am Smartphone die Seitenleiste und wählen Sie dort die Lupe. Geben Sie BAY ein und drücken Sie Enter."
+        "id": "search",
+        "title": "Öffnen Sie die Suche in der Seitenleiste",
+        "text": "Klicken Sie neben dem Menü auf die Schaltfläche für die Seitenleiste, dann dort auf die Lupe."
       },
       {
-        "title": "Ganzes Wort",
-        "text": "Aktivieren Sie W für ganze Wörter. Starten Sie die Suche erneut."
+        "id": "query",
+        "title": "Geben Sie BAY ein und drücken Sie Enter",
+        "text": "Im Beispiel gibt es sechs Treffer, auch in BAYVIEW."
       },
       {
-        "title": "Einen Treffer wählen",
-        "text": "Aus sechs Treffern werden drei. Das Wort ist hervorgehoben."
+        "id": "whole-word",
+        "title": "Aktivieren Sie W und suchen Sie erneut",
+        "text": "Aktivieren Sie W für ganze Wörter. Starten Sie die Suche erneut. Aus sechs Treffern werden drei."
+      },
+      {
+        "id": "jump",
+        "title": "Wählen Sie den Treffer auf Seite 2",
+        "text": "Klicken Sie auf den ersten Treffer der Liste. Das Wort ist hervorgehoben."
       }
     ]
   },
@@ -76,16 +108,24 @@
     "description": "Busca BAY sin incluir BAYVIEW en un PDF con texto seleccionable.",
     "steps": [
       {
-        "title": "Buscar",
-        "text": "Abre el panel lateral y elige la lupa que hay dentro, también en el móvil. Escribe BAY y pulsa Intro."
+        "id": "search",
+        "title": "Abre la búsqueda en el panel lateral",
+        "text": "Haz clic en el botón del panel junto al menú y después en la lupa del panel."
       },
       {
-        "title": "Palabra completa",
-        "text": "Activa W para palabras completas. Vuelve a pulsar Buscar."
+        "id": "query",
+        "title": "Escribe BAY y pulsa Intro",
+        "text": "En el ejemplo hay seis resultados, incluidos los de BAYVIEW."
       },
       {
-        "title": "Elige un resultado",
-        "text": "De seis resultados quedan tres. La palabra aparece resaltada."
+        "id": "whole-word",
+        "title": "Activa W y vuelve a buscar",
+        "text": "Activa W para palabras completas. Vuelve a pulsar Buscar. De seis resultados quedan tres."
+      },
+      {
+        "id": "jump",
+        "title": "Elige el resultado de la página 2",
+        "text": "Haz clic en el primer resultado de la lista. La palabra aparece resaltada."
       }
     ]
   },
@@ -94,16 +134,24 @@
     "description": "Trova BAY senza includere BAYVIEW in un PDF con testo selezionabile.",
     "steps": [
       {
-        "title": "Cerca",
-        "text": "Apri la barra laterale e scegli la lente al suo interno, anche sul telefono. Scrivi BAY e premi Invio."
+        "id": "search",
+        "title": "Apri la ricerca nella barra laterale",
+        "text": "Fai clic sul pulsante della barra accanto al menu, poi sulla lente nella barra."
       },
       {
-        "title": "Parola intera",
-        "text": "Attiva W per le parole intere. Premi di nuovo Cerca."
+        "id": "query",
+        "title": "Scrivi BAY e premi Invio",
+        "text": "Nell’esempio ci sono sei risultati, inclusi quelli in BAYVIEW."
       },
       {
-        "title": "Scegli un risultato",
-        "text": "I risultati passano da sei a tre. La parola è evidenziata."
+        "id": "whole-word",
+        "title": "Attiva W e ripeti la ricerca",
+        "text": "Attiva W per le parole intere. Premi di nuovo Cerca. I risultati passano da sei a tre."
+      },
+      {
+        "id": "jump",
+        "title": "Scegli il risultato di pagina 2",
+        "text": "Fai clic sul primo risultato dell’elenco. La parola è evidenziata."
       }
     ]
   },
@@ -112,16 +160,24 @@
     "description": "Procure BAY sem incluir BAYVIEW num PDF com texto selecionável.",
     "steps": [
       {
-        "title": "Pesquisa",
-        "text": "Abra o painel lateral e escolha a lupa do painel, também no telemóvel. Escreva BAY e prima Enter."
+        "id": "search",
+        "title": "Abra a pesquisa no painel lateral",
+        "text": "Clique no botão do painel junto ao menu e depois na lupa do painel."
       },
       {
-        "title": "Palavra inteira",
-        "text": "Ative W para palavras inteiras. Repita a pesquisa."
+        "id": "query",
+        "title": "Escreva BAY e prima Enter",
+        "text": "No exemplo, há seis resultados, incluindo BAYVIEW."
       },
       {
-        "title": "Escolha um resultado",
-        "text": "Dos seis resultados ficam três. A palavra fica realçada."
+        "id": "whole-word",
+        "title": "Ative W e repita a pesquisa",
+        "text": "Ative W para palavras inteiras. Repita a pesquisa. Dos seis resultados ficam três."
+      },
+      {
+        "id": "jump",
+        "title": "Escolha o resultado da página 2",
+        "text": "Clique no primeiro resultado da lista. A palavra fica realçada."
       }
     ]
   },
@@ -130,16 +186,24 @@
     "description": "Encontre BAY sem incluir BAYVIEW em um PDF com texto selecionável.",
     "steps": [
       {
-        "title": "Pesquisa",
-        "text": "Abra o painel lateral e toque na lupa dentro dele, mesmo no celular. Digite BAY e pressione Enter."
+        "id": "search",
+        "title": "Abra a pesquisa no painel lateral",
+        "text": "Clique no botão do painel ao lado do menu e depois na lupa do painel."
       },
       {
-        "title": "Palavra inteira",
-        "text": "Ative W para palavras inteiras. Repita a pesquisa."
+        "id": "query",
+        "title": "Digite BAY e pressione Enter",
+        "text": "No exemplo, há seis resultados, incluindo BAYVIEW."
       },
       {
-        "title": "Escolha um resultado",
-        "text": "Os seis resultados passam a três. A palavra fica realçada."
+        "id": "whole-word",
+        "title": "Ative W e repita a pesquisa",
+        "text": "Ative W para palavras inteiras. Repita a pesquisa. Os seis resultados passam a três."
+      },
+      {
+        "id": "jump",
+        "title": "Escolha o resultado da página 2",
+        "text": "Clique no primeiro resultado da lista. A palavra fica realçada."
       }
     ]
   },
@@ -148,16 +212,24 @@
     "description": "Vind BAY zonder ook BAYVIEW te vinden. De tekst van de pdf moet selecteerbaar zijn.",
     "steps": [
       {
-        "title": "Zoeken",
-        "text": "Open de zijbalk en kies daar het vergrootglas, ook op de telefoon. Typ BAY en druk op Enter."
+        "id": "search",
+        "title": "Open Zoeken in de zijbalk",
+        "text": "Klik naast het menu op de knop voor de zijbalk en dan op het vergrootglas in de zijbalk."
       },
       {
-        "title": "Heel woord",
-        "text": "Zet W aan voor hele woorden. Klik opnieuw op Zoeken."
+        "id": "query",
+        "title": "Typ BAY en druk op Enter",
+        "text": "In het voorbeeld zijn er zes resultaten, ook in BAYVIEW."
       },
       {
-        "title": "Kies een resultaat",
-        "text": "Van zes resultaten blijven er drie over. Het woord is gemarkeerd."
+        "id": "whole-word",
+        "title": "Zet W aan en zoek opnieuw",
+        "text": "Zet W aan voor hele woorden. Klik opnieuw op Zoeken. Van zes resultaten blijven er drie over."
+      },
+      {
+        "id": "jump",
+        "title": "Kies het resultaat op pagina 2",
+        "text": "Klik op het eerste resultaat in de lijst. Het woord is gemarkeerd."
       }
     ]
   }
