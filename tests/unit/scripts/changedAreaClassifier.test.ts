@@ -2145,6 +2145,12 @@ describe('changed-area classifier', () => {
                 rust_crates: [],
                 rust_catastrophe: true,
             });
+            expect(await runClassifierForRangeAsync(root, head, head, { event: 'push', ref: 'refs/heads/main' })).toMatchObject({
+                selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe', 'android_build', 'android_e2e'],
+                verifiedTree: true,
+                rust_crates: [],
+                rust_catastrophe: true,
+            });
         } finally {
             await removeTemporaryDirectory(root);
         }
