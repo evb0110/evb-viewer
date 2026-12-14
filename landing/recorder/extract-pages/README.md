@@ -1,37 +1,31 @@
-# Extract pages tutorial
+# Extract pages, computer and phone browser
 
-The silent 22-second film uses actual browser frames, not a simulated sidebar.
-A headless Chromium session opens a synthetic six-page Atlas PDF, selects
-2, 3 and 5 by their checkboxes, extracts and checks the resulting file with
-Poppler. It exercises the browser's download path (no native file pickers).
-The selection stack is made from those same pages, projected onto curled
-surfaces in the external C++17 `cpp-renderer` studio. No user files are used.
-Only the MP4, poster and timed text are served; no renderer runs on the site.
-
-Run from the repository root with workspace dependencies, Playwright Chromium,
-Poppler, FFmpeg (libx264), uv and cpp-renderer installed. Set `STUDIO` to the
-skill directory and `FILM_FONT` to an Arial Bold-compatible font with Cyrillic
-support when not on macOS. Set `VIEWER_ORIGIN` to test a local build instead of
-the public web viewer. Captures depend on the app revision, fonts and browser.
+Run from the repository root with the workspace dependencies, Chrome, FFmpeg,
+Poppler and the shared guide renderer’s prerequisites. Set VIEWER_ORIGIN for
+a local viewer or CHROME_CHANNEL for another installed Chromium channel.
 
 ```sh
 set -e
-dir=landing/recorder/extract-pages
-out=.devkit/extract-pages
-for lang in en ru fr de es it pt pt-BR nl; do
-  node "$dir/capture.mjs" "$lang"
+for view in computer phone; do
+  for lang in en ru; do
+    node landing/recorder/extract-pages/capture.mjs "$view" "$lang"
+    node landing/recorder/guides/render.mjs ".devkit/tutorials/extract-pages/$view/$lang/story.json"
+  done
 done
-node "$dir/capture.mjs" ru touch  # optional compact-layout check
-pdftoppm -scale-to 600 "$out/Atlas.pdf" "$out/page"
-for page in 1 2 3 5; do
-  uv run --script "$STUDIO/scripts/render.py" "$dir/sheet.cpp" \
-    -o "$out/art$page" --size 880x620 --grid 4 --jobs 4 --seed 42 \
-    --set "page=$page" --set tilt=.05
-done
-uv run --script "$dir/film.py"
 ```
 
-Pass locale codes to film.py to encode a subset. Review the actual frames
-before committing: the click positions come from measured controls but the
-camera crops and timing are tuned for this fixture and viewport. Pay special
-attention to the revealed checkbox, the Extract tooltip, and the new tab.
+Each take starts in a fresh browser profile with the sidebar closed. Browser
+file handles are disabled to exercise the download fallback. A synthetic Atlas
+PDF is generated locally. Real checked thumbnails, intervening wheel or touch
+frames, the selection count, the Extract button (and computer tooltip) and
+the resulting tab are captured at the native viewport aspect ratio. Each run
+checks the downloaded PDF contains 2, 3, 5 in that order and the source still
+contains 1 through 6. The compact take is browser touch emulation, not a native
+Android app recording.
+
+Review the actual served player at small and large widths. Check the cue,
+same-frame enlarged detail and cursor or contact as the selection scrolls.
+At about 23 seconds on computer (18 on phone), verify the focus is on the
+page with the down arrow, not the neighboring image export. The next step
+shows the copy’s thumbnails and the computer film returns to the original.
+The four takes share localized written guides with stable per-layout steps.

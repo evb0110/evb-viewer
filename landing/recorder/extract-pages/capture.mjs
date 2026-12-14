@@ -1,109 +1,93 @@
 import { execFileSync } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
-import { dir, fixture } from './atlas.mjs';
-import { chromium } from 'playwright';
+import assert from 'node:assert/strict';
+import { fixture } from './atlas.mjs';
+import { bounds, center, record } from '../reading/walkthrough.mjs';
 
-const locale = process.argv[2] || 'en';
-if (!['en', 'ru', 'de', 'nl', 'pt', 'pt-BR', 'fr', 'it', 'es'].includes(locale)) {
-    throw new Error('Unknown locale');
-}
-const touch = process.argv[3] === 'touch';
-const prefix = dir + '/' + locale + (touch ? '-touch' : '');
-const browser = await chromium.launch();
-try {
-    const page = await browser.newPage({
-        locale: locale === 'pt' ? 'pt-PT' : locale,
-        viewport: touch ? { width: 390, height: 844 } : { width: 1180, height: 1200 },
-        deviceScaleFactor: 2,
-        isMobile: touch,
-        hasTouch: touch,
-        colorScheme: 'light',
-    });
-    const targets = {};
-    const act = async (key, btn) => {
-        const { x, y, width, height } = await btn.boundingBox();
-        targets[key] = [x + width * 0.5, y + height * 0.5];
-        if (touch) {
-            await btn.tap();
-        } else {
-            await btn.click();
-        }
-    };
-    const shot = async (name, delay = 220) => {
-        await page.waitForTimeout(delay);
-        await page.screenshot({ path: prefix + '-' + name + '.png', clip: touch ? undefined : { x: 0, y: 0, width: 640, height: 1200 } });
-    };
-    await page.addInitScript(() => {
-        Reflect.set(window, 'showSaveFilePicker', undefined);
-        Reflect.set(window, 'showOpenFilePicker', undefined);
-    });
-    await page.goto(process.env.VIEWER_ORIGIN || 'https://web.evb-viewer.com/', { waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => Reflect.get(window, '__appReady') === true);
-    const chooser = page.waitForEvent('filechooser');
-    await page
-        .getByRole('button', {
-            name: /^(Open File|Открыть файл|Datei öffnen|Abrir (archivo|ficheiro|arquivo)|Bestand openen|Ouvrir un fichier|Apri file)$/i,
-        })
-        .first()
-        .click();
-    await (await chooser).setFiles(fixture);
-    const sidebar = page
-        .getByRole('button', {
-            name: /^(Toggle Sidebar|Боковая панель|Seitenleiste umschalten|Panneau latéral|Panel lateral|Mostra\/nascondi barra laterale|Alternar Painel Lateral|Zijbalk in-\/uitschakelen)$/i,
-        })
-        .first();
-    await sidebar.waitFor();
-    if (!touch) {
-        const dismiss = page.getByRole('button', {
-            name: /^Dismiss install|^Скрыть подсказку|^Hinweis zur Installation|^Masquer l.invite|^Ocultar (sugerencia|sugestão)|^Nascondi il suggerimento|^Hint voor installatie/i,
-        });
-        if (await dismiss.isVisible()) {
-            await dismiss.click();
-        }
+const view = process.argv[2] || 'computer';
+const lang = process.argv[3] || 'en';
+assert(['computer', 'phone'].includes(view) && ['en', 'ru'].includes(lang));
+await record('extract-pages', view, lang, async ({ page, dir, phone, sidebar, open, act, step, shot, target, wheel, swipe }) => {
+    await open(fixture);
+    const rail = (n) => page.locator('[data-thumbnail-page="' + n + '"]:visible').first();
+    const check = (n) => rail(n).locator('.pdf-thumbnail-selection-toggle');
+    const thumb = (n) => rail(n).locator('img,canvas').first();
+    const count = page.locator('.page-selection-bar-label:visible').first();
+    step('sidebar');
+    await shot(1.6);
+    await target(sidebar, 2, [0, 0, 272, 96]);
+    await act(sidebar);
+    await thumb(2).waitFor();
+    await shot(1.4, { detail: [0, 64, 273, 112] }, 600);
+    if (!phone) {
+        step('checkbox');
+        const box = await bounds(thumb(2));
+        const pointer = center(box);
+        await page.mouse.move(...pointer);
+        const top = Math.max(0, box[1] - 8);
+        await shot(1.4, { pointer, click: false, detail: [0, top, 272, 132] });
+        const focus = await bounds(check(2));
+        await shot(3.6, { focus, pointer, from: pointer, click: false, detail: [0, top, 272, 132] });
     }
-    await page.getByText('ATLAS', { exact: true }).first().waitFor({ state: 'attached' });
-    await shot('open', 500);
-    await act('sidebar', sidebar);
-    await page.locator('[data-thumbnail-page="2"] img, [data-thumbnail-page="2"] canvas').first().waitFor();
-    await shot('sidebar', 600);
-    for (const n of [2, 3, 5]) {
-        const btn = page.locator('[data-thumbnail-page="' + n + '"] .pdf-thumbnail-selection-toggle');
-        await btn.scrollIntoViewIfNeeded();
-        if (!touch) {
-            await btn.hover();
-            await shot('hover' + n, 150);
+    step('select-pages');
+    const select = async (n) => {
+        const box = await bounds(thumb(n));
+        await target(check(n), 1.8, [0, box[1] - 8, Math.min(288, box[2] + 62), 135]);
+        await act(check(n));
+        const focus = await bounds(check(n));
+        if (!phone) {
+            await page.mouse.move(focus[0] + 65, focus[1] + 29);
         }
-        await act('page' + n, btn);
-        await page.mouse.move(700, 300);
-        await shot('s' + n, 350);
+        await shot(1.1, { detail: [0, box[1] - 8, Math.min(288, box[2] + 62), 135] });
+    };
+    await select(2);
+    await select(3);
+    if (phone) {
+        await swipe(122, 655, 552);
+    } else {
+        await wheel(148, 485, 425);
     }
-    const extract = page.locator('.page-selection-bar-actions').getByRole('button', {
-        name: /^(Extract to New PDF|Извлечь в новый PDF|Extraheren naar nieuwe PDF|Extraer a nuevo PDF|Extraire vers un nouveau PDF|Estrai in nuovo PDF|In neue PDF extrahieren|Extrair para Novo PDF)$/,
-    });
-    console.log(
-        locale,
-        await sidebar.getAttribute('aria-label'),
-        await extract.getAttribute('aria-label'),
-        await page.locator('.page-selection-bar-label').innerText(),
-    );
-    if (!touch) {
+    await select(5);
+    const countBox = await bounds(count);
+    const actions = phone ? [0, countBox[1] - 16, 332, 82] : [0, countBox[1] - 16, 274, 104];
+    const label = await count.innerText();
+    assert.match(label, /3/);
+    await shot(1.3, { detail: actions });
+    step('extract');
+    const extract = page
+        .locator('.page-selection-bar-actions:visible')
+        .getByRole('button', { name: lang === 'ru' ? 'Извлечь в новый PDF' : 'Extract to New PDF', exact: true });
+    const focus = await bounds(extract);
+    const area = phone ? actions : [0, focus[1] - 15, 274, 83];
+    if (!phone) {
         await extract.hover();
     }
-    await shot('ready', 700);
-    const file = page.waitForEvent('download');
-    await act('extract', extract);
-    const download = await file;
-    const result = prefix + '-out.pdf';
-    await download.saveAs(result);
-    const pageNumbers = (path) => execFileSync('pdftotext', [path, '-'], { encoding: 'utf8' }).replace(/[^0-9]/g, '');
-    if (pageNumbers(result) !== '235' || pageNumbers(fixture) !== '123456') {
-        throw new Error('Unexpected page order in extracted or original PDF');
-    }
+    await shot(2.3, { focus, detail: area, click: false }, 750);
+    await shot(2.4, { focus, detail: area });
+    const event = page.waitForEvent('download');
+    await act(extract);
+    const download = await event;
+    const path = dir + '/output.pdf';
+    await download.saveAs(path);
+    const numbers = (file) => execFileSync('pdftotext', [file, '-'], { encoding: 'utf8' }).replace(/\D/g, '');
+    assert.equal(numbers(path), '235');
+    assert.equal(numbers(fixture), '123456');
+    console.log('Verified', path, download.suggestedFilename(), numbers(path), fixture, numbers(fixture), label, focus);
     await page.getByText(download.suggestedFilename(), { exact: true }).first().waitFor({ state: 'attached' });
-    await page.mouse.move(700, 300);
-    await shot('result', 850);
-    await writeFile(prefix + '.json', JSON.stringify(targets));
-    console.log(targets);
-} finally {
-    await browser.close();
-}
+    await shot(1.3, {}, 800);
+    step('check-copy');
+    await target(sidebar, 2, [0, 0, 273, 96]);
+    await act(sidebar);
+    await thumb(3).waitFor();
+    await shot(4, { detail: phone ? [0, 0, 273, 66] : [332, 0, 269, 85] }, 750);
+    if (!phone) {
+        step('check-original');
+        const tab = page
+            .locator('.tab-label:visible')
+            .filter({ hasText: /^Atlas\.pdf$/ })
+            .first();
+        await target(tab, 2, [0, 0, 265, 105]);
+        await tab.click();
+        await thumb(1).waitFor({ state: 'attached' });
+        await shot(3.5, { detail: [332, 0, 269, 85] }, 700);
+    }
+});

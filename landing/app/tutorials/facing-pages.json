@@ -4,16 +4,36 @@
     "description": "Show the cover on its own, then place the left and right pages together. The PDF stays unchanged.",
     "steps": [
       {
-        "title": "On a computer",
-        "text": "Click the zoom percentage. Choose “1st”."
+        "id": "zoom",
+        "title": "Click the zoom percentage",
+        "text": "It’s between − and + in the top toolbar."
       },
       {
-        "title": "On a phone",
-        "text": "Tap “More tools” (…). Scroll to “View”. Choose “Facing (First Page Single)”."
+        "id": "facing",
+        "title": "Choose “1st”",
+        "text": "Use the rightmost button at the bottom of the menu."
       },
       {
-        "title": "Result",
-        "text": "Pages 2 and 3 sit side by side. To pair pages 1 and 2 instead, choose Facing."
+        "id": "check-spread",
+        "title": "Check the cover",
+        "text": "The cover is alone. Pages 2 and 3 sit side by side. To pair pages 1 and 2 instead, choose Facing."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Open More tools (…) → View",
+        "text": "Tap (…) at the top right, then swipe up in the menu until you reach View."
+      },
+      {
+        "id": "facing",
+        "title": "Choose “Facing (First Page Single)”",
+        "text": "Choose the row just below Facing Pages."
+      },
+      {
+        "id": "check-spread",
+        "title": "Check the cover",
+        "text": "The cover is alone. Pages 2 and 3 sit side by side. To pair pages 1 and 2 instead, choose Facing Pages."
       }
     ]
   },
@@ -22,16 +42,36 @@
     "description": "Оставьте обложку отдельно, чтобы левая и правая страницы образовали разворот. Сам PDF не изменится.",
     "steps": [
       {
-        "title": "На компьютере",
-        "text": "Нажмите на процент масштаба. Выберите «1-я»."
+        "id": "zoom",
+        "title": "Нажмите на процент масштаба",
+        "text": "Процент указан вверху между − и +."
       },
       {
-        "title": "На телефоне",
-        "text": "Нажмите «Ещё» (…). Прокрутите меню до раздела «Вид». Выберите «Развороты (первая отдельно)»."
+        "id": "facing",
+        "title": "Выберите «1-я»",
+        "text": "Нажмите крайнюю правую кнопку в нижнем ряду меню."
       },
       {
-        "title": "Результат",
-        "text": "Страницы 2 и 3 стоят рядом. Чтобы начать с пары 1 и 2, выберите «Разворот»."
+        "id": "check-spread",
+        "title": "Проверьте обложку",
+        "text": "Обложка находится отдельно. Страницы 2 и 3 стоят рядом. Чтобы начать с пары 1 и 2, выберите «Разворот»."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Откройте «Ещё» (…) → «Вид»",
+        "text": "Нажмите (…) справа вверху. Проведите по меню вверх до раздела «Вид»."
+      },
+      {
+        "id": "facing",
+        "title": "Выберите «Развороты (первая отдельно)»",
+        "text": "Выберите второй вариант разворота, с отдельной первой страницей."
+      },
+      {
+        "id": "check-spread",
+        "title": "Проверьте обложку",
+        "text": "Обложка находится отдельно. Страницы 2 и 3 стоят рядом. Чтобы начать с пары 1 и 2, выберите «Развороты»."
       }
     ]
   },
@@ -40,16 +80,36 @@
     "description": "Affichez la couverture seule puis les pages en regard. Le PDF reste intact.",
     "steps": [
       {
-        "title": "Sur ordinateur",
-        "text": "Cliquez sur le pourcentage de zoom. Choisissez « 1re »."
+        "id": "zoom",
+        "title": "Cliquez sur le pourcentage de zoom",
+        "text": "Le pourcentage se trouve en haut, entre − et +."
       },
       {
-        "title": "Sur téléphone",
-        "text": "Touchez « Plus d’outils » (…). Faites défiler le menu jusqu’à « Affichage ». Choisissez « Vis-à-vis (première page seule) »."
+        "id": "facing",
+        "title": "Choisissez « 1re »",
+        "text": "Cliquez sur le dernier bouton à droite en bas du menu."
       },
       {
-        "title": "Résultat",
-        "text": "Les pages 2 et 3 sont côte à côte. Pour commencer par les pages 1 et 2, choisissez «  Double  »."
+        "id": "check-spread",
+        "title": "Vérifiez la couverture",
+        "text": "La couverture apparaît seule. Les pages 2 et 3 sont côte à côte. Pour commencer par les pages 1 et 2, choisissez « Double »."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Ouvrez Plus d’outils (…) → Affichage",
+        "text": "Touchez (…) en haut à droite. Balayez le menu vers le haut jusqu’à Affichage."
+      },
+      {
+        "id": "facing",
+        "title": "Choisissez « Vis-à-vis (première page seule) »",
+        "text": "Choisissez la seconde option de vis-à-vis, avec la première page seule."
+      },
+      {
+        "id": "check-spread",
+        "title": "Vérifiez la couverture",
+        "text": "La couverture apparaît seule. Les pages 2 et 3 sont côte à côte. Pour commencer par les pages 1 et 2, choisissez « Pages en vis-à-vis »."
       }
     ]
   },
@@ -58,16 +118,36 @@
     "description": "Zeigen Sie das Titelblatt einzeln und die folgenden Seiten paarweise an. Die PDF bleibt unverändert.",
     "steps": [
       {
-        "title": "Am Computer",
-        "text": "Klicken Sie auf die Zoom-Prozentzahl. Wählen Sie „1.“."
+        "id": "zoom",
+        "title": "Klicken Sie auf die Prozentzahl",
+        "text": "Die Prozentzahl steht oben zwischen − und +."
       },
       {
-        "title": "Am Smartphone",
-        "text": "Tippen Sie auf „Weitere Werkzeuge“ (…). Scrollen Sie zu „Ansicht“. Wählen Sie „Doppelseiten (erste Seite einzeln)“."
+        "id": "facing",
+        "title": "Wählen Sie „1.“",
+        "text": "Klicken Sie in der unteren Reihe ganz rechts."
       },
       {
-        "title": "Ergebnis",
-        "text": "Seite 2 und 3 stehen nebeneinander. Für das erste Paar 1 und 2 wählen Sie „Doppel“."
+        "id": "check-spread",
+        "title": "Prüfen Sie das Deckblatt",
+        "text": "Das Deckblatt steht allein. Seite 2 und 3 stehen nebeneinander. Für das erste Paar 1 und 2 wählen Sie „Doppel“."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Öffnen Sie Weitere Werkzeuge (…) → Ansicht",
+        "text": "Tippen Sie oben rechts auf (…). Wischen Sie im Menü nach oben bis „Ansicht“."
+      },
+      {
+        "id": "facing",
+        "title": "Wählen Sie „Doppelseiten (erste Seite einzeln)“",
+        "text": "Wählen Sie die zweite Doppelseitenoption mit einzelner erster Seite."
+      },
+      {
+        "id": "check-spread",
+        "title": "Prüfen Sie das Deckblatt",
+        "text": "Das Deckblatt steht allein. Seite 2 und 3 stehen nebeneinander. Für das erste Paar 1 und 2 wählen Sie „Doppelseiten“."
       }
     ]
   },
@@ -76,16 +156,36 @@
     "description": "Muestra la portada sola y las demás páginas de dos en dos. El PDF no cambia.",
     "steps": [
       {
-        "title": "En el ordenador",
-        "text": "Haz clic en el porcentaje de zoom. Elige «1ª»."
+        "id": "zoom",
+        "title": "Haz clic en el porcentaje de zoom",
+        "text": "Está en la barra superior, entre − y +."
       },
       {
-        "title": "En el móvil",
-        "text": "Toca «Más herramientas» (…). Desplázate hasta «Ver». Elige «Enfrentadas (primera página sola)»."
+        "id": "facing",
+        "title": "Elige «1ª»",
+        "text": "Pulsa el botón de la derecha en la última fila del menú."
       },
       {
-        "title": "Resultado",
-        "text": "Las páginas 2 y 3 quedan juntas. Para empezar con las páginas 1 y 2, elige «Doble»."
+        "id": "check-spread",
+        "title": "Comprueba la portada",
+        "text": "La portada aparece sola. Las páginas 2 y 3 quedan juntas. Para empezar con las páginas 1 y 2, elige «Doble»."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Abre Más herramientas (…) → Ver",
+        "text": "Toca (…) arriba a la derecha y desliza el dedo hacia arriba en el menú hasta Ver."
+      },
+      {
+        "id": "facing",
+        "title": "Elige «Enfrentadas (primera página sola)»",
+        "text": "Elige la segunda opción de páginas enfrentadas, con la primera sola."
+      },
+      {
+        "id": "check-spread",
+        "title": "Comprueba la portada",
+        "text": "La portada aparece sola. Las páginas 2 y 3 quedan juntas. Para empezar con las páginas 1 y 2, elige «Páginas enfrentadas»."
       }
     ]
   },
@@ -94,16 +194,36 @@
     "description": "Mostra la copertina da sola e le pagine successive a coppie. Il PDF non cambia.",
     "steps": [
       {
-        "title": "Sul computer",
-        "text": "Fai clic sulla percentuale di zoom. Scegli «1ª»."
+        "id": "zoom",
+        "title": "Fai clic sulla percentuale di zoom",
+        "text": "La percentuale è in alto, fra − e +."
       },
       {
-        "title": "Sul telefono",
-        "text": "Tocca «Altri strumenti» (…). Scorri fino a «Vista». Scegli «Affiancate (prima pagina singola)»."
+        "id": "facing",
+        "title": "Scegli «1ª»",
+        "text": "Fai clic sull’ultimo pulsante a destra nella riga in basso."
       },
       {
-        "title": "Risultato",
-        "text": "Le pagine 2 e 3 sono affiancate. Per iniziare con le pagine 1 e 2, scegli «Doppia»."
+        "id": "check-spread",
+        "title": "Controlla la copertina",
+        "text": "La copertina è da sola. Le pagine 2 e 3 sono affiancate. Per iniziare con le pagine 1 e 2, scegli «Doppia»."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Apri Altri strumenti (…) → Vista",
+        "text": "Tocca (…) in alto a destra e scorri il menu verso l’alto fino a Vista."
+      },
+      {
+        "id": "facing",
+        "title": "Scegli «Affiancate (prima pagina singola)»",
+        "text": "Scegli la seconda opzione per le pagine affiancate, con la prima da sola."
+      },
+      {
+        "id": "check-spread",
+        "title": "Controlla la copertina",
+        "text": "La copertina è da sola. Le pagine 2 e 3 sono affiancate. Per iniziare con le pagine 1 e 2, scegli «Pagine affiancate»."
       }
     ]
   },
@@ -112,16 +232,36 @@
     "description": "Mostre a capa sozinha e as restantes páginas aos pares. O PDF não é alterado.",
     "steps": [
       {
-        "title": "No computador",
-        "text": "Clique na percentagem de zoom. Selecione «1ª»."
+        "id": "zoom",
+        "title": "Clique na percentagem de zoom",
+        "text": "A percentagem fica na barra superior, entre − e +."
       },
       {
-        "title": "No telemóvel",
-        "text": "Toque em «Mais ferramentas» (…). Desloque-se até «Vista». Selecione «Opostas (Primeira Página Única)»."
+        "id": "facing",
+        "title": "Selecione «1ª»",
+        "text": "Clique no último botão à direita na fila inferior do menu."
       },
       {
-        "title": "Resultado",
-        "text": "As páginas 2 e 3 ficam lado a lado. Para começar pelas páginas 1 e 2, selecione «Dupla»."
+        "id": "check-spread",
+        "title": "Confirme a capa",
+        "text": "A capa aparece sozinha. As páginas 2 e 3 ficam lado a lado. Para começar pelas páginas 1 e 2, selecione «Dupla»."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Abra Mais ferramentas (…) → Vista",
+        "text": "Toque em (…) no canto superior direito. Deslize o dedo para cima no menu até Vista."
+      },
+      {
+        "id": "facing",
+        "title": "Selecione «Opostas (Primeira Página Única)»",
+        "text": "Escolha a segunda opção de páginas opostas, com a primeira isolada."
+      },
+      {
+        "id": "check-spread",
+        "title": "Confirme a capa",
+        "text": "A capa aparece sozinha. As páginas 2 e 3 ficam lado a lado. Para começar pelas páginas 1 e 2, selecione «Páginas Opostas»."
       }
     ]
   },
@@ -130,16 +270,36 @@
     "description": "Mostre a capa sozinha e as outras páginas em pares. O PDF não muda.",
     "steps": [
       {
-        "title": "No computador",
-        "text": "Clique na porcentagem de zoom. Selecione “1ª”."
+        "id": "zoom",
+        "title": "Clique na porcentagem de zoom",
+        "text": "A porcentagem fica na barra superior, entre − e +."
       },
       {
-        "title": "No celular",
-        "text": "Toque em “Mais ferramentas” (…). Role até “Exibir”. Selecione “Opostas (Primeira Página Única)”."
+        "id": "facing",
+        "title": "Selecione “1ª”",
+        "text": "Clique no botão da direita na última linha do menu."
       },
       {
-        "title": "Resultado",
-        "text": "As páginas 2 e 3 ficam lado a lado. Para começar pelas páginas 1 e 2, escolha “Dupla”."
+        "id": "check-spread",
+        "title": "Confira a capa",
+        "text": "A capa aparece sozinha. As páginas 2 e 3 ficam lado a lado. Para começar pelas páginas 1 e 2, escolha “Dupla”."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Abra Mais ferramentas (…) → Exibir",
+        "text": "Toque em (…) no canto superior direito. Deslize o dedo para cima no menu até Exibir."
+      },
+      {
+        "id": "facing",
+        "title": "Selecione “Opostas (Primeira Página Única)”",
+        "text": "Escolha a segunda opção de páginas opostas, com a primeira sozinha."
+      },
+      {
+        "id": "check-spread",
+        "title": "Confira a capa",
+        "text": "A capa aparece sozinha. As páginas 2 e 3 ficam lado a lado. Para começar pelas páginas 1 e 2, escolha “Páginas Opostas”."
       }
     ]
   },
@@ -148,16 +308,36 @@
     "description": "Toon de omslag apart en de volgende pagina’s naast elkaar. De pdf verandert niet.",
     "steps": [
       {
-        "title": "Op de computer",
-        "text": "Klik op het zoompercentage. Kies ‘1e’."
+        "id": "zoom",
+        "title": "Klik op het zoompercentage",
+        "text": "Het percentage staat bovenaan tussen − en +."
       },
       {
-        "title": "Op de telefoon",
-        "text": "Tik op ‘Meer gereedschap’ (…). Scrol naar ‘Weergave’. Kies ‘Tegenoverliggend (eerste pagina los)’."
+        "id": "facing",
+        "title": "Kies ‘1e’",
+        "text": "Klik in de onderste rij van het menu op de meest rechtse knop."
       },
       {
-        "title": "Resultaat",
-        "text": "Pagina 2 en 3 staan naast elkaar. Kies ‘Dubbel’ om met pagina 1 en 2 te beginnen."
+        "id": "check-spread",
+        "title": "Controleer het voorblad",
+        "text": "Het voorblad staat alleen. Pagina 2 en 3 staan naast elkaar. Kies ‘Dubbel’ om met pagina 1 en 2 te beginnen."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Open Meer gereedschap (…) → Weergave",
+        "text": "Tik rechtsboven op (…). Veeg omhoog in het menu tot Weergave."
+      },
+      {
+        "id": "facing",
+        "title": "Kies ‘Tegenoverliggend (eerste pagina los)’",
+        "text": "Kies de tweede optie voor tegenoverliggende pagina’s, met de eerste pagina los."
+      },
+      {
+        "id": "check-spread",
+        "title": "Controleer het voorblad",
+        "text": "Het voorblad staat alleen. Pagina 2 en 3 staan naast elkaar. Kies ‘Tegenoverliggende pagina's’ om met pagina 1 en 2 te beginnen."
       }
     ]
   }

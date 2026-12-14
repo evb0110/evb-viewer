@@ -5,19 +5,23 @@
     "steps": [
       {
         "title": "Find the tools",
-        "text": "Open the sidebar. Select the speech bubble for Annotations."
+        "text": "Open the sidebar. Select the speech bubble for Annotations.",
+        "id": "annotations"
       },
       {
-        "title": "Mark a word",
-        "text": "Choose Highlight. Drag across the text and release the mouse."
+        "title": "Drag across a word to highlight it",
+        "text": "Choose Highlight. Drag across the text and release the mouse.",
+        "id": "highlight"
       },
       {
-        "title": "Leave a comment",
-        "text": "Choose Sticky Note. Click beside the word, type your note, then minimize it."
+        "title": "Add and minimize a note",
+        "text": "Choose Sticky Note. Click beside the word, type a note, then click the minus sign to minimize it. The trash icon deletes it.",
+        "id": "note"
       },
       {
-        "title": "Keep the original",
-        "text": "Use the arrow beside Save → Save As. On a phone, look under More tools. Use a new name."
+        "title": "Save and check the copy",
+        "text": "Click the arrow beside Save → Save As. Use a new name if prompted. Otherwise, reopen the copy from Downloads.",
+        "id": "save-copy"
       }
     ],
     "aliases": "comment annotate markup highlight"
@@ -28,19 +32,23 @@
     "steps": [
       {
         "title": "Найдите инструменты",
-        "text": "Откройте боковую панель. Нажмите на значок реплики «Аннотации»."
+        "text": "Откройте боковую панель. Нажмите на значок реплики «Аннотации».",
+        "id": "annotations"
       },
       {
-        "title": "Выделите слово",
-        "text": "Выберите «Выделение». Проведите мышью по тексту и отпустите кнопку."
+        "title": "Проведите мышью по слову",
+        "text": "Выберите «Выделение». Проведите мышью по тексту и отпустите кнопку.",
+        "id": "highlight"
       },
       {
-        "title": "Оставьте комментарий",
-        "text": "Выберите «Заметка». Нажмите рядом со словом, введите текст и сверните заметку."
+        "title": "Добавьте и сверните заметку",
+        "text": "Выберите «Заметка». Щёлкните рядом со словом и введите текст. Минус сворачивает заметку, а корзина удаляет её.",
+        "id": "note"
       },
       {
-        "title": "Сохраните копию",
-        "text": "Стрелка у кнопки сохранения → Сохранить как. На телефоне откройте «Ещё». Задайте новое имя."
+        "title": "Проверьте сохранённую копию",
+        "text": "Нажмите стрелку у кнопки сохранения → «Сохранить как». Если появится запрос, задайте новое имя. Иначе откройте копию из загрузок.",
+        "id": "save-copy"
       }
     ],
     "aliases": "как добавить комментарий пометки примечания маркером выделить текст цветом"
@@ -51,19 +59,23 @@
     "steps": [
       {
         "title": "Trouver les outils",
-        "text": "Ouvrez le panneau latéral. Cliquez sur la bulle Annotations."
+        "text": "Ouvrez le panneau latéral. Cliquez sur la bulle Annotations.",
+        "id": "annotations"
       },
       {
-        "title": "Surligner un mot",
-        "text": "Choisissez Surlignage. Faites glisser sur le texte et relâchez la souris."
+        "title": "Glissez sur le mot à surligner",
+        "text": "Choisissez Surlignage. Faites glisser sur le texte et relâchez la souris.",
+        "id": "highlight"
       },
       {
-        "title": "Laisser un commentaire",
-        "text": "Choisissez Note autocollante. Cliquez près du mot, saisissez la note et réduisez-la."
+        "title": "Ajouter et réduire une note",
+        "text": "Choisissez Note autocollante. Cliquez près du mot et saisissez une note. Le signe moins la réduit, la corbeille la supprime.",
+        "id": "note"
       },
       {
-        "title": "Garder l’original",
-        "text": "Flèche près d’Enregistrer → Enregistrer sous. Sur mobile, ouvrez Plus d’outils. Changez le nom."
+        "title": "Vérifier la copie",
+        "text": "Flèche près d’Enregistrer → Enregistrer sous. Indiquez un nouveau nom si demandé. Sinon, ouvrez la copie dans Téléchargements.",
+        "id": "save-copy"
       }
     ],
     "aliases": "surligner commenter annoter"
@@ -74,19 +86,23 @@
     "steps": [
       {
         "title": "Werkzeuge finden",
-        "text": "Öffne die Seitenleiste und klicke auf die Sprechblase für Anmerkungen."
+        "text": "Öffne die Seitenleiste und klicke auf die Sprechblase für Anmerkungen.",
+        "id": "annotations"
       },
       {
-        "title": "Wort hervorheben",
-        "text": "Wähle Hervorheben. Ziehe über den Text und lass die Maustaste los."
+        "title": "Zum Hervorheben über ein Wort ziehen",
+        "text": "Wähle Hervorheben. Ziehe über den Text und lass die Maustaste los.",
+        "id": "highlight"
       },
       {
-        "title": "Kommentar schreiben",
-        "text": "Wähle Haftnotiz. Klicke neben das Wort, schreibe die Notiz und minimiere sie."
+        "title": "Notiz einfügen und minimieren",
+        "text": "Wähle Haftnotiz. Klicke neben das Wort und schreibe eine Notiz. Das Minus minimiert sie, der Papierkorb löscht sie.",
+        "id": "note"
       },
       {
-        "title": "Original behalten",
-        "text": "Pfeil neben Speichern → Speichern unter. Am Handy unter Weitere Werkzeuge. Neuen Namen wählen."
+        "title": "Kopie prüfen",
+        "text": "Pfeil neben Speichern → Speichern unter. Gib auf Nachfrage einen neuen Namen ein. Öffne die Kopie sonst in den Downloads.",
+        "id": "save-copy"
       }
     ],
     "aliases": "markieren kommentieren notiz"
@@ -97,19 +113,23 @@
     "steps": [
       {
         "title": "Busca las herramientas",
-        "text": "Abre el panel lateral y pulsa el bocadillo de Anotaciones."
+        "text": "Abre el panel lateral y pulsa el bocadillo de Anotaciones.",
+        "id": "annotations"
       },
       {
-        "title": "Marca una palabra",
-        "text": "Elige Resaltado. Arrastra el cursor sobre el texto y suelta el botón."
+        "title": "Arrastra sobre la palabra que quieres resaltar",
+        "text": "Elige Resaltado. Arrastra el cursor sobre el texto y suelta el botón.",
+        "id": "highlight"
       },
       {
-        "title": "Deja un comentario",
-        "text": "Elige Nota adhesiva. Haz clic junto a la palabra, escribe y minimiza la nota."
+        "title": "Añade y minimiza una nota",
+        "text": "Elige Nota adhesiva. Haz clic junto a la palabra y escribe una nota. El signo menos la minimiza y la papelera la elimina.",
+        "id": "note"
       },
       {
-        "title": "Conserva el original",
-        "text": "Flecha junto a Guardar → Guardar como. En el móvil, abre Más herramientas. Usa otro nombre."
+        "title": "Comprueba la copia",
+        "text": "Flecha junto a Guardar → Guardar como. Si se solicita, usa otro nombre. Si no, abre la copia en Descargas.",
+        "id": "save-copy"
       }
     ],
     "aliases": "resaltar comentar anotar"
@@ -120,19 +140,23 @@
     "steps": [
       {
         "title": "Trova gli strumenti",
-        "text": "Apri la barra laterale e scegli il fumetto Annotazioni."
+        "text": "Apri la barra laterale e scegli il fumetto Annotazioni.",
+        "id": "annotations"
       },
       {
-        "title": "Evidenzia una parola",
-        "text": "Scegli Evidenzia. Trascina il cursore sul testo e rilascia il pulsante."
+        "title": "Trascina sul testo da evidenziare",
+        "text": "Scegli Evidenzia. Trascina il cursore sul testo e rilascia il pulsante.",
+        "id": "highlight"
       },
       {
-        "title": "Lascia un commento",
-        "text": "Scegli Nota adesiva. Fai clic accanto alla parola, scrivi e riduci a icona la nota."
+        "title": "Aggiungi e riduci una nota",
+        "text": "Scegli Nota adesiva. Fai clic accanto alla parola e scrivi la nota. Il segno meno la riduce, il cestino la elimina.",
+        "id": "note"
       },
       {
-        "title": "Conserva l’originale",
-        "text": "Freccia accanto a Salva → Salva con nome. Sul telefono, cerca in Altri strumenti. Cambia nome."
+        "title": "Controlla la copia",
+        "text": "Freccia accanto a Salva → Salva con nome. Se richiesto, usa un altro nome. Altrimenti apri la copia nei download.",
+        "id": "save-copy"
       }
     ],
     "aliases": "evidenziare commentare annotare"
@@ -143,19 +167,23 @@
     "steps": [
       {
         "title": "Encontrar as ferramentas",
-        "text": "Abra o painel lateral e clique no balão de Anotações."
+        "text": "Abra o painel lateral e clique no balão de Anotações.",
+        "id": "annotations"
       },
       {
-        "title": "Realçar uma palavra",
-        "text": "Escolha Realce. Arraste o rato sobre o texto e solte o botão."
+        "title": "Arraste sobre a palavra a realçar",
+        "text": "Escolha Realce. Arraste o rato sobre o texto e solte o botão.",
+        "id": "highlight"
       },
       {
-        "title": "Deixar um comentário",
-        "text": "Escolha Nota Adesiva. Clique junto à palavra, escreva e minimize a nota."
+        "title": "Adicionar e minimizar uma nota",
+        "text": "Escolha Nota Adesiva. Clique junto da palavra e escreva a nota. O sinal de menos minimiza a nota, o caixote do lixo apaga-a.",
+        "id": "note"
       },
       {
-        "title": "Manter o original",
-        "text": "Seta junto a Guardar → Guardar Como. No telemóvel, veja Mais ferramentas. Use outro nome."
+        "title": "Verificar a cópia",
+        "text": "Seta junto a Guardar → Guardar Como. Se lhe for pedido, use outro nome. Caso contrário, abra a cópia nas transferências.",
+        "id": "save-copy"
       }
     ],
     "aliases": "realçar comentar anotar"
@@ -166,19 +194,23 @@
     "steps": [
       {
         "title": "Encontre as ferramentas",
-        "text": "Abra o painel lateral e clique no balão de Anotações."
+        "text": "Abra o painel lateral e clique no balão de Anotações.",
+        "id": "annotations"
       },
       {
-        "title": "Destaque uma palavra",
-        "text": "Escolha Destaque. Arraste o mouse sobre o texto e solte o botão."
+        "title": "Arraste sobre a palavra para destacá-la",
+        "text": "Escolha Destaque. Arraste o mouse sobre o texto e solte o botão.",
+        "id": "highlight"
       },
       {
-        "title": "Deixe um comentário",
-        "text": "Escolha Nota Adesiva. Clique ao lado da palavra, digite e minimize a nota."
+        "title": "Adicione e minimize uma nota",
+        "text": "Escolha Nota Adesiva. Clique junto da palavra e escreva a nota. O sinal de menos minimiza a nota, a lixeira a apaga.",
+        "id": "note"
       },
       {
-        "title": "Mantenha o original",
-        "text": "Seta ao lado de Salvar → Salvar Como. No celular, abra Mais ferramentas. Use outro nome."
+        "title": "Confira a cópia",
+        "text": "Seta ao lado de Salvar → Salvar Como. Se solicitado, use outro nome. Caso contrário, abra a cópia nos downloads.",
+        "id": "save-copy"
       }
     ],
     "aliases": "destacar comentar anotar"
@@ -189,19 +221,23 @@
     "steps": [
       {
         "title": "Gereedschap vinden",
-        "text": "Open de zijbalk en klik op de tekstballon voor Annotaties."
+        "text": "Open de zijbalk en klik op de tekstballon voor Annotaties.",
+        "id": "annotations"
       },
       {
-        "title": "Woord markeren",
-        "text": "Kies Markering. Sleep over de tekst en laat de muisknop los."
+        "title": "Sleep over het woord om het te markeren",
+        "text": "Kies Markering. Sleep over de tekst en laat de muisknop los.",
+        "id": "highlight"
       },
       {
-        "title": "Opmerking toevoegen",
-        "text": "Kies Plaknotitie. Klik naast het woord, typ je notitie en minimaliseer deze."
+        "title": "Notitie toevoegen en verkleinen",
+        "text": "Kies Plaknotitie. Klik naast het woord en typ de notitie. Met het minteken verklein je de notitie, met de prullenbak verwijder je die.",
+        "id": "note"
       },
       {
-        "title": "Origineel behouden",
-        "text": "Pijl naast Opslaan → Opslaan als. Op de telefoon onder Meer gereedschap. Kies een andere naam."
+        "title": "Kopie controleren",
+        "text": "Pijl naast Opslaan → Opslaan als. Kies zo nodig een andere naam. Open anders de kopie in Downloads.",
+        "id": "save-copy"
       }
     ],
     "aliases": "markeren opmerking notitie"

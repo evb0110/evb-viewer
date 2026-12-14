@@ -1,209 +1,245 @@
 {
   "en": {
-    "title": "Reorder, rotate or delete pages",
+    "title": "Reorder and rotate pages",
     "description": "On a computer, fix an out-of-order scan. To remove a page instead, select its checkbox and use the trash icon. Check the result before saving.",
     "steps": [
       {
         "title": "Show the pages",
-        "text": "Open the sidebar and choose Pages to see the thumbnails."
+        "text": "Open the sidebar and choose Pages to see the thumbnails.",
+        "id": "pages"
       },
       {
-        "title": "Move a page",
-        "text": "Drag the thumbnail, not its checkbox. Release at the blue line between pages."
+        "title": "Drag page 3 below page 2",
+        "text": "Drag the thumbnail marked 3, not its checkbox. Release at the blue line below the sideways 2.",
+        "id": "move"
       },
       {
-        "title": "Turn a sideways page",
-        "text": "Hover over its thumbnail. Check the top-left box and use a curved arrow below."
+        "title": "Turn sheet 2 upright",
+        "text": "Hover over sheet 2 and check its top-left box. Below the thumbnails, choose Rotate Clockwise.",
+        "id": "rotate"
       },
       {
-        "title": "Keep the original",
-        "text": "Use the arrow beside Save → Save As. On a phone, look under More tools. Use a new name."
+        "title": "Save and check the copy",
+        "text": "Click the arrow beside Save → Save As. Use a new name if prompted. Otherwise, reopen the copy from Downloads.",
+        "id": "save-copy"
       }
     ],
-    "aliases": "move remove turn a page upside down change order"
+    "aliases": "move remove turn a page upside down change order delete pages"
   },
   "ru": {
-    "title": "Как переставить, повернуть или удалить страницы",
+    "title": "Как переставить и повернуть страницы",
     "description": "Исправьте порядок страниц на компьютере. Чтобы удалить страницу, отметьте её галочкой и нажмите корзину. Проверьте результат перед сохранением.",
     "steps": [
       {
         "title": "Откройте миниатюры",
-        "text": "Откройте боковую панель и выберите «Страницы»."
+        "text": "Откройте боковую панель и выберите «Страницы».",
+        "id": "pages"
       },
       {
-        "title": "Переставьте страницу",
-        "text": "Перетащите миниатюру, а не флажок. Отпустите её у синей линии между страницами."
+        "title": "Перетащите лист 3 под лист 2",
+        "text": "Перетащите миниатюру с цифрой 3, не задевая флажок. Отпустите её у синей линии под перевёрнутой двойкой.",
+        "id": "move"
       },
       {
-        "title": "Поверните страницу",
-        "text": "Наведите курсор на миниатюру. Отметьте её в левом верхнем углу и нажмите изогнутую стрелку внизу."
+        "title": "Поверните лист 2",
+        "text": "Наведите курсор на лист 2 и отметьте его слева вверху. Под миниатюрами нажмите «Повернуть по часовой».",
+        "id": "rotate"
       },
       {
-        "title": "Сохраните копию",
-        "text": "Стрелка у кнопки сохранения → Сохранить как. На телефоне откройте «Ещё». Задайте новое имя."
+        "title": "Проверьте сохранённую копию",
+        "text": "Нажмите стрелку у кнопки сохранения → «Сохранить как». Если появится запрос, задайте новое имя. Иначе откройте копию из загрузок.",
+        "id": "save-copy"
       }
     ],
-    "aliases": "как удалить убрать переместить поменять местами повернуть перевернуть страницу лист порядок страниц"
+    "aliases": "как удалить убрать переместить поменять местами повернуть перевернуть страницу лист порядок страниц удаление страниц"
   },
   "fr": {
-    "title": "Déplacer, tourner ou supprimer des pages",
+    "title": "Déplacer et tourner des pages",
     "description": "Corrigez l’ordre des pages sur ordinateur. Pour supprimer une page, cochez-la et cliquez sur la corbeille. Vérifiez le résultat avant d’enregistrer.",
     "steps": [
       {
         "title": "Afficher les pages",
-        "text": "Ouvrez le panneau latéral et choisissez Pages pour voir les vignettes."
+        "text": "Ouvrez le panneau latéral et choisissez Pages pour voir les vignettes.",
+        "id": "pages"
       },
       {
-        "title": "Déplacer une page",
-        "text": "Faites glisser la vignette, pas sa case. Relâchez au trait bleu entre les pages."
+        "title": "Glissez la page 3 sous la page 2",
+        "text": "Faites glisser la vignette 3, pas sa case. Relâchez au trait bleu sous le 2 couché.",
+        "id": "move"
       },
       {
-        "title": "Redresser une page",
-        "text": "Survolez la vignette, cochez la case en haut à gauche et utilisez une flèche courbe en bas."
+        "title": "Redresser la feuille 2",
+        "text": "Survolez la feuille 2 et cochez la case en haut à gauche. Sous les vignettes, tournez dans le sens horaire.",
+        "id": "rotate"
       },
       {
-        "title": "Garder l’original",
-        "text": "Flèche près d’Enregistrer → Enregistrer sous. Sur mobile, ouvrez Plus d’outils. Changez le nom."
+        "title": "Vérifier la copie",
+        "text": "Flèche près d’Enregistrer → Enregistrer sous. Indiquez un nouveau nom si demandé. Sinon, ouvrez la copie dans Téléchargements.",
+        "id": "save-copy"
       }
     ],
-    "aliases": "déplacer retirer tourner une page"
+    "aliases": "déplacer retirer tourner une page supprimer des pages"
   },
   "de": {
-    "title": "Seiten verschieben, drehen oder löschen",
+    "title": "Seiten verschieben und drehen",
     "description": "Korrigiere die Reihenfolge am Computer. Zum Löschen markiere die Seite und klicke auf den Papierkorb. Prüfe das Ergebnis vor dem Speichern.",
     "steps": [
       {
         "title": "Seiten einblenden",
-        "text": "Öffne die Seitenleiste und wähle Seiten, um die Vorschaubilder zu sehen."
+        "text": "Öffne die Seitenleiste und wähle Seiten, um die Vorschaubilder zu sehen.",
+        "id": "pages"
       },
       {
-        "title": "Seite verschieben",
-        "text": "Ziehe das Vorschaubild, nicht das Kästchen. Lass es an der blauen Linie zwischen den Seiten los."
+        "title": "Seite 3 unter Seite 2 ziehen",
+        "text": "Ziehe die Vorschau mit der 3, nicht das Kästchen. Lass sie an der blauen Linie unter der gedrehten 2 los.",
+        "id": "move"
       },
       {
-        "title": "Seite drehen",
-        "text": "Fahre über das Vorschaubild. Hake es oben links an und nutze unten einen gebogenen Pfeil."
+        "title": "Blatt 2 drehen",
+        "text": "Zeige auf Blatt 2 und setze oben links das Häkchen. Drehe es unter den Vorschaubildern im Uhrzeigersinn.",
+        "id": "rotate"
       },
       {
-        "title": "Original behalten",
-        "text": "Pfeil neben Speichern → Speichern unter. Am Handy unter Weitere Werkzeuge. Neuen Namen wählen."
+        "title": "Kopie prüfen",
+        "text": "Pfeil neben Speichern → Speichern unter. Gib auf Nachfrage einen neuen Namen ein. Öffne die Kopie sonst in den Downloads.",
+        "id": "save-copy"
       }
     ],
-    "aliases": "seite verschieben entfernen drehen"
+    "aliases": "seite verschieben entfernen drehen seiten löschen"
   },
   "es": {
-    "title": "Reordenar, girar o eliminar páginas",
+    "title": "Reordenar y girar páginas",
     "description": "Corrige el orden en el ordenador. Para eliminar una página, marca su casilla y pulsa la papelera. Revisa el resultado antes de guardar.",
     "steps": [
       {
         "title": "Muestra las páginas",
-        "text": "Abre el panel lateral y elige Páginas para ver las miniaturas."
+        "text": "Abre el panel lateral y elige Páginas para ver las miniaturas.",
+        "id": "pages"
       },
       {
-        "title": "Mueve una página",
-        "text": "Arrastra la miniatura, no la casilla. Suéltala en la línea azul entre páginas."
+        "title": "Arrastra la página 3 debajo de la 2",
+        "text": "Arrastra la miniatura con el 3, no la casilla. Suéltala en la línea azul bajo el 2 girado.",
+        "id": "move"
       },
       {
-        "title": "Gira una página",
-        "text": "Pasa el cursor por la miniatura. Marca la casilla superior izquierda y usa una flecha curva abajo."
+        "title": "Gira la hoja 2",
+        "text": "Pasa el cursor sobre la hoja 2 y marca la casilla superior izquierda. Bajo las miniaturas, gírala a la derecha.",
+        "id": "rotate"
       },
       {
-        "title": "Conserva el original",
-        "text": "Flecha junto a Guardar → Guardar como. En el móvil, abre Más herramientas. Usa otro nombre."
+        "title": "Comprueba la copia",
+        "text": "Flecha junto a Guardar → Guardar como. Si se solicita, usa otro nombre. Si no, abre la copia en Descargas.",
+        "id": "save-copy"
       }
     ],
-    "aliases": "mover quitar girar una página"
+    "aliases": "mover quitar girar una página eliminar páginas"
   },
   "it": {
-    "title": "Riordinare, ruotare o eliminare pagine",
+    "title": "Riordinare e ruotare le pagine",
     "description": "Correggi l’ordine sul computer. Per eliminare una pagina, spunta la casella e fai clic sul cestino. Controlla il risultato prima di salvare.",
     "steps": [
       {
         "title": "Mostra le pagine",
-        "text": "Apri la barra laterale e scegli Pagine per vedere le miniature."
+        "text": "Apri la barra laterale e scegli Pagine per vedere le miniature.",
+        "id": "pages"
       },
       {
-        "title": "Sposta una pagina",
-        "text": "Trascina la miniatura, non la casella. Rilasciala sulla linea blu tra le pagine."
+        "title": "Trascina la pagina 3 sotto la 2",
+        "text": "Trascina la miniatura con il 3, non la casella. Rilasciala sulla linea blu sotto il 2 ruotato.",
+        "id": "move"
       },
       {
-        "title": "Ruota una pagina",
-        "text": "Passa sulla miniatura. Spunta la casella in alto a sinistra e usa una freccia curva in basso."
+        "title": "Ruota il foglio 2",
+        "text": "Passa sul foglio 2 e spunta la casella in alto a sinistra. Sotto le miniature, ruota in senso orario.",
+        "id": "rotate"
       },
       {
-        "title": "Conserva l’originale",
-        "text": "Freccia accanto a Salva → Salva con nome. Sul telefono, cerca in Altri strumenti. Cambia nome."
+        "title": "Controlla la copia",
+        "text": "Freccia accanto a Salva → Salva con nome. Se richiesto, usa un altro nome. Altrimenti apri la copia nei download.",
+        "id": "save-copy"
       }
     ],
-    "aliases": "spostare eliminare ruotare una pagina"
+    "aliases": "spostare eliminare ruotare una pagina eliminare pagine"
   },
   "pt": {
-    "title": "Reordenar, rodar ou eliminar páginas",
+    "title": "Reordenar e rodar páginas",
     "description": "Corrija a ordem no computador. Para eliminar uma página, marque a caixa e clique no caixote do lixo. Confira o resultado antes de guardar.",
     "steps": [
       {
         "title": "Ver as páginas",
-        "text": "Abra o painel lateral e escolha Páginas para ver as miniaturas."
+        "text": "Abra o painel lateral e escolha Páginas para ver as miniaturas.",
+        "id": "pages"
       },
       {
-        "title": "Mover uma página",
-        "text": "Arraste a miniatura, não a caixa. Solte-a na linha azul entre as páginas."
+        "title": "Arraste a página 3 para baixo da 2",
+        "text": "Arraste a miniatura com o 3, não a caixa. Solte na linha azul abaixo do 2 de lado.",
+        "id": "move"
       },
       {
-        "title": "Rodar uma página",
-        "text": "Passe o rato sobre a miniatura. Marque a caixa no canto superior esquerdo e use uma seta curva em baixo."
+        "title": "Rodar a folha 2",
+        "text": "Passe o rato sobre a folha 2 e marque a caixa superior esquerda. Por baixo das miniaturas, rode para a direita.",
+        "id": "rotate"
       },
       {
-        "title": "Manter o original",
-        "text": "Seta junto a Guardar → Guardar Como. No telemóvel, veja Mais ferramentas. Use outro nome."
+        "title": "Verificar a cópia",
+        "text": "Seta junto a Guardar → Guardar Como. Se lhe for pedido, use outro nome. Caso contrário, abra a cópia nas transferências.",
+        "id": "save-copy"
       }
     ],
-    "aliases": "mover remover rodar uma página"
+    "aliases": "mover remover rodar uma página eliminar páginas"
   },
   "pt-BR": {
-    "title": "Reordenar, girar ou excluir páginas",
+    "title": "Reordenar e girar páginas",
     "description": "Ajuste a ordem no computador. Para excluir uma página, marque a caixa e clique na lixeira. Confira o resultado antes de salvar.",
     "steps": [
       {
         "title": "Veja as páginas",
-        "text": "Abra o painel lateral e escolha Páginas para ver as miniaturas."
+        "text": "Abra o painel lateral e escolha Páginas para ver as miniaturas.",
+        "id": "pages"
       },
       {
-        "title": "Mova uma página",
-        "text": "Arraste a miniatura, não a caixa. Solte na linha azul entre as páginas."
+        "title": "Arraste a página 3 para baixo da 2",
+        "text": "Arraste a miniatura com o 3, não a caixa. Solte na linha azul abaixo do 2 de lado.",
+        "id": "move"
       },
       {
-        "title": "Gire uma página",
-        "text": "Passe o mouse sobre a miniatura. Marque a caixa no canto superior esquerdo e use uma seta curva abaixo."
+        "title": "Gire a folha 2",
+        "text": "Passe o mouse sobre a folha 2 e marque a caixa superior esquerda. Abaixo das miniaturas, gire para a direita.",
+        "id": "rotate"
       },
       {
-        "title": "Mantenha o original",
-        "text": "Seta ao lado de Salvar → Salvar Como. No celular, abra Mais ferramentas. Use outro nome."
+        "title": "Confira a cópia",
+        "text": "Seta ao lado de Salvar → Salvar Como. Se solicitado, use outro nome. Caso contrário, abra a cópia nos downloads.",
+        "id": "save-copy"
       }
     ],
-    "aliases": "mover excluir girar uma página"
+    "aliases": "mover excluir girar uma página excluir páginas"
   },
   "nl": {
-    "title": "Pagina’s verplaatsen, draaien of verwijderen",
+    "title": "Pagina’s verplaatsen en draaien",
     "description": "Herstel de volgorde op de computer. Om een pagina te verwijderen vink je die aan en klik je op de prullenbak. Controleer het resultaat voordat je opslaat.",
     "steps": [
       {
         "title": "Pagina’s tonen",
-        "text": "Open de zijbalk en kies Pagina’s om de miniaturen te zien."
+        "text": "Open de zijbalk en kies Pagina’s om de miniaturen te zien.",
+        "id": "pages"
       },
       {
-        "title": "Pagina verplaatsen",
-        "text": "Sleep de miniatuur, niet het vakje. Laat los bij de blauwe lijn tussen de pagina’s."
+        "title": "Sleep pagina 3 onder pagina 2",
+        "text": "Sleep de miniatuur met de 3, niet het vakje. Laat los bij de blauwe lijn onder de gedraaide 2.",
+        "id": "move"
       },
       {
-        "title": "Pagina draaien",
-        "text": "Beweeg over de miniatuur. Vink linksboven het vakje aan en gebruik onderaan een gebogen pijl."
+        "title": "Blad 2 draaien",
+        "text": "Ga naar blad 2 en vink het vakje linksboven aan. Klik onder de miniaturen op de pijl om rechtsom te draaien.",
+        "id": "rotate"
       },
       {
-        "title": "Origineel behouden",
-        "text": "Pijl naast Opslaan → Opslaan als. Op de telefoon onder Meer gereedschap. Kies een andere naam."
+        "title": "Kopie controleren",
+        "text": "Pijl naast Opslaan → Opslaan als. Kies zo nodig een andere naam. Open anders de kopie in Downloads.",
+        "id": "save-copy"
       }
     ],
-    "aliases": "pagina verplaatsen verwijderen draaien"
+    "aliases": "pagina verplaatsen verwijderen draaien pagina’s verwijderen"
   }
 }

@@ -4,15 +4,23 @@
     "description": "Remember the page without editing the PDF. Use your own computer, not a shared browser profile.",
     "steps": [
       {
-        "title": "Settings",
-        "text": "Viewer Defaults → Turn on “Reopen documents where I left off”."
+        "id": "settings",
+        "title": "Settings → Remember where you stopped",
+        "text": "From the start screen choose Settings. Viewer Defaults → Turn on “Reopen documents where I left off”."
       },
       {
-        "title": "Open the PDF",
+        "id": "open",
+        "title": "Recent Files → Open File",
+        "text": "Choose a PDF. In the example we open Coast.pdf."
+      },
+      {
+        "id": "jump",
+        "title": "Go to page 4 and close the tab",
         "text": "Click the current page number. Type 4 and press Enter. Close the PDF tab."
       },
       {
-        "title": "Recent Files",
+        "id": "reopen",
+        "title": "Reopen the same PDF in Recent Files",
         "text": "Reopen the same file from this list. Page 4 opens again. In a browser, use the same profile and allow access if prompted. On desktop the original must still be available."
       }
     ]
@@ -22,15 +30,23 @@
     "description": "Запомните страницу, не меняя PDF. Используйте личный компьютер, а не общий профиль браузера.",
     "steps": [
       {
-        "title": "Настройки",
-        "text": "Параметры просмотра по умолчанию → Включите «Открывать документы с того места, где я остановился»."
+        "id": "settings",
+        "title": "Настройки → Включите запоминание страницы",
+        "text": "На начальном экране откройте настройки. Параметры просмотра по умолчанию → Включите «Открывать документы с того места, где я остановился»."
       },
       {
-        "title": "Откройте PDF",
+        "id": "open",
+        "title": "Недавние файлы → Открыть файл",
+        "text": "Выберите PDF. В примере это Coast.pdf."
+      },
+      {
+        "id": "jump",
+        "title": "Откройте страницу 4 и закройте вкладку",
         "text": "Нажмите на номер текущей страницы. Введите 4 и нажмите Enter. Закройте вкладку с PDF."
       },
       {
-        "title": "Недавние файлы",
+        "id": "reopen",
+        "title": "Снова откройте PDF из недавних файлов",
         "text": "Снова откройте тот же файл из списка. Откроется страница 4. В браузере используйте тот же профиль и при необходимости разрешите доступ. На компьютере исходный файл должен оставаться доступным."
       }
     ]
@@ -40,15 +56,23 @@
     "description": "Retrouvez votre page sans modifier le PDF. Utilisez votre propre ordinateur, pas un profil de navigateur partagé.",
     "steps": [
       {
-        "title": "Paramètres",
-        "text": "Paramètres par défaut du lecteur → Activez « Rouvrir les documents là où je me suis arrêté »."
+        "id": "settings",
+        "title": "Paramètres → Mémorisez la dernière page lue",
+        "text": "Sur l’écran d’accueil, ouvrez les paramètres. Paramètres par défaut du lecteur → Activez « Rouvrir les documents là où je me suis arrêté »."
       },
       {
-        "title": "Ouvrez le PDF",
+        "id": "open",
+        "title": "Fichiers récents → Ouvrir un fichier",
+        "text": "Choisissez un PDF, ici Coast.pdf."
+      },
+      {
+        "id": "jump",
+        "title": "Allez à la page 4 et fermez l’onglet",
         "text": "Cliquez sur le numéro de page. Tapez 4 et appuyez sur Entrée. Fermez l’onglet du PDF."
       },
       {
-        "title": "Fichiers récents",
+        "id": "reopen",
+        "title": "Rouvrez le PDF dans Fichiers récents",
         "text": "Rouvrez le même fichier dans cette liste. La page 4 s’affiche à nouveau. Utilisez le même profil de navigateur et autorisez l’accès si nécessaire. Dans l’application de bureau, le fichier d’origine doit rester accessible."
       }
     ]
@@ -58,15 +82,23 @@
     "description": "Merken Sie sich die Seite, ohne die PDF zu ändern. Verwenden Sie Ihren eigenen Computer und kein gemeinsam genutztes Browserprofil.",
     "steps": [
       {
-        "title": "Einstellungen",
-        "text": "Viewer-Standardwerte → Aktivieren Sie „Dokumente an der zuletzt gelesenen Stelle wieder öffnen“."
+        "id": "settings",
+        "title": "Einstellungen → Lassen Sie die Lesestelle speichern",
+        "text": "Öffnen Sie am Startbildschirm die Einstellungen. Viewer-Standardwerte → Aktivieren Sie „Dokumente an der zuletzt gelesenen Stelle wieder öffnen“."
       },
       {
-        "title": "PDF öffnen",
+        "id": "open",
+        "title": "Zuletzt verwendete Dateien → Datei öffnen",
+        "text": "Wählen Sie eine PDF aus, hier Coast.pdf."
+      },
+      {
+        "id": "jump",
+        "title": "Gehen Sie zu Seite 4 und schließen Sie den Tab",
         "text": "Klicken Sie auf die Seitenzahl. Geben Sie 4 ein und drücken Sie Enter. Schließen Sie den PDF-Tab."
       },
       {
-        "title": "Zuletzt verwendete Dateien",
+        "id": "reopen",
+        "title": "Öffnen Sie die Datei erneut aus der Liste",
         "text": "Öffnen Sie dieselbe Datei aus dieser Liste. Seite 4 erscheint wieder. Nutzen Sie dasselbe Browserprofil und erlauben Sie bei Nachfrage den Zugriff. In der Desktop-App muss die Originaldatei verfügbar bleiben."
       }
     ]
@@ -76,15 +108,23 @@
     "description": "Recuerda la página sin cambiar el PDF. Usa tu propio ordenador, no un perfil de navegador compartido.",
     "steps": [
       {
-        "title": "Ajustes",
-        "text": "Valores predeterminados del visor → Activa «Reabrir los documentos donde los dejé»."
+        "id": "settings",
+        "title": "Ajustes → Activa la opción de recordar la página",
+        "text": "Abre la configuración en la pantalla inicial. Valores predeterminados del visor → Activa «Reabrir los documentos donde los dejé»."
       },
       {
-        "title": "Abre el PDF",
+        "id": "open",
+        "title": "Archivos recientes → Abrir archivo",
+        "text": "Elige un PDF. En el ejemplo usamos Coast.pdf."
+      },
+      {
+        "id": "jump",
+        "title": "Ve a la página 4 y cierra la pestaña",
         "text": "Haz clic en el número de página. Escribe 4 y pulsa Intro. Cierra la pestaña del PDF."
       },
       {
-        "title": "Archivos recientes",
+        "id": "reopen",
+        "title": "Vuelve a abrir el PDF desde la lista",
         "text": "Vuelve a abrir el mismo archivo desde la lista. Se abre de nuevo la página 4. Usa el mismo perfil del navegador y permite el acceso si se solicita. En la aplicación de escritorio, el archivo original debe seguir disponible."
       }
     ]
@@ -94,15 +134,23 @@
     "description": "Ritrova la pagina senza modificare il PDF. Usa il tuo computer, non un profilo del browser condiviso.",
     "steps": [
       {
-        "title": "Impostazioni",
-        "text": "Valori Predefiniti del Visualizzatore → Attiva «Riapri i documenti da dove li avevo lasciati»."
+        "id": "settings",
+        "title": "Impostazioni → Attiva la memoria della pagina",
+        "text": "Nella schermata iniziale apri le impostazioni. Valori Predefiniti del Visualizzatore → Attiva «Riapri i documenti da dove li avevo lasciati»."
       },
       {
-        "title": "Apri il PDF",
+        "id": "open",
+        "title": "File recenti → Apri file",
+        "text": "Scegli un PDF, qui Coast.pdf."
+      },
+      {
+        "id": "jump",
+        "title": "Vai a pagina 4 e chiudi la scheda",
         "text": "Fai clic sul numero di pagina. Scrivi 4 e premi Invio. Chiudi la scheda del PDF."
       },
       {
-        "title": "File recenti",
+        "id": "reopen",
+        "title": "Riapri il PDF dai file recenti",
         "text": "Riapri lo stesso file dall’elenco. Si riapre la pagina 4. Usa lo stesso profilo del browser e consenti l’accesso se richiesto. Nell’app desktop il file originale deve restare disponibile."
       }
     ]
@@ -112,15 +160,23 @@
     "description": "Guarde a posição sem alterar o PDF. Use o seu computador e evite perfis de navegador partilhados.",
     "steps": [
       {
-        "title": "Definições",
-        "text": "Predefinições do Visualizador → Ative «Reabrir os documentos onde fiquei»."
+        "id": "settings",
+        "title": "Definições → Ative a opção para recordar a página",
+        "text": "No ecrã inicial, abra as definições. Predefinições do Visualizador → Ative «Reabrir os documentos onde fiquei»."
       },
       {
-        "title": "Abra o PDF",
+        "id": "open",
+        "title": "Ficheiros Recentes → Abrir ficheiro",
+        "text": "Escolha um PDF, neste caso Coast.pdf."
+      },
+      {
+        "id": "jump",
+        "title": "Vá para a página 4 e feche o separador",
         "text": "Clique no número da página. Escreva 4 e prima Enter. Feche o separador do PDF."
       },
       {
-        "title": "Ficheiros Recentes",
+        "id": "reopen",
+        "title": "Reabra o PDF na lista de ficheiros recentes",
         "text": "Volte a abrir o mesmo ficheiro na lista. A página 4 volta a abrir. Use o mesmo perfil do navegador e permita o acesso se for solicitado. Na aplicação de computador, o ficheiro original tem de estar disponível."
       }
     ]
@@ -130,15 +186,23 @@
     "description": "Lembre a página sem alterar o PDF. Use seu próprio computador, não um perfil de navegador compartilhado.",
     "steps": [
       {
-        "title": "Configurações",
-        "text": "Padrões do Visualizador → Ative “Reabrir os documentos de onde parei”."
+        "id": "settings",
+        "title": "Configurações → Ative a opção de lembrar a página",
+        "text": "Na tela inicial, abra as configurações. Padrões do Visualizador → Ative “Reabrir os documentos de onde parei”."
       },
       {
-        "title": "Abra o PDF",
+        "id": "open",
+        "title": "Arquivos Recentes → Abrir arquivo",
+        "text": "Escolha um PDF, neste caso Coast.pdf."
+      },
+      {
+        "id": "jump",
+        "title": "Vá até a página 4 e feche a aba",
         "text": "Clique no número da página. Digite 4 e pressione Enter. Feche a aba do PDF."
       },
       {
-        "title": "Arquivos Recentes",
+        "id": "reopen",
+        "title": "Reabra o PDF nos arquivos recentes",
         "text": "Reabra o mesmo arquivo na lista. A página 4 aparece de novo. Use o mesmo perfil do navegador e permita o acesso se solicitado. No aplicativo para computador, o arquivo original precisa estar disponível."
       }
     ]
@@ -148,15 +212,23 @@
     "description": "Onthoud je pagina zonder de pdf te wijzigen. Gebruik je eigen computer, geen gedeeld browserprofiel.",
     "steps": [
       {
-        "title": "Instellingen",
-        "text": "Standaard viewerinstellingen → Schakel in ‘Documenten opnieuw openen waar ik was gebleven’."
+        "id": "settings",
+        "title": "Instellingen → Laat de lezer je pagina onthouden",
+        "text": "Open de instellingen op het startscherm. Standaard viewerinstellingen → Schakel in ‘Documenten opnieuw openen waar ik was gebleven’."
       },
       {
-        "title": "Open de pdf",
+        "id": "open",
+        "title": "Recente bestanden → Bestand openen",
+        "text": "Kies een pdf-bestand, hier Coast.pdf."
+      },
+      {
+        "id": "jump",
+        "title": "Ga naar pagina 4 en sluit het tabblad",
         "text": "Klik op het paginanummer. Typ 4 en druk op Enter. Sluit het tabblad van de pdf."
       },
       {
-        "title": "Recente bestanden",
+        "id": "reopen",
+        "title": "Open de pdf opnieuw via Recente bestanden",
         "text": "Open hetzelfde bestand opnieuw vanuit de lijst. Pagina 4 verschijnt opnieuw. Gebruik hetzelfde browserprofiel en geef zo nodig toegang. In de desktopapp moet het oorspronkelijke bestand nog beschikbaar zijn."
       }
     ]

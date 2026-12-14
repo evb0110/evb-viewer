@@ -4,206 +4,710 @@
     "description": "Make the text fill more of the screen by hiding the margins. Cropping does not erase the hidden content. Never use it to remove private information.",
     "steps": [
       {
-        "title": "Open Crop Pages",
-        "text": "Open the PDF at the page you want to trim. Choose Crop Pages on the toolbar or in More tools (…) on a phone."
+        "id": "fit-height",
+        "title": "Fit Height",
+        "text": "Open page 1. Click More tools (…) at the top right and choose Fit Height so the whole page is visible."
       },
       {
+        "id": "crop-pages",
+        "title": "Crop Pages",
+        "text": "Open More tools again and select Crop Pages. On a wide toolbar, click the crop icon directly."
+      },
+      {
+        "id": "draw",
         "title": "Drag around the area to keep",
-        "text": "Drag from one corner to the opposite corner. Keep page numbers and footnotes inside the blue rectangle."
+        "text": "Drag from the top left to the bottom right, just outside the text. Keep the page number and last line inside the blue frame. Release to see the margins."
       },
       {
-        "title": "Choose Current page and Apply Crop",
-        "text": "Check the margins. Select Current page to leave the rest alone, or Page range for several pages. Choose Apply Crop."
+        "id": "current-page",
+        "title": "Current page (1)",
+        "text": "Choose Current page (1) so the other pages keep their margins."
       },
       {
-        "title": "Use Save As for a copy",
-        "text": "Open More tools (…) and choose Save As… with a new name. To bring back the margins, open Crop Pages again and choose Remove Crop."
+        "id": "apply",
+        "title": "Apply Crop",
+        "text": "Check the margins, then choose Apply Crop at the bottom right. Wait for the page to refresh."
+      },
+      {
+        "id": "save-copy",
+        "title": "Save As...",
+        "text": "Click the arrow beside Save at the top left, then “Save As...”. Give the copy a new name if asked."
+      },
+      {
+        "id": "check-pages",
+        "title": "Check pages 1 and 2",
+        "text": "Reopen the copy from Downloads or your chosen folder. Only page 1 should have smaller margins. Compare it with page 2."
       }
     ],
-    "aliases": "crop a page cut borders trim margins"
+    "aliases": "crop a page cut borders trim margins",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "More tools (…)",
+        "text": "Open page 1. Tap the three dots at the top right."
+      },
+      {
+        "id": "crop-pages",
+        "title": "Crop Pages",
+        "text": "Swipe up inside the menu until you see Crop Pages, then tap it."
+      },
+      {
+        "id": "draw",
+        "title": "Drag around the area to keep",
+        "text": "Drag from the top left to the bottom right, just outside the text. Keep the page number and last line inside the blue frame. Release to see the margins."
+      },
+      {
+        "id": "current-page",
+        "title": "Current page (1)",
+        "text": "Swipe up inside the dialog to reach the page options. Tap Current page (1) to leave the other pages alone."
+      },
+      {
+        "id": "apply",
+        "title": "Apply Crop",
+        "text": "Check the margins, then choose Apply Crop at the bottom right. Wait for the page to refresh."
+      },
+      {
+        "id": "save-copy",
+        "title": "Save As...",
+        "text": "Tap the three dots again and choose “Save As...”. Give the copy a new name if asked."
+      },
+      {
+        "id": "check-pages",
+        "title": "Check pages 1 and 2",
+        "text": "Reopen the copy from Downloads or your chosen folder. Only page 1 should have smaller margins. Compare it with page 2."
+      }
+    ]
   },
   "ru": {
     "title": "Как обрезать широкие поля PDF",
     "description": "Скройте поля, чтобы текст занимал больше места на экране. Обрезка не удаляет скрытые данные. Так нельзя скрывать конфиденциальные сведения.",
     "steps": [
       {
-        "title": "Выберите «Обрезка страниц»",
-        "text": "Откройте нужную страницу PDF. На телефоне нажмите «Ещё» (…) и выберите «Обрезка страниц». На компьютере этот инструмент есть на панели."
+        "id": "fit-height",
+        "title": "По высоте",
+        "text": "Откройте первую страницу. Справа вверху нажмите «Ещё» (…) и выберите «По высоте», чтобы видеть страницу целиком."
       },
       {
-        "title": "Обведите то, что нужно оставить",
-        "text": "Проведите от одного угла до противоположного. Номера страниц и сноски должны остаться внутри синей рамки."
+        "id": "crop-pages",
+        "title": "Обрезка страниц",
+        "text": "Снова откройте «Ещё» и выберите «Обрезка страниц». Если на панели уже есть значок обрезки, нажмите его."
       },
       {
-        "title": "Выберите страницу и нажмите «Обрезать»",
-        "text": "Проверьте поля. Выберите «Текущая страница», чтобы не менять остальные, или «Диапазон страниц» для нескольких. Нажмите «Обрезать»."
+        "id": "draw",
+        "title": "Обведите нужную область",
+        "text": "Проведите от левого верхнего угла текста к правому нижнему с небольшим отступом. Номер страницы и последняя строка должны остаться в синей рамке. Отпустите, чтобы увидеть размеры полей."
       },
       {
-        "title": "Сохраните копию через «Сохранить как»",
-        "text": "В меню «Ещё» (…) выберите «Сохранить как…» и укажите новое имя. Чтобы вернуть поля, снова откройте «Обрезка страниц» и нажмите «Убрать обрезку»."
+        "id": "current-page",
+        "title": "Текущая страница (1)",
+        "text": "Выберите «Текущая страница (1)», чтобы не менять поля на других страницах."
+      },
+      {
+        "id": "apply",
+        "title": "Обрезать",
+        "text": "Проверьте поля и выберите «Обрезать» справа внизу. Дождитесь обновления страницы."
+      },
+      {
+        "id": "save-copy",
+        "title": "Сохранить как…",
+        "text": "Нажмите стрелку рядом со значком сохранения слева вверху и выберите «Сохранить как…». Если появится запрос, задайте копии новое имя."
+      },
+      {
+        "id": "check-pages",
+        "title": "Сравните страницы 1 и 2",
+        "text": "Откройте копию из загрузок или выбранной папки. На первой странице поля должны стать уже, а на второй остаться прежними."
       }
     ],
-    "aliases": "обрезать страницу края убрать лишние поля"
+    "aliases": "обрезать страницу края убрать лишние поля",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Ещё (…)",
+        "text": "Откройте первую страницу и нажмите на три точки справа вверху."
+      },
+      {
+        "id": "crop-pages",
+        "title": "Обрезка страниц",
+        "text": "Проведите вверх внутри меню и нажмите «Обрезка страниц»."
+      },
+      {
+        "id": "draw",
+        "title": "Обведите нужную область",
+        "text": "Проведите от левого верхнего угла текста к правому нижнему с небольшим отступом. Номер страницы и последняя строка должны остаться в синей рамке. Отпустите, чтобы увидеть размеры полей."
+      },
+      {
+        "id": "current-page",
+        "title": "Текущая страница (1)",
+        "text": "Проведите вверх внутри окна до выбора страниц. Нажмите «Текущая страница (1)», чтобы не затронуть остальные."
+      },
+      {
+        "id": "apply",
+        "title": "Обрезать",
+        "text": "Проверьте поля и выберите «Обрезать» справа внизу. Дождитесь обновления страницы."
+      },
+      {
+        "id": "save-copy",
+        "title": "Сохранить как…",
+        "text": "Снова нажмите на три точки и выберите «Сохранить как…». Если появится запрос, задайте копии новое имя."
+      },
+      {
+        "id": "check-pages",
+        "title": "Сравните страницы 1 и 2",
+        "text": "Откройте копию из загрузок или выбранной папки. На первой странице поля должны стать уже, а на второй остаться прежними."
+      }
+    ]
   },
   "fr": {
     "title": "Réduire les marges d’un PDF",
     "description": "Masquez les marges pour agrandir le texte à l’écran. Le recadrage n’efface rien. Ne l’utilisez jamais pour supprimer des données confidentielles.",
     "steps": [
       {
-        "title": "Choisissez Recadrer les pages",
-        "text": "Affichez la page à recadrer. Choisissez Recadrer les pages dans la barre ou, sur téléphone, dans Plus d’outils (…)."
+        "id": "fit-height",
+        "title": "Ajuster à la hauteur",
+        "text": "Ouvrez la page 1. En haut à droite, cliquez sur « Plus d’outils » (…) puis « Ajuster à la hauteur » pour voir la page entière."
       },
       {
-        "title": "Encadrez la zone à conserver",
-        "text": "Faites glisser le doigt d’un coin au coin opposé. Gardez les numéros de page et les notes dans le cadre bleu."
+        "id": "crop-pages",
+        "title": "Recadrer les pages",
+        "text": "Rouvrez « Plus d’outils » et choisissez « Recadrer les pages ». Sur une barre large, cliquez directement sur l’icône de recadrage."
       },
       {
-        "title": "Choisissez la page et appliquez le recadrage",
-        "text": "Vérifiez les marges. Choisissez Page actuelle pour préserver les autres pages ou Plage de pages pour en traiter plusieurs. Touchez Appliquer le recadrage."
+        "id": "draw",
+        "title": "Encadrez la zone à garder",
+        "text": "Faites glisser du coin supérieur gauche vers le coin inférieur droit, un peu au-delà du texte. Gardez le numéro et la dernière ligne dans le cadre bleu. Relâchez pour voir les marges."
       },
       {
-        "title": "Créez une copie avec Enregistrer sous",
-        "text": "Dans Plus d’outils (…), choisissez Enregistrer sous… et changez le nom. Pour rétablir les marges, ouvrez Recadrer les pages et choisissez Supprimer le recadrage."
+        "id": "current-page",
+        "title": "Page actuelle (1)",
+        "text": "Choisissez « Page actuelle (1) » pour ne pas modifier les autres pages."
+      },
+      {
+        "id": "apply",
+        "title": "Appliquer le recadrage",
+        "text": "Vérifiez les marges, puis choisissez « Appliquer le recadrage » en bas à droite. Attendez que la page s’actualise."
+      },
+      {
+        "id": "save-copy",
+        "title": "Enregistrer sous…",
+        "text": "Cliquez sur la flèche à côté de « Enregistrer » en haut à gauche, puis sur « Enregistrer sous… ». Donnez un autre nom à la copie si nécessaire."
+      },
+      {
+        "id": "check-pages",
+        "title": "Comparez les pages 1 et 2",
+        "text": "Rouvrez la copie dans Téléchargements ou le dossier choisi. Seule la page 1 doit avoir des marges plus étroites."
       }
     ],
-    "aliases": "rogner recadrer une page"
+    "aliases": "rogner recadrer une page",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Plus d’outils (…)",
+        "text": "Ouvrez la page 1 et touchez les trois points en haut à droite."
+      },
+      {
+        "id": "crop-pages",
+        "title": "Recadrer les pages",
+        "text": "Balayez le menu vers le haut, puis touchez « Recadrer les pages »."
+      },
+      {
+        "id": "draw",
+        "title": "Encadrez la zone à garder",
+        "text": "Faites glisser du coin supérieur gauche vers le coin inférieur droit, un peu au-delà du texte. Gardez le numéro et la dernière ligne dans le cadre bleu. Relâchez pour voir les marges."
+      },
+      {
+        "id": "current-page",
+        "title": "Page actuelle (1)",
+        "text": "Balayez la fenêtre vers le haut pour voir les options de page. Touchez « Page actuelle (1) »."
+      },
+      {
+        "id": "apply",
+        "title": "Appliquer le recadrage",
+        "text": "Vérifiez les marges, puis choisissez « Appliquer le recadrage » en bas à droite. Attendez que la page s’actualise."
+      },
+      {
+        "id": "save-copy",
+        "title": "Enregistrer sous…",
+        "text": "Touchez à nouveau les trois points, puis « Enregistrer sous… ». Donnez un autre nom à la copie si nécessaire."
+      },
+      {
+        "id": "check-pages",
+        "title": "Comparez les pages 1 et 2",
+        "text": "Rouvrez la copie dans Téléchargements ou le dossier choisi. Seule la page 1 doit avoir des marges plus étroites."
+      }
+    ]
   },
   "de": {
     "title": "Breite PDF-Ränder beschneiden",
     "description": "Blenden Sie die Ränder aus, damit der Text mehr Platz hat. Verborgene Inhalte bleiben erhalten. Nutzen Sie den Zuschnitt nie zum Schwärzen vertraulicher Daten.",
     "steps": [
       {
-        "title": "Seiten zuschneiden öffnen",
-        "text": "Rufen Sie die Seite auf. Wählen Sie Seiten zuschneiden in der Symbolleiste oder am Handy unter Weitere Werkzeuge (…)."
+        "id": "fit-height",
+        "title": "Höhe anpassen",
+        "text": "Öffnen Sie Seite 1. Klicken Sie oben rechts auf „Weitere Werkzeuge“ (…) und dann auf „Höhe anpassen“, damit die ganze Seite sichtbar ist."
       },
       {
-        "title": "Den sichtbaren Bereich aufziehen",
-        "text": "Ziehen Sie von einer Ecke zur gegenüberliegenden Ecke. Seitenzahlen und Fußnoten sollten im blauen Rahmen bleiben."
+        "id": "crop-pages",
+        "title": "Seiten zuschneiden",
+        "text": "Wählen Sie erneut „Weitere Werkzeuge“ und dann „Seiten zuschneiden“. Auf einer breiten Leiste können Sie direkt auf das Zuschneidesymbol klicken."
       },
       {
-        "title": "Seite wählen und Zuschnitt anwenden",
-        "text": "Prüfen Sie die Ränder. Wählen Sie Aktuelle Seite, um nur diese Seite zu ändern, oder Seitenbereich für mehrere Seiten. Tippen Sie auf Zuschnitt anwenden."
+        "id": "draw",
+        "title": "Den gewünschten Bereich einrahmen",
+        "text": "Ziehen Sie von links oben nach rechts unten mit etwas Abstand um den Text. Seitenzahl und letzte Zeile müssen im blauen Rahmen bleiben. Beim Loslassen sehen Sie die Ränder."
       },
       {
-        "title": "Mit Speichern unter eine Kopie anlegen",
-        "text": "Wählen Sie unter Weitere Werkzeuge (…) die Option Speichern unter… und geben Sie einen neuen Namen ein. Unter Seiten zuschneiden bringt Zuschnitt entfernen die Ränder zurück."
+        "id": "current-page",
+        "title": "Aktuelle Seite (1)",
+        "text": "Wählen Sie „Aktuelle Seite (1)“, damit die übrigen Seiten unverändert bleiben."
+      },
+      {
+        "id": "apply",
+        "title": "Zuschnitt anwenden",
+        "text": "Prüfen Sie die Ränder und wählen Sie unten rechts „Zuschnitt anwenden“. Warten Sie, bis die Seite aktualisiert ist."
+      },
+      {
+        "id": "save-copy",
+        "title": "Speichern unter…",
+        "text": "Klicken Sie oben links auf den Pfeil neben „Speichern“ und dann auf „Speichern unter…“. Geben Sie der Kopie auf Nachfrage einen neuen Namen."
+      },
+      {
+        "id": "check-pages",
+        "title": "Seiten 1 und 2 vergleichen",
+        "text": "Öffnen Sie die Kopie im Download-Ordner oder im gewählten Ordner. Nur Seite 1 sollte schmalere Ränder haben."
       }
     ],
-    "aliases": "seite zuschneiden ränder"
+    "aliases": "seite zuschneiden ränder",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Weitere Werkzeuge (…)",
+        "text": "Öffnen Sie Seite 1 und tippen Sie oben rechts auf die drei Punkte."
+      },
+      {
+        "id": "crop-pages",
+        "title": "Seiten zuschneiden",
+        "text": "Wischen Sie im Menü nach oben und tippen Sie auf „Seiten zuschneiden“."
+      },
+      {
+        "id": "draw",
+        "title": "Den gewünschten Bereich einrahmen",
+        "text": "Ziehen Sie von links oben nach rechts unten mit etwas Abstand um den Text. Seitenzahl und letzte Zeile müssen im blauen Rahmen bleiben. Beim Loslassen sehen Sie die Ränder."
+      },
+      {
+        "id": "current-page",
+        "title": "Aktuelle Seite (1)",
+        "text": "Wischen Sie im Dialog nach oben bis zur Seitenauswahl. Tippen Sie auf „Aktuelle Seite (1)“."
+      },
+      {
+        "id": "apply",
+        "title": "Zuschnitt anwenden",
+        "text": "Prüfen Sie die Ränder und wählen Sie unten rechts „Zuschnitt anwenden“. Warten Sie, bis die Seite aktualisiert ist."
+      },
+      {
+        "id": "save-copy",
+        "title": "Speichern unter…",
+        "text": "Tippen Sie erneut auf die drei Punkte und auf „Speichern unter…“. Geben Sie der Kopie auf Nachfrage einen neuen Namen."
+      },
+      {
+        "id": "check-pages",
+        "title": "Seiten 1 und 2 vergleichen",
+        "text": "Öffnen Sie die Kopie im Download-Ordner oder im gewählten Ordner. Nur Seite 1 sollte schmalere Ränder haben."
+      }
+    ]
   },
   "es": {
     "title": "Recortar los márgenes de un PDF",
     "description": "Oculta los márgenes para que el texto ocupe más espacio en pantalla. El recorte no borra el contenido oculto. Nunca lo uses para eliminar datos privados.",
     "steps": [
       {
-        "title": "Abre Recortar páginas",
-        "text": "Ve a la página que quieras ajustar. Elige Recortar páginas en la barra o, en el móvil, en Más herramientas (…)."
+        "id": "fit-height",
+        "title": "Ajustar al alto",
+        "text": "Abre la página 1. Arriba a la derecha, haz clic en «Más herramientas» (…) y luego en «Ajustar al alto» para ver toda la página."
       },
       {
-        "title": "Marca la zona que quieres conservar",
-        "text": "Arrastra desde una esquina hasta la opuesta. Deja los números de página y las notas dentro del marco azul."
+        "id": "crop-pages",
+        "title": "Recortar páginas",
+        "text": "Vuelve a «Más herramientas» y elige «Recortar páginas». Si ves el icono de recorte en la barra, puedes pulsarlo directamente."
       },
       {
-        "title": "Elige la página y aplica el recorte",
-        "text": "Revisa los márgenes. Elige Página actual para no cambiar las demás o Rango de páginas para recortar varias. Pulsa Aplicar recorte."
+        "id": "draw",
+        "title": "Rodea la zona que quieras conservar",
+        "text": "Arrastra desde la esquina superior izquierda hasta la inferior derecha dejando un poco de espacio alrededor del texto. Incluye el número de página y la última línea en el marco azul. Suelta para ver los márgenes."
       },
       {
-        "title": "Crea una copia con Guardar como",
-        "text": "En Más herramientas (…), elige Guardar como… y cambia el nombre. Para recuperar los márgenes, abre Recortar páginas y pulsa Quitar recorte."
+        "id": "current-page",
+        "title": "Página actual (1)",
+        "text": "Elige «Página actual (1)» para no cambiar las demás páginas."
+      },
+      {
+        "id": "apply",
+        "title": "Aplicar recorte",
+        "text": "Comprueba los márgenes y elige «Aplicar recorte» abajo a la derecha. Espera a que se actualice la página."
+      },
+      {
+        "id": "save-copy",
+        "title": "Guardar como…",
+        "text": "Haz clic en la flecha junto a «Guardar» arriba a la izquierda y elige «Guardar como…». Dale otro nombre a la copia si se te pide."
+      },
+      {
+        "id": "check-pages",
+        "title": "Compara las páginas 1 y 2",
+        "text": "Abre la copia desde Descargas o la carpeta elegida. Solo la página 1 debe tener los márgenes más estrechos."
       }
     ],
-    "aliases": "recortar una página márgenes"
+    "aliases": "recortar una página márgenes",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Más herramientas (…)",
+        "text": "Abre la página 1 y toca los tres puntos de arriba a la derecha."
+      },
+      {
+        "id": "crop-pages",
+        "title": "Recortar páginas",
+        "text": "Desliza el menú hacia arriba hasta ver «Recortar páginas» y toca esa opción."
+      },
+      {
+        "id": "draw",
+        "title": "Rodea la zona que quieras conservar",
+        "text": "Arrastra desde la esquina superior izquierda hasta la inferior derecha dejando un poco de espacio alrededor del texto. Incluye el número de página y la última línea en el marco azul. Suelta para ver los márgenes."
+      },
+      {
+        "id": "current-page",
+        "title": "Página actual (1)",
+        "text": "Desliza hacia arriba dentro del cuadro hasta ver las opciones de página. Toca «Página actual (1)»."
+      },
+      {
+        "id": "apply",
+        "title": "Aplicar recorte",
+        "text": "Comprueba los márgenes y elige «Aplicar recorte» abajo a la derecha. Espera a que se actualice la página."
+      },
+      {
+        "id": "save-copy",
+        "title": "Guardar como…",
+        "text": "Toca de nuevo los tres puntos y elige «Guardar como…». Dale otro nombre a la copia si se te pide."
+      },
+      {
+        "id": "check-pages",
+        "title": "Compara las páginas 1 y 2",
+        "text": "Abre la copia desde Descargas o la carpeta elegida. Solo la página 1 debe tener los márgenes más estrechos."
+      }
+    ]
   },
   "it": {
     "title": "Ridurre i margini di un PDF",
     "description": "Nascondi i margini per dare più spazio al testo sullo schermo. Il ritaglio non cancella i contenuti nascosti. Non usarlo mai per eliminare dati riservati.",
     "steps": [
       {
-        "title": "Apri Ritaglia pagine",
-        "text": "Vai alla pagina desiderata. Scegli Ritaglia pagine sulla barra o, sul telefono, in Altri strumenti (…)."
+        "id": "fit-height",
+        "title": "Adatta all’altezza",
+        "text": "Apri la pagina 1. In alto a destra fai clic su «Altri strumenti» (…) e poi su «Adatta all’altezza» per vedere l’intera pagina."
       },
       {
-        "title": "Traccia l’area da conservare",
-        "text": "Trascina da un angolo a quello opposto. Lascia i numeri di pagina e le note dentro il riquadro blu."
+        "id": "crop-pages",
+        "title": "Ritaglia pagine",
+        "text": "Riapri «Altri strumenti» e scegli «Ritaglia pagine». Se la barra mostra l’icona di ritaglio, puoi usarla direttamente."
       },
       {
-        "title": "Scegli la pagina e applica il ritaglio",
-        "text": "Verifica i margini. Scegli Pagina corrente per non modificare le altre o Intervallo di pagine per ritagliarne diverse. Premi Applica ritaglio."
+        "id": "draw",
+        "title": "Delimita l’area da conservare",
+        "text": "Trascina dall’angolo in alto a sinistra a quello in basso a destra, poco oltre il testo. Lascia numero di pagina e ultima riga nel riquadro blu. Rilascia per vedere i margini."
       },
       {
-        "title": "Crea una copia con Salva con nome",
-        "text": "In Altri strumenti (…) scegli Salva con nome… e cambia il nome. Per ripristinare i margini, apri Ritaglia pagine e premi Rimuovi ritaglio."
+        "id": "current-page",
+        "title": "Pagina corrente (1)",
+        "text": "Scegli «Pagina corrente (1)» per lasciare invariate le altre pagine."
+      },
+      {
+        "id": "apply",
+        "title": "Applica ritaglio",
+        "text": "Controlla i margini e scegli «Applica ritaglio» in basso a destra. Attendi che la pagina si aggiorni."
+      },
+      {
+        "id": "save-copy",
+        "title": "Salva con nome…",
+        "text": "Fai clic sulla freccia accanto a «Salva» in alto a sinistra e scegli «Salva con nome…». Se richiesto, dai un nuovo nome alla copia."
+      },
+      {
+        "id": "check-pages",
+        "title": "Confronta le pagine 1 e 2",
+        "text": "Riapri la copia dalla cartella Download o da quella scelta. Solo la pagina 1 deve avere margini più stretti."
       }
     ],
-    "aliases": "ritagliare una pagina margini"
+    "aliases": "ritagliare una pagina margini",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Altri strumenti (…)",
+        "text": "Apri la pagina 1 e tocca i tre puntini in alto a destra."
+      },
+      {
+        "id": "crop-pages",
+        "title": "Ritaglia pagine",
+        "text": "Scorri verso l’alto nel menu e tocca «Ritaglia pagine»."
+      },
+      {
+        "id": "draw",
+        "title": "Delimita l’area da conservare",
+        "text": "Trascina dall’angolo in alto a sinistra a quello in basso a destra, poco oltre il testo. Lascia numero di pagina e ultima riga nel riquadro blu. Rilascia per vedere i margini."
+      },
+      {
+        "id": "current-page",
+        "title": "Pagina corrente (1)",
+        "text": "Scorri verso l’alto nella finestra fino alle opzioni della pagina e tocca «Pagina corrente (1)»."
+      },
+      {
+        "id": "apply",
+        "title": "Applica ritaglio",
+        "text": "Controlla i margini e scegli «Applica ritaglio» in basso a destra. Attendi che la pagina si aggiorni."
+      },
+      {
+        "id": "save-copy",
+        "title": "Salva con nome…",
+        "text": "Tocca di nuovo i tre puntini e scegli «Salva con nome…». Se richiesto, dai un nuovo nome alla copia."
+      },
+      {
+        "id": "check-pages",
+        "title": "Confronta le pagine 1 e 2",
+        "text": "Riapri la copia dalla cartella Download o da quella scelta. Solo la pagina 1 deve avere margini più stretti."
+      }
+    ]
   },
   "pt": {
     "title": "Reduzir as margens de um PDF",
     "description": "Oculte as margens para dar mais espaço ao texto no ecrã. O recorte não apaga o conteúdo oculto. Nunca o utilize para eliminar dados confidenciais.",
     "steps": [
       {
-        "title": "Escolha Recortar páginas",
-        "text": "Abra a página pretendida. Escolha Recortar páginas na barra ou, no telemóvel, em Mais ferramentas (…)."
+        "id": "fit-height",
+        "title": "Ajustar à Altura",
+        "text": "Abra a página 1. No canto superior direito, clique em «Mais ferramentas» (…) e escolha «Ajustar à Altura» para ver a página inteira."
       },
       {
+        "id": "crop-pages",
+        "title": "Recortar páginas",
+        "text": "Volte a «Mais ferramentas» e escolha «Recortar páginas». Se vir o ícone de recorte na barra, pode clicar diretamente nele."
+      },
+      {
+        "id": "draw",
         "title": "Delimite a área a manter",
-        "text": "Arraste de um canto ao canto oposto. Deixe a numeração e as notas de rodapé dentro da moldura azul."
+        "text": "Arraste do canto superior esquerdo até ao inferior direito, deixando algum espaço à volta do texto. Mantenha o número da página e a última linha dentro da moldura azul. Solte para ver as margens."
       },
       {
-        "title": "Escolha a página e aplique o recorte",
-        "text": "Confira as margens. Escolha Página atual para não alterar as restantes ou Intervalo de páginas para recortar várias. Toque em Aplicar recorte."
+        "id": "current-page",
+        "title": "Página atual (1)",
+        "text": "Escolha «Página atual (1)» para não alterar as outras páginas."
       },
       {
-        "title": "Crie uma cópia com Guardar Como",
-        "text": "Em Mais ferramentas (…), escolha Guardar Como… e mude o nome. Para repor as margens, abra Recortar páginas e escolha Remover recorte."
+        "id": "apply",
+        "title": "Aplicar recorte",
+        "text": "Confira as margens e escolha «Aplicar recorte» no canto inferior direito. Aguarde a atualização da página."
+      },
+      {
+        "id": "save-copy",
+        "title": "Guardar Como…",
+        "text": "Clique na seta junto a «Guardar» no canto superior esquerdo e escolha «Guardar Como…». Se necessário, dê outro nome à cópia."
+      },
+      {
+        "id": "check-pages",
+        "title": "Compare as páginas 1 e 2",
+        "text": "Abra a cópia em Transferências ou na pasta escolhida. Só a página 1 deve ter margens mais estreitas."
       }
     ],
-    "aliases": "recortar uma página margens"
+    "aliases": "recortar uma página margens",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Mais ferramentas (…)",
+        "text": "Abra a página 1 e toque nos três pontos no canto superior direito."
+      },
+      {
+        "id": "crop-pages",
+        "title": "Recortar páginas",
+        "text": "Deslize para cima no menu e toque em «Recortar páginas»."
+      },
+      {
+        "id": "draw",
+        "title": "Delimite a área a manter",
+        "text": "Arraste do canto superior esquerdo até ao inferior direito, deixando algum espaço à volta do texto. Mantenha o número da página e a última linha dentro da moldura azul. Solte para ver as margens."
+      },
+      {
+        "id": "current-page",
+        "title": "Página atual (1)",
+        "text": "Deslize para cima na janela até ver as opções de página. Toque em «Página atual (1)»."
+      },
+      {
+        "id": "apply",
+        "title": "Aplicar recorte",
+        "text": "Confira as margens e escolha «Aplicar recorte» no canto inferior direito. Aguarde a atualização da página."
+      },
+      {
+        "id": "save-copy",
+        "title": "Guardar Como…",
+        "text": "Volte a tocar nos três pontos e escolha «Guardar Como…». Se necessário, dê outro nome à cópia."
+      },
+      {
+        "id": "check-pages",
+        "title": "Compare as páginas 1 e 2",
+        "text": "Abra a cópia em Transferências ou na pasta escolhida. Só a página 1 deve ter margens mais estreitas."
+      }
+    ]
   },
   "pt-BR": {
     "title": "Reduzir as margens de um PDF",
     "description": "Oculte as margens para dar mais espaço ao texto na tela. O recorte não apaga o conteúdo oculto. Nunca use esse recurso para remover dados confidenciais.",
     "steps": [
       {
-        "title": "Abra Recortar páginas",
-        "text": "Vá até a página desejada. Escolha Recortar páginas na barra ou, no celular, em Mais ferramentas (…)."
+        "id": "fit-height",
+        "title": "Ajustar à Altura",
+        "text": "Abra a página 1. No canto superior direito, clique em “Mais ferramentas” (…) e escolha “Ajustar à Altura” para ver a página inteira."
       },
       {
-        "title": "Delimite a área que deseja manter",
-        "text": "Arraste de um canto até o canto oposto. Deixe a numeração e as notas de rodapé dentro do contorno azul."
+        "id": "crop-pages",
+        "title": "Recortar páginas",
+        "text": "Volte a “Mais ferramentas” e escolha “Recortar páginas”. Se vir o ícone de recorte na barra, pode clicar diretamente nele."
       },
       {
-        "title": "Escolha a página e aplique o recorte",
-        "text": "Confira as margens. Escolha Página atual para não alterar as demais ou Intervalo de páginas para recortar várias. Toque em Aplicar recorte."
+        "id": "draw",
+        "title": "Delimite a área a manter",
+        "text": "Arraste do canto superior esquerdo até o inferior direito, deixando algum espaço ao redor do texto. Mantenha o número da página e a última linha dentro da moldura azul. Solte para ver as margens."
       },
       {
-        "title": "Crie uma cópia com Salvar Como",
-        "text": "Em Mais ferramentas (…), escolha Salvar Como… e mude o nome. Para restaurar as margens, abra Recortar páginas e toque em Remover recorte."
+        "id": "current-page",
+        "title": "Página atual (1)",
+        "text": "Escolha “Página atual (1)” para não alterar as outras páginas."
+      },
+      {
+        "id": "apply",
+        "title": "Aplicar recorte",
+        "text": "Confira as margens e escolha “Aplicar recorte” no canto inferior direito. Aguarde a atualização da página."
+      },
+      {
+        "id": "save-copy",
+        "title": "Salvar Como…",
+        "text": "Clique na seta junto a “Salvar” no canto superior esquerdo e escolha “Salvar Como…”. Se necessário, dê outro nome à cópia."
+      },
+      {
+        "id": "check-pages",
+        "title": "Compare as páginas 1 e 2",
+        "text": "Abra a cópia em Downloads ou na pasta escolhida. Só a página 1 deve ter margens mais estreitas."
       }
     ],
-    "aliases": "cortar uma página margens"
+    "aliases": "cortar uma página margens",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Mais ferramentas (…)",
+        "text": "Abra a página 1 e toque nos três pontos no canto superior direito."
+      },
+      {
+        "id": "crop-pages",
+        "title": "Recortar páginas",
+        "text": "Deslize para cima no menu e toque em “Recortar páginas”."
+      },
+      {
+        "id": "draw",
+        "title": "Delimite a área a manter",
+        "text": "Arraste do canto superior esquerdo até o inferior direito, deixando algum espaço ao redor do texto. Mantenha o número da página e a última linha dentro da moldura azul. Solte para ver as margens."
+      },
+      {
+        "id": "current-page",
+        "title": "Página atual (1)",
+        "text": "Deslize para cima na janela até ver as opções de página. Toque em “Página atual (1)”."
+      },
+      {
+        "id": "apply",
+        "title": "Aplicar recorte",
+        "text": "Confira as margens e escolha “Aplicar recorte” no canto inferior direito. Aguarde a atualização da página."
+      },
+      {
+        "id": "save-copy",
+        "title": "Salvar Como…",
+        "text": "Toque de novo nos três pontos e escolha “Salvar Como…”. Se necessário, dê outro nome à cópia."
+      },
+      {
+        "id": "check-pages",
+        "title": "Compare as páginas 1 e 2",
+        "text": "Abra a cópia em Downloads ou na pasta escolhida. Só a página 1 deve ter margens mais estreitas."
+      }
+    ]
   },
   "nl": {
     "title": "Brede pdf-marges bijsnijden",
     "description": "Verberg de marges om de tekst meer ruimte te geven op het scherm. Bijsnijden wist de verborgen inhoud niet. Gebruik het nooit om privégegevens te verwijderen.",
     "steps": [
       {
-        "title": "Open Pagina’s bijsnijden",
-        "text": "Ga naar de gewenste pagina. Kies Pagina’s bijsnijden op de werkbalk of op je telefoon onder Meer gereedschap (…)."
+        "id": "fit-height",
+        "title": "Hoogte passend",
+        "text": "Open pagina 1. Klik rechtsboven op ‘Meer gereedschap’ (…) en kies ‘Hoogte passend’ zodat u de hele pagina ziet."
       },
       {
-        "title": "Omlijn het deel dat je wilt houden",
-        "text": "Sleep van een hoek naar de tegenoverliggende hoek. Houd paginanummers en voetnoten binnen het blauwe kader."
+        "id": "crop-pages",
+        "title": "Pagina's bijsnijden",
+        "text": "Open ‘Meer gereedschap’ opnieuw en kies ‘Pagina's bijsnijden’. Op een brede werkbalk kunt u rechtstreeks op het bijsnijdpictogram klikken."
       },
       {
-        "title": "Kies de pagina en pas de uitsnede toe",
-        "text": "Controleer de marges. Kies Huidige pagina om de rest ongemoeid te laten of Paginabereik voor meerdere pagina’s. Tik op Bijsnijden toepassen."
+        "id": "draw",
+        "title": "Omlijn het gebied dat u wilt houden",
+        "text": "Sleep van linksboven naar rechtsonder, net buiten de tekst. Houd het paginanummer en de laatste regel binnen het blauwe kader. Laat los om de marges te bekijken."
       },
       {
-        "title": "Maak een kopie met Opslaan als",
-        "text": "Kies Opslaan als… onder Meer gereedschap (…) en geef een nieuwe naam op. Kies in Pagina’s bijsnijden de optie Bijsnijden verwijderen om de marges te herstellen."
+        "id": "current-page",
+        "title": "Huidige pagina (1)",
+        "text": "Kies ‘Huidige pagina (1)’ om de andere pagina’s ongewijzigd te laten."
+      },
+      {
+        "id": "apply",
+        "title": "Bijsnijden toepassen",
+        "text": "Controleer de marges en kies rechtsonder ‘Bijsnijden toepassen’. Wacht tot de pagina is bijgewerkt."
+      },
+      {
+        "id": "save-copy",
+        "title": "Opslaan als…",
+        "text": "Klik linksboven op het pijltje naast ‘Opslaan’ en kies ‘Opslaan als…’. Geef de kopie een nieuwe naam als daarom wordt gevraagd."
+      },
+      {
+        "id": "check-pages",
+        "title": "Vergelijk pagina 1 en 2",
+        "text": "Open de kopie vanuit Downloads of de gekozen map. Alleen pagina 1 hoort smallere marges te hebben."
       }
     ],
-    "aliases": "pagina bijsnijden marges"
+    "aliases": "pagina bijsnijden marges",
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Meer gereedschap (…)",
+        "text": "Open pagina 1 en tik rechtsboven op de drie puntjes."
+      },
+      {
+        "id": "crop-pages",
+        "title": "Pagina's bijsnijden",
+        "text": "Veeg in het menu omhoog en tik op ‘Pagina's bijsnijden’."
+      },
+      {
+        "id": "draw",
+        "title": "Omlijn het gebied dat u wilt houden",
+        "text": "Sleep van linksboven naar rechtsonder, net buiten de tekst. Houd het paginanummer en de laatste regel binnen het blauwe kader. Laat los om de marges te bekijken."
+      },
+      {
+        "id": "current-page",
+        "title": "Huidige pagina (1)",
+        "text": "Veeg in het venster omhoog tot de paginakeuze zichtbaar is. Tik op ‘Huidige pagina (1)’."
+      },
+      {
+        "id": "apply",
+        "title": "Bijsnijden toepassen",
+        "text": "Controleer de marges en kies rechtsonder ‘Bijsnijden toepassen’. Wacht tot de pagina is bijgewerkt."
+      },
+      {
+        "id": "save-copy",
+        "title": "Opslaan als…",
+        "text": "Tik opnieuw op de drie puntjes en kies ‘Opslaan als…’. Geef de kopie een nieuwe naam als daarom wordt gevraagd."
+      },
+      {
+        "id": "check-pages",
+        "title": "Vergelijk pagina 1 en 2",
+        "text": "Open de kopie vanuit Downloads of de gekozen map. Alleen pagina 1 hoort smallere marges te hebben."
+      }
+    ]
   }
 }

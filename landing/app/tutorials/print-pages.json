@@ -1,0 +1,245 @@
+{
+  "en": {
+    "title": "Print two PDF pages on one sheet",
+    "description": "On a computer, print pages 2 and 3 side by side. EVB Viewer pairs them before the system print dialog opens.",
+    "steps": [
+      {
+        "title": "Open print options",
+        "text": "With the PDF open, click the printer icon on the toolbar.",
+        "id": "print"
+      },
+      {
+        "title": "Pick the pages",
+        "text": "Click Page range and type 2-3. This skips the cover.",
+        "id": "range"
+      },
+      {
+        "title": "Put them side by side",
+        "text": "Under Layout, choose Facing pages. Check that the summary says 2 pages.",
+        "id": "facing"
+      },
+      {
+        "title": "Check the preview",
+        "text": "Click Print… to continue. Check that both pages are on one sheet before printing.",
+        "id": "preview"
+      }
+    ],
+    "aliases": "print part of a pdf selected pages two pages per sheet"
+  },
+  "ru": {
+    "title": "Как напечатать две страницы PDF на одном листе",
+    "description": "На компьютере напечатайте страницы 2 и 3 рядом. EVB Viewer объединит их до открытия системного окна печати.",
+    "steps": [
+      {
+        "title": "Откройте настройки печати",
+        "text": "Откройте PDF и нажмите на значок принтера на панели инструментов.",
+        "id": "print"
+      },
+      {
+        "title": "Выберите страницы",
+        "text": "В поле «Диапазон страниц» введите 2-3. Так вы пропустите обложку.",
+        "id": "range"
+      },
+      {
+        "title": "Расположите страницы рядом",
+        "text": "Выберите «Развороты». Проверьте, что выбраны две страницы.",
+        "id": "facing"
+      },
+      {
+        "title": "Проверьте результат",
+        "text": "Нажмите «Печать…». Перед печатью убедитесь, что на одном листе видны обе страницы.",
+        "id": "preview"
+      }
+    ],
+    "aliases": "как распечатать печать диапазон страниц две страницы на листе"
+  },
+  "fr": {
+    "title": "Imprimer deux pages PDF sur une feuille",
+    "description": "Sur ordinateur, imprimez les pages 2 et 3 côte à côte. EVB Viewer les regroupe avant d’ouvrir la fenêtre d’impression du système.",
+    "steps": [
+      {
+        "title": "Ouvrir les options",
+        "text": "Ouvrez le PDF et cliquez sur l’imprimante dans la barre d’outils.",
+        "id": "print"
+      },
+      {
+        "title": "Choisir les pages",
+        "text": "Dans Plage de pages, saisissez 2-3. La couverture est exclue.",
+        "id": "range"
+      },
+      {
+        "title": "Placer les pages côte à côte",
+        "text": "Choisissez Pages en vis-à-vis. Vérifiez que le résumé indique 2 pages.",
+        "id": "facing"
+      },
+      {
+        "title": "Vérifier l’aperçu",
+        "text": "Cliquez sur Imprimer… Avant d’imprimer, vérifiez que les deux pages sont sur une feuille.",
+        "id": "preview"
+      }
+    ],
+    "aliases": "imprimer deux pages par feuille"
+  },
+  "de": {
+    "title": "Zwei PDF-Seiten auf ein Blatt drucken",
+    "description": "Drucke am Computer die Seiten 2 und 3 nebeneinander. EVB Viewer fügt sie vor dem Druckdialog des Systems zusammen.",
+    "steps": [
+      {
+        "title": "Druckoptionen öffnen",
+        "text": "Öffne das PDF und klicke in der Werkzeugleiste auf das Druckersymbol.",
+        "id": "print"
+      },
+      {
+        "title": "Seiten auswählen",
+        "text": "Gib unter Seitenbereich 2-3 ein. So lässt du das Deckblatt aus.",
+        "id": "range"
+      },
+      {
+        "title": "Seiten nebeneinander anordnen",
+        "text": "Wähle Doppelseiten. In der Zusammenfassung sollten 2 Seiten stehen.",
+        "id": "facing"
+      },
+      {
+        "title": "Vorschau prüfen",
+        "text": "Klicke auf Drucken… Prüfe vor dem Druck, ob beide Seiten auf einem Blatt stehen.",
+        "id": "preview"
+      }
+    ],
+    "aliases": "zwei seiten auf ein blatt drucken"
+  },
+  "es": {
+    "title": "Imprime dos páginas del PDF en una hoja",
+    "description": "En el ordenador, imprime las páginas 2 y 3 una al lado de la otra. EVB Viewer las agrupa antes de abrir la ventana de impresión del sistema.",
+    "steps": [
+      {
+        "title": "Abre las opciones",
+        "text": "Abre el PDF y haz clic en la impresora de la barra de herramientas.",
+        "id": "print"
+      },
+      {
+        "title": "Elige las páginas",
+        "text": "En Rango de páginas, escribe 2-3. Así omites la portada.",
+        "id": "range"
+      },
+      {
+        "title": "Colócalas una junto a otra",
+        "text": "Elige Páginas enfrentadas. Comprueba que el resumen indique 2 páginas.",
+        "id": "facing"
+      },
+      {
+        "title": "Revisa la vista previa",
+        "text": "Haz clic en Imprimir… Antes de imprimir, comprueba que ambas páginas estén en una hoja.",
+        "id": "preview"
+      }
+    ],
+    "aliases": "imprimir dos páginas por hoja"
+  },
+  "it": {
+    "title": "Stampa due pagine PDF su un foglio",
+    "description": "Dal computer, stampa le pagine 2 e 3 una accanto all’altra. EVB Viewer le affianca prima di aprire la finestra di stampa del sistema.",
+    "steps": [
+      {
+        "title": "Apri le opzioni",
+        "text": "Apri il PDF e fai clic sulla stampante nella barra degli strumenti.",
+        "id": "print"
+      },
+      {
+        "title": "Scegli le pagine",
+        "text": "In Intervallo di pagine, digita 2-3. Così salti la copertina.",
+        "id": "range"
+      },
+      {
+        "title": "Affianca le pagine",
+        "text": "Scegli Pagine affiancate. Verifica che il riepilogo indichi 2 pagine.",
+        "id": "facing"
+      },
+      {
+        "title": "Controlla l’anteprima",
+        "text": "Fai clic su Stampa… Prima di stampare, verifica che entrambe le pagine siano su un foglio.",
+        "id": "preview"
+      }
+    ],
+    "aliases": "stampare due pagine per foglio"
+  },
+  "pt": {
+    "title": "Imprimir duas páginas do PDF numa folha",
+    "description": "No computador, imprima as páginas 2 e 3 lado a lado. O EVB Viewer junta-as antes de abrir a janela de impressão do sistema.",
+    "steps": [
+      {
+        "title": "Abrir as opções",
+        "text": "Abra o PDF e clique no ícone da impressora na barra de ferramentas.",
+        "id": "print"
+      },
+      {
+        "title": "Escolher as páginas",
+        "text": "Em Intervalo de páginas, escreva 2-3. Assim exclui a capa.",
+        "id": "range"
+      },
+      {
+        "title": "Colocar lado a lado",
+        "text": "Escolha Páginas opostas. Confirme que o resumo indica 2 páginas.",
+        "id": "facing"
+      },
+      {
+        "title": "Verificar a pré-visualização",
+        "text": "Clique em Imprimir… Antes de imprimir, confirme que as duas páginas estão na mesma folha.",
+        "id": "preview"
+      }
+    ],
+    "aliases": "imprimir duas páginas por folha"
+  },
+  "pt-BR": {
+    "title": "Imprima duas páginas do PDF em uma folha",
+    "description": "No computador, imprima as páginas 2 e 3 lado a lado. O EVB Viewer agrupa as páginas antes de abrir a janela de impressão do sistema.",
+    "steps": [
+      {
+        "title": "Abra as opções",
+        "text": "Abra o PDF e clique no ícone da impressora na barra de ferramentas.",
+        "id": "print"
+      },
+      {
+        "title": "Escolha as páginas",
+        "text": "Em Intervalo de páginas, digite 2-3. Assim você pula a capa.",
+        "id": "range"
+      },
+      {
+        "title": "Coloque lado a lado",
+        "text": "Escolha Páginas opostas. Confira se o resumo indica 2 páginas.",
+        "id": "facing"
+      },
+      {
+        "title": "Confira a prévia",
+        "text": "Clique em Imprimir… Antes de imprimir, confira se as duas páginas estão na mesma folha.",
+        "id": "preview"
+      }
+    ],
+    "aliases": "imprimir duas páginas por folha"
+  },
+  "nl": {
+    "title": "Twee PDF-pagina’s op één vel afdrukken",
+    "description": "Druk op de computer pagina 2 en 3 naast elkaar af. EVB Viewer zet ze op één vel voordat het afdrukvenster van het systeem verschijnt.",
+    "steps": [
+      {
+        "title": "Afdrukopties openen",
+        "text": "Open de PDF en klik op het printerpictogram in de werkbalk.",
+        "id": "print"
+      },
+      {
+        "title": "Pagina’s kiezen",
+        "text": "Typ 2-3 bij Paginabereik. Zo sla je het voorblad over.",
+        "id": "range"
+      },
+      {
+        "title": "Pagina’s naast elkaar zetten",
+        "text": "Kies Tegenoverliggende pagina's. Controleer of de samenvatting 2 pagina’s aangeeft.",
+        "id": "facing"
+      },
+      {
+        "title": "Voorbeeld bekijken",
+        "text": "Klik op Afdrukken… Kijk vóór het afdrukken of beide pagina’s op één vel staan.",
+        "id": "preview"
+      }
+    ],
+    "aliases": "twee pagina’s per vel afdrukken"
+  }
+}

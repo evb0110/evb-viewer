@@ -4,16 +4,24 @@
     "description": "Compress a scan and check the fine print before saving a separate copy. Not every file gets smaller.",
     "steps": [
       {
-        "title": "Open the PDF in your browser",
-        "text": "Save any changes first. Open Menu at the top left, or More tools (…) on a phone. Choose “Optimize PDF”."
+        "id": "menu",
+        "title": "Open Optimize PDF",
+        "text": "Open your PDF and save any edits. At the top left, click Menu, then Optimize PDF."
       },
       {
+        "id": "balance",
         "title": "Choose the quality",
-        "text": "Try “Balanced” for scans, or “Lossless” to keep every pixel. Click “Optimize”."
+        "text": "Select Balanced for this scan. Click Optimize at the bottom right."
       },
       {
-        "title": "Compare and save",
-        "text": "Check the new file size and compare small letters side by side. If they’re clear, choose “Save Copy” and give it a different name."
+        "id": "compare",
+        "title": "Inspect the result",
+        "text": "Check the new size. Choose 100% in the side-by-side view and compare the smallest letters."
+      },
+      {
+        "id": "save",
+        "title": "Save a copy",
+        "text": "If the text is clear, click Save Copy. The smaller PDF opens in the same tab."
       }
     ],
     "aliases": "compress pdf reduce size shrink file attachment"
@@ -23,16 +31,24 @@
     "description": "Сожмите скан и проверьте мелкий шрифт, прежде чем сохранить копию. Не каждый файл получится уменьшить.",
     "steps": [
       {
-        "title": "Откройте PDF в браузере",
-        "text": "Сначала сохраните правки. Вверху слева откройте «Меню», на телефоне нажмите «Ещё» (…). Выберите «Оптимизировать PDF»."
+        "id": "menu",
+        "title": "Откройте оптимизацию",
+        "text": "Откройте PDF и сохраните правки. Слева вверху нажмите «Меню» → «Оптимизировать PDF»."
       },
       {
+        "id": "balance",
         "title": "Выберите качество",
-        "text": "Для скана попробуйте режим «Сбалансированный». Чтобы сохранить каждый пиксель, выберите «Без потерь». Нажмите «Оптимизировать»."
+        "text": "Для этого скана выберите «Сбалансированный». Справа внизу нажмите «Оптимизировать»."
       },
       {
-        "title": "Сравните и сохраните",
-        "text": "Проверьте размер файла и сравните мелкий текст на двух образцах. Если он хорошо читается, нажмите «Сохранить копию» и укажите новое имя."
+        "id": "compare",
+        "title": "Сравните результат",
+        "text": "Проверьте новый размер файла. При масштабе 100% сравните мелкий шрифт на двух образцах рядом."
+      },
+      {
+        "id": "save",
+        "title": "Сохраните копию",
+        "text": "Если текст разборчив, нажмите «Сохранить копию». Уменьшенный PDF откроется в той же вкладке."
       }
     ],
     "aliases": "сжать pdf сжатие уменьшить размер файла вес вложение"
@@ -42,16 +58,24 @@
     "description": "Compressez un document numérisé et vérifiez les petits caractères avant d’enregistrer une copie. Certains fichiers ne seront pas plus légers.",
     "steps": [
       {
-        "title": "Ouvrez le PDF dans le navigateur",
-        "text": "Enregistrez d’abord vos modifications. Ouvrez le menu en haut à gauche ou « Plus d’outils » (…) sur téléphone. Choisissez « Optimiser le PDF »."
+        "id": "menu",
+        "title": "Ouvrir l’optimisation",
+        "text": "Ouvrez le PDF et enregistrez vos modifications. En haut à gauche, choisissez Menu puis Optimiser le PDF."
       },
       {
+        "id": "balance",
         "title": "Choisissez la qualité",
-        "text": "Essayez « Équilibré » pour un document numérisé ou « Sans perte » pour garder chaque pixel. Cliquez sur « Optimiser »."
+        "text": "Pour ce scan, choisissez Équilibré. Cliquez sur Optimiser en bas à droite."
       },
       {
-        "title": "Comparez et enregistrez",
-        "text": "Vérifiez la taille et comparez les petits caractères côte à côte. S’ils restent lisibles, choisissez « Enregistrer la copie » et changez le nom du fichier."
+        "id": "compare",
+        "title": "Comparer le résultat",
+        "text": "Vérifiez la taille du fichier. Passez à 100 % en vue côte à côte et comparez les petits caractères."
+      },
+      {
+        "id": "save",
+        "title": "Enregistrer une copie",
+        "text": "Si le texte reste lisible, cliquez sur Enregistrer la copie. Le PDF allégé s’ouvre dans le même onglet."
       }
     ],
     "aliases": "compresser alléger un pdf taille"
@@ -61,16 +85,24 @@
     "description": "Komprimieren Sie einen Scan und prüfen Sie das Kleingedruckte, bevor Sie eine Kopie speichern. Nicht jede Datei wird kleiner.",
     "steps": [
       {
-        "title": "PDF im Browser öffnen",
-        "text": "Speichern Sie zuerst Ihre Änderungen. Öffnen Sie oben links das Menü, auf dem Smartphone „Weitere Werkzeuge“ (…). Wählen Sie „PDF optimieren“."
+        "id": "menu",
+        "title": "Optimierung öffnen",
+        "text": "Öffnen Sie die PDF und speichern Sie Änderungen. Wählen Sie oben links Menü → PDF optimieren."
       },
       {
+        "id": "balance",
         "title": "Qualität wählen",
-        "text": "Probieren Sie für Scans „Ausgewogen“ oder wählen Sie „Verlustfrei“, um alle Pixel zu erhalten. Klicken Sie auf „Optimieren“."
+        "text": "Wählen Sie für diesen Scan „Ausgewogen“. Klicken Sie unten rechts auf „Optimieren“."
       },
       {
-        "title": "Vergleichen und speichern",
-        "text": "Prüfen Sie die Dateigröße und vergleichen Sie das Kleingedruckte in beiden Ansichten. Ist es gut lesbar? Wählen Sie „Kopie speichern“ und geben Sie einen neuen Namen ein."
+        "id": "compare",
+        "title": "Ergebnis vergleichen",
+        "text": "Prüfen Sie die neue Dateigröße. Vergleichen Sie in der Ansicht nebeneinander die kleinen Buchstaben bei 100 %."
+      },
+      {
+        "id": "save",
+        "title": "Kopie speichern",
+        "text": "Ist der Text lesbar, wählen Sie „Kopie speichern“. Die kleinere PDF öffnet sich im selben Tab."
       }
     ],
     "aliases": "pdf komprimieren dateigröße reduzieren"
@@ -80,16 +112,24 @@
     "description": "Comprime un documento escaneado y comprueba la letra pequeña antes de guardar una copia. No todos los archivos se pueden reducir.",
     "steps": [
       {
-        "title": "Abre el PDF en el navegador",
-        "text": "Guarda los cambios primero. Abre el menú arriba a la izquierda o «Más herramientas» (…) en el móvil. Elige «Optimizar PDF»."
+        "id": "menu",
+        "title": "Abre la optimización",
+        "text": "Abre el PDF y guarda los cambios. Arriba a la izquierda elige Menú → Optimizar PDF."
       },
       {
+        "id": "balance",
         "title": "Elige la calidad",
-        "text": "Prueba «Equilibrado» para documentos escaneados o «Sin pérdidas» para conservar cada píxel. Pulsa «Optimizar»."
+        "text": "Para este escaneo elige Equilibrado. Pulsa Optimizar abajo a la derecha."
       },
       {
-        "title": "Compara y guarda",
-        "text": "Comprueba el tamaño y compara la letra pequeña en las dos vistas. Si se lee bien, elige «Guardar copia» y usa otro nombre."
+        "id": "compare",
+        "title": "Compara el resultado",
+        "text": "Comprueba el tamaño nuevo. Pon las vistas en paralelo al 100 % y compara la letra pequeña."
+      },
+      {
+        "id": "save",
+        "title": "Guarda una copia",
+        "text": "Si el texto se lee bien, pulsa Guardar copia. El PDF reducido se abre en la misma pestaña."
       }
     ],
     "aliases": "comprimir pdf reducir tamaño archivo"
@@ -99,16 +139,24 @@
     "description": "Comprimi una scansione e controlla i caratteri piccoli prima di salvare una copia. Non tutti i file si possono ridurre.",
     "steps": [
       {
-        "title": "Apri il PDF nel browser",
-        "text": "Prima salva le modifiche. Apri il menu in alto a sinistra o «Altri strumenti» (…) sul telefono. Seleziona «Ottimizza PDF»."
+        "id": "menu",
+        "title": "Apri l’ottimizzazione",
+        "text": "Apri il PDF e salva le modifiche. In alto a sinistra seleziona Menu → Ottimizza PDF."
       },
       {
+        "id": "balance",
         "title": "Scegli la qualità",
-        "text": "Prova «Bilanciato» per le scansioni o «Senza perdita» per mantenere ogni pixel. Premi «Ottimizza»."
+        "text": "Per questa scansione scegli Bilanciato. Fai clic su Ottimizza in basso a destra."
       },
       {
-        "title": "Confronta e salva",
-        "text": "Controlla la dimensione del file e confronta i caratteri piccoli nelle due anteprime. Se si leggono bene, scegli «Salva copia» e usa un nome diverso."
+        "id": "compare",
+        "title": "Confronta i risultati",
+        "text": "Controlla la nuova dimensione del file. Nelle anteprime affiancate al 100% confronta i caratteri piccoli."
+      },
+      {
+        "id": "save",
+        "title": "Salva una copia",
+        "text": "Se il testo è leggibile, fai clic su Salva copia. Il PDF più leggero si apre nella stessa scheda."
       }
     ],
     "aliases": "comprimere pdf ridurre dimensioni"
@@ -118,16 +166,24 @@
     "description": "Comprima uma digitalização e verifique as letras pequenas antes de guardar uma cópia. Nem todos os ficheiros ficam mais pequenos.",
     "steps": [
       {
-        "title": "Abra o PDF no navegador",
-        "text": "Guarde primeiro as alterações. Abra o menu no canto superior esquerdo ou «Mais ferramentas» (…) no telemóvel. Escolha «Otimizar PDF»."
+        "id": "menu",
+        "title": "Abra a otimização",
+        "text": "Abra o PDF e guarde as alterações. No canto superior esquerdo, escolha Menu → Otimizar PDF."
       },
       {
+        "id": "balance",
         "title": "Escolha a qualidade",
-        "text": "Experimente «Equilibrado» para digitalizações ou «Sem perdas» para manter cada píxel. Selecione «Otimizar»."
+        "text": "Para esta digitalização, escolha Equilibrado. Clique em Otimizar no canto inferior direito."
       },
       {
-        "title": "Compare e guarde",
-        "text": "Verifique o tamanho do ficheiro e compare as letras pequenas lado a lado. Se forem legíveis, escolha «Guardar cópia» e dê-lhe outro nome."
+        "id": "compare",
+        "title": "Compare o resultado",
+        "text": "Verifique o novo tamanho do ficheiro. Com as páginas lado a lado a 100%, compare as letras pequenas."
+      },
+      {
+        "id": "save",
+        "title": "Guarde uma cópia",
+        "text": "Se o texto estiver legível, clique em Guardar cópia. O PDF reduzido abre-se no mesmo separador."
       }
     ],
     "aliases": "comprimir pdf reduzir tamanho do ficheiro"
@@ -137,16 +193,24 @@
     "description": "Comprima uma digitalização e confira as letras pequenas antes de salvar uma cópia. Nem todos os arquivos ficam menores.",
     "steps": [
       {
-        "title": "Abra o PDF no navegador",
-        "text": "Salve as alterações primeiro. Abra o menu no canto superior esquerdo ou “Mais ferramentas” (…) no celular. Escolha “Otimizar PDF”."
+        "id": "menu",
+        "title": "Abra a otimização",
+        "text": "Abra o PDF e salve as alterações. No canto superior esquerdo, escolha Menu → Otimizar PDF."
       },
       {
+        "id": "balance",
         "title": "Escolha a qualidade",
-        "text": "Experimente “Equilibrado” para digitalizações ou “Sem perdas” para manter cada pixel. Clique em “Otimizar”."
+        "text": "Para esta digitalização, escolha Equilibrado. Clique em Otimizar no canto inferior direito."
       },
       {
-        "title": "Compare e salve",
-        "text": "Confira o tamanho do arquivo e compare as letras pequenas lado a lado. Se estiverem legíveis, escolha “Salvar cópia” e use um nome diferente."
+        "id": "compare",
+        "title": "Compare o resultado",
+        "text": "Confira o novo tamanho do arquivo. Com as páginas lado a lado a 100%, compare as letras pequenas."
+      },
+      {
+        "id": "save",
+        "title": "Salve uma cópia",
+        "text": "Se o texto estiver legível, clique em Salvar cópia. O PDF menor abre na mesma aba."
       }
     ],
     "aliases": "comprimir pdf reduzir tamanho do arquivo"
@@ -156,16 +220,24 @@
     "description": "Comprimeer een scan en controleer de kleine letters voordat je een kopie opslaat. Niet elk bestand wordt kleiner.",
     "steps": [
       {
-        "title": "Open de pdf in je browser",
-        "text": "Sla eerst je wijzigingen op. Open linksboven het menu of kies op je telefoon ‘Meer gereedschap’ (…). Kies ‘PDF optimaliseren’."
+        "id": "menu",
+        "title": "Open de optimalisatie",
+        "text": "Open de PDF en sla wijzigingen op. Kies linksboven Menu → PDF optimaliseren."
       },
       {
+        "id": "balance",
         "title": "Kies de kwaliteit",
-        "text": "Probeer ‘Gebalanceerd’ voor scans of kies ‘Verliesloos’ om elke pixel te behouden. Klik op ‘Optimaliseren’."
+        "text": "Kies voor deze scan Gebalanceerd. Klik rechtsonder op Optimaliseren."
       },
       {
-        "title": "Vergelijk en bewaar",
-        "text": "Controleer de bestandsgrootte en vergelijk de kleine letters naast elkaar. Nog goed leesbaar? Kies ‘Kopie opslaan’ en gebruik een andere naam."
+        "id": "compare",
+        "title": "Vergelijk het resultaat",
+        "text": "Bekijk de nieuwe bestandsgrootte. Zet de weergaven naast elkaar op 100% en vergelijk de kleine letters."
+      },
+      {
+        "id": "save",
+        "title": "Sla een kopie op",
+        "text": "Is de tekst goed leesbaar? Klik op Kopie opslaan. De kleinere PDF opent in hetzelfde tabblad."
       }
     ],
     "aliases": "pdf comprimeren verkleinen bestandsgrootte"
