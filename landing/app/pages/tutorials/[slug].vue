@@ -3,25 +3,26 @@
     <h1
       id="lesson-title"
       class="page-title"
-      >{{ t('tutorials.extractPages.title') }}</h1
+      >{{ lesson.title }}</h1
     >
-    <p class="page-subtitle">{{ t('tutorials.extractPages.description') }}</p>
+    <p class="page-subtitle">{{ lesson.description }}</p>
     <div class="lesson">
       <div>
         <video
-          :key="locale"
-          :aria-label="t('tutorials.extractPages.title')"
+          :key="lesson.captions"
+          :aria-label="lesson.title"
           width="1280"
           height="960"
           controls
           playsinline
           preload="none"
-          :poster="`${film}.webp`"
-          :src="`${film}.mp4`"
+          :poster="`${lesson.film}.webp`"
+          :src="`${lesson.film}.mp4`"
         >
           <track
+            :default="lesson.sharedFilm"
             kind="captions"
-            :src="`${film}.vtt`"
+            :src="lesson.captions"
             :srclang="locale"
           />
         </video>
@@ -59,17 +60,13 @@
       </div>
       <ol>
         <li
-          v-for="step in steps"
-          :key="step.id"
+          v-for="(step, index) in lesson.steps"
+          :key="index"
         >
           <h2>
-            <UIcon
-              :name="step.icon"
-              aria-hidden="true"
-            />
-            {{ t(`tutorials.extractPages.${step.id}`) }}
+            {{ step.title }}
           </h2>
-          <p>{{ t(`tutorials.extractPages.${step.id}Text`) }}</p>
+          <p>{{ step.text }}</p>
         </li>
       </ol>
     </div>
@@ -80,10 +77,18 @@
 import { useTimeoutFn } from '@vueuse/core';
 
 const { t, locale } = useTypedI18n();
-const film = computed(() => `/films/extract-pages/${locale.value}`);
+const route = useRoute();
+const tutorials = useTutorials();
+const lesson = computed(() => {
+  const match = tutorials.value.find((entry) => entry.slug === route.params.slug);
+  if (!match) {
+    throw createError({ statusCode: 404 });
+  }
+  return match;
+});
 const { canonicalUrl } = useLandingPageSeo({
-  title: () => t('tutorials.extractPages.title'),
-  description: () => t('tutorials.extractPages.description'),
+  title: () => lesson.value.title,
+  description: () => lesson.value.description,
 });
 const copiedUrl = ref('');
 const manualUrl = ref('');
@@ -113,19 +118,10 @@ function selectLink(event: FocusEvent) {
     event.target.select();
   }
 }
-
-const steps = [
-  { id: 'open', icon: 'i-ph-sidebar-simple' },
-  { id: 'select', icon: 'i-ph-check-square' },
-  { id: 'extract', icon: 'i-ph-file-arrow-down' },
-] as const satisfies readonly { readonly id: string; readonly icon: string }[];
 </script>
 
 <style scoped>
 h2 {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.55rem;
   font-weight: 650;
 }
 
@@ -136,6 +132,7 @@ h2 {
 }
 
 p {
+  overflow-wrap: anywhere;
   color: var(--landing-ink-soft);
   line-height: 1.55;
 }
@@ -181,6 +178,7 @@ ol {
 li::marker {
   font-family: var(--font-mono);
   font-weight: 500;
+  color: var(--landing-accent);
 }
 
 li + li {
@@ -191,12 +189,6 @@ h2 {
   font-size: 1.125rem;
   line-height: 1.35;
   margin-bottom: 0.35rem;
-}
-
-h2 > span {
-  flex: none;
-  color: var(--landing-accent);
-  font-size: 1.375rem;
 }
 
 @media (width <= 52rem) {

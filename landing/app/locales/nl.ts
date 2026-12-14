@@ -33,6 +33,13 @@ export default {
         copy: 'Link kopiëren',
         copied: 'Link gekopieerd',
         manualCopy: 'Kopieer deze link handmatig:',
+        search: 'Zoek een uitlegvideo',
+        empty: 'Geen resultaten. Probeer een ander woord.',
+        reset: 'Alle uitlegvideo’s tonen',
+        pages: 'Pagina’s ordenen',
+        reading: 'Lezen en navigeren',
+        scans: 'Scans opschonen en tekst herkennen',
+        share: 'Annoteren en delen',
         extractPages: {
             title: 'Pdf-pagina’s selecteren en extraheren',
             description: 'Bewaar alleen de gewenste pagina’s in een apart pdf-bestand. In de video kiezen we pagina 2, 3 en 5.',

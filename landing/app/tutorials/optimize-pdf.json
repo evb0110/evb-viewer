@@ -1,0 +1,164 @@
+{
+  "en": {
+    "title": "Make a PDF smaller for email",
+    "description": "Compress a scan and check the fine print before saving a separate copy. Not every file gets smaller.",
+    "steps": [
+      {
+        "title": "Open the PDF in your browser",
+        "text": "Save any changes first. Open Menu at the top left, or More tools (…) on a phone. Choose “Optimize PDF”."
+      },
+      {
+        "title": "Choose the quality",
+        "text": "Try “Balanced” for scans, or “Lossless” to keep every pixel. Click “Optimize”."
+      },
+      {
+        "title": "Compare and save",
+        "text": "Check the new file size and compare small letters side by side. If they’re clear, choose “Save Copy” and give it a different name."
+      }
+    ]
+  },
+  "ru": {
+    "title": "Как уменьшить PDF для отправки по почте",
+    "description": "Сожмите скан и проверьте мелкий шрифт, прежде чем сохранить копию. Не каждый файл получится уменьшить.",
+    "steps": [
+      {
+        "title": "Откройте PDF в браузере",
+        "text": "Сначала сохраните правки. Вверху слева откройте «Меню», на телефоне нажмите «Ещё» (…). Выберите «Оптимизировать PDF»."
+      },
+      {
+        "title": "Выберите качество",
+        "text": "Для скана попробуйте режим «Сбалансированный». Чтобы сохранить каждый пиксель, выберите «Без потерь». Нажмите «Оптимизировать»."
+      },
+      {
+        "title": "Сравните и сохраните",
+        "text": "Проверьте размер файла и сравните мелкий текст на двух образцах. Если он хорошо читается, нажмите «Сохранить копию» и укажите новое имя."
+      }
+    ]
+  },
+  "fr": {
+    "title": "Réduire la taille d’un PDF pour l’envoyer par e-mail",
+    "description": "Compressez un document numérisé et vérifiez les petits caractères avant d’enregistrer une copie. Certains fichiers ne seront pas plus légers.",
+    "steps": [
+      {
+        "title": "Ouvrez le PDF dans le navigateur",
+        "text": "Enregistrez d’abord vos modifications. Ouvrez le menu en haut à gauche ou « Plus d’outils » (…) sur téléphone. Choisissez « Optimiser le PDF »."
+      },
+      {
+        "title": "Choisissez la qualité",
+        "text": "Essayez « Équilibré » pour un document numérisé ou « Sans perte » pour garder chaque pixel. Cliquez sur « Optimiser »."
+      },
+      {
+        "title": "Comparez et enregistrez",
+        "text": "Vérifiez la taille et comparez les petits caractères côte à côte. S’ils restent lisibles, choisissez « Enregistrer la copie » et changez le nom du fichier."
+      }
+    ]
+  },
+  "de": {
+    "title": "Ein PDF für den E-Mail-Versand verkleinern",
+    "description": "Komprimieren Sie einen Scan und prüfen Sie das Kleingedruckte, bevor Sie eine Kopie speichern. Nicht jede Datei wird kleiner.",
+    "steps": [
+      {
+        "title": "PDF im Browser öffnen",
+        "text": "Speichern Sie zuerst Ihre Änderungen. Öffnen Sie oben links das Menü, auf dem Smartphone „Weitere Werkzeuge“ (…). Wählen Sie „PDF optimieren“."
+      },
+      {
+        "title": "Qualität wählen",
+        "text": "Probieren Sie für Scans „Ausgewogen“ oder wählen Sie „Verlustfrei“, um alle Pixel zu erhalten. Klicken Sie auf „Optimieren“."
+      },
+      {
+        "title": "Vergleichen und speichern",
+        "text": "Prüfen Sie die Dateigröße und vergleichen Sie das Kleingedruckte in beiden Ansichten. Ist es gut lesbar? Wählen Sie „Kopie speichern“ und geben Sie einen neuen Namen ein."
+      }
+    ]
+  },
+  "es": {
+    "title": "Reducir un PDF para enviarlo por correo",
+    "description": "Comprime un documento escaneado y comprueba la letra pequeña antes de guardar una copia. No todos los archivos se pueden reducir.",
+    "steps": [
+      {
+        "title": "Abre el PDF en el navegador",
+        "text": "Guarda los cambios primero. Abre el menú arriba a la izquierda o «Más herramientas» (…) en el móvil. Elige «Optimizar PDF»."
+      },
+      {
+        "title": "Elige la calidad",
+        "text": "Prueba «Equilibrado» para documentos escaneados o «Sin pérdidas» para conservar cada píxel. Pulsa «Optimizar»."
+      },
+      {
+        "title": "Compara y guarda",
+        "text": "Comprueba el tamaño y compara la letra pequeña en las dos vistas. Si se lee bien, elige «Guardar copia» y usa otro nombre."
+      }
+    ]
+  },
+  "it": {
+    "title": "Ridurre un PDF per inviarlo via email",
+    "description": "Comprimi una scansione e controlla i caratteri piccoli prima di salvare una copia. Non tutti i file si possono ridurre.",
+    "steps": [
+      {
+        "title": "Apri il PDF nel browser",
+        "text": "Prima salva le modifiche. Apri il menu in alto a sinistra o «Altri strumenti» (…) sul telefono. Seleziona «Ottimizza PDF»."
+      },
+      {
+        "title": "Scegli la qualità",
+        "text": "Prova «Bilanciato» per le scansioni o «Senza perdita» per mantenere ogni pixel. Premi «Ottimizza»."
+      },
+      {
+        "title": "Confronta e salva",
+        "text": "Controlla la dimensione del file e confronta i caratteri piccoli nelle due anteprime. Se si leggono bene, scegli «Salva copia» e usa un nome diverso."
+      }
+    ]
+  },
+  "pt": {
+    "title": "Reduzir um PDF para enviar por e-mail",
+    "description": "Comprima uma digitalização e verifique as letras pequenas antes de guardar uma cópia. Nem todos os ficheiros ficam mais pequenos.",
+    "steps": [
+      {
+        "title": "Abra o PDF no navegador",
+        "text": "Guarde primeiro as alterações. Abra o menu no canto superior esquerdo ou «Mais ferramentas» (…) no telemóvel. Escolha «Otimizar PDF»."
+      },
+      {
+        "title": "Escolha a qualidade",
+        "text": "Experimente «Equilibrado» para digitalizações ou «Sem perdas» para manter cada píxel. Selecione «Otimizar»."
+      },
+      {
+        "title": "Compare e guarde",
+        "text": "Verifique o tamanho do ficheiro e compare as letras pequenas lado a lado. Se forem legíveis, escolha «Guardar cópia» e dê-lhe outro nome."
+      }
+    ]
+  },
+  "pt-BR": {
+    "title": "Reduzir um PDF para enviar por e-mail",
+    "description": "Comprima uma digitalização e confira as letras pequenas antes de salvar uma cópia. Nem todos os arquivos ficam menores.",
+    "steps": [
+      {
+        "title": "Abra o PDF no navegador",
+        "text": "Salve as alterações primeiro. Abra o menu no canto superior esquerdo ou “Mais ferramentas” (…) no celular. Escolha “Otimizar PDF”."
+      },
+      {
+        "title": "Escolha a qualidade",
+        "text": "Experimente “Equilibrado” para digitalizações ou “Sem perdas” para manter cada pixel. Clique em “Otimizar”."
+      },
+      {
+        "title": "Compare e salve",
+        "text": "Confira o tamanho do arquivo e compare as letras pequenas lado a lado. Se estiverem legíveis, escolha “Salvar cópia” e use um nome diferente."
+      }
+    ]
+  },
+  "nl": {
+    "title": "Een pdf kleiner maken om te mailen",
+    "description": "Comprimeer een scan en controleer de kleine letters voordat je een kopie opslaat. Niet elk bestand wordt kleiner.",
+    "steps": [
+      {
+        "title": "Open de pdf in je browser",
+        "text": "Sla eerst je wijzigingen op. Open linksboven het menu of kies op je telefoon ‘Meer gereedschap’ (…). Kies ‘PDF optimaliseren’."
+      },
+      {
+        "title": "Kies de kwaliteit",
+        "text": "Probeer ‘Gebalanceerd’ voor scans of kies ‘Verliesloos’ om elke pixel te behouden. Klik op ‘Optimaliseren’."
+      },
+      {
+        "title": "Vergelijk en bewaar",
+        "text": "Controleer de bestandsgrootte en vergelijk de kleine letters naast elkaar. Nog goed leesbaar? Kies ‘Kopie opslaan’ en gebruik een andere naam."
+      }
+    ]
+  }
+}

@@ -6,40 +6,115 @@
       >{{ t('tutorials.title') }}</h1
     >
     <p class="page-subtitle">{{ t('tutorials.overview') }}</p>
-
-    <NuxtLink
-      class="lesson"
-      :to="localePath('/tutorials/extract-pages')"
-    >
-      <div class="preview">
-        <img
-          :src="`/films/extract-pages/${locale}.webp`"
-          alt=""
-          width="1280"
-          height="960"
-        />
-        <span
-          class="play"
-          aria-hidden="true"
-          ><UIcon name="i-ph-play-fill"
-        /></span>
-      </div>
-      <div>
-        <h2>{{ t('tutorials.extractPages.title') }}</h2>
-        <p>{{ t('tutorials.extractPages.description') }}</p>
-      </div>
+    <label class="search">
       <UIcon
-        class="arrow"
-        name="i-ph-arrow-right"
+        name="i-ph-magnifying-glass"
         aria-hidden="true"
       />
-    </NuxtLink>
+      <input
+        v-model="query"
+        type="search"
+        :aria-label="t('tutorials.search')"
+        :placeholder="t('tutorials.search')"
+      />
+    </label>
+
+    <nav
+      v-if="groups.length > 1"
+      :aria-label="t('tutorials.title')"
+    >
+      <a
+        v-for="group in groups"
+        :key="group.id"
+        :href="`#${group.id}`"
+        >{{ group.title }}</a
+      >
+    </nav>
+
+    <div
+      v-if="!groups.length"
+      class="empty"
+    >
+      <p role="status">{{ t('tutorials.empty') }}</p>
+      <button
+        type="button"
+        @click="query = ''"
+        >{{ t('tutorials.reset') }}</button
+      >
+    </div>
+
+    <section
+      v-for="group in groups"
+      :id="group.id"
+      :key="group.id"
+      :aria-labelledby="`${group.id}-title`"
+    >
+      <h2 :id="`${group.id}-title`">{{ group.title }}</h2>
+      <div class="lessons">
+        <NuxtLink
+          v-for="lesson in group.lessons"
+          :key="lesson.slug"
+          class="lesson"
+          :to="localePath(`/tutorials/${lesson.slug}`)"
+        >
+          <div class="preview">
+            <img
+              :src="`${lesson.film}.webp`"
+              loading="lazy"
+              alt=""
+              width="1280"
+              height="960"
+            />
+            <span
+              class="play"
+              aria-hidden="true"
+              ><UIcon name="i-ph-play-fill"
+            /></span>
+          </div>
+          <div>
+            <h3>{{ lesson.title }}</h3>
+            <p>{{ lesson.description }}</p>
+          </div>
+        </NuxtLink>
+      </div>
+    </section>
   </main>
 </template>
 
 <script setup lang="ts">
-const { t, locale } = useTypedI18n();
+import { tutorialGroups } from '~~/shared/tutorials';
+
+const { t } = useTypedI18n();
 const localePath = useLocalePath();
+const tutorials = useTutorials();
+const query = ref('');
+
+function searchable(text: string) {
+  return text
+    .normalize('NFD')
+    .replace(/\p{Mark}/gu, '')
+    .toLowerCase();
+}
+
+const groups = computed(() => {
+  const words = searchable(query.value.trim()).split(/\s+/u);
+  return tutorialGroups
+    .map((id) => {
+      const title = t(`tutorials.${id}`);
+      const lessons = tutorials.value.filter((lesson) => {
+        if (lesson.group !== id) {
+          return false;
+        }
+        const haystack = searchable(
+          [title, lesson.title, lesson.description, ...lesson.steps.flatMap((step) => [step.title, step.text])].join(' '),
+        );
+        return words.every((word) => haystack.includes(word));
+      });
+      return { id, title, lessons };
+    })
+    .filter((group) => group.lessons.length > 0);
+});
+
 useLandingPageSeo({
   title: () => t('tutorials.title'),
   description: () => t('tutorials.overview'),
@@ -47,30 +122,84 @@ useLandingPageSeo({
 </script>
 
 <style scoped>
-main {
-  max-width: 60rem;
-  margin-inline: auto;
-}
-
-.page-title {
+.page-title,
+h2,
+h3 {
   font-weight: 650;
 }
 
 p {
   color: var(--landing-ink-soft);
-  line-height: 1.6;
+  line-height: 1.5;
+}
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  max-width: 33rem;
+  margin-block: 1.5rem 0.875rem;
+  padding-inline: 1rem;
+  background: var(--landing-surface);
+  border: 1px solid var(--landing-border-strong);
+  border-radius: 0.75rem;
+}
+
+.search:focus-within {
+  outline: 2px solid var(--landing-accent);
+}
+
+input {
+  min-width: 0;
+  width: 100%;
+  height: 3rem;
+  outline: none;
+}
+
+nav {
+  display: flex;
+  gap: 0.25rem 1.25rem;
+  flex-wrap: wrap;
+}
+
+nav a,
+.empty button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.5rem;
+  color: var(--landing-accent);
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+  font-weight: 600;
+}
+
+section {
+  margin-top: 2.5rem;
+  scroll-margin-top: var(--sticky-anchor-offset);
+}
+
+h2 {
+  font-size: clamp(1.35rem, 3vw, 1.875rem);
+  line-height: 1.2;
+  margin-bottom: 1rem;
+}
+
+.lessons {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr));
 }
 
 .lesson {
   display: grid;
-  grid-template-columns: minmax(12rem, 36%) 1fr auto;
+  grid-template-columns: minmax(6.5rem, 32%) minmax(0, 1fr);
   align-items: center;
-  gap: clamp(1.25rem, 3vw, 2rem);
-  margin-top: 2rem;
-  padding: clamp(1rem, 2vw, 1.5rem);
+  gap: 1.125rem;
+  padding: 1rem;
   border-radius: 1rem;
   background: var(--landing-surface);
   border: 1px solid var(--landing-border-strong);
+  overflow-wrap: anywhere;
 }
 
 .lesson:hover,
@@ -83,41 +212,49 @@ p {
 }
 
 img {
-  border-radius: 0.6rem;
+  border-radius: 0.5rem;
   width: 100%;
 }
 
 .play {
   display: grid;
   position: absolute;
-  bottom: 0.75rem;
-  left: 0.75rem;
-  width: 2.5rem;
-  height: 2.5rem;
+  bottom: 0.45rem;
+  left: 0.45rem;
+  width: 1.875rem;
+  height: 1.875rem;
   place-items: center;
   border-radius: 50%;
   background: var(--landing-ink);
   color: var(--landing-surface);
 }
 
-h2 {
-  margin-bottom: 0.625rem;
-  font-size: clamp(1.35rem, 3vw, 1.75rem);
-  font-weight: 650;
-  line-height: 1.2;
+h3 {
+  margin-bottom: 0.375rem;
+  font-size: 1.17rem;
+  line-height: 1.25;
 }
 
-.arrow {
-  font-size: 1.5rem;
+.lesson p {
+  font-size: 0.925rem;
 }
 
-@media (width <= 42rem) {
+@media (width <= 29rem) {
   .lesson {
-    grid-template-columns: 1fr;
+    grid-template-columns: 4.75rem minmax(0, 1fr);
+    padding: 0.8rem;
+    gap: 0.875rem;
+    align-items: start;
   }
 
-  .arrow {
-    display: none;
+  .play {
+    width: 1.375rem;
+    height: 1.375rem;
+    font-size: 0.75rem;
+  }
+
+  h3 {
+    font-size: 1.0625rem;
   }
 }
 </style>

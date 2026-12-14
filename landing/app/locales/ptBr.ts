@@ -33,6 +33,13 @@ export default {
         copy: 'Copiar link',
         copied: 'Link copiado',
         manualCopy: 'Copie este link manualmente:',
+        search: 'Buscar tutorial',
+        empty: 'Nenhum resultado. Tente outra palavra.',
+        reset: 'Mostrar todos os tutoriais',
+        pages: 'Organizar páginas',
+        reading: 'Leitura e navegação',
+        scans: 'Limpar digitalizações e reconhecer texto',
+        share: 'Anotar e compartilhar',
         extractPages: {
             title: 'Selecionar e extrair páginas de um PDF',
             description: 'Salve apenas as páginas que você precisa em um PDF separado. No vídeo, escolhemos as páginas 2, 3 e 5.',
