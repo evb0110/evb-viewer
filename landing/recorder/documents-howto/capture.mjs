@@ -16,8 +16,12 @@ const pdf = await PDFDocument.load(await readFile(fixture));
 async function subset(name, idx, turn = false) {
     const part = await PDFDocument.create();
     const pages = await part.copyPages(pdf, idx);
-    for (const p of pages) part.addPage(p);
-    if (turn) pages[2].setRotation(degrees(270));
+    for (const p of pages) {
+        part.addPage(p);
+    }
+    if (turn) {
+        pages[2].setRotation(degrees(270));
+    }
     const dest = shots + name + '.pdf';
     await writeFile(dest, await part.save());
     return dest;
@@ -51,21 +55,28 @@ const log = async () =>
     );
 const targets = {};
 const shot = async (name, target, delay = 320) => {
-    if (target && target.hover && !touch) await target.hover();
+    if (target && target.hover && !touch) {
+        await target.hover();
+    }
     // Hold hover for tooltip frames and let the visible camera target settle.
     await page.waitForTimeout(delay);
     if (target?.boundingBox) {
         const { x, y, width, height } = await target.boundingBox();
         targets[name] = [Math.round(x + width * 0.5), Math.round(y + height * 0.5)];
-    } else if (target) targets[name] = target;
+    } else if (target) {
+        targets[name] = target;
+    }
     await page.screenshot({ path: shots + name + '.png' });
     await writeFile(shots + 'targets.json', JSON.stringify(targets));
     console.log(name, targets[name]);
 };
 async function press(name, target) {
     await shot(name, target, 600);
-    if (touch) await target.tap();
-    else await target.click();
+    if (touch) {
+        await target.tap();
+    } else {
+        await target.click();
+    }
 }
 async function choose(button, files) {
     const chooser = page.waitForEvent('filechooser');
@@ -96,7 +107,9 @@ try {
     await page.goto(process.env.VIEWER_ORIGIN || 'https://web.evb-viewer.com/', { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForFunction(() => Reflect.get(window, '__appReady') === true, null, { timeout: 30000 });
     const dismiss = page.getByRole('button', { name: /^Dismiss install/ });
-    if (await dismiss.isVisible()) await dismiss.click();
+    if (await dismiss.isVisible()) {
+        await dismiss.click();
+    }
 
     if (task === 'combine-pdfs') {
         await press('start', btn('Combine Files'));
@@ -110,7 +123,9 @@ try {
         await shot('merged', null, 700);
 
         const { nums, rotations } = await save();
-        if (nums !== '1234' || rotations.some((angle) => angle % 360)) throw new Error('Incorrect PDF pages');
+        if (nums !== '1234' || rotations.some((angle) => angle % 360)) {
+            throw new Error('Incorrect PDF pages');
+        }
     } else {
         const input =
             task === 'organize-pages'
@@ -132,8 +147,9 @@ try {
             const { result } = await save();
             const labels = result.catalog.lookup(PDFName.of('PageLabels'));
             console.log(String(labels));
-            if (labels?.lookup(PDFName.of('Nums'))?.lookup(1)?.lookup(PDFName.of('P'))?.decodeText() !== 'A-')
+            if (labels?.lookup(PDFName.of('Nums'))?.lookup(1)?.lookup(PDFName.of('P'))?.decodeText() !== 'A-') {
                 throw new Error('Missing A- labels');
+            }
         } else if (task === 'insert-pages') {
             await shot('before', thumb(2));
             await thumb(2).click({ button: 'right' });
@@ -142,7 +158,9 @@ try {
             await choose(insert, await subset('Second', [1]));
             await shot('inserted', null, 1100);
             const { nums } = await save();
-            if (nums !== '1234') throw new Error('Incorrect insertion');
+            if (nums !== '1234') {
+                throw new Error('Incorrect insertion');
+            }
         } else if (task === 'export-pages') {
             await press('check', thumb(1).locator('.pdf-thumbnail-selection-toggle'));
             await press('export', btn('Export Pages'));
@@ -152,7 +170,9 @@ try {
             const image = await imageDownload;
             await image.saveAs(shots + 'image');
             const bytes = await readFile(shots + 'image');
-            if (bytes[0] !== 255 || bytes[1] !== 216) throw new Error('Expected a JPEG download.');
+            if (bytes[0] !== 255 || bytes[1] !== 216) {
+                throw new Error('Expected a JPEG download.');
+            }
             await shot('format', null, 300);
         } else if (task === 'organize-pages') {
             await shot('begin', null, 600);
@@ -174,7 +194,9 @@ try {
             await page.mouse.move(710, 390);
             await shot('rotated', null, 1000);
             const { nums, rotations } = await save();
-            if (nums !== '1234' || rotations.some((angle) => angle % 360)) throw new Error('Incorrect PDF pages');
+            if (nums !== '1234' || rotations.some((angle) => angle % 360)) {
+                throw new Error('Incorrect PDF pages');
+            }
         } else {
             await press('annotations', page.getByRole('tab', { name: 'Annotations' }));
             await press('highlight', btn('Highlight'));
@@ -205,8 +227,9 @@ try {
             if (
                 !notes.some((n) => n.get(PDFName.of('Subtype')).toString() === '/Highlight') ||
                 !notes.some((n) => n.get(PDFName.of('Contents'))?.decodeText() === 'P. 3?')
-            )
+            ) {
                 throw new Error('Missing marks');
+            }
         }
     }
 } catch (error) {
