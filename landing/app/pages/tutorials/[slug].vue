@@ -28,6 +28,13 @@
         </video>
         <div class="section-actions">
           <UButton
+            v-if="lesson.desktopOnly"
+            :label="t('home.hero.browseInstallers')"
+            :to="localePath('/') + '#installers'"
+            icon="i-ph-download"
+          />
+          <UButton
+            v-else
             :label="t('home.hero.openInBrowser')"
             to="/app"
             target="_blank"
@@ -78,6 +85,7 @@ import { useTimeoutFn } from '@vueuse/core';
 
 const { t, locale } = useTypedI18n();
 const route = useRoute();
+const localePath = useLocalePath();
 const tutorials = useTutorials();
 const lesson = computed(() => {
   const match = tutorials.value.find((entry) => entry.slug === route.params.slug);

@@ -40,6 +40,7 @@ export default {
         reading: 'Lezen en navigeren',
         scans: 'Scans opschonen en tekst herkennen',
         share: 'Annoteren en delen',
+        files: 'Bestanden omzetten en herstellen',
         extractPages: {
             aliases: 'pdf splitsen opdelen losse pagina opslaan',
             title: 'Pdf-pagina’s selecteren en extraheren',

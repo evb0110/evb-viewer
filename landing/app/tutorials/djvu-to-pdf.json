@@ -23,7 +23,8 @@
         "title": "Check the PDF",
         "text": "Reopen the PDF and check the last page."
       }
-    ]
+    ],
+    "aliases": "change djv format pdf"
   },
   "ru": {
     "title": "Как преобразовать DjVu в PDF",
@@ -49,7 +50,8 @@
         "title": "Проверьте PDF",
         "text": "Откройте PDF снова и проверьте последнюю страницу."
       }
-    ]
+    ],
+    "aliases": "как перевести дежавю дежаву djv в pdf конвертировать"
   },
   "fr": {
     "title": "Convertir un fichier DjVu en PDF",
@@ -75,7 +77,8 @@
         "title": "Vérifier le PDF",
         "text": "Rouvrez le PDF et vérifiez la dernière page."
       }
-    ]
+    ],
+    "aliases": "changer format djv"
   },
   "de": {
     "title": "DjVu in PDF umwandeln",
@@ -101,7 +104,8 @@
         "title": "PDF prüfen",
         "text": "PDF neu öffnen und die letzte Seite prüfen."
       }
-    ]
+    ],
+    "aliases": "djv umwandeln"
   },
   "nl": {
     "title": "Een DjVu-bestand naar PDF converteren",
@@ -127,7 +131,8 @@
         "title": "PDF controleren",
         "text": "Open de PDF opnieuw en controleer de laatste pagina."
       }
-    ]
+    ],
+    "aliases": "djv omzetten naar pdf"
   },
   "es": {
     "title": "Convertir un archivo DjVu a PDF",
@@ -153,7 +158,8 @@
         "title": "Comprueba el PDF",
         "text": "Abre el PDF de nuevo y revisa la última página."
       }
-    ]
+    ],
+    "aliases": "pasar djv a pdf"
   },
   "it": {
     "title": "Convertire un file DjVu in PDF",
@@ -179,7 +185,8 @@
         "title": "Controlla il PDF",
         "text": "Riapri il PDF e verifica l’ultima pagina."
       }
-    ]
+    ],
+    "aliases": "trasformare djv in pdf"
   },
   "pt": {
     "title": "Converter um ficheiro DjVu em PDF",
@@ -205,7 +212,8 @@
         "title": "Verificar o PDF",
         "text": "Reabra o PDF e verifique a última página."
       }
-    ]
+    ],
+    "aliases": "converter djv para pdf"
   },
   "pt-BR": {
     "title": "Converter um arquivo DjVu em PDF",
@@ -231,6 +239,7 @@
         "title": "Confira o PDF",
         "text": "Abra o PDF de novo e confira a última página."
       }
-    ]
+    ],
+    "aliases": "converter djv para pdf"
   }
 }

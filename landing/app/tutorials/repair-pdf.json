@@ -1,7 +1,7 @@
 {
   "en": {
     "title": "Save a repaired copy of a damaged PDF",
-    "description": "This PDF still opens, but its cross-reference table is damaged. EVB Viewer can rebuild some broken file structures, not recover missing content.",
+    "description": "If a PDF still opens here but another app reports damage, try saving a repaired copy. This can fix some errors but cannot bring back missing content.",
     "steps": [
       {
         "title": "Protect the original",
@@ -23,11 +23,12 @@
         "title": "Verify the result",
         "text": "Reopen the saved file. Check the page count and the last page."
       }
-    ]
+    ],
+    "aliases": "fix broken file recovery"
   },
   "ru": {
     "title": "Как сохранить восстановленную копию PDF",
-    "description": "В этом примере PDF открывается, но внутренняя таблица ссылок повреждена. Иногда структуру файла можно исправить, но вернуть утраченные данные нельзя.",
+    "description": "Если PDF открывается здесь, а другая программа сообщает об ошибке, попробуйте сохранить исправленную копию. Восстановить утраченное содержимое так не получится.",
     "steps": [
       {
         "title": "Сохраните оригинал",
@@ -49,11 +50,12 @@
         "title": "Проверьте результат",
         "text": "Откройте сохранённый файл. Сверьте число страниц и последнюю страницу."
       }
-    ]
+    ],
+    "aliases": "как починить исправить битый файл восстановить повреждённый pdf ошибка"
   },
   "fr": {
     "title": "Enregistrer une copie réparée d’un PDF endommagé",
-    "description": "Ce PDF s’ouvre encore malgré une table de références endommagée. Le logiciel peut parfois réparer la structure du fichier, mais pas recréer le contenu manquant.",
+    "description": "Si le PDF s’ouvre ici mais qu’une autre application signale une erreur, essayez d’enregistrer une copie réparée. Le contenu manquant ne peut pas être récupéré.",
     "steps": [
       {
         "title": "Protéger l’original",
@@ -75,11 +77,12 @@
         "title": "Contrôler le résultat",
         "text": "Rouvrez le fichier. Vérifiez le nombre de pages et la dernière page."
       }
-    ]
+    ],
+    "aliases": "corriger erreur fichier abîmé cassé"
   },
   "de": {
     "title": "Eine reparierte Kopie einer beschädigten PDF speichern",
-    "description": "Die PDF lässt sich trotz defekter Querverweistabelle öffnen. Manche Strukturfehler lassen sich beheben, fehlende Inhalte aber nicht zurückholen.",
+    "description": "Wenn das PDF hier geöffnet wird, aber eine andere App einen Fehler meldet, speichern Sie eine reparierte Kopie. Fehlende Inhalte lassen sich so nicht wiederherstellen.",
     "steps": [
       {
         "title": "Original schützen",
@@ -101,11 +104,12 @@
         "title": "Ergebnis prüfen",
         "text": "Die Datei erneut öffnen. Seitenzahl und letzte Seite prüfen."
       }
-    ]
+    ],
+    "aliases": "fehler defekt beschädigt reparieren"
   },
   "nl": {
     "title": "Een herstelde kopie van een beschadigde PDF opslaan",
-    "description": "Deze PDF opent nog, maar de verwijzingstabel is beschadigd. Sommige structuurschade is te herstellen, ontbrekende inhoud niet.",
+    "description": "Kun je de pdf hier wel openen, maar geeft een ander programma een foutmelding? Probeer een herstelde kopie op te slaan. Ontbrekende inhoud komt niet terug.",
     "steps": [
       {
         "title": "Origineel bewaren",
@@ -127,11 +131,12 @@
         "title": "Resultaat controleren",
         "text": "Open het bestand opnieuw. Controleer het aantal pagina’s en de laatste pagina."
       }
-    ]
+    ],
+    "aliases": "beschadigd bestand repareren"
   },
   "es": {
     "title": "Guardar una copia reparada de un PDF dañado",
-    "description": "Este PDF se abre aunque su tabla de referencias esté dañada. Se pueden corregir algunos fallos de estructura, pero no recuperar el contenido perdido.",
+    "description": "Si el PDF se abre aquí pero otra aplicación indica que está dañado, prueba a guardar una copia reparada. Esto no recupera el contenido perdido.",
     "steps": [
       {
         "title": "Protege el original",
@@ -153,11 +158,12 @@
         "title": "Verifica el resultado",
         "text": "Vuelve a abrir el archivo. Comprueba el número de páginas y la última página."
       }
-    ]
+    ],
+    "aliases": "arreglar archivo dañado"
   },
   "it": {
     "title": "Salvare una copia riparata di un PDF danneggiato",
-    "description": "Questo PDF si apre anche se la tabella dei riferimenti è danneggiata. È possibile correggere alcuni errori strutturali, ma non recuperare contenuti mancanti.",
+    "description": "Se il PDF si apre qui ma un’altra app segnala un errore, prova a salvare una copia riparata. I contenuti mancanti non si possono recuperare in questo modo.",
     "steps": [
       {
         "title": "Proteggi l’originale",
@@ -179,11 +185,12 @@
         "title": "Controlla il risultato",
         "text": "Riapri il file salvato. Controlla il numero di pagine e l’ultima pagina."
       }
-    ]
+    ],
+    "aliases": "correggere file danneggiato"
   },
   "pt": {
     "title": "Guardar uma cópia reparada de um PDF danificado",
-    "description": "Este PDF ainda abre, apesar de a tabela de referências estar danificada. É possível corrigir alguns erros estruturais, mas não recuperar conteúdo em falta.",
+    "description": "Se o PDF abrir aqui mas outra aplicação indicar um erro, tente guardar uma cópia reparada. Este método não recupera o conteúdo perdido.",
     "steps": [
       {
         "title": "Proteger o original",
@@ -205,11 +212,12 @@
         "title": "Verificar o resultado",
         "text": "Reabra o ficheiro. Confira o número de páginas e a última página."
       }
-    ]
+    ],
+    "aliases": "corrigir ficheiro danificado"
   },
   "pt-BR": {
     "title": "Salvar uma cópia reparada de um PDF danificado",
-    "description": "Este PDF ainda abre, mas a tabela de referências está danificada. É possível corrigir alguns erros de estrutura, mas não recuperar conteúdo perdido.",
+    "description": "Se o PDF abrir aqui mas outro aplicativo indicar um erro, tente salvar uma cópia reparada. Esse método não recupera o conteúdo perdido.",
     "steps": [
       {
         "title": "Proteja o original",
@@ -231,6 +239,7 @@
         "title": "Confira o resultado",
         "text": "Abra o arquivo salvo. Confira a quantidade de páginas e a última página."
       }
-    ]
+    ],
+    "aliases": "corrigir arquivo corrompido"
   }
 }

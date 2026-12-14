@@ -10,6 +10,7 @@ export function useTutorials() {
             film: `/films/extract-pages/${locale.value}`,
             captions: `/films/extract-pages/${locale.value}.vtt`,
             sharedFilm: false,
+            desktopOnly: false,
             title: t('tutorials.extractPages.title'),
             aliases: t('tutorials.extractPages.aliases'),
             description: t('tutorials.extractPages.description'),
@@ -18,12 +19,13 @@ export function useTutorials() {
                 text: t(`tutorials.extractPages.${id}Text`),
             })),
         },
-        ...captionedTutorials.map(({ slug, group, translations }) => ({
+        ...captionedTutorials.map(({ slug, group, translations, desktopOnly = false }) => ({
             slug,
             group,
             film: `/films/${slug}/demo`,
             captions: `/films/${slug}/${locale.value}.vtt`,
             sharedFilm: true,
+            desktopOnly,
             ...translations[locale.value],
         })),
     ]);

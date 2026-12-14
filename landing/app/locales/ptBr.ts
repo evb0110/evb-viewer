@@ -40,6 +40,7 @@ export default {
         reading: 'Leitura e navegação',
         scans: 'Limpar digitalizações e reconhecer texto',
         share: 'Anotar e compartilhar',
+        files: 'Converter e reparar arquivos',
         extractPages: {
             aliases: 'dividir separar um pdf em arquivos salvar uma página',
             title: 'Selecionar e extrair páginas de um PDF',

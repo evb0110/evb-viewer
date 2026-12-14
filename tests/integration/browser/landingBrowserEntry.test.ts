@@ -414,6 +414,20 @@ it('finds a captioned tutorial by its translated steps and serves a direct link'
     }
 });
 
+it('points the desktop capture lesson to localized installers, not the browser app', async () => {
+    const context = await browser.newContext({ javaScriptEnabled: false });
+    try {
+        const page = await context.newPage();
+        await page.goto(origin + '/ru/tutorials/copy-region');
+        const main = page.getByRole('main');
+        expect(await main.locator('a[href="/ru#installers"]').isVisible()).toBe(true);
+        expect(await main.locator('a[href="/app"]').count()).toBe(0);
+        expect(await main.locator('video').getAttribute('src')).toBe('/films/copy-region/demo.mp4');
+    } finally {
+        await context.close();
+    }
+});
+
 it('keeps Russian tutorial links shareable and playback opt-in on phones', async () => {
     const context = await browser.newContext({ viewport: { width: 320, height: 800 }, hasTouch: true, isMobile: true });
     try {

@@ -23,7 +23,8 @@
         "title": "Use the image",
         "text": "Paste the PNG into another document."
       }
-    ]
+    ],
+    "aliases": "copy image snapshot screenshot selection"
   },
   "ru": {
     "title": "Как скопировать фрагмент PDF как изображение",
@@ -49,7 +50,8 @@
         "title": "Вставьте изображение",
         "text": "Вставьте изображение PNG в другой документ."
       }
-    ]
+    ],
+    "aliases": "как скопировать фрагмент часть страницы скриншот рисунок картинку"
   },
   "fr": {
     "title": "Copier une partie d’un PDF sous forme d’image",
@@ -75,7 +77,8 @@
         "title": "Utiliser l’image",
         "text": "Collez l’image PNG dans un autre document."
       }
-    ]
+    ],
+    "aliases": "copier une zone capture écran"
   },
   "es": {
     "title": "Copiar parte de un PDF como imagen",
@@ -101,7 +104,8 @@
         "title": "Usar la imagen",
         "text": "Pega la imagen PNG en otro documento."
       }
-    ]
+    ],
+    "aliases": "copiar recorte captura pantalla"
   },
   "it": {
     "title": "Copiare parte di un PDF come immagine",
@@ -127,7 +131,8 @@
         "title": "Usa l’immagine",
         "text": "Incolla l’immagine PNG in un altro documento."
       }
-    ]
+    ],
+    "aliases": "copiare area schermata"
   },
   "de": {
     "title": "Einen PDF-Ausschnitt als Bild kopieren",
@@ -153,7 +158,8 @@
         "title": "Bild verwenden",
         "text": "Fügen Sie das PNG in ein anderes Dokument ein."
       }
-    ]
+    ],
+    "aliases": "ausschnitt kopieren bildschirmfoto"
   },
   "nl": {
     "title": "Een deel van een PDF als afbeelding kopiëren",
@@ -179,7 +185,8 @@
         "title": "Gebruik de afbeelding",
         "text": "Plak de PNG in een ander document."
       }
-    ]
+    ],
+    "aliases": "uitsnede kopiëren schermafbeelding"
   },
   "pt": {
     "title": "Copiar parte de um PDF como imagem",
@@ -205,7 +212,8 @@
         "title": "Utilizar a imagem",
         "text": "Cole a imagem PNG noutro documento."
       }
-    ]
+    ],
+    "aliases": "copiar área captura ecrã"
   },
   "pt-BR": {
     "title": "Copiar parte de um PDF como imagem",
@@ -231,6 +239,7 @@
         "title": "Use a imagem",
         "text": "Cole a imagem PNG em outro documento."
       }
-    ]
+    ],
+    "aliases": "copiar área captura tela"
   }
 }

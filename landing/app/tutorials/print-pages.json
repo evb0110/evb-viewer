@@ -19,7 +19,8 @@
         "title": "Check the preview",
         "text": "Click Print… to continue. Check that both pages are on one sheet before printing."
       }
-    ]
+    ],
+    "aliases": "print part of a pdf selected pages two pages per sheet"
   },
   "ru": {
     "title": "Как напечатать две страницы PDF на одном листе",
@@ -41,7 +42,8 @@
         "title": "Проверьте результат",
         "text": "Нажмите «Печать…». Перед печатью убедитесь, что на одном листе видны обе страницы."
       }
-    ]
+    ],
+    "aliases": "как распечатать печать диапазон страниц две страницы на листе"
   },
   "fr": {
     "title": "Imprimer deux pages PDF sur une feuille",
@@ -63,7 +65,8 @@
         "title": "Vérifier l’aperçu",
         "text": "Cliquez sur Imprimer… Avant d’imprimer, vérifiez que les deux pages sont sur une feuille."
       }
-    ]
+    ],
+    "aliases": "imprimer deux pages par feuille"
   },
   "de": {
     "title": "Zwei PDF-Seiten auf ein Blatt drucken",
@@ -85,7 +88,8 @@
         "title": "Vorschau prüfen",
         "text": "Klicke auf Drucken… Prüfe vor dem Druck, ob beide Seiten auf einem Blatt stehen."
       }
-    ]
+    ],
+    "aliases": "zwei seiten auf ein blatt drucken"
   },
   "es": {
     "title": "Imprime dos páginas del PDF en una hoja",
@@ -107,7 +111,8 @@
         "title": "Revisa la vista previa",
         "text": "Haz clic en Imprimir… Antes de imprimir, comprueba que ambas páginas estén en una hoja."
       }
-    ]
+    ],
+    "aliases": "imprimir dos páginas por hoja"
   },
   "it": {
     "title": "Stampa due pagine PDF su un foglio",
@@ -129,7 +134,8 @@
         "title": "Controlla l’anteprima",
         "text": "Fai clic su Stampa… Prima di stampare, verifica che entrambe le pagine siano su un foglio."
       }
-    ]
+    ],
+    "aliases": "stampare due pagine per foglio"
   },
   "pt": {
     "title": "Imprimir duas páginas do PDF numa folha",
@@ -151,7 +157,8 @@
         "title": "Verificar a pré-visualização",
         "text": "Clique em Imprimir… Antes de imprimir, confirme que as duas páginas estão na mesma folha."
       }
-    ]
+    ],
+    "aliases": "imprimir duas páginas por folha"
   },
   "pt-BR": {
     "title": "Imprima duas páginas do PDF em uma folha",
@@ -173,7 +180,8 @@
         "title": "Confira a prévia",
         "text": "Clique em Imprimir… Antes de imprimir, confira se as duas páginas estão na mesma folha."
       }
-    ]
+    ],
+    "aliases": "imprimir duas páginas por folha"
   },
   "nl": {
     "title": "Twee PDF-pagina’s op één vel afdrukken",
@@ -195,6 +203,7 @@
         "title": "Voorbeeld bekijken",
         "text": "Klik op Afdrukken… Kijk vóór het afdrukken of beide pagina’s op één vel staan."
       }
-    ]
+    ],
+    "aliases": "twee pagina’s per vel afdrukken"
   }
 }

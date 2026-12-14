@@ -23,7 +23,8 @@
         "title": "Check the count",
         "text": "Reopen the PDF. The PNG is on page 3."
       }
-    ]
+    ],
+    "aliases": "convert photos pictures images into one pdf tiff tif png scan"
   },
   "ru": {
     "title": "Как собрать многостраничный TIFF и PNG в один PDF",
@@ -49,7 +50,8 @@
         "title": "Проверьте результат",
         "text": "Откройте PDF снова. PNG на третьей странице."
       }
-    ]
+    ],
+    "aliases": "как создать pdf из картинок фотографий фото изображений сканов тифф"
   },
   "fr": {
     "title": "Créer un PDF à partir d’un TIFF multipage et d’un PNG",
@@ -75,7 +77,8 @@
         "title": "Vérifier",
         "text": "Rouvrez le PDF. Le PNG est en page 3."
       }
-    ]
+    ],
+    "aliases": "convertir des photos images en pdf"
   },
   "de": {
     "title": "Mehrseitiges TIFF und PNG in einer PDF speichern",
@@ -101,7 +104,8 @@
         "title": "Seiten prüfen",
         "text": "PDF erneut öffnen. Das PNG ist auf Seite 3."
       }
-    ]
+    ],
+    "aliases": "bilder fotos in pdf umwandeln"
   },
   "nl": {
     "title": "Een TIFF met meerdere pagina’s en een PNG samen in één PDF",
@@ -127,7 +131,8 @@
         "title": "Controleren",
         "text": "Open de PDF opnieuw. De PNG staat op pagina 3."
       }
-    ]
+    ],
+    "aliases": "foto afbeeldingen omzetten naar pdf"
   },
   "es": {
     "title": "Crear un PDF con un TIFF de varias páginas y un PNG",
@@ -153,7 +158,8 @@
         "title": "Comprueba las páginas",
         "text": "Abre el PDF de nuevo. El PNG está en la página 3."
       }
-    ]
+    ],
+    "aliases": "convertir fotos imágenes a pdf"
   },
   "it": {
     "title": "Creare un PDF da un TIFF multipagina e un PNG",
@@ -179,7 +185,8 @@
         "title": "Controlla le pagine",
         "text": "Riapri il PDF. Il PNG è a pagina 3."
       }
-    ]
+    ],
+    "aliases": "convertire immagini foto in pdf"
   },
   "pt": {
     "title": "Criar um PDF com um TIFF de várias páginas e um PNG",
@@ -205,7 +212,8 @@
         "title": "Verificar",
         "text": "Reabra o PDF. O PNG está na página 3."
       }
-    ]
+    ],
+    "aliases": "converter fotos imagens em pdf"
   },
   "pt-BR": {
     "title": "Criar um PDF com um TIFF de várias páginas e um PNG",
@@ -231,6 +239,7 @@
         "title": "Confira",
         "text": "Abra o PDF de novo. O PNG está na página 3."
       }
-    ]
+    ],
+    "aliases": "converter fotos imagens em pdf"
   }
 }
