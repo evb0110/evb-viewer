@@ -99,6 +99,31 @@ class OtaTest {
         assertEquals("apk", store().state().lastGood)
     }
 
+    @Test fun explicitCheckOffersNativeUpgradeEvenAfterTheSameSignedOta() {
+        boot()
+        val channel = SignedChannel()
+        val manual = check(channel).run(automatic = false, skipped = null)
+        assertEquals("available", manual.phase)
+        assertTrue(manual.apk)
+        assertFalse(check(channel) { false }.run(true, null).apk)
+        assertTrue(check(channel, abi = 2).run(true, null).apk)
+        assertEquals(0, channel.requests)
+
+        val staged = check(channel).run(true, null)
+        assertEquals("downloaded", staged.phase)
+        assertFalse(staged.apk)
+        assertTrue(check(channel).run(false, null).apk)
+        assertEquals("A", store().state().pending)
+        boot()
+        assertEquals("idle", check(channel).run(false, null).phase)
+        store().persist(store().state().healthy(bundle.runtime))
+        assertEquals("no-update", check(channel).run(true, null).phase)
+        assertTrue(check(channel).run(false, null).apk)
+        assertEquals("no-update", check(channel, shell = bundle.apk.code).run(false, null).phase)
+        store().persist(store().state().copy(floor = bundle.apk.code + 10))
+        assertEquals("no-update", check(channel).run(false, null).phase)
+    }
+
     @Test fun automaticBudgetCountsOnlyUniqueMissingCompressedBytes() {
         boot()
         val channel = SignedChannel(vectorId = "generatedDash")

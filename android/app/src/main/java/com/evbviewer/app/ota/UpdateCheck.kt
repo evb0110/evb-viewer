@@ -5,7 +5,7 @@ internal interface UpdateChannel : Artifacts {
     fun manifest(version: String): Bundle
 }
 
-internal data class UpdateOffer(val phase: String, val bundle: Bundle? = null, val unsupported: String? = null)
+internal data class UpdateOffer(val phase: String, val bundle: Bundle? = null, val unsupported: String? = null, val apk: Boolean = false)
 
 internal fun Bundle.requiresApk(abi: Int, shellCode: Int) = runtime.abi != abi || minShell > shellCode
 
@@ -27,18 +27,25 @@ internal class UpdateCheck(
         val version = feed.latest()
         val ignored = automatic && version == skipped
         if (state.pending != null && state.candidate != null) {
-            if (!ignored && state.candidate == version) return UpdateOffer("downloaded", store.read(state.pending))
-            store.cancelStaged(state.candidate)
+            if (ignored || state.candidate != version) store.cancelStaged(state.candidate)
+            else if (automatic) return UpdateOffer("downloaded", store.read(state.pending))
         }
-        if (version == null || versionCode(version) <= maxOf(shellCode, state.floor) ||
-            version in state.quarantined || ignored) return UpdateOffer("no-update")
+        if (version == null || version in state.quarantined || ignored) return UpdateOffer("no-update")
+        // A healthy web OTA may already be at the requested release while
+        // the installed APK is older. Never roll either component back.
+        val code = versionCode(version)
+        if (code <= shellCode || code < state.floor || (automatic && code == state.floor)) {
+            return UpdateOffer("no-update")
+        }
 
         val bundle = feed.manifest(version)
         if (bundle.runtime.minWebView > webView || !state.writes.all { it in bundle.runtime.reads }) {
             return UpdateOffer("unsupported", unsupported = version)
         }
-        val available = UpdateOffer("available", bundle)
-        if (!automatic || bundle.requiresApk(abi, shellCode) || !canTransfer()) return available
+        // Explicit checks include the native shell. A startup check can
+        // still stage just the web delta without a package download.
+        val available = UpdateOffer("available", bundle, apk = !automatic || bundle.requiresApk(abi, shellCode))
+        if (available.apk || !canTransfer()) return available
         // Recheck the authoritative rollout after downloading, before publishing
         // a boot pointer. A stale mirror alone cannot authorize silent activation.
         val policy = BackgroundTransfer(maxDeltaBytes, canTransfer) { feed.latest(allowMirror = false) == version }

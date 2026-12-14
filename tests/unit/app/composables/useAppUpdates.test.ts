@@ -18,7 +18,7 @@ const browserLoggerErrorMock = vi.hoisted(() => vi.fn());
 
 let platformApi: IPlatformApi = createElectronPlatformApiFixture();
 
-vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
+vi.mock(import('@app/utils/platform'), async (original) => ({ ...(await original()), getPlatformAPI: () => platformApi }));
 
 vi.mock('@app/utils/browserLogger', () => ({
     BrowserLogger: {

@@ -2,6 +2,23 @@
 
 The Android app packages the same workspace and verified WASM artifacts as the browser app. It loads from `https://localhost` so updates keep the same browser storage. The app supports Android API 29 and later and requires Android System WebView 124 or later. It does not require Google Play Services.
 
+## Updating a direct-download installation
+
+In a signed release, open **Settings → Updates → Check for Updates** for the
+full app, even if the web workspace is already up to date. Choose **Download**,
+save your work, then **Install update**. If Android opens “Install unknown apps”,
+allow this source for EVB Viewer, return and tap **Install update** again.
+Review Android’s confirmation and choose **Update**. A cancelled prompt leaves
+the old app installed. Reopen EVB Viewer if Android does not return to it.
+
+The automatic check can still stage compatible signed web bundles. It does not
+install APKs. The native installer rechecks rollout eligibility and verifies the
+signed digest, package, strictly increasing version code and pinned current
+signer before handing the APK to Android. No Play services, privileged installer,
+or update ownership are required. Device or regional installation policies still
+apply. To bootstrap an older shell without the full-check option, install the
+latest official APK over the existing app; do not uninstall and erase its data.
+
 ## Build and test
 
 Use this repository's pinned Node/pnpm versions, JDK 21, Android SDK 36 and Build Tools 36.0.0. Set `JAVA_HOME` and `ANDROID_HOME`. From the repository root:

@@ -1,0 +1,122 @@
+// @vitest-environment happy-dom
+
+import { createApp, defineComponent, h, nextTick } from 'vue';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
+import SettingsUpdatesPanel from '@app/components/settings/SettingsUpdatesPanel.vue';
+import { provideAppUpdates } from '@app/composables/useAppUpdates';
+import { setBrowserPlatformApi } from '@app/utils/platform';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+
+it('checks beyond a staged web update and leaves the system install retry under user control', async () => {
+    vi.stubGlobal('__EVB_ANDROID_SHELL__', true);
+    const base: IAppUpdateStatus = { origin: 'manual', phase: 'downloaded', version: '2.0.0', percent: null, message: null };
+    let publish!: (value: IAppUpdateStatus) => void;
+    const check = vi.fn(async () => ({ started: true }));
+    const download = vi.fn(async () => ({ started: true }));
+    const install = vi.fn(async () => ({ started: true }));
+    const getState = vi.fn(async () => ({ ...base, origin: 'auto' as const }));
+    setBrowserPlatformApi(
+        createElectronPlatformApiFixture({
+            updates: {
+                getState,
+                check,
+                download,
+                install,
+                onStatus(callback: (value: IAppUpdateStatus) => void) {
+                    publish = callback;
+                    return () => {};
+                },
+            },
+        }),
+    );
+    const host = document.createElement('div');
+    let ui!: ReturnType<typeof provideAppUpdates>;
+    const app = createApp(
+        defineComponent({
+            setup() {
+                ui = provideAppUpdates();
+                return () =>
+                    ui.isUpdateSupported.value
+                        ? h(SettingsUpdatesPanel, {
+                              status: ui.status.value,
+                              isCheckInProgress: ui.isCheckInProgress.value,
+                              onCheck: ui.checkForUpdates,
+                              onDownload: ui.downloadUpdate,
+                              onInstall: ui.installUpdateNow,
+                          })
+                        : null;
+            },
+        }),
+    );
+    onTestFinished(() => {
+        app.unmount();
+        setBrowserPlatformApi(null);
+        vi.unstubAllGlobals();
+    });
+    app.component(
+        'UButton',
+        defineComponent({
+            props: { label: String },
+            setup: (props) => () => h('button', props.label),
+        }),
+    );
+    app.component(
+        'UProgress',
+        defineComponent({
+            props: { modelValue: Number },
+            setup: (props) => () => h('progress', { value: props.modelValue }),
+        }),
+    );
+    app.mount(host);
+    const button = (key: string) => {
+        const node = [...host.querySelectorAll('button')].find((el) => el.textContent === key);
+        expect(node, key).toBeDefined();
+        return node!;
+    };
+    const status = () => host.querySelector('[role="status"]')?.textContent;
+    const push = async (patch: Partial<IAppUpdateStatus>) => {
+        publish({ ...base, ...patch });
+        await nextTick();
+    };
+    await ui.ensureInitialized();
+    await nextTick();
+    button('settings.checkForUpdates').click();
+    await vi.waitFor(() => expect(check).toHaveBeenCalledOnce());
+    expect(install).not.toHaveBeenCalled();
+    await push({ phase: 'checking' });
+    expect(button('updates.checkingAction').disabled).toBe(true);
+    await push({ phase: 'available' });
+    button('updates.downloadAction').click();
+    expect(download).toHaveBeenCalledOnce();
+    await push({ phase: 'downloading', percent: 37 });
+    expect(host.querySelector('progress')?.value).toBe(37);
+    expect(host.querySelector('button')).toBeNull();
+    await push({ requestedHere: true });
+    expect(ui.dialogOpen.value).toBe(true);
+    expect(status()).toBe('updates.systemReadyDescription:{"version":"2.0.0"}');
+    button('updates.systemInstallAction').click();
+    expect(install).toHaveBeenCalledOnce();
+    await push({ reason: 'install-permission-denied', requestedHere: false });
+    expect(status()).toBe('updates.systemInstallPermission');
+    expect(ui.dialogOpen.value).toBe(false);
+    await push({ requestedHere: false });
+    expect(status()).toBe('updates.systemReadyDescription:{"version":"2.0.0"}');
+    expect(ui.dialogOpen.value).toBe(false);
+    expect(install).toHaveBeenCalledOnce();
+    button('updates.systemInstallAction').click();
+    await push({ phase: 'installing' });
+    expect(status()).toBe('updates.systemInstalling');
+    await push({ reason: 'install-failed', requestedHere: false });
+    expect(ui.dialogOpen.value).toBe(false);
+    expect(getState).toHaveBeenCalledOnce();
+    expect(install).toHaveBeenCalledTimes(2);
+    expect(status()).toBe('updates.systemInstallRetry');
+    button('updates.systemInstallAction').click();
+    expect(install).toHaveBeenCalledTimes(3);
+    await push({ phase: 'unsupported', reason: 'runtime-unsupported' });
+    expect(status()).toBe('updates.unsupportedDescription');
+    button('settings.checkForUpdates');
+    await push({ phase: 'unsupported', reason: 'signed-build-required' });
+    expect(host.querySelector('button')).toBeNull();
+});

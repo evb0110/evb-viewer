@@ -15,6 +15,12 @@ export async function loadBrowserPlatformApi() {
     return browserPlatformApi;
 }
 
+// Full app updates on this platform go through the system installer.
+// Older builds can also deliver a signed web bundle through the same API.
+export function usesSystemUpdateInstaller() {
+    return typeof __EVB_ANDROID_SHELL__ !== 'undefined' && __EVB_ANDROID_SHELL__;
+}
+
 // The installed Android shell shares the browser backend, but isn't a
 // distribution page for the desktop app. Hosted browsers keep the offer.
 export function canOfferDesktopInstall() {

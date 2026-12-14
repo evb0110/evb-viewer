@@ -180,6 +180,8 @@ allowed = False
 confirmed = False
 while time.monotonic() < deadline:
     if 'versionCode=106110 ' in shell('dumpsys','package','com.evbviewer.app'):
+        if not (allowed and confirmed):
+            raise RuntimeError('Upgrade completed without observing both Android consent steps')
         print('Installed 106110; Settings permission:', allowed, 'Update confirmation:', confirmed)
         break
     nodes = list(frame().iter('node'))

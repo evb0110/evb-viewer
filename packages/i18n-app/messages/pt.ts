@@ -2202,6 +2202,13 @@ export default {
         signedBuildRequired: 'As atualizações exigem uma versão da aplicação empacotada e assinada.',
         unsupportedTitle: 'Atualizações indisponíveis',
         unsupportedDescription: 'As atualizações não estão disponíveis para esta compilação.',
+        systemInstallAction: 'Instalar atualização',
+        systemReadyDescription:
+            'A versão {version} está pronta. Guarde o seu trabalho. Se a atualização abranger toda a aplicação, o Android pedirá a confirmação da instalação.',
+        systemInstallPermission:
+            'Nas definições do Android, permita que o EVB Viewer instale aplicações desta fonte. Volte aqui e toque novamente em «Instalar atualização».',
+        systemInstallRetry: 'A instalação não foi concluída. Toque em «Instalar atualização» para tentar novamente.',
+        systemInstalling: 'A instalar a atualização…',
         installAction: 'Instalar e reiniciar',
         downloadAction: 'Transferir',
         deferAction: 'Mais tarde',

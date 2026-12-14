@@ -21,7 +21,7 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     private val signed get() = !BuildConfig.DEBUG && BuildConfig.VERSION_CODE > 1 &&
         BuildConfig.TRUSTED_OTA_KEYS.isNotBlank() &&
         BuildConfig.SIGNING_CERT_SHA256.matches(digestPattern)
-    @Volatile private var candidate: Bundle? = null
+    @Volatile private var candidate: UpdateOffer? = null
     @Volatile private var manual = false
     @Volatile private var current = status("idle")
     private var initialized = false
@@ -34,6 +34,15 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
         prefs.registerOnSharedPreferenceChangeListener(reportChanged)
     }
 
+    override fun handleOnResume() {
+        super.handleOnResume()
+        // Returning from Settings must not trigger an install. Require a fresh
+        // tap (and a fresh workspace flush) before opening Android's prompt.
+        if (current.optString("reason") == DENIED && updater.canInstall()) {
+            publish(status("downloaded", requestedHere = false))
+        }
+    }
+
     override fun handleOnDestroy() {
         prefs.unregisterOnSharedPreferenceChangeListener(reportChanged)
         super.handleOnDestroy()
@@ -43,17 +52,24 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
         val result = prefs.getString("result", null) ?: return null
         val version = prefs.getString("resultVersion", BuildConfig.VERSION_NAME)
         prefs.edit().remove("result").remove("resultVersion").apply()
+        if (result == "install-failed" && candidate?.apk == true && current.optString("phase") == "installing") {
+            current = status("downloaded", result, requestedHere = false)
+            return current
+        }
         current = status("idle")
         return status(if (result == APPLIED) "idle" else "error", result, version)
     }
 
-    private fun status(phase: String, reason: String? = null, version: String? = candidate?.runtime?.version) =
+    private fun status(
+        phase: String, reason: String? = null, version: String? = candidate?.bundle?.runtime?.version,
+        requestedHere: Boolean = manual || reason == APPLIED || reason == "install-failed",
+    ) =
         JSObject().apply {
             put("phase", phase)
             put("origin", if (manual) "manual" else "auto")
-            put("requestedHere", manual || reason == APPLIED || reason == "install-failed")
+            put("requestedHere", requestedHere)
             put("percent", JSONObject.NULL)
-            put("version", version ?: JSONObject.NULL)
+            put("version", version ?: if (phase == "no-update") BuildConfig.VERSION_NAME else JSONObject.NULL)
             put("message", JSONObject.NULL)
             if (reason != null) put("reason", reason)
         }
@@ -124,7 +140,7 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
         val check = UpdateCheck(Ota.store(context), feed, BuildConfig.VERSION_CODE,
             BridgeAbi.VERSION, Ota.webView, ::canTransferInBackground)
         val offer = check.run(automatic = call == null, skipped = prefs.getString("skip", null))
-        candidate = offer.bundle
+        candidate = offer.takeIf { it.bundle != null }
         publish(if (offer.unsupported != null) status("unsupported", "runtime-unsupported", offer.unsupported)
             else status(offer.phase))
     }
@@ -132,31 +148,31 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     @PluginMethod
     fun checkUpdate(call: PluginCall) = checkLatest(call)
 
-    private fun Bundle.requiresApk() = requiresApk(BridgeAbi.VERSION, BuildConfig.VERSION_CODE)
-
     @PluginMethod
     fun downloadUpdate(call: PluginCall) = launch(call, "download-failed") {
-        val bundle = requireNotNull(candidate)
+        val offer = requireNotNull(candidate)
+        val bundle = requireNotNull(offer.bundle)
         require(feed.latest() == bundle.runtime.version)
         publish(status("downloading"))
-        if (bundle.requiresApk()) updater.download(bundle, feed, ::progress)
+        if (offer.apk) updater.download(bundle, feed, ::progress)
         else Ota.store(context).stage(bundle, feed, progress = ::progress)
         publish(status("downloaded"))
     }
 
     @PluginMethod
     fun installUpdate(call: PluginCall) = launch(call, "install-failed") {
-        val bundle = requireNotNull(candidate)
+        val offer = requireNotNull(candidate)
+        val bundle = requireNotNull(offer.bundle)
         require(current.getString("phase") == "downloaded")
-        if (feed.latest() != bundle.runtime.version) {
+        if (feed.latest(allowMirror = !offer.apk) != bundle.runtime.version) {
             Ota.store(context).cancelStaged(bundle.runtime.version)
             candidate = null
             publish(status("no-update"))
             return@launch
         }
-        if (bundle.requiresApk()) {
+        if (offer.apk) {
             if (!updater.permission()) {
-                publish(status("downloaded", DENIED))
+                publish(status("downloaded", DENIED, requestedHere = false))
                 return@launch
             }
             publish(status("installing"))
@@ -179,7 +195,7 @@ abstract class UpdaterPlugin : DocumentsPlugin() {
     @PluginMethod
     fun skipUpdateVersion(call: PluginCall) {
         val version = call.getString("version")
-        if (version == null || version != candidate?.runtime?.version) {
+        if (version == null || version != candidate?.bundle?.runtime?.version) {
             call.reject("Unknown version")
             return
         }

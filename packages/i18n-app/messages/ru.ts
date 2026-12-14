@@ -2244,6 +2244,13 @@ export default {
         signedBuildRequired: 'Для обновлений требуется подписанная сборка приложения.',
         unsupportedTitle: 'Обновления недоступны',
         unsupportedDescription: 'Обновления недоступны для этой сборки.',
+        systemInstallAction: 'Установить обновление',
+        systemReadyDescription:
+            'Версия {version} готова к установке. Сохраните изменения. При обновлении всего приложения Android попросит подтвердить установку.',
+        systemInstallPermission:
+            'В настройках Android разрешите EVB Viewer устанавливать приложения из этого источника. Вернитесь сюда и снова нажмите «Установить обновление».',
+        systemInstallRetry: 'Установка не завершена. Чтобы повторить попытку, нажмите «Установить обновление».',
+        systemInstalling: 'Установка обновления…',
         installAction: 'Установить и перезапустить',
         downloadAction: 'Скачать',
         deferAction: 'Позже',

@@ -1,4 +1,6 @@
 import type { ComputedRef, Ref } from 'vue';
+import { updateReadyDescription } from '@app/utils/platformUpdates';
+import { usesSystemUpdateInstaller } from '@app/utils/platform';
 import { whenever } from '@vueuse/core';
 import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
 import { useFailureToast } from '@app/composables/useFailureToast';
@@ -54,14 +56,22 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
             offerToastId = toast.add({
                 color: 'neutral',
                 title: t(ready ? 'updates.readyTitle' : 'updates.availableTitle'),
-                description: t(ready ? 'updates.readyDescription' : 'updates.offerDescription', {
-                    version: version ?? t('updates.unknownVersion'),
-                }),
+                description: ready
+                    ? updateReadyDescription(options.updatesStatus.value, t)
+                    : t('updates.offerDescription', {
+                          version: version ?? t('updates.unknownVersion'),
+                      }),
                 duration: ready ? READY_TOAST_DURATION_MS : Number.POSITIVE_INFINITY,
                 progress: false,
                 actions: [
                     {
-                        label: t(ready ? 'updates.installAction' : 'updates.downloadAction'),
+                        label: t(
+                            ready
+                                ? usesSystemUpdateInstaller()
+                                    ? 'updates.systemInstallAction'
+                                    : 'updates.installAction'
+                                : 'updates.downloadAction',
+                        ),
                         color: 'primary',
                         onClick: () => {
                             if (ready) {
@@ -132,7 +142,7 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
         const version = options.updatesDialogVersion.value ?? t('updates.unknownVersion');
 
         if (options.updatesDialog.value.kind === 'ready') {
-            return t('updates.readyDescription', { version });
+            return updateReadyDescription(options.updatesStatus.value, t);
         }
         if (options.updatesDialog.value.kind === 'available') {
             return t('updates.availableDescription', { version });

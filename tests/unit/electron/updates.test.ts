@@ -155,7 +155,10 @@ vi.mock('@electron/updates/checkMacCodeSignature', () => ({ checkMacCodeSignatur
 vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => mocks.logger }));
 
 let rendererPlatform: IPlatformApi = createElectronPlatformApiFixture();
-vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => rendererPlatform }));
+vi.mock('@app/utils/platform', () => ({
+    getPlatformAPI: () => rendererPlatform,
+    usesSystemUpdateInstaller: () => false,
+}));
 vi.mock('@app/utils/browserLogger', () => ({
     BrowserLogger: {
         error: vi.fn(),

@@ -1,5 +1,4 @@
 import type { IAppUpdateStatus, TAppUpdatePhase, TAppUpdateReason } from '@contracts/updatesPlatformFeature';
-import type { TTranslationKey } from '@i18n-app';
 import {
     computed,
     getCurrentInstance,
@@ -20,7 +19,8 @@ import type { IPresentedFailureCapture } from '@app/utils/failureReporter';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
 import { captureFailureForPresentation } from '@app/utils/failureReporter';
-import { getUpdatesCapability, isUpdatesCapabilitySupported } from '@app/utils/platformUpdates';
+import { usesSystemUpdateInstaller } from '@app/utils/platform';
+import { getUpdatesCapability, isUpdatesCapabilitySupported, updateFailureDescription } from '@app/utils/platformUpdates';
 
 type TUpdateFailureCapture = IPresentedFailureCapture & { technicalDetails?: string };
 
@@ -252,7 +252,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
             }
             if (!initialized || currentState.requestedHere === true) {
                 applyStatus(
-                    currentState.phase === 'downloaded'
+                    currentState.phase === 'downloaded' && !usesSystemUpdateInstaller()
                         ? {
                               ...currentState,
                               origin: 'auto',
@@ -269,7 +269,11 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
             }
             initialized = true;
             applyStatus(nextStatus, null, nextStatus.origin === 'manual' && nextStatus.requestedHere === true);
-            if ((nextStatus.reason === 'install-failed' || nextStatus.reason === 'update-applied') && nextStatus.requestedHere === false) {
+            // A declined system prompt leaves a retryable download, not a startup report.
+            if (
+                ((nextStatus.phase === 'error' && nextStatus.reason === 'install-failed') || nextStatus.reason === 'update-applied') &&
+                nextStatus.requestedHere === false
+            ) {
                 void hydrateStatus().catch((error) => BrowserLogger.warn('updates', 'Failed to claim startup update report', error));
             }
         });
@@ -503,22 +507,6 @@ function getFallbackUpdatesOwner(): IAppUpdatesOwner {
     return owner;
 }
 
-const updateReasonKeys = {
-    'check-failed': 'updates.checkFailed',
-    'check-timed-out': 'updates.checkTimedOut',
-    'network-unavailable': 'updates.networkUnavailable',
-    'feed-unavailable': 'updates.feedUnavailable',
-    'download-failed': 'updates.downloadFailed',
-    'install-failed': 'updates.installFailed',
-    'install-permission-denied': 'updates.installPermissionDenied',
-    'install-preparation-failed': 'updates.installPreparationFailed',
-    'store-updates': 'updates.storeUpdates',
-    'signed-build-required': 'updates.signedBuildRequired',
-    'runtime-unsupported': 'updates.unsupportedDescription',
-    'restart-held': 'updates.restartHeldDescription',
-    'update-applied': 'updates.appliedDescription',
-} as const satisfies Record<TAppUpdateReason, TTranslationKey>;
-
 function projectAppUpdates(owner: IAppUpdatesOwner) {
     const { t } = useTypedI18n();
     const presentedDialog = computed<IUpdateDialogState>(() => {
@@ -536,18 +524,7 @@ function projectAppUpdates(owner: IAppUpdatesOwner) {
             percent: current.percent,
             reason: current.reason,
             failure: owner.activeUpdateFailure.value,
-            message:
-                current.phase === 'error' || current.phase === 'unsupported'
-                    ? current.reason === 'feed-unavailable'
-                        ? t('updates.feedUnavailable', { version: current.version ?? t('updates.unknownVersion') })
-                        : t(
-                              current.reason
-                                  ? updateReasonKeys[current.reason]
-                                  : current.phase === 'unsupported'
-                                    ? 'updates.unsupportedDescription'
-                                    : 'updates.unknownError',
-                          )
-                    : current.message,
+            message: current.phase === 'error' || current.phase === 'unsupported' ? updateFailureDescription(current, t) : current.message,
         });
     });
 
