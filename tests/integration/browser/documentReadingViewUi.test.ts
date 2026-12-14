@@ -585,6 +585,56 @@ it.each(['context-lost-while-hidden', 'silent-eviction-on-resume'] as const)(
     },
 );
 
+it('keeps the PDF point between moving fingers through successive mobile pinches', async () => {
+    const page = await lifecycle.browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 830 } });
+    try {
+        const pdf = await PDFDocument.create();
+        for (let index = 0; index < 60; index += 1) {
+            pdf.addPage([612, 792]).drawText(String(index + 1), { x: 60, y: 400 });
+        }
+        await openPdfFromChooser(page, { name: 'pinch.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+        await settleActiveOpen(page);
+        const viewport = page.locator('[data-document-viewer-chassis-viewport]');
+        await viewport.evaluate((element) => {
+            element.scrollTop = Math.floor(element.scrollHeight * 0.4);
+        });
+        const sheet = viewport.locator('.page_container--rendered[data-page="25"]');
+        await sheet.waitFor();
+        const start = (await sheet.boundingBox())!;
+        const x = 195;
+        const y = Math.round(start.y + start.height / 2);
+        const cdp = await page.context().newCDPSession(page);
+        // A stationary midpoint masks drift: the viewer can reuse the last
+        // placement. Pan between packets while keeping the same PDF point.
+        let centerY = y;
+        let width = start.width;
+        for (const direction of [1, 1, -1]) {
+            for (let step = 0; step <= 24; step += 1) {
+                const radius = direction > 0 ? 50 + step * 2 : 98 - step * 2;
+                if (step > 0) {
+                    centerY += direction * 2;
+                }
+                await cdp.send('Input.dispatchTouchEvent', {
+                    type: step === 0 ? 'touchStart' : 'touchMove',
+                    touchPoints: [
+                        { x: x - radius, y: centerY, id: 1 },
+                        { x: x + radius, y: centerY, id: 2 },
+                    ],
+                });
+            }
+            await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            const rect = (await sheet.boundingBox())!;
+            expect(direction > 0 ? rect.width / width : width / rect.width).toBeGreaterThan(1.8);
+            expect(Math.abs(rect.y + rect.height * ((y - start.y) / start.height) - centerY)).toBeLessThan(2);
+            expect(Math.abs(rect.x + rect.width * ((x - start.x) / start.width) - x)).toBeLessThan(2);
+            expect(await page.evaluate(() => window.visualViewport?.scale)).toBe(1);
+            width = rect.width;
+        }
+    } finally {
+        await page.close();
+    }
+});
+
 it('keeps mixed-width pages horizontally centered and bounded through mobile touch pinch gestures', async () => {
     const context = await lifecycle.browser.newContext({
         hasTouch: true,
