@@ -150,12 +150,15 @@ export function publishManagedPdf(
                 imported: true,
                 drafts: 'clear',
                 source: async (file) => {
+                    // A failed manifest swap can leave this unreferenced private
+                    // revision file behind. Never retain a longer attempt's tail.
+                    await file.truncate(0);
                     let offset = 0;
                     for await (const chunk of sourceChunks(source)) {
                         await file.writeAt(offset, new Uint8Array(chunk));
                         offset += chunk.byteLength;
                     }
-                    if (offset !== source.length || !sameWitness(await file.witness(offset), witness)) {
+                    if (offset !== source.length || (await file.size()) !== offset || !sameWitness(await file.witness(offset), witness)) {
                         throw new Error('Managed PDF revision could not be verified');
                     }
                 },

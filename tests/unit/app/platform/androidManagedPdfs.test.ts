@@ -102,6 +102,23 @@ describe('Android managed PDF publication', () => {
         expect(await save(work)).toMatchObject({ ok: true });
         expect(await store.read(ref)).toEqual(bytes('%PDF-changed'));
     });
+    it('discards abandoned private revision bytes before a shorter retry', async () => {
+        const { ref } = await importManagedPdf('Book.pdf', stream());
+        const work = await store.cloneAsWorkingCopy(ref);
+        await edit(work, '%PDF-a-much-longer-first-attempt');
+        const write = durable.port.writeAtomic.bind(durable.port);
+        const fail = vi.spyOn(durable.port, 'writeAtomic').mockImplementation(async (path, data) => {
+            if (path.startsWith('documents/' + browserDocumentRefId(ref) + '/')) {
+                throw new DOMException('full', 'QuotaExceededError');
+            }
+            return write(path, data);
+        });
+        expect(await save(work)).toMatchObject({ ok: false });
+        fail.mockRestore();
+        await edit(work, '%PDF-short');
+        expect(await save(work)).toMatchObject({ ok: true });
+        expect(await store.read(ref)).toEqual(bytes('%PDF-short'));
+    });
     it('tracks a committed OCR append through Undo, Redo and crash recovery, not through filenames', async () => {
         const ref = await store.createStoredDocument('Scan.pdf', bytes('%PDF-plain'), { kind: 'source', mimeType: 'application/pdf' });
         const working = await store.cloneAsWorkingCopy(ref);
