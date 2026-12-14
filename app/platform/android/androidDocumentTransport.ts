@@ -64,6 +64,7 @@ export async function sendDocument(
     chunks: AsyncIterable<ArrayBuffer>,
     signal?: AbortSignal,
     beforeWrite?: () => Promise<void>,
+    receipt?: (file: Awaited<ReturnType<typeof evbShell.finishDocument>>['file']) => void,
 ) {
     const channel = window.EvbDocumentOutput;
     if (!channel) {
@@ -92,10 +93,11 @@ export async function sendDocument(
             throw new RangeError('Incomplete document');
         }
         signal?.throwIfAborted();
-        const { ok } = await evbShell.finishDocument({ id, abort: false });
+        const { ok, file } = await evbShell.finishDocument({ id, abort: false, ...(receipt ? { returnFile: true } : {}) });
         if (!ok) {
             throw new Error('The document copy could not be verified');
         }
+        receipt?.(file);
     } catch (error) {
         await evbShell.finishDocument({ id, abort: true }).catch(() => undefined);
         throw error;

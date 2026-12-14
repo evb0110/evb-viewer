@@ -1,3 +1,5 @@
+import { markSearchablePdf } from '@app/utils/managedDocuments';
+import { BrowserLogger } from '@app/utils/browserLogger';
 import {
     createDocument,
     type DocumentDirectory,
@@ -11,7 +13,12 @@ import {
 import { createRevisionTokenCodec, OpenDocument, type TOpenMutationResult } from '@document-store/openDocument';
 import type { IStoreFile } from '@document-store/storePort';
 import { BROWSER_DOCUMENT_CHUNK_SIZE, BROWSER_MAX_FULL_READ_BYTES } from '@app/platform/browser/browserDocumentConstants';
-import { browserDocumentRefId, createBrowserDocumentRef, getBrowserDocumentFileName } from '@app/platform/browser/browserDocumentRefs';
+import {
+    browserDocumentRefId,
+    createBrowserDocumentRef,
+    getBrowserDocumentFileName,
+    managedPdfSource,
+} from '@app/platform/browser/browserDocumentRefs';
 import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
 import { canceledWrite, pushRevisionStream, streamWriter } from '@app/platform/browser/browserRevisionStream';
 import { BROWSER_DOCUMENT_FULL_READ_TOO_LARGE, BrowserDocumentReadError } from '@app/platform/browser/browserDocumentReadError';
@@ -174,7 +181,11 @@ export class BrowserDocumentStore {
             durable: opened.durable
                 ? ({
                       port: opened.port,
-                      publication: this.publication ?? getExternalDocuments()?.publication ?? browserPublication,
+                      publication:
+                          this.publication ??
+                          getExternalDocuments()?.publicationForStore?.(opened.port) ??
+                          getExternalDocuments()?.publication ??
+                          browserPublication,
                   } satisfies IDocumentStore)
                 : null,
         };
@@ -475,7 +486,13 @@ export class BrowserDocumentStore {
                 const release = await this.lock(id, 0);
                 const store = source.store;
                 try {
-                    const forked = this.docEntry(workingRef, await forkDocument(store, source.doc.id, id), store, release, meta);
+                    const forked = this.docEntry(
+                        workingRef,
+                        await forkDocument(store, source.doc.id, id, managedPdfSource(source.ref) ?? undefined),
+                        store,
+                        release,
+                        meta,
+                    );
                     forked.memoryOnly = source.memoryOnly;
                     entry = await this.hold(forked);
                 } catch (error) {
@@ -841,12 +858,14 @@ export class BrowserDocumentStore {
         return outcome.status === 'staged' ? outcome.lease : null;
     }
 
-    public async commitAppend(ref: string, token: TExpectedToken, lease: string) {
+    public async commitAppend(ref: string, token: TExpectedToken, lease: string, options: { ocrApplied?: boolean } = {}) {
         const entry = await this.requireEntry(ref);
         return this.settleOutcome(
             entry,
             token,
-            await this.withReopen(this.requireSession(entry).commitAppend(token, lease, { requireToken: entry.kind === 'working' })),
+            await this.withReopen(
+                this.requireSession(entry).commitAppend(token, lease, { requireToken: entry.kind === 'working', ...options }),
+            ),
             'write',
         );
     }
@@ -869,7 +888,28 @@ export class BrowserDocumentStore {
         }
     }
 
+    public async deleteManagedPdf(ref: TDocumentRef) {
+        if (!managedPdfSource(ref)) {
+            throw new Error('Not a managed PDF');
+        }
+        if (
+            this.openEntries().some((other) => !other.closed && (other.sourceRef === ref || other.doc?.state().destination === ref)) ||
+            [...this.opening].some((refs) => refs.includes(ref))
+        ) {
+            throw new DOMException('Close the document before deleting it', 'InvalidStateError');
+        }
+        await this.closeEntry(await this.requireEntry(ref), true);
+        await this.removeRecentFile(ref).catch((error: unknown) =>
+            BrowserLogger.warn('documents', 'Could not clear the deleted library entry from Recent Files', { error }),
+        );
+    }
+
     public async remove(ref: string) {
+        // Recent eviction, tab close and abandoned opens never delete a library item.
+        if (managedPdfSource(ref)) {
+            await this.release(ref);
+            return;
+        }
         await this.closeEntry(this.entries.get(ref), true);
         for (const listener of this.removalListeners) {
             listener(ref);
@@ -928,7 +968,7 @@ export class BrowserDocumentStore {
                 entry.ref,
                 entry.saveName || entry.fileName,
                 await this.sizeOf(entry).catch(() => entry.fileSize),
-                { deduplicateByNameAndSize: !entry.saveHandle },
+                { deduplicateByNameAndSize: !entry.saveHandle && !managedPdfSource(entry.ref) },
             );
         }
     }
@@ -999,6 +1039,7 @@ export class BrowserDocumentStore {
     }
 
     private attach(entry: IBrowserDocumentEntry) {
+        markSearchablePdf(entry.ref, entry.doc?.state().current?.ocrApplied === true);
         this.entries.set(entry.ref, entry);
         return entry;
     }
@@ -1178,6 +1219,7 @@ export class BrowserDocumentStore {
             this.entries.delete(entry.ref);
         }
         entry.closed = true;
+        markSearchablePdf(entry.ref, false);
         try {
             await entry.endStream?.(canceledWrite());
             await entry.doc?.close();
@@ -1309,6 +1351,7 @@ export class BrowserDocumentStore {
     }
 
     private commitEntry(entry: IBrowserDocumentEntry, size: number, prev?: TDocumentRevisionToken, reason?: TDocumentRevisionChangeReason) {
+        markSearchablePdf(entry.ref, entry.doc?.state().current?.ocrApplied === true);
         entry.file = null;
         entry.fileSize = size;
         entry.updatedAt = Date.now();

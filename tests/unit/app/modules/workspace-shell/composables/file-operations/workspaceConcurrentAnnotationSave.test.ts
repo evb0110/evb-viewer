@@ -288,6 +288,49 @@ function parsedAdditive(kind: 'highlight' | 'shape' | 'text-box' | 'stamp'): TPd
 
 describe('scoped annotation save readback through transaction and workspace service', () => {
     afterEach(() => vi.restoreAllMocks());
+    it('acknowledges a materialized text box without marking the cancelled export saved', async () => {
+        const app = new AnnotationApplication('cancelled-export');
+        const mapped = mapPdfAnnotationParseEntity(parsedAdditive('text-box'));
+        if (mapped.kind !== 'text-box') {
+            throw new Error('Expected a text box');
+        }
+        app.store.createTextBox({ ...mapped, identity: { id: mapped.identity.id }, persistedRevision: -1 });
+        const revision = ref(requireDocumentRevisionToken('rev-1'));
+        const { deps } = createDeps({
+            documentRevisionToken: revision,
+            annotationDirty: ref(true),
+            hasAnnotationChanges: () => true,
+            trySavePdfNativeMutations: vi.fn(async () => {
+                revision.value = requireDocumentRevisionToken('rev-2');
+                return {
+                    success: false,
+                    abortReason: 'cancelled' as const,
+                    outPath: null,
+                    saveMode: 'incremental' as const,
+                    didSaveAs: false,
+                    materializedIdentityBindings: [{ annotationId: 'fresh', pdfRef: '50 0 R' }],
+                };
+            }),
+        });
+        deps.pdfDocument.value = cast({
+            ...deps.pdfDocument.value,
+            getPage: async () => ({ view: [0, 0, 200, 100], rotate: 0 }),
+        });
+        const transaction = usePdfViewerSaveTransaction({
+            getPdfDocument: () => deps.pdfDocument.value,
+            annotationApplication: shallowRef(app),
+            documentRevisionToken: computed(() => revision.value),
+        });
+        deps.runSaveTransaction = (request) => transaction.runSaveTransaction(request);
+        const service = useWorkspaceSaveServiceForTest(deps);
+        await expect(service.handleSave()).resolves.toBe(false);
+        expect(deps.trySavePdfNativeMutations).toHaveBeenCalledOnce();
+        expect(service.hasSaveFailure.value).toBe(false);
+        expect(deps.markAnnotationSaved).not.toHaveBeenCalled();
+        const box = app.store.get(mapped.identity.id);
+        expect(box?.identity.pdfRef).toBe('50 0 R');
+        expect(box?.persistedRevision).not.toBe(-1);
+    });
     const kinds: ReadonlyArray<'highlight' | 'shape' | 'text-box' | 'stamp'> = ['highlight', 'shape'];
     for (const existing of [false]) {
         for (const kind of kinds) {

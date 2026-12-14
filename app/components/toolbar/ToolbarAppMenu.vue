@@ -96,6 +96,7 @@
 
 <script setup lang="ts">
 import { useEventListener } from '@vueuse/core';
+import { useManagedLibrary } from '@app/composables/useManagedLibrary';
 import { useShortcutLabels } from '@app/constants/shortcuts';
 import PrintCurrentPageIcon from '@app/components/icons/PrintCurrentPageIcon.vue';
 import { isReaderPrintCommandDisabled } from '@app/utils/isReaderPrintCommandDisabled';
@@ -113,6 +114,7 @@ const { t } = useTypedI18n();
 const { isBrowserRuntime } = useRuntimeEnvironment();
 const appVersion = resolveRendererAppVersion();
 const { recentFiles } = useRecentFiles();
+const openLibrary = useManagedLibrary();
 
 type TToolbarAppMenuItem = IToolbarAppMenuStructuralItem | IBrowserMenuCommandItem | IToolbarAppMenuSubmenuItem;
 
@@ -133,6 +135,7 @@ interface IProps {
     hasPdf: boolean;
     canPrint?: boolean;
     canSave: boolean;
+    saveLabel?: string | undefined;
     canSaveAs?: boolean;
     canRepairSave: boolean;
     canOptimizePdf: boolean;
@@ -155,6 +158,7 @@ const {
     canOptimizePdf,
     canRepairSave,
     canSave,
+    saveLabel,
     canSaveAs = true,
     canPrint = true,
     canUndo,
@@ -519,6 +523,22 @@ function toCompactMenuGroup(items: TToolbarAppMenuItem[], trail: readonly string
     });
 }
 
+function libraryItems(): IBrowserMenuCommandItem[] {
+    if (!openLibrary) {
+        return [];
+    }
+    return [
+        {
+            label: t('localPdf.library'),
+            icon: 'i-ph-folder',
+            onSelect: () => {
+                close();
+                openLibrary();
+            },
+        },
+    ];
+}
+
 const compactTabCount = computed(() => compactTabGroups.reduce((count, group) => count + group.rows.length, 0));
 const compactRootGroups = computed<TToolbarAppMenuItem[][]>(() => [
     [{ type: 'label', label: t('mobile.documents') }],
@@ -545,6 +565,7 @@ const compactRootGroups = computed<TToolbarAppMenuItem[][]>(() => [
             },
         },
         createMenuEventItem('onMenuOpenPdf', t('menu.openFile'), getReaderCommandMenuIcon('open-file')),
+        ...libraryItems(),
     ],
     [
         { type: 'label', label: t('mobile.workspace') },
@@ -637,11 +658,12 @@ function buildFileItems(): TToolbarAppMenuItem[] {
             type: 'label',
             label: t('menu.file'),
         },
+        ...libraryItems(),
         createMenuEventItem('onMenuOpenPdf', t('menu.openFile'), getReaderCommandMenuIcon('open-file'), {
             shortcut: shortcutLabels.value.openFile,
         }),
         createSubmenu(t('menu.openRecent'), 'i-ph-clock', buildOpenRecentItems()),
-        createMenuEventItem('onMenuSave', t('menu.save'), getReaderCommandMenuIcon('save'), {
+        createMenuEventItem('onMenuSave', saveLabel ?? t('menu.save'), getReaderCommandMenuIcon('save'), {
             disabled: writeBlocked || !canSave || isDjvuMode,
             shortcut: shortcutLabels.value.save,
         }),

@@ -141,7 +141,7 @@ export type TDraftsAfter = 'keep' | 'clear' | { replace: unknown };
 export type TReplacement =
     | { kind: 'rewrite'; source: TExternalSource | TRevisionWriter; imported?: boolean; openOnly?: boolean }
     | { kind: 'move'; file: string }
-    | { kind: 'extend' };
+    | { kind: 'extend'; ocrApplied?: boolean };
 export type TTextIdentityChange = 'inherit' | 'refresh';
 export type TMutation = ({ kind: 'append'; bytes: Uint8Array } | TReplacement) & {
     drafts: TDraftsAfter;
@@ -318,7 +318,7 @@ export class DocumentDirectory {
      * A new, independent directory holding a clone of the source's current bytes with the same revision ids,
      * destination, baseline and drafts, and no history. The caller holds the source and new target locks.
      */
-    static async fork(store: IDocumentStore, sourceId: string, id: string = crypto.randomUUID()) {
+    static async fork(store: IDocumentStore, sourceId: string, id: string = crypto.randomUUID(), importedDestination?: string) {
         if (![sourceId, id].every((value) => STORE_ID_PATTERN.test(value))) {
             throw new Error(`Invalid document directory id: ${sourceId} or ${id}`);
         }
@@ -328,6 +328,12 @@ export class DocumentDirectory {
         const { port } = store;
         const from = (name: string) => `${DOCUMENTS_DIR}/${sourceId}/${name}`;
         const manifest = decodeManifest(await port.read(from(MANIFEST_NAME)));
+        if (
+            importedDestination &&
+            (manifest.destination || !manifest.baseline || !sameWitness(manifest.baseline, manifest.current?.witness))
+        ) {
+            throw new Error('Only a clean imported revision can become a publication target');
+        }
         const { current, drafts } = manifest;
         const doc = new DocumentDirectory(id, store, { ...manifest, current: undefined, history: [], drafts: undefined }, null, undefined);
         const target = `${DOCUMENTS_DIR}/${id}`;
@@ -365,7 +371,13 @@ export class DocumentDirectory {
             await port.remove(target).catch(() => undefined);
             throw error;
         }
-        await doc.commitFirst({ ...manifest, history: [] }, file, value);
+        // A managed import is itself a publication target. Bind its existing
+        // baseline now: even the very first Save must reject a stale fork.
+        await doc.commitFirst(
+            { ...manifest, history: [], ...(importedDestination ? { destination: importedDestination } : {}) },
+            file,
+            value,
+        );
         return doc;
     }
 
@@ -738,7 +750,13 @@ export class DocumentDirectory {
             }
             await this.currentFile().flush();
             const length = mutation.kind === 'append' ? extended.length + mutation.bytes.byteLength : await this.currentFile().size();
-            revision = { id, file: extended.file, length, textIdentity };
+            revision = {
+                id,
+                file: extended.file,
+                length,
+                textIdentity,
+                ...((mutation.kind === 'extend' && mutation.ocrApplied) || extended.ocrApplied ? { ocrApplied: true as const } : {}),
+            };
         } else if (mutation.kind === 'extend') {
             throw new Error(`Document ${this.id} cannot extend a file another revision extends`);
         } else {
@@ -1354,4 +1372,5 @@ export class DocumentDirectory {
 
 export const createDocument = (store: IDocumentStore, init: TDocumentInit) => DocumentDirectory.create(store, init);
 export const openDocument = (store: IDocumentStore, id: string) => DocumentDirectory.open(store, id);
-export const forkDocument = (store: IDocumentStore, id: string, newId?: string) => DocumentDirectory.fork(store, id, newId);
+export const forkDocument = (store: IDocumentStore, id: string, newId?: string, importedDestination?: string) =>
+    DocumentDirectory.fork(store, id, newId, importedDestination);

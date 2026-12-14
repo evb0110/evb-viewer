@@ -2,6 +2,26 @@
 
 The Android app packages the same workspace and verified WASM artifacts as the browser app. It loads from `https://localhost` so updates keep the same browser storage. The app supports Android API 29 and later and requires Android System WebView 124 or later. It does not require Google Play Services.
 
+## Saving a PDF
+
+- Opening a shared PDF creates a working snapshot, **not** permission to replace
+  that file. **Save a copy** (after OCR, **Save searchable copy**) opens the
+  system picker with a distinct name. After verification, **Open copy** reads
+  the provider's new file through a short-lived grant and checks its contents.
+  Cancelling or failing the write does not discard the draft.
+- To keep editing the same document, choose **EVB documents → Import PDF into
+  EVB**. **Save in EVB** publishes a new private revision under the same library
+  entry. This is separate from the original. Clearing Recent Files does not
+  delete it. Use the library menu to export or share the last saved revision.
+  These are local working copies, not backups. WebView may reclaim storage
+  under pressure even after a persistence request. Export important edits;
+  uninstalling or clearing app data also removes the copies.
+- Bridge ABI 2 adds an optional verified copy receipt. Storage writer 2 reads
+  both schemas and protects managed source IDs independently of Recent Files.
+  A version-1 shell needs the APK upgrade, not a web-only update. Existing drafts
+  stay readable without bulk migration. A writer-1 bundle must not be activated
+  after writer 2 has used the library.
+
 ## Updating a direct-download installation
 
 In a signed release, open **Settings → Updates → Check for Updates** for the

@@ -124,6 +124,34 @@ class OtaTest {
         assertEquals("no-update", check(channel).run(false, null).phase)
     }
 
+    @Test fun receiptBridgeUpgradeRequiresTheApkAndPreventsSchemaOneRollback() {
+        assertNull(boot())
+        val downloads = SignedChannel()
+        // Model the new native contract at the verified-manifest boundary.
+        val next = bundle.runtime.copy(abi = 2, writes = 2, reads = setOf(1, 2))
+        val channel = object : UpdateChannel by downloads {
+            override fun manifest(version: String) = downloads.manifest(version).copy(runtime = next)
+        }
+        for (automatic in listOf(true, false)) {
+            val offer = check(channel).run(automatic, skipped = null)
+            assertEquals("available", offer.phase)
+            assertTrue(offer.apk)
+        }
+        assertEquals(0, downloads.requests)
+        assertNull(store().state().pending)
+        assertNull(boot())
+        assertEquals(setOf(1), store().state().writes)
+
+        // Installing the APK can read v1, but even a crash before markHealthy
+        // must not let an older workspace interpret data written by v2.
+        assertEquals(null to next, store().select(next, next.code, next.abi, next.minWebView))
+        assertEquals(setOf(1, 2), store().state().writes)
+        assertThrows(IllegalArgumentException::class.java) { boot() }
+        store().persist(store().state().healthy(next))
+        assertEquals(setOf(2), store().state().writes)
+        assertThrows(IllegalArgumentException::class.java) { boot() }
+    }
+
     @Test fun automaticBudgetCountsOnlyUniqueMissingCompressedBytes() {
         boot()
         val channel = SignedChannel(vectorId = "generatedDash")

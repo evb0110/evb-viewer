@@ -1,4 +1,17 @@
-import { contentOf } from '@document-store/contentWitness';
+import { isAbortError } from '@contracts/isAbortError';
+import { managedPdfSource } from '@app/platform/browser/browserDocumentRefs';
+import { blobContentWitness } from '@app/platform/browser/browserStorePort';
+import { installManagedDocuments, reportSavedPdf } from '@app/utils/managedDocuments';
+import {
+    importManagedPdf,
+    listManagedPdfs,
+    managedWitness,
+    readCommittedWitness,
+    publishManagedPdf,
+    readManagedPdf,
+    removeManagedPdf,
+} from './androidManagedPdfs';
+import { contentOf, sameWitness } from '@document-store/contentWitness';
 import type { IPublicationPort } from '@document-store/documentDirectory';
 import type { TDocumentRef } from '@contracts/documentRef';
 import { evbShell } from '@app/platform/android/bridge';
@@ -11,22 +24,40 @@ import { getErrorMessage } from '@app/utils/error';
 
 type TSource = Awaited<ReturnType<typeof evbShell.pickDocuments>>['files'][number];
 
-// D1: a read grant is not proof of safe atomic replacement. Every publication
+// D1: a read grant is not proof of safe atomic replacement. Every shared publication
 // gets a new destination; an interrupted write never establishes a baseline.
 export const androidSafPublication: IPublicationPort = {
-    async witness() {
-        return null;
+    async witness(destination) {
+        const managed = managedPdfSource(destination);
+        return managed ? managedWitness(managed) : null;
     },
-    async source() {
+    async source(destination) {
+        const managed = managedPdfSource(destination);
+        if (managed) {
+            return browserDocumentStore.readableBlob(managed);
+        }
         throw new Error('Android imports are OPFS snapshots, not writable handles');
     },
-    async publish(destination, source, _expected, stage) {
+    async publish(destination, source, expected, stage) {
+        const managed = managedPdfSource(destination);
+        if (managed) {
+            return publishManagedPdf(managed, source, expected, stage);
+        }
         const name = destinationFileName(destination);
         if (!name) {
             throw new Error('Choose Save a copy to export this document');
         }
         const witness = contentOf(source.witness) ?? (await source.file.witness(source.length));
-        await sendDocument('save', name, 'application/pdf', source.length, sourceChunks(source), undefined, () => stage(witness));
+        await sendDocument(
+            'save',
+            name,
+            'application/pdf',
+            source.length,
+            sourceChunks(source),
+            undefined,
+            () => stage(witness),
+            (file) => offerCopy(file, witness),
+        );
         return { status: 'published', witness };
     },
 };
@@ -69,7 +100,54 @@ async function importSources(files: TSource[], route: 'intent' | 'saf') {
     }
 }
 
+let openSources: ((refs: TDocumentRef[]) => void) | undefined;
+
+function openPdf(ref: TDocumentRef) {
+    if (!openSources) {
+        throw new Error('The workspace is unavailable');
+    }
+    openSources([ref]);
+}
+
+function offerCopy(file: TSource | undefined, witness: string) {
+    if (!file) {
+        reportSavedPdf({});
+        return;
+    }
+    reportSavedPdf({
+        name: file.name,
+        async open() {
+            const name = /\.pdf$/iu.test(file.name) ? file.name : file.name + '.pdf';
+            const [ref] = await importSources([{ ...file, name, mime: 'application/pdf' }], 'saf');
+            if (!ref) {
+                throw new Error('Missing exported PDF');
+            }
+            try {
+                const snapshot = await browserDocumentStore.requireEntry(ref);
+                if (!sameWitness(snapshot.doc?.state().current?.witness, witness)) {
+                    throw new Error('The exported file has changed');
+                }
+                openPdf(ref);
+            } catch (error) {
+                await browserDocumentStore.remove(ref);
+                throw error;
+            }
+        },
+    });
+}
+
+async function exportPdf(name: string, blob: Blob, signal?: AbortSignal) {
+    const witness = await blobContentWitness(blob);
+    let actualName: string | undefined;
+    await sendDocument('save', name, 'application/pdf', blob.size, blobChunks(blob), signal, undefined, (file) => {
+        actualName = file?.name;
+        offerCopy(file, witness);
+    });
+    return actualName;
+}
+
 function subscribe(receive: (refs: TDocumentRef[]) => void) {
+    openSources = receive;
     let active = true;
     let draining = false;
     let pending = false;
@@ -104,6 +182,9 @@ function subscribe(receive: (refs: TDocumentRef[]) => void) {
     window.addEventListener('evb-document-intent', wake);
     wake();
     return () => {
+        if (openSources === receive) {
+            openSources = undefined;
+        }
         active = false;
         window.removeEventListener('evb-document-intent', wake);
     };
@@ -114,8 +195,51 @@ export function installAndroidDocuments() {
         return;
     }
     void navigator.storage?.persist?.().catch(() => false);
+    installManagedDocuments({
+        manages: (ref) => Boolean(managedPdfSource(ref)),
+        list: listManagedPdfs,
+        remove: removeManagedPdf,
+        async importPdf() {
+            const { files } = await evbShell.pickDocuments({ accept: 'application/pdf', multiple: false });
+            const file = files[0];
+            if (!file) {
+                return null;
+            }
+            if (!/\.pdf$/iu.test(file.name)) {
+                throw new Error('Select a PDF');
+            }
+            return importManagedPdf(file.name, await fetchSource(file, 'saf'));
+        },
+        async open(ref) {
+            if (!managedPdfSource(ref) || !(await browserDocumentStore.exists(ref))) {
+                throw new Error('Unknown managed PDF');
+            }
+            openPdf(ref);
+        },
+        async exportPdf(ref) {
+            try {
+                await readManagedPdf(ref, (blob) => exportPdf(getBrowserDocumentFileName(ref), blob));
+            } catch (error) {
+                if (!isAbortError(error)) {
+                    throw error;
+                }
+            }
+        },
+        sharePdf(ref) {
+            return readManagedPdf(ref, (blob) =>
+                sendDocument('share', getBrowserDocumentFileName(ref), 'application/pdf', blob.size, blobChunks(blob)),
+            );
+        },
+    });
     installExternalDocuments({
+        exportPdf,
         publication: androidSafPublication,
+        // During fault recovery a new worker rebinds open documents before
+        // the repository becomes available. Never wait on the old repository.
+        publicationForStore: (port) => ({
+            ...androidSafPublication,
+            settle: ({ destination }) => readCommittedWitness(port, destination),
+        }),
         requireDurableStorage: true,
         subscribe,
         async pickSources(accept) {

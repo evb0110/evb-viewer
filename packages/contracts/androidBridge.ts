@@ -1,7 +1,7 @@
 import { appUpdateStatusSchema } from '@contracts/updatesPlatformFeature';
 import * as v from 'valibot';
 
-export const ANDROID_BRIDGE_ABI_VERSION = 1;
+export const ANDROID_BRIDGE_ABI_VERSION = 2;
 export const ANDROID_MIN_WEBVIEW_MAJOR = 124;
 
 const empty = v.strictObject({});
@@ -10,8 +10,13 @@ const id = v.pipe(v.string(), v.nonEmpty(), v.maxLength(256));
 const size = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const name = v.pipe(v.string(), v.nonEmpty(), v.maxLength(4096));
 const mime = v.pipe(v.string(), v.maxLength(256));
-const documents = v.strictObject({
-    files: v.array(v.strictObject({ id, name, mime, size, persisted: v.boolean(), modified: size })),
+const documentFields = { id, name, mime, size, persisted: v.boolean(), modified: size };
+const documents = v.strictObject({ files: v.array(v.strictObject(documentFields)) });
+const savedFile = v.strictObject({
+    ...documentFields,
+    id: v.pipe(v.string(), v.uuid()),
+    name: v.pipe(name, v.regex(/^[^/\\]+$/)),
+    persisted: v.literal(false),
 });
 
 // The native plugin resolves all successful methods with JSON objects, even
@@ -31,7 +36,10 @@ export const ANDROID_BRIDGE_METHODS = {
         input: v.strictObject({ name, mime, purpose: v.picklist(['save', 'print', 'share']), size }),
         output: v.strictObject({ id: v.pipe(v.string(), v.maxLength(256)) }),
     },
-    finishDocument: { input: v.strictObject({ id, abort: v.boolean() }), output: v.strictObject({ ok: v.boolean() }) },
+    finishDocument: {
+        input: v.strictObject({ id, abort: v.boolean(), returnFile: v.optional(v.boolean()) }),
+        output: v.strictObject({ ok: v.boolean(), file: v.optional(savedFile) }),
+    },
     getUpdateState: { input: empty, output: appUpdateStatusSchema },
     checkUpdate: { input: empty, output: started },
     downloadUpdate: { input: empty, output: started },

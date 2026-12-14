@@ -1,3 +1,4 @@
+import { localPdfSaveKey } from '@app/utils/managedDocuments';
 import type { Ref } from 'vue';
 import { cloneDeep } from 'es-toolkit/object';
 import type { TPageSelection } from '@pdf-core/pdfPageSelection';
@@ -116,6 +117,7 @@ export function createWorkspaceExpose(
             documentTitle: owners.statusBar.statusFileName.value,
             fileSizeLabel: owners.statusBar.statusFileSizeLabel.value,
             saveDotState: owners.statusBar.statusSaveDotState.value,
+            localPdfSaveKey: localPdfSaveKey(file.originalPath.value, file.workingCopyPath.value),
             saveDotAriaLabel: owners.statusBar.statusSaveDotAriaLabel.value,
             annotationTool: viewContext.annotationTool.value,
             compactSearchOpen: viewContext.isCompactSearchOpen.value,

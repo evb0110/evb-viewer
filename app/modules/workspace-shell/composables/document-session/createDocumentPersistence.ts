@@ -314,6 +314,9 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
         return persistWorkingCopyToOriginal(opts, async (workingPath, markClean, revisionOptions) => {
             const result = await getDocumentFilesCapability().saveFileStructured(workingPath, revisionOptions);
             if (!result.ok) {
+                if (result.reason === 'user-canceled' && result.externalWriteCommitted === false) {
+                    return createPersistResult(false, requestedSaveMode, false, null, 'cancelled');
+                }
                 return createFailedPersistResult(requestedSaveMode, false, {
                     channel: 'file:saveStructured',
                     operation: 'saveFileStructured',
@@ -839,7 +842,16 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
                     ...(annotationDeleteEffects ? { annotationDeleteEffects } : {}),
                 };
             } catch (saveError) {
-                if (isStaleRevisionError(saveError) || isAbortError(saveError)) {
+                if (isStaleRevisionError(saveError)) {
+                    throw saveError;
+                }
+                if (isAbortError(saveError)) {
+                    // A cancelled picker can follow the native append. The save
+                    // transaction acknowledges these identities only when the
+                    // working revision advanced, without marking it clean.
+                    if (!saveAsCopy && !opts.workingCopyOnly && state.isActiveWorkingCopy(workingPath)) {
+                        return { ...createPersistResult(false, opts.saveMode, false, null, 'cancelled'), ...stagedIdentities() };
+                    }
                     throw saveError;
                 }
                 BrowserLogger.warn('workspace', 'Native PDF mutation save failed', {

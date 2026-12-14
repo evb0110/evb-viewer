@@ -33,6 +33,8 @@ export interface IRevision {
     readonly openOnly?: true | undefined;
     /** Versioned text-identity token (`ti1:...`) inherited only across proven text-preserving edits; absent in legacy manifests. */
     readonly textIdentity?: string | undefined;
+    /** A committed OCR append, not merely an attempted job. Travels with undo and recovery. */
+    readonly ocrApplied?: true | undefined;
 }
 
 /**
@@ -112,6 +114,7 @@ function isRevision(value: unknown): value is IRevision {
         isOptionalString(value.witness) &&
         isOptionalForeign(value.foreign) &&
         isOptionalOpenOnly(value.openOnly) &&
+        (value.ocrApplied === undefined || value.ocrApplied === true) &&
         isOptionalString(value.textIdentity)
     );
 }

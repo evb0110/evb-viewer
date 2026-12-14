@@ -43,7 +43,7 @@
                 <div class="toolbar-action toolbar-action--save">
                     <ToolbarSaveSplitButton
                         v-if="isCommandInline('save')"
-                        :save-tooltip="t('toolbar.save')"
+                        :save-tooltip="saveLabel ?? t('toolbar.save')"
                         :save-shortcut="shortcutLabels.save"
                         :save-as-shortcut="shortcutLabels.saveAs"
                         :save-disabled="isSaveCommandDisabled"
@@ -375,6 +375,7 @@ const {
     canPrint = true,
     canSave,
     canSaveAs = true,
+    saveLabel,
     canUndo,
     canRedo,
     canNavigateBack = false,
@@ -396,6 +397,7 @@ const {
     canToggleSidebar?: boolean;
     canPrint?: boolean;
     canSaveAs?: boolean;
+    saveLabel?: string | undefined;
     canToggleContinuousScroll?: boolean;
     canSave: boolean;
     canUndo: boolean;

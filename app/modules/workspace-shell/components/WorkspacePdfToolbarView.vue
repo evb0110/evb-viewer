@@ -2,6 +2,7 @@
     <PdfToolbar
         :has-pdf="toolbarHasPdf"
         :can-save="snapshot.canSave"
+        :save-label="snapshot.localPdfSaveKey ? t(snapshot.localPdfSaveKey) : undefined"
         :can-save-as="snapshot.viewerCapabilities.saveAs"
         :can-print="snapshot.viewerCapabilities.print"
         :can-toggle-continuous-scroll="snapshot.viewerCapabilities.continuousScroll"

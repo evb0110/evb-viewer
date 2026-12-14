@@ -1162,7 +1162,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
 
             // Job A's apply must still commit Job A's exact lease undisturbed.
             await expect(commitBrowserOcrResult(docRef, terminalA.pdfPath, terminalA.sourceDocumentRevisionToken)).resolves.toBe(true);
-            expect(commitAppend).toHaveBeenCalledWith(docRef, terminalA.sourceDocumentRevisionToken, 'lease-1');
+            expect(commitAppend).toHaveBeenCalledWith(docRef, terminalA.sourceDocumentRevisionToken, 'lease-1', { ocrApplied: true });
 
             // Before acknowledgement, a second request is still refused.
             const startD = await browserOcrCapability.createSearchablePdf(docRef, page, requireRequestId('ocr-doc-d'));
@@ -1223,7 +1223,7 @@ describe('browser OCR OPFS checkpoints and streaming finalization', () => {
             expect(commitAppend).toHaveBeenCalledTimes(1);
             // Job E's own receipt commits Job E's lease cleanly.
             await expect(commitBrowserOcrResult(docRef, terminalE.pdfPath, terminalE.sourceDocumentRevisionToken)).resolves.toBe(true);
-            expect(commitAppend).toHaveBeenLastCalledWith(docRef, terminalE.sourceDocumentRevisionToken, 'lease-2');
+            expect(commitAppend).toHaveBeenLastCalledWith(docRef, terminalE.sourceDocumentRevisionToken, 'lease-2', { ocrApplied: true });
             await browserOcrCapability.acknowledgeResultFile(
                 requireRequestId('ocr-doc-e'),
                 terminalE.pdfPath,

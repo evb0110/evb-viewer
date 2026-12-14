@@ -479,7 +479,7 @@ export class OpenDocument {
     async commitAppend(
         expected: string | null | undefined,
         lease: string,
-        options: { requireToken?: boolean } = {},
+        options: { requireToken?: boolean; ocrApplied?: boolean } = {},
     ): Promise<TOpenMutationResult> {
         await this.beforeEditHook?.();
         await this.beforeMutationHook?.();
@@ -487,7 +487,9 @@ export class OpenDocument {
             return this.stale(expected);
         }
         const previousToken = this.token();
-        const result = await this.doc.run(() => this.commitPendingAppendInQueue(expected, lease, options.requireToken ?? false));
+        const result = await this.doc.run(() =>
+            this.commitPendingAppendInQueue(expected, lease, options.requireToken ?? false, options.ocrApplied),
+        );
         if (result.status === 'missing-revision') {
             return result;
         }
@@ -625,6 +627,7 @@ export class OpenDocument {
         expected: string | null | undefined,
         lease: string,
         requireToken: boolean,
+        ocrApplied = false,
     ): Promise<TMutationResult | { status: 'missing-revision'; currentToken: string }> {
         const check = this.checkRevision(expected, { requireToken, allowStagedBase: true });
         if (check.status === 'missing-revision') {
@@ -638,7 +641,7 @@ export class OpenDocument {
             throw new Error('The edit staged for this document is no longer its next revision');
         }
         this.pendingAppend = undefined;
-        return this.doc.applyMutation(check.expectedId, { kind: 'extend', drafts: 'clear' });
+        return this.doc.applyMutation(check.expectedId, { kind: 'extend', drafts: 'clear', ocrApplied });
     }
 
     private stale(expected: string | null | undefined) {

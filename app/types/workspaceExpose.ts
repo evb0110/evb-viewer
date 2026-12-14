@@ -32,6 +32,7 @@ export interface IWorkspaceToolbarSnapshot {
     documentTitle: string;
     fileSizeLabel: string;
     saveDotState: TSaveDotState;
+    localPdfSaveKey?: 'localPdf.saveManaged' | 'localPdf.saveCopy' | 'localPdf.saveSearchable' | undefined;
     saveDotAriaLabel: string;
     annotationTool: TAnnotationTool;
     compactSearchOpen: boolean;

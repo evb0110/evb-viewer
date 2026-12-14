@@ -1,3 +1,5 @@
+import { pdfCopyName } from '@app/utils/managedDocuments';
+import { getExternalDocuments } from '@app/platform/browser/externalDocuments';
 import { isAbortError } from '@contracts/isAbortError';
 import { contentOf, contentWitness, sameWitness } from '@document-store/contentWitness';
 import { type IPendingPublish, SavePublicationError } from '@document-store/documentDirectory';
@@ -10,6 +12,7 @@ import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import { BrowserDocumentSourceChangedError } from '@app/platform/browser/browserDocumentRepository';
 import { browserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
 import {
+    destinationFileName,
     downloadDestination,
     fileFact,
     handleDestination,
@@ -132,7 +135,7 @@ function warnRecentWriteFailure(documentRef: TDocumentRef, error: unknown) {
 }
 
 type TBrowserSourceSaveOutcome =
-    | { canceled: true }
+    | { canceled: true; pickerAbort?: unknown }
     | {
           canceled: false;
           documentRevision: IDocumentRevisionInfo | undefined;
@@ -155,6 +158,9 @@ async function saveWorkingBytesToSourceWithOutcome(
     if (handle) {
         await assertBrowserSaveTargetNotProtectedSignedOriginal(workingCopyPath, handle, false);
         await ensureFileHandleWritePermission(handle);
+    } else if (getExternalDocuments()?.exportPdf && (!destination || destinationFileName(destination))) {
+        // Every shared Android publication is a new copy, never an overwrite.
+        saveAs = downloadDestination(pdfCopyName(ensurePdfExtension(entry.saveName), workingCopyPath));
     } else if (destination === null || !entry.doc?.state().baseline) {
         const target = await pickSaveTarget({ suggestedName: ensurePdfExtension(entry.saveName), pickerTypes: buildPdfSaveTypes() });
         if (target.canceled) {
@@ -179,7 +185,7 @@ async function saveWorkingBytesToSourceWithOutcome(
         });
     } catch (error) {
         if (error instanceof SavePublicationError && error.externalWriteCommitted === false && isAbortError(error.cause)) {
-            return { canceled: true };
+            return { canceled: true, pickerAbort: error.cause };
         }
         throw error;
     }
@@ -227,14 +233,15 @@ async function saveWorkingBytesToSourceWithOutcome(
             recordRefreshFailure('handle adoption', error);
         }
     }
-    const source = sourceRef ? await browserDocumentStore.ensureEntry(sourceRef).catch(() => null) : null;
+    const source =
+        sourceRef && !getExternalDocuments()?.exportPdf ? await browserDocumentStore.ensureEntry(sourceRef).catch(() => null) : null;
     const publishedDestination = saveAs ?? entry.doc?.state().destination ?? null;
     if (source?.doc && !source.saveHandle && publishedDestination?.startsWith('download:')) {
         await browserDocumentStore
             .replaceContent(source.ref, workingCopyPath)
             .catch((error: unknown) => recordRefreshFailure('recent copy refresh', error));
     }
-    if (sourceRef) {
+    if (sourceRef && !getExternalDocuments()?.exportPdf) {
         await browserDocumentStore.touchRecentFile(sourceRef).catch((error: unknown) => warnRecentWriteFailure(sourceRef, error));
     }
     if (source?.doc) {
@@ -267,6 +274,11 @@ export async function saveWorkingBytesToSource(
 ) {
     const outcome = await saveWorkingBytesToSourceWithOutcome(workingCopyPath, revisionOptions, commitLease);
     if (outcome.canceled) {
+        // Legacy native-edit and byte-save callers interpret a false result
+        // as invalid output. Preserve a dismissed SAF picker's AbortError.
+        if (outcome.pickerAbort !== undefined) {
+            throw outcome.pickerAbort;
+        }
         return false;
     }
     if (!outcome.documentRevision) {
@@ -498,7 +510,7 @@ export async function savePdfAsFromWorkingCopy(
             : null;
     const appendedContent = appended ? await browserDocumentStore.appendedContent(workingCopyPath, appended.leaseId) : null;
     signal?.throwIfAborted();
-    const fileName = saveResult.handle?.name ?? ensurePdfExtension(saveResult.fileName);
+    let fileName = saveResult.handle?.name ?? ensurePdfExtension(saveResult.fileName);
     // The working copy's own bytes are one revision's Blob, that of the revision checked above, read once: the
     // checks below read it, and it is what is published, never the working copy as it is by then. Retaining its
     // `instance` and refusing staged bases (`allowStagedBase: false`) ensures neither release+reopen nor a
@@ -621,7 +633,14 @@ export async function savePdfAsFromWorkingCopy(
             await browserDocumentStore.assertDocumentRevisionCurrent(workingCopyPath, publishRevisionToken, publishRevisionCheckOptions);
             // A host can present its own Save a copy picker at publication time.
             try {
-                await downloadBrowserBytes(download, fileName, 'application/pdf', signal);
+                const host = getExternalDocuments();
+                if (host?.exportPdf) {
+                    const name = publication ? fileName : pdfCopyName(fileName, workingCopyPath);
+                    const blob = download instanceof Blob ? download : new Blob([new Uint8Array(download)], { type: 'application/pdf' });
+                    fileName = (await host.exportPdf(name, blob, signal)) ?? name;
+                } else {
+                    await downloadBrowserBytes(download, fileName, 'application/pdf', signal);
+                }
             } catch (error) {
                 if (!signal?.aborted && isAbortError(error)) {
                     return null;
