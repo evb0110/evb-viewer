@@ -388,7 +388,7 @@
     color: var(--app-toolbar-control-hover-fg);
 }
 
-/* Flat pressed state matching AppSegmentedControl without a floating border. */
+/* The zone editor is a standalone toggle, not a value segment. */
 .preview-zone-editor-toggle[aria-pressed='true'] {
     background: var(--app-choice-selected-bg);
     color: var(--ui-text-highlighted);

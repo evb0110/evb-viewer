@@ -1182,11 +1182,8 @@
     }
 }
 
-/* Selection has two neutral looks and no accent tint. An option inside a
-   group (segmented, table or chip choices, grouped toggles) is pressed in with
-   the choice fill and border below. A standalone toggle is raised with the
-   control-active fill and border, as the toolbar's toggles are. The accent
-   stays for primary actions, focus, progress and small accent tags. */
+/* Keep a neutral supporting surface when the radio dot indicates selection.
+   Choices without a visible indicator share the segment fill below. */
 .app-choice {
     background-color: var(--ui-bg);
 }
@@ -1247,8 +1244,6 @@
 .app-choice--table:has(:focus-visible) {
     z-index: var(--app-z-local-overlay);
     border-color: var(--app-field-border);
-    outline: var(--app-drop-indicator-height) solid var(--ui-primary);
-    outline-offset: calc(-1 * var(--app-drop-indicator-height));
 }
 
 .app-choice--table:has(:disabled) [data-slot='label'],
@@ -1259,19 +1254,6 @@
 .app-choice--table:has([data-state='checked']:disabled) [data-slot='label'],
 .app-choice--table:has([data-state='checked']:disabled) [data-slot='icon'] {
     color: var(--ui-text-toned);
-}
-
-@media (forced-colors: active) {
-    .app-choice--table:has([data-state='checked']) [data-slot='label'] {
-        text-decoration: underline;
-        text-decoration-thickness: var(--app-drop-indicator-height);
-        text-underline-offset: var(--app-space-xs);
-    }
-
-    .app-choice--table:has(:focus-visible) {
-        outline: 2px solid Highlight;
-        outline-offset: -2px;
-    }
 }
 
 /* One continuous segmented surface shared by AppSegmentedControl and flat
@@ -1341,8 +1323,6 @@
 
 .app-segmented-option:focus-visible {
     z-index: var(--app-z-local-raised);
-    outline: var(--app-drop-indicator-height) solid var(--ui-primary);
-    outline-offset: calc(-1 * var(--app-drop-indicator-height));
 }
 
 .app-segmented-option:disabled {
@@ -1360,13 +1340,42 @@
     }
 }
 
+/* A filled option must not hide its keyboard ring. Inset the contrasting
+   outline so the fill remains visible around it, even at a clipped end. */
+.app-choice:has(:focus-visible),
+.app-choice-toggle:focus-visible,
+.app-segmented-option:focus-visible {
+    outline: var(--app-drop-indicator-height) solid var(--ui-primary);
+    outline-offset: calc(-1 * var(--app-drop-indicator-height));
+}
+
+@media not (forced-colors: active) {
+    .app-choice--segment:has([data-state='checked']:enabled),
+    .app-choice-toggle[aria-pressed='true']:enabled,
+    .app-segmented:not(.app-segmented--tabs)
+        > .app-segmented-option:is([aria-checked='true'], [aria-pressed='true'], [aria-current='true']):enabled {
+        background-color: var(--ui-primary);
+        color: var(--ui-primary-fg);
+        outline-color: var(--ui-primary-fg);
+        outline-offset: calc(-1 * var(--app-space-sm));
+    }
+
+    .app-choice--segment:has([data-state='checked']:enabled) :is([data-slot='label'], [data-slot='icon']) {
+        color: inherit;
+    }
+}
+
 @media (forced-colors: active) {
+    .app-choice:has([data-state='checked']) [data-slot='label'],
+    .app-choice-toggle[aria-pressed='true'],
     .app-segmented-option:is([aria-checked='true'], [aria-pressed='true'], [aria-current='true']) {
         text-decoration: underline;
         text-decoration-thickness: var(--app-drop-indicator-height);
         text-underline-offset: var(--app-space-xs);
     }
 
+    .app-choice:has(:focus-visible),
+    .app-choice-toggle:focus-visible,
     .app-segmented-option:focus-visible {
         outline: 2px solid Highlight;
         outline-offset: -2px;
@@ -1479,17 +1488,6 @@
     .app-disclosure {
         transition: none;
     }
-}
-
-/* A UButton choice in a group presses in the same way; its focus ring replaces
-   the selected ring while it shows. */
-.app-choice-toggle[aria-pressed='true'] {
-    background-color: var(--app-choice-selected-bg);
-    color: var(--ui-text-highlighted);
-}
-
-.app-choice-toggle[aria-pressed='true']:not(:focus-visible) {
-    box-shadow: inset 0 0 0 var(--app-hairline-height) var(--app-choice-selected-border);
 }
 
 /* A row of toolbar controls joined in one bordered group (page navigation,

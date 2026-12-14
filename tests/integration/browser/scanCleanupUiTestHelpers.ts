@@ -115,6 +115,38 @@ export async function installProbe(page: Page) {
     });
 }
 
+// Compare actual painted colors, not token names. Canvas converts the theme's
+// oklch/oklab colors to sRGB, including transparent fills over the group surface.
+export async function expectSegmentContrast(group: Locator) {
+    await expect
+        .poll(() =>
+            group.getByRole('radio', { checked: true }).evaluate((radio) => {
+                const item = radio.closest('label') ?? radio;
+                const surface = radio.closest('[role="radiogroup"]')!;
+                const other = surface.querySelector('[role="radio"][aria-checked="false"]')!;
+                const context = document.createElement('canvas').getContext('2d')!;
+                function luminance(color: string) {
+                    context.fillStyle = color;
+                    context.fillRect(0, 0, 1, 1);
+                    const [r, g, b] = Array.from(context.getImageData(0, 0, 1, 1).data, (channel) => {
+                        const value = channel / 255;
+                        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+                    });
+                    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b! + 0.05;
+                }
+                luminance(getComputedStyle(surface).backgroundColor);
+                const background = luminance(getComputedStyle(other.closest('label') ?? other).backgroundColor);
+                const fill = luminance(getComputedStyle(item).backgroundColor);
+                const label = luminance(getComputedStyle(item.querySelector('[data-slot="label"]') ?? item).color);
+                return {
+                    distinct: Math.max(fill / background, background / fill) >= 3,
+                    readable: Math.max(fill / label, label / fill) >= 4.5,
+                };
+            }),
+        )
+        .toEqual({ distinct: true, readable: true });
+}
+
 export async function openWorkspace(page: Page, source: Parameters<typeof openPdfFromChooser>[1]) {
     await openPdfFromChooser(page, source);
     await showWorkspace(page);

@@ -293,6 +293,7 @@
                     <UButton
                         color="neutral"
                         variant="ghost"
+                        class="app-choice-toggle"
                         :aria-pressed="controlsView === 'settings'"
                         :label="t('mobile.cleanupControls')"
                         @click="controlsView = 'settings'"
@@ -300,6 +301,7 @@
                     <UButton
                         color="neutral"
                         variant="ghost"
+                        class="app-choice-toggle"
                         :aria-pressed="controlsView === 'pages'"
                         :label="t('menu.pages')"
                         @click="controlsView = 'pages'"
@@ -1437,10 +1439,6 @@ whenever(isRunning, () => {
     display: flex;
     gap: var(--app-compact-modebar-gap);
     margin-block-end: var(--app-space-md);
-}
-
-.compact-scan-controls-switch :deep(button[aria-pressed='true']) {
-    background: var(--app-choice-selected-bg);
 }
 
 .compact-scan-controls-target {
