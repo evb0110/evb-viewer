@@ -36,6 +36,7 @@ internal class DocumentOutputs(
     private val activity: ComponentActivity,
     private val webView: WebView,
     private val worker: ExecutorService,
+    private val sources: DocumentSources,
 ) {
     private class Transfer(
         val spec: OutputSpec,
@@ -124,10 +125,16 @@ internal class DocumentOutputs(
                 transfer.output.close()
                 val input = transfer.uri?.let { activity.contentResolver.openInputStream(it) } ?: transfer.file?.inputStream()
                 requireNotNull(input).use(transfer.writer::verify)
+                val result = JSObject().apply { put("ok", true) }
+                if (transfer.uri != null && transfer.spec.mime == "application/pdf" && call.getBoolean("returnFile") == true) {
+                    // Only issue a receipt after byte-for-byte verification. Missing provider
+                    // metadata must not turn a completed copy into a failed (and retried) save.
+                    sources.receipt(transfer.uri, transfer.spec)?.let { result.put("file", it) }
+                }
                 activity.runOnUiThread {
                     try {
                         transfer.file?.let { present(it, transfer.spec) }
-                        call.resolve(JSObject().apply { put("ok", true) })
+                        call.resolve(result)
                     } catch (_: Exception) {
                         transfer.abort()
                         call.reject("Cannot present the document")

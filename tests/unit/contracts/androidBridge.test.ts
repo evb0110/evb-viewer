@@ -29,6 +29,16 @@ describe('Android release codes', () => {
 
 describe('EvbShell ABI', () => {
     const files = [{ id: 'doc', name: 'book.pdf', mime: 'application/pdf', size: 4294967296, persisted: true, modified: 12 }];
+    it('accepts an opt-in temporary read receipt, never a path or retained grant', () => {
+        const { input, output } = ANDROID_BRIDGE_METHODS.finishDocument;
+        const request = { id: 'doc', abort: false, returnFile: true };
+        const file = { ...files[0], id: '7b9c78ca-e3fd-4901-944e-9175dfbfecef', name: 'book (1).pdf', persisted: false };
+        expect(v.parse(input, request)).toEqual(request);
+        expect(v.parse(output, { ok: true, file })).toEqual({ ok: true, file });
+        for (const changes of [{ persisted: true }, { id: 'content://downloads/document/1' }, { name: '/sdcard/book.pdf' }]) {
+            expect(v.safeParse(output, { ok: true, file: { ...file, ...changes } }).success).toBe(false);
+        }
+    });
     const started = { started: true };
     const samples = {
         pickDocuments: [{ multiple: true, accept: 'application/pdf' }, { files }],

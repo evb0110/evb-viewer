@@ -3,6 +3,7 @@ package com.evbviewer.app.documents
 import android.content.ContentResolver
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.webkit.WebResourceRequest
@@ -12,16 +13,24 @@ import java.io.ByteArrayInputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
+private const val RECEIPT_TTL_MS = 5 * 60_000L
+
 internal fun safeName(name: String): String =
     name.replace(Regex("""[\p{Cntrl}/\\]"""), "_").trim().takeLast(180).takeUnless { it.isEmpty() || it == "." || it == ".." } ?: "document"
 
 internal class DocumentSources(private val resolver: ContentResolver) {
-    private data class Source(val uri: Uri, val size: Long)
+    private data class Source(val uri: Uri, val size: Long, val expiresAt: Long = Long.MAX_VALUE)
     private val sources = ConcurrentHashMap<String, Source>()
 
-    fun register(uri: Uri, route: String): JSObject {
+    fun receipt(uri: Uri, spec: OutputSpec): JSObject? = try {
+        register(uri, "saf", spec)
+    } catch (_: Exception) {
+        null
+    }
+
+    fun register(uri: Uri, route: String, verifiedCopy: OutputSpec? = null): JSObject {
         require(uri.scheme == ContentResolver.SCHEME_CONTENT)
-        val mime = resolver.getType(uri) ?: "application/octet-stream"
+        val mime = verifiedCopy?.mime ?: resolver.getType(uri) ?: "application/octet-stream"
         var name = ""
         var size = 0L
         var modified = 0L
@@ -33,13 +42,23 @@ internal class DocumentSources(private val resolver: ContentResolver) {
                 modified = field(DocumentsContract.Document.COLUMN_LAST_MODIFIED)?.let(cursor::getLong)?.coerceAtLeast(0) ?: 0L
             }
         }
-        name = safeName(name)
-        if (!name.contains('.')) {
+        if (verifiedCopy != null) {
+            // Never invent or guess the final filename from the suggested name.
+            require(name == safeName(name))
+            size = verifiedCopy.size
+        } else {
+            name = safeName(name)
+        }
+        if (verifiedCopy == null && !name.contains('.')) {
             val extension = if (mime.contains("djvu")) "djvu" else android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
             if (extension != null) name += ".$extension"
         }
         val id = UUID.randomUUID().toString()
-        sources["/_evb/$route/$id"] = Source(uri, size)
+        sources["/_evb/$route/$id"] = if (verifiedCopy == null) Source(uri, size) else {
+            val now = SystemClock.elapsedRealtime()
+            sources.entries.removeIf { it.value.expiresAt <= now }
+            Source(uri, size, now + RECEIPT_TTL_MS)
+        }
         return JSObject().apply {
             put("id", id)
             put("name", name)
@@ -65,6 +84,11 @@ internal class DocumentSources(private val resolver: ContentResolver) {
             request.isForMainFrame || url.query != null) return error(403)
         val source = sources[path] ?: return error(404)
         val header = request.requestHeaders.entries.firstOrNull { it.key.equals("Range", true) }?.value
+        if (source.expiresAt != Long.MAX_VALUE) {
+            // Receipt IDs only allow one sequential read, never a reusable range handle.
+            if (header != null) return error(416)
+            if (!sources.remove(path, source) || SystemClock.elapsedRealtime() >= source.expiresAt) return error(404)
+        }
         val range = header?.let { parseRange(it, source.size) }
         if (header != null && range == null) {
             headers["Content-Range"] = "bytes */${source.size}"

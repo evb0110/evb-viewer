@@ -40,7 +40,7 @@ class AndroidSafDocuments(private val activity: ComponentActivity, private val w
         callback?.invoke(result.data.takeIf { result.resultCode == Activity.RESULT_OK })
     }
 
-    private val outputs = DocumentOutputs(activity, webView, worker)
+    private val outputs = DocumentOutputs(activity, webView, worker, sources)
 
     private fun launch(intent: Intent, receive: (Intent?) -> Unit) {
         check(awaiting == null)
