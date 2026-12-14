@@ -1,0 +1,236 @@
+{
+  "en": {
+    "title": "Copy part of a PDF as an image",
+    "description": "Open the PDF in the desktop app. Copy just the illustration without cropping the page.",
+    "steps": [
+      {
+        "title": "Find the tool",
+        "text": "In a narrow window, click … (More tools)."
+      },
+      {
+        "title": "Start a screenshot",
+        "text": "Choose Screenshot."
+      },
+      {
+        "title": "Select the area",
+        "text": "Drag a rectangle around the illustration, then release."
+      },
+      {
+        "title": "Copy",
+        "text": "Click Capture and copy above the selection."
+      },
+      {
+        "title": "Use the image",
+        "text": "Paste the PNG into another document."
+      }
+    ]
+  },
+  "ru": {
+    "title": "Как скопировать фрагмент PDF как изображение",
+    "description": "Откройте PDF в приложении для компьютера. Можно скопировать только рисунок, не обрезая страницу.",
+    "steps": [
+      {
+        "title": "Найдите инструмент",
+        "text": "В узком окне нажмите «…» («Ещё»)."
+      },
+      {
+        "title": "Начните снимок",
+        "text": "Выберите «Скриншот»."
+      },
+      {
+        "title": "Выделите область",
+        "text": "Обведите рисунок рамкой и отпустите кнопку мыши."
+      },
+      {
+        "title": "Скопируйте",
+        "text": "Над рамкой нажмите «Захватить и скопировать»."
+      },
+      {
+        "title": "Вставьте изображение",
+        "text": "Вставьте изображение PNG в другой документ."
+      }
+    ]
+  },
+  "fr": {
+    "title": "Copier une partie d’un PDF sous forme d’image",
+    "description": "Ouvrez le PDF dans l’application de bureau. Copiez l’illustration sans recadrer la page.",
+    "steps": [
+      {
+        "title": "Trouver l’outil",
+        "text": "Fenêtre étroite : cliquez sur … (Plus d’outils)."
+      },
+      {
+        "title": "Lancer la capture",
+        "text": "Choisissez Capturer une zone."
+      },
+      {
+        "title": "Délimiter la zone",
+        "text": "Encadrez l’illustration avec la souris, puis relâchez."
+      },
+      {
+        "title": "Copier",
+        "text": "Au-dessus du cadre, cliquez sur Capturer et copier."
+      },
+      {
+        "title": "Utiliser l’image",
+        "text": "Collez l’image PNG dans un autre document."
+      }
+    ]
+  },
+  "es": {
+    "title": "Copiar parte de un PDF como imagen",
+    "description": "Abre el PDF en la aplicación de escritorio. Copia la ilustración sin recortar la página.",
+    "steps": [
+      {
+        "title": "Buscar la herramienta",
+        "text": "En una ventana estrecha, pulsa … (Más herramientas)."
+      },
+      {
+        "title": "Iniciar la captura",
+        "text": "Elige Capturar región."
+      },
+      {
+        "title": "Seleccionar el área",
+        "text": "Arrastra el puntero alrededor de la ilustración y suelta el botón."
+      },
+      {
+        "title": "Copiar",
+        "text": "Sobre el recuadro, pulsa Capturar y copiar."
+      },
+      {
+        "title": "Usar la imagen",
+        "text": "Pega la imagen PNG en otro documento."
+      }
+    ]
+  },
+  "it": {
+    "title": "Copiare parte di un PDF come immagine",
+    "description": "Apri il PDF nell’app desktop. Copia la figura senza ritagliare la pagina.",
+    "steps": [
+      {
+        "title": "Trova lo strumento",
+        "text": "Se la finestra è stretta, fai clic su … (Altri strumenti)."
+      },
+      {
+        "title": "Avvia la cattura",
+        "text": "Scegli Cattura area."
+      },
+      {
+        "title": "Seleziona l’area",
+        "text": "Traccia un rettangolo attorno alla figura e rilascia il mouse."
+      },
+      {
+        "title": "Copia",
+        "text": "Sopra la selezione, fai clic su Cattura e copia."
+      },
+      {
+        "title": "Usa l’immagine",
+        "text": "Incolla l’immagine PNG in un altro documento."
+      }
+    ]
+  },
+  "de": {
+    "title": "Einen PDF-Ausschnitt als Bild kopieren",
+    "description": "Öffnen Sie die PDF in der Desktop-App. Kopieren Sie die Abbildung, ohne die Seite zuzuschneiden.",
+    "steps": [
+      {
+        "title": "Werkzeug finden",
+        "text": "Im schmalen Fenster: … (Weitere Werkzeuge)."
+      },
+      {
+        "title": "Aufnahme starten",
+        "text": "Wählen Sie „Bereich aufnehmen“."
+      },
+      {
+        "title": "Bereich auswählen",
+        "text": "Ziehen Sie einen Rahmen um die Abbildung und lassen Sie die Maustaste los."
+      },
+      {
+        "title": "Kopieren",
+        "text": "Über dem Rahmen: „Aufnehmen und kopieren“."
+      },
+      {
+        "title": "Bild verwenden",
+        "text": "Fügen Sie das PNG in ein anderes Dokument ein."
+      }
+    ]
+  },
+  "nl": {
+    "title": "Een deel van een PDF als afbeelding kopiëren",
+    "description": "Open de PDF in de desktopapp. Kopieer alleen de afbeelding zonder de pagina bij te snijden.",
+    "steps": [
+      {
+        "title": "Zoek het gereedschap",
+        "text": "In een smal venster: klik op … (Meer gereedschap)."
+      },
+      {
+        "title": "Start de opname",
+        "text": "Kies Gebied vastleggen."
+      },
+      {
+        "title": "Selecteer het gebied",
+        "text": "Sleep een kader om de afbeelding en laat de muisknop los."
+      },
+      {
+        "title": "Kopieer",
+        "text": "Klik boven het kader op Vastleggen en kopiëren."
+      },
+      {
+        "title": "Gebruik de afbeelding",
+        "text": "Plak de PNG in een ander document."
+      }
+    ]
+  },
+  "pt": {
+    "title": "Copiar parte de um PDF como imagem",
+    "description": "Abra o PDF na aplicação para computador. Copie apenas a ilustração sem recortar a página.",
+    "steps": [
+      {
+        "title": "Localizar a ferramenta",
+        "text": "Numa janela estreita, clique em … (Mais ferramentas)."
+      },
+      {
+        "title": "Iniciar a captura",
+        "text": "Escolha Capturar região."
+      },
+      {
+        "title": "Selecionar a área",
+        "text": "Desenhe um retângulo à volta da ilustração e solte o botão do rato."
+      },
+      {
+        "title": "Copiar",
+        "text": "Acima da seleção, clique em Capturar e copiar."
+      },
+      {
+        "title": "Utilizar a imagem",
+        "text": "Cole a imagem PNG noutro documento."
+      }
+    ]
+  },
+  "pt-BR": {
+    "title": "Copiar parte de um PDF como imagem",
+    "description": "Abra o PDF no aplicativo para computador. Copie apenas a ilustração sem cortar a página.",
+    "steps": [
+      {
+        "title": "Encontre a ferramenta",
+        "text": "Em uma janela estreita, clique em … (Mais ferramentas)."
+      },
+      {
+        "title": "Inicie a captura",
+        "text": "Escolha Capturar região."
+      },
+      {
+        "title": "Selecione a área",
+        "text": "Desenhe um retângulo ao redor da ilustração e solte o botão do mouse."
+      },
+      {
+        "title": "Copie",
+        "text": "Acima da seleção, clique em Capturar e copiar."
+      },
+      {
+        "title": "Use a imagem",
+        "text": "Cole a imagem PNG em outro documento."
+      }
+    ]
+  }
+}
