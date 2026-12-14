@@ -165,9 +165,9 @@ useBackDismissal(
 );
 useBackDismissal(() => deleting.value !== null, cancelDelete);
 
-async function run<T>(failure: TLibraryFailure, action: () => Promise<T>) {
+async function run<T>(failure: TLibraryFailure, action: () => Promise<T>): Promise<T | undefined> {
     if (busy.value) {
-        return;
+        return undefined;
     }
     busy.value = true;
     errorKey.value = null;
@@ -178,6 +178,7 @@ async function run<T>(failure: TLibraryFailure, action: () => Promise<T>) {
             failure === 'localPdf.deleteFailed' && error instanceof DOMException && error.name === 'InvalidStateError'
                 ? 'localPdf.closeFirst'
                 : failure;
+        return undefined;
     } finally {
         busy.value = false;
     }
