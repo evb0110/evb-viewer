@@ -4,7 +4,7 @@
     "description": "Add a logo or photo to a page on a computer. This inserts an image, not a digital signature.",
     "steps": [
       {
-        "title": "Choose a spot",
+        "title": "Right-click a blank spot on the page",
         "text": "Right-click a blank spot on the page itself, not its thumbnail.",
         "id": "choose-spot"
       },
@@ -14,7 +14,7 @@
         "id": "choose-image"
       },
       {
-        "title": "Size and position it",
+        "title": "Drag a corner, then the center",
         "text": "Drag a corner to resize. Drag the middle to move it, then choose Apply to Page.",
         "id": "position"
       },
@@ -30,7 +30,7 @@
     "description": "Добавьте логотип или фото на страницу с компьютера. Это изображение, а не электронная подпись.",
     "steps": [
       {
-        "title": "Укажите место",
+        "title": "Щёлкните правой кнопкой по пустому месту на странице",
         "text": "Щёлкните правой кнопкой по пустому месту на самой странице, не на миниатюре.",
         "id": "choose-spot"
       },
@@ -40,7 +40,7 @@
         "id": "choose-image"
       },
       {
-        "title": "Настройте размер и положение",
+        "title": "Потяните за угол, затем за середину",
         "text": "Потяните угол, чтобы изменить размер. Перетащите за середину и нажмите «Применить к странице».",
         "id": "position"
       },
@@ -56,7 +56,7 @@
     "description": "Sur ordinateur, ajoutez un logo ou une photo sur une page. Cette image n’est pas une signature numérique.",
     "steps": [
       {
-        "title": "Choisir un emplacement",
+        "title": "Clic droit dans un espace vide de la page",
         "text": "Faites un clic droit sur une zone vide de la page, pas sur la vignette.",
         "id": "choose-spot"
       },
@@ -66,7 +66,7 @@
         "id": "choose-image"
       },
       {
-        "title": "Ajuster l’image",
+        "title": "Faites glisser un coin, puis le centre",
         "text": "Tirez un coin pour modifier la taille. Déplacez l’image par le centre, puis cliquez sur Appliquer à la page.",
         "id": "position"
       },
@@ -82,7 +82,7 @@
     "description": "Füge am Computer ein Logo oder ein Foto auf einer Seite ein. Das Bild ist keine digitale Signatur.",
     "steps": [
       {
-        "title": "Platz auswählen",
+        "title": "Rechtsklick auf eine freie Stelle der Seite",
         "text": "Klicke mit der rechten Maustaste auf eine freie Stelle der Seite, nicht auf die Vorschau.",
         "id": "choose-spot"
       },
@@ -92,7 +92,7 @@
         "id": "choose-image"
       },
       {
-        "title": "Größe und Position anpassen",
+        "title": "Erst die Ecke, dann die Mitte ziehen",
         "text": "Ziehe an einer Ecke für die Größe. Verschiebe das Bild an der Mitte und wähle Auf Seite anwenden.",
         "id": "position"
       },
@@ -108,7 +108,7 @@
     "description": "Desde el ordenador, coloca un logotipo o una foto en la página. Es una imagen, no una firma digital.",
     "steps": [
       {
-        "title": "Elige dónde colocarla",
+        "title": "Clic derecho en una zona vacía de la página",
         "text": "Haz clic derecho en una zona vacía de la página, no en la miniatura.",
         "id": "choose-spot"
       },
@@ -118,7 +118,7 @@
         "id": "choose-image"
       },
       {
-        "title": "Ajusta el tamaño y la posición",
+        "title": "Arrastra una esquina y luego el centro",
         "text": "Arrastra una esquina para ajustar el tamaño. Mueve la imagen desde el centro y pulsa Aplicar a la página.",
         "id": "position"
       },
@@ -134,7 +134,7 @@
     "description": "Dal computer, aggiungi un logo o una foto su una pagina. È un’immagine, non una firma digitale.",
     "steps": [
       {
-        "title": "Scegli un punto",
+        "title": "Clic destro su un punto vuoto della pagina",
         "text": "Fai clic con il tasto destro su uno spazio vuoto della pagina, non sulla miniatura.",
         "id": "choose-spot"
       },
@@ -144,7 +144,7 @@
         "id": "choose-image"
       },
       {
-        "title": "Regola dimensioni e posizione",
+        "title": "Trascina un angolo, poi il centro",
         "text": "Trascina un angolo per ridimensionare. Sposta l’immagine dal centro, poi scegli Applica alla pagina.",
         "id": "position"
       },
@@ -160,7 +160,7 @@
     "description": "No computador, coloque um logótipo ou uma fotografia numa página. É uma imagem, não uma assinatura digital.",
     "steps": [
       {
-        "title": "Escolher o local",
+        "title": "Clique direito numa zona vazia da página",
         "text": "Clique com o botão direito num espaço livre da página, não na miniatura.",
         "id": "choose-spot"
       },
@@ -170,7 +170,7 @@
         "id": "choose-image"
       },
       {
-        "title": "Ajustar o tamanho e a posição",
+        "title": "Arraste um canto e depois o centro",
         "text": "Arraste um canto para ajustar o tamanho. Mova a imagem pelo centro e clique em Aplicar à página.",
         "id": "position"
       },
@@ -186,7 +186,7 @@
     "description": "No computador, insira um logotipo ou uma foto na página. É uma imagem, não uma assinatura digital.",
     "steps": [
       {
-        "title": "Escolha o lugar",
+        "title": "Clique com o botão direito numa área em branco da página",
         "text": "Clique com o botão direito em um espaço vazio da página, não na miniatura.",
         "id": "choose-spot"
       },
@@ -196,7 +196,7 @@
         "id": "choose-image"
       },
       {
-        "title": "Ajuste o tamanho e a posição",
+        "title": "Arraste um canto e depois o centro",
         "text": "Arraste um canto para ajustar o tamanho. Mova a imagem pelo centro e clique em Aplicar à página.",
         "id": "position"
       },
@@ -212,7 +212,7 @@
     "description": "Zet op de computer een logo of foto op een pagina. De afbeelding is geen digitale handtekening.",
     "steps": [
       {
-        "title": "Plek kiezen",
+        "title": "Rechtsklik op een lege plek op de pagina",
         "text": "Klik met rechts op een lege plek op de pagina zelf, niet op de miniatuur.",
         "id": "choose-spot"
       },
@@ -222,7 +222,7 @@
         "id": "choose-image"
       },
       {
-        "title": "Grootte en plek aanpassen",
+        "title": "Sleep een hoek en dan het midden",
         "text": "Sleep een hoek om de grootte te wijzigen. Verplaats de afbeelding vanuit het midden en kies Op pagina toepassen.",
         "id": "position"
       },

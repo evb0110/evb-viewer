@@ -15,7 +15,7 @@
       },
       {
         "id": "drag",
-        "title": "Select the area",
+        "title": "Drag a box around the picture",
         "text": "Drag a rectangle around the illustration, then release."
       },
       {
@@ -47,7 +47,7 @@
       },
       {
         "id": "drag",
-        "title": "Выделите область",
+        "title": "Обведите картинку мышью",
         "text": "Обведите рисунок рамкой и отпустите кнопку мыши."
       },
       {
@@ -79,7 +79,7 @@
       },
       {
         "id": "drag",
-        "title": "Délimiter la zone",
+        "title": "Tracez un cadre autour de l’image",
         "text": "Encadrez l’illustration avec la souris, puis relâchez."
       },
       {
@@ -111,7 +111,7 @@
       },
       {
         "id": "drag",
-        "title": "Seleccionar el área",
+        "title": "Arrastra un recuadro alrededor de la imagen",
         "text": "Arrastra el puntero alrededor de la ilustración y suelta el botón."
       },
       {
@@ -143,7 +143,7 @@
       },
       {
         "id": "drag",
-        "title": "Seleziona l’area",
+        "title": "Trascina un riquadro intorno all’immagine",
         "text": "Traccia un rettangolo attorno alla figura e rilascia il mouse."
       },
       {
@@ -175,7 +175,7 @@
       },
       {
         "id": "drag",
-        "title": "Bereich auswählen",
+        "title": "Einen Rahmen um das Bild ziehen",
         "text": "Ziehen Sie einen Rahmen um die Abbildung und lassen Sie die Maustaste los."
       },
       {
@@ -207,7 +207,7 @@
       },
       {
         "id": "drag",
-        "title": "Selecteer het gebied",
+        "title": "Sleep een kader rond de afbeelding",
         "text": "Sleep een kader om de afbeelding en laat de muisknop los."
       },
       {
@@ -239,7 +239,7 @@
       },
       {
         "id": "drag",
-        "title": "Selecionar a área",
+        "title": "Arraste uma moldura à volta da imagem",
         "text": "Desenhe um retângulo à volta da ilustração e solte o botão do rato."
       },
       {
@@ -271,7 +271,7 @@
       },
       {
         "id": "drag",
-        "title": "Selecione a área",
+        "title": "Arraste um retângulo ao redor da imagem",
         "text": "Desenhe um retângulo ao redor da ilustração e solte o botão do mouse."
       },
       {

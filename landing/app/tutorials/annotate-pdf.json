@@ -9,7 +9,7 @@
         "id": "annotations"
       },
       {
-        "title": "Mark a word",
+        "title": "Drag across a word to highlight it",
         "text": "Choose Highlight. Drag across the text and release the mouse.",
         "id": "highlight"
       },
@@ -36,7 +36,7 @@
         "id": "annotations"
       },
       {
-        "title": "Выделите слово",
+        "title": "Проведите мышью по слову",
         "text": "Выберите «Выделение». Проведите мышью по тексту и отпустите кнопку.",
         "id": "highlight"
       },
@@ -63,7 +63,7 @@
         "id": "annotations"
       },
       {
-        "title": "Surligner un mot",
+        "title": "Glissez sur le mot à surligner",
         "text": "Choisissez Surlignage. Faites glisser sur le texte et relâchez la souris.",
         "id": "highlight"
       },
@@ -90,7 +90,7 @@
         "id": "annotations"
       },
       {
-        "title": "Wort hervorheben",
+        "title": "Zum Hervorheben über ein Wort ziehen",
         "text": "Wähle Hervorheben. Ziehe über den Text und lass die Maustaste los.",
         "id": "highlight"
       },
@@ -117,7 +117,7 @@
         "id": "annotations"
       },
       {
-        "title": "Marca una palabra",
+        "title": "Arrastra sobre la palabra que quieres resaltar",
         "text": "Elige Resaltado. Arrastra el cursor sobre el texto y suelta el botón.",
         "id": "highlight"
       },
@@ -144,7 +144,7 @@
         "id": "annotations"
       },
       {
-        "title": "Evidenzia una parola",
+        "title": "Trascina sul testo da evidenziare",
         "text": "Scegli Evidenzia. Trascina il cursore sul testo e rilascia il pulsante.",
         "id": "highlight"
       },
@@ -171,7 +171,7 @@
         "id": "annotations"
       },
       {
-        "title": "Realçar uma palavra",
+        "title": "Arraste sobre a palavra a realçar",
         "text": "Escolha Realce. Arraste o rato sobre o texto e solte o botão.",
         "id": "highlight"
       },
@@ -198,7 +198,7 @@
         "id": "annotations"
       },
       {
-        "title": "Destaque uma palavra",
+        "title": "Arraste sobre a palavra para destacá-la",
         "text": "Escolha Destaque. Arraste o mouse sobre o texto e solte o botão.",
         "id": "highlight"
       },
@@ -225,7 +225,7 @@
         "id": "annotations"
       },
       {
-        "title": "Woord markeren",
+        "title": "Sleep over het woord om het te markeren",
         "text": "Kies Markering. Sleep over de tekst en laat de muisknop los.",
         "id": "highlight"
       },

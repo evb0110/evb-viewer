@@ -9,7 +9,7 @@
         "id": "pages"
       },
       {
-        "title": "Pick the position",
+        "title": "Right-click the next thumbnail",
         "text": "Right-click the thumbnail that should come next. Choose Insert Pages Before.",
         "id": "position"
       },
@@ -36,7 +36,7 @@
         "id": "pages"
       },
       {
-        "title": "Укажите место",
+        "title": "Щёлкните правой кнопкой по следующей миниатюре",
         "text": "Правой кнопкой нажмите миниатюру следующей страницы → «Вставить страницы перед».",
         "id": "position"
       },
@@ -63,7 +63,7 @@
         "id": "pages"
       },
       {
-        "title": "Choisir l’emplacement",
+        "title": "Clic droit sur la vignette suivante",
         "text": "Clic droit sur la vignette qui doit suivre → Insérer des pages avant.",
         "id": "position"
       },
@@ -90,7 +90,7 @@
         "id": "pages"
       },
       {
-        "title": "Position wählen",
+        "title": "Rechtsklick auf die nächste Miniatur",
         "text": "Rechtsklick auf die nachfolgende Seite → Seiten davor einfügen.",
         "id": "position"
       },
@@ -117,7 +117,7 @@
         "id": "pages"
       },
       {
-        "title": "Elige la posición",
+        "title": "Clic derecho en la miniatura siguiente",
         "text": "Haz clic derecho en la miniatura que irá después → Insertar páginas antes.",
         "id": "position"
       },
@@ -144,7 +144,7 @@
         "id": "pages"
       },
       {
-        "title": "Scegli la posizione",
+        "title": "Clic destro sulla miniatura successiva",
         "text": "Clic destro sulla miniatura che verrà dopo → Inserisci pagine prima.",
         "id": "position"
       },
@@ -171,7 +171,7 @@
         "id": "pages"
       },
       {
-        "title": "Escolher a posição",
+        "title": "Clique direito na miniatura seguinte",
         "text": "Clique com o botão direito na miniatura seguinte → Inserir Páginas Antes.",
         "id": "position"
       },
@@ -198,7 +198,7 @@
         "id": "pages"
       },
       {
-        "title": "Escolha a posição",
+        "title": "Clique com o botão direito na próxima miniatura",
         "text": "Clique com o botão direito na miniatura seguinte → Inserir Páginas Antes.",
         "id": "position"
       },
@@ -225,7 +225,7 @@
         "id": "pages"
       },
       {
-        "title": "Positie kiezen",
+        "title": "Rechtsklik op de volgende miniatuur",
         "text": "Klik met rechts op de miniatuur die erna moet komen → Pagina’s ervoor invoegen.",
         "id": "position"
       },

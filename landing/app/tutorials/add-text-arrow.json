@@ -14,7 +14,7 @@
         "id": "text"
       },
       {
-        "title": "Point at the detail",
+        "title": "Drag to draw the arrow",
         "text": "Choose Arrow. Drag from beside the label to the detail and release.",
         "id": "arrow"
       },
@@ -40,7 +40,7 @@
         "id": "text"
       },
       {
-        "title": "Укажите на деталь",
+        "title": "Протяните стрелку мышью",
         "text": "Выберите «Стрелка». Проведите от надписи к нужному месту и отпустите кнопку мыши.",
         "id": "arrow"
       },
@@ -66,7 +66,7 @@
         "id": "text"
       },
       {
-        "title": "Indiquer le détail",
+        "title": "Tracez la flèche en glissant",
         "text": "Choisissez Flèche. Partez du bord de la légende, faites glisser jusqu’au détail et relâchez.",
         "id": "arrow"
       },
@@ -92,7 +92,7 @@
         "id": "text"
       },
       {
-        "title": "Auf die Stelle zeigen",
+        "title": "Zum Zeichnen des Pfeils ziehen",
         "text": "Wähle Pfeil. Ziehe von neben dem Text zur gewünschten Stelle und lasse los.",
         "id": "arrow"
       },
@@ -118,7 +118,7 @@
         "id": "text"
       },
       {
-        "title": "Señala el detalle",
+        "title": "Arrastra para trazar la flecha",
         "text": "Elige Flecha. Arrastra desde el lado del texto hasta el detalle y suelta.",
         "id": "arrow"
       },
@@ -144,7 +144,7 @@
         "id": "text"
       },
       {
-        "title": "Indica il dettaglio",
+        "title": "Trascina per disegnare la freccia",
         "text": "Scegli Freccia. Trascina da accanto al testo fino al dettaglio e rilascia.",
         "id": "arrow"
       },
@@ -170,7 +170,7 @@
         "id": "text"
       },
       {
-        "title": "Assinalar o pormenor",
+        "title": "Arraste para desenhar a seta",
         "text": "Escolha Seta. Arraste da margem da legenda até ao pormenor e solte.",
         "id": "arrow"
       },
@@ -196,7 +196,7 @@
         "id": "text"
       },
       {
-        "title": "Aponte para o detalhe",
+        "title": "Arraste para desenhar a seta",
         "text": "Escolha Seta. Arraste da borda da legenda até o detalhe e solte.",
         "id": "arrow"
       },
@@ -222,7 +222,7 @@
         "id": "text"
       },
       {
-        "title": "Detail aanwijzen",
+        "title": "Sleep om de pijl te tekenen",
         "text": "Kies Pijl. Sleep van naast de tekst naar het detail en laat los.",
         "id": "arrow"
       },

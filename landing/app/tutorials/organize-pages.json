@@ -9,7 +9,7 @@
         "id": "pages"
       },
       {
-        "title": "Move sheet 3 after 2",
+        "title": "Drag page 3 below page 2",
         "text": "Drag the thumbnail marked 3, not its checkbox. Release at the blue line below the sideways 2.",
         "id": "move"
       },
@@ -36,7 +36,7 @@
         "id": "pages"
       },
       {
-        "title": "Перенесите лист 3 за лист 2",
+        "title": "Перетащите лист 3 под лист 2",
         "text": "Перетащите миниатюру с цифрой 3, не задевая флажок. Отпустите её у синей линии под перевёрнутой двойкой.",
         "id": "move"
       },
@@ -63,7 +63,7 @@
         "id": "pages"
       },
       {
-        "title": "Déplacer la feuille 3 après la 2",
+        "title": "Glissez la page 3 sous la page 2",
         "text": "Faites glisser la vignette 3, pas sa case. Relâchez au trait bleu sous le 2 couché.",
         "id": "move"
       },
@@ -90,7 +90,7 @@
         "id": "pages"
       },
       {
-        "title": "Blatt 3 hinter Blatt 2 verschieben",
+        "title": "Seite 3 unter Seite 2 ziehen",
         "text": "Ziehe die Vorschau mit der 3, nicht das Kästchen. Lass sie an der blauen Linie unter der gedrehten 2 los.",
         "id": "move"
       },
@@ -117,7 +117,7 @@
         "id": "pages"
       },
       {
-        "title": "Pon la hoja 3 tras la 2",
+        "title": "Arrastra la página 3 debajo de la 2",
         "text": "Arrastra la miniatura con el 3, no la casilla. Suéltala en la línea azul bajo el 2 girado.",
         "id": "move"
       },
@@ -144,7 +144,7 @@
         "id": "pages"
       },
       {
-        "title": "Sposta il foglio 3 dopo il 2",
+        "title": "Trascina la pagina 3 sotto la 2",
         "text": "Trascina la miniatura con il 3, non la casella. Rilasciala sulla linea blu sotto il 2 ruotato.",
         "id": "move"
       },
@@ -171,7 +171,7 @@
         "id": "pages"
       },
       {
-        "title": "Mover a folha 3 para depois da 2",
+        "title": "Arraste a página 3 para baixo da 2",
         "text": "Arraste a miniatura com o 3, não a caixa. Solte na linha azul abaixo do 2 de lado.",
         "id": "move"
       },
@@ -198,7 +198,7 @@
         "id": "pages"
       },
       {
-        "title": "Mova a folha 3 para depois da 2",
+        "title": "Arraste a página 3 para baixo da 2",
         "text": "Arraste a miniatura com o 3, não a caixa. Solte na linha azul abaixo do 2 de lado.",
         "id": "move"
       },
@@ -225,7 +225,7 @@
         "id": "pages"
       },
       {
-        "title": "Blad 3 achter blad 2 zetten",
+        "title": "Sleep pagina 3 onder pagina 2",
         "text": "Sleep de miniatuur met de 3, niet het vakje. Laat los bij de blauwe lijn onder de gedraaide 2.",
         "id": "move"
       },
