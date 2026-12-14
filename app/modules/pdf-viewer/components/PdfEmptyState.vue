@@ -118,6 +118,17 @@
                             @click="openFile"
                         />
                         <UButton
+                            v-if="openLibrary"
+                            class="open-panel-library"
+                            data-library-open
+                            color="neutral"
+                            variant="outline"
+                            icon="i-ph-folder"
+                            :label="t('localPdf.library')"
+                            :disabled="openInProgress"
+                            @click="openLibrary"
+                        />
+                        <UButton
                             v-if="openCameraResult && !hasElectronAPI() && !isBrowserExtensionPage()"
                             class="open-panel-camera"
                             data-camera-open
@@ -364,6 +375,7 @@ function loadSettingsPage() {
 </script>
 
 <script setup lang="ts">
+import { useManagedLibrary } from '@app/composables/useManagedLibrary';
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import type { IRecentFile } from '@contracts/shared';
 import { hasElectronAPI } from '@app/utils/platform';
@@ -411,6 +423,7 @@ const emit = defineEmits<{
     'retry-recent': [];
 }>();
 const { t } = useTypedI18n();
+const openLibrary = useManagedLibrary();
 const openPanelButtonId = useId();
 const startScroll = useTemplateRef<HTMLElement>('startScroll');
 const cameraOpen = ref(false);
@@ -802,6 +815,16 @@ function openFile() {
     }
 
     @include start-single-scroll;
+}
+
+.start-open-panel:has(.open-panel-library) {
+    flex-wrap: wrap;
+}
+
+.open-panel-library {
+    justify-content: center;
+    min-block-size: var(--app-compact-touch-target);
+    white-space: normal;
 }
 
 .open-panel-camera {

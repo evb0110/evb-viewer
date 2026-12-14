@@ -262,6 +262,11 @@
                 @open-ready="showUpdateDialog"
             />
         </div>
+        <ManagedLibraryDialog
+            v-if="libraryOpen && managedDocuments"
+            :documents="managedDocuments"
+            @close="libraryOpen = false"
+        />
         <DirtyTabCloseDialog
             :open="dirtyTabCloseDialogOpen"
             :mode="dirtyTabCloseDialogMode"
@@ -299,6 +304,7 @@
 import { defineAsyncComponent } from 'vue';
 
 // User-initiated surfaces load on first open; split policy: warmupDesktopViewerChunks.ts.
+const ManagedLibraryDialog = defineAsyncComponent(() => import('@app/modules/workspace-shell/components/ManagedLibraryDialog.vue'));
 const AgentAssistantPanel = defineAsyncComponent(() =>
     import('@app/modules/agent-panel/public/component-exports/agentAssistantPanel').then((module) => module.AgentAssistantPanel),
 );
@@ -307,6 +313,7 @@ const AgentAssistantPanel = defineAsyncComponent(() =>
 <script setup lang="ts">
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { onPdfSaved } from '@app/utils/managedDocuments';
+import { provideManagedLibrary } from '@app/composables/useManagedLibrary';
 import { provideBackStack } from '@app/modules/workspace-shell/composables/androidBackStack';
 import { rememberReadingView } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import { useEventListener } from '@vueuse/core';
@@ -841,6 +848,7 @@ const {
     assistantToggleShown,
     isToolbarHidden: () => !isShellActive.value || isFullscreen.value,
 });
+const { managedDocuments, libraryOpen } = provideManagedLibrary();
 const backStack = provideBackStack(() => isShellActive.value);
 backStack.register(isFullscreen, () => setZenMode(false));
 backStack.register(shellToolbarAppMenuOpen, () => {
