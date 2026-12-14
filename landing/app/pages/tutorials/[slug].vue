@@ -6,85 +6,123 @@
       >{{ lesson.title }}</h1
     >
     <p class="page-subtitle">{{ lesson.description }}</p>
-    <div class="lesson">
-      <div>
-        <video
-          :key="lesson.captions"
-          :aria-label="lesson.title"
-          width="1280"
-          height="960"
-          controls
-          playsinline
-          preload="none"
-          :poster="`${lesson.film}.webp`"
-          :src="`${lesson.film}.mp4`"
+
+    <p
+      v-if="mounted && !selected"
+      role="status"
+      class="warning"
+      >{{ t('tutorials.unavailable') }}</p
+    >
+    <div class="options">
+      <nav
+        v-if="lesson.layouts.length > 1 || !selected"
+        :aria-label="t('tutorials.layout')"
+      >
+        <a
+          v-for="variant in lesson.layouts"
+          :key="variant.view"
+          :href="mounted ? '?view=' + variant.view : '#guide-' + variant.view"
+          :aria-current="mounted && variant === selected ? 'true' : undefined"
+          @click="choose($event, variant)"
+          >{{ t(`tutorials.${variant.view}`) }}</a
         >
-          <track
-            :default="lesson.sharedFilm"
-            kind="captions"
-            :src="lesson.captions"
-            :srclang="locale"
-          />
-        </video>
-        <div class="section-actions">
-          <UButton
-            v-if="lesson.desktopOnly"
-            :label="t('home.hero.browseInstallers')"
-            :to="localePath('/') + '#installers'"
-            icon="i-ph-download"
-          />
-          <UButton
-            v-else
-            :label="t('home.hero.openInBrowser')"
-            to="/app"
-            target="_blank"
-            rel="noreferrer"
-            icon="i-ph-globe"
-          />
-          <UButton
-            color="neutral"
-            variant="outline"
-            icon="i-ph-link"
-            aria-live="polite"
-            :label="copiedUrl === canonicalUrl ? t('tutorials.copied') : t('tutorials.copy')"
-            @click="copyLink"
-          />
-        </div>
-        <div role="status">
-          <label
-            v-if="manualUrl === canonicalUrl"
-            class="manual-copy"
-          >
-            {{ t('tutorials.manualCopy') }}
-            <input
-              type="text"
-              readonly
-              :value="canonicalUrl"
-              @focus="selectLink"
-            />
-          </label>
-        </div>
-      </div>
-      <ol>
-        <li
-          v-for="(step, index) in lesson.steps"
-          :key="index"
-        >
-          <h2>
-            {{ step.title }}
-          </h2>
-          <p>{{ step.text }}</p>
-        </li>
-      </ol>
+      </nav>
+      <strong v-else>{{ t(`tutorials.${selected.view}`) }}</strong>
+      <span v-if="selected && mounted">
+        {{ selected.view !== 'mac' ? t('tutorials.browser') + ' · ' : ''
+        }}{{ selected.film ? t('tutorials.silent') : t('tutorials.written') }}
+      </span>
+      <button
+        v-if="mounted && selected"
+        type="button"
+        class="share"
+        @click="copyLink"
+      >
+        <UIcon
+          name="i-ph-link"
+          aria-hidden="true"
+        />
+        {{ copied ? t('tutorials.copied') : t('tutorials.copy') }}
+      </button>
     </div>
+    <div role="status">
+      <label
+        v-if="manualUrl"
+        class="manual-copy"
+        >{{ t('tutorials.manualCopy') }}
+        <input
+          type="text"
+          readonly
+          :value="manualUrl"
+          @focus="selectLink"
+        />
+      </label>
+    </div>
+
+    <div
+      v-if="!mounted"
+      aria-hidden="true"
+    >
+      <span
+        v-for="anchor in initialAnchors"
+        :id="anchor"
+        :key="anchor"
+      />
+    </div>
+    <section
+      v-for="variant in visible"
+      :id="'guide-' + variant.view"
+      :key="lesson.slug + locale + variant.view"
+      :aria-label="t(`tutorials.${variant.view}`)"
+    >
+      <h2 v-if="!mounted">{{ t(`tutorials.${variant.view}`) }}</h2>
+      <p
+        v-if="variant.film?.english"
+        class="notice"
+        >{{ t('tutorials.english') }}</p
+      >
+      <TutorialGuide
+        :title="lesson.title"
+        :wide-toolbar="lesson.slug === 'clean-scans' && variant.view === 'computer'"
+        :variant="variant"
+        :step="selectedStep"
+        @step="goToStep"
+        @current="current = $event"
+      />
+      <div class="section-actions">
+        <UButton
+          v-if="variant.view === 'mac'"
+          :label="t('home.hero.browseInstallers')"
+          :to="localePath('/') + '#installers'"
+          icon="i-ph-download"
+        />
+        <UButton
+          v-else
+          :label="t('home.hero.openInBrowser')"
+          to="/app"
+          external
+          target="_blank"
+          rel="noreferrer"
+          icon="i-ph-globe"
+        />
+      </div>
+    </section>
+
+    <aside v-if="related">
+      {{ t('tutorials.related') }}:
+      <NuxtLink :to="localePath('/tutorials/' + related.slug)">{{ related.title }}</NuxtLink>
+    </aside>
   </main>
 </template>
 
 <script setup lang="ts">
-import { useTimeoutFn } from '@vueuse/core';
+import { useMounted, useTimeoutFn } from '@vueuse/core';
+import { relatedTutorials } from '~~/shared/tutorials';
+import type { ITutorialVariant } from '~/utils/tutorial';
 
 const { t, locale } = useTypedI18n();
 const route = useRoute();
+const router = useRouter();
 const localePath = useLocalePath();
 const tutorials = useTutorials();
 const lesson = computed(() => {
@@ -94,34 +132,94 @@ const lesson = computed(() => {
   }
   return match;
 });
-const { canonicalUrl } = useLandingPageSeo({
-  title: () => lesson.value.title,
-  description: () => lesson.value.description,
+const related = computed(() => tutorials.value.find((entry) => entry.slug === relatedTutorials[lesson.value.slug]));
+const { canonicalUrl } = useLandingPageSeo({ title: () => lesson.value.title, description: () => lesson.value.description });
+
+const mounted = useMounted();
+const preferenceKey = 'tutorial-view';
+const initialPreference = ref('');
+onMounted(() => {
+  try {
+    initialPreference.value = localStorage.getItem(preferenceKey) ?? '';
+  } catch {
+    /* Storage is optional. Explicit links always work. */
+  }
 });
-const copiedUrl = ref('');
+
+const selected = computed(() => {
+  const variants = lesson.value.layouts;
+  const requested = mounted.value ? route.query.view : undefined;
+  if (requested !== undefined) {
+    return variants.find((v) => v.view === requested);
+  }
+  return variants.find((v) => v.view === initialPreference.value) ?? variants[0];
+});
+const visible = computed(() => (!mounted.value ? lesson.value.layouts : selected.value ? [selected.value] : []));
+const initialAnchors = computed(() => new Set(lesson.value.layouts.flatMap((variant) => variant.steps.map((step) => step.id))));
+const selectedStep = computed(() => (mounted.value ? route.hash.slice(1) : ''));
+const current = ref('');
+const copied = ref(false);
 const manualUrl = ref('');
 const { start: resetCopied } = useTimeoutFn(
   () => {
-    copiedUrl.value = '';
+    copied.value = false;
   },
-  1800,
+  2000,
   { immediate: false },
 );
 
-async function copyLink() {
-  const url = canonicalUrl.value;
-  copiedUrl.value = '';
-  try {
-    await navigator.clipboard.writeText(url);
+watch(
+  [selected, selectedStep],
+  () => {
+    current.value = selected.value?.steps.find((s) => s.id === selectedStep.value)?.id ?? '';
+    copied.value = false;
     manualUrl.value = '';
-    copiedUrl.value = url;
-    resetCopied();
+  },
+  { immediate: true },
+);
+
+function choose(event: MouseEvent, variant: ITutorialVariant) {
+  if (!mounted.value || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+    return;
+  }
+  event.preventDefault();
+  if (selected.value === variant) {
+    return;
+  }
+  try {
+    localStorage.setItem(preferenceKey, variant.view);
   } catch {
-    manualUrl.value = url;
+    /* Private mode can block storage. */
+  }
+  const retainStep = selectedStep.value || current.value !== selected.value?.steps[0]?.id;
+  const equivalent = retainStep && variant.steps.find((s) => s.id === current.value);
+  void router.push({ path: route.path, query: { view: variant.view }, hash: equivalent ? '#' + equivalent.id : '' });
+}
+
+function goToStep(id: string) {
+  if (selected.value) {
+    void router.push({ path: route.path, query: { view: selected.value.view }, hash: '#' + id });
   }
 }
 
-function selectLink(event: FocusEvent) {
+async function copyLink() {
+  const url = new URL(canonicalUrl.value);
+  if (selected.value) {
+    url.searchParams.set('view', selected.value.view);
+  }
+  if (selectedStep.value || current.value !== selected.value?.steps[0]?.id) {
+    url.hash = current.value;
+  }
+  try {
+    await navigator.clipboard.writeText(url.href);
+    manualUrl.value = '';
+    copied.value = true;
+    resetCopied();
+  } catch {
+    manualUrl.value = url.href;
+  }
+}
+function selectLink(event: Event) {
   if (event.target instanceof HTMLInputElement) {
     event.target.select();
   }
@@ -129,84 +227,127 @@ function selectLink(event: FocusEvent) {
 </script>
 
 <style scoped>
-h2 {
-  font-weight: 650;
-}
-
-.page-title {
-  font-size: clamp(1.875rem, 4.25vw, 3.15rem);
-  font-weight: 650;
-  max-width: none;
-}
-
-p {
+main {
   overflow-wrap: anywhere;
+}
+.page-title {
+  font-size: clamp(1.875rem, 4vw, 2.75rem);
+  font-weight: 660;
+  max-width: none;
+  line-height: 1.12;
+}
+.page-subtitle {
   color: var(--landing-ink-soft);
-  line-height: 1.55;
+  max-width: 74ch;
+  font-size: 1.125rem;
 }
-
-.lesson {
-  display: grid;
-  align-items: start;
-  grid-template-columns: minmax(0, 1.45fr) minmax(19rem, 1fr);
-  gap: clamp(1.5rem, 4vw, 3.5rem);
-  margin-top: clamp(1.25rem, 3vw, 2rem);
+.options,
+nav,
+nav a,
+.share {
+  display: flex;
+  align-items: center;
 }
-
+.options {
+  margin-block: 1.25rem;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  color: var(--landing-ink-soft);
+}
+.options strong {
+  color: var(--landing-ink);
+}
+nav {
+  flex-wrap: wrap;
+  max-width: 100%;
+  border: 1px solid var(--landing-border-strong);
+  background: var(--landing-surface);
+  padding: 0.2rem;
+  border-radius: 0.75rem;
+}
+nav a,
+.share {
+  gap: 0.45rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.9rem;
+  border-radius: 0.5rem;
+  font-weight: 620;
+  color: var(--landing-accent);
+  cursor: pointer;
+}
+nav a[aria-current='true'] {
+  background: var(--landing-accent);
+  color: var(--landing-on-accent);
+}
+nav a[aria-current='true']::before {
+  content: '✓';
+}
+.share {
+  margin-inline-start: auto;
+  padding-inline: 0.25rem;
+}
+a:focus-visible,
+button:focus-visible,
+input:focus-visible {
+  outline: 3px solid var(--landing-accent);
+  outline-offset: 3px;
+}
+section {
+  scroll-margin-top: 1rem;
+}
+h2 {
+  font-size: 1.4rem;
+  font-weight: 650;
+  margin-bottom: 1rem;
+}
+.notice,
+.warning {
+  color: var(--landing-ink-soft);
+  margin-block: 1rem;
+}
 .manual-copy {
   display: grid;
-  gap: 0.3rem;
-  margin-top: 0.75rem;
+  gap: 0.25rem;
+  font-weight: 550;
+  margin-bottom: 1rem;
 }
-
 .manual-copy input {
   width: 100%;
   min-width: 0;
-  padding: 0.5rem;
-  border: 1px solid var(--landing-border-strong);
-  border-radius: 0.375rem;
+  padding: 0.65rem;
+  border-radius: 0.5rem;
   background: var(--landing-surface);
-}
-
-video {
-  width: 100%;
-  height: auto;
-  aspect-ratio: 4 / 3;
-  border-radius: 0.75rem;
-  box-shadow: var(--landing-shadow);
   border: 1px solid var(--landing-border-strong);
-  background: var(--landing-surface);
 }
-
-ol {
-  padding-left: 1.65rem;
-  list-style: decimal;
+aside {
+  margin-top: 2rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--landing-border-strong);
 }
-
-li::marker {
-  font-family: var(--font-mono);
-  font-weight: 500;
+aside a {
   color: var(--landing-accent);
+  font-weight: 620;
+  text-underline-offset: 0.2em;
+  text-decoration: underline;
 }
-
-li + li {
-  margin-top: 1.25rem;
-}
-
-h2 {
-  font-size: 1.125rem;
-  line-height: 1.35;
-  margin-bottom: 0.35rem;
-}
-
-@media (width <= 52rem) {
-  main {
-    max-width: 39rem;
-    margin-inline: auto;
+@media (width<=30rem) {
+  .options {
+    gap: 0.25rem 0.75rem;
   }
-
-  .lesson {
-    grid-template-columns: minmax(0, 1fr);
+  nav {
+    width: 100%;
+  }
+  nav a {
+    flex: 1;
+    justify-content: center;
+    padding-inline: 0.45rem;
+  }
+  .options span,
+  .share {
+    font-size: 0.93rem;
+  }
+  .page-subtitle {
+    font-size: 1rem;
   }
 }
 </style>

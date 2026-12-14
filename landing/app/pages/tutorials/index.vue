@@ -58,13 +58,16 @@
           class="lesson"
           :to="localePath(`/tutorials/${lesson.slug}`)"
         >
-          <div class="preview">
+          <div
+            v-if="lesson.layouts[0]?.film"
+            class="preview"
+          >
             <img
-              :src="`${lesson.film}.webp`"
+              :src="`${lesson.layouts[0].film.src}.webp`"
               loading="lazy"
               alt=""
-              width="1280"
-              height="960"
+              :width="lesson.layouts[0].film.width"
+              :height="lesson.layouts[0].film.height"
             />
             <span
               class="play"
@@ -75,6 +78,14 @@
           <div>
             <h3>{{ lesson.title }}</h3>
             <p>{{ lesson.description }}</p>
+            <div class="formats">
+              <span
+                v-for="variant in lesson.layouts"
+                :key="variant.view"
+              >
+                {{ t(`tutorials.${variant.view}`) }} · {{ variant.film ? formatLessonTime(variant.film.duration) : t('tutorials.written') }}
+              </span>
+            </div>
           </div>
         </NuxtLink>
       </div>
@@ -84,6 +95,7 @@
 
 <script setup lang="ts">
 import { useMounted } from '@vueuse/core';
+import { formatLessonTime } from '~/utils/tutorial';
 import { tutorialGroups } from '~~/shared/tutorials';
 
 const { t } = useTypedI18n();
@@ -105,14 +117,20 @@ function searchable(text: string) {
 const groups = computed(() => {
   const words = searchable(query.value.trim()).split(/\s+/u);
   return tutorialGroups
-    .map((id) => {
+    .map(({ id, slugs }) => {
       const title = t(`tutorials.${id}`);
       const lessons = tutorials.value.filter((lesson) => {
-        if (lesson.group !== id) {
+        if (!slugs.some((slug) => slug === lesson.slug)) {
           return false;
         }
         const haystack = searchable(
-          [title, lesson.title, lesson.description, lesson.aliases, ...lesson.steps.flatMap((step) => [step.title, step.text])].join(' '),
+          [
+            title,
+            lesson.title,
+            lesson.description,
+            lesson.aliases,
+            ...lesson.layouts.flatMap((variant) => variant.steps.flatMap((step) => [step.title, step.text])),
+          ].join(' '),
         );
         return words.every((word) => haystack.includes(word));
       });
@@ -208,6 +226,18 @@ h2 {
   overflow-wrap: anywhere;
 }
 
+.formats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  color: var(--landing-accent);
+  font-size: 0.875rem;
+  font-weight: 600;
+  margin-top: 0.65rem;
+}
+.lesson:not(:has(.preview)) {
+  grid-template-columns: minmax(0, 1fr);
+}
 .lesson:hover,
 .lesson:focus-visible {
   border-color: var(--landing-accent);
@@ -218,6 +248,8 @@ h2 {
 }
 
 img {
+  object-fit: contain;
+  max-height: 9rem;
   border-radius: 0.5rem;
   width: 100%;
 }

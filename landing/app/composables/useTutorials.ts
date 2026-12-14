@@ -1,32 +1,14 @@
-import { captionedTutorials } from '~~/shared/tutorials';
+import { tutorialGroups, type TTutorialSlug } from '~~/shared/tutorials';
+import { readTutorial } from '~/utils/tutorial';
+
+const scripts = import.meta.glob('../tutorials/*.json', { eager: true, import: 'default' });
+const media = import.meta.glob('../tutorial-media/*.json', { eager: true, import: 'default' });
+const lessons = tutorialGroups
+    .map((group) => group.slugs)
+    .flat()
+    .map((slug: TTutorialSlug) => readTutorial(slug, scripts[`../tutorials/${slug}.json`], media[`../tutorial-media/${slug}.json`]));
 
 export function useTutorials() {
-    const { t, locale } = useTypedI18n();
-    return computed(() => [
-        // The first lesson has a separate recording with translated controls in each language.
-        {
-            slug: 'extract-pages',
-            group: 'pages',
-            film: `/films/extract-pages/${locale.value}`,
-            captions: `/films/extract-pages/${locale.value}.vtt`,
-            sharedFilm: false,
-            desktopOnly: false,
-            title: t('tutorials.extractPages.title'),
-            aliases: t('tutorials.extractPages.aliases'),
-            description: t('tutorials.extractPages.description'),
-            steps: (['open', 'select', 'extract'] as const).map((id) => ({
-                title: t(`tutorials.extractPages.${id}`),
-                text: t(`tutorials.extractPages.${id}Text`),
-            })),
-        },
-        ...captionedTutorials.map(({ slug, group, translations, desktopOnly = false }) => ({
-            slug,
-            group,
-            film: `/films/${slug}/demo`,
-            captions: `/films/${slug}/${locale.value}.vtt`,
-            sharedFilm: true,
-            desktopOnly,
-            ...translations[locale.value],
-        })),
-    ]);
+    const { locale } = useTypedI18n();
+    return computed(() => lessons.map((entry) => entry(locale.value)));
 }
