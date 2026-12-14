@@ -226,8 +226,9 @@ try {
                     (n) => n.get(PDFName.of('Subtype')).toString() === '/FreeText' && n.get(PDFName.of('Contents'))?.decodeText() === 'A1',
                 ) ||
                 !notes.some((n) => n.get(PDFName.of('Subtype')).toString() === '/Line' && String(n.get(PDFName.of('LE'))).includes('Arrow'))
-            )
-                {throw new Error('Missing label or arrow');}
+            ) {
+                throw new Error('Missing label or arrow');
+            }
             await reopen();
         } else if (task === 'number-pages') {
             await press('numbers', btn('Number Pages'));
