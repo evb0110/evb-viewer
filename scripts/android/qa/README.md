@@ -51,8 +51,8 @@ required.
    instrumentation and verify the N+1 HTML marker and healthy slot A. Terminate
    only the WebView renderer and verify OPFS recovery without demotion.
 4. Use the normal Android Settings UI to allow this specific QA app to install
-   from its source. Request replacement through `ApkUpdater`; if Android
-   presents an Update button, tap it. The process hosting the instrumentation
+   from its source. Request replacement through `ApkUpdater`; require
+   Android to present an Update button, and tap it. The process hosting the instrumentation
    is expected to die on successful replacement.
 5. Start fresh instrumentation to verify installed version and byte digest,
    private-file preservation, the receiver's update report and embedded

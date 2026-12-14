@@ -35,7 +35,7 @@ class ApkVerificationTest {
         val apk = metadata(app)
         val sessions = pm.packageInstaller.mySessions.map { it.sessionId }
         assertTrue(app.matchesDigest(apk.size, apk.hash))
-        assertEquals(installed, pm.getPackageArchiveInfo(app.path, PackageManager.GET_SIGNING_CERTIFICATES)!!.identity())
+        assertEquals(installed, pm.archiveIdentity(app))
         assertThrows(IllegalArgumentException::class.java) { verifyArchive(pm, app, apk.copy(hash = "0".repeat(64)), pin) }
         assertThrows(IllegalArgumentException::class.java) { verifyArchive(pm, app, apk.copy(code = installed.code.toInt()), pin) }
         assertThrows(IllegalArgumentException::class.java) { verifyArchive(pm, runner, metadata(runner), pin) }

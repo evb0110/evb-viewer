@@ -36,12 +36,20 @@ internal fun PackageInfo.identity(): Identity {
     return Identity(packageName, longVersionCode, info.apkContentsSigners.map { it.toByteArray().sha256() })
 }
 
+// Android 10's archive parser only collects certificates when GET_SIGNATURES
+// is set. Still verify the current APK signer via SigningInfo, never the legacy array.
+@Suppress("DEPRECATION")
+internal fun PackageManager.archiveIdentity(file: File): Identity {
+    val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+    return requireNotNull(getPackageArchiveInfo(file.path, flags)).identity()
+}
+
 @Suppress("DEPRECATION")
 internal fun verifyArchive(pm: PackageManager, file: File, apk: Apk, pin: String) {
     require(file.matchesDigest(apk.size, apk.hash))
     val flags = PackageManager.GET_SIGNING_CERTIFICATES
     val installed = pm.getPackageInfo(PACKAGE, flags).identity()
-    val archive = requireNotNull(pm.getPackageArchiveInfo(file.path, flags)).identity()
+    val archive = pm.archiveIdentity(file)
     verifyIdentity(apk, installed, archive, pin)
 }
 
@@ -56,6 +64,9 @@ internal class ApkUpdater(private val activity: Activity) {
         directory.mkdirs()
         val apk = bundle.apk
         val file = destination(apk)
+        // Keep only the current immutable release and its resumable transfer.
+        directory.listFiles()?.filter { it.name != file.name && it.name != file.name + ".part" }
+            ?.forEach { it.delete() }
         if (!file.matchesDigest(apk.size, apk.hash)) {
             val partial = File(directory, file.name + ".part")
             feed.download(bundle, partial, progress)
@@ -76,8 +87,10 @@ internal class ApkUpdater(private val activity: Activity) {
         return file
     }
 
+    fun canInstall() = permissionFailure(pm) == null
+
     fun permission(): Boolean {
-        if (permissionFailure(pm) == null) return true
+        if (canInstall()) return true
         val settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.packageName))
         activity.runOnUiThread { runCatching { activity.startActivity(settings) } }
         return false
@@ -85,15 +98,14 @@ internal class ApkUpdater(private val activity: Activity) {
 
     fun install(apk: Apk) {
         val file = inspect(apk)
-        check(pm.canRequestPackageInstalls())
+        check(canInstall())
         val installer = pm.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(PACKAGE)
             setSize(apk.size)
             if (Build.VERSION.SDK_INT >= 31) {
-                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
             }
-            if (Build.VERSION.SDK_INT >= 34) setRequestUpdateOwnership(true)
         }
         val id = installer.createSession(params)
         val prefs = activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
