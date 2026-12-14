@@ -208,7 +208,7 @@ export default {
                 },
                 browser: {
                     question: 'Posso usarlo senza installare nulla?',
-                    answer: 'Sì, su {webAppUrl}. L’app web apre PDF, file DjVu e immagini locali, esegue l’OCR nelle stesse lingue dell’app desktop e modifica, salva, unisce e ottimizza anche documenti di grandi dimensioni; per produrre una scansione pulita serve ancora l’app desktop.',
+                    answer: 'Sì, su {webAppUrl}. L’app web apre PDF, file DjVu e immagini locali, esegue l’OCR nelle stesse lingue dell’app desktop e modifica, salva, unisce e ottimizza anche documenti di grandi dimensioni. La pulizia della scansione apre un nuovo PDF senza modificare il file originale.',
                 },
                 chromeExtension: {
                     question: 'Esiste un’estensione per Chrome?',

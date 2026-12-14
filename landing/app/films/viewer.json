@@ -2,76 +2,76 @@
   "fps": 30,
   "variants": {
     "de-dark": {
-      "frames": 819,
-      "still": 277
+      "frames": 850,
+      "still": 267
     },
     "de-light": {
-      "frames": 819,
-      "still": 277
+      "frames": 850,
+      "still": 267
     },
     "en-dark": {
-      "frames": 819,
-      "still": 277
+      "frames": 850,
+      "still": 267
     },
     "en-light": {
-      "frames": 819,
-      "still": 277
+      "frames": 850,
+      "still": 267
     },
     "es-dark": {
-      "frames": 819,
-      "still": 277
+      "frames": 850,
+      "still": 267
     },
     "es-light": {
-      "frames": 819,
-      "still": 277
+      "frames": 850,
+      "still": 267
     },
     "fr-dark": {
-      "frames": 819,
-      "still": 277
+      "frames": 850,
+      "still": 267
     },
     "fr-light": {
-      "frames": 819,
-      "still": 277
+      "frames": 850,
+      "still": 267
     },
     "it-dark": {
-      "frames": 797,
-      "still": 277
+      "frames": 850,
+      "still": 267
     },
     "it-light": {
-      "frames": 819,
-      "still": 277
+      "frames": 850,
+      "still": 267
     },
     "nl-dark": {
-      "frames": 819,
-      "still": 277
+      "frames": 850,
+      "still": 267
     },
     "nl-light": {
-      "frames": 819,
-      "still": 277
+      "frames": 850,
+      "still": 267
     },
     "pt-BR-dark": {
-      "frames": 797,
-      "still": 277
+      "frames": 850,
+      "still": 267
     },
     "pt-BR-light": {
-      "frames": 819,
-      "still": 277
+      "frames": 850,
+      "still": 267
     },
     "pt-dark": {
-      "frames": 819,
-      "still": 277
+      "frames": 850,
+      "still": 267
     },
     "pt-light": {
-      "frames": 819,
-      "still": 277
+      "frames": 850,
+      "still": 267
     },
     "ru-dark": {
-      "frames": 819,
-      "still": 277
+      "frames": 850,
+      "still": 267
     },
     "ru-light": {
-      "frames": 819,
-      "still": 277
+      "frames": 850,
+      "still": 267
     }
   },
   "width": 1440,

@@ -207,7 +207,7 @@ export default {
                 },
                 browser: {
                     question: 'Posso usá-lo sem instalar nada?',
-                    answer: 'Sim, em {webAppUrl}. A aplicação web abre PDFs, ficheiros DjVu e imagens locais, faz OCR nos mesmos idiomas da aplicação para computador e edita, guarda, combina e otimiza documentos grandes; produzir uma digitalização limpa ainda precisa da aplicação para computador.',
+                    answer: 'Sim, em {webAppUrl}. A aplicação web abre PDFs, ficheiros DjVu e imagens locais, faz OCR nos mesmos idiomas da aplicação para computador e edita, guarda, combina e otimiza documentos grandes. A limpeza da digitalização abre um novo PDF sem alterar o ficheiro original.',
                 },
                 chromeExtension: {
                     question: 'Existe uma extensão para o Chrome?',

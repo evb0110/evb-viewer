@@ -35,8 +35,8 @@ void compose(Scene& s,uint32_t) {
     constexpr double width=2.25, half=1.665;
     double t=s.knob("pose",0,0,1);
     double spin=.169*(1-t), tip=-.455*(1-t), lean=.15*(1-t);
-    s.height=mix(4.86,600*width/919,t);
-    V center=mix(V{0,0,0}, V{465*width/919,half-216*width/919,0}, t);
+    s.height=mix(4.86,800*width/1240,t);
+    V center=mix(V{0,0,0}, V{width/2,half-286*width/1240,0}, t);
     auto project=[=](V p){return rx(ry(rz(p-center,spin),lean),tip);};
     auto local=[=](V p){return rz(ry(rx(p,-tip),-lean),-spin)+center;};
     s.key={-.64,.32,1};

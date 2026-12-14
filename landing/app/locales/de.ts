@@ -208,7 +208,7 @@ export default {
                 },
                 browser: {
                     question: 'Kann ich es ohne Installation nutzen?',
-                    answer: 'Ja, unter {webAppUrl}. Die Browser-App öffnet lokale PDFs, DjVu-Dateien und Bilder, führt OCR in denselben Sprachen wie die Desktop-App aus und bearbeitet, speichert, kombiniert und optimiert auch große Dokumente; für das Erstellen eines bereinigten Scans braucht es noch die Desktop-App.',
+                    answer: 'Ja, unter {webAppUrl}. Die Browser-App öffnet lokale PDFs, DjVu-Dateien und Bilder, führt OCR in denselben Sprachen wie die Desktop-App aus und bearbeitet, speichert, kombiniert und optimiert auch große Dokumente. Die Scanbereinigung öffnet eine neue PDF-Datei und lässt das Original unverändert.',
                 },
                 chromeExtension: {
                     question: 'Gibt es eine Chrome-Erweiterung?',

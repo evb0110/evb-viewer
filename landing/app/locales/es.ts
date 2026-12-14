@@ -207,7 +207,7 @@ export default {
                 },
                 browser: {
                     question: '¿Puedo usarlo sin instalar nada?',
-                    answer: 'Sí, en {webAppUrl}. La aplicación web abre PDF, archivos DjVu e imágenes locales, hace OCR en los mismos idiomas que la aplicación de escritorio y edita, guarda, combina y optimiza documentos grandes; para producir un escaneo limpio todavía se necesita la aplicación de escritorio.',
+                    answer: 'Sí, en {webAppUrl}. La aplicación web abre PDF, archivos DjVu e imágenes locales, hace OCR en los mismos idiomas que la aplicación de escritorio y edita, guarda, combina y optimiza documentos grandes. La limpieza del escaneo abre un nuevo PDF sin modificar el archivo original.',
                 },
                 chromeExtension: {
                     question: '¿Hay una extensión para Chrome?',

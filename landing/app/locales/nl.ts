@@ -207,7 +207,7 @@ export default {
                 },
                 browser: {
                     question: 'Kan ik het gebruiken zonder iets te installeren?',
-                    answer: 'Ja, op {webAppUrl}. De browserapp opent lokale PDF’s, DjVu-bestanden en afbeeldingen, voert OCR uit in dezelfde talen als de desktopapp en bewerkt, bewaart, combineert en optimaliseert ook grote documenten; voor het maken van een opgeschoonde scan is de desktopapp nog nodig.',
+                    answer: 'Ja, op {webAppUrl}. De browserapp opent lokale PDF’s, DjVu-bestanden en afbeeldingen, voert OCR uit in dezelfde talen als de desktopapp en bewerkt, bewaart, combineert en optimaliseert ook grote documenten. Bij het opschonen van een scan wordt een nieuwe PDF geopend. Het origineel blijft ongewijzigd.',
                 },
                 chromeExtension: {
                     question: 'Is er een Chrome-extensie?',

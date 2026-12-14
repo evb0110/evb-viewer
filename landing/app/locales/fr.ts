@@ -209,7 +209,7 @@ export default {
                 },
                 browser: {
                     question: "Puis-je l'utiliser sans rien installer ?",
-                    answer: 'Oui, sur {webAppUrl}. L’application web ouvre des PDF, des fichiers DjVu et des images locaux, fait l’OCR dans les mêmes langues que l’application de bureau et modifie, enregistre, combine et optimise aussi les gros documents ; produire une numérisation nettoyée nécessite encore l’application de bureau.',
+                    answer: 'Oui, sur {webAppUrl}. L’application web ouvre des PDF, des fichiers DjVu et des images locaux, fait l’OCR dans les mêmes langues que l’application de bureau et modifie, enregistre, combine et optimise aussi les gros documents. Le nettoyage du scan ouvre un nouveau PDF sans modifier le fichier d’origine.',
                 },
                 chromeExtension: {
                     question: 'Existe-t-il une extension Chrome ?',

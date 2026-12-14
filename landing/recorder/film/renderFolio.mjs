@@ -49,7 +49,7 @@ run(process.env.CXX ?? 'c++', [
 // precisely over the first scan before the EVB toolbar appears.
 for (let frame = 0; frame <= 42; frame++) {
     const t = frame / 42;
-    const ratio = 4.86 / ((600 * 2.25) / 919);
+    const ratio = 4.86 / ((800 * 2.25) / 1240);
     const pose = (ratio ** (t * t * (3 - 2 * t)) - 1) / (ratio - 1);
     const target = path.join(folder, `page-${String(frame).padStart(2, '0')}.rgba`);
     console.log(`Folio ${frame}/42`);
