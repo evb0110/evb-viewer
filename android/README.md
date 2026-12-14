@@ -13,7 +13,9 @@ The Android app packages the same workspace and verified WASM artifacts as the b
   EVB**. **Save in EVB** publishes a new private revision under the same library
   entry. This is separate from the original. Clearing Recent Files does not
   delete it. Use the library menu to export or share the last saved revision.
-  Export before uninstalling or clearing app data.
+  These are local working copies, not backups. WebView may reclaim storage
+  under pressure even after a persistence request. Export important edits;
+  uninstalling or clearing app data also removes the copies.
 - Bridge ABI 2 adds an optional verified copy receipt. Storage writer 2 reads
   both schemas and protects managed source IDs independently of Recent Files.
   A version-1 shell needs the APK upgrade, not a web-only update. Existing drafts

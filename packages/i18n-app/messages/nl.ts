@@ -581,7 +581,8 @@ export default {
         openFailed: 'Kan de opgeslagen kopie niet openen',
         conflict: 'Het EVB-document is gewijzigd. Exporteer in plaats daarvan een kopie.',
         library: 'EVB-documenten',
-        description: 'EVB bewaart aparte kopieën op dit apparaat. Exporteer je pdf’s voordat je de appgegevens wist of EVB verwijdert.',
+        description:
+            'Exporteer belangrijke wijzigingen. Lokale kopieën kunnen bij ruimtegebrek verdwijnen. Ze worden verwijderd als je de appgegevens wist of EVB verwijdert.',
         empty: 'Nog geen pdf’s in EVB.',
         import: 'Pdf importeren in EVB',
         open: '{name} openen',

@@ -19,7 +19,8 @@ export default {
         openFailed: 'Could not open the saved copy',
         conflict: 'The EVB document changed. Export a copy instead.',
         library: 'EVB documents',
-        description: 'EVB stores separate copies on this device. Export your PDFs before clearing app data or uninstalling EVB.',
+        description:
+            'Export important edits. These local copies may be removed when space is low and are deleted if you clear app data or uninstall EVB.',
         empty: 'No PDFs in EVB yet.',
         import: 'Import PDF into EVB',
         open: 'Open {name}',

@@ -588,7 +588,7 @@ export default {
         conflict: 'Das EVB-Dokument wurde geändert. Exportieren Sie stattdessen eine Kopie.',
         library: 'EVB-Dokumente',
         description:
-            'EVB speichert separate Kopien auf diesem Gerät. Exportieren Sie Ihre PDFs, bevor Sie die App-Daten löschen oder EVB deinstallieren.',
+            'Exportieren Sie wichtige Änderungen. Bei Platzmangel können lokale Kopien verloren gehen. Das Löschen der App-Daten oder die Deinstallation entfernt sie.',
         empty: 'Noch keine PDFs in EVB.',
         import: 'PDF in EVB importieren',
         open: '{name} öffnen',

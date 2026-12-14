@@ -583,7 +583,7 @@ export default {
         conflict: 'O documento no EVB foi alterado. Exporte uma cópia.',
         library: 'Documentos do EVB',
         description:
-            'O EVB guarda cópias separadas neste dispositivo. Exporte os PDF antes de limpar os dados da aplicação ou desinstalar o EVB.',
+            'Exporte as alterações importantes. As cópias locais podem perder-se se faltar espaço e são eliminadas ao limpar os dados da aplicação ou desinstalar o EVB.',
         empty: 'Ainda não há PDF no EVB.',
         import: 'Importar PDF para o EVB',
         open: 'Abrir {name}',
