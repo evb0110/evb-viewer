@@ -81,9 +81,10 @@ def browser(key):
         verify_pdf(key, 2)
         write('djvu-to-pdf', [
             step('open', view('start', 1.5), act('open', 3, open_file)),
-            step('banner', view('convert', 1.6), act('convert', 3.2, [399, 80, 522, 73], [755, 105, 121, 25])),
+            step('banner', view('convert', 2.1, detail=[399, 80, 522, 73]),
+                 act('convert', 3.2, [758, 79, 207, 76], [764, 105, 109, 24])),
             step('convert', view('dialog', 1.5),
-                 view('dialog', 3.5, focus=[448, 421, 267, 26], detail=[432, 402, 453, 116], click=False),
+                 view('dialog', 3.5, focus=[449, 420, 264, 23], detail=[436, 407, 312, 40], pointer=[723, 429], click=False),
                  act('dialog', 2.7, [627, 679, 272, 95])),
             save(), check([2])
         ])

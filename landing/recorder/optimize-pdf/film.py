@@ -11,8 +11,8 @@ def shot(name, seconds, **extra):
     return dict(file=f'{name}.png', seconds=seconds, **extra)
 
 
-def click(name, seconds, detail, focus=None):
-    return shot(name, seconds, focus=focus or actions[name], detail=detail)
+def click(name, seconds, detail):
+    return shot(name, seconds, focus=actions[name], detail=detail)
 
 
 steps = [
@@ -21,7 +21,7 @@ steps = [
         shot('choose', 1), click('choose', 3, [13, 192, 291, 112])
     ]),
     dict(id='balance', shots=[
-        shot('preset', 1.7), click('preset', 3, [225, 405, 458, 61], [237, 412, 170, 26]),
+        shot('preset', 1.7), shot('preset', 3, detail=[225, 400, 244, 37], focus=[240, 417, 167, 17], pointer=[423, 423]),
         click('run', 2.6, [674, 643, 263, 92])
     ]),
     dict(id='compare', shots=[
