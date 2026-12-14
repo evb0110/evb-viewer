@@ -31,6 +31,13 @@ const mocks = vi.hoisted(() => ({
     nativeCommit: vi.fn(),
 }));
 
+const saveStructured = vi.fn<IDocumentsFileIoCapability['saveFileStructured']>(async () => ({
+    ok: true as const,
+    externalWriteCommitted: true,
+    workingCopyRefreshed: true,
+    validation: null,
+}));
+
 const electronApi = createElectronPlatformApiFixture({
     documentFiles: {
         applyPdfNativeMutationsToWorkingCopy: mocks.nativeApply,
@@ -44,12 +51,7 @@ const electronApi = createElectronPlatformApiFixture({
         repairPdf: mocks.repair,
         savePdfAs: mocks.saveAs,
         releaseManagedTempFileHandle: mocks.releaseStaged,
-        saveFileStructured: vi.fn<IDocumentsFileIoCapability['saveFileStructured']>(async () => ({
-            ok: true as const,
-            externalWriteCommitted: true,
-            workingCopyRefreshed: true,
-            validation: null,
-        })),
+        saveFileStructured: saveStructured,
         statFile: mocks.stat,
         writeFile: mocks.write,
     },
@@ -545,6 +547,17 @@ describe('usePdfFile façade', () => {
         expect(result).toMatchObject({ success: true, adoption: expect.any(Promise) });
         expect(file.admittedIntents.at(-1)).toBe('adopt');
         expect(file.pdfSrc.value).toEqual({ kind: 'path', path, size, revision: 'rewritten-revision' });
+    });
+
+    it('treats dismissal of a copy picker on ordinary Save as cancellation, not a write failure', async () => {
+        const file = createFacade();
+        await file.openFile(pdfResult('cancel-copy'));
+        const initial = file.workingCopyPath.value;
+        saveStructured.mockResolvedValueOnce({ ok: false, reason: 'user-canceled', validation: null, externalWriteCommitted: false });
+        const result = await file.saveWorkingCopy();
+        expect(result).toMatchObject({ success: false, abortReason: 'cancelled', didSaveAs: false });
+        expect(result.failure).toBeUndefined();
+        expect(file.workingCopyPath.value).toBe(initial);
     });
 
     it('keeps the loaded path reader when the saved revision is unchanged', async () => {

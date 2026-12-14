@@ -10,10 +10,10 @@ import { FakeIndexedDbFactory, FakeLockManager } from '@tests/unit/app/platform/
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { IDocumentStore } from '@document-store/documentDirectory';
 import { browserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
-import { saveWorkingBytesToSourceStructured } from '@app/platform/browser-api/browserSaveTargets';
+import { saveWorkingBytesToSource, saveWorkingBytesToSourceStructured } from '@app/platform/browser-api/browserSaveTargets';
 import { localPdfSaveKey, markSearchablePdf, pdfCopyName } from '@app/utils/managedDocuments';
 
-vi.mock('@app/platform/android/bridge', () => ({ evbShell: {} }));
+vi.mock('@app/platform/android/bridge', () => ({ evbShell: { beginDocument: async () => ({ id: '' }) } }));
 const bytes = (text: string) => new TextEncoder().encode(text);
 const stream = () =>
     new ReadableStream<Uint8Array>({
@@ -118,6 +118,24 @@ describe('Android managed PDF publication', () => {
         await edit(work, '%PDF-short');
         expect(await save(work)).toMatchObject({ ok: true });
         expect(await store.read(ref)).toEqual(bytes('%PDF-short'));
+    });
+    it('routes SAF dismissal through both cancellation contracts without discarding the draft', async () => {
+        const ref = await store.createStoredDocument('Scan.pdf', bytes('%PDF-plain'), { kind: 'source', mimeType: 'application/pdf' });
+        const working = await store.cloneAsWorkingCopy(ref);
+        await edit(working, '%PDF-edited');
+        window.EvbDocumentOutput = Object.assign(new EventTarget(), { postMessage: vi.fn() });
+        try {
+            expect(await save(working)).toMatchObject({ ok: false, reason: 'user-canceled', externalWriteCommitted: false });
+            const expectedDocumentRevisionToken = (await store.getDocumentRevision(working)).token;
+            await expect(saveWorkingBytesToSource(working, { expectedDocumentRevisionToken })).rejects.toMatchObject({
+                name: 'AbortError',
+            });
+            expect(await store.read(working)).toEqual(bytes('%PDF-edited'));
+            expect((await store.documentOf(working))?.state().dirty).toBe(true);
+            expect(await store.read(ref)).toEqual(bytes('%PDF-plain'));
+        } finally {
+            Reflect.deleteProperty(window, 'EvbDocumentOutput');
+        }
     });
     it('tracks a committed OCR append through Undo, Redo and crash recovery, not through filenames', async () => {
         const ref = await store.createStoredDocument('Scan.pdf', bytes('%PDF-plain'), { kind: 'source', mimeType: 'application/pdf' });

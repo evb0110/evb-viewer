@@ -135,7 +135,7 @@ function warnRecentWriteFailure(documentRef: TDocumentRef, error: unknown) {
 }
 
 type TBrowserSourceSaveOutcome =
-    | { canceled: true }
+    | { canceled: true; pickerAbort?: unknown }
     | {
           canceled: false;
           documentRevision: IDocumentRevisionInfo | undefined;
@@ -185,7 +185,7 @@ async function saveWorkingBytesToSourceWithOutcome(
         });
     } catch (error) {
         if (error instanceof SavePublicationError && error.externalWriteCommitted === false && isAbortError(error.cause)) {
-            return { canceled: true };
+            return { canceled: true, pickerAbort: error.cause };
         }
         throw error;
     }
@@ -274,6 +274,11 @@ export async function saveWorkingBytesToSource(
 ) {
     const outcome = await saveWorkingBytesToSourceWithOutcome(workingCopyPath, revisionOptions, commitLease);
     if (outcome.canceled) {
+        // Legacy native-edit and byte-save callers interpret a false result
+        // as invalid output. Preserve a dismissed SAF picker's AbortError.
+        if (outcome.pickerAbort !== undefined) {
+            throw outcome.pickerAbort;
+        }
         return false;
     }
     if (!outcome.documentRevision) {

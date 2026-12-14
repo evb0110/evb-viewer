@@ -314,6 +314,9 @@ export function createDocumentPersistence(state: IDocumentSessionState, deps: IC
         return persistWorkingCopyToOriginal(opts, async (workingPath, markClean, revisionOptions) => {
             const result = await getDocumentFilesCapability().saveFileStructured(workingPath, revisionOptions);
             if (!result.ok) {
+                if (result.reason === 'user-canceled' && result.externalWriteCommitted === false) {
+                    return createPersistResult(false, requestedSaveMode, false, null, 'cancelled');
+                }
                 return createFailedPersistResult(requestedSaveMode, false, {
                     channel: 'file:saveStructured',
                     operation: 'saveFileStructured',
