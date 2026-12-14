@@ -139,7 +139,7 @@ export async function showScanCleanupSurface(page: Page) {
         name: 'Scan cleanup',
         exact: true,
     });
-    await expect.poll(() => trigger.count(), { timeout: 15_000 }).toBe(1);
+    await trigger.waitFor({ timeout: 15_000 });
     await trigger.click();
     await page.locator('.scan-cleanup-surface').waitFor();
 }

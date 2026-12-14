@@ -1067,10 +1067,26 @@ fn branch_span(run: RowRun, left: f64, right: f64) -> f64 {
 }
 
 /// The trunk's local envelope at each of its runs: the median left and right
-/// edges of the runs within one fit bin, so one row's protrusion does not
-/// move the envelope it is measured against.
-fn trunk_envelope(track: &Track, scale: &Scale) -> Vec<(f64, f64)> {
-    let window = scale.px(FIT_BIN_MM);
+/// edges of the runs within `window` rows either side, so one row's protrusion
+/// does not move the envelope it is measured against.
+fn trunk_envelope_with_window(track: &Track, window: usize) -> Vec<(f64, f64)> {
+    trunk_quantile_envelope(track, window, 1, 2)
+}
+
+/// Inner-quantile envelope for joined-glyph detection: uses the 75th
+/// percentile of left edges and 25th percentile of right edges within `window`
+/// rows so consecutive text lines touching a thin rail cannot pull the
+/// reference edge outward onto the glyphs.
+fn trunk_inner_envelope(track: &Track, window: usize) -> Vec<(f64, f64)> {
+    trunk_quantile_envelope(track, window, 1, 4)
+}
+
+fn trunk_quantile_envelope(
+    track: &Track,
+    window: usize,
+    inner_num: usize,
+    inner_den: usize,
+) -> Vec<(f64, f64)> {
     let runs = &track.runs;
     let mut start = 0usize;
     let mut end = 0usize;
@@ -1086,12 +1102,21 @@ fn trunk_envelope(track: &Track, scale: &Scale) -> Vec<(f64, f64)> {
         let mut rights: Vec<usize> = runs[start..end].iter().map(|run| run.right).collect();
         lefts.sort_unstable();
         rights.sort_unstable();
-        envelope.push((
-            lefts[lefts.len() / 2] as f64,
-            rights[rights.len() / 2] as f64,
-        ));
+        let n = lefts.len();
+        let left_idx = (n * (inner_den - inner_num) / inner_den).min(n - 1);
+        let right_idx = (n * inner_num / inner_den).min(n - 1);
+        let (left, right) = if lefts[left_idx] <= rights[right_idx] {
+            (lefts[left_idx], rights[right_idx])
+        } else {
+            (lefts[n / 2], rights[n / 2])
+        };
+        envelope.push((left as f64, right as f64));
     }
     envelope
+}
+
+fn trunk_envelope(track: &Track, scale: &Scale) -> Vec<(f64, f64)> {
+    trunk_envelope_with_window(track, scale.px(FIT_BIN_MM))
 }
 
 /// Sorted rows grouped where neighbours are at most `gap` rows apart, as
@@ -1418,26 +1443,99 @@ fn protect_rows(
         }
         (left, right)
     };
-    // The track's own ink: each run's leading stroke, and any parallel
-    // stroke of the bundle tall enough to be an edge, never a glyph or mark
-    // the bundling bridged into the run.
+    // The track's own ink: each run's leading stroke, any parallel stroke of
+    // the bundle tall enough to be an edge, and any component whose whole
+    // bounding box sits inside the trunk's local envelope (unless a nearby
+    // glyph-scale component outside the envelope places it on a textual row).
+    let local_window = scale.px(FIT_BIN_MM).max((x_height * 2.0).ceil() as usize);
+    let envelope = trunk_envelope_with_window(&owned.track, local_window);
+    let inner_envelope = trunk_inner_envelope(&owned.track, local_window);
+    let interpolate_envelope = |env: &[(f64, f64)], y: usize| -> Option<(f64, f64)> {
+        let trunk_runs = &owned.track.runs;
+        if trunk_runs.is_empty() || y < trunk_runs[0].y || y > trunk_runs[trunk_runs.len() - 1].y {
+            return None;
+        }
+        match trunk_runs.binary_search_by_key(&y, |run| run.y) {
+            Ok(idx) => Some(env[idx]),
+            Err(idx) => {
+                let prev = idx.saturating_sub(1);
+                let next = idx.min(trunk_runs.len() - 1);
+                let (l0, r0) = env[prev];
+                let (l1, r1) = env[next];
+                let span = trunk_runs[next].y.saturating_sub(trunk_runs[prev].y);
+                if span == 0 {
+                    Some((l0, r0))
+                } else {
+                    let frac = (y - trunk_runs[prev].y) as f64 / span as f64;
+                    Some((l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac))
+                }
+            }
+        }
+    };
+    let envelope_at = |y: usize| interpolate_envelope(&envelope, y);
+    let inner_envelope_at = |y: usize| interpolate_envelope(&inner_envelope, y);
     let tall_stroke = scale.mm(MIN_RIBBON_MM);
-    let mut track_labels: Vec<u32> = runs
-        .iter()
-        .flat_map(|run| {
-            (run.left..=run.right).filter_map(move |x| {
-                let label = components.label_at(x, run.y);
-                (label != 0 && {
-                    let component = &components.components()[label as usize - 1];
-                    x == run.left || (component.bottom + 1 - component.top) as f64 >= tall_stroke
-                })
-                .then_some(label)
+    let dash = scale.mm(MIN_DASH_MM).max(DASH_X_HEIGHTS * x_height);
+    let textual_reach = (3.0 * x_height).ceil() as usize;
+    let glyph_floor = (x_height * 0.3).max(2.0);
+    let glyph_scale_check = |component: &scan_primitives::Component| {
+        let h = (component.bottom + 1 - component.top) as f64;
+        let w = (component.right + 1 - component.left) as f64;
+        (h >= glyph_floor || w >= glyph_floor) && h < dash && w < dash
+    };
+    let enclosed_in_envelope = |component: &scan_primitives::Component| -> bool {
+        let inside = (component.top..=component.bottom).all(|y| {
+            envelope_at(y).is_some_and(|(el, er)| {
+                (component.left as f64) >= el - 1.0 && (component.right as f64) <= er + 1.0
             })
-        })
-        .collect();
-    track_labels.sort_unstable();
-    track_labels.dedup();
-    let is_track = |label: u32| track_labels.binary_search(&label).is_ok();
+        });
+        if !inside {
+            return false;
+        }
+        // Keep a component authored if a glyph-scale neighbour outside the
+        // envelope shares its textual row.
+        let on_textual_row = components.components().iter().any(|other| {
+            other.label != component.label
+                && glyph_scale_check(other)
+                && other.bottom >= component.top
+                && other.top <= component.bottom
+                && other.right + textual_reach >= component.left
+                && other.left <= component.right + textual_reach
+                && envelope_at((other.top + other.bottom) / 2).is_none_or(|(el, er)| {
+                    (other.left as f64) < el - 1.0 || (other.right as f64) > er + 1.0
+                })
+        });
+        !on_textual_row
+    };
+    let mut is_track_label = vec![false; components.components().len() + 1];
+    let mut candidate_labels: Vec<u32> = Vec::new();
+    for run in &runs {
+        for x in run.left..=run.right {
+            let label = components.label_at(x, run.y);
+            if label == 0 || is_track_label[label as usize] {
+                continue;
+            }
+            if x == run.left {
+                is_track_label[label as usize] = true;
+            } else {
+                candidate_labels.push(label);
+            }
+        }
+    }
+    candidate_labels.sort_unstable();
+    candidate_labels.dedup();
+    for label in candidate_labels {
+        if is_track_label[label as usize] {
+            continue;
+        }
+        let component = &components.components()[label as usize - 1];
+        if (component.bottom + 1 - component.top) as f64 >= tall_stroke
+            || enclosed_in_envelope(component)
+        {
+            is_track_label[label as usize] = true;
+        }
+    }
+    let is_track = |label: u32| is_track_label[label as usize];
     let mut protected = vec![false; height];
     let mut joined = vec![false; height];
     // Ambiguous rows abstain a glyph's reach either way; beside a disjoint
@@ -1449,9 +1547,13 @@ fn protect_rows(
             *flag = true;
         }
     };
-    // A trunk row wider than the trunk is a glyph joined to it, and so is a
-    // wide run in a gap the ribbon would otherwise bridge. The wedge a flare
-    // widens through toward its physical edge is the flare itself.
+    // A trunk row protruding sharply beyond its local trunk envelope is a
+    // glyph joined to it, and so is a protruding run in a bridged gap. The
+    // wedge a flare widens through toward its physical edge is the flare
+    // itself. Measuring against the local envelope lets curved book-binding
+    // shadows vary smoothly in width along the page without triggering false
+    // glyph protections, while requiring dark core ink inside the protrusion
+    // separates real joined glyphs from pale tonal shadow shoulders.
     let sheet = sheet_vertical_bounds(search.raw);
     let wedge = edge_wedge_rows(&runs, sheet, scale.px(CONTACT_MM), typical + joined_excess);
     // A one-pixel appendage can share the trunk's original 8-connected
@@ -1511,45 +1613,113 @@ fn protect_rows(
             joined[y] = true;
         }
     }
-    // A glyph joined to the trunk widens it over a glyph's height; a ragged
-    // edge widens a row or two. Collect widened rows, trunk and bridged gap
-    // rows alike, and treat only a sustained widening as a joined glyph.
-    let mut widened: Vec<usize> = owned
-        .track
-        .runs
-        .iter()
-        .filter(|run| run.width() > typical + joined_excess && !wedge.contains(&run.y))
-        .map(|run| run.y)
-        .collect();
+    // A glyph joined to the trunk widens it over a glyph's height.
+    // - On solid dark rails (`!track_is_tonal`, median gray < 160), keep the
+    //   global typical-width rule (`width > typical + joined_excess`) so both
+    //   ragged dark edges and densely set text crossing a thin rail stay
+    //   identical to solid-rail baseline.
+    // - On pale tonal binding shadows (`track_is_tonal`, median gray >= 160),
+    //   a curved shadow swells gradually in width, so measure protrusion
+    //   against the local inner-quantile envelope and require dark core ink
+    //   (`<= 160`) per row before grouping so pale shadow shoulders and
+    //   isolated stray specks do not split ownership ribbons.
+    let mut trunk_hist = [0u32; 256];
+    let mut trunk_pixel_count = 0u64;
+    for run in &owned.track.runs {
+        let raw_row = raw.row(run.y);
+        let from = run.left.min(raw.width());
+        let to = (run.right + 1).min(raw.width());
+        for &v in &raw_row[from..to] {
+            trunk_hist[usize::from(v)] += 1;
+            trunk_pixel_count += 1;
+        }
+    }
+    let trunk_median = {
+        let target = trunk_pixel_count / 2;
+        let mut seen = 0u64;
+        let mut median = 0u8;
+        for (gray, &count) in trunk_hist.iter().enumerate() {
+            seen += u64::from(count);
+            if seen > target {
+                median = gray as u8;
+                break;
+            }
+        }
+        median
+    };
+    let track_is_tonal = trunk_median >= 160;
+    let excess = joined_excess as f64;
+    let tonal_dark_protrusion = |y: usize, run: RowRun, el: f64, er: f64| -> bool {
+        let raw_row = raw.row(y);
+        let env_left = el.round().max(0.0) as usize;
+        let env_right = er.round().max(0.0) as usize;
+        let left_dark = (el - run.left as f64) > excess
+            && run.left < env_left
+            && raw_row[run.left..env_left.min(raw.width())]
+                .iter()
+                .any(|&v| v <= 160);
+        let right_dark = (run.right as f64 - er) > excess
+            && run.right > env_right
+            && raw_row[(env_right + 1).min(raw.width())..(run.right + 1).min(raw.width())]
+                .iter()
+                .any(|&v| v <= 160);
+        left_dark || right_dark
+    };
+    let mut widened: Vec<usize> = if track_is_tonal {
+        owned
+            .track
+            .runs
+            .iter()
+            .zip(&inner_envelope)
+            .filter_map(|(run, &(el, er))| {
+                (!wedge.contains(&run.y) && tonal_dark_protrusion(run.y, *run, el, er))
+                    .then_some(run.y)
+            })
+            .collect()
+    } else {
+        owned
+            .track
+            .runs
+            .iter()
+            .filter(|run| run.width() > typical + joined_excess && !wedge.contains(&run.y))
+            .map(|run| run.y)
+            .collect()
+    };
     for pair in owned.track.runs.windows(2) {
         for y in pair[0].y + 1..pair[1].y {
+            if wedge.contains(&y) {
+                continue;
+            }
             let fraction = (y - pair[0].y) as f64 / (pair[1].y - pair[0].y) as f64;
             let centre = pair[0].center() + (pair[1].center() - pair[0].center()) * fraction;
             let column = centre.round().max(0.0) as usize;
-            let wide = (column.saturating_sub(1)..=column + 1).any(|x| {
-                run_at(ink, y, x).is_some_and(|run| run.width() > typical + joined_excess)
-            });
-            if wide && !wedge.contains(&y) {
+            let widened_gap = if track_is_tonal {
+                let (el, er) = inner_envelope_at(y).unwrap_or((
+                    pair[0].left as f64 + (pair[1].left as f64 - pair[0].left as f64) * fraction,
+                    pair[0].right as f64 + (pair[1].right as f64 - pair[0].right as f64) * fraction,
+                ));
+                (column.saturating_sub(1)..=column + 1)
+                    .filter_map(|x| run_at(ink, y, x))
+                    .any(|run| tonal_dark_protrusion(y, run, el, er))
+            } else {
+                (column.saturating_sub(1)..=column + 1)
+                    .filter_map(|x| run_at(ink, y, x))
+                    .any(|run| run.width() > typical + joined_excess)
+            };
+            if widened_gap {
                 widened.push(y);
             }
         }
     }
     widened.sort_unstable();
     let sustained = ((x_height * 0.5).ceil() as usize).max(3);
-    let mut index = 0;
-    while index < widened.len() {
-        let start = index;
-        while index + 1 < widened.len() && widened[index + 1] <= widened[index] + 2 {
-            index += 1;
-        }
-        let (top, bottom) = (widened[start], widened[index]);
+    for (top, bottom) in row_groups(&widened, 2) {
         if bottom + 1 - top >= sustained {
             protect(top, bottom, glyph_pad);
             for flag in &mut joined[top..=bottom] {
                 *flag = true;
             }
         }
-        index += 1;
     }
     for y in toned_rows(search, scale, &owned.track) {
         protect(y, y, glyph_pad);

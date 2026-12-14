@@ -493,7 +493,10 @@ describe('browser Scan Cleanup workspace', () => {
             expect(left!.tallestColumnShare).toBeLessThan(0.42);
 
             const leftControl = page.locator('.placement-control[aria-label*="left half"]');
-            await drag(page, leftControl, 16, 0);
+            // Drag past the 25% horizontal snap threshold so Follow-ink at the
+            // left margin advances to top-center even when tight plate cropping
+            // keeps the matched canvas width at the body-text width.
+            await drag(page, leftControl, 64, 0);
             await expect
                 .poll(async () => {
                     const placedX = (await preview()).find(({ half }) => half === 'left')?.bodyX;

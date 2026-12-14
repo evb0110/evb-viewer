@@ -1521,17 +1521,25 @@ pub(crate) fn extend_picture_mask_for_content(
         {
             continue;
         }
-        let supporting_components = component_map
-            .components()
-            .iter()
-            .filter(|component| {
-                let center_x = (component.left + component.right) / 2;
-                let center_y = (component.top + component.bottom) / 2;
-                (cluster.left..=cluster.right).contains(&center_x)
-                    && (cluster.top..=cluster.bottom).contains(&center_y)
-            })
-            .count();
-        if supporting_components < 8 {
+        let mut supporting_components = 0usize;
+        let mut ink_left = usize::MAX;
+        let mut ink_top = usize::MAX;
+        let mut ink_right = 0usize;
+        let mut ink_bottom = 0usize;
+        for component in component_map.components() {
+            let center_x = (component.left + component.right) / 2;
+            let center_y = (component.top + component.bottom) / 2;
+            if (cluster.left..=cluster.right).contains(&center_x)
+                && (cluster.top..=cluster.bottom).contains(&center_y)
+            {
+                supporting_components += 1;
+                ink_left = ink_left.min(component.left.max(cluster.left));
+                ink_top = ink_top.min(component.top.max(cluster.top));
+                ink_right = ink_right.max(component.right.min(cluster.right));
+                ink_bottom = ink_bottom.max(component.bottom.min(cluster.bottom));
+            }
+        }
+        if supporting_components < 8 || ink_left > ink_right || ink_top > ink_bottom {
             continue;
         }
         if has_seed {
@@ -1548,8 +1556,8 @@ pub(crate) fn extend_picture_mask_for_content(
                 continue;
             }
         }
-        for y in cluster.top..=cluster.bottom {
-            for x in cluster.left..=cluster.right {
+        for y in ink_top..=ink_bottom {
+            for x in ink_left..=ink_right {
                 structural.set(x, y, true);
             }
         }
@@ -2820,6 +2828,54 @@ mod tests {
             "line-art picture mask covered only {line_art_pixels} pixels"
         );
         assert!(!content.get(20, 20), "unrelated body text was protected");
+    }
+
+    #[test]
+    fn content_picture_extension_fills_ink_extent_not_cluster_reach() {
+        let mut image = GrayImage::new(600, 600, 255);
+        // Circular library stamp centred at (300, 260), radius 65 (ink top=195, bottom=325).
+        let (cx, cy, r_outer, r_inner) = (300isize, 260isize, 65isize, 59isize);
+        for y in 180..340 {
+            for x in 220..380 {
+                let dx = x as isize - cx;
+                let dy = y as isize - cy;
+                let d2 = dx * dx + dy * dy;
+                if d2 <= r_outer * r_outer && d2 >= r_inner * r_inner {
+                    image.set(x, y, 0);
+                }
+            }
+        }
+        // >= 8 inner letter strokes inside the stamp ring.
+        for row in 0..2 {
+            for col in 0..5 {
+                let x0 = 266 + col * 14;
+                let y0 = 242 + row * 22;
+                for y in y0..y0 + 10 {
+                    for x in x0..x0 + 6 {
+                        image.set(x, y, 0);
+                    }
+                }
+            }
+        }
+        let calibration = PageCalibration {
+            effective_dpi: 150.0,
+            stroke_width_px: 2.0,
+            x_height_px: 10.0,
+            valid: true,
+            config: CalibrationConfig::default(),
+        };
+        let empty = BinaryImage::new(image.width(), image.height());
+        let extended =
+            extend_picture_mask_for_content(&image, &empty, &no_bed(&image), calibration);
+
+        assert!(extended.get(300, 260), "stamp interior must be covered");
+        assert!(extended.get(300, 195), "stamp top rim must be covered");
+        for y in 0..195 {
+            assert!(
+                !(0..image.width()).any(|x| extended.get(x, y)),
+                "cluster dilation leaked mask onto blank paper at row {y}"
+            );
+        }
     }
 
     #[test]
