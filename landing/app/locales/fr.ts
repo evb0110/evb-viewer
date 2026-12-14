@@ -41,6 +41,7 @@ export default {
         scans: 'Nettoyer les scans et reconnaître le texte',
         share: 'Annoter et partager',
         extractPages: {
+            aliases: 'diviser scinder un pdf en fichiers séparer une page découper',
             title: 'Sélectionner et extraire des pages d’un PDF',
             description: 'Enregistrez les pages de votre choix dans un PDF distinct. Dans la vidéo, nous gardons les pages 2, 3 et 5.',
             open: 'Ouvrir l’onglet Pages',

@@ -41,6 +41,7 @@ export default {
         scans: 'Clean up scans and recognize text',
         share: 'Mark up and share',
         extractPages: {
+            aliases: 'split a pdf into separate files save one page cut out selected pages',
             title: 'Select and extract PDF pages',
             description: 'Save just the pages you need in a separate PDF. In the video, we keep pages 2, 3 and 5.',
             open: 'Open the Pages tab',

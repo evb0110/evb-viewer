@@ -11,6 +11,7 @@ export function useTutorials() {
             captions: `/films/extract-pages/${locale.value}.vtt`,
             sharedFilm: false,
             title: t('tutorials.extractPages.title'),
+            aliases: t('tutorials.extractPages.aliases'),
             description: t('tutorials.extractPages.description'),
             steps: (['open', 'select', 'extract'] as const).map((id) => ({
                 title: t(`tutorials.extractPages.${id}`),

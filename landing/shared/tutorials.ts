@@ -28,6 +28,7 @@ interface ITutorial {
             {
                 readonly title: string;
                 readonly description: string;
+                readonly aliases?: string;
                 readonly steps: readonly { readonly title: string; readonly text: string }[];
             }
         >

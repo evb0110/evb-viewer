@@ -19,7 +19,8 @@
         "title": "Use Save As for a copy",
         "text": "Open More tools (…) and choose Save As… with a new name. To bring back the margins, open Crop Pages again and choose Remove Crop."
       }
-    ]
+    ],
+    "aliases": "crop a page cut borders trim margins"
   },
   "ru": {
     "title": "Как обрезать широкие поля PDF",
@@ -41,7 +42,8 @@
         "title": "Сохраните копию через «Сохранить как»",
         "text": "В меню «Ещё» (…) выберите «Сохранить как…» и укажите новое имя. Чтобы вернуть поля, снова откройте «Обрезка страниц» и нажмите «Убрать обрезку»."
       }
-    ]
+    ],
+    "aliases": "обрезать страницу края убрать лишние поля"
   },
   "fr": {
     "title": "Réduire les marges d’un PDF",
@@ -63,7 +65,8 @@
         "title": "Créez une copie avec Enregistrer sous",
         "text": "Dans Plus d’outils (…), choisissez Enregistrer sous… et changez le nom. Pour rétablir les marges, ouvrez Recadrer les pages et choisissez Supprimer le recadrage."
       }
-    ]
+    ],
+    "aliases": "rogner recadrer une page"
   },
   "de": {
     "title": "Breite PDF-Ränder beschneiden",
@@ -85,7 +88,8 @@
         "title": "Mit Speichern unter eine Kopie anlegen",
         "text": "Wählen Sie unter Weitere Werkzeuge (…) die Option Speichern unter… und geben Sie einen neuen Namen ein. Unter Seiten zuschneiden bringt Zuschnitt entfernen die Ränder zurück."
       }
-    ]
+    ],
+    "aliases": "seite zuschneiden ränder"
   },
   "es": {
     "title": "Recortar los márgenes de un PDF",
@@ -107,7 +111,8 @@
         "title": "Crea una copia con Guardar como",
         "text": "En Más herramientas (…), elige Guardar como… y cambia el nombre. Para recuperar los márgenes, abre Recortar páginas y pulsa Quitar recorte."
       }
-    ]
+    ],
+    "aliases": "recortar una página márgenes"
   },
   "it": {
     "title": "Ridurre i margini di un PDF",
@@ -129,7 +134,8 @@
         "title": "Crea una copia con Salva con nome",
         "text": "In Altri strumenti (…) scegli Salva con nome… e cambia il nome. Per ripristinare i margini, apri Ritaglia pagine e premi Rimuovi ritaglio."
       }
-    ]
+    ],
+    "aliases": "ritagliare una pagina margini"
   },
   "pt": {
     "title": "Reduzir as margens de um PDF",
@@ -151,7 +157,8 @@
         "title": "Crie uma cópia com Guardar Como",
         "text": "Em Mais ferramentas (…), escolha Guardar Como… e mude o nome. Para repor as margens, abra Recortar páginas e escolha Remover recorte."
       }
-    ]
+    ],
+    "aliases": "recortar uma página margens"
   },
   "pt-BR": {
     "title": "Reduzir as margens de um PDF",
@@ -173,7 +180,8 @@
         "title": "Crie uma cópia com Salvar Como",
         "text": "Em Mais ferramentas (…), escolha Salvar Como… e mude o nome. Para restaurar as margens, abra Recortar páginas e toque em Remover recorte."
       }
-    ]
+    ],
+    "aliases": "cortar uma página margens"
   },
   "nl": {
     "title": "Brede pdf-marges bijsnijden",
@@ -195,6 +203,7 @@
         "title": "Maak een kopie met Opslaan als",
         "text": "Kies Opslaan als… onder Meer gereedschap (…) en geef een nieuwe naam op. Kies in Pagina’s bijsnijden de optie Bijsnijden verwijderen om de marges te herstellen."
       }
-    ]
+    ],
+    "aliases": "pagina bijsnijden marges"
   }
 }

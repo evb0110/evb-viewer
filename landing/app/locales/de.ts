@@ -41,6 +41,7 @@ export default {
         scans: 'Scans bereinigen und Text erkennen',
         share: 'Kommentieren und teilen',
         extractPages: {
+            aliases: 'pdf teilen aufteilen zerlegen einzelne seiten speichern',
             title: 'PDF-Seiten auswählen und extrahieren',
             description: 'Speichern Sie nur die gewünschten Seiten als eigene PDF-Datei. Im Video sind es die Seiten 2, 3 und 5.',
             open: 'Den Tab „Seiten“ öffnen',

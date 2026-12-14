@@ -15,7 +15,8 @@
         "title": "Result",
         "text": "The page edges line up. Turn the same option off to see the original proportions."
       }
-    ]
+    ],
+    "aliases": "equalize page widths same size zoom fit"
   },
   "ru": {
     "title": "Как расширить узкие страницы",
@@ -33,7 +34,8 @@
         "title": "Результат",
         "text": "Края страниц совпадают. Чтобы увидеть исходные размеры, отключите тот же параметр."
       }
-    ]
+    ],
+    "aliases": "как выровнять ширину страниц по ширине сделать страницы одинаковой ширины масштаб"
   },
   "fr": {
     "title": "Élargir les pages étroites",
@@ -51,7 +53,8 @@
         "title": "Résultat",
         "text": "Les bords des pages sont alignés. Désactivez la même option pour retrouver les dimensions d’origine."
       }
-    ]
+    ],
+    "aliases": "égaliser même largeur pages"
   },
   "de": {
     "title": "Schmale Seiten vergrößern",
@@ -69,7 +72,8 @@
         "title": "Ergebnis",
         "text": "Die Seitenränder liegen auf einer Linie. Schalten Sie die Option wieder aus, um die ursprünglichen Größen zu sehen."
       }
-    ]
+    ],
+    "aliases": "seitenbreite angleichen gleich breit"
   },
   "es": {
     "title": "Ampliar las páginas estrechas",
@@ -87,7 +91,8 @@
         "title": "Resultado",
         "text": "Los bordes quedan alineados. Desactiva la misma opción para volver a los tamaños originales."
       }
-    ]
+    ],
+    "aliases": "igualar ancho de páginas"
   },
   "it": {
     "title": "Ingrandire le pagine strette",
@@ -105,7 +110,8 @@
         "title": "Risultato",
         "text": "I bordi delle pagine sono allineati. Disattiva la stessa opzione per vedere le dimensioni originali."
       }
-    ]
+    ],
+    "aliases": "uniformare larghezza delle pagine"
   },
   "pt": {
     "title": "Ampliar páginas estreitas",
@@ -123,7 +129,8 @@
         "title": "Resultado",
         "text": "As margens ficam alinhadas. Desative a mesma opção para ver os tamanhos originais."
       }
-    ]
+    ],
+    "aliases": "igualar largura das páginas"
   },
   "pt-BR": {
     "title": "Ampliar páginas estreitas",
@@ -141,7 +148,8 @@
         "title": "Resultado",
         "text": "As bordas ficam alinhadas. Desative a mesma opção para ver os tamanhos originais."
       }
-    ]
+    ],
+    "aliases": "igualar largura das páginas"
   },
   "nl": {
     "title": "Smalle pagina’s vergroten",
@@ -159,6 +167,7 @@
         "title": "Resultaat",
         "text": "De paginaranden liggen op één lijn. Zet dezelfde optie uit om de oorspronkelijke afmetingen te zien."
       }
-    ]
+    ],
+    "aliases": "paginabreedtes gelijk maken"
   }
 }

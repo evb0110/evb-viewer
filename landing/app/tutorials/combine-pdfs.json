@@ -19,7 +19,8 @@
         "title": "Keep the original",
         "text": "Use the arrow beside Save → Save As. On a phone, look under More tools. Use a new name."
       }
-    ]
+    ],
+    "aliases": "merge join pdfs combine multiple pdf files pictures into one"
   },
   "ru": {
     "title": "Как объединить файлы в один PDF",
@@ -41,7 +42,8 @@
         "title": "Сохраните копию",
         "text": "Стрелка у кнопки сохранения → Сохранить как. На телефоне откройте «Ещё». Задайте новое имя."
       }
-    ]
+    ],
+    "aliases": "склеить соединить собрать несколько пдф файлов в один pdf из фото картинок"
   },
   "fr": {
     "title": "Réunir des fichiers en un seul PDF",
@@ -63,7 +65,8 @@
         "title": "Garder l’original",
         "text": "Flèche près d’Enregistrer → Enregistrer sous. Sur mobile, ouvrez Plus d’outils. Changez le nom."
       }
-    ]
+    ],
+    "aliases": "fusionner joindre plusieurs pdf en un seul"
   },
   "de": {
     "title": "Dateien zu einer PDF zusammenführen",
@@ -85,7 +88,8 @@
         "title": "Original behalten",
         "text": "Pfeil neben Speichern → Speichern unter. Am Handy unter Weitere Werkzeuge. Neuen Namen wählen."
       }
-    ]
+    ],
+    "aliases": "pdf zusammenfügen verbinden zusammenführen mehrere dateien"
   },
   "es": {
     "title": "Combinar archivos en un PDF",
@@ -107,7 +111,8 @@
         "title": "Conserva el original",
         "text": "Flecha junto a Guardar → Guardar como. En el móvil, abre Más herramientas. Usa otro nombre."
       }
-    ]
+    ],
+    "aliases": "fusionar juntar unir varios pdf en uno"
   },
   "it": {
     "title": "Unire file in un PDF",
@@ -129,7 +134,8 @@
         "title": "Conserva l’originale",
         "text": "Freccia accanto a Salva → Salva con nome. Sul telefono, cerca in Altri strumenti. Cambia nome."
       }
-    ]
+    ],
+    "aliases": "unire più pdf in uno solo"
   },
   "pt": {
     "title": "Combinar ficheiros num PDF",
@@ -151,7 +157,8 @@
         "title": "Manter o original",
         "text": "Seta junto a Guardar → Guardar Como. No telemóvel, veja Mais ferramentas. Use outro nome."
       }
-    ]
+    ],
+    "aliases": "juntar unir vários pdf num só"
   },
   "pt-BR": {
     "title": "Combinar arquivos em um PDF",
@@ -173,7 +180,8 @@
         "title": "Mantenha o original",
         "text": "Seta ao lado de Salvar → Salvar Como. No celular, abra Mais ferramentas. Use outro nome."
       }
-    ]
+    ],
+    "aliases": "juntar unir vários pdf em um só"
   },
   "nl": {
     "title": "Bestanden samenvoegen tot één pdf",
@@ -195,6 +203,7 @@
         "title": "Origineel behouden",
         "text": "Pijl naast Opslaan → Opslaan als. Op de telefoon onder Meer gereedschap. Kies een andere naam."
       }
-    ]
+    ],
+    "aliases": "pdf samenvoegen combineren bestanden"
   }
 }

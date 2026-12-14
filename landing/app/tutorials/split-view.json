@@ -15,7 +15,8 @@
         "title": "Back to one view",
         "text": "Close the right tab with ×."
       }
-    ]
+    ],
+    "aliases": "view compare two pages side by side split screen"
   },
   "ru": {
     "title": "Сравнение двух страниц одного PDF",
@@ -33,7 +34,8 @@
         "title": "Снова один вид",
         "text": "Закройте правую вкладку крестиком."
       }
-    ]
+    ],
+    "aliases": "как сравнить страницы рядом два окна разделить экран открыть две страницы одновременно"
   },
   "fr": {
     "title": "Comparer deux pages du même PDF",
@@ -51,7 +53,8 @@
         "title": "Retour à une seule vue",
         "text": "Fermez l’onglet de droite avec ×."
       }
-    ]
+    ],
+    "aliases": "comparer deux pages côte à côte écran partagé"
   },
   "de": {
     "title": "Zwei Seiten derselben PDF vergleichen",
@@ -69,7 +72,8 @@
         "title": "Zurück zu einer Ansicht",
         "text": "Schließen Sie den rechten Tab mit ×."
       }
-    ]
+    ],
+    "aliases": "zwei seiten vergleichen nebeneinander geteilter bildschirm"
   },
   "es": {
     "title": "Comparar dos páginas del mismo PDF",
@@ -87,7 +91,8 @@
         "title": "Volver a una sola vista",
         "text": "Cierra la pestaña derecha con ×."
       }
-    ]
+    ],
+    "aliases": "comparar dos páginas lado a lado dividir pantalla"
   },
   "it": {
     "title": "Confrontare due pagine dello stesso PDF",
@@ -105,7 +110,8 @@
         "title": "Torna alla vista singola",
         "text": "Chiudi la scheda di destra con ×."
       }
-    ]
+    ],
+    "aliases": "confrontare due pagine affiancate dividere schermo"
   },
   "pt": {
     "title": "Comparar duas páginas do mesmo PDF",
@@ -123,7 +129,8 @@
         "title": "Voltar a uma só vista",
         "text": "Feche o separador direito com ×."
       }
-    ]
+    ],
+    "aliases": "comparar duas páginas lado a lado dividir ecrã"
   },
   "pt-BR": {
     "title": "Comparar duas páginas do mesmo PDF",
@@ -141,7 +148,8 @@
         "title": "Voltar à visualização única",
         "text": "Feche a aba da direita com ×."
       }
-    ]
+    ],
+    "aliases": "comparar duas páginas lado a lado dividir tela"
   },
   "nl": {
     "title": "Twee pagina’s van dezelfde pdf vergelijken",
@@ -159,6 +167,7 @@
         "title": "Terug naar één weergave",
         "text": "Sluit het rechtertabblad met ×."
       }
-    ]
+    ],
+    "aliases": "twee pagina’s naast elkaar vergelijken gesplitst scherm"
   }
 }

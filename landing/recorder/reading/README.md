@@ -5,6 +5,7 @@ and cpp-renderer installed in the default skills directory:
 
 ```sh
 node landing/recorder/reading/capture.mjs
+node landing/recorder/reading/resume.mjs
 sh landing/recorder/reading/art.sh
 uv run --script landing/recorder/reading/film.py
 ```

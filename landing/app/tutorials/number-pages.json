@@ -19,7 +19,8 @@
         "title": "Keep the original",
         "text": "Use the arrow beside Save → Save As. On a phone, look under More tools. Use a new name."
       }
-    ]
+    ],
+    "aliases": "numbering renumber page labels"
   },
   "ru": {
     "title": "Как задать номера страниц вида A-1",
@@ -41,7 +42,8 @@
         "title": "Сохраните копию",
         "text": "Стрелка у кнопки сохранения → Сохранить как. На телефоне откройте «Ещё». Задайте новое имя."
       }
-    ]
+    ],
+    "aliases": "нумерация страниц изменить номер страницы"
   },
   "fr": {
     "title": "Créer des numéros de page comme A-1",
@@ -63,7 +65,8 @@
         "title": "Garder l’original",
         "text": "Flèche près d’Enregistrer → Enregistrer sous. Sur mobile, ouvrez Plus d’outils. Changez le nom."
       }
-    ]
+    ],
+    "aliases": "numérotation des pages"
   },
   "de": {
     "title": "Seiten wie A-1 nummerieren",
@@ -85,7 +88,8 @@
         "title": "Original behalten",
         "text": "Pfeil neben Speichern → Speichern unter. Am Handy unter Weitere Werkzeuge. Neuen Namen wählen."
       }
-    ]
+    ],
+    "aliases": "seitennummerierung"
   },
   "es": {
     "title": "Numerar páginas como A-1",
@@ -107,7 +111,8 @@
         "title": "Conserva el original",
         "text": "Flecha junto a Guardar → Guardar como. En el móvil, abre Más herramientas. Usa otro nombre."
       }
-    ]
+    ],
+    "aliases": "numeración de páginas"
   },
   "it": {
     "title": "Numerare le pagine come A-1",
@@ -129,7 +134,8 @@
         "title": "Conserva l’originale",
         "text": "Freccia accanto a Salva → Salva con nome. Sul telefono, cerca in Altri strumenti. Cambia nome."
       }
-    ]
+    ],
+    "aliases": "numerazione pagine"
   },
   "pt": {
     "title": "Numerar páginas como A-1",
@@ -151,7 +157,8 @@
         "title": "Manter o original",
         "text": "Seta junto a Guardar → Guardar Como. No telemóvel, veja Mais ferramentas. Use outro nome."
       }
-    ]
+    ],
+    "aliases": "numeração das páginas"
   },
   "pt-BR": {
     "title": "Numerar páginas como A-1",
@@ -173,7 +180,8 @@
         "title": "Mantenha o original",
         "text": "Seta ao lado de Salvar → Salvar Como. No celular, abra Mais ferramentas. Use outro nome."
       }
-    ]
+    ],
+    "aliases": "numeração das páginas"
   },
   "nl": {
     "title": "Paginanummers zoals A-1 instellen",
@@ -195,6 +203,7 @@
         "title": "Origineel behouden",
         "text": "Pijl naast Opslaan → Opslaan als. Op de telefoon onder Meer gereedschap. Kies een andere naam."
       }
-    ]
+    ],
+    "aliases": "paginanummering"
   }
 }

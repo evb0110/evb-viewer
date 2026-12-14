@@ -19,7 +19,8 @@
         "title": "Keep the original",
         "text": "Use the arrow beside Save → Save As. On a phone, look under More tools. Use a new name."
       }
-    ]
+    ],
+    "aliases": "comment annotate markup highlight"
   },
   "ru": {
     "title": "Как выделить текст цветом и добавить заметку",
@@ -41,7 +42,8 @@
         "title": "Сохраните копию",
         "text": "Стрелка у кнопки сохранения → Сохранить как. На телефоне откройте «Ещё». Задайте новое имя."
       }
-    ]
+    ],
+    "aliases": "как добавить комментарий пометки примечания маркером выделить текст цветом"
   },
   "fr": {
     "title": "Surligner du texte et ajouter une note",
@@ -63,7 +65,8 @@
         "title": "Garder l’original",
         "text": "Flèche près d’Enregistrer → Enregistrer sous. Sur mobile, ouvrez Plus d’outils. Changez le nom."
       }
-    ]
+    ],
+    "aliases": "surligner commenter annoter"
   },
   "de": {
     "title": "Text hervorheben und Notiz hinzufügen",
@@ -85,7 +88,8 @@
         "title": "Original behalten",
         "text": "Pfeil neben Speichern → Speichern unter. Am Handy unter Weitere Werkzeuge. Neuen Namen wählen."
       }
-    ]
+    ],
+    "aliases": "markieren kommentieren notiz"
   },
   "es": {
     "title": "Resaltar texto y añadir una nota",
@@ -107,7 +111,8 @@
         "title": "Conserva el original",
         "text": "Flecha junto a Guardar → Guardar como. En el móvil, abre Más herramientas. Usa otro nombre."
       }
-    ]
+    ],
+    "aliases": "resaltar comentar anotar"
   },
   "it": {
     "title": "Evidenziare il testo e aggiungere una nota",
@@ -129,7 +134,8 @@
         "title": "Conserva l’originale",
         "text": "Freccia accanto a Salva → Salva con nome. Sul telefono, cerca in Altri strumenti. Cambia nome."
       }
-    ]
+    ],
+    "aliases": "evidenziare commentare annotare"
   },
   "pt": {
     "title": "Realçar texto e adicionar uma nota",
@@ -151,7 +157,8 @@
         "title": "Manter o original",
         "text": "Seta junto a Guardar → Guardar Como. No telemóvel, veja Mais ferramentas. Use outro nome."
       }
-    ]
+    ],
+    "aliases": "realçar comentar anotar"
   },
   "pt-BR": {
     "title": "Destacar texto e adicionar uma nota",
@@ -173,7 +180,8 @@
         "title": "Mantenha o original",
         "text": "Seta ao lado de Salvar → Salvar Como. No celular, abra Mais ferramentas. Use outro nome."
       }
-    ]
+    ],
+    "aliases": "destacar comentar anotar"
   },
   "nl": {
     "title": "Tekst markeren en een notitie toevoegen",
@@ -195,6 +203,7 @@
         "title": "Origineel behouden",
         "text": "Pijl naast Opslaan → Opslaan als. Op de telefoon onder Meer gereedschap. Kies een andere naam."
       }
-    ]
+    ],
+    "aliases": "markeren opmerking notitie"
   }
 }

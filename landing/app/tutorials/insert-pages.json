@@ -19,7 +19,8 @@
         "title": "Keep the original",
         "text": "Use the arrow beside Save → Save As. On a phone, look under More tools. Use a new name."
       }
-    ]
+    ],
+    "aliases": "add a page to an existing pdf"
   },
   "ru": {
     "title": "Как вставить страницы из другого PDF",
@@ -41,7 +42,8 @@
         "title": "Сохраните копию",
         "text": "Стрелка у кнопки сохранения → Сохранить как. На телефоне откройте «Ещё». Задайте новое имя."
       }
-    ]
+    ],
+    "aliases": "как добавить страницу вставить лист в готовый pdf"
   },
   "fr": {
     "title": "Insérer des pages d’un autre PDF",
@@ -63,7 +65,8 @@
         "title": "Garder l’original",
         "text": "Flèche près d’Enregistrer → Enregistrer sous. Sur mobile, ouvrez Plus d’outils. Changez le nom."
       }
-    ]
+    ],
+    "aliases": "ajouter insérer une page"
   },
   "de": {
     "title": "Seiten aus einer anderen PDF einfügen",
@@ -85,7 +88,8 @@
         "title": "Original behalten",
         "text": "Pfeil neben Speichern → Speichern unter. Am Handy unter Weitere Werkzeuge. Neuen Namen wählen."
       }
-    ]
+    ],
+    "aliases": "seite hinzufügen einfügen"
   },
   "es": {
     "title": "Insertar páginas de otro PDF",
@@ -107,7 +111,8 @@
         "title": "Conserva el original",
         "text": "Flecha junto a Guardar → Guardar como. En el móvil, abre Más herramientas. Usa otro nombre."
       }
-    ]
+    ],
+    "aliases": "añadir insertar una página"
   },
   "it": {
     "title": "Inserire pagine da un altro PDF",
@@ -129,7 +134,8 @@
         "title": "Conserva l’originale",
         "text": "Freccia accanto a Salva → Salva con nome. Sul telefono, cerca in Altri strumenti. Cambia nome."
       }
-    ]
+    ],
+    "aliases": "aggiungere inserire una pagina"
   },
   "pt": {
     "title": "Inserir páginas de outro PDF",
@@ -151,7 +157,8 @@
         "title": "Manter o original",
         "text": "Seta junto a Guardar → Guardar Como. No telemóvel, veja Mais ferramentas. Use outro nome."
       }
-    ]
+    ],
+    "aliases": "adicionar inserir uma página"
   },
   "pt-BR": {
     "title": "Inserir páginas de outro PDF",
@@ -173,7 +180,8 @@
         "title": "Mantenha o original",
         "text": "Seta ao lado de Salvar → Salvar Como. No celular, abra Mais ferramentas. Use outro nome."
       }
-    ]
+    ],
+    "aliases": "adicionar inserir uma página"
   },
   "nl": {
     "title": "Pagina’s uit een andere pdf invoegen",
@@ -195,6 +203,7 @@
         "title": "Origineel behouden",
         "text": "Pijl naast Opslaan → Opslaan als. Op de telefoon onder Meer gereedschap. Kies een andere naam."
       }
-    ]
+    ],
+    "aliases": "pagina toevoegen invoegen"
   }
 }

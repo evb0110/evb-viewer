@@ -93,7 +93,10 @@ function searchable(text: string) {
   return text
     .normalize('NFD')
     .replace(/\p{Mark}/gu, '')
-    .toLowerCase();
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/(?:^| )(?:пдф|pdf)(?:кой|к[аиуе]|ок)?(?= |$)/gu, ' pdf')
+    .trim();
 }
 
 const groups = computed(() => {
@@ -106,7 +109,7 @@ const groups = computed(() => {
           return false;
         }
         const haystack = searchable(
-          [title, lesson.title, lesson.description, ...lesson.steps.flatMap((step) => [step.title, step.text])].join(' '),
+          [title, lesson.title, lesson.description, lesson.aliases, ...lesson.steps.flatMap((step) => [step.title, step.text])].join(' '),
         );
         return words.every((word) => haystack.includes(word));
       });

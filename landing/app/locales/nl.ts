@@ -41,6 +41,7 @@ export default {
         scans: 'Scans opschonen en tekst herkennen',
         share: 'Annoteren en delen',
         extractPages: {
+            aliases: 'pdf splitsen opdelen losse pagina opslaan',
             title: 'Pdf-pagina’s selecteren en extraheren',
             description: 'Bewaar alleen de gewenste pagina’s in een apart pdf-bestand. In de video kiezen we pagina 2, 3 en 5.',
             open: 'Open het tabblad Pagina’s',

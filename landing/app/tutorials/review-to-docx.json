@@ -19,7 +19,8 @@
         "title": "Open the saved DOCX",
         "text": "Check the corrected word in Word or another editor. If your browser downloaded the file automatically, look in Downloads."
       }
-    ]
+    ],
+    "aliases": "convert pdf to word editable text edit ocr errors"
   },
   "ru": {
     "title": "Как исправить текст скана и перенести его в Word",
@@ -41,7 +42,8 @@
         "title": "Откройте сохранённый DOCX",
         "text": "Проверьте исправленное слово в Word или другом редакторе. Если браузер скачал файл автоматически, загляните в папку «Загрузки»."
       }
-    ]
+    ],
+    "aliases": "как перевести из pdf в ворд word docx редактировать текст скана ошибки распознавания"
   },
   "fr": {
     "title": "Corriger un texte numérisé et l’exporter vers Word",
@@ -63,7 +65,8 @@
         "title": "Ouvrez le DOCX enregistré",
         "text": "Vérifiez la correction dans Word ou un autre éditeur. Si le téléchargement était automatique, regardez dans Téléchargements."
       }
-    ]
+    ],
+    "aliases": "convertir pdf en word texte modifiable"
   },
   "de": {
     "title": "Scantext korrigieren und in Word bearbeiten",
@@ -85,7 +88,8 @@
         "title": "Gespeicherte DOCX-Datei öffnen",
         "text": "Prüfen Sie die Korrektur in Word oder einem anderen Textprogramm. Bei automatischem Download finden Sie die Datei im Downloadordner."
       }
-    ]
+    ],
+    "aliases": "pdf in word umwandeln text bearbeiten"
   },
   "es": {
     "title": "Corregir el texto escaneado y pasarlo a Word",
@@ -107,7 +111,8 @@
         "title": "Abre el DOCX guardado",
         "text": "Comprueba la corrección en Word u otro editor. Si el archivo se descargó automáticamente, mira en Descargas."
       }
-    ]
+    ],
+    "aliases": "convertir pdf a word texto editable"
   },
   "it": {
     "title": "Correggere il testo scansionato e portarlo in Word",
@@ -129,7 +134,8 @@
         "title": "Apri il DOCX salvato",
         "text": "Controlla la correzione in Word o in un altro editor. Se il download è stato automatico, cerca nella cartella Download."
       }
-    ]
+    ],
+    "aliases": "convertire pdf in word testo modificabile"
   },
   "pt": {
     "title": "Corrigir o texto digitalizado e exportá-lo para o Word",
@@ -151,7 +157,8 @@
         "title": "Abra o DOCX guardado",
         "text": "Confira a correção no Word ou noutro editor. Se a transferência foi automática, procure na pasta Transferências."
       }
-    ]
+    ],
+    "aliases": "converter pdf em word texto editável"
   },
   "pt-BR": {
     "title": "Corrigir o texto digitalizado e exportar para o Word",
@@ -173,7 +180,8 @@
         "title": "Abra o DOCX salvo",
         "text": "Confira a correção no Word ou em outro editor. Se o arquivo foi baixado automaticamente, procure na pasta Downloads."
       }
-    ]
+    ],
+    "aliases": "converter pdf para word texto editável"
   },
   "nl": {
     "title": "Scantekst verbeteren en naar Word exporteren",
@@ -195,6 +203,7 @@
         "title": "Open het opgeslagen DOCX-bestand",
         "text": "Controleer de verbetering in Word of een andere tekstverwerker. Kijk in Downloads als het bestand automatisch is gedownload."
       }
-    ]
+    ],
+    "aliases": "pdf naar word bewerkbare tekst"
   }
 }

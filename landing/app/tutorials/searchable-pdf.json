@@ -19,7 +19,8 @@
         "title": "Find “Edessa” with Ctrl+F or ⌘F",
         "text": "On a phone, tap the magnifying glass. Search for a printed word and select a result to see it highlighted."
       }
-    ]
+    ],
+    "aliases": "ocr recognize text copy words from a scan image to text"
   },
   "ru": {
     "title": "Как искать слова в скане PDF",
@@ -41,7 +42,8 @@
         "title": "Найдите Edessa через Ctrl+F или ⌘F",
         "text": "На телефоне нажмите на лупу. Введите слово со страницы и выберите результат. Слово подсветится в тексте."
       }
-    ]
+    ],
+    "aliases": "как распознать текст со скана с картинки копировать слова поиск по скану сделать поиск в pdf"
   },
   "fr": {
     "title": "Rechercher un mot dans un PDF numérisé",
@@ -63,7 +65,8 @@
         "title": "Cherchez « Edessa » avec Ctrl+F ou ⌘F",
         "text": "Sur téléphone, touchez la loupe. Saisissez un mot de la page et sélectionnez un résultat pour le surligner."
       }
-    ]
+    ],
+    "aliases": "ocr reconnaître le texte image en texte"
   },
   "de": {
     "title": "Ein gescanntes PDF durchsuchbar machen",
@@ -85,7 +88,8 @@
         "title": "Mit Strg+F oder ⌘F nach „Edessa“ suchen",
         "text": "Tippen Sie am Handy auf die Lupe. Geben Sie ein Wort von der Seite ein und wählen Sie einen Treffer, um ihn hervorzuheben."
       }
-    ]
+    ],
+    "aliases": "ocr texterkennung text im scan erkennen kopieren"
   },
   "es": {
     "title": "Buscar palabras en un PDF escaneado",
@@ -107,7 +111,8 @@
         "title": "Busca «Edessa» con Ctrl+F o ⌘F",
         "text": "En el móvil, toca la lupa. Escribe una palabra de la página y elige un resultado para verla resaltada."
       }
-    ]
+    ],
+    "aliases": "ocr reconocer texto imagen a texto"
   },
   "it": {
     "title": "Cercare parole in un PDF scansionato",
@@ -129,7 +134,8 @@
         "title": "Cerca «Edessa» con Ctrl+F o ⌘F",
         "text": "Sul telefono tocca la lente. Digita una parola della pagina e scegli un risultato per evidenziarla."
       }
-    ]
+    ],
+    "aliases": "ocr riconoscere testo immagine in testo"
   },
   "pt": {
     "title": "Pesquisar palavras num PDF digitalizado",
@@ -151,7 +157,8 @@
         "title": "Procure «Edessa» com Ctrl+F ou ⌘F",
         "text": "No telemóvel, toque na lupa. Escreva uma palavra da página e escolha um resultado para a realçar."
       }
-    ]
+    ],
+    "aliases": "ocr reconhecer texto imagem para texto"
   },
   "pt-BR": {
     "title": "Pesquisar palavras em um PDF digitalizado",
@@ -173,7 +180,8 @@
         "title": "Busque “Edessa” com Ctrl+F ou ⌘F",
         "text": "No celular, toque na lupa. Digite uma palavra da página e escolha um resultado para destacá-la."
       }
-    ]
+    ],
+    "aliases": "ocr reconhecer texto imagem para texto"
   },
   "nl": {
     "title": "Een gescande pdf doorzoekbaar maken",
@@ -195,6 +203,7 @@
         "title": "Zoek ‘Edessa’ met Ctrl+F of ⌘F",
         "text": "Tik op je telefoon op het vergrootglas. Typ een woord van de pagina en kies een resultaat om het woord te markeren."
       }
-    ]
+    ],
+    "aliases": "ocr tekst herkennen afbeelding naar tekst"
   }
 }

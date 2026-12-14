@@ -19,7 +19,8 @@
         "title": "Find the image",
         "text": "Choose a destination if asked. Otherwise, check your browser’s downloads."
       }
-    ]
+    ],
+    "aliases": "convert pdf to jpg jpeg photo picture"
   },
   "ru": {
     "title": "Как сохранить страницу PDF картинкой",
@@ -41,7 +42,8 @@
         "title": "Найдите картинку",
         "text": "Если появится запрос, выберите место сохранения. Иначе проверьте загрузки браузера."
       }
-    ]
+    ],
+    "aliases": "как сохранить страницу картинкой фото из pdf в jpg jpeg конвертировать"
   },
   "fr": {
     "title": "Enregistrer une page PDF en image",
@@ -63,7 +65,8 @@
         "title": "Retrouver l’image",
         "text": "Choisissez un emplacement si nécessaire. Sinon, consultez les téléchargements du navigateur."
       }
-    ]
+    ],
+    "aliases": "convertir un pdf en jpg jpeg image"
   },
   "de": {
     "title": "PDF-Seite als Bild speichern",
@@ -85,7 +88,8 @@
         "title": "Bild finden",
         "text": "Wähle bei Nachfrage den Speicherort. Sonst findest du das Bild in den Browser-Downloads."
       }
-    ]
+    ],
+    "aliases": "pdf in jpg jpeg umwandeln"
   },
   "es": {
     "title": "Guardar una página PDF como imagen",
@@ -107,7 +111,8 @@
         "title": "Busca la imagen",
         "text": "Elige dónde guardarla si se te pide. Si no, revisa las descargas del navegador."
       }
-    ]
+    ],
+    "aliases": "convertir pdf a jpg jpeg imagen"
   },
   "it": {
     "title": "Salvare una pagina PDF come immagine",
@@ -129,7 +134,8 @@
         "title": "Trova l’immagine",
         "text": "Se richiesto, scegli la destinazione. Altrimenti controlla i download del browser."
       }
-    ]
+    ],
+    "aliases": "convertire pdf in jpg jpeg immagine"
   },
   "pt": {
     "title": "Guardar uma página PDF como imagem",
@@ -151,7 +157,8 @@
         "title": "Encontrar a imagem",
         "text": "Escolha o destino se lhe for pedido. Caso contrário, veja as transferências do navegador."
       }
-    ]
+    ],
+    "aliases": "converter pdf em jpg jpeg imagem"
   },
   "pt-BR": {
     "title": "Salvar uma página do PDF como imagem",
@@ -173,7 +180,8 @@
         "title": "Localize a imagem",
         "text": "Se solicitado, escolha onde salvar. Caso contrário, veja os downloads do navegador."
       }
-    ]
+    ],
+    "aliases": "converter pdf em jpg jpeg imagem"
   },
   "nl": {
     "title": "Een pdf-pagina als afbeelding opslaan",
@@ -195,6 +203,7 @@
         "title": "Afbeelding terugvinden",
         "text": "Kies een locatie als daarom wordt gevraagd. Kijk anders bij de downloads van je browser."
       }
-    ]
+    ],
+    "aliases": "pdf naar jpg jpeg omzetten"
   }
 }

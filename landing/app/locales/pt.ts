@@ -41,6 +41,7 @@ export default {
         scans: 'Limpar digitalizações e reconhecer texto',
         share: 'Anotar e partilhar',
         extractPages: {
+            aliases: 'dividir separar um pdf em ficheiros guardar uma página',
             title: 'Selecionar e extrair páginas de um PDF',
             description: 'Guarde apenas as páginas que pretende num PDF à parte. No vídeo, escolhemos as páginas 2, 3 e 5.',
             open: 'Abrir o separador Páginas',

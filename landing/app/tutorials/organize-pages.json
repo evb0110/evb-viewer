@@ -19,7 +19,8 @@
         "title": "Keep the original",
         "text": "Use the arrow beside Save → Save As. On a phone, look under More tools. Use a new name."
       }
-    ]
+    ],
+    "aliases": "move remove turn a page upside down change order"
   },
   "ru": {
     "title": "Как переставить, повернуть или удалить страницы",
@@ -41,7 +42,8 @@
         "title": "Сохраните копию",
         "text": "Стрелка у кнопки сохранения → Сохранить как. На телефоне откройте «Ещё». Задайте новое имя."
       }
-    ]
+    ],
+    "aliases": "как удалить убрать переместить поменять местами повернуть перевернуть страницу лист порядок страниц"
   },
   "fr": {
     "title": "Déplacer, tourner ou supprimer des pages",
@@ -63,7 +65,8 @@
         "title": "Garder l’original",
         "text": "Flèche près d’Enregistrer → Enregistrer sous. Sur mobile, ouvrez Plus d’outils. Changez le nom."
       }
-    ]
+    ],
+    "aliases": "déplacer retirer tourner une page"
   },
   "de": {
     "title": "Seiten verschieben, drehen oder löschen",
@@ -85,7 +88,8 @@
         "title": "Original behalten",
         "text": "Pfeil neben Speichern → Speichern unter. Am Handy unter Weitere Werkzeuge. Neuen Namen wählen."
       }
-    ]
+    ],
+    "aliases": "seite verschieben entfernen drehen"
   },
   "es": {
     "title": "Reordenar, girar o eliminar páginas",
@@ -107,7 +111,8 @@
         "title": "Conserva el original",
         "text": "Flecha junto a Guardar → Guardar como. En el móvil, abre Más herramientas. Usa otro nombre."
       }
-    ]
+    ],
+    "aliases": "mover quitar girar una página"
   },
   "it": {
     "title": "Riordinare, ruotare o eliminare pagine",
@@ -129,7 +134,8 @@
         "title": "Conserva l’originale",
         "text": "Freccia accanto a Salva → Salva con nome. Sul telefono, cerca in Altri strumenti. Cambia nome."
       }
-    ]
+    ],
+    "aliases": "spostare eliminare ruotare una pagina"
   },
   "pt": {
     "title": "Reordenar, rodar ou eliminar páginas",
@@ -151,7 +157,8 @@
         "title": "Manter o original",
         "text": "Seta junto a Guardar → Guardar Como. No telemóvel, veja Mais ferramentas. Use outro nome."
       }
-    ]
+    ],
+    "aliases": "mover remover rodar uma página"
   },
   "pt-BR": {
     "title": "Reordenar, girar ou excluir páginas",
@@ -173,7 +180,8 @@
         "title": "Mantenha o original",
         "text": "Seta ao lado de Salvar → Salvar Como. No celular, abra Mais ferramentas. Use outro nome."
       }
-    ]
+    ],
+    "aliases": "mover excluir girar uma página"
   },
   "nl": {
     "title": "Pagina’s verplaatsen, draaien of verwijderen",
@@ -195,6 +203,7 @@
         "title": "Origineel behouden",
         "text": "Pijl naast Opslaan → Opslaan als. Op de telefoon onder Meer gereedschap. Kies een andere naam."
       }
-    ]
+    ],
+    "aliases": "pagina verplaatsen verwijderen draaien"
   }
 }

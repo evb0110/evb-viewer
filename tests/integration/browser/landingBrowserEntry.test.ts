@@ -417,6 +417,9 @@ it('keeps Russian tutorial links shareable and playback opt-in on phones', async
         await tutorials.tap();
         await page.waitForURL(origin + '/ru/tutorials');
         expect(await tutorials.getAttribute('aria-current')).toBe('page');
+        const search = page.getByRole('searchbox');
+        await search.fill('Как извлечь страницы из пдфки?');
+        await page.locator('main a[href="/ru/tutorials/combine-pdfs"]').waitFor({ state: 'detached' });
         const tutorial = page.getByRole('link', { name: /Как выделить и извлечь страницы из PDF/u });
         await tutorial.tap();
         const lesson = '/ru/tutorials/extract-pages';
