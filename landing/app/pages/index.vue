@@ -379,6 +379,16 @@
           {{ t('home.faq.title') }}
         </h2>
         <div class="home-faq">
+          <NuxtLink
+            class="home-tutorial"
+            :to="localePath('/tutorials/extract-pages')"
+          >
+            <UIcon
+              name="i-ph-play-fill"
+              aria-hidden="true"
+            />
+            {{ t('tutorials.extractPages.title') }}
+          </NuxtLink>
           <article
             v-for="item in faq"
             :key="item.key"
@@ -399,6 +409,7 @@
       >
         <NuxtLink :to="localePath('/features')">{{ t('footer.features') }}</NuxtLink>
         <NuxtLink :to="localePath('/docs')">{{ t('footer.docs') }}</NuxtLink>
+        <NuxtLink :to="localePath('/tutorials')">{{ t('tutorials.title') }}</NuxtLink>
         <NuxtLink :to="localePath('/privacy')">{{ t('footer.privacy') }}</NuxtLink>
         <a
           :href="GITHUB_REPOSITORY_URL"
@@ -989,6 +1000,21 @@ async function refreshReleaseData() {
   max-width: 53rem;
   margin: 1.875rem auto 0;
   text-align: left;
+}
+
+.home-tutorial {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 1.0625rem;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.home-tutorial > span {
+  flex: none;
+  color: var(--landing-accent);
 }
 
 .home-faq-item {

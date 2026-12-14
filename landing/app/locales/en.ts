@@ -27,6 +27,24 @@ export default {
             linkLabel: 'Learn about Sentry for Open Source',
         },
     },
+    tutorials: {
+        title: 'Tutorials',
+        overview: 'Short videos and step-by-step instructions for EVB Viewer.',
+        copy: 'Copy link',
+        copied: 'Link copied',
+        extractPages: {
+            title: 'Select and extract PDF pages',
+            description: 'Save just the pages you need in a separate PDF. In the video, we keep pages 2, 3 and 5.',
+            open: 'Open the Pages tab',
+            openText: 'Open your PDF and choose Pages in the sidebar. On a phone, tap the sidebar button next to the menu.',
+            select: 'Check the pages you want',
+            selectText:
+                'Hover over a thumbnail and tick the box at the top left. On a phone, the box is always visible. Pressing the thumbnail itself just takes you to that page.',
+            extract: 'Extract to New PDF',
+            extractText:
+                'Choose the document with a down arrow at the bottom of the sidebar. Save under a new name if prompted, or look in your downloads.',
+        },
+    },
     home: {
         seo: {
             title: 'EVB Viewer web app and desktop downloads',

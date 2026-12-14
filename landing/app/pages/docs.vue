@@ -18,6 +18,13 @@
 
       <div class="section-actions">
         <UButton
+          :label="t('tutorials.title')"
+          :to="localePath('/tutorials')"
+          color="neutral"
+          variant="outline"
+          icon="i-ph-play-fill"
+        />
+        <UButton
           :label="t('home.hero.openInBrowser')"
           to="/app"
           target="_blank"

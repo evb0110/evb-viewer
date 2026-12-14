@@ -27,6 +27,24 @@ export default {
             linkLabel: 'Saiba mais sobre a Sentry para código aberto',
         },
     },
+    tutorials: {
+        title: 'Tutoriais',
+        overview: 'Vídeos curtos e instruções passo a passo para o EVB Viewer.',
+        copy: 'Copiar link',
+        copied: 'Link copiado',
+        extractPages: {
+            title: 'Selecionar e extrair páginas de um PDF',
+            description: 'Salve apenas as páginas que você precisa em um PDF separado. No vídeo, escolhemos as páginas 2, 3 e 5.',
+            open: 'Abrir a aba Páginas',
+            openText: 'Abra o PDF e escolha Páginas no painel lateral. No celular, toque no botão do painel lateral ao lado do menu.',
+            select: 'Marcar as páginas',
+            selectText:
+                'Passe o mouse sobre a miniatura e marque a caixa no canto superior esquerdo. No celular, a caixa já está visível. Tocar na miniatura apenas abre essa página.',
+            extract: 'Extrair para Novo PDF',
+            extractText:
+                'Na parte inferior do painel, escolha o ícone da folha com a seta para baixo. Se solicitado, salve o arquivo com outro nome. Caso contrário, procure nos downloads.',
+        },
+    },
     home: {
         seo: {
             title: 'Aplicativo web EVB Viewer e downloads desktop',
