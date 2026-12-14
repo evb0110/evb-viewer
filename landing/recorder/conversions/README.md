@@ -36,7 +36,7 @@ After the same preparation, on macOS with a Retina display, set
 VIEWER_EXECUTABLE to the installed EVB Viewer binary inside the app bundle.
 Run the following in the repository root:
 
-    pnpm exec tsx landing/recorder/conversions/desktop.mjs
+    pnpm exec tsx scripts/release/capturePackagedRegionTutorial.mjs
     uv run --script landing/recorder/conversions/film.py copy-region
 
 This uses a hidden, isolated copy of the packaged app, not the web app.
