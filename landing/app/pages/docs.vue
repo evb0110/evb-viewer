@@ -141,6 +141,7 @@
           <div class="section-actions">
             <UButton
               :label="t('docs.chromeExtension.action')"
+              :ui="{ label: 'whitespace-normal wrap-anywhere' }"
               :to="CHROME_WEB_STORE_URL"
               target="_blank"
               rel="noreferrer"
