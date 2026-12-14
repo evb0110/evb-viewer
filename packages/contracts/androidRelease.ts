@@ -1,6 +1,6 @@
 // Pin the public certificate here after the release keystore has been provisioned.
 // A null pin must disable distribution, never relax certificate verification.
-export const ANDROID_SIGNING_CERT_SHA256: string | null = null;
+export const ANDROID_SIGNING_CERT_SHA256: string | null = '9ef0a9476925bacd3b06d473fc0be0fb6530d2225a5527b2adf602967012420f';
 
 function releaseParts(version: string) {
     const match = /^v?(0|[1-9]\d?)\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,3})$/u.exec(version);
