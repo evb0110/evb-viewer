@@ -12,6 +12,7 @@ import insertPages from '../app/tutorials/insert-pages.json';
 import numberPages from '../app/tutorials/number-pages.json';
 import optimizePdf from '../app/tutorials/optimize-pdf.json';
 import organizePages from '../app/tutorials/organize-pages.json';
+import resumeReading from '../app/tutorials/resume-reading.json';
 import reviewToDocx from '../app/tutorials/review-to-docx.json';
 import searchablePdf from '../app/tutorials/searchable-pdf.json';
 import splitView from '../app/tutorials/split-view.json';
@@ -45,6 +46,7 @@ export const captionedTutorials: readonly ITutorial[] = [
     { slug: 'equalize-widths', group: 'reading', translations: equalizeWidths },
     { slug: 'facing-pages', group: 'reading', translations: facingPages },
     { slug: 'bookmarks', group: 'reading', translations: bookmarks },
+    { slug: 'resume-reading', group: 'reading', translations: resumeReading },
     { slug: 'split-view', group: 'reading', translations: splitView },
     { slug: 'find-text', group: 'reading', translations: findText },
     { slug: 'annotate-pdf', group: 'share', translations: annotatePdf },
