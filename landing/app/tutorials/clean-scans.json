@@ -1,0 +1,200 @@
+{
+  "en": {
+    "title": "Clean up a faded scan",
+    "description": "Compare a cleaner copy with the original before saving. Cleanup rebuilds pages as images; run OCR afterwards if you need searchable text.",
+    "steps": [
+      {
+        "title": "Open Scan cleanup",
+        "text": "Open the scanned PDF. On a phone, tap More tools (…) and scroll to Scan cleanup. On a wide toolbar, look for the scissors."
+      },
+      {
+        "title": "Compare Original and Cleaned",
+        "text": "Switch between the previews. Check that page numbers and lines at the edges still fit inside the blue outline."
+      },
+      {
+        "title": "Choose Clean up",
+        "text": "Check the output page count. If the preview looks right, choose Clean up and wait for the new PDF to open."
+      },
+      {
+        "title": "Save a separate copy",
+        "text": "Choose Save as… in the completion message. Give the cleaned PDF a different name so you can keep the original."
+      }
+    ]
+  },
+  "ru": {
+    "title": "Как очистить пожелтевший скан",
+    "description": "Сравните результат с оригиналом до сохранения. После очистки страницы становятся изображениями. Для поиска по тексту запустите OCR заново.",
+    "steps": [
+      {
+        "title": "Выберите «Очистка скана»",
+        "text": "Откройте PDF. На телефоне нажмите «Ещё» (…) и прокрутите до пункта «Очистка скана». На широкой панели ищите ножницы."
+      },
+      {
+        "title": "Сравните «Оригинал» и «Результат»",
+        "text": "Переключайтесь между видами. Проверьте, что номера страниц и крайние строки попадают в синюю рамку."
+      },
+      {
+        "title": "Нажмите «Очистить»",
+        "text": "Проверьте итоговое число страниц. Если всё в порядке, нажмите «Очистить» и дождитесь открытия нового PDF."
+      },
+      {
+        "title": "Сохраните отдельную копию",
+        "text": "В сообщении о завершении нажмите «Сохранить как…». Укажите другое имя, чтобы оставить оригинал."
+      }
+    ]
+  },
+  "fr": {
+    "title": "Nettoyer un scan jauni",
+    "description": "Comparez le résultat à l’original avant d’enregistrer. Le nettoyage recrée les pages sous forme d’images. Pour rechercher des mots, relancez ensuite l’OCR.",
+    "steps": [
+      {
+        "title": "Ouvrez Nettoyage des scans",
+        "text": "Ouvrez le PDF. Sur téléphone, touchez Plus d’outils (…) et faites défiler jusqu’à Nettoyage des scans. Sur la barre étendue, cherchez les ciseaux."
+      },
+      {
+        "title": "Comparez Original et Nettoyé",
+        "text": "Passez d’un aperçu à l’autre. Vérifiez que les numéros de page et les lignes proches des bords restent dans le cadre bleu."
+      },
+      {
+        "title": "Choisissez Nettoyer",
+        "text": "Vérifiez le nombre de pages prévu. Si l’aperçu vous convient, choisissez Nettoyer et attendez l’ouverture du nouveau PDF."
+      },
+      {
+        "title": "Enregistrez une copie",
+        "text": "Dans le message de fin, choisissez Enregistrer sous… Donnez un autre nom au PDF pour garder l’original."
+      }
+    ]
+  },
+  "de": {
+    "title": "Einen vergilbten Scan bereinigen",
+    "description": "Vergleichen Sie das Ergebnis vor dem Speichern mit dem Original. Die Seiten werden als Bilder neu erstellt. Für durchsuchbaren Text führen Sie danach OCR aus.",
+    "steps": [
+      {
+        "title": "Scanbereinigung öffnen",
+        "text": "Öffnen Sie das PDF. Tippen Sie am Handy auf Weitere Werkzeuge (…) und scrollen Sie zu Scanbereinigung. In der breiten Symbolleiste finden Sie das Scherensymbol."
+      },
+      {
+        "title": "Original und Gereinigt vergleichen",
+        "text": "Wechseln Sie zwischen den Ansichten. Prüfen Sie, ob Seitenzahlen und Randzeilen im blauen Rahmen liegen."
+      },
+      {
+        "title": "Bereinigen wählen",
+        "text": "Prüfen Sie die Zahl der Ausgabeseiten. Wenn die Vorschau stimmt, wählen Sie Bereinigen und warten Sie, bis das neue PDF geöffnet wird."
+      },
+      {
+        "title": "Eine Kopie speichern",
+        "text": "Wählen Sie in der Abschlussmeldung Speichern unter… und vergeben Sie einen anderen Namen, um das Original zu behalten."
+      }
+    ]
+  },
+  "es": {
+    "title": "Limpiar un escaneo amarillento",
+    "description": "Compara el resultado con el original antes de guardar. La limpieza reconstruye las páginas como imágenes. Para buscar texto, vuelve a ejecutar el OCR.",
+    "steps": [
+      {
+        "title": "Abre Limpieza de escaneos",
+        "text": "Abre el PDF. En el móvil, toca Más herramientas (…) y desplázate hasta Limpieza de escaneos. En la barra ampliada, busca las tijeras."
+      },
+      {
+        "title": "Compara Original y Limpia",
+        "text": "Alterna entre las vistas. Comprueba que los números de página y las líneas de los bordes quedan dentro del marco azul."
+      },
+      {
+        "title": "Elige Limpiar",
+        "text": "Revisa el número de páginas de salida. Si la vista previa es correcta, pulsa Limpiar y espera a que se abra el nuevo PDF."
+      },
+      {
+        "title": "Guarda una copia aparte",
+        "text": "En el aviso final, elige Guardar como… y usa un nombre distinto para conservar el original."
+      }
+    ]
+  },
+  "it": {
+    "title": "Ripulire una scansione ingiallita",
+    "description": "Confronta il risultato con l’originale prima di salvare. La pulizia ricrea le pagine come immagini. Per cercare parole, esegui di nuovo l’OCR.",
+    "steps": [
+      {
+        "title": "Apri Pulizia delle scansioni",
+        "text": "Apri il PDF. Sul telefono tocca Altri strumenti (…) e scorri fino a Pulizia delle scansioni. Sulla barra estesa cerca le forbici."
+      },
+      {
+        "title": "Confronta Originale e Pulito",
+        "text": "Passa da un’anteprima all’altra. Verifica che i numeri di pagina e le righe ai margini rimangano nel riquadro blu."
+      },
+      {
+        "title": "Scegli Pulisci",
+        "text": "Controlla il numero di pagine in uscita. Se l’anteprima va bene, premi Pulisci e attendi che si apra il nuovo PDF."
+      },
+      {
+        "title": "Salva una copia separata",
+        "text": "Nel messaggio finale scegli Salva con nome… e usa un nome diverso per conservare l’originale."
+      }
+    ]
+  },
+  "pt": {
+    "title": "Limpar uma digitalização amarelada",
+    "description": "Compare o resultado com o original antes de guardar. A limpeza recria as páginas como imagens. Para pesquisar texto, volte a executar o OCR no fim.",
+    "steps": [
+      {
+        "title": "Abra Limpeza de digitalizações",
+        "text": "Abra o PDF. No telemóvel, toque em Mais ferramentas (…) e procure Limpeza de digitalizações. Na barra expandida, procure a tesoura."
+      },
+      {
+        "title": "Compare Original e Limpo",
+        "text": "Alterne entre as pré-visualizações. Confirme que os números das páginas e as linhas nas margens ficam dentro da moldura azul."
+      },
+      {
+        "title": "Escolha Limpar",
+        "text": "Confira o número de páginas de saída. Se a pré-visualização estiver bem, toque em Limpar e aguarde que o novo PDF abra."
+      },
+      {
+        "title": "Guarde uma cópia separada",
+        "text": "Na mensagem final, escolha Guardar como… e dê outro nome ao PDF para manter o original."
+      }
+    ]
+  },
+  "pt-BR": {
+    "title": "Limpar uma digitalização amarelada",
+    "description": "Compare o resultado com o original antes de salvar. A limpeza recria as páginas como imagens. Para buscar texto, execute o OCR de novo no final.",
+    "steps": [
+      {
+        "title": "Abra Limpeza de digitalização",
+        "text": "Abra o PDF. No celular, toque em Mais ferramentas (…) e role até Limpeza de digitalização. Na barra expandida, procure a tesoura."
+      },
+      {
+        "title": "Compare Original e Limpo",
+        "text": "Alterne entre as prévias. Confira se a numeração das páginas e as linhas das bordas ficam dentro do contorno azul."
+      },
+      {
+        "title": "Escolha Limpar",
+        "text": "Confira o número de páginas de saída. Se a prévia estiver boa, toque em Limpar e aguarde a abertura do novo PDF."
+      },
+      {
+        "title": "Salve uma cópia separada",
+        "text": "Na mensagem final, escolha Salvar como… e use outro nome para manter o original."
+      }
+    ]
+  },
+  "nl": {
+    "title": "Een vergeelde scan opschonen",
+    "description": "Vergelijk het resultaat met het origineel voordat je opslaat. De pagina’s worden opnieuw opgebouwd als afbeeldingen. Voer daarna OCR uit voor doorzoekbare tekst.",
+    "steps": [
+      {
+        "title": "Open Scanopschoning",
+        "text": "Open de pdf. Tik op je telefoon op Meer gereedschap (…) en scrol naar Scanopschoning. Zoek op de brede werkbalk naar de schaar."
+      },
+      {
+        "title": "Vergelijk Origineel en Opgeschoond",
+        "text": "Wissel tussen de voorbeelden. Kijk of de paginanummers en de buitenste regels binnen het blauwe kader vallen."
+      },
+      {
+        "title": "Kies Opschonen",
+        "text": "Controleer hoeveel pagina’s het resultaat telt. Klopt het voorbeeld? Kies Opschonen en wacht tot de nieuwe pdf opent."
+      },
+      {
+        "title": "Sla een aparte kopie op",
+        "text": "Kies Opslaan als… in de melding en geef de pdf een andere naam om het origineel te bewaren."
+      }
+    ]
+  }
+}

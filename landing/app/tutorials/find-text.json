@@ -1,0 +1,164 @@
+{
+  "en": {
+    "title": "Find a whole word in a PDF",
+    "description": "Search for BAY without also finding BAYVIEW. Use a PDF with selectable text.",
+    "steps": [
+      {
+        "title": "Search",
+        "text": "Open the sidebar and choose the magnifying glass, even on a phone. Enter BAY and press Enter."
+      },
+      {
+        "title": "Whole word",
+        "text": "Turn on W for whole words. Press Search again."
+      },
+      {
+        "title": "Choose a result",
+        "text": "Six matches become three. The matching word is highlighted."
+      }
+    ]
+  },
+  "ru": {
+    "title": "Как искать слово целиком",
+    "description": "Найдите BAY, исключив BAYVIEW. В PDF должен быть текст, который можно выделить.",
+    "steps": [
+      {
+        "title": "Поиск",
+        "text": "Откройте боковую панель и нажмите на лупу внутри неё. На телефоне путь тот же. Введите BAY и нажмите Enter."
+      },
+      {
+        "title": "Целое слово",
+        "text": "Включите W для поиска целого слова. Снова нажмите кнопку поиска."
+      },
+      {
+        "title": "Выберите результат",
+        "text": "Останется три совпадения из шести. Найденное слово подсветится."
+      }
+    ]
+  },
+  "fr": {
+    "title": "Rechercher un mot entier",
+    "description": "Trouvez BAY sans inclure BAYVIEW dans un PDF dont le texte est sélectionnable.",
+    "steps": [
+      {
+        "title": "Recherche",
+        "text": "Ouvrez le panneau latéral et choisissez la loupe, même sur téléphone. Saisissez BAY et appuyez sur Entrée."
+      },
+      {
+        "title": "Mot entier",
+        "text": "Activez W pour les mots entiers. Relancez la recherche."
+      },
+      {
+        "title": "Choisissez un résultat",
+        "text": "Les six résultats passent à trois. Le mot trouvé est surligné."
+      }
+    ]
+  },
+  "de": {
+    "title": "Ein ganzes Wort finden",
+    "description": "Finden Sie BAY, aber nicht BAYVIEW. Der Text in der PDF muss markierbar sein.",
+    "steps": [
+      {
+        "title": "Suche",
+        "text": "Öffnen Sie auch am Smartphone die Seitenleiste und wählen Sie dort die Lupe. Geben Sie BAY ein und drücken Sie Enter."
+      },
+      {
+        "title": "Ganzes Wort",
+        "text": "Aktivieren Sie W für ganze Wörter. Starten Sie die Suche erneut."
+      },
+      {
+        "title": "Einen Treffer wählen",
+        "text": "Aus sechs Treffern werden drei. Das Wort ist hervorgehoben."
+      }
+    ]
+  },
+  "es": {
+    "title": "Buscar una palabra completa",
+    "description": "Busca BAY sin incluir BAYVIEW en un PDF con texto seleccionable.",
+    "steps": [
+      {
+        "title": "Buscar",
+        "text": "Abre el panel lateral y elige la lupa que hay dentro, también en el móvil. Escribe BAY y pulsa Intro."
+      },
+      {
+        "title": "Palabra completa",
+        "text": "Activa W para palabras completas. Vuelve a pulsar Buscar."
+      },
+      {
+        "title": "Elige un resultado",
+        "text": "De seis resultados quedan tres. La palabra aparece resaltada."
+      }
+    ]
+  },
+  "it": {
+    "title": "Trovare una parola intera",
+    "description": "Trova BAY senza includere BAYVIEW in un PDF con testo selezionabile.",
+    "steps": [
+      {
+        "title": "Cerca",
+        "text": "Apri la barra laterale e scegli la lente al suo interno, anche sul telefono. Scrivi BAY e premi Invio."
+      },
+      {
+        "title": "Parola intera",
+        "text": "Attiva W per le parole intere. Premi di nuovo Cerca."
+      },
+      {
+        "title": "Scegli un risultato",
+        "text": "I risultati passano da sei a tre. La parola è evidenziata."
+      }
+    ]
+  },
+  "pt": {
+    "title": "Procurar uma palavra inteira",
+    "description": "Procure BAY sem incluir BAYVIEW num PDF com texto selecionável.",
+    "steps": [
+      {
+        "title": "Pesquisa",
+        "text": "Abra o painel lateral e escolha a lupa do painel, também no telemóvel. Escreva BAY e prima Enter."
+      },
+      {
+        "title": "Palavra inteira",
+        "text": "Ative W para palavras inteiras. Repita a pesquisa."
+      },
+      {
+        "title": "Escolha um resultado",
+        "text": "Dos seis resultados ficam três. A palavra fica realçada."
+      }
+    ]
+  },
+  "pt-BR": {
+    "title": "Buscar uma palavra inteira",
+    "description": "Encontre BAY sem incluir BAYVIEW em um PDF com texto selecionável.",
+    "steps": [
+      {
+        "title": "Pesquisa",
+        "text": "Abra o painel lateral e toque na lupa dentro dele, mesmo no celular. Digite BAY e pressione Enter."
+      },
+      {
+        "title": "Palavra inteira",
+        "text": "Ative W para palavras inteiras. Repita a pesquisa."
+      },
+      {
+        "title": "Escolha um resultado",
+        "text": "Os seis resultados passam a três. A palavra fica realçada."
+      }
+    ]
+  },
+  "nl": {
+    "title": "Een heel woord zoeken",
+    "description": "Vind BAY zonder ook BAYVIEW te vinden. De tekst van de pdf moet selecteerbaar zijn.",
+    "steps": [
+      {
+        "title": "Zoeken",
+        "text": "Open de zijbalk en kies daar het vergrootglas, ook op de telefoon. Typ BAY en druk op Enter."
+      },
+      {
+        "title": "Heel woord",
+        "text": "Zet W aan voor hele woorden. Klik opnieuw op Zoeken."
+      },
+      {
+        "title": "Kies een resultaat",
+        "text": "Van zes resultaten blijven er drie over. Het woord is gemarkeerd."
+      }
+    ]
+  }
+}

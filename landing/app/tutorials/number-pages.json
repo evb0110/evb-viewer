@@ -1,0 +1,209 @@
+{
+  "en": {
+    "title": "Set page labels such as A-1",
+    "description": "These labels appear in the viewer’s navigation. They don’t add printed numbers to the page itself.",
+    "steps": [
+      {
+        "title": "Find Number Pages",
+        "text": "In the sidebar, open Pages. Expand Number Pages below the thumbnails."
+      },
+      {
+        "title": "Set the prefix",
+        "text": "Keep all pages selected and enter A- in Prefix. Leave the first number at 1."
+      },
+      {
+        "title": "Check the label",
+        "text": "Press Apply numbering. Look for A-1 under the first thumbnail."
+      },
+      {
+        "title": "Keep the original",
+        "text": "Use the arrow beside Save → Save As. On a phone, look under More tools. Use a new name."
+      }
+    ],
+    "aliases": "numbering renumber page labels"
+  },
+  "ru": {
+    "title": "Как задать номера страниц вида A-1",
+    "description": "Метки видны при навигации по PDF. На самих листах они не печатаются.",
+    "steps": [
+      {
+        "title": "Найдите нумерацию",
+        "text": "На боковой панели откройте «Страницы». Под миниатюрами разверните «Нумерация страниц»."
+      },
+      {
+        "title": "Задайте префикс",
+        "text": "Для всех страниц введите A- в поле «Префикс». Начальный номер оставьте равным 1."
+      },
+      {
+        "title": "Проверьте метку",
+        "text": "Нажмите «Применить нумерацию». Под первой миниатюрой появится A-1."
+      },
+      {
+        "title": "Сохраните копию",
+        "text": "Стрелка у кнопки сохранения → Сохранить как. На телефоне откройте «Ещё». Задайте новое имя."
+      }
+    ],
+    "aliases": "нумерация страниц изменить номер страницы"
+  },
+  "fr": {
+    "title": "Créer des numéros de page comme A-1",
+    "description": "Ces libellés apparaissent dans la navigation. Ils ne s’impriment pas sur la page.",
+    "steps": [
+      {
+        "title": "Trouver la numérotation",
+        "text": "Dans le panneau latéral, ouvrez Pages, puis Numéroter les pages sous les vignettes."
+      },
+      {
+        "title": "Choisir le préfixe",
+        "text": "Gardez toutes les pages. Saisissez A- dans Préfixe et commencez à 1."
+      },
+      {
+        "title": "Vérifier le résultat",
+        "text": "Cliquez sur Appliquer la numérotation. A-1 apparaît sous la première vignette."
+      },
+      {
+        "title": "Garder l’original",
+        "text": "Flèche près d’Enregistrer → Enregistrer sous. Sur mobile, ouvrez Plus d’outils. Changez le nom."
+      }
+    ],
+    "aliases": "numérotation des pages"
+  },
+  "de": {
+    "title": "Seiten wie A-1 nummerieren",
+    "description": "Die Bezeichnungen erscheinen in der Navigation. Sie werden nicht auf die Seiten gedruckt.",
+    "steps": [
+      {
+        "title": "Nummerierung öffnen",
+        "text": "Öffne Seiten in der Seitenleiste. Klappe unter den Vorschaubildern Seiten nummerieren auf."
+      },
+      {
+        "title": "Präfix wählen",
+        "text": "Lass alle Seiten ausgewählt. Gib A- als Präfix ein. Die Startnummer bleibt 1."
+      },
+      {
+        "title": "Bezeichnung prüfen",
+        "text": "Klicke auf Nummerierung anwenden. Unter der ersten Vorschau steht jetzt A-1."
+      },
+      {
+        "title": "Original behalten",
+        "text": "Pfeil neben Speichern → Speichern unter. Am Handy unter Weitere Werkzeuge. Neuen Namen wählen."
+      }
+    ],
+    "aliases": "seitennummerierung"
+  },
+  "es": {
+    "title": "Numerar páginas como A-1",
+    "description": "Estas etiquetas se ven al navegar por el PDF. No se imprimen en la página.",
+    "steps": [
+      {
+        "title": "Busca la numeración",
+        "text": "Abre Páginas en el panel lateral. Debajo de las miniaturas, despliega Numerar páginas."
+      },
+      {
+        "title": "Elige el prefijo",
+        "text": "Mantén todas las páginas. Escribe A- en Prefijo y deja el número inicial en 1."
+      },
+      {
+        "title": "Comprueba la etiqueta",
+        "text": "Pulsa Aplicar numeración. Verás A-1 bajo la primera miniatura."
+      },
+      {
+        "title": "Conserva el original",
+        "text": "Flecha junto a Guardar → Guardar como. En el móvil, abre Más herramientas. Usa otro nombre."
+      }
+    ],
+    "aliases": "numeración de páginas"
+  },
+  "it": {
+    "title": "Numerare le pagine come A-1",
+    "description": "Le etichette compaiono nella navigazione. Non vengono stampate sulla pagina.",
+    "steps": [
+      {
+        "title": "Trova la numerazione",
+        "text": "Apri Pagine nella barra laterale. Sotto le miniature espandi Numera pagine."
+      },
+      {
+        "title": "Scegli il prefisso",
+        "text": "Mantieni tutte le pagine. Scrivi A- in Prefisso e lascia 1 come primo numero."
+      },
+      {
+        "title": "Controlla l’etichetta",
+        "text": "Premi Applica numerazione. Trovi A-1 sotto la prima miniatura."
+      },
+      {
+        "title": "Conserva l’originale",
+        "text": "Freccia accanto a Salva → Salva con nome. Sul telefono, cerca in Altri strumenti. Cambia nome."
+      }
+    ],
+    "aliases": "numerazione pagine"
+  },
+  "pt": {
+    "title": "Numerar páginas como A-1",
+    "description": "Os rótulos aparecem na navegação. Não são impressos na página.",
+    "steps": [
+      {
+        "title": "Encontrar a numeração",
+        "text": "Abra Páginas no painel lateral. Expanda Numerar Páginas sob as miniaturas."
+      },
+      {
+        "title": "Definir o prefixo",
+        "text": "Mantenha todas as páginas. Escreva A- em Prefixo e deixe 1 como número inicial."
+      },
+      {
+        "title": "Verificar o rótulo",
+        "text": "Prima Aplicar numeração. A primeira miniatura passa a indicar A-1."
+      },
+      {
+        "title": "Manter o original",
+        "text": "Seta junto a Guardar → Guardar Como. No telemóvel, veja Mais ferramentas. Use outro nome."
+      }
+    ],
+    "aliases": "numeração das páginas"
+  },
+  "pt-BR": {
+    "title": "Numerar páginas como A-1",
+    "description": "Os rótulos aparecem na navegação. Eles não são impressos na página.",
+    "steps": [
+      {
+        "title": "Encontre a numeração",
+        "text": "Abra Páginas no painel lateral. Expanda Numerar Páginas abaixo das miniaturas."
+      },
+      {
+        "title": "Defina o prefixo",
+        "text": "Mantenha todas as páginas. Digite A- em Prefixo e deixe o número inicial em 1."
+      },
+      {
+        "title": "Confira o rótulo",
+        "text": "Clique em Aplicar numeração. Veja A-1 sob a primeira miniatura."
+      },
+      {
+        "title": "Mantenha o original",
+        "text": "Seta ao lado de Salvar → Salvar Como. No celular, abra Mais ferramentas. Use outro nome."
+      }
+    ],
+    "aliases": "numeração das páginas"
+  },
+  "nl": {
+    "title": "Paginanummers zoals A-1 instellen",
+    "description": "Deze labels staan in de navigatie en worden niet op de pagina afgedrukt.",
+    "steps": [
+      {
+        "title": "Nummering zoeken",
+        "text": "Open Pagina’s in de zijbalk. Klap Pagina’s nummeren onder de miniaturen uit."
+      },
+      {
+        "title": "Voorvoegsel instellen",
+        "text": "Behoud alle pagina’s. Vul A- in bij Voorvoegsel en laat het beginnummer op 1 staan."
+      },
+      {
+        "title": "Label controleren",
+        "text": "Klik op Nummering toepassen. Onder de eerste miniatuur staat nu A-1."
+      },
+      {
+        "title": "Origineel behouden",
+        "text": "Pijl naast Opslaan → Opslaan als. Op de telefoon onder Meer gereedschap. Kies een andere naam."
+      }
+    ],
+    "aliases": "paginanummering"
+  }
+}

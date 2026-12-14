@@ -1,0 +1,209 @@
+{
+  "en": {
+    "title": "Make a scanned PDF searchable",
+    "description": "Can’t select a word on the page? OCR adds searchable text behind the original image.",
+    "steps": [
+      {
+        "title": "Open OCR and pick the pages",
+        "text": "Open the scan. Choose OCR (Aa) on the toolbar or under More tools (…). Here we use All pages."
+      },
+      {
+        "title": "Choose the printed language",
+        "text": "Select German for this book. Deselect English if it’s not on the page."
+      },
+      {
+        "title": "Start OCR, wait, then save",
+        "text": "Choose Download and start OCR, or Start OCR if the language is installed. Once it finishes, choose Save. Use Save As to keep the original."
+      },
+      {
+        "title": "Find “Edessa” with Ctrl+F or ⌘F",
+        "text": "On a phone, tap the magnifying glass. Search for a printed word and select a result to see it highlighted."
+      }
+    ],
+    "aliases": "ocr recognize text copy words from a scan image to text"
+  },
+  "ru": {
+    "title": "Как искать слова в скане PDF",
+    "description": "Если слово на странице не выделяется, запустите OCR. Под изображением появится текст для поиска.",
+    "steps": [
+      {
+        "title": "Откройте OCR и выберите страницы",
+        "text": "Откройте скан и нажмите OCR (Aa) на панели инструментов или в меню «Ещё» (…). В примере выбраны «Все страницы»."
+      },
+      {
+        "title": "Укажите язык книги",
+        "text": "Для этой книги выберите немецкий. Если на страницах нет английского текста, снимите выбор с английского."
+      },
+      {
+        "title": "Запустите OCR, дождитесь конца и сохраните",
+        "text": "Нажмите «Скачать и запустить OCR» или «Запустить OCR», если язык уже установлен. После распознавания нажмите «Сохранить». Чтобы оставить оригинал, выберите «Сохранить как»."
+      },
+      {
+        "title": "Найдите Edessa через Ctrl+F или ⌘F",
+        "text": "На телефоне нажмите на лупу. Введите слово со страницы и выберите результат. Слово подсветится в тексте."
+      }
+    ],
+    "aliases": "как распознать текст со скана с картинки копировать слова поиск по скану сделать поиск в pdf"
+  },
+  "fr": {
+    "title": "Rechercher un mot dans un PDF numérisé",
+    "description": "Impossible de sélectionner un mot ? L’OCR ajoute du texte consultable sous l’image de la page.",
+    "steps": [
+      {
+        "title": "Ouvrez OCR et choisissez les pages",
+        "text": "Ouvrez le PDF. Sélectionnez OCR (Aa) dans la barre d’outils ou dans Plus d’outils (…). Ici, choisissez Toutes les pages."
+      },
+      {
+        "title": "Indiquez la langue du texte",
+        "text": "Pour ce livre, choisissez l’allemand. Désélectionnez l’anglais s’il n’apparaît pas sur la page."
+      },
+      {
+        "title": "Lancez l’OCR, attendez et enregistrez",
+        "text": "Choisissez Télécharger et démarrer l’OCR ou Lancer l’OCR si la langue est installée. À la fin, cliquez sur Enregistrer ou sur Enregistrer sous pour garder l’original."
+      },
+      {
+        "title": "Cherchez « Edessa » avec Ctrl+F ou ⌘F",
+        "text": "Sur téléphone, touchez la loupe. Saisissez un mot de la page et sélectionnez un résultat pour le surligner."
+      }
+    ],
+    "aliases": "ocr reconnaître le texte image en texte"
+  },
+  "de": {
+    "title": "Ein gescanntes PDF durchsuchbar machen",
+    "description": "Sie können kein Wort markieren? OCR legt durchsuchbaren Text hinter das Seitenbild.",
+    "steps": [
+      {
+        "title": "OCR öffnen und Seiten wählen",
+        "text": "Öffnen Sie den Scan. Wählen Sie OCR (Aa) in der Symbolleiste oder unter Weitere Werkzeuge (…). Im Beispiel wählen wir Alle Seiten."
+      },
+      {
+        "title": "Sprache des Buchs wählen",
+        "text": "Wählen Sie hier Deutsch. Entfernen Sie Englisch aus der Auswahl, wenn es auf der Seite nicht vorkommt."
+      },
+      {
+        "title": "OCR starten, abwarten und speichern",
+        "text": "Wählen Sie Herunterladen und OCR starten oder bei installierter Sprache OCR starten. Klicken Sie danach auf Speichern. Mit Speichern unter behalten Sie das Original."
+      },
+      {
+        "title": "Mit Strg+F oder ⌘F nach „Edessa“ suchen",
+        "text": "Tippen Sie am Handy auf die Lupe. Geben Sie ein Wort von der Seite ein und wählen Sie einen Treffer, um ihn hervorzuheben."
+      }
+    ],
+    "aliases": "ocr texterkennung text im scan erkennen kopieren"
+  },
+  "es": {
+    "title": "Buscar palabras en un PDF escaneado",
+    "description": "¿No puedes seleccionar una palabra? El OCR añade texto detrás de la imagen para que puedas buscarlo.",
+    "steps": [
+      {
+        "title": "Abre OCR y elige las páginas",
+        "text": "Abre el PDF y elige OCR (Aa) en la barra o en Más herramientas (…). En el ejemplo usamos Todas las páginas."
+      },
+      {
+        "title": "Elige el idioma del texto",
+        "text": "Para este libro, elige alemán. Quita el inglés de la selección si no aparece en las páginas."
+      },
+      {
+        "title": "Inicia el OCR, espera y guarda",
+        "text": "Pulsa Descargar e iniciar OCR o Iniciar OCR si ya tienes el idioma. Al terminar, pulsa Guardar. Usa Guardar como para conservar el original."
+      },
+      {
+        "title": "Busca «Edessa» con Ctrl+F o ⌘F",
+        "text": "En el móvil, toca la lupa. Escribe una palabra de la página y elige un resultado para verla resaltada."
+      }
+    ],
+    "aliases": "ocr reconocer texto imagen a texto"
+  },
+  "it": {
+    "title": "Cercare parole in un PDF scansionato",
+    "description": "Non riesci a selezionare una parola? L’OCR aggiunge testo ricercabile dietro l’immagine della pagina.",
+    "steps": [
+      {
+        "title": "Apri OCR e scegli le pagine",
+        "text": "Apri la scansione. Scegli OCR (Aa) sulla barra o in Altri strumenti (…). Qui usiamo Tutte le pagine."
+      },
+      {
+        "title": "Scegli la lingua del testo",
+        "text": "Per questo libro seleziona il tedesco. Deseleziona l’inglese se non compare nella pagina."
+      },
+      {
+        "title": "Avvia l’OCR, attendi e salva",
+        "text": "Premi Scarica e avvia OCR o Avvia OCR se la lingua è installata. Al termine premi Salva. Per conservare l’originale usa Salva con nome."
+      },
+      {
+        "title": "Cerca «Edessa» con Ctrl+F o ⌘F",
+        "text": "Sul telefono tocca la lente. Digita una parola della pagina e scegli un risultato per evidenziarla."
+      }
+    ],
+    "aliases": "ocr riconoscere testo immagine in testo"
+  },
+  "pt": {
+    "title": "Pesquisar palavras num PDF digitalizado",
+    "description": "Não consegue selecionar uma palavra? O OCR acrescenta texto pesquisável por trás da imagem da página.",
+    "steps": [
+      {
+        "title": "Abra o OCR e escolha as páginas",
+        "text": "Abra o PDF. Escolha OCR (Aa) na barra ou em Mais ferramentas (…). Neste exemplo, use Todas as páginas."
+      },
+      {
+        "title": "Escolha o idioma do texto",
+        "text": "Para este livro, selecione alemão. Desmarque o inglês se não aparecer nas páginas."
+      },
+      {
+        "title": "Inicie o OCR, aguarde e guarde",
+        "text": "Escolha Transferir e iniciar OCR ou Iniciar OCR se já tiver o idioma. No fim, selecione Guardar. Use Guardar Como para conservar o original."
+      },
+      {
+        "title": "Procure «Edessa» com Ctrl+F ou ⌘F",
+        "text": "No telemóvel, toque na lupa. Escreva uma palavra da página e escolha um resultado para a realçar."
+      }
+    ],
+    "aliases": "ocr reconhecer texto imagem para texto"
+  },
+  "pt-BR": {
+    "title": "Pesquisar palavras em um PDF digitalizado",
+    "description": "Não consegue selecionar uma palavra? O OCR adiciona texto pesquisável atrás da imagem da página.",
+    "steps": [
+      {
+        "title": "Abra o OCR e escolha as páginas",
+        "text": "Abra o PDF. Escolha OCR (Aa) na barra ou em Mais ferramentas (…). Aqui usamos Todas as páginas."
+      },
+      {
+        "title": "Escolha o idioma do texto",
+        "text": "Para este livro, selecione alemão. Desmarque o inglês se ele não aparecer nas páginas."
+      },
+      {
+        "title": "Inicie o OCR, aguarde e salve",
+        "text": "Escolha Baixar e iniciar OCR ou Iniciar OCR se o idioma já estiver instalado. Ao terminar, toque em Salvar. Use Salvar Como para manter o original."
+      },
+      {
+        "title": "Busque “Edessa” com Ctrl+F ou ⌘F",
+        "text": "No celular, toque na lupa. Digite uma palavra da página e escolha um resultado para destacá-la."
+      }
+    ],
+    "aliases": "ocr reconhecer texto imagem para texto"
+  },
+  "nl": {
+    "title": "Een gescande pdf doorzoekbaar maken",
+    "description": "Lukt het niet om een woord te selecteren? OCR zet doorzoekbare tekst achter de afbeelding van de pagina.",
+    "steps": [
+      {
+        "title": "Open OCR en kies de pagina’s",
+        "text": "Open de scan. Kies OCR (Aa) op de werkbalk of onder Meer gereedschap (…). Hier kiezen we Alle pagina’s."
+      },
+      {
+        "title": "Kies de taal van de tekst",
+        "text": "Selecteer Duits voor dit boek. Deselecteer Engels als het niet op de pagina voorkomt."
+      },
+      {
+        "title": "Start OCR, wacht en sla op",
+        "text": "Kies Downloaden en OCR starten of OCR starten als de taal al is geïnstalleerd. Kies daarna Opslaan. Met Opslaan als behoud je het origineel."
+      },
+      {
+        "title": "Zoek ‘Edessa’ met Ctrl+F of ⌘F",
+        "text": "Tik op je telefoon op het vergrootglas. Typ een woord van de pagina en kies een resultaat om het woord te markeren."
+      }
+    ],
+    "aliases": "ocr tekst herkennen afbeelding naar tekst"
+  }
+}

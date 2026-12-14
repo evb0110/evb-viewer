@@ -4,6 +4,7 @@ import { DEFAULT_LOCALE, LOCALE_CODES } from '../packages/i18n-core/localeCodes'
 import { LOCALE_DEFINITIONS } from '../packages/i18n-core/localeDefinitions';
 import { USAGE_ANALYTICS_DEFAULT_ENDPOINT, USAGE_ANALYTICS_WEBSITE_IDS } from '../packages/usage-analytics/defaults';
 import { parseUsageAnalyticsOrigin } from '../packages/usage-analytics/usageAnalytics';
+import { tutorialRoutes } from './shared/tutorials';
 
 const isolatedNuxtBuildDir = process.env.EVB_NUXT_BUILD_DIR?.trim();
 const enableNuxtCompatibilityV5 = process.env.EVB_NUXT_COMPATIBILITY_VERSION === '5';
@@ -130,7 +131,7 @@ export default defineNuxtConfig({
                 const prefix = code === DEFAULT_LOCALE ? '' : `/${code}`;
                 return [
                     [prefix || '/', { headers: landingHomePageHeaders }],
-                    ...['/features', '/docs', '/privacy', '/tutorials', '/tutorials/extract-pages'].map((route) => [
+                    ...['/features', '/docs', '/privacy', '/tutorials', ...tutorialRoutes].map((route) => [
                         `${prefix}${route}`,
                         { prerender: true, headers: withLandingSecurityHeaders() },
                     ]),

@@ -1,0 +1,209 @@
+{
+  "en": {
+    "title": "Insert pages from another PDF",
+    "description": "On a computer, fill a gap in an existing file. Here, the missing sheet is a one-page PDF.",
+    "steps": [
+      {
+        "title": "Show the pages",
+        "text": "Open the sidebar and choose Pages to see the thumbnails."
+      },
+      {
+        "title": "Pick the position",
+        "text": "Right-click the thumbnail that should come next. Choose Insert Pages Before."
+      },
+      {
+        "title": "Add the missing page",
+        "text": "Choose the other PDF. All its pages go in here. Check that 2 now sits between 1 and 3."
+      },
+      {
+        "title": "Keep the original",
+        "text": "Use the arrow beside Save → Save As. On a phone, look under More tools. Use a new name."
+      }
+    ],
+    "aliases": "add a page to an existing pdf"
+  },
+  "ru": {
+    "title": "Как вставить страницы из другого PDF",
+    "description": "Добавьте пропущенный лист на компьютере. В примере он сохранён отдельным одностраничным PDF.",
+    "steps": [
+      {
+        "title": "Откройте миниатюры",
+        "text": "Откройте боковую панель и выберите «Страницы»."
+      },
+      {
+        "title": "Укажите место",
+        "text": "Правой кнопкой нажмите миниатюру следующей страницы → «Вставить страницы перед»."
+      },
+      {
+        "title": "Добавьте лист",
+        "text": "Выберите другой PDF. Вставятся все его страницы. Лист 2 должен оказаться между 1 и 3."
+      },
+      {
+        "title": "Сохраните копию",
+        "text": "Стрелка у кнопки сохранения → Сохранить как. На телефоне откройте «Ещё». Задайте новое имя."
+      }
+    ],
+    "aliases": "как добавить страницу вставить лист в готовый pdf"
+  },
+  "fr": {
+    "title": "Insérer des pages d’un autre PDF",
+    "description": "Sur ordinateur, ajoutez la feuille manquante. Ici, elle se trouve dans un PDF d’une page.",
+    "steps": [
+      {
+        "title": "Afficher les pages",
+        "text": "Ouvrez le panneau latéral et choisissez Pages pour voir les vignettes."
+      },
+      {
+        "title": "Choisir l’emplacement",
+        "text": "Clic droit sur la vignette qui doit suivre → Insérer des pages avant."
+      },
+      {
+        "title": "Ajouter la feuille",
+        "text": "Sélectionnez le PDF à insérer en entier. Vérifiez que la feuille 2 est entre 1 et 3."
+      },
+      {
+        "title": "Garder l’original",
+        "text": "Flèche près d’Enregistrer → Enregistrer sous. Sur mobile, ouvrez Plus d’outils. Changez le nom."
+      }
+    ],
+    "aliases": "ajouter insérer une page"
+  },
+  "de": {
+    "title": "Seiten aus einer anderen PDF einfügen",
+    "description": "Ergänze eine fehlende Seite am Computer. Im Beispiel liegt sie als einzelne PDF vor.",
+    "steps": [
+      {
+        "title": "Seiten einblenden",
+        "text": "Öffne die Seitenleiste und wähle Seiten, um die Vorschaubilder zu sehen."
+      },
+      {
+        "title": "Position wählen",
+        "text": "Rechtsklick auf die nachfolgende Seite → Seiten davor einfügen."
+      },
+      {
+        "title": "Seite einfügen",
+        "text": "Wähle die andere PDF. Alle Seiten werden eingefügt. Prüfe, ob 2 zwischen 1 und 3 steht."
+      },
+      {
+        "title": "Original behalten",
+        "text": "Pfeil neben Speichern → Speichern unter. Am Handy unter Weitere Werkzeuge. Neuen Namen wählen."
+      }
+    ],
+    "aliases": "seite hinzufügen einfügen"
+  },
+  "es": {
+    "title": "Insertar páginas de otro PDF",
+    "description": "Añade la hoja que falta desde el ordenador. En el ejemplo está en un PDF de una sola página.",
+    "steps": [
+      {
+        "title": "Muestra las páginas",
+        "text": "Abre el panel lateral y elige Páginas para ver las miniaturas."
+      },
+      {
+        "title": "Elige la posición",
+        "text": "Haz clic derecho en la miniatura que irá después → Insertar páginas antes."
+      },
+      {
+        "title": "Añade la hoja",
+        "text": "Elige el otro PDF. Se insertan todas sus páginas. Comprueba que la 2 esté entre la 1 y la 3."
+      },
+      {
+        "title": "Conserva el original",
+        "text": "Flecha junto a Guardar → Guardar como. En el móvil, abre Más herramientas. Usa otro nombre."
+      }
+    ],
+    "aliases": "añadir insertar una página"
+  },
+  "it": {
+    "title": "Inserire pagine da un altro PDF",
+    "description": "Aggiungi il foglio mancante dal computer. Qui si trova in un PDF di una sola pagina.",
+    "steps": [
+      {
+        "title": "Mostra le pagine",
+        "text": "Apri la barra laterale e scegli Pagine per vedere le miniature."
+      },
+      {
+        "title": "Scegli la posizione",
+        "text": "Clic destro sulla miniatura che verrà dopo → Inserisci pagine prima."
+      },
+      {
+        "title": "Aggiungi il foglio",
+        "text": "Scegli l’altro PDF. Si inseriscono tutte le pagine. Verifica che la 2 sia tra la 1 e la 3."
+      },
+      {
+        "title": "Conserva l’originale",
+        "text": "Freccia accanto a Salva → Salva con nome. Sul telefono, cerca in Altri strumenti. Cambia nome."
+      }
+    ],
+    "aliases": "aggiungere inserire una pagina"
+  },
+  "pt": {
+    "title": "Inserir páginas de outro PDF",
+    "description": "No computador, adicione a folha em falta. Aqui está num PDF de uma página.",
+    "steps": [
+      {
+        "title": "Ver as páginas",
+        "text": "Abra o painel lateral e escolha Páginas para ver as miniaturas."
+      },
+      {
+        "title": "Escolher a posição",
+        "text": "Clique com o botão direito na miniatura seguinte → Inserir Páginas Antes."
+      },
+      {
+        "title": "Adicionar a folha",
+        "text": "Escolha o outro PDF. Todas as páginas são inseridas. Verifique se a 2 está entre a 1 e a 3."
+      },
+      {
+        "title": "Manter o original",
+        "text": "Seta junto a Guardar → Guardar Como. No telemóvel, veja Mais ferramentas. Use outro nome."
+      }
+    ],
+    "aliases": "adicionar inserir uma página"
+  },
+  "pt-BR": {
+    "title": "Inserir páginas de outro PDF",
+    "description": "No computador, adicione a folha que falta. Aqui ela está em um PDF de uma página.",
+    "steps": [
+      {
+        "title": "Veja as páginas",
+        "text": "Abra o painel lateral e escolha Páginas para ver as miniaturas."
+      },
+      {
+        "title": "Escolha a posição",
+        "text": "Clique com o botão direito na miniatura seguinte → Inserir Páginas Antes."
+      },
+      {
+        "title": "Adicione a folha",
+        "text": "Escolha o outro PDF. Todas as páginas são inseridas. Confira se a 2 está entre a 1 e a 3."
+      },
+      {
+        "title": "Mantenha o original",
+        "text": "Seta ao lado de Salvar → Salvar Como. No celular, abra Mais ferramentas. Use outro nome."
+      }
+    ],
+    "aliases": "adicionar inserir uma página"
+  },
+  "nl": {
+    "title": "Pagina’s uit een andere pdf invoegen",
+    "description": "Voeg op de computer het ontbrekende blad toe. In dit voorbeeld staat het in een pdf van één pagina.",
+    "steps": [
+      {
+        "title": "Pagina’s tonen",
+        "text": "Open de zijbalk en kies Pagina’s om de miniaturen te zien."
+      },
+      {
+        "title": "Positie kiezen",
+        "text": "Klik met rechts op de miniatuur die erna moet komen → Pagina’s ervoor invoegen."
+      },
+      {
+        "title": "Blad toevoegen",
+        "text": "Kies de andere pdf. Alle pagina’s komen erin. Kijk of 2 nu tussen 1 en 3 staat."
+      },
+      {
+        "title": "Origineel behouden",
+        "text": "Pijl naast Opslaan → Opslaan als. Op de telefoon onder Meer gereedschap. Kies een andere naam."
+      }
+    ],
+    "aliases": "pagina toevoegen invoegen"
+  }
+}
