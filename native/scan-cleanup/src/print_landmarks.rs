@@ -125,28 +125,68 @@ pub(crate) fn measure_print_landmarks(input: LeafLandmarkInput<'_>) -> PrintLand
         .filter(|line| line.center_y() >= body_top && line.center_y() <= body_bottom)
         .collect();
     let body_rows = (body.len() as u32).min(MAX_REPORTED_ROWS);
-    let tolerance = (EDGE_TOLERANCE_MM * dpi / 25.4).max(EDGE_TOLERANCE_X_HEIGHTS * x_height);
-    let edge = |values: Vec<(f64, f64)>| stable_edge(values, tolerance, body.len());
-    let left = edge(
-        body.iter()
-            .map(|line| (line.left as f64, line.center_y()))
-            .collect(),
-    );
-    let right = edge(
-        body.iter()
-            .map(|line| ((line.right + 1) as f64, line.center_y()))
-            .collect(),
-    );
-    let estimated_frame = (body.len() >= MIN_FRAME_ROWS).then(|| {
+    let frame_px = (body.len() >= MIN_FRAME_ROWS).then(|| {
         let mut by_width = body.clone();
         by_width.sort_by_key(|line| std::cmp::Reverse(line.right - line.left));
         let longest = &by_width[..by_width.len().div_ceil(4)];
         let lefts = median(longest.iter().map(|line| line.left as f64).collect());
         let rights = median(longest.iter().map(|line| (line.right + 1) as f64).collect());
-        EstimatedFrame {
-            left_x_normalized: to_sheet(lefts, 0.0).x_normalized,
-            right_x_normalized: to_sheet(rights, 0.0).x_normalized,
-        }
+        (lefts, rights)
+    });
+    let tolerance = (EDGE_TOLERANCE_MM * dpi / 25.4).max(EDGE_TOLERANCE_X_HEIGHTS * x_height);
+    let edge = |values: Vec<(f64, f64)>| stable_edge(values, tolerance, body.len());
+    // Drop a majority edge that disagrees with `frame_px` only when the lines
+    // anchored at that frame edge also share a stable opposite edge. Full-measure
+    // prose/bibliography lead lines meet this, whereas ragged verse lines
+    // carrying marginal line numbers have scattered right ends and keep their
+    // valid `body_left`.
+    let frame_edge_has_stable_opposite = |is_left: bool, frame_edge: f64| -> bool {
+        let opposite: Vec<(f64, f64)> = body
+            .iter()
+            .filter(|line| {
+                let edge_x = if is_left {
+                    line.left as f64
+                } else {
+                    (line.right + 1) as f64
+                };
+                (edge_x - frame_edge).abs() <= tolerance
+            })
+            .map(|line| {
+                let opposite_x = if is_left {
+                    (line.right + 1) as f64
+                } else {
+                    line.left as f64
+                };
+                (opposite_x, line.center_y())
+            })
+            .collect();
+        let opposite_count = opposite.len();
+        stable_edge(opposite, tolerance, opposite_count).is_some()
+    };
+    let left = edge(
+        body.iter()
+            .map(|line| (line.left as f64, line.center_y()))
+            .collect(),
+    )
+    .filter(|&(x, _, _)| {
+        frame_px.is_some_and(|(frame_left, _)| {
+            (x - frame_left).abs() <= tolerance || !frame_edge_has_stable_opposite(true, frame_left)
+        })
+    });
+    let right = edge(
+        body.iter()
+            .map(|line| ((line.right + 1) as f64, line.center_y()))
+            .collect(),
+    )
+    .filter(|&(x, _, _)| {
+        frame_px.is_some_and(|(_, frame_right)| {
+            (x - frame_right).abs() <= tolerance
+                || !frame_edge_has_stable_opposite(false, frame_right)
+        })
+    });
+    let estimated_frame = frame_px.map(|(lefts, rights)| EstimatedFrame {
+        left_x_normalized: to_sheet(lefts, 0.0).x_normalized,
+        right_x_normalized: to_sheet(rights, 0.0).x_normalized,
     });
     let head_center = running_head(&lines, &body, height, x_height)
         .map(|line| to_sheet((line.left + line.right + 1) as f64 * 0.5, line.center_y()));
@@ -376,5 +416,124 @@ mod tests {
         leaf_input.acquisition = Some(&owned);
         let landmarks = measure_print_landmarks(leaf_input);
         assert!((landmarks.body_left.unwrap().x_normalized * 1200.0 - 700.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn indented_footnote_majority_drops_shifted_body_left_and_keeps_body_right() {
+        let mut working = GrayImage::new(600, 800, 255);
+        let mut paint = |x0: usize, y0: usize, w: usize, h: usize| {
+            for y in y0..y0 + h {
+                for x in x0..x0 + w {
+                    working.set(x, y, 0);
+                }
+            }
+        };
+        // 8 full-measure body lines starting at x = 100, ending at x = 496.
+        for row in 0..8 {
+            let y = 100 + row * 28;
+            for glyph in 0..40 {
+                paint(100 + glyph * 10, y, 6, 12);
+            }
+        }
+        // 12 footnote lines indented by 45 px (x = 145), still right-aligned at x = 496.
+        for row in 0..12 {
+            let y = 340 + row * 28;
+            for glyph in 0..35 {
+                paint(145 + glyph * 10, y, 6, 12);
+            }
+            paint(490, y, 6, 12);
+        }
+
+        let landmarks = measure_print_landmarks(input(&working));
+        assert!(
+            landmarks.body_left.is_none(),
+            "indented footnote column must not be reported as body_left: {:?}",
+            landmarks.body_left
+        );
+        let right = landmarks.body_right.expect("body_right must stay reported");
+        assert!((right.x_normalized * 1200.0 - 1096.0).abs() <= 1.0);
+        let frame = landmarks.estimated_frame.expect("estimated frame");
+        assert!(
+            (frame.left_x_normalized * 1200.0 - 700.0).abs() <= 1.0,
+            "estimated_frame.left should stay on the outer body column: {frame:?}"
+        );
+    }
+
+    #[test]
+    fn hanging_indent_bibliography_drops_shifted_body_left() {
+        let mut working = GrayImage::new(600, 800, 255);
+        let mut paint = |x0: usize, y0: usize, w: usize, h: usize| {
+            for y in y0..y0 + h {
+                for x in x0..x0 + w {
+                    working.set(x, y, 0);
+                }
+            }
+        };
+        // 6 bibliography entry lead lines at x = 80 (full width to x = 476),
+        // each followed by 2 continuation lines hanging-indented at x = 220 (ragged right).
+        for entry in 0..6 {
+            let base_y = 100 + entry * 96;
+            for glyph in 0..40 {
+                paint(80 + glyph * 10, base_y, 6, 12);
+            }
+            for cont in 0..2 {
+                let y = base_y + (cont + 1) * 28;
+                let count = 18 + (entry + cont) % 6;
+                for glyph in 0..count {
+                    paint(220 + glyph * 10, y, 6, 12);
+                }
+            }
+        }
+
+        let landmarks = measure_print_landmarks(input(&working));
+        assert!(
+            landmarks.body_left.is_none(),
+            "hanging-indent column must not be reported as body_left: {:?}",
+            landmarks.body_left
+        );
+        let frame = landmarks.estimated_frame.expect("estimated frame");
+        assert!(
+            (frame.left_x_normalized * 1200.0 - 680.0).abs() <= 1.0,
+            "estimated_frame.left should stay on the entry lead column: {frame:?}"
+        );
+    }
+
+    #[test]
+    fn ragged_verse_with_marginal_line_numbers_keeps_body_left() {
+        let mut working = GrayImage::new(600, 1200, 255);
+        let mut paint = |x0: usize, y0: usize, w: usize, h: usize| {
+            for y in y0..y0 + h {
+                for x in x0..x0 + w {
+                    working.set(x, y, 0);
+                }
+            }
+        };
+        // 40 ragged verse lines starting at x = 120 with scattered right ends
+        // and marginal line numbers at x = 70 every 3rd line.
+        let lengths = [
+            18, 25, 21, 31, 16, 27, 23, 19, 34, 22, 28, 17, 30, 24, 20, 33, 15, 29, 26, 18, 32, 21,
+            27, 19, 35, 23, 25, 16, 31, 20, 28, 22, 34, 17, 26, 24, 30, 19, 29, 21,
+        ];
+        for (row, &glyphs) in lengths.iter().enumerate() {
+            let y = 120 + row * 24;
+            if row % 3 == 0 {
+                paint(70, y, 6, 12);
+                paint(78, y, 6, 12);
+            }
+            for glyph in 0..glyphs {
+                paint(120 + glyph * 10, y, 6, 12);
+            }
+        }
+
+        let mut leaf_input = input(&working);
+        leaf_input.analysis_sheet = (1200, 1200);
+        let landmarks = measure_print_landmarks(leaf_input);
+        let left = landmarks
+            .body_left
+            .expect("ragged verse with marginal line numbers must keep body_left");
+        assert!(
+            (left.x_normalized * 1200.0 - 720.0).abs() <= 1.0,
+            "body_left should remain on the verse margin (720): {left:?}"
+        );
     }
 }
