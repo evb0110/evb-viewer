@@ -13,7 +13,19 @@ if (!device) {
 }
 try {
     const webview = await device.webView({ pkg: packageName }, { timeout: 90_000 });
-    const page = await webview.page();
+    // webView() bounds discovery only. Playwright's page() can keep polling
+    // the old DevTools socket after the renderer has gone away.
+    const target = `${serial} ${webview.pkg()} (pid ${webview.pid()})`;
+    console.log(`Connecting to Android WebView: ${target}`);
+    const failure = Promise.withResolvers();
+    const closed = () => failure.reject(new Error(`Android WebView closed during attachment: ${target}`));
+    const timer = setTimeout(() => failure.reject(new Error(`Android WebView attachment timed out after 60s: ${target}`)), 60_000);
+    webview.once('close', closed);
+    const page = await Promise.race([webview.page(), failure.promise]).finally(() => {
+        clearTimeout(timer);
+        webview.off('close', closed);
+    });
+    console.log('Android WebView connected; waiting for the browser shell.');
     await page.waitForSelector('html[data-shell-runtime="browser"] .app-shell-root', { timeout: 60_000 });
     const state = await page.evaluate(async () => {
         const directory = await navigator.storage.getDirectory();
