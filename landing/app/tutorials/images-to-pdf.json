@@ -1,0 +1,236 @@
+{
+  "en": {
+    "title": "Turn a multi-page TIFF and a PNG into one PDF",
+    "description": "A two-page scan and a photo make three PDF pages. Both TIFF pages stay together.",
+    "steps": [
+      {
+        "title": "Start",
+        "text": "On the start screen, click Combine Files."
+      },
+      {
+        "title": "Add images",
+        "text": "Click Choose Files. Pick the TIFF and PNG."
+      },
+      {
+        "title": "Set the order",
+        "text": "Put the TIFF first. Click Combine 2 files at the bottom."
+      },
+      {
+        "title": "Save the PDF",
+        "text": "Use the arrow beside Save, then Save As."
+      },
+      {
+        "title": "Check the count",
+        "text": "Reopen the PDF. The PNG is on page 3."
+      }
+    ]
+  },
+  "ru": {
+    "title": "Как собрать многостраничный TIFF и PNG в один PDF",
+    "description": "Из двухстраничного скана и фотографии получатся три страницы PDF. Обе страницы TIFF идут подряд.",
+    "steps": [
+      {
+        "title": "Начало",
+        "text": "На стартовом экране нажмите «Объединить файлы»."
+      },
+      {
+        "title": "Добавьте изображения",
+        "text": "Нажмите «Выбрать файлы». Укажите TIFF и PNG."
+      },
+      {
+        "title": "Порядок файлов",
+        "text": "Поставьте TIFF первым. Внизу нажмите «Объединить 2 файла»."
+      },
+      {
+        "title": "Сохраните PDF",
+        "text": "Нажмите стрелку рядом с «Сохранить» и выберите «Сохранить как»."
+      },
+      {
+        "title": "Проверьте результат",
+        "text": "Откройте PDF снова. PNG на третьей странице."
+      }
+    ]
+  },
+  "fr": {
+    "title": "Créer un PDF à partir d’un TIFF multipage et d’un PNG",
+    "description": "Un document numérisé de deux pages et une photo donnent trois pages de PDF. Les pages du TIFF se suivent.",
+    "steps": [
+      {
+        "title": "Démarrer",
+        "text": "À l’accueil, cliquez sur Combiner des fichiers."
+      },
+      {
+        "title": "Ajouter les images",
+        "text": "Cliquez sur Choisir des fichiers. Sélectionnez le TIFF et le PNG."
+      },
+      {
+        "title": "Définir l’ordre",
+        "text": "Placez le TIFF en premier. En bas, combinez les deux fichiers."
+      },
+      {
+        "title": "Enregistrer le PDF",
+        "text": "Flèche à côté d’Enregistrer, puis Enregistrer sous."
+      },
+      {
+        "title": "Vérifier",
+        "text": "Rouvrez le PDF. Le PNG est en page 3."
+      }
+    ]
+  },
+  "de": {
+    "title": "Mehrseitiges TIFF und PNG in einer PDF speichern",
+    "description": "Ein zweiseitiger Scan und ein Foto ergeben drei PDF-Seiten. Beide TIFF-Seiten bleiben zusammen.",
+    "steps": [
+      {
+        "title": "Start",
+        "text": "Auf der Startseite Dateien zusammenführen wählen."
+      },
+      {
+        "title": "Bilder hinzufügen",
+        "text": "Dateien auswählen anklicken und TIFF und PNG öffnen."
+      },
+      {
+        "title": "Reihenfolge festlegen",
+        "text": "TIFF an die erste Stelle setzen. Unten beide Dateien zusammenführen."
+      },
+      {
+        "title": "PDF speichern",
+        "text": "Pfeil neben Speichern wählen, dann Speichern unter."
+      },
+      {
+        "title": "Seiten prüfen",
+        "text": "PDF erneut öffnen. Das PNG ist auf Seite 3."
+      }
+    ]
+  },
+  "nl": {
+    "title": "Een TIFF met meerdere pagina’s en een PNG samen in één PDF",
+    "description": "Een scan van twee pagina’s en één foto leveren drie PDF-pagina’s op. De TIFF-pagina’s blijven bij elkaar.",
+    "steps": [
+      {
+        "title": "Beginnen",
+        "text": "Klik op het startscherm op Bestanden samenvoegen."
+      },
+      {
+        "title": "Afbeeldingen toevoegen",
+        "text": "Klik op Bestanden kiezen. Kies de TIFF en de PNG."
+      },
+      {
+        "title": "Volgorde instellen",
+        "text": "Zet de TIFF bovenaan. Voeg onderaan beide bestanden samen."
+      },
+      {
+        "title": "PDF opslaan",
+        "text": "Klik op de pijl naast Opslaan en kies Opslaan als."
+      },
+      {
+        "title": "Controleren",
+        "text": "Open de PDF opnieuw. De PNG staat op pagina 3."
+      }
+    ]
+  },
+  "es": {
+    "title": "Crear un PDF con un TIFF de varias páginas y un PNG",
+    "description": "Un escaneo de dos páginas y una foto dan tres páginas de PDF. Las dos páginas del TIFF quedan juntas.",
+    "steps": [
+      {
+        "title": "Inicio",
+        "text": "En la pantalla inicial, pulsa Combinar archivos."
+      },
+      {
+        "title": "Añade las imágenes",
+        "text": "Pulsa Elegir archivos. Selecciona el TIFF y el PNG."
+      },
+      {
+        "title": "Ordena los archivos",
+        "text": "Coloca el TIFF primero. Abajo, combina los dos archivos."
+      },
+      {
+        "title": "Guarda el PDF",
+        "text": "Pulsa la flecha junto a Guardar y elige Guardar como."
+      },
+      {
+        "title": "Comprueba las páginas",
+        "text": "Abre el PDF de nuevo. El PNG está en la página 3."
+      }
+    ]
+  },
+  "it": {
+    "title": "Creare un PDF da un TIFF multipagina e un PNG",
+    "description": "Una scansione di due pagine e una foto formano un PDF di tre pagine. Le due pagine TIFF restano insieme.",
+    "steps": [
+      {
+        "title": "Inizio",
+        "text": "Nella schermata iniziale fai clic su Unisci file."
+      },
+      {
+        "title": "Aggiungi le immagini",
+        "text": "Fai clic su Scegli file. Seleziona il TIFF e il PNG."
+      },
+      {
+        "title": "Ordina i file",
+        "text": "Metti il TIFF al primo posto. In basso, unisci i due file."
+      },
+      {
+        "title": "Salva il PDF",
+        "text": "Usa la freccia accanto a Salva e scegli Salva con nome."
+      },
+      {
+        "title": "Controlla le pagine",
+        "text": "Riapri il PDF. Il PNG è a pagina 3."
+      }
+    ]
+  },
+  "pt": {
+    "title": "Criar um PDF com um TIFF de várias páginas e um PNG",
+    "description": "Uma digitalização de duas páginas e uma fotografia dão três páginas de PDF. As páginas do TIFF ficam juntas.",
+    "steps": [
+      {
+        "title": "Iniciar",
+        "text": "No ecrã inicial, clique em Combinar ficheiros."
+      },
+      {
+        "title": "Adicionar imagens",
+        "text": "Clique em Escolher ficheiros. Selecione o TIFF e o PNG."
+      },
+      {
+        "title": "Ordenar ficheiros",
+        "text": "Ponha o TIFF em primeiro lugar. Em baixo, combine os dois ficheiros."
+      },
+      {
+        "title": "Guardar o PDF",
+        "text": "Clique na seta junto a Guardar e escolha Guardar como."
+      },
+      {
+        "title": "Verificar",
+        "text": "Reabra o PDF. O PNG está na página 3."
+      }
+    ]
+  },
+  "pt-BR": {
+    "title": "Criar um PDF com um TIFF de várias páginas e um PNG",
+    "description": "Uma digitalização de duas páginas e uma foto formam três páginas de PDF. As páginas do TIFF ficam juntas.",
+    "steps": [
+      {
+        "title": "Início",
+        "text": "Na tela inicial, clique em Combinar arquivos."
+      },
+      {
+        "title": "Adicione as imagens",
+        "text": "Clique em Escolher Arquivos. Selecione o TIFF e o PNG."
+      },
+      {
+        "title": "Ordene os arquivos",
+        "text": "Coloque o TIFF primeiro. Na parte inferior, combine os dois arquivos."
+      },
+      {
+        "title": "Salve o PDF",
+        "text": "Clique na seta ao lado de Salvar e escolha Salvar como."
+      },
+      {
+        "title": "Confira",
+        "text": "Abra o PDF de novo. O PNG está na página 3."
+      }
+    ]
+  }
+}

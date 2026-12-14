@@ -1,0 +1,236 @@
+{
+  "en": {
+    "title": "Convert a DjVu file to PDF",
+    "description": "DjVu opens read-only. The compact option shown here drops the source text. Run OCR on the PDF if you need to search it.",
+    "steps": [
+      {
+        "title": "Open the scan",
+        "text": "Open your DjVu file in EVB Viewer."
+      },
+      {
+        "title": "Find the banner",
+        "text": "Click Convert to PDF above the first page."
+      },
+      {
+        "title": "Choose a method",
+        "text": "Here we keep the recommended setting and click Convert."
+      },
+      {
+        "title": "Save the copy",
+        "text": "Use the arrow beside Save, then Save As."
+      },
+      {
+        "title": "Check the PDF",
+        "text": "Reopen the PDF and check the last page."
+      }
+    ]
+  },
+  "ru": {
+    "title": "Как преобразовать DjVu в PDF",
+    "description": "DjVu открывается только для чтения. В показанном компактном режиме текстовый слой не сохраняется. Для поиска по PDF выполните OCR.",
+    "steps": [
+      {
+        "title": "Откройте скан",
+        "text": "Откройте файл DjVu в EVB Viewer."
+      },
+      {
+        "title": "Найдите плашку",
+        "text": "Над первой страницей нажмите «Конвертировать в PDF»."
+      },
+      {
+        "title": "Выберите способ",
+        "text": "Оставьте рекомендуемый вариант и нажмите «Конвертировать»."
+      },
+      {
+        "title": "Сохраните копию",
+        "text": "Нажмите стрелку рядом с «Сохранить» и выберите «Сохранить как»."
+      },
+      {
+        "title": "Проверьте PDF",
+        "text": "Откройте PDF снова и проверьте последнюю страницу."
+      }
+    ]
+  },
+  "fr": {
+    "title": "Convertir un fichier DjVu en PDF",
+    "description": "Le DjVu s’ouvre en lecture seule. L’option compacte choisie ici supprime le texte d’origine. Lancez l’OCR sur le PDF pour y faire des recherches.",
+    "steps": [
+      {
+        "title": "Ouvrir le document",
+        "text": "Ouvrez le fichier DjVu dans EVB Viewer."
+      },
+      {
+        "title": "Repérer le bandeau",
+        "text": "Au-dessus de la première page, cliquez sur Convertir en PDF."
+      },
+      {
+        "title": "Choisir une méthode",
+        "text": "Gardez l’option recommandée et cliquez sur Convertir."
+      },
+      {
+        "title": "Enregistrer la copie",
+        "text": "Flèche à côté d’Enregistrer, puis Enregistrer sous."
+      },
+      {
+        "title": "Vérifier le PDF",
+        "text": "Rouvrez le PDF et vérifiez la dernière page."
+      }
+    ]
+  },
+  "de": {
+    "title": "DjVu in PDF umwandeln",
+    "description": "DjVu öffnet sich schreibgeschützt. Die gezeigte Kompaktoption übernimmt keinen Quelltext. Für die Textsuche in der PDF ist OCR nötig.",
+    "steps": [
+      {
+        "title": "Scan öffnen",
+        "text": "DjVu-Datei in EVB Viewer öffnen."
+      },
+      {
+        "title": "Hinweisleiste finden",
+        "text": "Über der ersten Seite In PDF konvertieren wählen."
+      },
+      {
+        "title": "Methode wählen",
+        "text": "Die Empfehlung beibehalten und auf Konvertieren klicken."
+      },
+      {
+        "title": "Kopie speichern",
+        "text": "Pfeil neben Speichern wählen, dann Speichern unter."
+      },
+      {
+        "title": "PDF prüfen",
+        "text": "PDF neu öffnen und die letzte Seite prüfen."
+      }
+    ]
+  },
+  "nl": {
+    "title": "Een DjVu-bestand naar PDF converteren",
+    "description": "DjVu is alleen-lezen. De getoonde compacte optie laat de tekstlaag weg. Voer OCR uit om de PDF doorzoekbaar te maken.",
+    "steps": [
+      {
+        "title": "Scan openen",
+        "text": "Open de DjVu in EVB Viewer."
+      },
+      {
+        "title": "Balk zoeken",
+        "text": "Klik boven de eerste pagina op Converteren naar PDF."
+      },
+      {
+        "title": "Methode kiezen",
+        "text": "Behoud de aanbevolen optie en klik op Converteren."
+      },
+      {
+        "title": "Kopie opslaan",
+        "text": "Klik op de pijl naast Opslaan en kies Opslaan als."
+      },
+      {
+        "title": "PDF controleren",
+        "text": "Open de PDF opnieuw en controleer de laatste pagina."
+      }
+    ]
+  },
+  "es": {
+    "title": "Convertir un archivo DjVu a PDF",
+    "description": "DjVu se abre en modo de solo lectura. La opción compacta del vídeo omite el texto original. Para buscar en el PDF, aplica OCR.",
+    "steps": [
+      {
+        "title": "Abre el escaneo",
+        "text": "Abre tu archivo DjVu en EVB Viewer."
+      },
+      {
+        "title": "Busca la barra",
+        "text": "Sobre la primera página, pulsa Convertir a PDF."
+      },
+      {
+        "title": "Elige un método",
+        "text": "Mantén la opción recomendada y pulsa Convertir."
+      },
+      {
+        "title": "Guarda la copia",
+        "text": "Pulsa la flecha junto a Guardar y elige Guardar como."
+      },
+      {
+        "title": "Comprueba el PDF",
+        "text": "Abre el PDF de nuevo y revisa la última página."
+      }
+    ]
+  },
+  "it": {
+    "title": "Convertire un file DjVu in PDF",
+    "description": "Il DjVu si apre in sola lettura. L’opzione compatta illustrata esclude il testo originale. Per cercare nel PDF esegui l’OCR.",
+    "steps": [
+      {
+        "title": "Apri la scansione",
+        "text": "Apri il file DjVu in EVB Viewer."
+      },
+      {
+        "title": "Trova il banner",
+        "text": "Sopra la prima pagina fai clic su Converti in PDF."
+      },
+      {
+        "title": "Scegli il metodo",
+        "text": "Mantieni l’opzione consigliata e fai clic su Converti."
+      },
+      {
+        "title": "Salva la copia",
+        "text": "Usa la freccia accanto a Salva e scegli Salva con nome."
+      },
+      {
+        "title": "Controlla il PDF",
+        "text": "Riapri il PDF e verifica l’ultima pagina."
+      }
+    ]
+  },
+  "pt": {
+    "title": "Converter um ficheiro DjVu em PDF",
+    "description": "O DjVu abre em modo de leitura. A opção compacta do vídeo omite o texto original. Execute o OCR para pesquisar no PDF.",
+    "steps": [
+      {
+        "title": "Abrir a digitalização",
+        "text": "Abra o ficheiro DjVu no EVB Viewer."
+      },
+      {
+        "title": "Encontrar a barra",
+        "text": "Acima da primeira página, clique em Converter para PDF."
+      },
+      {
+        "title": "Escolher o método",
+        "text": "Mantenha a opção recomendada e clique em Converter."
+      },
+      {
+        "title": "Guardar a cópia",
+        "text": "Clique na seta junto a Guardar e escolha Guardar como."
+      },
+      {
+        "title": "Verificar o PDF",
+        "text": "Reabra o PDF e verifique a última página."
+      }
+    ]
+  },
+  "pt-BR": {
+    "title": "Converter um arquivo DjVu em PDF",
+    "description": "O DjVu abre em modo somente leitura. A opção compacta do vídeo omite o texto original. Para pesquisar no PDF, execute o OCR.",
+    "steps": [
+      {
+        "title": "Abra a digitalização",
+        "text": "Abra o arquivo DjVu no EVB Viewer."
+      },
+      {
+        "title": "Encontre a barra",
+        "text": "Acima da primeira página, clique em Converter para PDF."
+      },
+      {
+        "title": "Escolha o método",
+        "text": "Mantenha a opção recomendada e clique em Converter."
+      },
+      {
+        "title": "Salve a cópia",
+        "text": "Clique na seta ao lado de Salvar e escolha Salvar como."
+      },
+      {
+        "title": "Confira o PDF",
+        "text": "Abra o PDF de novo e confira a última página."
+      }
+    ]
+  }
+}
