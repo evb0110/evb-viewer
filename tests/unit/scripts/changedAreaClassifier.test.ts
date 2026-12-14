@@ -232,6 +232,7 @@ async function runClassifierForRangeAsync(
         includeWorktree?: boolean;
         outputFile?: string;
         provedRustJson?: string;
+        ref?: string;
     } = {},
 ) {
     const arguments_ = [classifierPath, `--base=${base}`, `--head=${head}`];
@@ -247,7 +248,7 @@ async function runClassifierForRangeAsync(
     const { stdout } = await execFileAsync(process.execPath, arguments_, {
         cwd: root,
         encoding: 'utf8',
-        env: { ...process.env, GITHUB_OUTPUT: options.outputFile },
+        env: { ...process.env, GITHUB_OUTPUT: options.outputFile, GITHUB_REF: options.ref ?? '' },
     });
     return JSON.parse(stdout) as IChangedAreaSelection & { files: string[] | null };
 }
@@ -269,6 +270,7 @@ function runClassifierForRange(
         includeWorktree?: boolean;
         outputFile?: string;
         provedRustJson?: string;
+        ref?: string;
     } = {},
 ) {
     const arguments_ = [classifierPath, `--base=${base}`, `--head=${head}`];
@@ -284,7 +286,7 @@ function runClassifierForRange(
     const result = spawnSync(process.execPath, arguments_, {
         cwd: root,
         encoding: 'utf8',
-        env: { ...process.env, GITHUB_OUTPUT: options.outputFile },
+        env: { ...process.env, GITHUB_OUTPUT: options.outputFile, GITHUB_REF: options.ref ?? '' },
     });
     expect(result.status, result.stderr).toBe(0);
     return JSON.parse(result.stdout) as IChangedAreaSelection & { files: string[] | null };
