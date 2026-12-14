@@ -1,0 +1,533 @@
+{
+  "en": {
+    "title": "Select and extract PDF pages",
+    "description": "Save just the pages you need in a separate PDF. In the video, we keep pages 2, 3 and 5.",
+    "aliases": "split a pdf into separate files save one page cut out selected pages take out pages select extract split save selected pages",
+    "steps": [
+      {
+        "id": "sidebar",
+        "title": "Open the sidebar",
+        "text": "With your PDF open, click the sidebar button next to Menu. If you don’t see thumbnails, choose the Pages tab."
+      },
+      {
+        "id": "checkbox",
+        "title": "Point at the page 2 thumbnail",
+        "text": "A checkbox appears in its top left corner. Clicking the picture itself just takes you to that page."
+      },
+      {
+        "id": "select-pages",
+        "title": "Check pages 2, 3 and 5",
+        "text": "Click the boxes on 2 and 3, scroll down the sidebar past 4 and check 5. Look for “3 pages selected” below the thumbnails."
+      },
+      {
+        "id": "extract",
+        "title": "Extract to New PDF",
+        "text": "Click the page with the down arrow below the thumbnails, not the picture beside it. Use a new name if prompted. Here the browser downloads a separate PDF."
+      },
+      {
+        "id": "check-copy",
+        "title": "Check the new PDF: 2, 3, 5",
+        "text": "Open the sidebar in the new PDF. Its three thumbnails show the original pages 2, 3 and 5, in that order. Look in your downloads for the copy."
+      },
+      {
+        "id": "check-original",
+        "title": "Return to the original",
+        "text": "Click the first tab, Atlas.pdf. The page counter still shows six pages. Extraction doesn’t remove them."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "sidebar",
+        "title": "Open the sidebar",
+        "text": "With your PDF open, tap the sidebar button next to the menu at the top left. If needed, choose Pages to see the thumbnails."
+      },
+      {
+        "id": "select-pages",
+        "title": "Check pages 2, 3 and 5",
+        "text": "Tap the top left boxes on thumbnails 2 and 3. Swipe up in the sidebar and check 5. The count below should be 3. Tapping the picture just opens that page."
+      },
+      {
+        "id": "extract",
+        "title": "Extract to New PDF",
+        "text": "Below the thumbnails, tap the page with the down arrow, not the picture beside it. Use a new name if asked. In this browser the new PDF downloads automatically."
+      },
+      {
+        "id": "check-copy",
+        "title": "Check the new PDF: 2, 3, 5",
+        "text": "Open the sidebar in the new PDF. Its three thumbnails show the original pages 2, 3 and 5, in that order. Look in your downloads for the copy."
+      }
+    ]
+  },
+  "ru": {
+    "title": "Как выделить и извлечь страницы из PDF",
+    "description": "Сохраните нужные страницы в отдельный PDF. В ролике для примера выбраны страницы 2, 3 и 5.",
+    "aliases": "как разделить разбить pdf на части файлы вырезать достать извлечь страницу несколько страниц из документа в отдельный файл сохранить часть pdf выделить страницы извлечь страницы",
+    "steps": [
+      {
+        "id": "sidebar",
+        "title": "Откройте боковую панель",
+        "text": "Откройте PDF и нажмите кнопку рядом с «Меню» слева вверху. Если миниатюр нет, выберите вкладку «Страницы»."
+      },
+      {
+        "id": "checkbox",
+        "title": "Наведите курсор на миниатюру страницы 2",
+        "text": "Слева вверху появится квадратик. Нажатие на саму миниатюру только откроет эту страницу."
+      },
+      {
+        "id": "select-pages",
+        "title": "Отметьте страницы 2, 3 и 5",
+        "text": "Поставьте галочки на страницах 2 и 3. Прокрутите панель вниз, пропустите 4 и отметьте 5. Под миниатюрами появится «Выбрано 3 страницы»."
+      },
+      {
+        "id": "extract",
+        "title": "Извлечь в новый PDF",
+        "text": "Под миниатюрами нажмите на лист со стрелкой вниз, а не на соседний значок картинки. Если появится окно сохранения, укажите новое имя. В примере браузер скачивает отдельный PDF."
+      },
+      {
+        "id": "check-copy",
+        "title": "Проверьте новый PDF: 2, 3, 5",
+        "text": "Откройте боковую панель в новом PDF. На трёх миниатюрах видны страницы 2, 3 и 5 исходного документа в этом порядке. Копию ищите в загрузках."
+      },
+      {
+        "id": "check-original",
+        "title": "Вернитесь к исходному файлу",
+        "text": "Нажмите на первую вкладку, Atlas.pdf. На счётчике по-прежнему шесть страниц. Извлечение их не удаляет."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "sidebar",
+        "title": "Откройте боковую панель",
+        "text": "Откройте PDF и нажмите кнопку рядом с меню слева вверху. Если не видны миниатюры, выберите «Страницы»."
+      },
+      {
+        "id": "select-pages",
+        "title": "Отметьте страницы 2, 3 и 5",
+        "text": "Нажмите на квадратики слева вверху на миниатюрах 2 и 3. Проведите по панели вверх и отметьте 5. Внизу должно быть выбрано три страницы. Нажатие на саму миниатюру откроет страницу."
+      },
+      {
+        "id": "extract",
+        "title": "Извлечь в новый PDF",
+        "text": "Под миниатюрами нажмите на лист со стрелкой вниз, а не на соседний значок картинки. При запросе укажите новое имя. В этом браузере PDF скачивается автоматически."
+      },
+      {
+        "id": "check-copy",
+        "title": "Проверьте новый PDF: 2, 3, 5",
+        "text": "Откройте боковую панель в новом PDF. На трёх миниатюрах видны страницы 2, 3 и 5 исходного документа в этом порядке. Копию ищите в загрузках."
+      }
+    ]
+  },
+  "de": {
+    "title": "PDF-Seiten auswählen und extrahieren",
+    "description": "Speichern Sie nur die gewünschten Seiten als eigene PDF-Datei. Im Video sind es die Seiten 2, 3 und 5.",
+    "aliases": "pdf teilen aufteilen zerlegen einzelne seiten speichern",
+    "steps": [
+      {
+        "id": "sidebar",
+        "title": "Öffnen Sie die Seitenleiste",
+        "text": "Öffnen Sie die PDF und klicken Sie oben links neben dem Menü auf die Schaltfläche für die Seitenleiste. Wählen Sie bei Bedarf den Tab „Seiten“."
+      },
+      {
+        "id": "checkbox",
+        "title": "Zeigen Sie auf die Vorschau von Seite 2",
+        "text": "Oben links erscheint ein Kästchen. Ein Klick auf das Bild selbst öffnet nur die Seite."
+      },
+      {
+        "id": "select-pages",
+        "title": "Markieren Sie die Seiten 2, 3 und 5",
+        "text": "Kreuzen Sie die Kästchen auf 2 und 3 an. Scrollen Sie in der Leiste an 4 vorbei und markieren Sie 5. Unten müssen drei Seiten ausgewählt sein."
+      },
+      {
+        "id": "extract",
+        "title": "In neue PDF extrahieren",
+        "text": "Klicken Sie unter den Vorschaubildern auf das Blatt mit dem Pfeil nach unten, nicht auf das Bild daneben. Wählen Sie auf Nachfrage einen neuen Namen. Im Beispiel lädt der Browser eine eigene PDF herunter."
+      },
+      {
+        "id": "check-copy",
+        "title": "Prüfen Sie die neue PDF: 2, 3, 5",
+        "text": "Öffnen Sie dort die Seitenleiste. Die drei Vorschaubilder zeigen der Reihe nach die ursprünglichen Seiten 2, 3 und 5. Die Kopie finden Sie in den Downloads."
+      },
+      {
+        "id": "check-original",
+        "title": "Öffnen Sie wieder das Original",
+        "text": "Klicken Sie auf den ersten Tab, Atlas.pdf. Der Zähler zeigt weiterhin sechs Seiten an. Es wurde nichts entfernt."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "sidebar",
+        "title": "Öffnen Sie die Seitenleiste",
+        "text": "Tippen Sie in der geöffneten PDF oben links auf die Taste für die Seitenleiste neben dem Menü. Wählen Sie bei Bedarf „Seiten“."
+      },
+      {
+        "id": "select-pages",
+        "title": "Markieren Sie die Seiten 2, 3 und 5",
+        "text": "Tippen Sie auf die Kästchen oben links auf den Vorschaubildern 2 und 3. Wischen Sie in der Leiste nach oben und markieren Sie 5. Unten sollten drei Seiten ausgewählt sein. Das Bild selbst öffnet die Seite."
+      },
+      {
+        "id": "extract",
+        "title": "In neue PDF extrahieren",
+        "text": "Tippen Sie unter den Vorschaubildern auf das Blatt mit dem Pfeil nach unten, nicht auf das Bild daneben. Wählen Sie auf Nachfrage einen neuen Namen. Hier startet der Download automatisch."
+      },
+      {
+        "id": "check-copy",
+        "title": "Prüfen Sie die neue PDF: 2, 3, 5",
+        "text": "Öffnen Sie dort die Seitenleiste. Die drei Vorschaubilder zeigen der Reihe nach die ursprünglichen Seiten 2, 3 und 5. Die Kopie finden Sie in den Downloads."
+      }
+    ]
+  },
+  "fr": {
+    "title": "Sélectionner et extraire des pages d’un PDF",
+    "description": "Enregistrez les pages de votre choix dans un PDF distinct. Dans la vidéo, nous gardons les pages 2, 3 et 5.",
+    "aliases": "diviser scinder un pdf en fichiers séparer une page découper",
+    "steps": [
+      {
+        "id": "sidebar",
+        "title": "Ouvrez le panneau latéral",
+        "text": "Ouvrez le PDF et cliquez sur le bouton du panneau en haut à gauche, à côté du menu. Si nécessaire, choisissez l’onglet Pages pour voir les vignettes."
+      },
+      {
+        "id": "checkbox",
+        "title": "Survolez la vignette de la page 2",
+        "text": "Une case apparaît en haut à gauche. Cliquer sur l’image elle-même affiche simplement la page."
+      },
+      {
+        "id": "select-pages",
+        "title": "Cochez les pages 2, 3 et 5",
+        "text": "Cochez les cases des pages 2 et 3. Faites défiler le panneau, passez la page 4 et cochez la 5. Vérifiez que trois pages sont sélectionnées sous les vignettes."
+      },
+      {
+        "id": "extract",
+        "title": "Extraire vers un nouveau PDF",
+        "text": "Sous les vignettes, cliquez sur la feuille avec une flèche vers le bas, pas sur l’image à côté. Donnez un nouveau nom si nécessaire. Ici, le navigateur télécharge un PDF distinct."
+      },
+      {
+        "id": "check-copy",
+        "title": "Vérifiez le nouveau PDF: 2, 3, 5",
+        "text": "Ouvrez le panneau latéral du nouveau PDF. Les trois vignettes montrent les pages 2, 3 et 5 de l’original, dans cet ordre. La copie se trouve dans les téléchargements."
+      },
+      {
+        "id": "check-original",
+        "title": "Revenez à l’original",
+        "text": "Cliquez sur le premier onglet, Atlas.pdf. Le compteur indique toujours six pages : l’extraction ne les supprime pas."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "sidebar",
+        "title": "Ouvrez le panneau latéral",
+        "text": "Dans le PDF, touchez le bouton du panneau en haut à gauche, à côté du menu. Si nécessaire, choisissez Pages pour afficher les vignettes."
+      },
+      {
+        "id": "select-pages",
+        "title": "Cochez les pages 2, 3 et 5",
+        "text": "Touchez la case en haut à gauche des vignettes 2 et 3. Balayez le panneau vers le haut, puis cochez la 5. Le compteur doit indiquer trois pages. Toucher l’image ouvre la page."
+      },
+      {
+        "id": "extract",
+        "title": "Extraire vers un nouveau PDF",
+        "text": "Sous les vignettes, touchez la feuille avec une flèche vers le bas, pas l’image à côté. Donnez un nouveau nom si nécessaire. Ici, le téléchargement est automatique."
+      },
+      {
+        "id": "check-copy",
+        "title": "Vérifiez le nouveau PDF: 2, 3, 5",
+        "text": "Ouvrez le panneau latéral du nouveau PDF. Les trois vignettes montrent les pages 2, 3 et 5 de l’original, dans cet ordre. La copie se trouve dans les téléchargements."
+      }
+    ]
+  },
+  "es": {
+    "title": "Seleccionar y extraer páginas de un PDF",
+    "description": "Guarda solo las páginas que necesitas en otro PDF. En el vídeo elegimos las páginas 2, 3 y 5.",
+    "aliases": "dividir separar un pdf en archivos sacar una página",
+    "steps": [
+      {
+        "id": "sidebar",
+        "title": "Abre el panel lateral",
+        "text": "Abre el PDF y haz clic en el botón del panel junto al menú, arriba a la izquierda. Si no ves miniaturas, elige la pestaña Páginas."
+      },
+      {
+        "id": "checkbox",
+        "title": "Pasa el cursor por la miniatura de la página 2",
+        "text": "Aparece una casilla arriba a la izquierda. Hacer clic en la imagen solo abre esa página."
+      },
+      {
+        "id": "select-pages",
+        "title": "Marca las páginas 2, 3 y 5",
+        "text": "Marca las casillas de las páginas 2 y 3. Baja por el panel, salta la 4 y marca la 5. Comprueba al pie del panel que hay tres páginas seleccionadas."
+      },
+      {
+        "id": "extract",
+        "title": "Extraer a nuevo PDF",
+        "text": "Bajo las miniaturas, haz clic en la hoja con la flecha hacia abajo, no en la imagen de al lado. Si te lo pide, indica otro nombre. Aquí el navegador descarga un PDF aparte."
+      },
+      {
+        "id": "check-copy",
+        "title": "Comprueba el nuevo PDF: 2, 3, 5",
+        "text": "Abre el panel lateral del nuevo PDF. Las tres miniaturas muestran las páginas 2, 3 y 5 del original en ese orden. Busca la copia en Descargas."
+      },
+      {
+        "id": "check-original",
+        "title": "Vuelve al original",
+        "text": "Haz clic en la primera pestaña, Atlas.pdf. El contador sigue indicando seis páginas. La extracción no las elimina."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "sidebar",
+        "title": "Abre el panel lateral",
+        "text": "Con el PDF abierto, toca el botón del panel junto al menú, arriba a la izquierda. Si no ves miniaturas, elige Páginas."
+      },
+      {
+        "id": "select-pages",
+        "title": "Marca las páginas 2, 3 y 5",
+        "text": "Toca las casillas de arriba a la izquierda en las miniaturas 2 y 3. Desliza el dedo hacia arriba en el panel y marca la 5. Comprueba que hay tres seleccionadas. Tocar la imagen solo abre la página."
+      },
+      {
+        "id": "extract",
+        "title": "Extraer a nuevo PDF",
+        "text": "Toca la hoja con la flecha hacia abajo bajo las miniaturas, no la imagen de al lado. Si te lo pide, indica otro nombre. Aquí el PDF se descarga automáticamente."
+      },
+      {
+        "id": "check-copy",
+        "title": "Comprueba el nuevo PDF: 2, 3, 5",
+        "text": "Abre el panel lateral del nuevo PDF. Las tres miniaturas muestran las páginas 2, 3 y 5 del original en ese orden. Busca la copia en Descargas."
+      }
+    ]
+  },
+  "it": {
+    "title": "Selezionare ed estrarre pagine da un PDF",
+    "description": "Salva solo le pagine che ti servono in un PDF separato. Nel video scegliamo le pagine 2, 3 e 5.",
+    "aliases": "dividere separare un pdf in file salvare una pagina",
+    "steps": [
+      {
+        "id": "sidebar",
+        "title": "Apri la barra laterale",
+        "text": "Apri il PDF e fai clic sul pulsante della barra accanto al menu in alto a sinistra. Se non vedi le miniature, scegli la scheda Pagine."
+      },
+      {
+        "id": "checkbox",
+        "title": "Passa il puntatore sulla miniatura di pagina 2",
+        "text": "In alto a sinistra appare una casella. Un clic sull’immagine apre solo la pagina."
+      },
+      {
+        "id": "select-pages",
+        "title": "Spunta le pagine 2, 3 e 5",
+        "text": "Spunta le caselle sulle pagine 2 e 3. Scorri la barra, salta la 4 e spunta la 5. Controlla in basso che siano selezionate tre pagine."
+      },
+      {
+        "id": "extract",
+        "title": "Estrai in nuovo PDF",
+        "text": "Sotto le miniature fai clic sul foglio con la freccia verso il basso, non sull’immagine accanto. Se richiesto, usa un altro nome. Qui il browser scarica un PDF separato."
+      },
+      {
+        "id": "check-copy",
+        "title": "Controlla il nuovo PDF: 2, 3, 5",
+        "text": "Apri la barra laterale del nuovo PDF. Le tre miniature mostrano le pagine 2, 3 e 5 dell’originale, in quest’ordine. Cerca la copia nei download."
+      },
+      {
+        "id": "check-original",
+        "title": "Torna all’originale",
+        "text": "Fai clic sulla prima scheda, Atlas.pdf. Il contatore indica ancora sei pagine. L’estrazione non le elimina."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "sidebar",
+        "title": "Apri la barra laterale",
+        "text": "Con il PDF aperto, tocca il pulsante della barra accanto al menu in alto a sinistra. Se non vedi le miniature, scegli Pagine."
+      },
+      {
+        "id": "select-pages",
+        "title": "Spunta le pagine 2, 3 e 5",
+        "text": "Tocca le caselle in alto a sinistra sulle miniature 2 e 3. Scorri la barra verso l’alto e spunta la 5. In basso devono risultare tre pagine. Toccando l’immagine apri la pagina."
+      },
+      {
+        "id": "extract",
+        "title": "Estrai in nuovo PDF",
+        "text": "Tocca il foglio con la freccia verso il basso sotto le miniature, non l’immagine accanto. Se richiesto, usa un altro nome. Qui il download è automatico."
+      },
+      {
+        "id": "check-copy",
+        "title": "Controlla il nuovo PDF: 2, 3, 5",
+        "text": "Apri la barra laterale del nuovo PDF. Le tre miniature mostrano le pagine 2, 3 e 5 dell’originale, in quest’ordine. Cerca la copia nei download."
+      }
+    ]
+  },
+  "nl": {
+    "title": "Pdf-pagina’s selecteren en extraheren",
+    "description": "Bewaar alleen de gewenste pagina’s in een apart pdf-bestand. In de video kiezen we pagina 2, 3 en 5.",
+    "aliases": "pdf splitsen opdelen losse pagina opslaan",
+    "steps": [
+      {
+        "id": "sidebar",
+        "title": "Open de zijbalk",
+        "text": "Open het pdf-bestand en klik linksboven naast het menu op de knop voor de zijbalk. Zie je geen miniaturen? Kies dan het tabblad Pagina’s."
+      },
+      {
+        "id": "checkbox",
+        "title": "Wijs de miniatuur van pagina 2 aan",
+        "text": "Linksboven verschijnt een vakje. Als je op de afbeelding klikt, ga je alleen naar die pagina."
+      },
+      {
+        "id": "select-pages",
+        "title": "Vink pagina 2, 3 en 5 aan",
+        "text": "Vink de vakjes op pagina 2 en 3 aan. Scrol omlaag in de zijbalk, sla 4 over en vink 5 aan. Onder de miniaturen moeten drie pagina’s geselecteerd zijn."
+      },
+      {
+        "id": "extract",
+        "title": "Extraheren naar nieuwe PDF",
+        "text": "Klik onder de miniaturen op het blad met de pijl omlaag, niet op de afbeelding ernaast. Geef zo nodig een nieuwe naam op. Hier downloadt de browser een apart pdf-bestand."
+      },
+      {
+        "id": "check-copy",
+        "title": "Controleer het nieuwe bestand: 2, 3, 5",
+        "text": "Open de zijbalk in het nieuwe pdf-bestand. De drie miniaturen tonen achtereenvolgens pagina 2, 3 en 5 van het origineel. De kopie staat in je downloads."
+      },
+      {
+        "id": "check-original",
+        "title": "Ga terug naar het origineel",
+        "text": "Klik op het eerste tabblad, Atlas.pdf. De teller geeft nog steeds zes pagina’s aan. Er zijn geen pagina’s verwijderd."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "sidebar",
+        "title": "Open de zijbalk",
+        "text": "Tik in het geopende pdf-bestand linksboven naast het menu op de knop voor de zijbalk. Zie je geen miniaturen? Kies dan Pagina’s."
+      },
+      {
+        "id": "select-pages",
+        "title": "Vink pagina 2, 3 en 5 aan",
+        "text": "Tik op de vakjes linksboven op miniatuur 2 en 3. Veeg omhoog in de zijbalk en vink 5 aan. Controleer onderaan of er drie geselecteerd zijn. Tikken op de afbeelding opent de pagina."
+      },
+      {
+        "id": "extract",
+        "title": "Extraheren naar nieuwe PDF",
+        "text": "Tik onder de miniaturen op het blad met de pijl omlaag, niet op de afbeelding ernaast. Geef zo nodig een nieuwe naam op. Hier start de download vanzelf."
+      },
+      {
+        "id": "check-copy",
+        "title": "Controleer het nieuwe bestand: 2, 3, 5",
+        "text": "Open de zijbalk in het nieuwe pdf-bestand. De drie miniaturen tonen achtereenvolgens pagina 2, 3 en 5 van het origineel. De kopie staat in je downloads."
+      }
+    ]
+  },
+  "pt": {
+    "title": "Selecionar e extrair páginas de um PDF",
+    "description": "Guarde apenas as páginas que pretende num PDF à parte. No vídeo, escolhemos as páginas 2, 3 e 5.",
+    "aliases": "dividir separar um pdf em ficheiros guardar uma página",
+    "steps": [
+      {
+        "id": "sidebar",
+        "title": "Abra o painel lateral",
+        "text": "Abra o PDF e clique no botão do painel junto ao menu, no canto superior esquerdo. Se não vir miniaturas, escolha o separador Páginas."
+      },
+      {
+        "id": "checkbox",
+        "title": "Passe o rato sobre a miniatura da página 2",
+        "text": "Surge uma caixa no canto superior esquerdo. Clicar na imagem apenas abre a página."
+      },
+      {
+        "id": "select-pages",
+        "title": "Marque as páginas 2, 3 e 5",
+        "text": "Marque as caixas nas páginas 2 e 3. Percorra o painel, salte a 4 e marque a 5. Confirme na parte inferior que estão selecionadas três páginas."
+      },
+      {
+        "id": "extract",
+        "title": "Extrair para Novo PDF",
+        "text": "Por baixo das miniaturas, clique na folha com a seta para baixo, não na imagem ao lado. Se lhe for pedido, indique um novo nome. Aqui, o navegador transfere um PDF separado."
+      },
+      {
+        "id": "check-copy",
+        "title": "Confirme o novo PDF: 2, 3, 5",
+        "text": "Abra o painel lateral no novo PDF. As três miniaturas mostram as páginas 2, 3 e 5 do original, por esta ordem. Procure a cópia nas transferências."
+      },
+      {
+        "id": "check-original",
+        "title": "Volte ao original",
+        "text": "Clique no primeiro separador, Atlas.pdf. O contador continua a indicar seis páginas. A extração não as remove."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "sidebar",
+        "title": "Abra o painel lateral",
+        "text": "Com o PDF aberto, toque no botão do painel junto ao menu, no canto superior esquerdo. Se não vir miniaturas, escolha Páginas."
+      },
+      {
+        "id": "select-pages",
+        "title": "Marque as páginas 2, 3 e 5",
+        "text": "Toque nas caixas no canto superior esquerdo das miniaturas 2 e 3. Deslize o dedo para cima no painel e marque a 5. Confirme em baixo que selecionou três páginas. Tocar na imagem abre a página."
+      },
+      {
+        "id": "extract",
+        "title": "Extrair para Novo PDF",
+        "text": "Por baixo das miniaturas, toque na folha com a seta para baixo, não na imagem ao lado. Se lhe for pedido, indique um novo nome. Aqui, a transferência é automática."
+      },
+      {
+        "id": "check-copy",
+        "title": "Confirme o novo PDF: 2, 3, 5",
+        "text": "Abra o painel lateral no novo PDF. As três miniaturas mostram as páginas 2, 3 e 5 do original, por esta ordem. Procure a cópia nas transferências."
+      }
+    ]
+  },
+  "pt-BR": {
+    "title": "Selecionar e extrair páginas de um PDF",
+    "description": "Salve apenas as páginas que você precisa em um PDF separado. No vídeo, escolhemos as páginas 2, 3 e 5.",
+    "aliases": "dividir separar um pdf em arquivos salvar uma página",
+    "steps": [
+      {
+        "id": "sidebar",
+        "title": "Abra o painel lateral",
+        "text": "Abra o PDF e clique no botão do painel ao lado do menu no canto superior esquerdo. Se as miniaturas não aparecerem, escolha a aba Páginas."
+      },
+      {
+        "id": "checkbox",
+        "title": "Passe o mouse sobre a miniatura da página 2",
+        "text": "Uma caixa aparece no canto superior esquerdo. Clicar na imagem apenas abre a página."
+      },
+      {
+        "id": "select-pages",
+        "title": "Marque as páginas 2, 3 e 5",
+        "text": "Marque as caixas nas páginas 2 e 3. Role o painel, pule a 4 e marque a 5. Confira na parte inferior se há três páginas selecionadas."
+      },
+      {
+        "id": "extract",
+        "title": "Extrair para Novo PDF",
+        "text": "Abaixo das miniaturas, clique na folha com a seta para baixo, não na imagem ao lado. Se solicitado, escolha outro nome. Neste exemplo, o navegador baixa um PDF separado."
+      },
+      {
+        "id": "check-copy",
+        "title": "Confira o novo PDF: 2, 3, 5",
+        "text": "Abra o painel lateral no novo PDF. As três miniaturas mostram as páginas 2, 3 e 5 do original, nessa ordem. Procure a cópia nos downloads."
+      },
+      {
+        "id": "check-original",
+        "title": "Volte ao original",
+        "text": "Clique na primeira aba, Atlas.pdf. O contador continua mostrando seis páginas. A extração não as remove."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "sidebar",
+        "title": "Abra o painel lateral",
+        "text": "Com o PDF aberto, toque no botão do painel ao lado do menu no canto superior esquerdo. Se as miniaturas não aparecerem, escolha Páginas."
+      },
+      {
+        "id": "select-pages",
+        "title": "Marque as páginas 2, 3 e 5",
+        "text": "Toque nas caixas no canto superior esquerdo das miniaturas 2 e 3. Deslize o dedo para cima no painel e marque a 5. Confira se há três páginas selecionadas. Tocar na imagem só abre a página."
+      },
+      {
+        "id": "extract",
+        "title": "Extrair para Novo PDF",
+        "text": "Abaixo das miniaturas, toque na folha com a seta para baixo, não na imagem ao lado. Se solicitado, escolha outro nome. Aqui o download é automático."
+      },
+      {
+        "id": "check-copy",
+        "title": "Confira o novo PDF: 2, 3, 5",
+        "text": "Abra o painel lateral no novo PDF. As três miniaturas mostram as páginas 2, 3 e 5 do original, nessa ordem. Procure a cópia nos downloads."
+      }
+    ]
+  }
+}
