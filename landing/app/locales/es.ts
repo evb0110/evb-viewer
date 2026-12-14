@@ -56,7 +56,7 @@ export default {
             play: 'Reproducir la grabación',
             pause: 'Pausar la grabación',
             position: 'Posición de la grabación',
-            caption: 'Grabado en la aplicación real con un escaneo de 1880 de dominio público.',
+            caption: 'Un escaneo de una obra de dominio público de 1880, primero en 3D y luego en EVB Viewer.',
         },
         installers: {
             heading: 'Descargas de escritorio',

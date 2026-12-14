@@ -23,15 +23,16 @@
           :key="variant"
           ref="video"
           class="film-video"
-          :src="`${FILM_BASE}/${variant}.mp4`"
+          :src="asset(variant, '.mp4')"
           :aria-label="label"
           muted
           playsinline
           loop
-          preload="auto"
+          :preload="still ? 'none' : 'metadata'"
           disablepictureinpicture
           @loadedmetadata="onMetadata"
           @playing="showPoster = false"
+          @seeked="showPoster = false"
           @play="playing = true"
           @pause="playing = false"
         />
@@ -100,8 +101,6 @@ type TResolvedFilmTheme = 'light' | 'dark';
 
 interface IFilmIndex {
   fps: number;
-  /** First frame after the opening fade: the poster, and where playback starts. */
-  intro: number;
   width: number;
   height: number;
   variants: Record<
@@ -123,17 +122,20 @@ const { locale, theme } = defineProps<{
   title: string;
 }>();
 
-// Rendered by recorder/render.mjs: one video per locale and theme, with a poster and a still.
-const FILM_BASE = '/films/viewer';
+// Version the images and videos together: /films/ is cached for a day.
+function asset(name: string, suffix: string) {
+  return `/films/viewer/${name}${suffix}?v=folio1`;
+}
+
 const film: IFilmIndex = viewerFilm;
 const video = useTemplateRef<HTMLVideoElement>('video');
 const reducedMotion = usePreferredReducedMotion();
 const mounted = ref(false);
 const playing = ref(false);
 const showPoster = ref(true);
-let visible = false;
 const time = ref(0);
-const duration = ref(0);
+let manuallyPaused = false;
+let waitingToSeek = false;
 
 /** The recording for this locale and theme, else English in the same theme, else any English one. */
 function resolveVariant(variantTheme: TResolvedFilmTheme) {
@@ -144,10 +146,11 @@ const lightVariant = computed(() => resolveVariant('light'));
 const darkVariant = computed(() => resolveVariant('dark'));
 const hasPosterVariant = computed(() => Boolean(lightVariant.value || darkVariant.value));
 const variant = computed(() => resolveVariant(theme === 'dark' ? 'dark' : 'light'));
+const duration = computed(() => (variant.value ? (film.variants[variant.value]?.frames ?? 0) / film.fps : 0));
 const still = computed(() => mounted.value && reducedMotion.value === 'reduce');
 const posterSuffix = computed(() => (still.value ? 'still' : 'poster'));
-const lightPosterUrl = computed(() => (lightVariant.value ? `${FILM_BASE}/${lightVariant.value}-${posterSuffix.value}.jpg` : ''));
-const darkPosterUrl = computed(() => (darkVariant.value ? `${FILM_BASE}/${darkVariant.value}-${posterSuffix.value}.jpg` : ''));
+const lightPosterUrl = computed(() => (lightVariant.value ? asset(lightVariant.value, `-${posterSuffix.value}.jpg`) : ''));
+const darkPosterUrl = computed(() => (darkVariant.value ? asset(darkVariant.value, `-${posterSuffix.value}.jpg`) : ''));
 const posterUrl = computed(() => (theme === 'dark' ? darkPosterUrl.value : lightPosterUrl.value));
 
 useHead(() => {
@@ -204,23 +207,18 @@ function play() {
 
 function onMetadata() {
   const element = video.value;
-  const info = variant.value ? film.variants[variant.value] : undefined;
-  if (!element || !info) {
-    return;
-  }
-  duration.value = element.duration;
-  element.currentTime = (still.value ? info.still : film.intro) / film.fps;
-  time.value = element.currentTime;
-  if (visible && !still.value) {
-    play();
+  if (element && waitingToSeek) {
+    waitingToSeek = false;
+    element.currentTime = time.value;
   }
 }
 
 function toggle() {
-  if (video.value?.paused) {
-    play();
-  } else {
+  manuallyPaused = !video.value?.paused;
+  if (manuallyPaused) {
     video.value?.pause();
+  } else {
+    play();
   }
 }
 
@@ -229,9 +227,18 @@ function seekTo(seconds: number) {
   if (!element || !duration.value) {
     return;
   }
-  element.currentTime = Math.min(duration.value, Math.max(0, seconds));
-  time.value = element.currentTime;
-  showPoster.value = false;
+  time.value = Math.min(duration.value, Math.max(0, seconds));
+  // Reduced-motion visitors see the cleaned preview without downloading the film.
+  // A first interaction may be a scrub rather than Play.
+  if (element.readyState === 0) {
+    if (!waitingToSeek) {
+      waitingToSeek = true;
+      element.preload = 'metadata';
+      element.load();
+    }
+  } else {
+    element.currentTime = time.value;
+  }
 }
 
 // A scrub belongs to the pointer that started it. Capture keeps its moves on the track, and the
@@ -288,19 +295,26 @@ watch(variant, () => {
   playing.value = false;
   showPoster.value = true;
   time.value = 0;
+  waitingToSeek = false;
+});
+
+watch(still, (reduce) => {
+  if (reduce) {
+    video.value?.pause();
+  }
 });
 
 // Plays only while on screen.
 useIntersectionObserver(video, ([entry]) => {
-  visible = Boolean(entry?.isIntersecting);
+  const visible = Boolean(entry?.isIntersecting);
   const element = video.value;
-  if (!element || still.value || element.readyState < 1) {
+  if (!element) {
     return;
   }
-  if (visible) {
-    play();
-  } else {
+  if (!visible) {
     element.pause();
+  } else if (!still.value && !manuallyPaused) {
+    play();
   }
 });
 
