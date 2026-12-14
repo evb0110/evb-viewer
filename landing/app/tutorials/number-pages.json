@@ -5,19 +5,23 @@
     "steps": [
       {
         "title": "Find Number Pages",
-        "text": "In the sidebar, open Pages. Expand Number Pages below the thumbnails."
+        "text": "In the sidebar, open Pages. Expand Number Pages below the thumbnails.",
+        "id": "numbering"
       },
       {
         "title": "Set the prefix",
-        "text": "Keep all pages selected and enter A- in Prefix. Leave the first number at 1."
+        "text": "Keep all pages selected and enter A- in Prefix. Leave the first number at 1.",
+        "id": "prefix"
       },
       {
         "title": "Check the label",
-        "text": "Press Apply numbering. Look for A-1 under the first thumbnail."
+        "text": "Press Apply numbering. Look for A-1 under the first thumbnail.",
+        "id": "apply"
       },
       {
-        "title": "Keep the original",
-        "text": "Use the arrow beside Save → Save As. On a phone, look under More tools. Use a new name."
+        "title": "Save and check the copy",
+        "text": "Click the arrow beside Save → Save As. Use a new name if prompted. Otherwise, reopen the copy from Downloads.",
+        "id": "save-copy"
       }
     ],
     "aliases": "numbering renumber page labels"
@@ -28,19 +32,23 @@
     "steps": [
       {
         "title": "Найдите нумерацию",
-        "text": "На боковой панели откройте «Страницы». Под миниатюрами разверните «Нумерация страниц»."
+        "text": "На боковой панели откройте «Страницы». Под миниатюрами разверните «Нумерация страниц».",
+        "id": "numbering"
       },
       {
         "title": "Задайте префикс",
-        "text": "Для всех страниц введите A- в поле «Префикс». Начальный номер оставьте равным 1."
+        "text": "Для всех страниц введите A- в поле «Префикс». Начальный номер оставьте равным 1.",
+        "id": "prefix"
       },
       {
         "title": "Проверьте метку",
-        "text": "Нажмите «Применить нумерацию». Под первой миниатюрой появится A-1."
+        "text": "Нажмите «Применить нумерацию». Под первой миниатюрой появится A-1.",
+        "id": "apply"
       },
       {
-        "title": "Сохраните копию",
-        "text": "Стрелка у кнопки сохранения → Сохранить как. На телефоне откройте «Ещё». Задайте новое имя."
+        "title": "Проверьте сохранённую копию",
+        "text": "Нажмите стрелку у кнопки сохранения → «Сохранить как». Если появится запрос, задайте новое имя. Иначе откройте копию из загрузок.",
+        "id": "save-copy"
       }
     ],
     "aliases": "нумерация страниц изменить номер страницы"
@@ -51,19 +59,23 @@
     "steps": [
       {
         "title": "Trouver la numérotation",
-        "text": "Dans le panneau latéral, ouvrez Pages, puis Numéroter les pages sous les vignettes."
+        "text": "Dans le panneau latéral, ouvrez Pages, puis Numéroter les pages sous les vignettes.",
+        "id": "numbering"
       },
       {
         "title": "Choisir le préfixe",
-        "text": "Gardez toutes les pages. Saisissez A- dans Préfixe et commencez à 1."
+        "text": "Gardez toutes les pages. Saisissez A- dans Préfixe et commencez à 1.",
+        "id": "prefix"
       },
       {
         "title": "Vérifier le résultat",
-        "text": "Cliquez sur Appliquer la numérotation. A-1 apparaît sous la première vignette."
+        "text": "Cliquez sur Appliquer la numérotation. A-1 apparaît sous la première vignette.",
+        "id": "apply"
       },
       {
-        "title": "Garder l’original",
-        "text": "Flèche près d’Enregistrer → Enregistrer sous. Sur mobile, ouvrez Plus d’outils. Changez le nom."
+        "title": "Vérifier la copie",
+        "text": "Flèche près d’Enregistrer → Enregistrer sous. Indiquez un nouveau nom si demandé. Sinon, ouvrez la copie dans Téléchargements.",
+        "id": "save-copy"
       }
     ],
     "aliases": "numérotation des pages"
@@ -74,19 +86,23 @@
     "steps": [
       {
         "title": "Nummerierung öffnen",
-        "text": "Öffne Seiten in der Seitenleiste. Klappe unter den Vorschaubildern Seiten nummerieren auf."
+        "text": "Öffne Seiten in der Seitenleiste. Klappe unter den Vorschaubildern Seiten nummerieren auf.",
+        "id": "numbering"
       },
       {
         "title": "Präfix wählen",
-        "text": "Lass alle Seiten ausgewählt. Gib A- als Präfix ein. Die Startnummer bleibt 1."
+        "text": "Lass alle Seiten ausgewählt. Gib A- als Präfix ein. Die Startnummer bleibt 1.",
+        "id": "prefix"
       },
       {
         "title": "Bezeichnung prüfen",
-        "text": "Klicke auf Nummerierung anwenden. Unter der ersten Vorschau steht jetzt A-1."
+        "text": "Klicke auf Nummerierung anwenden. Unter der ersten Vorschau steht jetzt A-1.",
+        "id": "apply"
       },
       {
-        "title": "Original behalten",
-        "text": "Pfeil neben Speichern → Speichern unter. Am Handy unter Weitere Werkzeuge. Neuen Namen wählen."
+        "title": "Kopie prüfen",
+        "text": "Pfeil neben Speichern → Speichern unter. Gib auf Nachfrage einen neuen Namen ein. Öffne die Kopie sonst in den Downloads.",
+        "id": "save-copy"
       }
     ],
     "aliases": "seitennummerierung"
@@ -97,19 +113,23 @@
     "steps": [
       {
         "title": "Busca la numeración",
-        "text": "Abre Páginas en el panel lateral. Debajo de las miniaturas, despliega Numerar páginas."
+        "text": "Abre Páginas en el panel lateral. Debajo de las miniaturas, despliega Numerar páginas.",
+        "id": "numbering"
       },
       {
         "title": "Elige el prefijo",
-        "text": "Mantén todas las páginas. Escribe A- en Prefijo y deja el número inicial en 1."
+        "text": "Mantén todas las páginas. Escribe A- en Prefijo y deja el número inicial en 1.",
+        "id": "prefix"
       },
       {
         "title": "Comprueba la etiqueta",
-        "text": "Pulsa Aplicar numeración. Verás A-1 bajo la primera miniatura."
+        "text": "Pulsa Aplicar numeración. Verás A-1 bajo la primera miniatura.",
+        "id": "apply"
       },
       {
-        "title": "Conserva el original",
-        "text": "Flecha junto a Guardar → Guardar como. En el móvil, abre Más herramientas. Usa otro nombre."
+        "title": "Comprueba la copia",
+        "text": "Flecha junto a Guardar → Guardar como. Si se solicita, usa otro nombre. Si no, abre la copia en Descargas.",
+        "id": "save-copy"
       }
     ],
     "aliases": "numeración de páginas"
@@ -120,19 +140,23 @@
     "steps": [
       {
         "title": "Trova la numerazione",
-        "text": "Apri Pagine nella barra laterale. Sotto le miniature espandi Numera pagine."
+        "text": "Apri Pagine nella barra laterale. Sotto le miniature espandi Numera pagine.",
+        "id": "numbering"
       },
       {
         "title": "Scegli il prefisso",
-        "text": "Mantieni tutte le pagine. Scrivi A- in Prefisso e lascia 1 come primo numero."
+        "text": "Mantieni tutte le pagine. Scrivi A- in Prefisso e lascia 1 come primo numero.",
+        "id": "prefix"
       },
       {
         "title": "Controlla l’etichetta",
-        "text": "Premi Applica numerazione. Trovi A-1 sotto la prima miniatura."
+        "text": "Premi Applica numerazione. Trovi A-1 sotto la prima miniatura.",
+        "id": "apply"
       },
       {
-        "title": "Conserva l’originale",
-        "text": "Freccia accanto a Salva → Salva con nome. Sul telefono, cerca in Altri strumenti. Cambia nome."
+        "title": "Controlla la copia",
+        "text": "Freccia accanto a Salva → Salva con nome. Se richiesto, usa un altro nome. Altrimenti apri la copia nei download.",
+        "id": "save-copy"
       }
     ],
     "aliases": "numerazione pagine"
@@ -143,19 +167,23 @@
     "steps": [
       {
         "title": "Encontrar a numeração",
-        "text": "Abra Páginas no painel lateral. Expanda Numerar Páginas sob as miniaturas."
+        "text": "Abra Páginas no painel lateral. Expanda Numerar Páginas sob as miniaturas.",
+        "id": "numbering"
       },
       {
         "title": "Definir o prefixo",
-        "text": "Mantenha todas as páginas. Escreva A- em Prefixo e deixe 1 como número inicial."
+        "text": "Mantenha todas as páginas. Escreva A- em Prefixo e deixe 1 como número inicial.",
+        "id": "prefix"
       },
       {
         "title": "Verificar o rótulo",
-        "text": "Prima Aplicar numeração. A primeira miniatura passa a indicar A-1."
+        "text": "Prima Aplicar numeração. A primeira miniatura passa a indicar A-1.",
+        "id": "apply"
       },
       {
-        "title": "Manter o original",
-        "text": "Seta junto a Guardar → Guardar Como. No telemóvel, veja Mais ferramentas. Use outro nome."
+        "title": "Verificar a cópia",
+        "text": "Seta junto a Guardar → Guardar Como. Se lhe for pedido, use outro nome. Caso contrário, abra a cópia nas transferências.",
+        "id": "save-copy"
       }
     ],
     "aliases": "numeração das páginas"
@@ -166,19 +194,23 @@
     "steps": [
       {
         "title": "Encontre a numeração",
-        "text": "Abra Páginas no painel lateral. Expanda Numerar Páginas abaixo das miniaturas."
+        "text": "Abra Páginas no painel lateral. Expanda Numerar Páginas abaixo das miniaturas.",
+        "id": "numbering"
       },
       {
         "title": "Defina o prefixo",
-        "text": "Mantenha todas as páginas. Digite A- em Prefixo e deixe o número inicial em 1."
+        "text": "Mantenha todas as páginas. Digite A- em Prefixo e deixe o número inicial em 1.",
+        "id": "prefix"
       },
       {
         "title": "Confira o rótulo",
-        "text": "Clique em Aplicar numeração. Veja A-1 sob a primeira miniatura."
+        "text": "Clique em Aplicar numeração. Veja A-1 sob a primeira miniatura.",
+        "id": "apply"
       },
       {
-        "title": "Mantenha o original",
-        "text": "Seta ao lado de Salvar → Salvar Como. No celular, abra Mais ferramentas. Use outro nome."
+        "title": "Confira a cópia",
+        "text": "Seta ao lado de Salvar → Salvar Como. Se solicitado, use outro nome. Caso contrário, abra a cópia nos downloads.",
+        "id": "save-copy"
       }
     ],
     "aliases": "numeração das páginas"
@@ -189,19 +221,23 @@
     "steps": [
       {
         "title": "Nummering zoeken",
-        "text": "Open Pagina’s in de zijbalk. Klap Pagina’s nummeren onder de miniaturen uit."
+        "text": "Open Pagina’s in de zijbalk. Klap Pagina’s nummeren onder de miniaturen uit.",
+        "id": "numbering"
       },
       {
         "title": "Voorvoegsel instellen",
-        "text": "Behoud alle pagina’s. Vul A- in bij Voorvoegsel en laat het beginnummer op 1 staan."
+        "text": "Behoud alle pagina’s. Vul A- in bij Voorvoegsel en laat het beginnummer op 1 staan.",
+        "id": "prefix"
       },
       {
         "title": "Label controleren",
-        "text": "Klik op Nummering toepassen. Onder de eerste miniatuur staat nu A-1."
+        "text": "Klik op Nummering toepassen. Onder de eerste miniatuur staat nu A-1.",
+        "id": "apply"
       },
       {
-        "title": "Origineel behouden",
-        "text": "Pijl naast Opslaan → Opslaan als. Op de telefoon onder Meer gereedschap. Kies een andere naam."
+        "title": "Kopie controleren",
+        "text": "Pijl naast Opslaan → Opslaan als. Kies zo nodig een andere naam. Open anders de kopie in Downloads.",
+        "id": "save-copy"
       }
     ],
     "aliases": "paginanummering"

@@ -5,19 +5,23 @@
     "steps": [
       {
         "title": "Choose a spot",
-        "text": "Right-click a blank spot on the page itself, not its thumbnail."
+        "text": "Right-click a blank spot on the page itself, not its thumbnail.",
+        "id": "choose-spot"
       },
       {
         "title": "Pick the picture",
-        "text": "Choose Insert Image from File. Open your picture."
+        "text": "Choose Insert Image from File. Open your picture.",
+        "id": "choose-image"
       },
       {
         "title": "Size and position it",
-        "text": "Drag a corner to resize. Drag the middle to move it, then choose Apply to Page."
+        "text": "Drag a corner to resize. Drag the middle to move it, then choose Apply to Page.",
+        "id": "position"
       },
       {
-        "title": "Keep the original",
-        "text": "Use the arrow beside Save → Save As. Give the copy a new name."
+        "title": "Save and check the copy",
+        "text": "Click the arrow beside Save → Save As. Use a new name if prompted. Otherwise, reopen the copy from Downloads.",
+        "id": "save-copy"
       }
     ]
   },
@@ -27,19 +31,23 @@
     "steps": [
       {
         "title": "Укажите место",
-        "text": "Щёлкните правой кнопкой по пустому месту на самой странице, не на миниатюре."
+        "text": "Щёлкните правой кнопкой по пустому месту на самой странице, не на миниатюре.",
+        "id": "choose-spot"
       },
       {
         "title": "Откройте файл",
-        "text": "Выберите «Вставить изображение из файла». Откройте картинку."
+        "text": "Выберите «Вставить изображение из файла». Откройте картинку.",
+        "id": "choose-image"
       },
       {
         "title": "Настройте размер и положение",
-        "text": "Потяните угол, чтобы изменить размер. Перетащите за середину и нажмите «Применить к странице»."
+        "text": "Потяните угол, чтобы изменить размер. Перетащите за середину и нажмите «Применить к странице».",
+        "id": "position"
       },
       {
-        "title": "Сохраните копию",
-        "text": "Стрелка у кнопки сохранения → Сохранить как. Задайте новое имя."
+        "title": "Проверьте сохранённую копию",
+        "text": "Нажмите стрелку у кнопки сохранения → «Сохранить как». Если появится запрос, задайте новое имя. Иначе откройте копию из загрузок.",
+        "id": "save-copy"
       }
     ]
   },
@@ -49,19 +57,23 @@
     "steps": [
       {
         "title": "Choisir un emplacement",
-        "text": "Faites un clic droit sur une zone vide de la page, pas sur la vignette."
+        "text": "Faites un clic droit sur une zone vide de la page, pas sur la vignette.",
+        "id": "choose-spot"
       },
       {
         "title": "Choisir le fichier",
-        "text": "Choisissez Insérer une image depuis un fichier. Ouvrez l’image."
+        "text": "Choisissez Insérer une image depuis un fichier. Ouvrez l’image.",
+        "id": "choose-image"
       },
       {
         "title": "Ajuster l’image",
-        "text": "Tirez un coin pour modifier la taille. Déplacez l’image par le centre, puis cliquez sur Appliquer à la page."
+        "text": "Tirez un coin pour modifier la taille. Déplacez l’image par le centre, puis cliquez sur Appliquer à la page.",
+        "id": "position"
       },
       {
-        "title": "Garder l’original",
-        "text": "Flèche près d’Enregistrer → Enregistrer sous. Changez le nom."
+        "title": "Vérifier la copie",
+        "text": "Flèche près d’Enregistrer → Enregistrer sous. Indiquez un nouveau nom si demandé. Sinon, ouvrez la copie dans Téléchargements.",
+        "id": "save-copy"
       }
     ]
   },
@@ -71,19 +83,23 @@
     "steps": [
       {
         "title": "Platz auswählen",
-        "text": "Klicke mit der rechten Maustaste auf eine freie Stelle der Seite, nicht auf die Vorschau."
+        "text": "Klicke mit der rechten Maustaste auf eine freie Stelle der Seite, nicht auf die Vorschau.",
+        "id": "choose-spot"
       },
       {
         "title": "Bild auswählen",
-        "text": "Wähle Bild aus Datei einfügen. Öffne dein Bild."
+        "text": "Wähle Bild aus Datei einfügen. Öffne dein Bild.",
+        "id": "choose-image"
       },
       {
         "title": "Größe und Position anpassen",
-        "text": "Ziehe an einer Ecke für die Größe. Verschiebe das Bild an der Mitte und wähle Auf Seite anwenden."
+        "text": "Ziehe an einer Ecke für die Größe. Verschiebe das Bild an der Mitte und wähle Auf Seite anwenden.",
+        "id": "position"
       },
       {
-        "title": "Original behalten",
-        "text": "Pfeil neben Speichern → Speichern unter. Wähle einen neuen Namen."
+        "title": "Kopie prüfen",
+        "text": "Pfeil neben Speichern → Speichern unter. Gib auf Nachfrage einen neuen Namen ein. Öffne die Kopie sonst in den Downloads.",
+        "id": "save-copy"
       }
     ]
   },
@@ -93,19 +109,23 @@
     "steps": [
       {
         "title": "Elige dónde colocarla",
-        "text": "Haz clic derecho en una zona vacía de la página, no en la miniatura."
+        "text": "Haz clic derecho en una zona vacía de la página, no en la miniatura.",
+        "id": "choose-spot"
       },
       {
         "title": "Selecciona la imagen",
-        "text": "Elige Insertar imagen desde archivo. Abre la imagen."
+        "text": "Elige Insertar imagen desde archivo. Abre la imagen.",
+        "id": "choose-image"
       },
       {
         "title": "Ajusta el tamaño y la posición",
-        "text": "Arrastra una esquina para ajustar el tamaño. Mueve la imagen desde el centro y pulsa Aplicar a la página."
+        "text": "Arrastra una esquina para ajustar el tamaño. Mueve la imagen desde el centro y pulsa Aplicar a la página.",
+        "id": "position"
       },
       {
-        "title": "Conserva el original",
-        "text": "Flecha junto a Guardar → Guardar como. Usa otro nombre."
+        "title": "Comprueba la copia",
+        "text": "Flecha junto a Guardar → Guardar como. Si se solicita, usa otro nombre. Si no, abre la copia en Descargas.",
+        "id": "save-copy"
       }
     ]
   },
@@ -115,19 +135,23 @@
     "steps": [
       {
         "title": "Scegli un punto",
-        "text": "Fai clic con il tasto destro su uno spazio vuoto della pagina, non sulla miniatura."
+        "text": "Fai clic con il tasto destro su uno spazio vuoto della pagina, non sulla miniatura.",
+        "id": "choose-spot"
       },
       {
         "title": "Apri il file",
-        "text": "Scegli Inserisci immagine da file. Apri l’immagine."
+        "text": "Scegli Inserisci immagine da file. Apri l’immagine.",
+        "id": "choose-image"
       },
       {
         "title": "Regola dimensioni e posizione",
-        "text": "Trascina un angolo per ridimensionare. Sposta l’immagine dal centro, poi scegli Applica alla pagina."
+        "text": "Trascina un angolo per ridimensionare. Sposta l’immagine dal centro, poi scegli Applica alla pagina.",
+        "id": "position"
       },
       {
-        "title": "Conserva l’originale",
-        "text": "Freccia accanto a Salva → Salva con nome. Cambia nome."
+        "title": "Controlla la copia",
+        "text": "Freccia accanto a Salva → Salva con nome. Se richiesto, usa un altro nome. Altrimenti apri la copia nei download.",
+        "id": "save-copy"
       }
     ]
   },
@@ -137,19 +161,23 @@
     "steps": [
       {
         "title": "Escolher o local",
-        "text": "Clique com o botão direito num espaço livre da página, não na miniatura."
+        "text": "Clique com o botão direito num espaço livre da página, não na miniatura.",
+        "id": "choose-spot"
       },
       {
         "title": "Escolher a imagem",
-        "text": "Selecione Inserir imagem do ficheiro. Abra a imagem."
+        "text": "Selecione Inserir imagem do ficheiro. Abra a imagem.",
+        "id": "choose-image"
       },
       {
         "title": "Ajustar o tamanho e a posição",
-        "text": "Arraste um canto para ajustar o tamanho. Mova a imagem pelo centro e clique em Aplicar à página."
+        "text": "Arraste um canto para ajustar o tamanho. Mova a imagem pelo centro e clique em Aplicar à página.",
+        "id": "position"
       },
       {
-        "title": "Manter o original",
-        "text": "Seta junto a Guardar → Guardar Como. Use outro nome."
+        "title": "Verificar a cópia",
+        "text": "Seta junto a Guardar → Guardar Como. Se lhe for pedido, use outro nome. Caso contrário, abra a cópia nas transferências.",
+        "id": "save-copy"
       }
     ]
   },
@@ -159,19 +187,23 @@
     "steps": [
       {
         "title": "Escolha o lugar",
-        "text": "Clique com o botão direito em um espaço vazio da página, não na miniatura."
+        "text": "Clique com o botão direito em um espaço vazio da página, não na miniatura.",
+        "id": "choose-spot"
       },
       {
         "title": "Escolha a imagem",
-        "text": "Selecione Inserir imagem do arquivo. Abra a imagem."
+        "text": "Selecione Inserir imagem do arquivo. Abra a imagem.",
+        "id": "choose-image"
       },
       {
         "title": "Ajuste o tamanho e a posição",
-        "text": "Arraste um canto para ajustar o tamanho. Mova a imagem pelo centro e clique em Aplicar à página."
+        "text": "Arraste um canto para ajustar o tamanho. Mova a imagem pelo centro e clique em Aplicar à página.",
+        "id": "position"
       },
       {
-        "title": "Mantenha o original",
-        "text": "Seta ao lado de Salvar → Salvar Como. Use outro nome."
+        "title": "Confira a cópia",
+        "text": "Seta ao lado de Salvar → Salvar Como. Se solicitado, use outro nome. Caso contrário, abra a cópia nos downloads.",
+        "id": "save-copy"
       }
     ]
   },
@@ -181,19 +213,23 @@
     "steps": [
       {
         "title": "Plek kiezen",
-        "text": "Klik met rechts op een lege plek op de pagina zelf, niet op de miniatuur."
+        "text": "Klik met rechts op een lege plek op de pagina zelf, niet op de miniatuur.",
+        "id": "choose-spot"
       },
       {
         "title": "Afbeelding kiezen",
-        "text": "Kies Afbeelding uit bestand invoegen. Open de afbeelding."
+        "text": "Kies Afbeelding uit bestand invoegen. Open de afbeelding.",
+        "id": "choose-image"
       },
       {
         "title": "Grootte en plek aanpassen",
-        "text": "Sleep een hoek om de grootte te wijzigen. Verplaats de afbeelding vanuit het midden en kies Op pagina toepassen."
+        "text": "Sleep een hoek om de grootte te wijzigen. Verplaats de afbeelding vanuit het midden en kies Op pagina toepassen.",
+        "id": "position"
       },
       {
-        "title": "Origineel behouden",
-        "text": "Pijl naast Opslaan → Opslaan als. Kies een andere naam."
+        "title": "Kopie controleren",
+        "text": "Pijl naast Opslaan → Opslaan als. Kies zo nodig een andere naam. Open anders de kopie in Downloads.",
+        "id": "save-copy"
       }
     ]
   }

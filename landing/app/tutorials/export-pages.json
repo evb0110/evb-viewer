@@ -4,20 +4,24 @@
     "description": "Get a picture of a whole page, not another PDF. This browser example exports a JPG.",
     "steps": [
       {
-        "title": "Select one page",
-        "text": "In the Pages sidebar, hover over a thumbnail. Check its top-left box. On touch, just tap the box."
+        "title": "Check page 1",
+        "text": "Open the sidebar and choose Pages. Hover over the first thumbnail and check its top-left box.",
+        "id": "select-page"
       },
       {
         "title": "Find the image icon",
-        "text": "In the bar below the thumbnails, select Export Pages, the two pictures beside the trash icon."
+        "text": "In the bar below the thumbnails, select Export Pages, the two pictures beside the trash icon.",
+        "id": "export-pages"
       },
       {
         "title": "Check what will be saved",
-        "text": "Keep Selected pages (1) and press Export Images."
+        "text": "Keep Selected pages (1) and press Export Images.",
+        "id": "export-images"
       },
       {
-        "title": "Find the image",
-        "text": "Choose a destination if asked. Otherwise, check your browser’s downloads."
+        "title": "Open the JPG",
+        "text": "Check for “Images exported”. Open the JPG from your browser’s downloads or the folder you chose.",
+        "id": "download"
       }
     ],
     "aliases": "convert pdf to jpg jpeg photo picture"
@@ -27,20 +31,24 @@
     "description": "Получите изображение всей страницы, а не новый PDF. В примере браузер скачивает JPG.",
     "steps": [
       {
-        "title": "Выберите страницу",
-        "text": "В разделе «Страницы» наведите курсор на миниатюру. Отметьте левый верхний угол. На телефоне просто коснитесь флажка."
+        "title": "Отметьте страницу 1",
+        "text": "Откройте боковую панель → «Страницы». Наведите курсор на первую миниатюру и поставьте галочку слева вверху.",
+        "id": "select-page"
       },
       {
         "title": "Найдите значок картинок",
-        "text": "Под миниатюрами нажмите «Экспортировать страницы». Это две картинки рядом с корзиной."
+        "text": "Под миниатюрами нажмите «Экспортировать страницы». Это две картинки рядом с корзиной.",
+        "id": "export-pages"
       },
       {
         "title": "Проверьте выбор",
-        "text": "Оставьте выбранной одну отмеченную страницу. Нажмите «Экспорт изображений»."
+        "text": "Оставьте выбранной одну отмеченную страницу. Нажмите «Экспорт изображений».",
+        "id": "export-images"
       },
       {
-        "title": "Найдите картинку",
-        "text": "Если появится запрос, выберите место сохранения. Иначе проверьте загрузки браузера."
+        "title": "Откройте JPG",
+        "text": "Дождитесь сообщения об экспорте. Откройте JPG в загрузках браузера или в выбранной папке.",
+        "id": "download"
       }
     ],
     "aliases": "как сохранить страницу картинкой фото из pdf в jpg jpeg конвертировать"
@@ -50,20 +58,24 @@
     "description": "Obtenez une image de toute la page et non un autre PDF. Ici, le navigateur télécharge un JPG.",
     "steps": [
       {
-        "title": "Sélectionner une page",
-        "text": "Dans Pages, survolez une vignette et cochez la case en haut à gauche. Sur mobile, touchez la case."
+        "title": "Cocher la page 1",
+        "text": "Dans le panneau latéral, choisissez Pages. Survolez la première vignette et cochez la case en haut à gauche.",
+        "id": "select-page"
       },
       {
         "title": "Trouver l’icône d’image",
-        "text": "Sous les vignettes, sélectionnez Exporter les pages, les deux images près de la corbeille."
+        "text": "Sous les vignettes, sélectionnez Exporter les pages, les deux images près de la corbeille.",
+        "id": "export-pages"
       },
       {
         "title": "Vérifier la sélection",
-        "text": "Gardez la page sélectionnée et cliquez sur Exporter des images."
+        "text": "Gardez la page sélectionnée et cliquez sur Exporter des images.",
+        "id": "export-images"
       },
       {
-        "title": "Retrouver l’image",
-        "text": "Choisissez un emplacement si nécessaire. Sinon, consultez les téléchargements du navigateur."
+        "title": "Ouvrir le JPG",
+        "text": "Attendez la confirmation d’exportation. Ouvrez le JPG dans les téléchargements du navigateur ou le dossier choisi.",
+        "id": "download"
       }
     ],
     "aliases": "convertir un pdf en jpg jpeg image"
@@ -73,20 +85,24 @@
     "description": "Erhalte ein Bild der ganzen Seite statt einer weiteren PDF. Hier lädt der Browser eine JPG-Datei herunter.",
     "steps": [
       {
-        "title": "Seite wählen",
-        "text": "Zeige unter Seiten auf eine Vorschau und hake sie links oben an. Am Handy tippe direkt auf das Kästchen."
+        "title": "Seite 1 markieren",
+        "text": "Öffne Seiten in der Seitenleiste. Zeige auf die erste Vorschau und setze oben links das Häkchen.",
+        "id": "select-page"
       },
       {
         "title": "Bildsymbol finden",
-        "text": "Wähle unter den Vorschauen Seiten exportieren. Das sind die zwei Bilder neben dem Papierkorb."
+        "text": "Wähle unter den Vorschauen Seiten exportieren. Das sind die zwei Bilder neben dem Papierkorb.",
+        "id": "export-pages"
       },
       {
         "title": "Auswahl prüfen",
-        "text": "Lass die markierte Seite ausgewählt und klicke auf Bilder exportieren."
+        "text": "Lass die markierte Seite ausgewählt und klicke auf Bilder exportieren.",
+        "id": "export-images"
       },
       {
-        "title": "Bild finden",
-        "text": "Wähle bei Nachfrage den Speicherort. Sonst findest du das Bild in den Browser-Downloads."
+        "title": "JPG öffnen",
+        "text": "Warte auf die Exportbestätigung. Öffne das JPG in den Downloads des Browsers oder im gewählten Ordner.",
+        "id": "download"
       }
     ],
     "aliases": "pdf in jpg jpeg umwandeln"
@@ -96,20 +112,24 @@
     "description": "Obtén una imagen de la página completa en lugar de otro PDF. Aquí el navegador descarga un JPG.",
     "steps": [
       {
-        "title": "Elige una página",
-        "text": "En Páginas, pasa el cursor por la miniatura y marca la casilla superior izquierda. En móvil, tócala."
+        "title": "Marca la página 1",
+        "text": "Abre Páginas en el panel lateral. Pasa el cursor por la primera miniatura y marca la casilla superior izquierda.",
+        "id": "select-page"
       },
       {
         "title": "Busca el icono de imágenes",
-        "text": "Bajo las miniaturas, elige Exportar páginas: las dos imágenes junto a la papelera."
+        "text": "Bajo las miniaturas, elige Exportar páginas: las dos imágenes junto a la papelera.",
+        "id": "export-pages"
       },
       {
         "title": "Comprueba la selección",
-        "text": "Mantén la página seleccionada y pulsa Exportar imágenes."
+        "text": "Mantén la página seleccionada y pulsa Exportar imágenes.",
+        "id": "export-images"
       },
       {
-        "title": "Busca la imagen",
-        "text": "Elige dónde guardarla si se te pide. Si no, revisa las descargas del navegador."
+        "title": "Abre el JPG",
+        "text": "Espera la confirmación de exportación. Abre el JPG en las descargas del navegador o en la carpeta elegida.",
+        "id": "download"
       }
     ],
     "aliases": "convertir pdf a jpg jpeg imagen"
@@ -119,20 +139,24 @@
     "description": "Ottieni un’immagine dell’intera pagina invece di un altro PDF. Qui il browser scarica un JPG.",
     "steps": [
       {
-        "title": "Scegli una pagina",
-        "text": "In Pagine, passa sulla miniatura e spunta la casella in alto a sinistra. Sul telefono, toccala."
+        "title": "Seleziona pagina 1",
+        "text": "Apri Pagine nella barra laterale. Passa sulla prima miniatura e spunta la casella in alto a sinistra.",
+        "id": "select-page"
       },
       {
         "title": "Trova l’icona delle immagini",
-        "text": "Sotto le miniature scegli Esporta pagine: le due immagini accanto al cestino."
+        "text": "Sotto le miniature scegli Esporta pagine: le due immagini accanto al cestino.",
+        "id": "export-pages"
       },
       {
         "title": "Controlla la selezione",
-        "text": "Mantieni la pagina selezionata e premi Esporta immagini."
+        "text": "Mantieni la pagina selezionata e premi Esporta immagini.",
+        "id": "export-images"
       },
       {
-        "title": "Trova l’immagine",
-        "text": "Se richiesto, scegli la destinazione. Altrimenti controlla i download del browser."
+        "title": "Apri il JPG",
+        "text": "Attendi la conferma dell’esportazione. Apri il JPG dai download del browser o dalla cartella scelta.",
+        "id": "download"
       }
     ],
     "aliases": "convertire pdf in jpg jpeg immagine"
@@ -142,20 +166,24 @@
     "description": "Obtenha a imagem da página inteira em vez de outro PDF. Neste exemplo, o navegador transfere um JPG.",
     "steps": [
       {
-        "title": "Selecionar a página",
-        "text": "Em Páginas, passe o rato sobre a miniatura. Marque a caixa superior esquerda. No telemóvel, toque na caixa."
+        "title": "Marcar a página 1",
+        "text": "No painel lateral, abra Páginas. Passe o rato sobre a primeira miniatura e marque a caixa superior esquerda.",
+        "id": "select-page"
       },
       {
         "title": "Encontrar as imagens",
-        "text": "Sob as miniaturas, escolha Exportar páginas: as duas imagens junto ao caixote do lixo."
+        "text": "Sob as miniaturas, escolha Exportar páginas: as duas imagens junto ao caixote do lixo.",
+        "id": "export-pages"
       },
       {
         "title": "Verificar a seleção",
-        "text": "Mantenha a página selecionada e prima Exportar imagens."
+        "text": "Mantenha a página selecionada e prima Exportar imagens.",
+        "id": "export-images"
       },
       {
-        "title": "Encontrar a imagem",
-        "text": "Escolha o destino se lhe for pedido. Caso contrário, veja as transferências do navegador."
+        "title": "Abrir o JPG",
+        "text": "Aguarde a confirmação da exportação. Abra o JPG nas transferências do navegador ou na pasta escolhida.",
+        "id": "download"
       }
     ],
     "aliases": "converter pdf em jpg jpeg imagem"
@@ -165,20 +193,24 @@
     "description": "Obtenha uma imagem da página inteira em vez de outro PDF. Aqui o navegador baixa um JPG.",
     "steps": [
       {
-        "title": "Escolha uma página",
-        "text": "Em Páginas, passe o mouse sobre a miniatura. Marque a caixa superior esquerda. No celular, toque na caixa."
+        "title": "Marque a página 1",
+        "text": "Na barra lateral, abra Páginas. Passe o mouse sobre a primeira miniatura e marque a caixa superior esquerda.",
+        "id": "select-page"
       },
       {
         "title": "Encontre o ícone de imagens",
-        "text": "Sob as miniaturas, escolha Exportar páginas: as duas imagens ao lado da lixeira."
+        "text": "Sob as miniaturas, escolha Exportar páginas: as duas imagens ao lado da lixeira.",
+        "id": "export-pages"
       },
       {
         "title": "Confira a seleção",
-        "text": "Mantenha a página selecionada e clique em Exportar imagens."
+        "text": "Mantenha a página selecionada e clique em Exportar imagens.",
+        "id": "export-images"
       },
       {
-        "title": "Localize a imagem",
-        "text": "Se solicitado, escolha onde salvar. Caso contrário, veja os downloads do navegador."
+        "title": "Abra o JPG",
+        "text": "Aguarde a confirmação da exportação. Abra o JPG nos downloads do navegador ou na pasta escolhida.",
+        "id": "download"
       }
     ],
     "aliases": "converter pdf em jpg jpeg imagem"
@@ -188,20 +220,24 @@
     "description": "Maak een afbeelding van de hele pagina in plaats van een nieuwe pdf. Hier downloadt de browser een jpg.",
     "steps": [
       {
-        "title": "Pagina kiezen",
-        "text": "Ga onder Pagina’s naar een miniatuur en vink het vakje linksboven aan. Tik op je telefoon op het vakje."
+        "title": "Pagina 1 aanvinken",
+        "text": "Open Pagina’s in de zijbalk. Ga naar de eerste miniatuur en vink het vakje linksboven aan.",
+        "id": "select-page"
       },
       {
         "title": "Afbeeldingspictogram vinden",
-        "text": "Kies Pagina’s exporteren onder de miniaturen: de twee afbeeldingen naast de prullenbak."
+        "text": "Kies Pagina’s exporteren onder de miniaturen: de twee afbeeldingen naast de prullenbak.",
+        "id": "export-pages"
       },
       {
         "title": "Selectie controleren",
-        "text": "Behoud de geselecteerde pagina en kies Afbeeldingen exporteren."
+        "text": "Behoud de geselecteerde pagina en kies Afbeeldingen exporteren.",
+        "id": "export-images"
       },
       {
-        "title": "Afbeelding terugvinden",
-        "text": "Kies een locatie als daarom wordt gevraagd. Kijk anders bij de downloads van je browser."
+        "title": "JPG openen",
+        "text": "Wacht op de bevestiging. Open het JPG-bestand in de downloads van je browser of in de gekozen map.",
+        "id": "download"
       }
     ],
     "aliases": "pdf naar jpg jpeg omzetten"

@@ -5,19 +5,23 @@
     "steps": [
       {
         "title": "Show the pages",
-        "text": "Open the sidebar and choose Pages to see the thumbnails."
+        "text": "Open the sidebar and choose Pages to see the thumbnails.",
+        "id": "pages"
       },
       {
         "title": "Pick the position",
-        "text": "Right-click the thumbnail that should come next. Choose Insert Pages Before."
+        "text": "Right-click the thumbnail that should come next. Choose Insert Pages Before.",
+        "id": "position"
       },
       {
-        "title": "Add the missing page",
-        "text": "Choose the other PDF. All its pages go in here. Check that 2 now sits between 1 and 3."
+        "title": "Insert the missing sheet",
+        "text": "Choose the PDF with the missing page, here Second.pdf. All its pages are inserted. Check that 2 is now between 1 and 3.",
+        "id": "insert"
       },
       {
-        "title": "Keep the original",
-        "text": "Use the arrow beside Save → Save As. On a phone, look under More tools. Use a new name."
+        "title": "Save and check the copy",
+        "text": "Click the arrow beside Save → Save As. Use a new name if prompted. Otherwise, reopen the copy from Downloads.",
+        "id": "save-copy"
       }
     ],
     "aliases": "add a page to an existing pdf"
@@ -28,19 +32,23 @@
     "steps": [
       {
         "title": "Откройте миниатюры",
-        "text": "Откройте боковую панель и выберите «Страницы»."
+        "text": "Откройте боковую панель и выберите «Страницы».",
+        "id": "pages"
       },
       {
         "title": "Укажите место",
-        "text": "Правой кнопкой нажмите миниатюру следующей страницы → «Вставить страницы перед»."
+        "text": "Правой кнопкой нажмите миниатюру следующей страницы → «Вставить страницы перед».",
+        "id": "position"
       },
       {
-        "title": "Добавьте лист",
-        "text": "Выберите другой PDF. Вставятся все его страницы. Лист 2 должен оказаться между 1 и 3."
+        "title": "Вставьте пропущенный лист",
+        "text": "Выберите PDF с пропущенным листом, в примере Second.pdf. Вставятся все страницы файла. Лист 2 должен оказаться между 1 и 3.",
+        "id": "insert"
       },
       {
-        "title": "Сохраните копию",
-        "text": "Стрелка у кнопки сохранения → Сохранить как. На телефоне откройте «Ещё». Задайте новое имя."
+        "title": "Проверьте сохранённую копию",
+        "text": "Нажмите стрелку у кнопки сохранения → «Сохранить как». Если появится запрос, задайте новое имя. Иначе откройте копию из загрузок.",
+        "id": "save-copy"
       }
     ],
     "aliases": "как добавить страницу вставить лист в готовый pdf"
@@ -51,19 +59,23 @@
     "steps": [
       {
         "title": "Afficher les pages",
-        "text": "Ouvrez le panneau latéral et choisissez Pages pour voir les vignettes."
+        "text": "Ouvrez le panneau latéral et choisissez Pages pour voir les vignettes.",
+        "id": "pages"
       },
       {
         "title": "Choisir l’emplacement",
-        "text": "Clic droit sur la vignette qui doit suivre → Insérer des pages avant."
+        "text": "Clic droit sur la vignette qui doit suivre → Insérer des pages avant.",
+        "id": "position"
       },
       {
-        "title": "Ajouter la feuille",
-        "text": "Sélectionnez le PDF à insérer en entier. Vérifiez que la feuille 2 est entre 1 et 3."
+        "title": "Insérer la feuille manquante",
+        "text": "Choisissez le PDF à insérer, ici Second.pdf. Toutes ses pages sont ajoutées. Vérifiez que la feuille 2 se trouve entre 1 et 3.",
+        "id": "insert"
       },
       {
-        "title": "Garder l’original",
-        "text": "Flèche près d’Enregistrer → Enregistrer sous. Sur mobile, ouvrez Plus d’outils. Changez le nom."
+        "title": "Vérifier la copie",
+        "text": "Flèche près d’Enregistrer → Enregistrer sous. Indiquez un nouveau nom si demandé. Sinon, ouvrez la copie dans Téléchargements.",
+        "id": "save-copy"
       }
     ],
     "aliases": "ajouter insérer une page"
@@ -74,19 +86,23 @@
     "steps": [
       {
         "title": "Seiten einblenden",
-        "text": "Öffne die Seitenleiste und wähle Seiten, um die Vorschaubilder zu sehen."
+        "text": "Öffne die Seitenleiste und wähle Seiten, um die Vorschaubilder zu sehen.",
+        "id": "pages"
       },
       {
         "title": "Position wählen",
-        "text": "Rechtsklick auf die nachfolgende Seite → Seiten davor einfügen."
+        "text": "Rechtsklick auf die nachfolgende Seite → Seiten davor einfügen.",
+        "id": "position"
       },
       {
-        "title": "Seite einfügen",
-        "text": "Wähle die andere PDF. Alle Seiten werden eingefügt. Prüfe, ob 2 zwischen 1 und 3 steht."
+        "title": "Fehlendes Blatt einfügen",
+        "text": "Wähle das PDF mit dem fehlenden Blatt, hier Second.pdf. Alle Seiten werden eingefügt. Prüfe, ob 2 zwischen 1 und 3 steht.",
+        "id": "insert"
       },
       {
-        "title": "Original behalten",
-        "text": "Pfeil neben Speichern → Speichern unter. Am Handy unter Weitere Werkzeuge. Neuen Namen wählen."
+        "title": "Kopie prüfen",
+        "text": "Pfeil neben Speichern → Speichern unter. Gib auf Nachfrage einen neuen Namen ein. Öffne die Kopie sonst in den Downloads.",
+        "id": "save-copy"
       }
     ],
     "aliases": "seite hinzufügen einfügen"
@@ -97,19 +113,23 @@
     "steps": [
       {
         "title": "Muestra las páginas",
-        "text": "Abre el panel lateral y elige Páginas para ver las miniaturas."
+        "text": "Abre el panel lateral y elige Páginas para ver las miniaturas.",
+        "id": "pages"
       },
       {
         "title": "Elige la posición",
-        "text": "Haz clic derecho en la miniatura que irá después → Insertar páginas antes."
+        "text": "Haz clic derecho en la miniatura que irá después → Insertar páginas antes.",
+        "id": "position"
       },
       {
-        "title": "Añade la hoja",
-        "text": "Elige el otro PDF. Se insertan todas sus páginas. Comprueba que la 2 esté entre la 1 y la 3."
+        "title": "Inserta la hoja que falta",
+        "text": "Elige el PDF con la hoja que falta, aquí Second.pdf. Se insertan todas sus páginas. Comprueba que el 2 esté entre el 1 y el 3.",
+        "id": "insert"
       },
       {
-        "title": "Conserva el original",
-        "text": "Flecha junto a Guardar → Guardar como. En el móvil, abre Más herramientas. Usa otro nombre."
+        "title": "Comprueba la copia",
+        "text": "Flecha junto a Guardar → Guardar como. Si se solicita, usa otro nombre. Si no, abre la copia en Descargas.",
+        "id": "save-copy"
       }
     ],
     "aliases": "añadir insertar una página"
@@ -120,19 +140,23 @@
     "steps": [
       {
         "title": "Mostra le pagine",
-        "text": "Apri la barra laterale e scegli Pagine per vedere le miniature."
+        "text": "Apri la barra laterale e scegli Pagine per vedere le miniature.",
+        "id": "pages"
       },
       {
         "title": "Scegli la posizione",
-        "text": "Clic destro sulla miniatura che verrà dopo → Inserisci pagine prima."
+        "text": "Clic destro sulla miniatura che verrà dopo → Inserisci pagine prima.",
+        "id": "position"
       },
       {
-        "title": "Aggiungi il foglio",
-        "text": "Scegli l’altro PDF. Si inseriscono tutte le pagine. Verifica che la 2 sia tra la 1 e la 3."
+        "title": "Inserisci il foglio mancante",
+        "text": "Scegli il PDF con il foglio mancante, qui Second.pdf. Verranno inserite tutte le sue pagine. Verifica che il 2 sia tra l’1 e il 3.",
+        "id": "insert"
       },
       {
-        "title": "Conserva l’originale",
-        "text": "Freccia accanto a Salva → Salva con nome. Sul telefono, cerca in Altri strumenti. Cambia nome."
+        "title": "Controlla la copia",
+        "text": "Freccia accanto a Salva → Salva con nome. Se richiesto, usa un altro nome. Altrimenti apri la copia nei download.",
+        "id": "save-copy"
       }
     ],
     "aliases": "aggiungere inserire una pagina"
@@ -143,19 +167,23 @@
     "steps": [
       {
         "title": "Ver as páginas",
-        "text": "Abra o painel lateral e escolha Páginas para ver as miniaturas."
+        "text": "Abra o painel lateral e escolha Páginas para ver as miniaturas.",
+        "id": "pages"
       },
       {
         "title": "Escolher a posição",
-        "text": "Clique com o botão direito na miniatura seguinte → Inserir Páginas Antes."
+        "text": "Clique com o botão direito na miniatura seguinte → Inserir Páginas Antes.",
+        "id": "position"
       },
       {
-        "title": "Adicionar a folha",
-        "text": "Escolha o outro PDF. Todas as páginas são inseridas. Verifique se a 2 está entre a 1 e a 3."
+        "title": "Inserir a folha em falta",
+        "text": "Selecione o PDF com a folha em falta, aqui Second.pdf. São inseridas todas as páginas. Confirme que o 2 fica entre o 1 e o 3.",
+        "id": "insert"
       },
       {
-        "title": "Manter o original",
-        "text": "Seta junto a Guardar → Guardar Como. No telemóvel, veja Mais ferramentas. Use outro nome."
+        "title": "Verificar a cópia",
+        "text": "Seta junto a Guardar → Guardar Como. Se lhe for pedido, use outro nome. Caso contrário, abra a cópia nas transferências.",
+        "id": "save-copy"
       }
     ],
     "aliases": "adicionar inserir uma página"
@@ -166,19 +194,23 @@
     "steps": [
       {
         "title": "Veja as páginas",
-        "text": "Abra o painel lateral e escolha Páginas para ver as miniaturas."
+        "text": "Abra o painel lateral e escolha Páginas para ver as miniaturas.",
+        "id": "pages"
       },
       {
         "title": "Escolha a posição",
-        "text": "Clique com o botão direito na miniatura seguinte → Inserir Páginas Antes."
+        "text": "Clique com o botão direito na miniatura seguinte → Inserir Páginas Antes.",
+        "id": "position"
       },
       {
-        "title": "Adicione a folha",
-        "text": "Escolha o outro PDF. Todas as páginas são inseridas. Confira se a 2 está entre a 1 e a 3."
+        "title": "Insira a folha que falta",
+        "text": "Escolha o PDF com a folha que falta, aqui Second.pdf. Todas as páginas dele serão inseridas. Confira se o 2 fica entre o 1 e o 3.",
+        "id": "insert"
       },
       {
-        "title": "Mantenha o original",
-        "text": "Seta ao lado de Salvar → Salvar Como. No celular, abra Mais ferramentas. Use outro nome."
+        "title": "Confira a cópia",
+        "text": "Seta ao lado de Salvar → Salvar Como. Se solicitado, use outro nome. Caso contrário, abra a cópia nos downloads.",
+        "id": "save-copy"
       }
     ],
     "aliases": "adicionar inserir uma página"
@@ -189,19 +221,23 @@
     "steps": [
       {
         "title": "Pagina’s tonen",
-        "text": "Open de zijbalk en kies Pagina’s om de miniaturen te zien."
+        "text": "Open de zijbalk en kies Pagina’s om de miniaturen te zien.",
+        "id": "pages"
       },
       {
         "title": "Positie kiezen",
-        "text": "Klik met rechts op de miniatuur die erna moet komen → Pagina’s ervoor invoegen."
+        "text": "Klik met rechts op de miniatuur die erna moet komen → Pagina’s ervoor invoegen.",
+        "id": "position"
       },
       {
-        "title": "Blad toevoegen",
-        "text": "Kies de andere pdf. Alle pagina’s komen erin. Kijk of 2 nu tussen 1 en 3 staat."
+        "title": "Ontbrekend blad invoegen",
+        "text": "Kies de PDF met het ontbrekende blad, hier Second.pdf. Alle pagina’s worden ingevoegd. Controleer of 2 tussen 1 en 3 staat.",
+        "id": "insert"
       },
       {
-        "title": "Origineel behouden",
-        "text": "Pijl naast Opslaan → Opslaan als. Op de telefoon onder Meer gereedschap. Kies een andere naam."
+        "title": "Kopie controleren",
+        "text": "Pijl naast Opslaan → Opslaan als. Kies zo nodig een andere naam. Open anders de kopie in Downloads.",
+        "id": "save-copy"
       }
     ],
     "aliases": "pagina toevoegen invoegen"

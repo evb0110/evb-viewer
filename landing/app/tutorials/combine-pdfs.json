@@ -5,19 +5,23 @@
     "steps": [
       {
         "title": "Choose the files",
-        "text": "On the start screen, select Combine Files → Choose Files. Select both PDFs."
+        "text": "On the start screen, select Combine Files → Choose Files. Select both PDFs.",
+        "id": "choose-files"
       },
       {
         "title": "Put A before B",
-        "text": "Use the arrows next to a filename. Here, move B down one place."
+        "text": "Use the arrows next to a filename. Here, move B down one place.",
+        "id": "order"
       },
       {
-        "title": "Review the new PDF",
-        "text": "Press the blue button at the bottom. The combined PDF opens but isn’t saved yet."
+        "title": "Combine the two files",
+        "text": "Click Combine 2 files at the bottom right. The new PDF opens, but isn’t saved yet.",
+        "id": "combine"
       },
       {
-        "title": "Keep the original",
-        "text": "Use the arrow beside Save → Save As. On a phone, look under More tools. Use a new name."
+        "title": "Save and check the copy",
+        "text": "Click the arrow beside Save → Save As. Use a new name if prompted. Otherwise, reopen the copy from Downloads.",
+        "id": "save-copy"
       }
     ],
     "aliases": "merge join pdfs combine multiple pdf files pictures into one"
@@ -28,19 +32,23 @@
     "steps": [
       {
         "title": "Добавьте файлы",
-        "text": "На начальном экране нажмите «Объединить файлы» → «Выбрать файлы». Выберите оба PDF."
+        "text": "На начальном экране нажмите «Объединить файлы» → «Выбрать файлы». Выберите оба PDF.",
+        "id": "choose-files"
       },
       {
         "title": "Поменяйте порядок",
-        "text": "Используйте стрелки рядом с именем файла. Здесь опускаем B на одну строку."
+        "text": "Используйте стрелки рядом с именем файла. Здесь опускаем B на одну строку.",
+        "id": "order"
       },
       {
-        "title": "Проверьте результат",
-        "text": "Нажмите синюю кнопку внизу. Новый PDF откроется, но его ещё нужно сохранить."
+        "title": "Объедините два файла",
+        "text": "Справа внизу нажмите «Объединить 2 файла». Новый PDF откроется, но его ещё нужно сохранить.",
+        "id": "combine"
       },
       {
-        "title": "Сохраните копию",
-        "text": "Стрелка у кнопки сохранения → Сохранить как. На телефоне откройте «Ещё». Задайте новое имя."
+        "title": "Проверьте сохранённую копию",
+        "text": "Нажмите стрелку у кнопки сохранения → «Сохранить как». Если появится запрос, задайте новое имя. Иначе откройте копию из загрузок.",
+        "id": "save-copy"
       }
     ],
     "aliases": "склеить соединить собрать несколько пдф файлов в один pdf из фото картинок"
@@ -51,19 +59,23 @@
     "steps": [
       {
         "title": "Choisir les fichiers",
-        "text": "À l’accueil, cliquez sur Combiner des fichiers → Choisir des fichiers. Sélectionnez les deux PDF."
+        "text": "À l’accueil, cliquez sur Combiner des fichiers → Choisir des fichiers. Sélectionnez les deux PDF.",
+        "id": "choose-files"
       },
       {
         "title": "Placer A avant B",
-        "text": "Utilisez les flèches à côté du nom. Ici, faites descendre B d’un rang."
+        "text": "Utilisez les flèches à côté du nom. Ici, faites descendre B d’un rang.",
+        "id": "order"
       },
       {
-        "title": "Vérifier le PDF",
-        "text": "Cliquez sur le bouton bleu en bas. Le PDF s’ouvre, mais il reste à l’enregistrer."
+        "title": "Combiner les deux fichiers",
+        "text": "En bas à droite, cliquez sur le bouton pour combiner les deux fichiers. Le nouveau PDF s’ouvre sans être enregistré.",
+        "id": "combine"
       },
       {
-        "title": "Garder l’original",
-        "text": "Flèche près d’Enregistrer → Enregistrer sous. Sur mobile, ouvrez Plus d’outils. Changez le nom."
+        "title": "Vérifier la copie",
+        "text": "Flèche près d’Enregistrer → Enregistrer sous. Indiquez un nouveau nom si demandé. Sinon, ouvrez la copie dans Téléchargements.",
+        "id": "save-copy"
       }
     ],
     "aliases": "fusionner joindre plusieurs pdf en un seul"
@@ -74,19 +86,23 @@
     "steps": [
       {
         "title": "Dateien auswählen",
-        "text": "Wähle auf der Startseite Dateien zusammenführen → Dateien auswählen. Wähle beide PDFs."
+        "text": "Wähle auf der Startseite Dateien zusammenführen → Dateien auswählen. Wähle beide PDFs.",
+        "id": "choose-files"
       },
       {
         "title": "A vor B setzen",
-        "text": "Nutze die Pfeile neben dem Dateinamen. Verschiebe hier B um eine Zeile nach unten."
+        "text": "Nutze die Pfeile neben dem Dateinamen. Verschiebe hier B um eine Zeile nach unten.",
+        "id": "order"
       },
       {
-        "title": "Ergebnis prüfen",
-        "text": "Klicke unten auf die blaue Schaltfläche. Die neue PDF öffnet sich und ist noch nicht gespeichert."
+        "title": "Beide Dateien verbinden",
+        "text": "Klicke unten rechts auf die Schaltfläche zum Kombinieren der beiden Dateien. Das neue PDF ist noch nicht gespeichert.",
+        "id": "combine"
       },
       {
-        "title": "Original behalten",
-        "text": "Pfeil neben Speichern → Speichern unter. Am Handy unter Weitere Werkzeuge. Neuen Namen wählen."
+        "title": "Kopie prüfen",
+        "text": "Pfeil neben Speichern → Speichern unter. Gib auf Nachfrage einen neuen Namen ein. Öffne die Kopie sonst in den Downloads.",
+        "id": "save-copy"
       }
     ],
     "aliases": "pdf zusammenfügen verbinden zusammenführen mehrere dateien"
@@ -97,19 +113,23 @@
     "steps": [
       {
         "title": "Elige los archivos",
-        "text": "En Inicio, pulsa Combinar archivos → Elegir archivos. Selecciona los dos PDF."
+        "text": "En Inicio, pulsa Combinar archivos → Elegir archivos. Selecciona los dos PDF.",
+        "id": "choose-files"
       },
       {
         "title": "Coloca A antes de B",
-        "text": "Usa las flechas junto al nombre del archivo. Aquí bajamos B un puesto."
+        "text": "Usa las flechas junto al nombre del archivo. Aquí bajamos B un puesto.",
+        "id": "order"
       },
       {
-        "title": "Comprueba el PDF",
-        "text": "Pulsa el botón azul de abajo. El nuevo PDF se abre, pero aún no está guardado."
+        "title": "Combina los dos archivos",
+        "text": "Abajo a la derecha, pulsa el botón para combinar los dos archivos. El PDF se abre, pero aún no se ha guardado.",
+        "id": "combine"
       },
       {
-        "title": "Conserva el original",
-        "text": "Flecha junto a Guardar → Guardar como. En el móvil, abre Más herramientas. Usa otro nombre."
+        "title": "Comprueba la copia",
+        "text": "Flecha junto a Guardar → Guardar como. Si se solicita, usa otro nombre. Si no, abre la copia en Descargas.",
+        "id": "save-copy"
       }
     ],
     "aliases": "fusionar juntar unir varios pdf en uno"
@@ -120,19 +140,23 @@
     "steps": [
       {
         "title": "Scegli i file",
-        "text": "Nella schermata iniziale, seleziona Unisci file → Scegli file. Seleziona i due PDF."
+        "text": "Nella schermata iniziale, seleziona Unisci file → Scegli file. Seleziona i due PDF.",
+        "id": "choose-files"
       },
       {
         "title": "Metti A prima di B",
-        "text": "Usa le frecce accanto al nome del file. Qui spostiamo B in basso di una posizione."
+        "text": "Usa le frecce accanto al nome del file. Qui spostiamo B in basso di una posizione.",
+        "id": "order"
       },
       {
-        "title": "Controlla il PDF",
-        "text": "Premi il pulsante blu in basso. Il nuovo PDF si apre, ma non è ancora salvato."
+        "title": "Unisci i due file",
+        "text": "In basso a destra, fai clic sul pulsante per unire i due file. Il PDF si apre, ma non è ancora salvato.",
+        "id": "combine"
       },
       {
-        "title": "Conserva l’originale",
-        "text": "Freccia accanto a Salva → Salva con nome. Sul telefono, cerca in Altri strumenti. Cambia nome."
+        "title": "Controlla la copia",
+        "text": "Freccia accanto a Salva → Salva con nome. Se richiesto, usa un altro nome. Altrimenti apri la copia nei download.",
+        "id": "save-copy"
       }
     ],
     "aliases": "unire più pdf in uno solo"
@@ -143,19 +167,23 @@
     "steps": [
       {
         "title": "Escolher os ficheiros",
-        "text": "No início, selecione Combinar ficheiros → Escolher ficheiros. Selecione os dois PDF."
+        "text": "No início, selecione Combinar ficheiros → Escolher ficheiros. Selecione os dois PDF.",
+        "id": "choose-files"
       },
       {
         "title": "Colocar A antes de B",
-        "text": "Use as setas junto ao nome do ficheiro. Aqui, desça B uma posição."
+        "text": "Use as setas junto ao nome do ficheiro. Aqui, desça B uma posição.",
+        "id": "order"
       },
       {
-        "title": "Verificar o PDF",
-        "text": "Prima o botão azul em baixo. O novo PDF abre, mas ainda não está guardado."
+        "title": "Combinar os dois ficheiros",
+        "text": "No canto inferior direito, clique no botão para combinar os dois ficheiros. O PDF abre-se, mas ainda não foi guardado.",
+        "id": "combine"
       },
       {
-        "title": "Manter o original",
-        "text": "Seta junto a Guardar → Guardar Como. No telemóvel, veja Mais ferramentas. Use outro nome."
+        "title": "Verificar a cópia",
+        "text": "Seta junto a Guardar → Guardar Como. Se lhe for pedido, use outro nome. Caso contrário, abra a cópia nas transferências.",
+        "id": "save-copy"
       }
     ],
     "aliases": "juntar unir vários pdf num só"
@@ -166,19 +194,23 @@
     "steps": [
       {
         "title": "Escolha os arquivos",
-        "text": "Na tela inicial, toque em Combinar arquivos → Escolher Arquivos. Selecione os dois PDFs."
+        "text": "Na tela inicial, toque em Combinar arquivos → Escolher Arquivos. Selecione os dois PDFs.",
+        "id": "choose-files"
       },
       {
         "title": "Coloque A antes de B",
-        "text": "Use as setas ao lado do nome do arquivo. Aqui, mova B uma posição para baixo."
+        "text": "Use as setas ao lado do nome do arquivo. Aqui, mova B uma posição para baixo.",
+        "id": "order"
       },
       {
-        "title": "Confira o PDF",
-        "text": "Toque no botão azul na parte inferior. O novo PDF se abre, mas ainda não foi salvo."
+        "title": "Combine os dois arquivos",
+        "text": "No canto inferior direito, clique no botão para combinar os dois arquivos. O PDF será aberto, mas ainda não estará salvo.",
+        "id": "combine"
       },
       {
-        "title": "Mantenha o original",
-        "text": "Seta ao lado de Salvar → Salvar Como. No celular, abra Mais ferramentas. Use outro nome."
+        "title": "Confira a cópia",
+        "text": "Seta ao lado de Salvar → Salvar Como. Se solicitado, use outro nome. Caso contrário, abra a cópia nos downloads.",
+        "id": "save-copy"
       }
     ],
     "aliases": "juntar unir vários pdf em um só"
@@ -189,19 +221,23 @@
     "steps": [
       {
         "title": "Bestanden kiezen",
-        "text": "Kies op het startscherm Bestanden samenvoegen → Bestanden kiezen. Selecteer beide pdf’s."
+        "text": "Kies op het startscherm Bestanden samenvoegen → Bestanden kiezen. Selecteer beide pdf’s.",
+        "id": "choose-files"
       },
       {
         "title": "A voor B zetten",
-        "text": "Gebruik de pijlen naast de bestandsnaam. Verplaats B hier één plaats omlaag."
+        "text": "Gebruik de pijlen naast de bestandsnaam. Verplaats B hier één plaats omlaag.",
+        "id": "order"
       },
       {
-        "title": "Pdf controleren",
-        "text": "Klik onderaan op de blauwe knop. De nieuwe pdf opent, maar is nog niet opgeslagen."
+        "title": "Beide bestanden samenvoegen",
+        "text": "Klik rechtsonder op de knop om de twee bestanden samen te voegen. De nieuwe PDF is nog niet opgeslagen.",
+        "id": "combine"
       },
       {
-        "title": "Origineel behouden",
-        "text": "Pijl naast Opslaan → Opslaan als. Op de telefoon onder Meer gereedschap. Kies een andere naam."
+        "title": "Kopie controleren",
+        "text": "Pijl naast Opslaan → Opslaan als. Kies zo nodig een andere naam. Open anders de kopie in Downloads.",
+        "id": "save-copy"
       }
     ],
     "aliases": "pdf samenvoegen combineren bestanden"
