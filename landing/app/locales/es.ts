@@ -102,16 +102,16 @@ export default {
             published: 'Publicado el {date}',
         },
         film: {
-            ariaLabel: 'Grabación de EVB Viewer: un escaneo sin procesar de 1880 se limpia, se reconoce en alemán y se busca «Edessa».',
+            ariaLabel: 'Tras reconocer el texto alemán del libro de 1880, EVB Viewer encuentra dos menciones de «Edessa».',
             play: 'Reproducir la grabación',
             pause: 'Pausar la grabación',
             position: 'Posición de la grabación',
-            caption: 'Un escaneo de una obra de dominio público de 1880, primero en 3D y luego en EVB Viewer.',
+            caption: 'Limpiamos las páginas escaneadas de un libro de 1880, reconocemos el texto en alemán y buscamos «Edessa».',
         },
         installers: {
-            heading: 'Descargas de escritorio',
+            heading: 'Descargas',
             description:
-                'Los builds de escritorio añaden limpieza de escaneos, integración nativa con el sistema operativo y flujos más pesados, como combinaciones grandes. El instalador recomendado se basa en tu dispositivo actual, pero todos los builds siguen disponibles.',
+                'Elige la versión para tu dispositivo. También puedes limpiar las páginas escaneadas y reconocer el texto en el navegador.',
             loading: 'Cargando enlaces de la versión más reciente...',
             error: 'No se pudieron cargar los artefactos de la versión en este momento.',
             retry: 'Reintentar',
@@ -175,8 +175,8 @@ export default {
                     text: 'Endereza, elimina motas, binariza, recorta y separa páginas dobles con un motor nativo, y compara cada página antes y después.',
                 },
                 ocr: {
-                    title: 'OCR en 30 idiomas',
-                    text: 'Tesseract con los modelos tessdata_best añade una capa de texto con búsqueda. El inglés y el ruso vienen incluidos; los demás idiomas se descargan una vez, cuando los eliges.',
+                    title: 'Reconocimiento de texto en más de 30 idiomas',
+                    text: 'Con el reconocimiento óptico de caracteres (OCR) puedes buscar y copiar texto de las páginas escaneadas.',
                 },
                 search: {
                     title: 'Búsqueda y navegación',
@@ -192,7 +192,7 @@ export default {
                 },
                 export: {
                     title: 'Exportación',
-                    text: 'Guarda el resultado como PDF o exporta páginas a PNG, JPG, TIFF o DOCX.',
+                    text: 'Guarda el documento en PDF, las páginas en PNG, JPG o TIFF y el texto en DOCX.',
                 },
             },
         },
@@ -226,11 +226,11 @@ export default {
                 },
                 files: {
                     question: '¿Se suben mis documentos a algún sitio?',
-                    answer: 'No. La aplicación de escritorio limpia, reconoce, anota y exporta los documentos en tu ordenador y funciona sin conexión. La aplicación web y la extensión de Chrome procesan localmente en tu navegador los archivos que abres.',
+                    answer: 'EVB Viewer procesa los archivos en tu dispositivo. Si usas el asistente de IA, este puede enviar contenido del documento al proveedor que elijas.',
                 },
                 languages: {
                     question: '¿Qué idiomas reconoce el OCR?',
-                    answer: 'Unos 30, entre ellos inglés, alemán, francés, ruso, griego, hebreo, árabe y siríaco. El inglés y el ruso vienen con la aplicación; los demás modelos se descargan una vez, la primera vez que los eliges. La aplicación web lee los mismos idiomas.',
+                    answer: 'Más de 30, entre ellos español, inglés, alemán, francés, ruso, griego, hebreo, árabe y siríaco. La aplicación de escritorio incluye los modelos de inglés y ruso y descarga los demás cuando los necesitas. En el navegador, cada modelo se descarga al usarlo por primera vez.',
                 },
                 formats: {
                     question: '¿Qué archivos abre?',
@@ -251,16 +251,16 @@ export default {
             },
         },
         entryPoints: {
-            heading: 'Elige el punto de entrada correcto',
+            heading: '¿Qué versión elegir?',
             description:
                 'Empieza en la app web para archivos locales rápidos, añade la extensión de Chrome para abrir enlaces PDF y DjVu directamente en Chrome, o instala la app de escritorio para integración nativa con el sistema y flujos más pesados.',
             web: {
                 title: 'App web',
                 description:
                     'Ideal para abrir PDF locales, archivos DjVu e imágenes comunes de inmediato y luego revisar, marcar y exportar sin instalar nada.',
-                point1: 'Flujos de trabajo de PDF, DjVu e imágenes',
-                point2: 'Sin fricción de instalación ni actualizaciones',
-                point3: 'Genial para revisión rápida, marcado, edición de páginas, OCR y exportación',
+                point1: 'Abre archivos PDF y DjVu e imágenes',
+                point2: 'Sin instalaciones ni actualizaciones manuales',
+                point3: 'Limpia documentos escaneados, reconoce el texto y edita las páginas',
                 action: 'Abrir app web',
             },
             chromeExtension: {
@@ -274,7 +274,7 @@ export default {
             desktop: {
                 title: 'App de escritorio',
                 description:
-                    'Ideal para limpieza de escaneos, integración nativa con el sistema, trabajos de combinación más grandes y flujos que necesitan más que los límites de memoria del navegador.',
+                    'Prueba la aplicación de escritorio si trabajas con archivos grandes o necesitas combinar muchos documentos en un solo PDF.',
                 point1: 'Limpieza de escaneos antes del OCR',
                 point2: 'Trabajos mayores de combinación y exportación',
                 point3: 'Diálogos nativos de escritorio e integración con el sistema',
@@ -294,13 +294,13 @@ export default {
             title: 'Funciones de EVB Viewer para navegador y escritorio',
             ogTitle: 'Vista general de funciones de EVB Viewer',
             ogDescription:
-                'Mira qué cubre EVB Viewer en el navegador hoy y qué añade la app de escritorio para limpieza de escaneos, integración nativa con el sistema y trabajos más grandes.',
+                'Limpia páginas escaneadas, reconoce el texto y edita PDF. Compara las funciones del navegador y de la aplicación de escritorio.',
         },
         hero: {
             badge: 'Limpieza nativa de escaneos y OCR',
             title: 'Limpia escaneos sin procesar, luego busca y anota el PDF',
             subtitle:
-                'EVB Viewer funciona sin conexión en macOS, Windows y Linux. Su motor nativo en Rust endereza, elimina motas, binariza, recorta y divide páginas dobles. El OCR de Tesseract con modelos tessdata-best admite 30 idiomas. Está pensado para archivistas, bibliotecarios, historiadores, filólogos y personas que mantienen bibliotecas personales de escaneos.',
+                'Endereza las páginas, elimina manchas y separa las páginas dobles. El reconocimiento de texto admite más de 30 idiomas tanto en el navegador como en la aplicación de escritorio.',
         },
         capabilities: {
             heading: 'Capacidades principales del espacio de trabajo',
@@ -314,9 +314,8 @@ export default {
                     'Los flujos del navegador abren PDF locales, archivos DjVu e imágenes comunes. La app de escritorio evita los límites de memoria del navegador en trabajos más pesados.',
             },
             ocr: {
-                title: 'OCR con salida buscable',
-                description:
-                    'El OCR se ejecuta localmente en el navegador y en los builds de escritorio y conserva el resultado buscable dentro del documento editado. Ambos leen los mismos idiomas, unos 30.',
+                title: 'Buscar texto en un documento escaneado',
+                description: 'El texto se reconoce en tu dispositivo. Guarda el PDF para poder buscar palabras cuando vuelvas a abrirlo.',
             },
             annotations: {
                 title: 'Herramientas de anotación profundas',
@@ -360,13 +359,13 @@ export default {
             },
         },
         platforms: {
-            heading: 'Matriz de disponibilidad',
-            description: 'EVB Viewer abarca la app web, una extensión para Chrome y tres sistemas operativos de escritorio.',
-            colOs: 'Superficie',
-            colArch: 'Disponibilidad',
-            colInstallers: 'Cómo se entrega',
+            heading: 'Plataformas compatibles',
+            description: 'Consulta qué versión funciona en tu dispositivo y cómo instalarla.',
+            colOs: 'Plataforma',
+            colArch: 'Requisitos',
+            colInstallers: 'Instalación',
             web: 'App web',
-            webArch: 'Navegador de escritorio moderno',
+            webArch: 'Navegador actualizado en ordenador, móvil o tableta',
             webInstallers: 'Sin instalación',
             chrome: 'Chrome',
             chromeExtension: 'Extensión de Chrome',
@@ -391,7 +390,7 @@ export default {
             title: 'Documentación de EVB Viewer para flujos en navegador y escritorio',
             ogTitle: 'Guía de usuario de EVB Viewer',
             ogDescription:
-                'Empieza con la app del navegador para archivos locales y OCR, y luego instala la app de escritorio cuando necesites limpieza de escaneos, integración nativa con el sistema o trabajos mayores de combinación/exportación.',
+                'Aprende a abrir archivos, limpiar páginas escaneadas y reconocer texto en el navegador o en la aplicación de escritorio.',
         },
         hero: {
             title: 'Guías para la app del navegador y la de escritorio',
@@ -424,7 +423,7 @@ export default {
             chromeExtension: 'Extensión de Chrome',
             repository: 'Repositorio',
             workspaceOverview: 'Vista general del espacio de trabajo',
-            unsignedInstallation: 'Instalar builds sin firmar',
+            unsignedInstallation: 'Instalación',
             openAndCombine: 'Abrir y combinar archivos',
             tabsAndSplits: 'Pestañas y editor dividido',
             windowManagement: 'Gestión de ventanas',
@@ -438,7 +437,7 @@ export default {
         },
         workspace: {
             heading: 'Vista general del espacio de trabajo',
-            intro: 'EVB Viewer es un espacio de trabajo documental que abarca navegador y escritorio. El navegador abre PDF locales, archivos DjVu e imágenes y hace OCR; el escritorio añade limpieza de escaneos, integración nativa con el sistema y más margen para trabajos grandes.',
+            intro: 'Tanto en el navegador como en la aplicación de escritorio puedes abrir archivos PDF y DjVu e imágenes, limpiar las páginas escaneadas y reconocer el texto.',
             li1: 'Arriba: barra de pestañas para abrir, reordenar, dividir y mover pestañas.',
             li2: 'Debajo de las pestañas: barra de herramientas para guardar, exportar, OCR, zoom, modo selección/mano y configuración.',
             li3: 'Centro: visor de documentos con diseños de página única o enfrentadas.',
@@ -447,7 +446,7 @@ export default {
         },
         unsigned: {
             heading: 'Instalar builds de escritorio',
-            intro: 'Usa builds de escritorio para limpieza de escaneos, integración nativa con el sistema y flujos más pesados como combinaciones grandes. Descarga instaladores desde la sección de descargas de EVB Viewer o desde las versiones oficiales.',
+            intro: 'Descarga la versión para tu ordenador desde la web de EVB Viewer o desde la página oficial de versiones en GitHub.',
             li1: 'Instala siempre archivos publicados en las versiones de {repo}.',
             li2: 'Si tu sistema operativo muestra una advertencia, usa los pasos de anulación por plataforma a continuación.',
             macosHeading: 'macOS (DMG):',
@@ -472,6 +471,15 @@ export default {
             linuxLi2: 'Opción de CLI: {command}.',
             linuxLi3: 'Después de instalar, abre EVB Viewer desde el lanzador de aplicaciones de tu escritorio.',
         },
+        commands: {
+            openFile: 'Archivo → Abrir archivo...',
+            openRecent: 'Abrir reciente',
+            convertToPdf: 'Convertir a PDF...',
+            exportDocx: 'Exportar DOCX...',
+            exportImages: 'Exportar imágenes',
+            exportMultiPageTiff: 'Exportar TIFF multipágina',
+            captureRegion: 'Capturar región',
+        },
         openCombine: {
             heading: 'Abrir y combinar archivos',
             intro: 'Usa {menuPath} para abrir archivos compatibles. Los flujos del navegador cubren PDF, archivos DjVu e imágenes comunes; escritorio es mejor para limpieza de escaneos y trabajos de combinación más grandes.',
@@ -480,17 +488,15 @@ export default {
             li3: 'El nombre del archivo generado sigue el primer archivo seleccionado, por ejemplo {example}.',
             li4: 'Si ya hay un documento abierto, la salida combinada se abre en una pestaña nueva para mantener intacto el trabajo actual.',
             li5: '{openRecent} mantiene el historial e incluye un comando para borrar archivos recientes.',
-            convertIntro:
-                '{menuPath} tiene dos comportamientos: en modo DjVu abre opciones de conversión DjVu; de lo contrario abre la selección de archivos y crea un PDF desde las fuentes seleccionadas.',
+            convertIntro: 'Abre un archivo DjVu. Haz clic en {menuPath} encima de la primera página y elige las opciones de conversión.',
         },
         tabsSplits: {
             heading: 'Pestañas y editor dividido',
             intro: 'Las pestañas permiten reordenar con arrastrar, cerrar con clic medio, indicadores de cambios sin guardar y acciones contextuales.',
-            li1: 'Haz clic derecho en una pestaña para abrir comandos de contexto para dividir, enfocar, mover/copiar pestaña y transferir ventana.',
-            li2: '{menuPath} divide hacia la derecha, izquierda, arriba o abajo.',
+            li1: 'Haz clic derecho en la pestaña del PDF → Dividir a la derecha. Ambos paneles muestran el mismo archivo.',
+            li2: 'Desplázate por el panel derecho. El panel izquierdo no se mueve.',
             li3: 'Los paneles divididos incluyen un divisor arrastrable para reequilibrar el espacio del diseño.',
-            li4: '{command} cambia el panel activo sin mover archivos.',
-            li5: '{moveTab} mueve la pestaña; {copyTab} duplica el estado de la vista.',
+            li4: 'Cierra la pestaña derecha con ×. La pestaña original sigue abierta.',
         },
         windowMgmt: {
             heading: 'Gestión de ventanas',
@@ -537,7 +543,7 @@ export default {
         },
         ocrExport: {
             heading: 'OCR y exportaciones',
-            intro: 'Las exportaciones están disponibles en todo el producto. El OCR se ejecuta localmente en el navegador y en los builds de escritorio en los mismos idiomas; la limpieza de escaneos está disponible en la extensión de Chrome y en los builds de escritorio.',
+            intro: 'Limpia primero las páginas escaneadas y después reconoce el texto. Puedes hacerlo en el navegador, en la extensión de Chrome o en la aplicación de escritorio.',
             li1: 'La ventana de OCR admite modos de todas las páginas, página actual o rango personalizado.',
             li2: 'La selección de idioma se agrupa por familias de escritura para configurar más rápido.',
             li3: 'Puedes cancelar un OCR en curso y supervisar el progreso página por página.',
@@ -554,16 +560,15 @@ export default {
             shortcutCol: 'Atajo',
             menuFile: 'Archivo',
             menuFileActions:
-                'Abrir archivo, Abrir reciente, Guardar, Guardar como, Exportar DOCX/Imágenes/TIFF, Convertir a PDF, Nueva pestaña, Cerrar pestaña',
-            menuActions: 'Acciones',
+                'Abrir archivo, Abrir reciente, Guardar, Guardar como, Exportar DOCX/Imágenes/TIFF, Nueva pestaña, Cerrar pestaña',
+            menuActions: 'Editar',
             menuActionsActions: 'Deshacer, Rehacer, Copiar',
             menuPages: 'Páginas',
             menuPagesActions: 'Eliminar páginas seleccionadas, extraer páginas seleccionadas, rotar, insertar páginas',
             menuView: 'Ver',
-            menuViewActions:
-                'Controles de zoom, modos de ajuste, modos de diseño de página, dividir/enfocar/mover/copiar paneles del editor',
+            menuViewActions: 'Ajustar el zoom, cambiar la disposición de las páginas o abrir un panel a la derecha o debajo',
             menuWindow: 'Ventana',
-            menuWindowActions: 'Mover pestaña activa a nueva ventana, mover pestaña activa a otra ventana, fusionar esta ventana en',
+            menuWindowActions: 'Mover una pestaña a una ventana nueva o existente, o combinar ventanas',
             menuHelp: 'Ayuda',
             menuHelpActions: 'Acerca de EVB Viewer',
             shortcutOpenFile: 'Abrir archivo',
@@ -579,7 +584,7 @@ export default {
             shortcutActualSize: 'Tamaño real',
             shortcutFitWidth: 'Ajustar al ancho',
             shortcutFitHeight: 'Ajustar a la altura',
-            shortcutSplitEditor: 'Dividir editor a la derecha',
+            shortcutSplitEditor: 'Nuevo panel a la derecha',
             shortcutFind: 'Buscar en el documento',
             shortcutCycleTabs: 'Cambiar entre pestañas',
             contextMenuNote:

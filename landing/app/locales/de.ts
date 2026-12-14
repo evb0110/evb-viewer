@@ -103,16 +103,15 @@ export default {
             published: 'Veröffentlicht am {date}',
         },
         film: {
-            ariaLabel: 'Aufnahme von EVB Viewer: Ein roher Scan von 1880 wird bereinigt, auf Deutsch erkannt und nach „Edessa“ durchsucht.',
+            ariaLabel: 'EVB Viewer findet nach der Texterkennung zwei Treffer für „Edessa“ im Buch von 1880.',
             play: 'Aufnahme abspielen',
             pause: 'Aufnahme anhalten',
             position: 'Position in der Aufnahme',
-            caption: 'Ein gemeinfreier Scan von 1880, zuerst in 3D und dann in EVB Viewer.',
+            caption: 'Wir bereinigen den Scan eines Buchs von 1880, lassen den deutschen Text erkennen und suchen nach „Edessa“.',
         },
         installers: {
-            heading: 'Desktop-Downloads',
-            description:
-                'Desktop-Builds ergänzen Scan-Bereinigung, native Betriebssystemintegration und umfangreichere Arbeitsabläufe wie große Zusammenführungen. Der empfohlene Installer richtet sich nach deinem aktuellen Gerät, aber jeder Build bleibt auswählbar.',
+            heading: 'Downloads',
+            description: 'Wähle die passende Version für dein Gerät. Auch im Browser kannst du Scans bereinigen und Text erkennen.',
             loading: 'Links zur neuesten Version werden geladen...',
             error: 'Release-Artefakte konnten im Moment nicht geladen werden.',
             retry: 'Erneut versuchen',
@@ -176,8 +175,8 @@ export default {
                     text: 'Geraderichten, Entflecken, Binarisieren, Zuschneiden und Teilen von Doppelseiten mit einer nativen Engine, mit Vorher-nachher-Vergleich für jede Seite.',
                 },
                 ocr: {
-                    title: 'OCR in 30 Sprachen',
-                    text: 'Tesseract mit den tessdata_best-Modellen fügt eine durchsuchbare Textebene hinzu. Englisch und Russisch sind enthalten; andere Sprachen werden einmalig geladen, wenn du sie auswählst.',
+                    title: 'Texterkennung in über 30 Sprachen',
+                    text: 'Mit der Texterkennung (OCR) kannst du Wörter in gescannten Seiten suchen und Text kopieren.',
                 },
                 search: {
                     title: 'Suchen und navigieren',
@@ -193,7 +192,7 @@ export default {
                 },
                 export: {
                     title: 'Export',
-                    text: 'Speichere das Ergebnis als PDF oder exportiere Seiten als PNG, JPG, TIFF oder DOCX.',
+                    text: 'Speichere das Dokument als PDF, einzelne Seiten als PNG, JPG oder TIFF oder den Text als DOCX.',
                 },
             },
         },
@@ -227,11 +226,11 @@ export default {
                 },
                 files: {
                     question: 'Werden meine Dokumente irgendwohin hochgeladen?',
-                    answer: 'Nein. Die Desktop-App bereinigt, erkennt, annotiert und exportiert Dokumente auf deinem Computer und funktioniert offline. Die Browser-App und die Chrome-Erweiterung verarbeiten geöffnete Dateien lokal in deinem Browser.',
+                    answer: 'EVB Viewer verarbeitet deine Dateien auf deinem Gerät. Wenn du den optionalen KI-Assistenten nutzt, kann er Inhalte des Dokuments an den von dir gewählten Anbieter senden.',
                 },
                 languages: {
                     question: 'Welche Sprachen erkennt die OCR?',
-                    answer: 'Rund 30, darunter Englisch, Deutsch, Französisch, Russisch, Griechisch, Hebräisch, Arabisch und Syrisch. Englisch und Russisch sind enthalten; andere Modelle werden bei der ersten Auswahl einmalig geladen. Die Browser-App liest dieselben Sprachen.',
+                    answer: 'Über 30, darunter Deutsch, Englisch, Französisch, Russisch, Griechisch, Hebräisch, Arabisch und Syrisch. Die Desktop-App enthält die Modelle für Englisch und Russisch und lädt die übrigen bei Bedarf herunter. Im Browser werden alle Sprachmodelle bei Bedarf geladen.',
                 },
                 formats: {
                     question: 'Welche Dateien öffnet es?',
@@ -252,16 +251,16 @@ export default {
             },
         },
         entryPoints: {
-            heading: 'Wähle den passenden Einstieg',
+            heading: 'Welche Version passt zu dir?',
             description:
                 'Starte in der Web-App für schnelle lokale Dateien, füge die Chrome-Erweiterung hinzu, um PDF- und DjVu-Links direkt in Chrome zu öffnen, oder installiere die Desktop-App für native Betriebssystemintegration und umfangreichere Aufgaben.',
             web: {
                 title: 'Web-App',
                 description:
                     'Am besten, um lokale PDFs, DjVu-Dateien und gängige Bilder sofort zu öffnen und anschließend ohne Installation zu prüfen, zu markieren und zu exportieren.',
-                point1: 'Arbeitsabläufe für PDF, DjVu und Bilder',
-                point2: 'Keine Installations- oder Update-Hürden',
-                point3: 'Ideal für schnelle Prüfung, Markup, Seitenbearbeitung, OCR und Export',
+                point1: 'PDFs, DjVu-Dateien und Bilder öffnen',
+                point2: 'Keine Installation oder manuellen Updates nötig',
+                point3: 'Scans bereinigen, Text erkennen und Seiten bearbeiten',
                 action: 'Web-App öffnen',
             },
             chromeExtension: {
@@ -276,7 +275,7 @@ export default {
             desktop: {
                 title: 'Desktop-App',
                 description:
-                    'Am besten für Scan-Bereinigung, native Betriebssystemintegration, größere Zusammenführungen und Arbeitsabläufe, die mehr brauchen als Browser-Speichergrenzen.',
+                    'Die Desktop-App eignet sich besonders für umfangreiche Dateien, etwa wenn du viele Dokumente zu einer PDF zusammenfügen möchtest.',
                 point1: 'Scan-Bereinigung vor der OCR',
                 point2: 'Größere Zusammenführungs- und Exportaufgaben',
                 point3: 'Native Desktop-Dialoge und Betriebssystemintegration',
@@ -296,13 +295,13 @@ export default {
             title: 'EVB Viewer Funktionen für Browser und Desktop',
             ogTitle: 'EVB Viewer Funktionsübersicht',
             ogDescription:
-                'Sieh, was EVB Viewer heute im Browser abdeckt und was die Desktop-App für Scan-Bereinigung, native Betriebssystemintegration und größere Aufgaben ergänzt.',
+                'Scans bereinigen, Text erkennen und PDFs bearbeiten: Vergleiche die Funktionen im Browser und in der Desktop-App.',
         },
         hero: {
             badge: 'Native Scan-Bereinigung und OCR',
             title: 'Rohe Scans bereinigen, dann das PDF durchsuchen und annotieren',
             subtitle:
-                'EVB Viewer funktioniert offline auf macOS, Windows und Linux. Die native Rust-Engine richtet Seiten gerade aus, entfernt kleine Flecken, binarisiert, beschneidet und teilt Doppelseiten. Die Tesseract-OCR mit tessdata-best-Modellen unterstützt 30 Sprachen. Der Ablauf ist für Archivare, Bibliothekare, Historiker, Philologen und Menschen gedacht, die persönliche Scanbibliotheken pflegen.',
+                'Richte schiefe Seiten gerade, entferne Flecken und trenne Doppelseiten. Die Texterkennung unterstützt über 30 Sprachen, im Browser ebenso wie in der Desktop-App.',
         },
         capabilities: {
             heading: 'Kernfunktionen des Arbeitsbereichs',
@@ -316,9 +315,9 @@ export default {
                     'Browser-Workflows öffnen lokale PDFs, DjVu-Dateien und gängige Bilder. Die Desktop-App vermeidet Browser-Speichergrenzen bei umfangreicheren Aufgaben.',
             },
             ocr: {
-                title: 'OCR mit durchsuchbarer Ausgabe',
+                title: 'In Scans suchen',
                 description:
-                    'OCR läuft lokal im Browser und in Desktop-Builds und hält das durchsuchbare Ergebnis im bearbeiteten Dokument. Beide lesen dieselben rund 30 Sprachen.',
+                    'Die Texterkennung läuft auf deinem Gerät. Wenn du die PDF danach speicherst, kannst du auch beim nächsten Öffnen im Text suchen.',
             },
             annotations: {
                 title: 'Umfangreiche Annotationswerkzeuge',
@@ -363,13 +362,13 @@ export default {
             },
         },
         platforms: {
-            heading: 'Verfügbarkeitsmatrix',
-            description: 'EVB Viewer deckt die Web-App, eine Chrome-Erweiterung und drei Desktop-Betriebssysteme ab.',
-            colOs: 'Oberfläche',
-            colArch: 'Verfügbarkeit',
-            colInstallers: 'Auslieferung',
+            heading: 'Unterstützte Plattformen',
+            description: 'Hier siehst du, welche Version auf deinem Gerät läuft und wie du sie installierst.',
+            colOs: 'Plattform',
+            colArch: 'Voraussetzungen',
+            colInstallers: 'Installation',
             web: 'Web-App',
-            webArch: 'Moderner Desktop-Browser',
+            webArch: 'Aktueller Browser auf Computer, Smartphone oder Tablet',
             webInstallers: 'Keine Installation',
             chrome: 'Chrome',
             chromeExtension: 'Chrome-Erweiterung',
@@ -393,8 +392,7 @@ export default {
         seo: {
             title: 'EVB Viewer-Dokumentation für Browser- und Desktop-Arbeitsabläufe',
             ogTitle: 'EVB Viewer Benutzerhandbuch',
-            ogDescription:
-                'Starte mit der Browser-App für lokale Dateien und OCR und installiere dann die Desktop-App, wenn du Scan-Bereinigung, native Betriebssystemintegration oder größere Zusammenführungs- oder Exportaufgaben brauchst.',
+            ogDescription: 'So öffnest du Dateien, bereinigst Scans und erkennst Text im Browser oder in der Desktop-App.',
         },
         hero: {
             title: 'Anleitungen für Browser- und Desktop-App',
@@ -419,7 +417,7 @@ export default {
             li4: 'Um lokale Dateien von der Festplatte zu öffnen, rufe {extensionsUrl} auf, öffne die Details von EVB Viewer und aktiviere {allowFileUrls}. Aktiviere {allowIncognito}, um sie in Inkognito-Fenstern zu nutzen.',
             allowFileUrlsLabel: 'Zugriff auf Datei-URLs zulassen',
             allowIncognitoLabel: 'Im Inkognitomodus zulassen',
-            action: 'Aus dem Chrome Web Store installieren',
+            action: 'Im Chrome Web Store installieren',
         },
         bookmarks: {
             title: 'Auf dieser Seite',
@@ -427,7 +425,7 @@ export default {
             chromeExtension: 'Chrome-Erweiterung',
             repository: 'Repository',
             workspaceOverview: 'Arbeitsbereichsübersicht',
-            unsignedInstallation: 'Nicht signierte Builds installieren',
+            unsignedInstallation: 'Installation',
             openAndCombine: 'Dateien öffnen und kombinieren',
             tabsAndSplits: 'Tabs und geteilter Editor',
             windowManagement: 'Fensterverwaltung',
@@ -441,7 +439,7 @@ export default {
         },
         workspace: {
             heading: 'Arbeitsbereichsübersicht',
-            intro: 'EVB Viewer ist ein Dokumentarbeitsbereich für Browser und Desktop. Der Browser öffnet lokale PDFs, DjVu-Dateien und Bilder und führt OCR aus; der Desktop ergänzt Scan-Bereinigung, native Betriebssystemintegration und mehr Spielraum für große Aufgaben.',
+            intro: 'Im Browser und in der Desktop-App kannst du PDF- und DjVu-Dateien sowie Bilder öffnen, Scans bereinigen und Text erkennen.',
             li1: 'Oben: Tab-Leiste zum Öffnen, Neuordnen, Teilen und Verschieben von Tabs.',
             li2: 'Unter den Tabs: Werkzeugleiste für Speichern, Export, OCR, Zoom, Auswahl-/Handmodus und Einstellungen.',
             li3: 'Mitte: Dokumentanzeige mit Einzel- oder Doppelseitenlayouts.',
@@ -450,7 +448,7 @@ export default {
         },
         unsigned: {
             heading: 'Desktop-Builds installieren',
-            intro: 'Nutze Desktop-Builds für Scan-Bereinigung, native Betriebssystemintegration und umfangreichere Arbeitsabläufe wie große Zusammenführungen. Lade Installer aus dem EVB-Viewer-Downloadbereich oder aus den offiziellen Releases herunter.',
+            intro: 'Lade die passende Version für deinen Computer von der EVB Viewer-Website oder von der offiziellen GitHub-Release-Seite herunter.',
             li1: 'Installiere immer Dateien, die unter den {repo}-Releases veröffentlicht wurden.',
             li2: 'Wenn dein Betriebssystem eine Warnung zeigt, nutze die plattformspezifischen Schritte unten.',
             macosHeading: 'macOS (DMG):',
@@ -475,6 +473,15 @@ export default {
             linuxLi2: 'CLI-Option: {command}.',
             linuxLi3: 'Starte EVB Viewer nach der Installation über den App-Launcher deines Desktops.',
         },
+        commands: {
+            openFile: 'Datei → Datei öffnen...',
+            openRecent: 'Zuletzt verwendet',
+            convertToPdf: 'In PDF konvertieren...',
+            exportDocx: 'DOCX exportieren...',
+            exportImages: 'Bilder exportieren',
+            exportMultiPageTiff: 'Mehrseitiges TIFF exportieren',
+            captureRegion: 'Bereich aufnehmen',
+        },
         openCombine: {
             heading: 'Dateien öffnen und kombinieren',
             intro: 'Nutze {menuPath}, um unterstützte Dateien zu öffnen. Browser-Workflows decken PDFs, DjVu-Dateien und gängige Bilder ab; der Desktop eignet sich besser für Scan-Bereinigung und größere Zusammenführungen.',
@@ -484,16 +491,15 @@ export default {
             li4: 'Wenn bereits ein Dokument geöffnet ist, wird die kombinierte Ausgabe in einem neuen Tab geöffnet, damit die aktuelle Arbeit erhalten bleibt.',
             li5: '{openRecent} speichert den Verlauf und enthält einen Befehl zum Löschen zuletzt verwendeter Dateien.',
             convertIntro:
-                '{menuPath} hat zwei Verhaltensweisen: Im DjVu-Modus öffnet es DjVu-Konvertierungsoptionen; andernfalls öffnet es die Dateiauswahl und erstellt aus den gewählten Quellen ein PDF.',
+                'Öffnen Sie eine DjVu-Datei. Klicken Sie über der ersten Seite auf {menuPath} und wählen Sie die Einstellungen für die Konvertierung.',
         },
         tabsSplits: {
             heading: 'Tabs und geteilter Editor',
             intro: 'Tabs unterstützen Ziehen zum Neuordnen, Schließen per Mittelklick, Ungespeichert-Anzeigen und Kontextaktionen.',
-            li1: 'Klicke mit der rechten Maustaste auf einen Tab, um Kontextbefehle für Teilen, Fokus, Tab verschieben/kopieren und Fensterübertragung zu öffnen.',
-            li2: '{menuPath} teilt nach rechts, links, oben oder unten.',
+            li1: 'Rechtsklick auf den PDF-Tab → Bereich nach rechts teilen. Beide Bereiche zeigen dieselbe Datei.',
+            li2: 'Scrollen Sie im rechten Bereich. Links bleibt Ihre Lesestelle sichtbar.',
             li3: 'Geteilte Bereiche enthalten einen ziehbaren Trenner, damit du den Layoutplatz neu ausbalancieren kannst.',
-            li4: '{command} wechselt den aktiven Bereich, ohne Dateien zu verschieben.',
-            li5: '{moveTab} verschiebt den Tab; {copyTab} dupliziert den Ansichtsstatus.',
+            li4: 'Schließen Sie den rechten Tab mit ×. Der ursprüngliche Tab bleibt geöffnet.',
         },
         windowMgmt: {
             heading: 'Fensterverwaltung',
@@ -540,7 +546,7 @@ export default {
         },
         ocrExport: {
             heading: 'OCR und Exporte',
-            intro: 'Exporte sind im gesamten Produkt verfügbar. OCR läuft lokal im Browser und in Desktop-Builds in denselben Sprachen; die Scan-Bereinigung ist in der Chrome-Erweiterung und in Desktop-Builds verfügbar.',
+            intro: 'Scans bereinigen, Text erkennen und durchsuchbare PDFs speichern: Das geht im Browser, in der Chrome-Erweiterung und in der Desktop-App.',
             li1: 'Das OCR-Popup unterstützt alle Seiten, aktuelle Seite oder benutzerdefinierte Bereiche.',
             li2: 'Die Sprachauswahl ist nach Schriftfamilien gruppiert, damit die Einrichtung schneller geht.',
             li3: 'Du kannst laufende OCR abbrechen und den Fortschritt seitenweise überwachen.',
@@ -557,16 +563,15 @@ export default {
             shortcutCol: 'Tastenkürzel',
             menuFile: 'Datei',
             menuFileActions:
-                'Datei öffnen, Zuletzt geöffnet, Speichern, Speichern unter, DOCX/Bilder/TIFF exportieren, In PDF konvertieren, Neuer Tab, Tab schließen',
-            menuActions: 'Aktionen',
+                'Datei öffnen, Zuletzt geöffnet, Speichern, Speichern unter, DOCX/Bilder/TIFF exportieren, Neuer Tab, Tab schließen',
+            menuActions: 'Bearbeiten',
             menuActionsActions: 'Rückgängig, Wiederholen, Kopieren',
             menuPages: 'Seiten',
             menuPagesActions: 'Ausgewählte Seiten löschen, ausgewählte Seiten extrahieren, drehen, Seiten einfügen',
             menuView: 'Ansicht',
-            menuViewActions: 'Zoom-Steuerung, Anpassungsmodi, Seitenlayoutmodi, Editorbereiche teilen/fokussieren/verschieben/kopieren',
+            menuViewActions: 'Zoom und Seitenlayout ändern, neuen Bereich rechts oder unten öffnen',
             menuWindow: 'Fenster',
-            menuWindowActions:
-                'Aktiven Tab in neues Fenster verschieben, aktiven Tab in anderes Fenster verschieben, dieses Fenster zusammenführen in',
+            menuWindowActions: 'Tab in ein neues oder bestehendes Fenster verschieben, Fenster zusammenführen',
             menuHelp: 'Hilfe',
             menuHelpActions: 'Über EVB Viewer',
             shortcutOpenFile: 'Datei öffnen',
@@ -582,7 +587,7 @@ export default {
             shortcutActualSize: 'Tatsächliche Größe',
             shortcutFitWidth: 'Breite anpassen',
             shortcutFitHeight: 'Höhe anpassen',
-            shortcutSplitEditor: 'Editor nach rechts teilen',
+            shortcutSplitEditor: 'Neuer Bereich rechts',
             shortcutFind: 'Im Dokument suchen',
             shortcutCycleTabs: 'Tabs durchlaufen',
             contextMenuNote:

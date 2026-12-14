@@ -348,6 +348,44 @@ it('keeps a localized preview without fetching the movie for reduced-motion visi
     }
 });
 
+it('keeps the guide and its navigation inside a narrow viewport even with wide shortcut tables', async () => {
+    const context = await browser.newContext({ viewport: { width: 320, height: 800 }, isMobile: true, hasTouch: true });
+    try {
+        const page = await context.newPage();
+        for (const path of ['/docs', '/ru/docs', '/de/docs']) {
+            await page.goto(origin + path);
+            await page.evaluate(() => document.fonts.ready);
+            expect((await page.title()).match(/EVB Viewer/g)).toHaveLength(1);
+            for (const selector of ['.docs-bookmark-column', '.docs-main', '#ocr-export']) {
+                const right = await page.locator(selector).evaluate((element) => element.getBoundingClientRect().right);
+                expect(right, path + selector).toBeLessThanOrEqual(320);
+            }
+            const label = page.locator('.docs-section .section-actions a [data-slot="label"]');
+            expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth), path).toBe(true);
+
+            const tables = page.locator('#menus-shortcuts .table-wrap');
+            expect(await tables.count()).toBe(2);
+            for (const table of await tables.all()) {
+                const metrics = await table.evaluate((wrapper) => {
+                    wrapper.scrollLeft = wrapper.scrollWidth;
+                    const lastHeading = wrapper.querySelector('thead th:last-child');
+                    return {
+                        overflow: getComputedStyle(wrapper).overflowX,
+                        scrollLeft: wrapper.scrollLeft,
+                        edge: wrapper.getBoundingClientRect().right,
+                        headingEnd: lastHeading?.getBoundingClientRect().right,
+                    };
+                });
+                expect(metrics.overflow, path).toBe('auto');
+                expect(metrics.scrollLeft, path).toBeGreaterThan(0);
+                expect(metrics.headingEnd, path).toBeLessThanOrEqual(metrics.edge + 1);
+            }
+        }
+    } finally {
+        await context.close();
+    }
+});
+
 it('does not advertise Android on prerendered pages for a cohort without an APK', async () => {
     const context = await browser.newContext();
     try {

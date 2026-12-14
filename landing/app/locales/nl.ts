@@ -102,16 +102,15 @@ export default {
             published: 'Gepubliceerd op {date}',
         },
         film: {
-            ariaLabel: 'Opname van EVB Viewer: een ruwe scan uit 1880 wordt opgeschoond, in het Duits herkend en doorzocht op ‘Edessa’.',
+            ariaLabel: 'Na de tekstherkenning vindt EVB Viewer het woord ‘Edessa’ twee keer in het Duitstalige boek uit 1880.',
             play: 'Opname afspelen',
             pause: 'Opname pauzeren',
             position: 'Positie in de opname',
-            caption: 'Een scan van een boek uit 1880 in het publieke domein, eerst in 3D en daarna in EVB Viewer.',
+            caption: 'We schonen de scan van een boek uit 1880 op, laten de Duitse tekst herkennen en zoeken naar ‘Edessa’.',
         },
         installers: {
-            heading: 'Desktopdownloads',
-            description:
-                'Desktopbuilds voegen scanopschoning, native OS-integratie en zwaardere workflows zoals grote samenvoegingen toe. De aanbevolen installer is gebaseerd op je huidige apparaat, maar elke build blijft selecteerbaar.',
+            heading: 'Downloads',
+            description: 'Kies de versie voor je apparaat. Je kunt scans ook in de browser opschonen en tekst laten herkennen.',
             loading: 'Links naar de nieuwste release worden geladen...',
             error: 'Release-artefacten konden nu niet worden geladen.',
             retry: 'Opnieuw proberen',
@@ -175,8 +174,8 @@ export default {
                     text: 'Rechtzetten, vlekjes verwijderen, binariseren, bijsnijden en dubbele pagina’s splitsen met een native engine, met een voor-en-navergelijking per pagina.',
                 },
                 ocr: {
-                    title: 'OCR in 30 talen',
-                    text: 'Tesseract met de tessdata_best-modellen voegt een doorzoekbare tekstlaag toe. Engels en Russisch zijn inbegrepen; andere talen worden eenmalig gedownload wanneer je ze kiest.',
+                    title: 'Tekstherkenning in meer dan 30 talen',
+                    text: 'Met tekstherkenning (OCR) kun je in gescande pagina’s zoeken en tekst kopiëren.',
                 },
                 search: {
                     title: 'Zoeken en navigeren',
@@ -192,7 +191,7 @@ export default {
                 },
                 export: {
                     title: 'Exporteren',
-                    text: 'Sla het resultaat op als PDF of exporteer pagina’s naar PNG, JPG, TIFF of DOCX.',
+                    text: 'Sla het document op als PDF, de pagina’s als PNG, JPG of TIFF en de tekst als DOCX.',
                 },
             },
         },
@@ -226,11 +225,11 @@ export default {
                 },
                 files: {
                     question: 'Worden mijn documenten ergens naartoe geüpload?',
-                    answer: 'Nee. De desktopapp schoont documenten op, herkent, annoteert en exporteert ze op je computer en werkt offline. De browserapp en de Chrome-extensie verwerken de bestanden die je opent lokaal in je browser.',
+                    answer: 'EVB Viewer verwerkt je bestanden op je eigen apparaat. Als je de AI-assistent gebruikt, kan die inhoud uit je document naar de door jou gekozen aanbieder sturen.',
                 },
                 languages: {
                     question: 'Welke talen herkent de OCR?',
-                    answer: 'Ongeveer 30, waaronder Engels, Duits, Frans, Russisch, Grieks, Hebreeuws, Arabisch en Syrisch. Engels en Russisch zitten bij de app; andere modellen worden eenmalig gedownload wanneer je ze voor het eerst kiest. De browserapp leest dezelfde talen.',
+                    answer: 'Meer dan 30, waaronder Nederlands, Engels, Duits, Frans, Russisch, Grieks, Hebreeuws, Arabisch en Syrisch. De desktopapp bevat de modellen voor Engels en Russisch en downloadt de overige modellen zodra je ze nodig hebt. In de browser wordt elk taalmodel bij het eerste gebruik gedownload.',
                 },
                 formats: {
                     question: 'Welke bestanden opent het?',
@@ -251,16 +250,16 @@ export default {
             },
         },
         entryPoints: {
-            heading: 'Kies het juiste startpunt',
+            heading: 'Welke versie past bij jou?',
             description:
                 'Begin in de web-app voor snelle lokale bestanden, voeg de Chrome-extensie toe om PDF- en DjVu-links direct in Chrome te openen, of installeer de desktop-app voor native OS-integratie en zwaardere taken.',
             web: {
                 title: 'Web-app',
                 description:
                     'Het beste voor het direct openen van lokale PDF’s, DjVu-bestanden en gangbare afbeeldingen, en daarna bekijken, markeren en exporteren zonder iets te installeren.',
-                point1: 'PDF-, DjVu- en afbeeldingsworkflows',
-                point2: 'Geen installatie- of updaterfrictie',
-                point3: 'Geweldig voor snelle review, markering, paginabewerking, OCR en export',
+                point1: 'Open pdf’s, DjVu-bestanden en afbeeldingen',
+                point2: 'Je hoeft niets te installeren of bij te werken',
+                point3: 'Schoon scans op, herken tekst en bewerk pagina’s',
                 action: 'Web-app openen',
             },
             chromeExtension: {
@@ -273,8 +272,7 @@ export default {
             },
             desktop: {
                 title: 'Desktop-app',
-                description:
-                    'Het beste voor scanopschoning, native OS-integratie, grotere samenvoegklussen en workflows die meer nodig hebben dan de geheugenlimieten van de browser.',
+                description: 'Gebruik de desktopapp voor grote bestanden of als je veel documenten wilt samenvoegen tot één pdf.',
                 point1: 'Scanopschoning vóór OCR',
                 point2: 'Grotere samenvoeg- en exportklussen',
                 point3: 'Native desktopdialogen en OS-integratie',
@@ -292,14 +290,13 @@ export default {
         seo: {
             title: 'EVB Viewer-functies voor browser en desktop',
             ogTitle: 'EVB Viewer functieoverzicht',
-            ogDescription:
-                'Bekijk wat EVB Viewer vandaag in de browser dekt en wat de desktop-app toevoegt voor scanopschoning, native OS-integratie en grotere klussen.',
+            ogDescription: 'Schoon scans op, herken tekst en bewerk pdf’s. Vergelijk de functies van de webapp en de desktopapp.',
         },
         hero: {
             badge: 'Native scanopschoning en OCR',
             title: 'Ruwe scans opschonen en daarna de PDF doorzoeken en annoteren',
             subtitle:
-                "EVB Viewer werkt offline op macOS, Windows en Linux. De native Rust-engine maakt pagina's recht, verwijdert kleine vlekken, binariseert, snijdt bij en splitst dubbele pagina's. OCR van Tesseract met tessdata-best-modellen ondersteunt 30 talen. Het is bedoeld voor archivarissen, bibliothecarissen, historici, filologen en mensen die persoonlijke scanbibliotheken onderhouden.",
+                'Zet scheve pagina’s recht, verwijder vlekjes en splits dubbele pagina’s. Zowel de browser als de desktopapp ondersteunt tekstherkenning in meer dan 30 talen.',
         },
         capabilities: {
             heading: 'Kernmogelijkheden van de werkruimte',
@@ -313,9 +310,9 @@ export default {
                     'Browserworkflows openen lokale PDF’s, DjVu-bestanden en gangbare afbeeldingen. De desktop-app vermijdt browsergeheugenlimieten bij zwaardere klussen.',
             },
             ocr: {
-                title: 'OCR met doorzoekbare uitvoer',
+                title: 'Zoeken in scans',
                 description:
-                    'OCR draait lokaal in de browser en in desktopbuilds en houdt het doorzoekbare resultaat binnen het bewerkte document. Beide lezen dezelfde talen, ongeveer 30.',
+                    'De tekstherkenning gebeurt op je apparaat. Sla de pdf op zodat je er ook na het opnieuw openen in kunt zoeken.',
             },
             annotations: {
                 title: 'Uitgebreide annotatietools',
@@ -357,13 +354,13 @@ export default {
             },
         },
         platforms: {
-            heading: 'Beschikbaarheidsmatrix',
-            description: 'EVB Viewer omvat de web-app, een Chrome-extensie en drie desktopbesturingssystemen.',
-            colOs: 'Oppervlak',
-            colArch: 'Beschikbaarheid',
-            colInstallers: 'Hoe het wordt geleverd',
+            heading: 'Ondersteunde platforms',
+            description: 'Bekijk welke versie op je apparaat werkt en hoe je die installeert.',
+            colOs: 'Platform',
+            colArch: 'Systeemvereisten',
+            colInstallers: 'Installatie',
             web: 'Web-app',
-            webArch: 'Moderne desktopbrowser',
+            webArch: 'Actuele browser op computer, telefoon of tablet',
             webInstallers: 'Geen installatie',
             chrome: 'Chrome',
             chromeExtension: 'Chrome-extensie',
@@ -387,8 +384,7 @@ export default {
         seo: {
             title: 'EVB Viewer-documentatie voor browser- en desktopworkflows',
             ogTitle: 'EVB Viewer gebruikershandleiding',
-            ogDescription:
-                'Begin met de browser-app voor lokale bestanden en OCR en installeer daarna de desktop-app wanneer je scanopschoning, native OS-integratie of grotere samenvoeg/exportklussen nodig hebt.',
+            ogDescription: 'Lees hoe je bestanden opent, scans opschoont en tekst laat herkennen in de browser of de desktopapp.',
         },
         hero: {
             title: 'Gidsen voor de browser- en desktop-app',
@@ -413,7 +409,7 @@ export default {
             li4: 'Om lokale bestanden vanaf schijf te openen, ga naar {extensionsUrl}, open de details van EVB Viewer en schakel {allowFileUrls} in. Schakel {allowIncognito} in voor gebruik in incognitovensters.',
             allowFileUrlsLabel: 'Toegang tot bestand-URL’s toestaan',
             allowIncognitoLabel: 'Toestaan in incognitomodus',
-            action: 'Installeren uit de Chrome Web Store',
+            action: 'Installeren via de Chrome Web Store',
         },
         bookmarks: {
             title: 'Op deze pagina',
@@ -421,7 +417,7 @@ export default {
             chromeExtension: 'Chrome-extensie',
             repository: 'Repository',
             workspaceOverview: 'Werkruimteoverzicht',
-            unsignedInstallation: 'Niet-ondertekende builds installeren',
+            unsignedInstallation: 'Installatie',
             openAndCombine: 'Bestanden openen en combineren',
             tabsAndSplits: 'Tabbladen en gesplitste editor',
             windowManagement: 'Vensterbeheer',
@@ -435,7 +431,7 @@ export default {
         },
         workspace: {
             heading: 'Werkruimteoverzicht',
-            intro: 'EVB Viewer is een documentwerkruimte voor browser en desktop. De browser opent lokale PDF’s, DjVu-bestanden en afbeeldingen en voert OCR uit; desktop voegt scanopschoning, native OS-integratie en meer ruimte voor grote klussen toe.',
+            intro: 'In de browser en in de desktopapp kun je pdf’s, DjVu-bestanden en afbeeldingen openen, scans opschonen en tekst laten herkennen.',
             li1: 'Boven: tabbalk voor openen, herschikken, splitsen en verplaatsen van tabbladen.',
             li2: 'Onder tabbladen: werkbalk voor opslaan, export, OCR, zoom, selectie-/handmodus en instellingen.',
             li3: 'Midden: documentviewer met enkele pagina of tegenoverliggende pagina-indelingen.',
@@ -444,7 +440,7 @@ export default {
         },
         unsigned: {
             heading: 'Desktopbuilds installeren',
-            intro: 'Gebruik desktopbuilds voor scanopschoning, native OS-integratie en zwaardere workflows zoals grote samenvoegingen. Download installers uit de EVB Viewer-downloadsectie of officiële releases.',
+            intro: 'Download de versie voor je computer van de website van EVB Viewer of de officiële releasepagina op GitHub.',
             li1: 'Installeer altijd bestanden die onder {repo}-releases zijn gepubliceerd.',
             li2: 'Als je besturingssysteem een waarschuwing toont, gebruik dan de platformspecifieke override-stappen hieronder.',
             macosHeading: 'macOS (DMG):',
@@ -468,6 +464,15 @@ export default {
             linuxLi2: 'CLI-optie: {command}.',
             linuxLi3: 'Start EVB Viewer na installatie vanuit de app-launcher van je desktop.',
         },
+        commands: {
+            openFile: 'Bestand → Bestand openen...',
+            openRecent: 'Recent geopend',
+            convertToPdf: 'Converteren naar PDF...',
+            exportDocx: 'DOCX exporteren...',
+            exportImages: 'Afbeeldingen exporteren',
+            exportMultiPageTiff: 'Meerpagina-TIFF exporteren',
+            captureRegion: 'Gebied vastleggen',
+        },
         openCombine: {
             heading: 'Bestanden openen en combineren',
             intro: 'Gebruik {menuPath} om ondersteunde bestanden te openen. Browserworkflows dekken PDF’s, DjVu-bestanden en gangbare afbeeldingen; desktop is beter voor scanopschoning en grotere samenvoegklussen.',
@@ -476,17 +481,15 @@ export default {
             li3: 'De naamgeving van gegenereerde bestanden volgt het eerst geselecteerde bestand, bijvoorbeeld {example}.',
             li4: 'Als er al een document open is, opent gecombineerde uitvoer in een nieuw tabblad zodat huidig werk intact blijft.',
             li5: '{openRecent} bewaart geschiedenis en bevat een opdracht om recente bestanden te wissen.',
-            convertIntro:
-                '{menuPath} heeft twee gedragingen: in DjVu-modus opent het DjVu-conversieopties; anders opent het bestandsselectie en maakt het een PDF van de gekozen bronnen.',
+            convertIntro: 'Open een DjVu-bestand. Klik boven de eerste pagina op {menuPath} en kies de conversieopties.',
         },
         tabsSplits: {
             heading: 'Tabbladen en gesplitste editor',
             intro: 'Tabbladen ondersteunen slepen om te herschikken, sluiten met middenklik, indicatoren voor niet-opgeslagen wijzigingen en contextacties.',
-            li1: 'Klik met rechts op een tabblad om contextopdrachten voor splitsen, focus, tabblad verplaatsen/kopiëren en vensteroverdracht te openen.',
-            li2: '{menuPath} splitst naar rechts, links, boven of beneden.',
+            li1: 'Klik met rechts op het tabblad van de pdf → Naar rechts splitsen. Beide delen tonen hetzelfde bestand.',
+            li2: 'Scrol in het rechterdeel. Links blijft de pagina op dezelfde plek.',
             li3: 'Gesplitste panelen bevatten een sleepbare verdeler zodat je de lay-outruimte opnieuw kunt verdelen.',
-            li4: '{command} wisselt het actieve paneel zonder bestanden te verplaatsen.',
-            li5: '{moveTab} verplaatst het tabblad; {copyTab} dupliceert de weergavestatus.',
+            li4: 'Sluit het rechtertabblad met ×. Het oorspronkelijke tabblad blijft open.',
         },
         windowMgmt: {
             heading: 'Vensterbeheer',
@@ -533,7 +536,7 @@ export default {
         },
         ocrExport: {
             heading: 'OCR en exports',
-            intro: 'Exports zijn in het hele product beschikbaar. OCR draait lokaal in de browser en in desktopbuilds in dezelfde talen; scanopschoning is beschikbaar in de Chrome-extensie en in desktopbuilds.',
+            intro: 'Schoon de scan op voordat je de tekst laat herkennen. Beide functies zijn beschikbaar in de browser, de Chrome-extensie en de desktopapp.',
             li1: 'De OCR-pop-up ondersteunt alle pagina’s, huidige pagina of aangepaste bereiken.',
             li2: 'Taalkeuze is gegroepeerd op schriftfamilies voor snellere instelling.',
             li3: 'Je kunt lopende OCR annuleren en voortgang per pagina volgen.',
@@ -550,16 +553,15 @@ export default {
             shortcutCol: 'Sneltoets',
             menuFile: 'Bestand',
             menuFileActions:
-                'Bestand openen, Recent openen, Opslaan, Opslaan als, DOCX/Afbeeldingen/TIFF exporteren, Converteren naar PDF, Nieuw tabblad, Tabblad sluiten',
-            menuActions: 'Acties',
+                'Bestand openen, Recent openen, Opslaan, Opslaan als, DOCX/Afbeeldingen/TIFF exporteren, Nieuw tabblad, Tabblad sluiten',
+            menuActions: 'Bewerken',
             menuActionsActions: 'Ongedaan maken, Opnieuw, Kopiëren',
             menuPages: 'Pagina’s',
             menuPagesActions: 'Geselecteerde pagina’s verwijderen, geselecteerde pagina’s extraheren, roteren, pagina’s invoegen',
             menuView: 'Weergave',
-            menuViewActions: 'Zoombediening, passend-modi, paginalay-outmodi, editorpanelen splitsen/focussen/verplaatsen/kopiëren',
+            menuViewActions: 'Zoom en pagina-indeling aanpassen of rechts of onderaan een nieuw paneel openen',
             menuWindow: 'Venster',
-            menuWindowActions:
-                'Actief tabblad naar nieuw venster verplaatsen, actief tabblad naar ander venster verplaatsen, dit venster samenvoegen in',
+            menuWindowActions: 'Een tabblad naar een nieuw of bestaand venster verplaatsen of vensters samenvoegen',
             menuHelp: 'Help',
             menuHelpActions: 'Over EVB Viewer',
             shortcutOpenFile: 'Bestand openen',
@@ -575,7 +577,7 @@ export default {
             shortcutActualSize: 'Werkelijke grootte',
             shortcutFitWidth: 'Aanpassen aan breedte',
             shortcutFitHeight: 'Aanpassen aan hoogte',
-            shortcutSplitEditor: 'Editor naar rechts splitsen',
+            shortcutSplitEditor: 'Nieuw paneel rechts',
             shortcutFind: 'Zoeken in document',
             shortcutCycleTabs: 'Door tabbladen bladeren',
             contextMenuNote:

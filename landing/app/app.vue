@@ -118,7 +118,13 @@ useHead(() => ({
 }));
 
 useSeoMeta({
-  titleTemplate: (chunk) => (chunk ? `${chunk} \u00b7 ${t('app.title')}` : t('app.title')),
+  titleTemplate: (chunk) => {
+    const brand = t('app.title');
+    if (!chunk) {
+      return brand;
+    }
+    return chunk.includes(brand) ? chunk : `${chunk} · ${brand}`;
+  },
   description: () => t('app.description'),
   robots: 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1',
   ogTitle: () => t('app.title'),

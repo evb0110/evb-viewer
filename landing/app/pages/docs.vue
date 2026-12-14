@@ -141,6 +141,7 @@
           <div class="section-actions">
             <UButton
               :label="t('docs.chromeExtension.action')"
+              :ui="{ label: 'whitespace-normal wrap-anywhere' }"
               :to="CHROME_WEB_STORE_URL"
               target="_blank"
               rel="noreferrer"
@@ -268,7 +269,9 @@
             tag="p"
             scope="global"
           >
-            <template #menuPath><code>File > Open File...</code></template>
+            <template #menuPath
+              ><code>{{ t('docs.commands.openFile') }}</code></template
+            >
           </i18n-t>
           <ul class="docs-list">
             <li>{{ t('docs.openCombine.li1') }}</li>
@@ -286,14 +289,18 @@
               tag="li"
               scope="global"
             >
-              <template #openRecent><code>Open Recent</code></template>
+              <template #openRecent
+                ><code>{{ t('docs.commands.openRecent') }}</code></template
+              >
             </i18n-t>
             <i18n-t
               keypath="docs.openCombine.convertIntro"
               tag="li"
               scope="global"
             >
-              <template #menuPath><code>File > Convert to PDF...</code></template>
+              <template #menuPath
+                ><code>{{ t('docs.commands.convertToPdf') }}</code></template
+              >
             </i18n-t>
           </ul>
         </section>
@@ -308,29 +315,9 @@
           </p>
           <ul class="docs-list">
             <li>{{ t('docs.tabsSplits.li1') }}</li>
-            <i18n-t
-              keypath="docs.tabsSplits.li2"
-              tag="li"
-              scope="global"
-            >
-              <template #menuPath><code>View > Editor Panes > Split Editor</code></template>
-            </i18n-t>
+            <li>{{ t('docs.tabsSplits.li2') }}</li>
             <li>{{ t('docs.tabsSplits.li3') }}</li>
-            <i18n-t
-              keypath="docs.tabsSplits.li4"
-              tag="li"
-              scope="global"
-            >
-              <template #command><code>Focus Editor Pane</code></template>
-            </i18n-t>
-            <i18n-t
-              keypath="docs.tabsSplits.li5"
-              tag="li"
-              scope="global"
-            >
-              <template #moveTab><code>Move Tab to Pane</code></template>
-              <template #copyTab><code>Copy Tab to Pane</code></template>
-            </i18n-t>
+            <li>{{ t('docs.tabsSplits.li4') }}</li>
           </ul>
         </section>
 
@@ -369,22 +356,30 @@
               tag="li"
               scope="global"
             >
-              <template #command><code>Export DOCX</code></template>
+              <template #command
+                ><code>{{ t('docs.commands.exportDocx') }}</code></template
+              >
             </i18n-t>
             <i18n-t
               keypath="docs.ocrExport.li6"
               tag="li"
               scope="global"
             >
-              <template #exportImages><code>Export Images...</code></template>
-              <template #exportTiff><code>Export Multi-page TIFF...</code></template>
+              <template #exportImages
+                ><code>{{ t('docs.commands.exportImages') }}</code></template
+              >
+              <template #exportTiff
+                ><code>{{ t('docs.commands.exportMultiPageTiff') }}</code></template
+              >
             </i18n-t>
             <i18n-t
               keypath="docs.ocrExport.li7"
               tag="li"
               scope="global"
             >
-              <template #captureRegion><code>Capture Region</code></template>
+              <template #captureRegion
+                ><code>{{ t('docs.commands.captureRegion') }}</code></template
+              >
               <template #esc><code>Esc</code></template>
             </i18n-t>
           </ul>
