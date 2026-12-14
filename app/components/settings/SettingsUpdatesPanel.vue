@@ -56,7 +56,7 @@
 
 <script setup lang="ts">
 import { usesSystemUpdateInstaller } from '@app/utils/platform';
-import { updateReadyDescription } from '@app/utils/platformUpdates';
+import { updateReadyDescription, updateFailureDescription } from '@app/utils/platformUpdates';
 import { clamp } from 'es-toolkit/math';
 import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
@@ -96,6 +96,9 @@ const canCheck = computed(
         (systemInstaller || (status.phase !== 'downloaded' && !isDownloadable.value)),
 );
 const statusText = computed(() => {
+    if (systemInstaller && (status.phase === 'error' || status.phase === 'unsupported')) {
+        return updateFailureDescription(status, t);
+    }
     switch (status.phase) {
         case 'downloading':
             return downloadPercent.value === null
@@ -105,11 +108,6 @@ const statusText = computed(() => {
             return t(systemInstaller ? 'updates.systemInstalling' : 'updates.restartingStatus');
         case 'downloaded':
             return updateReadyDescription(status, t);
-        case 'error':
-            if (systemInstaller) {
-                return t(status.reason === 'download-failed' ? 'updates.downloadFailed' : 'updates.errorTitle');
-            }
-            return isDownloadable.value ? t('updates.offerDescription', { version: versionLabel.value }) : '';
         case 'no-update':
             return t('updates.upToDateDescription', { version: versionLabel.value });
         default:
