@@ -59,6 +59,7 @@ async function waitForOpenCheckpoint(session: IElectronE2ESession, sourcePath: s
                 return (
                     tab && {
                         page: tab.currentPage,
+                        zoomMode: tab.zoomMode,
                         zoom: `${Math.round((tab.zoom ?? 0) * 100)}%`,
                     }
                 );
@@ -67,6 +68,8 @@ async function waitForOpenCheckpoint(session: IElectronE2ESession, sourcePath: s
         )
         .toEqual({
             page,
+            // A fit checkpoint retains the last manual scale even while it displays a different zoom.
+            zoomMode: 'custom',
             zoom,
         });
 }
