@@ -1,0 +1,164 @@
+{
+  "en": {
+    "title": "Bookmark a page in your PDF",
+    "description": "Give a page a name so you can jump back to it later. This adds a bookmark to the PDF itself.",
+    "steps": [
+      {
+        "title": "Bookmarks",
+        "text": "Go to the page you need. Open the sidebar and choose the bookmark ribbon."
+      },
+      {
+        "title": "Add top-level bookmark",
+        "text": "Select the pencil. Press + to add a bookmark. Type a name and press Enter."
+      },
+      {
+        "title": "Save",
+        "text": "Select the pencil again. Save the PDF. On a phone, close the sidebar and use (…) → Save. Use Save As for a separate copy."
+      }
+    ]
+  },
+  "ru": {
+    "title": "Как добавить закладку в PDF",
+    "description": "Дайте странице имя, чтобы быстро к ней вернуться. Закладка сохраняется в самом PDF.",
+    "steps": [
+      {
+        "title": "Закладки",
+        "text": "Перейдите на нужную страницу. В боковой панели выберите значок закладки."
+      },
+      {
+        "title": "Добавить закладку",
+        "text": "Нажмите на карандаш. Нажмите +, чтобы добавить закладку. Введите имя и нажмите Enter."
+      },
+      {
+        "title": "Сохранить",
+        "text": "Снова нажмите на карандаш. Сохраните PDF. На телефоне закройте боковую панель и выберите (…) → Сохранить. Для отдельной копии выберите «Сохранить как»."
+      }
+    ]
+  },
+  "fr": {
+    "title": "Ajouter un signet au PDF",
+    "description": "Donnez un nom à une page pour la retrouver facilement. Le signet est enregistré dans le PDF.",
+    "steps": [
+      {
+        "title": "Signets",
+        "text": "Affichez la page voulue. Ouvrez le panneau latéral et sélectionnez le ruban des signets."
+      },
+      {
+        "title": "Ajouter un signet principal",
+        "text": "Sélectionnez le crayon. Appuyez sur + pour ajouter un signet. Saisissez un nom et appuyez sur Entrée."
+      },
+      {
+        "title": "Enregistrer",
+        "text": "Sélectionnez de nouveau le crayon. Enregistrez le PDF. Sur téléphone, fermez le panneau et choisissez (…) → Enregistrer. Pour une copie, choisissez « Enregistrer sous »."
+      }
+    ]
+  },
+  "de": {
+    "title": "Eine PDF-Seite mit einem Lesezeichen versehen",
+    "description": "Geben Sie einer Seite einen Namen, um sie später wiederzufinden. Das Lesezeichen wird in der PDF gespeichert.",
+    "steps": [
+      {
+        "title": "Lesezeichen",
+        "text": "Öffnen Sie die gewünschte Seite und wählen Sie in der Seitenleiste das Lesezeichensymbol."
+      },
+      {
+        "title": "Lesezeichen auf oberster Ebene hinzufügen",
+        "text": "Wählen Sie den Stift. Drücken Sie + für ein Lesezeichen. Namen eingeben und Enter drücken."
+      },
+      {
+        "title": "Speichern",
+        "text": "Wählen Sie erneut den Stift. Speichern Sie die PDF. Am Smartphone schließen Sie die Seitenleiste und wählen (…) → Speichern. Für eine Kopie wählen Sie „Speichern unter“."
+      }
+    ]
+  },
+  "es": {
+    "title": "Añadir un marcador a un PDF",
+    "description": "Ponle un nombre a una página para volver a ella. El marcador se guarda en el PDF.",
+    "steps": [
+      {
+        "title": "Marcadores",
+        "text": "Ve a la página que quieras. Abre el panel lateral y elige el icono de marcador."
+      },
+      {
+        "title": "Añadir marcador de nivel superior",
+        "text": "Elige el lápiz. Pulsa + para añadir un marcador. Escribe un nombre y pulsa Intro."
+      },
+      {
+        "title": "Guardar",
+        "text": "Vuelve a elegir el lápiz. Guarda el PDF. En el móvil, cierra el panel lateral y elige (…) → Guardar. Para crear una copia, usa «Guardar como»."
+      }
+    ]
+  },
+  "it": {
+    "title": "Aggiungere un segnalibro al PDF",
+    "description": "Dai un nome a una pagina per ritrovarla facilmente. Il segnalibro viene salvato nel PDF.",
+    "steps": [
+      {
+        "title": "Segnalibri",
+        "text": "Vai alla pagina desiderata. Apri la barra laterale e scegli l’icona del segnalibro."
+      },
+      {
+        "title": "Aggiungi segnalibro al primo livello",
+        "text": "Seleziona la matita. Premi + per aggiungere un segnalibro. Scrivi un nome e premi Invio."
+      },
+      {
+        "title": "Salva",
+        "text": "Seleziona di nuovo la matita. Salva il PDF. Sul telefono chiudi la barra laterale e scegli (…) → Salva. Per una copia separata usa «Salva con nome»."
+      }
+    ]
+  },
+  "pt": {
+    "title": "Adicionar um marcador ao PDF",
+    "description": "Dê um nome a uma página para voltar a ela mais tarde. O marcador fica guardado no PDF.",
+    "steps": [
+      {
+        "title": "Marcadores",
+        "text": "Abra a página pretendida e selecione o ícone de marcador no painel lateral."
+      },
+      {
+        "title": "Adicionar marcador de nível superior",
+        "text": "Selecione o lápis. Prima + para adicionar um marcador. Escreva um nome e prima Enter."
+      },
+      {
+        "title": "Guardar",
+        "text": "Selecione novamente o lápis. Guarde o PDF. No telemóvel, feche o painel lateral e escolha (…) → Guardar. Para uma cópia separada, use «Guardar Como»."
+      }
+    ]
+  },
+  "pt-BR": {
+    "title": "Adicionar um marcador ao PDF",
+    "description": "Dê um nome a uma página para encontrá-la mais tarde. O marcador é salvo no PDF.",
+    "steps": [
+      {
+        "title": "Marcadores",
+        "text": "Abra a página desejada e escolha o ícone de marcador no painel lateral."
+      },
+      {
+        "title": "Adicionar marcador de nível superior",
+        "text": "Selecione o lápis. Use + para adicionar um marcador. Digite um nome e pressione Enter."
+      },
+      {
+        "title": "Salvar",
+        "text": "Selecione o lápis novamente. Salve o PDF. No celular, feche o painel lateral e escolha (…) → Salvar. Para criar uma cópia, use “Salvar Como”."
+      }
+    ]
+  },
+  "nl": {
+    "title": "Een bladwijzer toevoegen aan een pdf",
+    "description": "Geef een pagina een naam om er snel naar terug te gaan. De bladwijzer wordt in de pdf opgeslagen.",
+    "steps": [
+      {
+        "title": "Bladwijzers",
+        "text": "Ga naar de gewenste pagina en kies het bladwijzerpictogram in de zijbalk."
+      },
+      {
+        "title": "Bladwijzer op hoofdniveau toevoegen",
+        "text": "Kies het potlood. Druk op + voor een nieuwe bladwijzer. Typ een naam en druk op Enter."
+      },
+      {
+        "title": "Opslaan",
+        "text": "Kies opnieuw het potlood. Sla de pdf op. Sluit op de telefoon de zijbalk en kies (…) → Opslaan. Gebruik ‘Opslaan als’ voor een aparte kopie."
+      }
+    ]
+  }
+}

@@ -1,6 +1,6 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { PDFDocument, PDFName, StandardFonts, rgb } from 'pdf-lib';
 
 const dir = '.devkit/reading';
 await mkdir(dir, { recursive: true });
@@ -99,6 +99,82 @@ async function capture(touch, mixed) {
         if (before[0][2] <= before[1][2] * 1.9 || after[0][2] !== after[1][2]) throw new Error('Unequal widths');
     } else if (after[1][1] !== after[2][1] || after[0][1] >= after[1][1]) {
         throw new Error('Missing cover and spread');
+    }
+
+    if (!mixed) {
+        await zoomMenu();
+        await change('Single Page');
+        const act = async (el) => (touch ? el.tap() : el.click());
+        const tab = (name) => page.getByRole('tab', { name, exact: true });
+        if (!touch) {
+            await page.locator('.tab-label').first().click({ button: 'right' });
+            await shot('split');
+            await item('Split Right').click();
+            await shot('both', 800);
+            const offsets = () =>
+                page.locator('.page_container[data-page="1"]').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().y));
+            const beforeScroll = await offsets();
+            await page.mouse.move(875, 420);
+            await page.mouse.wheel(0, 656);
+            await shot('different', 700);
+            const afterScroll = await offsets();
+            if (afterScroll.length !== 2 || beforeScroll[0] !== afterScroll[0] || beforeScroll[1] - afterScroll[1] < 300)
+                throw Error('Independent reading positions failed');
+            await page.locator('.tab-close').last().click();
+            await shot('joined');
+        }
+        await act(button('Toggle Sidebar'));
+        await shot('sidebar');
+        await act(tab('Search'));
+        await shot('search');
+        await page.getByRole('textbox').first().fill('BAY');
+        await page.keyboard.press('Enter');
+        await button('Match 1 01 BAYVIEW').waitFor();
+        await shot('bay');
+        await act(button('Whole word'));
+        await shot('selected');
+        await act(button('Search'));
+        await button('Match 1 01 BAYVIEW').waitFor({ state: 'hidden' });
+        await shot('whole', 650);
+        if ((await page.getByRole('button', { name: /^Match 1 / }).count()) !== 3) throw Error('Expected three exact hits');
+        await act(button('Match 1 02 BAY'));
+        await shot('jump');
+        if (touch) {
+            await button('Close search').tap();
+            await button('Toggle Sidebar').tap();
+        }
+        await act(tab('Bookmarks'));
+        await shot('empty');
+        await act(button('Enter bookmark edit mode'));
+        await shot('edit');
+        await act(button('Add top-level bookmark'));
+        await shot('new');
+        await page.getByRole('textbox').first().fill('Lagoon');
+        await page.keyboard.press('Enter');
+        await shot('typed');
+        await act(button('Exit bookmark edit mode'));
+        await shot('named');
+        await button('Lagoon').waitFor();
+        if (touch) {
+            await button('Close').tap();
+            await button('More tools').tap();
+            await shot('save-menu');
+        }
+        if (!touch) {
+            const download = page.waitForEvent('download');
+            await button('Save').click();
+            const result = dir + '/bookmarked.pdf';
+            await (await download).saveAs(result);
+            await shot('save');
+            const saved = await PDFDocument.load(await readFile(result));
+            const first = saved.catalog.lookup(PDFName.of('Outlines')).lookup(PDFName.of('First'));
+            if (
+                first.lookup(PDFName.of('Title')).decodeText() !== 'Lagoon' ||
+                first.lookup(PDFName.of('Dest')).get(0) !== saved.getPage(1).ref
+            )
+                throw Error('Bookmark did not point to page 2');
+            console.log('Checked saved Lagoon bookmark on page 2');
+        }
     }
     await page.close();
 }

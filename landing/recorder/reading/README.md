@@ -20,3 +20,11 @@ The UI captures are English; localized instructions and timed tracks use each
 locale's product terminology. To render one guide, pass its slug to film.py.
 Inspect the encoded MP4 at each cue before publication: fixed framing and
 pointer targets depend on the current UI. The final assets contain no audio.
+
+The desktop split-view example scrolls only the right pane and checks that
+the left page never moved. The sidebar search runs again after enabling W:
+BAY matches six pages before filtering, but only 2, 4 and 6 afterward.
+The bookmark demonstration uses page 2. The script opens the downloaded
+copy and checks the saved outline's name and exact page reference. The
+compact browser test checks the editing controls and menu; it does not
+exercise native file pickers.

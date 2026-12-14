@@ -87,6 +87,66 @@ def board(slug, t):
             paper(2,886-94*q,332+50*q,277-74*q)
             paper(3,886+94*q,521-139*q,277-74*q)
 
+    elif slug == "split-view":
+        if t < 6:
+            shot("Coast-open" if t < 3 else "Coast-split",(0,0,350,280),658,
+                 mark=(2,51,107,96,2.85) if t < 3 else (45,164,246,199,5.85))
+            paper(1,889,322,348)
+        elif t < 12:
+            shot("Coast-both" if t < 9 else "Coast-different",(0,0,1200,631),995,544,288)
+            paper(1,289,565,243)
+            paper(1 if t < 9 else 3,797,565,243)
+            if 7 < t < 9:
+                y = round(113 + 152 * ease((t-7)/1.65))
+                d.line((792,87,792,y),fill="#ffb13e",width=9)
+                d.polygon([(770,y),(814,y),(792,y+23)],fill="#ffb13e")
+        elif t < 15:
+            shot("Coast-different",(453,0,432,334),674,mark=(669,57,705,94,14.85))
+            paper(1,889,211,342)
+            paper(3,889,432,342)
+        else:
+            shot("Coast-joined",(0,0,1200,767),683)
+            paper(1,887,317,353)
+    elif slug == "find-text":
+        if t < 2.5:
+            shot("Coast-joined",(0,0,345,322),623,351,mark=(94,6,132,50,2.35))
+        elif t < 5:
+            shot("Coast-sidebar",(0,0,311,284),628,351,mark=(203,97,266,131,4.85))
+        elif t < 8:
+            shot("Coast-search",(0,85,290,283),605,351,mark=(7,135,263,177,7.85))
+        elif t < 11:
+            shot("Coast-bay",(0,101,285,370),470,351,mark=(45,176,86,210,10.85))
+        elif t < 14:
+            shot("Coast-selected",(0,101,285,370),470,351,mark=(202,175,265,211,13.85))
+        elif t < 17:
+            shot("Coast-whole",(0,101,285,370),470,351,mark=(12,282,260,389,16.85))
+        else:
+            shot("Coast-jump",(310,578,505,393),607,341)
+        q = ease((t-13.85)/.65)
+        if q < 1:
+            paper(1,849+500*q,198,381)
+        paper(2,849,462-131*q,381)
+    elif slug == "bookmarks":
+        if t < 2.5:
+            shot("Coast-joined",(0,0,279,94),591,346,mark=(94,6,132,50,2.35))
+        elif t < 5:
+            shot("Coast-sidebar",(0,0,276,158),590,346,mark=(135,96,201,132,4.85))
+        elif t < 8:
+            shot("Coast-empty",(0,0,303,276),615,351,mark=(224,142,262,183,7.85))
+        elif t < 11:
+            shot("Coast-edit",(0,0,303,276),615,351,mark=(191,141,229,183,10.85))
+        elif t < 14:
+            shot("Coast-new",(0,0,303,276),615,351,mark=(75,193,208,240,13.85))
+        elif t < 17:
+            shot("Coast-typed",(0,0,303,276),615,351,mark=(224,142,262,183,16.85))
+        elif t < 20:
+            shot("Coast-named",(0,0,303,276),615,351,mark=(135,6,172,48,19.85))
+        else:
+            shot("Coast-save",(0,0,303,276),615,351)
+        paper(2,861,320,398)
+        if t > 11:
+            y = round(207 - 137*(1-ease((t-11)/.65)))
+            d.polygon([(925,y),(966,y-2),(971,y+111),(947,y+92),(930,y+113)],fill="#ffc36a")
     return frame
 
 
@@ -103,6 +163,6 @@ def render(slug, duration, poster):
             raise RuntimeError(slug)
 
 
-films = {"equalize-widths":(20,6), "facing-pages":(20,6)}
+films = {"equalize-widths":(20,6), "facing-pages":(20,6), "split-view":(18,10), "find-text":(20,9), "bookmarks":(22,10)}
 for key in sys.argv[1:] or films:
     render(key,*films[key])
