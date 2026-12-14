@@ -368,15 +368,20 @@ it('does not advertise Android on prerendered pages for a cohort without an APK'
 });
 
 it('keeps Russian tutorial links shareable and playback opt-in on phones', async () => {
-    const context = await browser.newContext({ viewport: { width: 360, height: 800 }, hasTouch: true, isMobile: true });
+    const context = await browser.newContext({ viewport: { width: 320, height: 800 }, hasTouch: true, isMobile: true });
     try {
         const page = await context.newPage();
         await page.addInitScript(() => {
             Object.defineProperty(navigator, 'clipboard', { value: undefined });
         });
         await page.goto(origin + '/ru');
-        await page.getByRole('link', { name: 'Видеоуроки', exact: true }).tap();
+        const header = page.getByRole('banner');
+        const tutorials = header.getByRole('link', { name: 'Видеоуроки', exact: true });
+        expect(await tutorials.innerText()).toContain('Видеоуроки');
+        expect(await header.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+        await tutorials.tap();
         await page.waitForURL(origin + '/ru/tutorials');
+        expect(await tutorials.getAttribute('aria-current')).toBe('page');
         const tutorial = page.getByRole('link', { name: /Как выделить и извлечь страницы из PDF/u });
         await tutorial.tap();
         const lesson = '/ru/tutorials/extract-pages';
@@ -394,6 +399,8 @@ it('keeps Russian tutorial links shareable and playback opt-in on phones', async
         expect(await page.getByText('Ссылка скопирована').count()).toBe(0);
         const media = await context.request.head(origin + '/films/extract-pages/ru.mp4');
         expect(media.headers()['content-type']).toContain('video/mp4');
+        await tutorials.tap();
+        await page.waitForURL(origin + '/ru/tutorials');
     } finally {
         await context.close();
     }

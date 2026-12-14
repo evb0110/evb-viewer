@@ -9,6 +9,7 @@
     </NuxtLink>
 
     <div class="header-actions">
+      <TutorialsLink />
       <LanguageSwitcher />
     </div>
   </header>
