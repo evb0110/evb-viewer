@@ -43,12 +43,18 @@ def stage(shot):
         # Underline the actual error first and its replacement after the edit.
         fixed = shot["file"] == "review-to-docx2.png"
         line = 163 if fixed else 138
-        pen.line((x + 210, y + 2 * line, x + 431, y + 2 * line), fill="#008781" if fixed else "#d87600", width=5)
+        pen.line((x + 528, y + 2 * line, x + 704, y + 2 * line), fill="#008781" if fixed else "#d87600", width=5)
     if not shot["point"] and not shot["file"].startswith("crop-pages"):
         return frame, None
     # Compact menu rows are full-width. Point to their labels, not the empty
     # space on the right. Trace the two live drag endpoints on the crop.
-    tip = {"crop-pages1.png": 108, "crop-pages4.png": 40, "crop-pages6.png": 111, "clean-scans1.png": 108}
+    tip = {
+        "review-to-docx4.png": 561,
+        "crop-pages1.png": 108,
+        "crop-pages4.png": 40,
+        "crop-pages6.png": 111,
+        "clean-scans1.png": 108,
+    }
     if shot["point"]:
         tx, ty = shot["point"]
         tx = tip.get(shot["file"], tx)
