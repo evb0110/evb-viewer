@@ -1,0 +1,164 @@
+{
+  "en": {
+    "title": "Read a PDF like a book",
+    "description": "Show the cover on its own, then place the left and right pages together. The PDF stays unchanged.",
+    "steps": [
+      {
+        "title": "On a computer",
+        "text": "Click the zoom percentage. Choose “1st”."
+      },
+      {
+        "title": "On a phone",
+        "text": "Tap “More tools” (…). Scroll to “View”. Choose “Facing (First Page Single)”."
+      },
+      {
+        "title": "Result",
+        "text": "Pages 2 and 3 sit side by side. To pair pages 1 and 2 instead, choose Facing."
+      }
+    ]
+  },
+  "ru": {
+    "title": "Как читать PDF разворотами",
+    "description": "Оставьте обложку отдельно, чтобы левая и правая страницы образовали разворот. Сам PDF не изменится.",
+    "steps": [
+      {
+        "title": "На компьютере",
+        "text": "Нажмите на процент масштаба. Выберите «1-я»."
+      },
+      {
+        "title": "На телефоне",
+        "text": "Нажмите «Ещё» (…). Прокрутите меню до раздела «Вид». Выберите «Развороты (первая отдельно)»."
+      },
+      {
+        "title": "Результат",
+        "text": "Страницы 2 и 3 стоят рядом. Чтобы начать с пары 1 и 2, выберите «Разворот»."
+      }
+    ]
+  },
+  "fr": {
+    "title": "Lire un PDF comme un livre",
+    "description": "Affichez la couverture seule puis les pages en regard. Le PDF reste intact.",
+    "steps": [
+      {
+        "title": "Sur ordinateur",
+        "text": "Cliquez sur le pourcentage de zoom. Choisissez « 1re »."
+      },
+      {
+        "title": "Sur téléphone",
+        "text": "Touchez « Plus d’outils » (…). Faites défiler le menu jusqu’à « Affichage ». Choisissez « Vis-à-vis (première page seule) »."
+      },
+      {
+        "title": "Résultat",
+        "text": "Les pages 2 et 3 sont côte à côte. Pour commencer par les pages 1 et 2, choisissez «  Double  »."
+      }
+    ]
+  },
+  "de": {
+    "title": "Eine PDF wie ein Buch lesen",
+    "description": "Zeigen Sie das Titelblatt einzeln und die folgenden Seiten paarweise an. Die PDF bleibt unverändert.",
+    "steps": [
+      {
+        "title": "Am Computer",
+        "text": "Klicken Sie auf die Zoom-Prozentzahl. Wählen Sie „1.“."
+      },
+      {
+        "title": "Am Smartphone",
+        "text": "Tippen Sie auf „Weitere Werkzeuge“ (…). Scrollen Sie zu „Ansicht“. Wählen Sie „Doppelseiten (erste Seite einzeln)“."
+      },
+      {
+        "title": "Ergebnis",
+        "text": "Seite 2 und 3 stehen nebeneinander. Für das erste Paar 1 und 2 wählen Sie „Doppel“."
+      }
+    ]
+  },
+  "es": {
+    "title": "Leer un PDF como un libro",
+    "description": "Muestra la portada sola y las demás páginas de dos en dos. El PDF no cambia.",
+    "steps": [
+      {
+        "title": "En el ordenador",
+        "text": "Haz clic en el porcentaje de zoom. Elige «1ª»."
+      },
+      {
+        "title": "En el móvil",
+        "text": "Toca «Más herramientas» (…). Desplázate hasta «Ver». Elige «Enfrentadas (primera página sola)»."
+      },
+      {
+        "title": "Resultado",
+        "text": "Las páginas 2 y 3 quedan juntas. Para empezar con las páginas 1 y 2, elige «Doble»."
+      }
+    ]
+  },
+  "it": {
+    "title": "Leggere un PDF come un libro",
+    "description": "Mostra la copertina da sola e le pagine successive a coppie. Il PDF non cambia.",
+    "steps": [
+      {
+        "title": "Sul computer",
+        "text": "Fai clic sulla percentuale di zoom. Scegli «1ª»."
+      },
+      {
+        "title": "Sul telefono",
+        "text": "Tocca «Altri strumenti» (…). Scorri fino a «Vista». Scegli «Affiancate (prima pagina singola)»."
+      },
+      {
+        "title": "Risultato",
+        "text": "Le pagine 2 e 3 sono affiancate. Per iniziare con le pagine 1 e 2, scegli «Doppia»."
+      }
+    ]
+  },
+  "pt": {
+    "title": "Ler um PDF como um livro",
+    "description": "Mostre a capa sozinha e as restantes páginas aos pares. O PDF não é alterado.",
+    "steps": [
+      {
+        "title": "No computador",
+        "text": "Clique na percentagem de zoom. Selecione «1ª»."
+      },
+      {
+        "title": "No telemóvel",
+        "text": "Toque em «Mais ferramentas» (…). Desloque-se até «Vista». Selecione «Opostas (Primeira Página Única)»."
+      },
+      {
+        "title": "Resultado",
+        "text": "As páginas 2 e 3 ficam lado a lado. Para começar pelas páginas 1 e 2, selecione «Dupla»."
+      }
+    ]
+  },
+  "pt-BR": {
+    "title": "Ler um PDF como um livro",
+    "description": "Mostre a capa sozinha e as outras páginas em pares. O PDF não muda.",
+    "steps": [
+      {
+        "title": "No computador",
+        "text": "Clique na porcentagem de zoom. Selecione “1ª”."
+      },
+      {
+        "title": "No celular",
+        "text": "Toque em “Mais ferramentas” (…). Role até “Exibir”. Selecione “Opostas (Primeira Página Única)”."
+      },
+      {
+        "title": "Resultado",
+        "text": "As páginas 2 e 3 ficam lado a lado. Para começar pelas páginas 1 e 2, escolha “Dupla”."
+      }
+    ]
+  },
+  "nl": {
+    "title": "Een pdf als een boek lezen",
+    "description": "Toon de omslag apart en de volgende pagina’s naast elkaar. De pdf verandert niet.",
+    "steps": [
+      {
+        "title": "Op de computer",
+        "text": "Klik op het zoompercentage. Kies ‘1e’."
+      },
+      {
+        "title": "Op de telefoon",
+        "text": "Tik op ‘Meer gereedschap’ (…). Scrol naar ‘Weergave’. Kies ‘Tegenoverliggend (eerste pagina los)’."
+      },
+      {
+        "title": "Resultaat",
+        "text": "Pagina 2 en 3 staan naast elkaar. Kies ‘Dubbel’ om met pagina 1 en 2 te beginnen."
+      }
+    ]
+  }
+}

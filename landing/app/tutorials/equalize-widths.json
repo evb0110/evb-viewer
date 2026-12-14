@@ -1,0 +1,164 @@
+{
+  "en": {
+    "title": "Read narrow pages at full width",
+    "description": "Fit Width can still leave some pages tiny. Give every page the same width on screen without editing the PDF.",
+    "steps": [
+      {
+        "title": "On a computer",
+        "text": "Click the zoom percentage. Choose “Equalize page widths”."
+      },
+      {
+        "title": "On a phone",
+        "text": "Tap “More tools” (…). Scroll to “View”. Choose “Equalize page widths”."
+      },
+      {
+        "title": "Result",
+        "text": "The page edges line up. Turn the same option off to see the original proportions."
+      }
+    ]
+  },
+  "ru": {
+    "title": "Как расширить узкие страницы",
+    "description": "Даже при масштабе «По ширине» часть страниц может выглядеть крошечной. Выровняйте их ширину на экране, не меняя PDF.",
+    "steps": [
+      {
+        "title": "На компьютере",
+        "text": "Нажмите на процент масштаба. Выберите «Выровнять ширину страниц»."
+      },
+      {
+        "title": "На телефоне",
+        "text": "Нажмите «Ещё» (…). Прокрутите меню до раздела «Вид». Выберите «Выровнять ширину страниц»."
+      },
+      {
+        "title": "Результат",
+        "text": "Края страниц совпадают. Чтобы увидеть исходные размеры, отключите тот же параметр."
+      }
+    ]
+  },
+  "fr": {
+    "title": "Élargir les pages étroites",
+    "description": "Certaines pages restent petites même avec «  Ajuster à la largeur  ». Affichez-les toutes à la même largeur sans modifier le PDF.",
+    "steps": [
+      {
+        "title": "Sur ordinateur",
+        "text": "Cliquez sur le pourcentage de zoom. Choisissez « Égaliser la largeur des pages »."
+      },
+      {
+        "title": "Sur téléphone",
+        "text": "Touchez « Plus d’outils » (…). Faites défiler le menu jusqu’à « Affichage ». Choisissez « Égaliser la largeur des pages »."
+      },
+      {
+        "title": "Résultat",
+        "text": "Les bords des pages sont alignés. Désactivez la même option pour retrouver les dimensions d’origine."
+      }
+    ]
+  },
+  "de": {
+    "title": "Schmale Seiten vergrößern",
+    "description": "Auch mit „Breite anpassen“ können einzelne Seiten klein bleiben. Zeigen Sie alle Seiten gleich breit an, ohne die PDF zu ändern.",
+    "steps": [
+      {
+        "title": "Am Computer",
+        "text": "Klicken Sie auf die Zoom-Prozentzahl. Wählen Sie „Seitenbreiten angleichen“."
+      },
+      {
+        "title": "Am Smartphone",
+        "text": "Tippen Sie auf „Weitere Werkzeuge“ (…). Scrollen Sie zu „Ansicht“. Wählen Sie „Seitenbreiten angleichen“."
+      },
+      {
+        "title": "Ergebnis",
+        "text": "Die Seitenränder liegen auf einer Linie. Schalten Sie die Option wieder aus, um die ursprünglichen Größen zu sehen."
+      }
+    ]
+  },
+  "es": {
+    "title": "Ampliar las páginas estrechas",
+    "description": "Incluso con «Ajustar al ancho», algunas páginas quedan pequeñas. Iguala el ancho en pantalla sin modificar el PDF.",
+    "steps": [
+      {
+        "title": "En el ordenador",
+        "text": "Haz clic en el porcentaje de zoom. Elige «Igualar el ancho de las páginas»."
+      },
+      {
+        "title": "En el móvil",
+        "text": "Toca «Más herramientas» (…). Desplázate hasta «Ver». Elige «Igualar el ancho de las páginas»."
+      },
+      {
+        "title": "Resultado",
+        "text": "Los bordes quedan alineados. Desactiva la misma opción para volver a los tamaños originales."
+      }
+    ]
+  },
+  "it": {
+    "title": "Ingrandire le pagine strette",
+    "description": "Anche con «Adatta alla larghezza» alcune pagine restano piccole. Visualizzale tutte alla stessa larghezza senza modificare il PDF.",
+    "steps": [
+      {
+        "title": "Sul computer",
+        "text": "Fai clic sulla percentuale di zoom. Scegli «Uniforma la larghezza delle pagine»."
+      },
+      {
+        "title": "Sul telefono",
+        "text": "Tocca «Altri strumenti» (…). Scorri fino a «Vista». Scegli «Uniforma la larghezza delle pagine»."
+      },
+      {
+        "title": "Risultato",
+        "text": "I bordi delle pagine sono allineati. Disattiva la stessa opzione per vedere le dimensioni originali."
+      }
+    ]
+  },
+  "pt": {
+    "title": "Ampliar páginas estreitas",
+    "description": "Mesmo com «Ajustar à Largura», algumas páginas ficam pequenas. Dê a todas a mesma largura no ecrã sem alterar o PDF.",
+    "steps": [
+      {
+        "title": "No computador",
+        "text": "Clique na percentagem de zoom. Selecione «Igualar a largura das páginas»."
+      },
+      {
+        "title": "No telemóvel",
+        "text": "Toque em «Mais ferramentas» (…). Desloque-se até «Vista». Selecione «Igualar a largura das páginas»."
+      },
+      {
+        "title": "Resultado",
+        "text": "As margens ficam alinhadas. Desative a mesma opção para ver os tamanhos originais."
+      }
+    ]
+  },
+  "pt-BR": {
+    "title": "Ampliar páginas estreitas",
+    "description": "Mesmo com “Ajustar à Largura”, algumas páginas ficam pequenas. Mostre todas com a mesma largura na tela sem alterar o PDF.",
+    "steps": [
+      {
+        "title": "No computador",
+        "text": "Clique na porcentagem de zoom. Selecione “Igualar a largura das páginas”."
+      },
+      {
+        "title": "No celular",
+        "text": "Toque em “Mais ferramentas” (…). Role até “Exibir”. Selecione “Igualar a largura das páginas”."
+      },
+      {
+        "title": "Resultado",
+        "text": "As bordas ficam alinhadas. Desative a mesma opção para ver os tamanhos originais."
+      }
+    ]
+  },
+  "nl": {
+    "title": "Smalle pagina’s vergroten",
+    "description": "Ook met ‘Breedte passend’ blijven sommige pagina’s klein. Toon alle pagina’s even breed zonder de pdf te wijzigen.",
+    "steps": [
+      {
+        "title": "Op de computer",
+        "text": "Klik op het zoompercentage. Kies ‘Paginabreedtes gelijkmaken’."
+      },
+      {
+        "title": "Op de telefoon",
+        "text": "Tik op ‘Meer gereedschap’ (…). Scrol naar ‘Weergave’. Kies ‘Paginabreedtes gelijkmaken’."
+      },
+      {
+        "title": "Resultaat",
+        "text": "De paginaranden liggen op één lijn. Zet dezelfde optie uit om de oorspronkelijke afmetingen te zien."
+      }
+    ]
+  }
+}

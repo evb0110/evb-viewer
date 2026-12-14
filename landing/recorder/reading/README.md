@@ -1,0 +1,22 @@
+# Reading guides
+
+From the project root, with Chromium installed for Playwright, FFmpeg, uv, Poppler
+and cpp-renderer installed in the default skills directory:
+
+```sh
+node landing/recorder/reading/capture.mjs
+sh landing/recorder/reading/art.sh
+uv run --script landing/recorder/reading/film.py
+```
+
+The script opens generated PDFs in the public browser app (override with
+`VIEWER_ORIGIN`) and measures the real mixed-width pages and facing layout in
+desktop and touch viewports. Coast and Tides use the same artwork, but every
+other page in Tides is scaled by half. The small sheets beside the footage use
+the same PDF page textures and the extraction guide's C++ surface renderer in
+an isolated staging area. No user files or settings are used.
+
+The UI captures are English; localized instructions and timed tracks use each
+locale's product terminology. To render one guide, pass its slug to film.py.
+Inspect the encoded MP4 at each cue before publication: fixed framing and
+pointer targets depend on the current UI. The final assets contain no audio.
