@@ -4,20 +4,34 @@
     "description": "Fix a recognition error before exporting an editable DOCX. The draft correction shown here does not change the PDF.",
     "steps": [
       {
+        "id": "open-review",
         "title": "Open Text Review after OCR",
         "text": "Go to the page you want. Choose Text Review on the toolbar or under More tools (…)."
       },
       {
-        "title": "Correct a word in the draft",
-        "text": "Compare the text with the scan. Click in the paragraph and replace the mistake. Here we restore the first letter of “jacobitische”."
+        "id": "compare",
+        "title": "Compare with the scan",
+        "text": "Scroll in the right panel to the line with “einen, ) acobitische”. Compare it with the printed word on the left."
       },
       {
-        "title": "Export the current page as DOCX",
+        "id": "correct",
+        "title": "Correct a word in the draft",
+        "text": "Select the stray “)” and the space after it. Type j to make “jacobitische”."
+      },
+      {
+        "id": "export",
+        "title": "Export DOCX",
+        "text": "This edit is for copying and DOCX, not the PDF. Click Export DOCX above the draft."
+      },
+      {
+        "id": "current-page",
+        "title": "Current page (1)",
         "text": "Choose Export DOCX, select Current page, then confirm with Export DOCX. Use All pages for the whole book."
       },
       {
+        "id": "check-docx",
         "title": "Open the saved DOCX",
-        "text": "Check the corrected word in Word or another editor. If your browser downloaded the file automatically, look in Downloads."
+        "text": "Check the corrected word in Word or another editor. If your browser downloaded the file automatically, look in Downloads. The preview shows “einen, jacobitische” from the exported file."
       }
     ],
     "aliases": "convert pdf to word editable text edit ocr errors"
@@ -27,20 +41,34 @@
     "description": "Исправьте ошибку распознавания перед экспортом в DOCX. В этом примере правка остаётся в черновике и не меняет PDF.",
     "steps": [
       {
+        "id": "open-review",
         "title": "После OCR выберите «Проверка текста»",
         "text": "Перейдите к нужной странице. Нажмите «Проверка текста» на панели инструментов или в меню «Ещё» (…)."
       },
       {
-        "title": "Исправьте слово в черновике",
-        "text": "Сверьте текст со сканом. Нажмите на абзац и исправьте ошибку. В примере возвращаем первую букву слова jacobitische."
+        "id": "compare",
+        "title": "Сверьтесь со сканом",
+        "text": "Прокрутите правую панель до фразы «einen, ) acobitische». Сравните её с текстом слева."
       },
       {
-        "title": "Выберите «Экспорт DOCX» и страницу",
+        "id": "correct",
+        "title": "Исправьте слово в черновике",
+        "text": "Выделите лишнюю скобку «)» и пробел после неё. Введите латинскую j, чтобы получилось jacobitische."
+      },
+      {
+        "id": "export",
+        "title": "Экспорт DOCX",
+        "text": "Эта правка попадёт в скопированный текст и DOCX, но не в PDF. Нажмите «Экспорт DOCX» над черновиком."
+      },
+      {
+        "id": "current-page",
+        "title": "Текущая страница (1)",
         "text": "Нажмите «Экспорт DOCX», выберите «Текущая страница» и ещё раз нажмите «Экспорт DOCX». Для всей книги выберите «Все страницы»."
       },
       {
+        "id": "check-docx",
         "title": "Откройте сохранённый DOCX",
-        "text": "Проверьте исправленное слово в Word или другом редакторе. Если браузер скачал файл автоматически, загляните в папку «Загрузки»."
+        "text": "Проверьте исправленное слово в Word или другом редакторе. Если браузер скачал файл автоматически, загляните в папку «Загрузки». В предпросмотре видна исправленная фраза «einen, jacobitische» из файла DOCX."
       }
     ],
     "aliases": "как перевести из pdf в ворд word docx редактировать текст скана ошибки распознавания"
@@ -50,20 +78,34 @@
     "description": "Corrigez une erreur de reconnaissance avant de créer un DOCX modifiable. Ici, la correction du brouillon ne modifie pas le PDF.",
     "steps": [
       {
+        "id": "open-review",
         "title": "Après l’OCR, ouvrez Révision du texte",
         "text": "Affichez la page voulue. Choisissez Révision du texte dans la barre ou dans Plus d’outils (…)."
       },
       {
-        "title": "Corrigez un mot du brouillon",
-        "text": "Comparez le texte au scan. Cliquez dans le paragraphe et corrigez l’erreur. Ici, on rétablit la première lettre de « jacobitische »."
+        "id": "compare",
+        "title": "Comparez avec le scan",
+        "text": "Faites défiler le volet droit jusqu’à « einen, ) acobitische ». Comparez avec le texte à gauche."
       },
       {
-        "title": "Exportez la page actuelle en DOCX",
+        "id": "correct",
+        "title": "Corrigez un mot du brouillon",
+        "text": "Sélectionnez la parenthèse « ) » et l’espace qui suit. Tapez j pour obtenir « jacobitische »."
+      },
+      {
+        "id": "export",
+        "title": "Exporter DOCX",
+        "text": "Cette correction concerne la copie de texte et le DOCX, pas le PDF. Cliquez sur « Exporter DOCX » au-dessus du brouillon."
+      },
+      {
+        "id": "current-page",
+        "title": "Page actuelle (1)",
         "text": "Choisissez Exporter DOCX, puis Page actuelle et de nouveau Exporter DOCX. Pour le livre entier, choisissez Toutes les pages."
       },
       {
+        "id": "check-docx",
         "title": "Ouvrez le DOCX enregistré",
-        "text": "Vérifiez la correction dans Word ou un autre éditeur. Si le téléchargement était automatique, regardez dans Téléchargements."
+        "text": "Vérifiez la correction dans Word ou un autre éditeur. Si le téléchargement était automatique, regardez dans Téléchargements. L’aperçu montre « einen, jacobitische » dans le fichier exporté."
       }
     ],
     "aliases": "convertir pdf en word texte modifiable"
@@ -73,20 +115,34 @@
     "description": "Korrigieren Sie einen Lesefehler vor dem DOCX-Export. Die Änderung im Entwurf lässt das PDF in diesem Beispiel unverändert.",
     "steps": [
       {
+        "id": "open-review",
         "title": "Nach der OCR die Textprüfung öffnen",
         "text": "Rufen Sie die gewünschte Seite auf. Wählen Sie Textprüfung in der Symbolleiste oder unter Weitere Werkzeuge (…)."
       },
       {
-        "title": "Ein Wort im Entwurf korrigieren",
-        "text": "Vergleichen Sie den Text mit dem Scan. Klicken Sie in den Absatz und korrigieren Sie den Fehler. Hier stellen wir das „j“ in „jacobitische“ wieder her."
+        "id": "compare",
+        "title": "Mit dem Scan vergleichen",
+        "text": "Scrollen Sie im rechten Bereich zu „einen, ) acobitische“. Vergleichen Sie die Stelle mit dem Druck links."
       },
       {
-        "title": "Aktuelle Seite als DOCX exportieren",
+        "id": "correct",
+        "title": "Ein Wort im Entwurf korrigieren",
+        "text": "Markieren Sie die Klammer „)“ samt folgendem Leerzeichen. Geben Sie j ein, sodass „jacobitische“ entsteht."
+      },
+      {
+        "id": "export",
+        "title": "DOCX exportieren",
+        "text": "Die Änderung gilt für kopierten Text und DOCX, nicht für die PDF-Datei. Klicken Sie über dem Entwurf auf „DOCX exportieren“."
+      },
+      {
+        "id": "current-page",
+        "title": "Aktuelle Seite (1)",
         "text": "Wählen Sie DOCX exportieren, dann Aktuelle Seite und nochmals DOCX exportieren. Für das ganze Buch wählen Sie Alle Seiten."
       },
       {
+        "id": "check-docx",
         "title": "Gespeicherte DOCX-Datei öffnen",
-        "text": "Prüfen Sie die Korrektur in Word oder einem anderen Textprogramm. Bei automatischem Download finden Sie die Datei im Downloadordner."
+        "text": "Prüfen Sie die Korrektur in Word oder einem anderen Textprogramm. Bei automatischem Download finden Sie die Datei im Downloadordner. Die Vorschau zeigt „einen, jacobitische“ aus der exportierten Datei."
       }
     ],
     "aliases": "pdf in word umwandeln text bearbeiten"
@@ -96,20 +152,34 @@
     "description": "Corrige un error de reconocimiento antes de crear un DOCX editable. En este ejemplo, la corrección del borrador no modifica el PDF.",
     "steps": [
       {
+        "id": "open-review",
         "title": "Tras el OCR, abre Revisión de texto",
         "text": "Ve a la página que te interesa. Elige Revisión de texto en la barra o en Más herramientas (…)."
       },
       {
-        "title": "Corrige una palabra del borrador",
-        "text": "Compara el texto con el escaneo. Pulsa en el párrafo y corrige el error. Aquí recuperamos la primera letra de «jacobitische»."
+        "id": "compare",
+        "title": "Compara con el escaneo",
+        "text": "Desplázate por el panel derecho hasta «einen, ) acobitische». Compara con el texto de la izquierda."
       },
       {
-        "title": "Exporta la página actual a DOCX",
+        "id": "correct",
+        "title": "Corrige una palabra del borrador",
+        "text": "Selecciona «)» y el espacio siguiente. Escribe j para obtener «jacobitische»."
+      },
+      {
+        "id": "export",
+        "title": "Exportar DOCX",
+        "text": "Esta corrección afecta al texto copiado y al DOCX, no al PDF. Haz clic en «Exportar DOCX» encima del borrador."
+      },
+      {
+        "id": "current-page",
+        "title": "Página actual (1)",
         "text": "Pulsa Exportar DOCX, elige Página actual y confirma con Exportar DOCX. Para el libro entero, elige Todas las páginas."
       },
       {
+        "id": "check-docx",
         "title": "Abre el DOCX guardado",
-        "text": "Comprueba la corrección en Word u otro editor. Si el archivo se descargó automáticamente, mira en Descargas."
+        "text": "Comprueba la corrección en Word u otro editor. Si el archivo se descargó automáticamente, mira en Descargas. La vista previa muestra «einen, jacobitische» en el archivo exportado."
       }
     ],
     "aliases": "convertir pdf a word texto editable"
@@ -119,20 +189,34 @@
     "description": "Correggi un errore di riconoscimento prima di creare un DOCX modificabile. In questo caso la modifica alla bozza non cambia il PDF.",
     "steps": [
       {
+        "id": "open-review",
         "title": "Dopo l’OCR apri Revisione del testo",
         "text": "Vai alla pagina che ti interessa. Scegli Revisione del testo sulla barra o in Altri strumenti (…)."
       },
       {
-        "title": "Correggi una parola nella bozza",
-        "text": "Confronta il testo con la scansione. Fai clic nel paragrafo e correggi l’errore. Qui ripristiniamo la prima lettera di «jacobitische»."
+        "id": "compare",
+        "title": "Confronta con la scansione",
+        "text": "Scorri il riquadro a destra fino a «einen, ) acobitische». Confronta con il testo a sinistra."
       },
       {
-        "title": "Esporta la pagina corrente in DOCX",
+        "id": "correct",
+        "title": "Correggi una parola nella bozza",
+        "text": "Seleziona «)» e lo spazio seguente. Digita j per ottenere «jacobitische»."
+      },
+      {
+        "id": "export",
+        "title": "Esporta DOCX",
+        "text": "La modifica vale per il testo copiato e il DOCX, non per il PDF. Fai clic su «Esporta DOCX» sopra la bozza."
+      },
+      {
+        "id": "current-page",
+        "title": "Pagina corrente (1)",
         "text": "Scegli Esporta DOCX, poi Pagina corrente e di nuovo Esporta DOCX. Per l’intero libro scegli Tutte le pagine."
       },
       {
+        "id": "check-docx",
         "title": "Apri il DOCX salvato",
-        "text": "Controlla la correzione in Word o in un altro editor. Se il download è stato automatico, cerca nella cartella Download."
+        "text": "Controlla la correzione in Word o in un altro editor. Se il download è stato automatico, cerca nella cartella Download. L’anteprima mostra «einen, jacobitische» nel file esportato."
       }
     ],
     "aliases": "convertire pdf in word testo modificabile"
@@ -142,20 +226,34 @@
     "description": "Corrija um erro de reconhecimento antes de criar um DOCX editável. Neste exemplo, a alteração no rascunho não afeta o PDF.",
     "steps": [
       {
+        "id": "open-review",
         "title": "Após o OCR, abra Revisão do texto",
         "text": "Vá à página pretendida. Escolha Revisão do texto na barra ou em Mais ferramentas (…)."
       },
       {
-        "title": "Corrija uma palavra no rascunho",
-        "text": "Compare o texto com a imagem. Clique no parágrafo e corrija o erro. Aqui repomos a primeira letra de «jacobitische»."
+        "id": "compare",
+        "title": "Compare com a digitalização",
+        "text": "Desloque o painel direito até «einen, ) acobitische». Compare com o texto à esquerda."
       },
       {
-        "title": "Exporte a página atual para DOCX",
+        "id": "correct",
+        "title": "Corrija uma palavra no rascunho",
+        "text": "Selecione «)» e o espaço seguinte. Escreva j para obter «jacobitische»."
+      },
+      {
+        "id": "export",
+        "title": "Exportar DOCX",
+        "text": "Esta alteração aplica-se ao texto copiado e ao DOCX, não ao PDF. Clique em «Exportar DOCX» acima do rascunho."
+      },
+      {
+        "id": "current-page",
+        "title": "Página atual (1)",
         "text": "Selecione Exportar DOCX, escolha Página atual e confirme com Exportar DOCX. Para o livro inteiro, escolha Todas as páginas."
       },
       {
+        "id": "check-docx",
         "title": "Abra o DOCX guardado",
-        "text": "Confira a correção no Word ou noutro editor. Se a transferência foi automática, procure na pasta Transferências."
+        "text": "Confira a correção no Word ou noutro editor. Se a transferência foi automática, procure na pasta Transferências. A pré-visualização mostra «einen, jacobitische» no ficheiro exportado."
       }
     ],
     "aliases": "converter pdf em word texto editável"
@@ -165,20 +263,34 @@
     "description": "Corrija um erro de reconhecimento antes de criar um DOCX editável. Neste exemplo, a correção no rascunho não altera o PDF.",
     "steps": [
       {
+        "id": "open-review",
         "title": "Após o OCR, abra Revisão do texto",
         "text": "Vá até a página desejada. Escolha Revisão do texto na barra ou em Mais ferramentas (…)."
       },
       {
-        "title": "Corrija uma palavra no rascunho",
-        "text": "Compare o texto com a imagem. Clique no parágrafo e corrija o erro. Aqui restauramos a primeira letra de “jacobitische”."
+        "id": "compare",
+        "title": "Compare com a digitalização",
+        "text": "Role o painel direito até “einen, ) acobitische”. Compare com o texto à esquerda."
       },
       {
-        "title": "Exporte a página atual para DOCX",
+        "id": "correct",
+        "title": "Corrija uma palavra no rascunho",
+        "text": "Selecione “)” e o espaço seguinte. Escreva j para obter “jacobitische”."
+      },
+      {
+        "id": "export",
+        "title": "Exportar DOCX",
+        "text": "Esta alteração aplica-se ao texto copiado e ao DOCX, não ao PDF. Clique em “Exportar DOCX” acima do rascunho."
+      },
+      {
+        "id": "current-page",
+        "title": "Página atual (1)",
         "text": "Clique em Exportar DOCX, escolha Página atual e confirme com Exportar DOCX. Para o livro inteiro, escolha Todas as páginas."
       },
       {
+        "id": "check-docx",
         "title": "Abra o DOCX salvo",
-        "text": "Confira a correção no Word ou em outro editor. Se o arquivo foi baixado automaticamente, procure na pasta Downloads."
+        "text": "Confira a correção no Word ou em outro editor. Se o arquivo foi baixado automaticamente, procure na pasta Downloads. A pré-visualização mostra “einen, jacobitische” no arquivo exportado."
       }
     ],
     "aliases": "converter pdf para word texto editável"
@@ -188,20 +300,34 @@
     "description": "Verbeter een herkenningsfout voordat je een bewerkbaar DOCX-bestand maakt. De wijziging in dit concept verandert de pdf niet.",
     "steps": [
       {
+        "id": "open-review",
         "title": "Open Tekstcontrole na OCR",
         "text": "Ga naar de gewenste pagina. Kies Tekstcontrole op de werkbalk of onder Meer gereedschap (…)."
       },
       {
-        "title": "Verbeter een woord in het concept",
-        "text": "Vergelijk de tekst met de scan. Klik in de alinea en verbeter de fout. Hier herstellen we de eerste letter van ‘jacobitische’."
+        "id": "compare",
+        "title": "Vergelijk met de scan",
+        "text": "Scrol in het rechterpaneel naar ‘einen, ) acobitische’. Vergelijk met de tekst links."
       },
       {
-        "title": "Exporteer de huidige pagina als DOCX",
+        "id": "correct",
+        "title": "Verbeter een woord in het concept",
+        "text": "Selecteer ‘)’ en de spatie erna. Typ j zodat er ‘jacobitische’ staat."
+      },
+      {
+        "id": "export",
+        "title": "DOCX exporteren",
+        "text": "Deze wijziging geldt voor gekopieerde tekst en DOCX, niet voor de PDF. Klik boven het concept op ‘DOCX exporteren’."
+      },
+      {
+        "id": "current-page",
+        "title": "Huidige pagina (1)",
         "text": "Kies DOCX exporteren, dan Huidige pagina en opnieuw DOCX exporteren. Kies Alle pagina’s voor het hele boek."
       },
       {
+        "id": "check-docx",
         "title": "Open het opgeslagen DOCX-bestand",
-        "text": "Controleer de verbetering in Word of een andere tekstverwerker. Kijk in Downloads als het bestand automatisch is gedownload."
+        "text": "Controleer de verbetering in Word of een andere tekstverwerker. Kijk in Downloads als het bestand automatisch is gedownload. Het voorbeeld toont ‘einen, jacobitische’ uit het geëxporteerde bestand."
       }
     ],
     "aliases": "pdf naar word bewerkbare tekst"

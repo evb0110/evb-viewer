@@ -53,7 +53,7 @@ export async function session(p, dir) {
     return capture;
 }
 
-export async function swipe(p, record = null) {
+export async function swipe(p, record = null, start = 576, distance = 360) {
     const c = await p.context().newCDPSession(p);
     const move = (type, y) =>
         c.send('Input.dispatchTouchEvent', {
@@ -63,7 +63,7 @@ export async function swipe(p, record = null) {
     try {
         const n = record ? 16 : 12;
         for (let i = 0; i <= n; i++) {
-            const y = 576 - Math.round((360 * i) / n);
+            const y = start - Math.round((distance * i) / n);
             await move(i ? 'touchMove' : 'touchStart', y);
             if (record) {
                 await record(i, [190, y]);
@@ -74,7 +74,7 @@ export async function swipe(p, record = null) {
         if (record) {
             await p.waitForTimeout(175);
         }
-        await move('touchEnd', 216);
+        await move('touchEnd', start - distance);
         await p.waitForTimeout(350);
     } finally {
         await c.detach();
