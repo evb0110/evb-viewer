@@ -290,7 +290,7 @@ export default {
             pdfDjvu: {
                 title: 'PDF, Bilder und DjVu dort, wo es passt',
                 description:
-                    'Browser-Workflows öffnen lokale PDFs, DjVu-Dateien und gängige Bilder. Die Desktop-App ergänzt Scan-Bereinigung und vermeidet Browser-Speichergrenzen bei umfangreicheren Aufgaben.',
+                    'Browser-Workflows öffnen lokale PDFs, DjVu-Dateien und gängige Bilder. Die Desktop-App vermeidet Browser-Speichergrenzen bei umfangreicheren Aufgaben.',
             },
             ocr: {
                 title: 'OCR mit durchsuchbarer Ausgabe',
@@ -321,7 +321,7 @@ export default {
         workflow: {
             heading: 'Wie das Produkt in echte Arbeit passt',
             description:
-                'Eine typische EVB-Viewer-Sitzung beginnt mit schneller Arbeit im Browser und wechselt zum Desktop, wenn Scan-Bereinigung oder der Umfang es erfordern.',
+                'Eine typische EVB-Viewer-Sitzung beginnt mit schneller Arbeit im Browser und wechselt zum Desktop, wenn der Umfang es erfordert.',
             load: {
                 title: 'Im Browser starten',
                 body: 'Öffne ein lokales PDF, eine DjVu-Datei oder ein Bild sofort, wenn eine Installation die Aufgabe bremsen würde.',
@@ -331,8 +331,8 @@ export default {
                 body: 'Suche, kommentiere, markiere, vergleiche und ordne Seiten neu, ohne den Arbeitsbereich zu verlassen.',
             },
             edit: {
-                title: 'Für Bereinigung oder Skalierung zum Desktop wechseln',
-                body: 'Installiere die Desktop-App für Scan-Bereinigung, native Betriebssystemintegration und größere Zusammenführungs- oder Exportaufgaben.',
+                title: 'Für größere Aufgaben zum Desktop wechseln',
+                body: 'Installiere die Desktop-App für native Betriebssystemintegration und größere Zusammenführungs- oder Exportaufgaben.',
             },
             export: {
                 title: 'Ergebnis exportieren',
@@ -376,7 +376,7 @@ export default {
         hero: {
             title: 'Anleitungen für Browser- und Desktop-App',
             subtitle:
-                'Starte mit der Web-App für schnelle lokale PDF-, DjVu- und Bildarbeit einschließlich OCR und wechsle dann zur Desktop-App für Scan-Bereinigung, native Betriebssystemintegration oder größere Zusammenführungs- oder Exportaufgaben.',
+                'Starte mit der Web-App für schnelle lokale PDF-, DjVu- und Bildarbeit einschließlich OCR und wechsle dann zur Desktop-App für native Betriebssystemintegration oder größere Zusammenführungs- oder Exportaufgaben.',
         },
         guideCardAction: 'Zum Abschnitt springen',
         browserQuickstart: {
@@ -385,7 +385,7 @@ export default {
             li1: 'Öffne ein PDF, eine DjVu-Datei oder ein unterstütztes Bild direkt im Browser-Arbeitsbereich.',
             li2: 'Nutze Suche, Notizen, Hervorhebungen, Seitenumordnung, Zuschneiden, OCR und Export, ohne die Desktop-App zu installieren. Sehr große Zusammenführungsstapel gehören auf den Desktop.',
             li3: 'Browser-Workflows eignen sich am besten für leichtere Dateien, schnelle Prüfschleifen und begrenzte Zusammenführungsstapel.',
-            li4: 'OCR im Browser liest dieselben Sprachen wie die Desktop-App; für Scan-Bereinigung wechsle zur Desktop-App.',
+            li4: 'OCR im Browser liest dieselben Sprachen wie die Desktop-App. Du kannst Scans vor der Texterkennung direkt im Browser bereinigen.',
         },
         chromeExtension: {
             heading: 'Chrome-Erweiterung',

@@ -2,7 +2,7 @@
 // Disposable contexts on the released web app. Only the bundled public-domain PDF is opened.
 // Record real rendered pixels, including the canvas, selected states and OCR/search results.
 import { strict as assert } from 'node:assert';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
@@ -22,6 +22,9 @@ async function record(browser, { locale, theme, variant }) {
     const t = (await import(`../../packages/i18n-app/messages/${locale === 'pt-BR' ? 'ptBr' : locale}.ts`)).default;
     const folder = path.join(output, variant);
     mkdirSync(folder, { recursive: true });
+    const manifest = path.join(folder, 'take.json');
+    // A failed retry must never leave a valid manifest pointing at a mix of old and new frames.
+    rmSync(manifest, { force: true });
     const context = await browser.newContext({ viewport, locale, colorScheme: theme, deviceScaleFactor: 1.5, reducedMotion: 'reduce' });
     const page = await context.newPage();
     const steps = [];
@@ -180,7 +183,7 @@ async function record(browser, { locale, theme, variant }) {
                 .filter((s) => s.includes('/_nuxt/'))
                 .slice(0, 2),
         );
-        writeFileSync(path.join(folder, 'take.json'), JSON.stringify({ variant, build, start, steps }, null, 2));
+        writeFileSync(manifest, JSON.stringify({ variant, build, start, steps }, null, 2));
     } catch (error) {
         await page.screenshot({ path: path.join(folder, 'failure.jpg') }).catch(() => {});
         throw new Error('Could not record ' + variant, { cause: error });

@@ -288,7 +288,7 @@ export default {
             pdfDjvu: {
                 title: 'PDF, imagens e DjVu onde fizer sentido',
                 description:
-                    'Fluxos de trabalho no navegador abrem PDFs locais, ficheiros DjVu e imagens comuns. A aplicação desktop adiciona limpeza de digitalizações e evita limites de memória do navegador em trabalhos mais pesados.',
+                    'Fluxos de trabalho no navegador abrem PDFs locais, ficheiros DjVu e imagens comuns. A aplicação desktop evita limites de memória do navegador em trabalhos mais pesados.',
             },
             ocr: {
                 title: 'OCR com saída pesquisável',
@@ -318,7 +318,7 @@ export default {
         workflow: {
             heading: 'Como o produto se encaixa no trabalho real',
             description:
-                'Uma sessão típica do EVB Viewer começa com trabalho rápido no navegador e passa para desktop quando a limpeza de digitalizações ou a escala o exigem.',
+                'Uma sessão típica do EVB Viewer começa com trabalho rápido no navegador e passa para desktop para tarefas maiores.',
             load: {
                 title: 'Comece no navegador',
                 body: 'Abra imediatamente um PDF local, ficheiro DjVu ou imagem quando uma instalação atrasaria a tarefa.',
@@ -328,8 +328,8 @@ export default {
                 body: 'Pesquise, comente, realce, compare e reorganize páginas sem sair do espaço de trabalho.',
             },
             edit: {
-                title: 'Passe para desktop para limpeza ou escala',
-                body: 'Instale a aplicação desktop para limpeza de digitalizações, integração nativa com o sistema operativo e trabalhos maiores de junção/exportação.',
+                title: 'Use a aplicação desktop para tarefas maiores',
+                body: 'Instale a aplicação desktop para integração nativa com o sistema operativo e trabalhos maiores de junção/exportação.',
             },
             export: {
                 title: 'Exporte o resultado',
@@ -373,7 +373,7 @@ export default {
         hero: {
             title: 'Guias para a aplicação no navegador e a aplicação desktop',
             subtitle:
-                'Comece com a aplicação web para trabalho rápido com PDF, DjVu e imagens locais, incluindo OCR, depois passe para a aplicação desktop para limpeza de digitalizações, integração nativa com o sistema operativo ou trabalhos maiores de junção/exportação.',
+                'Comece com a aplicação web para trabalho rápido com PDF, DjVu e imagens locais, incluindo OCR, depois passe para a aplicação desktop para integração nativa com o sistema operativo ou trabalhos maiores de junção/exportação.',
         },
         guideCardAction: 'Ir para a secção',
         browserQuickstart: {
@@ -382,7 +382,7 @@ export default {
             li1: 'Abra um PDF, ficheiro DjVu ou imagem suportada diretamente no espaço de trabalho do navegador.',
             li2: 'Use pesquisa, notas, realces, reordenação de páginas, recorte, OCR e exportação sem instalar a aplicação desktop. Deixe lotes de junção muito grandes para o desktop.',
             li3: 'Fluxos de trabalho no navegador são melhores para ficheiros leves, ciclos rápidos de revisão e lotes de junção limitados.',
-            li4: 'O OCR no navegador lê os mesmos idiomas da aplicação desktop; passe para a aplicação desktop para limpeza de digitalizações.',
+            li4: 'O OCR no navegador lê os mesmos idiomas da aplicação desktop. Pode limpar as digitalizações no navegador antes de executar o OCR.',
         },
         chromeExtension: {
             heading: 'Extensão para o Chrome',
