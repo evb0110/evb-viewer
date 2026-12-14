@@ -1927,9 +1927,10 @@ fn build_analysis_artifact(input: ArtifactInput<'_, '_>) -> Arc<AnalysisArtifact
                 );
                 if confirmed.classification == LayoutClassification::PageWithOffcut {
                     split = confirmed;
-                    // Both lines are read against the bounded analysis plane.
+                    // These lines are read against the bounded analysis plane.
                     split.diagnostics.decision_x *= scale_x;
                     split.diagnostics.whitespace_x *= scale_x;
+                    split.diagnostics.fold_x *= scale_x;
                     split_is_full_resolution = true;
                 }
             }

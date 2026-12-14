@@ -15,13 +15,14 @@ use crate::domain::source_geometry::{
     SOURCE_CLEANUP_GEOMETRY_SCHEMA_VERSION,
 };
 use crate::edge_artifacts::vertical_tracks::{
-    detect_vertical_tracks, local_ink, TrackSearch, VerticalOwnership,
+    detect_vertical_tracks, is_chromatic, local_ink, TrackSearch, VerticalOwnership,
 };
 use crate::split::cutter_safety::{
     own_tonal_fold, scanner_frame_support, ProtectedSupport, SupportInput, LOCAL_REPAIR_DOMAIN,
     LOCAL_REPAIR_REACH_FRACTION,
 };
 use crate::split::{LayoutDecisionBasis, SplitResult};
+use crate::LayoutMode;
 use scan_primitives::threshold::threshold_global;
 
 pub(super) struct Input<'a> {
@@ -49,8 +50,8 @@ pub(super) struct Output {
     pub geometry: Option<SourceCleanupGeometry>,
 }
 
-pub(super) fn resolve(input: Input<'_>, split: &mut SplitResult) -> Output {
-    let Input {
+pub(super) fn resolve(
+    Input {
         rotated,
         color,
         layout_plane,
@@ -65,7 +66,9 @@ pub(super) fn resolve(input: Input<'_>, split: &mut SplitResult) -> Output {
         options,
         document_prior,
         manual_protected,
-    } = input;
+    }: Input<'_>,
+    split: &mut SplitResult,
+) -> Output {
     let sealed = options.sealed_leaf_boundaries();
     match sealed {
         Some(boundaries) => split.seal_leaf_boundaries(
@@ -122,9 +125,10 @@ pub(super) fn resolve(input: Input<'_>, split: &mut SplitResult) -> Output {
     let ownership_mask = (!ownership.is_empty()).then(|| Arc::new(ownership.mask(width, height)));
     let automatic_offcut = split.classification == LayoutClassification::PageWithOffcut
         && options.manual_split_x.is_none()
-        && (matches!(options.layout, crate::LayoutMode::Auto)
-            || matches!(options.layout, crate::LayoutMode::PageWithOffcut)
-                && options.automatic_split.is_some());
+        && matches!(
+            (options.layout, options.automatic_split.is_some()),
+            (LayoutMode::Auto, _) | (LayoutMode::PageWithOffcut, true)
+        );
     let leaf_boundaries = if sealed.is_some() {
         sealed
     } else if split.classification == LayoutClassification::TwoPageSpread || automatic_offcut {
@@ -194,11 +198,7 @@ pub(super) fn resolve(input: Input<'_>, split: &mut SplitResult) -> Output {
                     if let Some(color) = color {
                         for y in 0..height {
                             for x in 0..width {
-                                if frame.get(x, y)
-                                    && crate::edge_artifacts::vertical_tracks::is_chromatic(
-                                        color.get(x, y),
-                                    )
-                                {
+                                if frame.get(x, y) && is_chromatic(color.get(x, y)) {
                                     frame.set(x, y, false);
                                 }
                             }
@@ -233,8 +233,8 @@ pub(super) fn resolve(input: Input<'_>, split: &mut SplitResult) -> Output {
 }
 
 /// Independent binding axes for the track search: the provisional cut, the
-/// observed whitespace and decision lines, and the sheet's middle on a
-/// spread-shaped sheet. None of them alone is the track's axis.
+/// observed whitespace, decision and scored fold lines, and the sheet's middle
+/// on a spread-shaped sheet. None of them alone is the track's axis.
 fn binding_hints(
     split: &SplitResult,
     scale_x: f64,
@@ -246,19 +246,17 @@ fn binding_hints(
     if aspect < 1.0 && split.classification == LayoutClassification::SingleUncutPage {
         return Vec::new();
     }
-    let mut hints = Vec::new();
-    if let Some(cutter) = split.cutter_x {
-        hints.push(cutter * scale_x);
-    }
-    for line in [split.diagnostics.decision_x, split.diagnostics.whitespace_x] {
-        if line > 0.0 {
-            hints.push(line);
-        }
-    }
-    if aspect >= 1.15 || options.facing_pair_geometry {
-        hints.push(width as f64 * 0.5);
-    }
-    hints
+    let diag = &split.diagnostics;
+    [
+        split.cutter_x.map(|cutter| cutter * scale_x),
+        (diag.decision_x > 0.0).then_some(diag.decision_x),
+        (diag.whitespace_x > 0.0).then_some(diag.whitespace_x),
+        (diag.fold_score > 0.0).then_some(diag.fold_x),
+        (aspect >= 1.15 || options.facing_pair_geometry).then_some(width as f64 * 0.5),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -308,10 +306,7 @@ fn certify_cut(
     // exists (for example, a full-bleed continuous-tone spread).
     let operator_cut = options.manual_split_x.is_some()
         || options.ocr_mode
-        || !matches!(
-            options.layout,
-            crate::LayoutMode::Auto | crate::LayoutMode::TwoPage
-        );
+        || !matches!(options.layout, LayoutMode::Auto | LayoutMode::TwoPage);
     let collapse_unsafe_fold = |split: &mut SplitResult| {
         if fold.1 - fold.0 > 0.5 && !support.clean(cut_columns(fold.0), cut_columns(fold.1) + 1) {
             split.collapse_fold_band(full_width, full_height);
@@ -324,7 +319,7 @@ fn certify_cut(
         return None;
     }
     let can_withdraw =
-        options.pins_automatic_spread_split() || matches!(options.layout, crate::LayoutMode::Auto);
+        options.pins_automatic_spread_split() || matches!(options.layout, LayoutMode::Auto);
     let width = analysis_width as f64;
     let cohort = split.decision_basis == LayoutDecisionBasis::CohortReconciled;
     let prior_corridor = document_prior.filter(|_| cohort).and_then(|prior| {

@@ -625,3 +625,90 @@ fn an_embedded_mark_on_a_textual_row_inside_the_envelope_stays_authored() {
         "enclosed mark without outside textual neighbours should be owned"
     );
 }
+
+#[test]
+fn a_dashed_crease_beside_a_pale_binding_shadow_stays_owned_without_splitting() {
+    let mut sheet = Sheet::new().text_blocks();
+    // Wide 36 px pale binding shadow (gray 195).
+    sheet.fill(590, 0, 36, HEIGHT, 195);
+    // Dashed 2 px black spine crease 4 px to the left of the shadow (80 px
+    // dashes, 30 px gaps across the full height).
+    let mut dash_rows = 0usize;
+    let mut y = 0usize;
+    while y < HEIGHT {
+        let len = 80.min(HEIGHT - y);
+        sheet.fill(584, y, 2, len, 0);
+        dash_rows += len;
+        y += 110;
+    }
+
+    let (ownership, mask) = sheet.ownership(&[605.0]);
+    assert!(
+        ownership.ribbons.len() <= 2,
+        "dashed spine crease fragmented the ribbon into {} pieces",
+        ownership.ribbons.len()
+    );
+    let owned_dash_rows = (0..HEIGHT)
+        .filter(|&row| (row % 110) < 80 && mask.get(584, row) && mask.get(585, row))
+        .count();
+    assert!(
+        owned_dash_rows * 100 >= dash_rows * 95,
+        "dashed crease rows must stay owned: {owned_dash_rows}/{dash_rows}"
+    );
+    assert!(
+        !covers_any(&mask, 120, 120, 320, 560),
+        "left text block was owned"
+    );
+    assert!(
+        !covers_any(&mask, 760, 120, 320, 560),
+        "right text block was owned"
+    );
+}
+
+#[test]
+fn a_detached_thin_glyph_and_normal_glyph_beside_a_pale_shadow_stay_protected() {
+    let mut sheet = Sheet::new().text_blocks();
+    // Wide 36 px pale binding shadow (gray 195), no spine crease.
+    sheet.fill(590, 0, 36, HEIGHT, 195);
+    // Detached thin `l` (2x20) 4 px left of the shadow.
+    sheet.fill(584, 220, 2, 20, 0);
+    // Detached normal 6x11 glyph 4 px left of the shadow.
+    sheet.fill(580, 440, 6, 11, 0);
+
+    let (_, mask) = sheet.ownership(&[605.0]);
+    assert!(
+        mask.get(605, 100) && mask.get(605, 650),
+        "pale shadow away from the glyphs must stay owned"
+    );
+    assert!(
+        !covers_any(&mask, 584, 220, 2, 20),
+        "detached 2x20 thin glyph beside pale shadow was owned"
+    );
+    assert!(
+        !covers_any(&mask, 580, 440, 6, 11),
+        "detached 6x11 glyph beside pale shadow was owned"
+    );
+}
+
+#[test]
+fn a_glyph_protruding_beside_a_creased_pale_binding_shadow_stays_protected() {
+    let mut sheet = Sheet::new().text_blocks();
+    sheet.fill(590, 0, 36, HEIGHT, 195);
+    let mut y = 0usize;
+    while y < HEIGHT {
+        sheet.fill(584, y, 2, 80.min(HEIGHT - y), 0);
+        y += 110;
+    }
+    // Real 6x11 dark glyph protruding from the same left edge of the shadow.
+    sheet.fill(580, 360, 6, 11, 0);
+
+    let (_, mask) = sheet.ownership(&[605.0]);
+    assert!(
+        mask.get(584, 40) && mask.get(584, 600),
+        "crease away from the glyph must stay owned"
+    );
+    assert!(
+        !covers_any(&mask, 580, 360, 6, 11),
+        "real 6x11 glyph beside creased pale shadow was owned"
+    );
+}

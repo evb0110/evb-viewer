@@ -616,3 +616,125 @@ fn a_variable_width_binding_shadow_with_specks_keeps_the_certified_cut_on_the_fo
         right.content_box
     );
 }
+
+#[test]
+fn an_off_centre_binding_spine_on_a_short_leaf_spread_is_owned_via_fold_hint() {
+    let mut image = GrayImage::new(WIDTH, HEIGHT, 255);
+    let mut fill = |x0: usize, y0: usize, width: usize, height: usize, value: u8| {
+        for y in y0..(y0 + height).min(HEIGHT) {
+            for x in x0..(x0 + width).min(WIDTH) {
+                image.set(x, y, value);
+            }
+        }
+    };
+    // Short left leaf (TOC-like) + full right leaf, with a partial-height pale
+    // spine + upper black crust shifted off-centre at x = 768 (beyond
+    // width * 0.5 + 0.035 * width = 749) so decision_x/whitespace_x land far
+    // left of the spine while fold_x locates it.
+    for row in 0..8 {
+        let y = 80 + row * 26;
+        for glyph in 0..38 {
+            fill(100 + glyph * 11, y, 6, 11, 0);
+        }
+    }
+    for row in 0..26 {
+        let y = 110 + row * 26;
+        for glyph in 0..38 {
+            fill(860 + glyph * 11, y, 6, 11, 0);
+        }
+    }
+    let spine_x = 768usize;
+    fill(spine_x - 12, 0, 26, 620, 212);
+    for y in 0..240 {
+        if (y % 5) < 3 {
+            fill(spine_x - 4 + ((y * 3) % 8), y, 4, 1, 0);
+        }
+    }
+
+    let result = analyze_page(&image, &options(None, None)).unwrap();
+    assert_eq!(result.classification, LayoutClassification::TwoPageSpread);
+    let corridor_half = (0.035 * WIDTH as f64).max(8.0 * 150.0 / 25.4);
+    let spine = spine_x as f64;
+    assert!(
+        result.split_diagnostics.fold_score > 0.0
+            && (result.split_diagnostics.fold_x - spine).abs() <= corridor_half,
+        "fixture must locate the spine via fold_x (fold_x={}, fold_score={})",
+        result.split_diagnostics.fold_x,
+        result.split_diagnostics.fold_score
+    );
+    assert!(
+        (result.split_diagnostics.decision_x - spine).abs() > corridor_half
+            && (result.split_diagnostics.whitespace_x - spine).abs() > corridor_half
+            && (result.cutter_x.unwrap_or(0.0) - spine).abs() > corridor_half
+            && (WIDTH as f64 * 0.5 - spine).abs() > corridor_half,
+        "fixture must keep the spine outside all non-fold corridors: cutter={:?} decision={} ws={} fold={}",
+        result.cutter_x,
+        result.split_diagnostics.decision_x,
+        result.split_diagnostics.whitespace_x,
+        result.split_diagnostics.fold_x
+    );
+    let geometry = result.source_cleanup_geometry.expect("measured geometry");
+    assert!(
+        !geometry.vertical_ownership.is_empty(),
+        "off-centre spine at x={spine_x} must be owned via fold_x hint"
+    );
+    let right = result
+        .outputs
+        .iter()
+        .find(|output| output.half == PageHalf::Right)
+        .unwrap();
+    let right_box = right.content_box.expect("right leaf content box");
+    let right_start = geometry
+        .leaf_boundaries
+        .map_or(result.cutter_x.unwrap_or(0.0), |b| {
+            b.right_start_x_normalized * WIDTH as f64
+        });
+    assert!(
+        right_start + right_box.x > (spine_x + 30) as f64,
+        "right content box swallowed the off-centre spine crust: right_start={right_start} box={right_box:?}"
+    );
+}
+
+#[test]
+fn binding_hints_includes_scored_fold_x_and_skips_unscored() {
+    use crate::split::{
+        LayoutDecisionBasis, ReconciliationMetadata, SplitDiagnostics, SplitResult,
+    };
+
+    let mut split = SplitResult {
+        classification: LayoutClassification::TwoPageSpread,
+        confidence: 1.0,
+        cutter_x: Some(807.0),
+        pages: Vec::new(),
+        split_seam: None,
+        diagnostics: SplitDiagnostics {
+            decision_x: 807.0,
+            whitespace_x: 806.5,
+            fold_x: 880.0,
+            fold_score: 1.0,
+            ..SplitDiagnostics::default()
+        },
+        reconciliation: ReconciliationMetadata {
+            tier1_verdict: LayoutClassification::TwoPageSpread,
+            reconciled: false,
+            cluster_agreement: 1.0,
+        },
+        decision_basis: LayoutDecisionBasis::LocalEvidence,
+        cohort_conflict: None,
+        suggested_keep_half: None,
+    };
+    let options = CleanupOptions::default();
+
+    let scored = super::binding_hints(&split, 1.0, 1652, 1180, &options);
+    assert!(
+        scored.iter().any(|&hint| (hint - 880.0).abs() < 1e-6),
+        "scored fold_x must be included in binding_hints: {scored:?}"
+    );
+
+    split.diagnostics.fold_score = 0.0;
+    let unscored = super::binding_hints(&split, 1.0, 1652, 1180, &options);
+    assert!(
+        unscored.iter().all(|&hint| (hint - 880.0).abs() > 1.0),
+        "rejected fold_x with fold_score == 0 must not be included: {unscored:?}"
+    );
+}

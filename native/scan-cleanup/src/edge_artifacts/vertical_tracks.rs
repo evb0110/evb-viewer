@@ -1066,21 +1066,9 @@ fn branch_span(run: RowRun, left: f64, right: f64) -> f64 {
     (left - run.left as f64).max(0.0) + (run.right as f64 - right).max(0.0)
 }
 
-/// The trunk's local envelope at each of its runs: the median left and right
-/// edges of the runs within `window` rows either side, so one row's protrusion
-/// does not move the envelope it is measured against.
-fn trunk_envelope_with_window(track: &Track, window: usize) -> Vec<(f64, f64)> {
-    trunk_quantile_envelope(track, window, 1, 2)
-}
-
-/// Inner-quantile envelope for joined-glyph detection: uses the 75th
-/// percentile of left edges and 25th percentile of right edges within `window`
-/// rows so consecutive text lines touching a thin rail cannot pull the
-/// reference edge outward onto the glyphs.
-fn trunk_inner_envelope(track: &Track, window: usize) -> Vec<(f64, f64)> {
-    trunk_quantile_envelope(track, window, 1, 4)
-}
-
+/// Quantile trunk envelope at each run over ±`window` rows: `(1, 2)` is the
+/// median envelope and `(1, 4)` is the inner-quartile (75th left / 25th right)
+/// envelope used for joined-glyph detection on tonal shadows.
 fn trunk_quantile_envelope(
     track: &Track,
     window: usize,
@@ -1116,7 +1104,7 @@ fn trunk_quantile_envelope(
 }
 
 fn trunk_envelope(track: &Track, scale: &Scale) -> Vec<(f64, f64)> {
-    trunk_envelope_with_window(track, scale.px(FIT_BIN_MM))
+    trunk_quantile_envelope(track, scale.px(FIT_BIN_MM), 1, 2)
 }
 
 /// Sorted rows grouped where neighbours are at most `gap` rows apart, as
@@ -1448,8 +1436,8 @@ fn protect_rows(
     // bounding box sits inside the trunk's local envelope (unless a nearby
     // glyph-scale component outside the envelope places it on a textual row).
     let local_window = scale.px(FIT_BIN_MM).max((x_height * 2.0).ceil() as usize);
-    let envelope = trunk_envelope_with_window(&owned.track, local_window);
-    let inner_envelope = trunk_inner_envelope(&owned.track, local_window);
+    let envelope = trunk_quantile_envelope(&owned.track, local_window, 1, 2);
+    let inner_envelope = trunk_quantile_envelope(&owned.track, local_window, 1, 4);
     let interpolate_envelope = |env: &[(f64, f64)], y: usize| -> Option<(f64, f64)> {
         let trunk_runs = &owned.track.runs;
         if trunk_runs.is_empty() || y < trunk_runs[0].y || y > trunk_runs[trunk_runs.len() - 1].y {
@@ -1649,21 +1637,76 @@ fn protect_rows(
     };
     let track_is_tonal = trunk_median >= 160;
     let excess = joined_excess as f64;
+    // A tonal binding shadow can carry a dashed hairline fold crease along its
+    // outer edge (1..=joined_excess px dark core with pale paper immediately
+    // inboard). Require >= BINDING_MIN_SPAN_MM rows on that side before
+    // exempting outer hairlines, so isolated thin glyphs stay protected.
+    let has_edge_hairline = |y: usize, from: usize, to: usize, gap_on_right: bool| -> bool {
+        let raw_row = raw.row(y);
+        let end = to.min(raw.width());
+        let mut bounds: Option<(usize, usize)> = None;
+        for (offset, &v) in raw_row[from.min(end)..end].iter().enumerate() {
+            if v <= 160 {
+                let x = from + offset;
+                bounds = Some(bounds.map_or((x, x), |(first, _)| (first, x)));
+            }
+        }
+        let Some((first, last)) = bounds else {
+            return false;
+        };
+        let has_inboard_gap = if gap_on_right {
+            last + 1 < end && raw_row[last + 1] > 160
+        } else {
+            first > from && raw_row[first - 1] > 160
+        };
+        last + 1 - first <= joined_excess && has_inboard_gap
+    };
+    let min_crease_rows = scale.px(BINDING_MIN_SPAN_MM);
+    let (left_has_crease, right_has_crease) =
+        if track_is_tonal && owned.track.kind == TrackKind::Binding {
+            let probe = joined_excess + 3;
+            let (mut lc, mut rc) = (0usize, 0usize);
+            for run in &owned.track.runs {
+                lc += usize::from(has_edge_hairline(
+                    run.y,
+                    run.left,
+                    (run.left + probe).min(run.right + 1),
+                    true,
+                ));
+                rc += usize::from(has_edge_hairline(
+                    run.y,
+                    run.right.saturating_sub(probe - 1).max(run.left),
+                    run.right + 1,
+                    false,
+                ));
+            }
+            (lc >= min_crease_rows, rc >= min_crease_rows)
+        } else {
+            (false, false)
+        };
     let tonal_dark_protrusion = |y: usize, run: RowRun, el: f64, er: f64| -> bool {
         let raw_row = raw.row(y);
         let env_left = el.round().max(0.0) as usize;
         let env_right = er.round().max(0.0) as usize;
-        let left_dark = (el - run.left as f64) > excess
-            && run.left < env_left
-            && raw_row[run.left..env_left.min(raw.width())]
-                .iter()
-                .any(|&v| v <= 160);
-        let right_dark = (run.right as f64 - er) > excess
-            && run.right > env_right
-            && raw_row[(env_right + 1).min(raw.width())..(run.right + 1).min(raw.width())]
-                .iter()
-                .any(|&v| v <= 160);
-        left_dark || right_dark
+        let side_protrudes = |dist: f64, from: usize, to: usize, crease: bool, right_gap: bool| {
+            dist > excess
+                && from < to
+                && raw_row[from..to.min(raw.width())].iter().any(|&v| v <= 160)
+                && !(crease && has_edge_hairline(y, from, to, right_gap))
+        };
+        side_protrudes(
+            el - run.left as f64,
+            run.left,
+            env_left,
+            left_has_crease,
+            true,
+        ) || side_protrudes(
+            run.right as f64 - er,
+            env_right + 1,
+            run.right + 1,
+            right_has_crease,
+            false,
+        )
     };
     let mut widened: Vec<usize> = if track_is_tonal {
         owned
@@ -1693,18 +1736,16 @@ fn protect_rows(
             let fraction = (y - pair[0].y) as f64 / (pair[1].y - pair[0].y) as f64;
             let centre = pair[0].center() + (pair[1].center() - pair[0].center()) * fraction;
             let column = centre.round().max(0.0) as usize;
+            let mut gap_runs =
+                (column.saturating_sub(1)..=column + 1).filter_map(|x| run_at(ink, y, x));
             let widened_gap = if track_is_tonal {
                 let (el, er) = inner_envelope_at(y).unwrap_or((
                     pair[0].left as f64 + (pair[1].left as f64 - pair[0].left as f64) * fraction,
                     pair[0].right as f64 + (pair[1].right as f64 - pair[0].right as f64) * fraction,
                 ));
-                (column.saturating_sub(1)..=column + 1)
-                    .filter_map(|x| run_at(ink, y, x))
-                    .any(|run| tonal_dark_protrusion(y, run, el, er))
+                gap_runs.any(|run| tonal_dark_protrusion(y, run, el, er))
             } else {
-                (column.saturating_sub(1)..=column + 1)
-                    .filter_map(|x| run_at(ink, y, x))
-                    .any(|run| run.width() > typical + joined_excess)
+                gap_runs.any(|run| run.width() > typical + joined_excess)
             };
             if widened_gap {
                 widened.push(y);
@@ -1726,7 +1767,6 @@ fn protect_rows(
         joined[y] = true;
     }
     let halo = scale.px(CLEARANCE_MM);
-    let glyph_floor = (x_height * 0.3).max(2.0);
     let glyph_sized = |component: &scan_primitives::Component| {
         let component_height = (component.bottom + 1 - component.top) as f64;
         let component_width = (component.right + 1 - component.left) as f64;
@@ -1821,101 +1861,53 @@ fn protect_rows(
     }
 }
 
-/// Vertical bounds `(top, bottom)` (inclusive) of the scanned sheet inside
-/// `raw`, excluding uniform pure-white PDF canvas padding when a grayscale or
-/// color scan is mounted inside a larger page box. For bilevel or edge-to-edge
-/// scans, returns `(0, height - 1)`.
-fn sheet_vertical_bounds(raw: &GrayImage) -> (usize, usize) {
-    let height = raw.height();
-    let width = raw.width();
-    if height == 0 || width == 0 {
+/// Bounds `(start, end)` (inclusive) of the scanned sheet along one axis,
+/// excluding uniform pure-white PDF canvas padding when a grayscale or color
+/// scan is mounted inside a larger page box.
+fn sheet_axis_bounds(
+    len: usize,
+    cross: usize,
+    sample: impl Fn(usize, usize) -> u8,
+) -> (usize, usize) {
+    if len == 0 || cross == 0 {
         return (0, 0);
     }
-    let max_pad = (height / 10).max(1);
-    let canvas_min = (width * 98) / 100;
-    let sheet_min = width / 2;
-    let is_canvas_row = |y: usize| raw.row(y).iter().filter(|&&v| v >= 252).count() >= canvas_min;
-    let is_sheet_row = |y: usize| raw.row(y).iter().filter(|&&v| v < 250).count() >= sheet_min;
-    let is_paper_row = |y: usize| {
-        raw.row(y)
-            .iter()
-            .filter(|&&v| (120..250).contains(&v))
-            .count()
-            >= sheet_min
-    };
+    let max_pad = (len / 10).max(1);
+    let canvas_min = (cross * 98) / 100;
+    let sheet_min = cross / 2;
+    let count = |i: usize, pred: fn(u8) -> bool| (0..cross).filter(|&j| pred(sample(i, j))).count();
+    let is_canvas = |i: usize| count(i, |v| v >= 252) >= canvas_min;
+    let is_sheet = |i: usize| count(i, |v| v < 250) >= sheet_min;
+    let is_paper = |i: usize| count(i, |v| (120..250).contains(&v)) >= sheet_min;
 
-    let mut top = 0usize;
-    while top < max_pad && is_canvas_row(top) {
-        top += 1;
+    let mut start = 0usize;
+    while start < max_pad && is_canvas(start) {
+        start += 1;
     }
-    if top > 0
-        && (top >= height
-            || !is_sheet_row(top)
-            || !(top..=(top + 16).min(height - 1)).any(is_paper_row))
+    if start > 0
+        && (start >= len || !is_sheet(start) || !(start..=(start + 16).min(len - 1)).any(is_paper))
     {
-        top = 0;
+        start = 0;
     }
-    let mut bottom = height - 1;
-    let min_bottom = height.saturating_sub(1 + max_pad);
-    while bottom > min_bottom && is_canvas_row(bottom) {
-        bottom -= 1;
+    let mut end = len - 1;
+    let min_end = len.saturating_sub(1 + max_pad);
+    while end > min_end && is_canvas(end) {
+        end -= 1;
     }
-    if bottom < height - 1
-        && (bottom <= top
-            || !is_sheet_row(bottom)
-            || !(bottom.saturating_sub(16)..=bottom).any(is_paper_row))
+    if end < len - 1
+        && (end <= start || !is_sheet(end) || !(end.saturating_sub(16)..=end).any(is_paper))
     {
-        bottom = height - 1;
+        end = len - 1;
     }
-    (top, bottom)
+    (start, end)
 }
 
-/// Horizontal bounds `(left, right)` (inclusive) of the scanned sheet inside
-/// `raw`, excluding uniform pure-white PDF canvas padding when a grayscale or
-/// color scan is mounted inside a larger page box.
-fn sheet_horizontal_bounds(raw: &GrayImage) -> (usize, usize) {
-    let height = raw.height();
-    let width = raw.width();
-    if height == 0 || width == 0 {
-        return (0, 0);
-    }
-    let max_pad = (width / 10).max(1);
-    let canvas_min = (height * 98) / 100;
-    let sheet_min = height / 2;
-    let is_canvas_col =
-        |x: usize| (0..height).filter(|&y| raw.get(x, y) >= 252).count() >= canvas_min;
-    let is_sheet_col = |x: usize| (0..height).filter(|&y| raw.get(x, y) < 250).count() >= sheet_min;
-    let is_paper_col = |x: usize| {
-        (0..height)
-            .filter(|&y| (120..250).contains(&raw.get(x, y)))
-            .count()
-            >= sheet_min
-    };
+fn sheet_vertical_bounds(raw: &GrayImage) -> (usize, usize) {
+    sheet_axis_bounds(raw.height(), raw.width(), |y, x| raw.get(x, y))
+}
 
-    let mut left = 0usize;
-    while left < max_pad && is_canvas_col(left) {
-        left += 1;
-    }
-    if left > 0
-        && (left >= width
-            || !is_sheet_col(left)
-            || !(left..=(left + 16).min(width - 1)).any(is_paper_col))
-    {
-        left = 0;
-    }
-    let mut right = width - 1;
-    let min_right = width.saturating_sub(1 + max_pad);
-    while right > min_right && is_canvas_col(right) {
-        right -= 1;
-    }
-    if right < width - 1
-        && (right <= left
-            || !is_sheet_col(right)
-            || !(right.saturating_sub(16)..=right).any(is_paper_col))
-    {
-        right = width - 1;
-    }
-    (left, right)
+fn sheet_horizontal_bounds(raw: &GrayImage) -> (usize, usize) {
+    sheet_axis_bounds(raw.width(), raw.height(), |x, y| raw.get(x, y))
 }
 
 /// Rows of a head or tail wedge: the contiguous, overlapping rows that run
