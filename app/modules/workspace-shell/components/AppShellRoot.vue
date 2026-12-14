@@ -122,14 +122,13 @@
                     ref="readerToolbarRef"
                     v-bind="readerToolbarState"
                     :toolbar-surface="readerToolbarSurface"
-                    :equalize-page-widths="appSettings.equalizePageWidths"
+                    v-model:equalize-page-widths="equalizePageWidths"
                     :is-fullscreen="isFullscreen"
                     :fullscreen-supported="fullscreenSupported"
                     v-on="readerToolbarListeners"
                     @open-file="handleFallbackToolbarOpenFile"
                     @open-settings="openSettingsPage"
                     @toggle-fullscreen="handleToggleFullscreen"
-                    @update:equalize-page-widths="(value) => updateSetting('equalizePageWidths', value)"
                 />
             </div>
             <div
@@ -138,6 +137,7 @@
             >
                 <ToolbarOverflowMenu
                     v-model:open="shellToolbarOverflowMenuOpen"
+                    v-model:equalize-page-widths="equalizePageWidths"
                     :document-info="shellToolbarSnapshot"
                     @open-annotate="activeWorkspace?.openCompactAnnotationTools?.()"
                     :collapse-tier="shellToolbarCollapseTier"
@@ -411,6 +411,11 @@ const {
 ensureAtLeastOneTab();
 const { t } = useTypedI18n();
 const { settings: appSettings, save: saveAppSettings, updateSetting } = useSettings();
+
+const equalizePageWidths = computed({
+    get: () => appSettings.value.equalizePageWidths,
+    set: (value: boolean) => updateSetting('equalizePageWidths', value),
+});
 
 async function flushDesktopSettings() {
     if (!(await saveAppSettings())) {

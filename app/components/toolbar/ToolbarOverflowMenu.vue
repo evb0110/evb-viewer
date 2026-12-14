@@ -106,6 +106,7 @@ type TToolbarOverflowMenuCommand =
     | 'fit-height'
     | 'enable-drag'
     | 'disable-drag'
+    | 'toggle-equalize-page-widths'
     | 'toggle-continuous-scroll'
     | 'capture-region'
     | 'crop'
@@ -155,6 +156,7 @@ interface IProps {
     canReviewText?: boolean;
     dragMode: boolean;
     continuousScroll: boolean;
+    equalizePageWidths: boolean;
     viewMode: TPdfViewMode;
     isDjvuMode: boolean;
     isFitWidthActive: boolean;
@@ -217,6 +219,7 @@ const {
     collapseTier,
     navigationHistoryCollapsed = false,
     continuousScroll,
+    equalizePageWidths,
     documentBusy,
     mutationLocked,
     dragMode,
@@ -265,6 +268,7 @@ const emit = defineEmits<{
     'enable-drag': [];
     'disable-drag': [];
     'set-view-mode': [mode: TPdfViewMode];
+    'update:equalizePageWidths': [value: boolean];
     'toggle-continuous-scroll': [];
     'capture-region': [];
     crop: [];
@@ -295,6 +299,7 @@ const emitMenuCommand = {
     'fit-height': () => emit('fit-height'),
     'enable-drag': () => emit('enable-drag'),
     'disable-drag': () => emit('disable-drag'),
+    'toggle-equalize-page-widths': () => emit('update:equalizePageWidths', !equalizePageWidths),
     'toggle-continuous-scroll': () => emit('toggle-continuous-scroll'),
     'capture-region': () => emit('capture-region'),
     crop: () => emit('crop'),
@@ -745,6 +750,15 @@ function buildViewItems() {
             createReaderCommandItem('fit-height', 'fit-height', t('zoom.fitHeight'), {
                 checked: isFitHeightActive,
                 disabled: !hasInteractiveDocument.value,
+            }),
+        );
+    }
+
+    if (compactDocumentMenu.value) {
+        items.push(
+            createCommandItem('toggle-equalize-page-widths', t('zoom.equalizePageWidths'), 'i-ph-arrows-out-line-horizontal', {
+                checked: equalizePageWidths,
+                disabled: !hasInteractiveDocument.value || !documentInfo?.viewerCapabilities.equalizePageWidths,
             }),
         );
     }
