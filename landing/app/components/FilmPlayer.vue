@@ -124,7 +124,7 @@ const { locale, theme } = defineProps<{
 
 // Version the images and videos together: /films/ is cached for a day.
 function asset(name: string, suffix: string) {
-  return `/films/viewer/${name}${suffix}?v=folio1`;
+  return `/films/viewer/${name}${suffix}?v=folio2`;
 }
 
 const film: IFilmIndex = viewerFilm;

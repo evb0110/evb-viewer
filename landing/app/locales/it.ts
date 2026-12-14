@@ -216,7 +216,7 @@ export default {
                 },
                 browser: {
                     question: 'Posso usarlo senza installare nulla?',
-                    answer: 'Sì, su {webAppUrl}. L’app web apre PDF, file DjVu e immagini locali, esegue l’OCR nelle stesse lingue dell’app desktop e modifica, salva, unisce e ottimizza anche documenti di grandi dimensioni; per produrre una scansione pulita serve ancora l’app desktop.',
+                    answer: 'Sì, su {webAppUrl}. L’app web apre PDF, file DjVu e immagini locali, esegue l’OCR nelle stesse lingue dell’app desktop e modifica, salva, unisce e ottimizza anche documenti di grandi dimensioni. La pulizia della scansione apre un nuovo PDF senza modificare il file originale.',
                 },
                 chromeExtension: {
                     question: 'Esiste un’estensione per Chrome?',
@@ -289,7 +289,7 @@ export default {
             pdfDjvu: {
                 title: 'PDF, immagini e DjVu dove ha senso',
                 description:
-                    'I flussi browser aprono PDF locali, file DjVu e immagini comuni. L’app desktop aggiunge la pulizia delle scansioni ed evita i limiti di memoria del browser sui lavori più pesanti.',
+                    'I flussi browser aprono PDF locali, file DjVu e immagini comuni. L’app desktop evita i limiti di memoria del browser sui lavori più pesanti.',
             },
             ocr: {
                 title: 'OCR con output ricercabile',
@@ -317,7 +317,7 @@ export default {
         workflow: {
             heading: 'Come il prodotto si inserisce nel lavoro reale',
             description:
-                'Una sessione tipica di EVB Viewer inizia con lavoro rapido nel browser e passa al desktop quando la pulizia delle scansioni o la scala lo richiedono.',
+                'Una sessione tipica di EVB Viewer inizia con lavoro rapido nel browser e passa al desktop per i lavori più impegnativi.',
             load: {
                 title: 'Inizia nel browser',
                 body: 'Apri subito un PDF locale, un file DjVu o un’immagine quando un’installazione rallenterebbe il compito.',
@@ -327,8 +327,8 @@ export default {
                 body: 'Cerca, commenta, evidenzia, confronta e riorganizza pagine senza lasciare l’area di lavoro.',
             },
             edit: {
-                title: 'Passa al desktop per pulizia o scala',
-                body: 'Installa l’app desktop per la pulizia delle scansioni, l’integrazione nativa con il sistema operativo e lavori più grandi di unione/esportazione.',
+                title: 'Usa l’app desktop per i lavori più impegnativi',
+                body: 'Installa l’app desktop per l’integrazione nativa con il sistema operativo e lavori più grandi di unione/esportazione.',
             },
             export: {
                 title: 'Esporta il risultato',
@@ -372,7 +372,7 @@ export default {
         hero: {
             title: 'Guide per l’app browser e l’app desktop',
             subtitle:
-                'Inizia con l’app web per lavorare rapidamente con PDF, DjVu e immagini locali, OCR compreso, poi passa all’app desktop per la pulizia delle scansioni, l’integrazione nativa con il sistema operativo o lavori più grandi di unione/esportazione.',
+                'Inizia con l’app web per lavorare rapidamente con PDF, DjVu e immagini locali, OCR compreso, poi passa all’app desktop per l’integrazione nativa con il sistema operativo o lavori più grandi di unione/esportazione.',
         },
         guideCardAction: 'Vai alla sezione',
         browserQuickstart: {
@@ -381,7 +381,7 @@ export default {
             li1: 'Apri un PDF, file DjVu o immagine supportata direttamente nell’area di lavoro del browser.',
             li2: 'Usa ricerca, note, evidenziazioni, riordino pagine, ritaglio, OCR ed esportazione senza installare l’app desktop. Lascia i lotti di unione molto grandi al desktop.',
             li3: 'I flussi browser sono ideali per file più leggeri, cicli di revisione rapidi e lotti di unione limitati.',
-            li4: 'L’OCR nel browser legge le stesse lingue dell’app desktop; passa all’app desktop per la pulizia delle scansioni.',
+            li4: 'L’OCR nel browser legge le stesse lingue dell’app desktop. Puoi pulire le scansioni nel browser prima di eseguire l’OCR.',
         },
         chromeExtension: {
             heading: 'Estensione per Chrome',

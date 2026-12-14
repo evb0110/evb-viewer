@@ -215,7 +215,7 @@ export default {
                 },
                 browser: {
                     question: '¿Puedo usarlo sin instalar nada?',
-                    answer: 'Sí, en {webAppUrl}. La aplicación web abre PDF, archivos DjVu e imágenes locales, hace OCR en los mismos idiomas que la aplicación de escritorio y edita, guarda, combina y optimiza documentos grandes; para producir un escaneo limpio todavía se necesita la aplicación de escritorio.',
+                    answer: 'Sí, en {webAppUrl}. La aplicación web abre PDF, archivos DjVu e imágenes locales, hace OCR en los mismos idiomas que la aplicación de escritorio y edita, guarda, combina y optimiza documentos grandes. La limpieza del escaneo abre un nuevo PDF sin modificar el archivo original.',
                 },
                 chromeExtension: {
                     question: '¿Hay una extensión para Chrome?',
@@ -288,7 +288,7 @@ export default {
             pdfDjvu: {
                 title: 'PDF, imágenes y DjVu donde encajan',
                 description:
-                    'Los flujos del navegador abren PDF locales, archivos DjVu e imágenes comunes. La app de escritorio añade limpieza de escaneos y evita los límites de memoria del navegador en trabajos más pesados.',
+                    'Los flujos del navegador abren PDF locales, archivos DjVu e imágenes comunes. La app de escritorio evita los límites de memoria del navegador en trabajos más pesados.',
             },
             ocr: {
                 title: 'OCR con salida buscable',
@@ -318,7 +318,7 @@ export default {
         workflow: {
             heading: 'Cómo encaja el producto en el trabajo real',
             description:
-                'Una sesión típica de EVB Viewer empieza con trabajo rápido en el navegador y pasa al escritorio cuando la limpieza de escaneos o la escala lo requieren.',
+                'Una sesión típica de EVB Viewer empieza con trabajo rápido en el navegador y pasa al escritorio para trabajos más grandes.',
             load: {
                 title: 'Empieza en el navegador',
                 body: 'Abre un PDF local, un archivo DjVu o una imagen de inmediato cuando una instalación retrasaría la tarea.',
@@ -328,8 +328,8 @@ export default {
                 body: 'Busca, comenta, resalta, compara y reorganiza páginas sin salir del espacio de trabajo.',
             },
             edit: {
-                title: 'Pasa al escritorio para limpieza o escala',
-                body: 'Instala la app de escritorio para limpieza de escaneos, integración nativa con el sistema y trabajos mayores de combinación/exportación.',
+                title: 'Usa la app de escritorio para trabajos grandes',
+                body: 'Instala la app de escritorio para la integración nativa con el sistema y trabajos mayores de combinación/exportación.',
             },
             export: {
                 title: 'Exporta el resultado',
@@ -373,7 +373,7 @@ export default {
         hero: {
             title: 'Guías para la app del navegador y la de escritorio',
             subtitle:
-                'Empieza con la app web para trabajo rápido con PDF, DjVu e imágenes locales, OCR incluido, y luego pasa a la app de escritorio para limpieza de escaneos, integración nativa con el sistema o trabajos mayores de combinación/exportación.',
+                'Empieza con la app web para trabajo rápido con PDF, DjVu e imágenes locales, OCR incluido, y luego pasa a la app de escritorio para la integración nativa con el sistema o trabajos mayores de combinación/exportación.',
         },
         guideCardAction: 'Ir a la sección',
         browserQuickstart: {
@@ -382,7 +382,7 @@ export default {
             li1: 'Abre un PDF, archivo DjVu o imagen compatible directamente en el espacio de trabajo del navegador.',
             li2: 'Usa búsqueda, notas, resaltados, reordenación de páginas, recorte, OCR y exportación sin instalar la app de escritorio. Reserva los lotes de combinación muy grandes para escritorio.',
             li3: 'Los flujos del navegador son mejores para archivos ligeros, ciclos rápidos de revisión y lotes de combinación limitados.',
-            li4: 'El OCR en el navegador lee los mismos idiomas que la app de escritorio; pasa a la app de escritorio para limpieza de escaneos.',
+            li4: 'El OCR en el navegador lee los mismos idiomas que la app de escritorio. Puedes limpiar los escaneos en el navegador antes del OCR.',
         },
         chromeExtension: {
             heading: 'Extensión de Chrome',
