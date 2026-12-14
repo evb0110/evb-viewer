@@ -216,7 +216,7 @@ export default {
                 },
                 browser: {
                     question: 'Kan ik het gebruiken zonder iets te installeren?',
-                    answer: 'Ja, op {webAppUrl}. De browserapp opent lokale PDF’s, DjVu-bestanden en afbeeldingen, voert OCR uit in dezelfde talen als de desktopapp en bewerkt, bewaart, combineert en optimaliseert ook grote documenten; voor het maken van een opgeschoonde scan is de desktopapp nog nodig.',
+                    answer: 'Ja, op {webAppUrl}. De browserapp opent lokale PDF’s, DjVu-bestanden en afbeeldingen, voert OCR uit in dezelfde talen als de desktopapp en bewerkt, bewaart, combineert en optimaliseert ook grote documenten. Bij het opschonen van een scan wordt een nieuwe PDF geopend. Het origineel blijft ongewijzigd.',
                 },
                 chromeExtension: {
                     question: 'Is er een Chrome-extensie?',
@@ -288,7 +288,7 @@ export default {
             pdfDjvu: {
                 title: 'PDF, afbeeldingen en DjVu waar het past',
                 description:
-                    'Browserworkflows openen lokale PDF’s, DjVu-bestanden en gangbare afbeeldingen. De desktop-app voegt scanopschoning toe en vermijdt browsergeheugenlimieten bij zwaardere klussen.',
+                    'Browserworkflows openen lokale PDF’s, DjVu-bestanden en gangbare afbeeldingen. De desktop-app vermijdt browsergeheugenlimieten bij zwaardere klussen.',
             },
             ocr: {
                 title: 'OCR met doorzoekbare uitvoer',
@@ -316,8 +316,7 @@ export default {
         },
         workflow: {
             heading: 'Hoe het product in echt werk past',
-            description:
-                'Een typische EVB Viewer-sessie begint met snel browserwerk en gaat naar desktop wanneer scanopschoning of schaal daarom vraagt.',
+            description: 'Een typische EVB Viewer-sessie begint met snel browserwerk en gaat naar desktop voor grotere taken.',
             load: {
                 title: 'Start in de browser',
                 body: 'Open meteen een lokale PDF, DjVu-bestand of afbeelding wanneer installatie de taak zou vertragen.',
@@ -327,8 +326,8 @@ export default {
                 body: 'Zoek, reageer, markeer, vergelijk en reorganiseer pagina’s zonder de werkruimte te verlaten.',
             },
             edit: {
-                title: 'Ga naar desktop voor opschoning of schaal',
-                body: 'Installeer de desktop-app voor scanopschoning, native OS-integratie en grotere samenvoeg/exportklussen.',
+                title: 'Gebruik de desktop-app voor grotere taken',
+                body: 'Installeer de desktop-app voor native OS-integratie en grotere samenvoeg/exportklussen.',
             },
             export: {
                 title: 'Exporteer het resultaat',
@@ -372,7 +371,7 @@ export default {
         hero: {
             title: 'Gidsen voor de browser- en desktop-app',
             subtitle:
-                'Begin met de web-app voor snel lokaal PDF-, DjVu- en afbeeldingswerk, inclusief OCR, en ga daarna naar de desktop-app voor scanopschoning, native OS-integratie of grotere samenvoeg/exportklussen.',
+                'Begin met de web-app voor snel lokaal PDF-, DjVu- en afbeeldingswerk, inclusief OCR, en ga daarna naar de desktop-app voor native OS-integratie of grotere samenvoeg/exportklussen.',
         },
         guideCardAction: 'Naar sectie springen',
         browserQuickstart: {
@@ -381,7 +380,7 @@ export default {
             li1: 'Open een PDF, DjVu-bestand of ondersteunde afbeelding direct in de browserwerkruimte.',
             li2: 'Gebruik zoeken, notities, markeringen, pagina’s herschikken, bijsnijden, OCR en exporteren zonder de desktop-app te installeren. Bewaar zeer grote samenvoegbatches voor desktop.',
             li3: 'Browserworkflows zijn het best voor lichtere bestanden, snelle reviewrondes en beperkte samenvoegbatches.',
-            li4: 'OCR in de browser leest dezelfde talen als de desktop-app; ga naar de desktop-app voor scanopschoning.',
+            li4: 'OCR in de browser leest dezelfde talen als de desktop-app. Je kunt scans in de browser opschonen voordat je OCR uitvoert.',
         },
         chromeExtension: {
             heading: 'Chrome-extensie',

@@ -218,7 +218,7 @@ export default {
                 },
                 browser: {
                     question: "Puis-je l'utiliser sans rien installer ?",
-                    answer: 'Oui, sur {webAppUrl}. L’application web ouvre des PDF, des fichiers DjVu et des images locaux, fait l’OCR dans les mêmes langues que l’application de bureau et modifie, enregistre, combine et optimise aussi les gros documents ; produire une numérisation nettoyée nécessite encore l’application de bureau.',
+                    answer: 'Oui, sur {webAppUrl}. L’application web ouvre des PDF, des fichiers DjVu et des images locaux, fait l’OCR dans les mêmes langues que l’application de bureau et modifie, enregistre, combine et optimise aussi les gros documents. Le nettoyage du scan ouvre un nouveau PDF sans modifier le fichier d’origine.',
                 },
                 chromeExtension: {
                     question: 'Existe-t-il une extension Chrome ?',
@@ -292,7 +292,7 @@ export default {
             pdfDjvu: {
                 title: 'PDF, images et DjVu là où c’est pertinent',
                 description:
-                    'Les flux du navigateur ouvrent des PDF locaux, des fichiers DjVu et des images courantes. L’application de bureau ajoute le nettoyage des numérisations et évite les limites mémoire du navigateur pour les travaux plus lourds.',
+                    'Les flux du navigateur ouvrent des PDF locaux, des fichiers DjVu et des images courantes. L’application de bureau évite les limites mémoire du navigateur pour les travaux plus lourds.',
             },
             ocr: {
                 title: 'OCR avec sortie recherchable',
@@ -322,7 +322,7 @@ export default {
         workflow: {
             heading: 'Comment le produit s’insère dans le travail réel',
             description:
-                'Une session EVB Viewer typique commence par un travail rapide dans le navigateur et passe au bureau quand le nettoyage des numérisations ou l’échelle l’exigent.',
+                'Une session EVB Viewer typique commence par un travail rapide dans le navigateur et passe au bureau pour les travaux plus lourds.',
             load: {
                 title: 'Commencer dans le navigateur',
                 body: 'Ouvrez immédiatement un PDF local, un fichier DjVu ou une image quand une installation ralentirait la tâche.',
@@ -332,8 +332,8 @@ export default {
                 body: 'Recherchez, commentez, surlignez, comparez et réorganisez les pages sans quitter l’espace de travail.',
             },
             edit: {
-                title: 'Passer au bureau pour le nettoyage ou l’échelle',
-                body: 'Installez l’application de bureau pour le nettoyage des numérisations, l’intégration native au système et les gros travaux de fusion/export.',
+                title: 'Passer à l’application de bureau pour les gros travaux',
+                body: 'Installez l’application de bureau pour l’intégration native au système et les gros travaux de fusion/export.',
             },
             export: {
                 title: 'Exporter le résultat',
@@ -377,7 +377,7 @@ export default {
         hero: {
             title: 'Guides pour les applications navigateur et bureau',
             subtitle:
-                'Commencez avec l’application web pour un travail rapide sur PDF, DjVu et images locaux, OCR compris, puis passez à l’application de bureau pour le nettoyage des numérisations, l’intégration native au système ou les gros travaux de fusion/export.',
+                'Commencez avec l’application web pour un travail rapide sur PDF, DjVu et images locaux, OCR compris, puis passez à l’application de bureau pour l’intégration native au système ou les gros travaux de fusion/export.',
         },
         guideCardAction: 'Aller à la section',
         browserQuickstart: {
@@ -386,7 +386,7 @@ export default {
             li1: 'Ouvrez un PDF, un fichier DjVu ou une image compatible directement dans l’espace de travail du navigateur.',
             li2: 'Utilisez la recherche, les notes, les surlignages, la réorganisation des pages, le recadrage, l’OCR et l’export sans installer l’application de bureau. Gardez les très grands lots de fusion pour le bureau.',
             li3: 'Les flux navigateur conviennent mieux aux fichiers légers, aux boucles de relecture rapides et aux lots de fusion limités.',
-            li4: 'L’OCR dans le navigateur lit les mêmes langues que l’application de bureau ; passez à l’application de bureau pour le nettoyage des numérisations.',
+            li4: 'L’OCR dans le navigateur lit les mêmes langues que l’application de bureau. Vous pouvez nettoyer les scans dans le navigateur avant de lancer l’OCR.',
         },
         chromeExtension: {
             heading: 'Extension Chrome',

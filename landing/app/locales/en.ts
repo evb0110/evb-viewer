@@ -216,7 +216,7 @@ export default {
                 },
                 browser: {
                     question: 'Can I use it without installing anything?',
-                    answer: 'Yes, at {webAppUrl}. The browser app opens local PDFs, DjVu files, and images, runs OCR in the same languages as the desktop app, and edits, saves, combines, and optimizes large documents; producing a cleaned scan still needs the desktop app.',
+                    answer: 'Yes, at {webAppUrl}. The browser app opens local PDFs, DjVu files, and images, runs OCR in the same languages as the desktop app, and edits, saves, combines, and optimizes large documents. Scan cleanup opens a new PDF and leaves the original unchanged.',
                 },
                 chromeExtension: {
                     question: 'Is there a Chrome extension?',
@@ -288,7 +288,7 @@ export default {
             pdfDjvu: {
                 title: 'PDF, images, and DjVu where it fits',
                 description:
-                    'Browser workflows open local PDFs, DjVu files, and common images. The desktop app adds scan cleanup and avoids browser memory caps on heavier jobs.',
+                    'Browser workflows open local PDFs, DjVu files, and common images. The desktop app avoids browser memory caps on heavier jobs.',
             },
             ocr: {
                 title: 'OCR with searchable output',
@@ -315,8 +315,7 @@ export default {
         },
         workflow: {
             heading: 'How the product fits real work',
-            description:
-                'A typical EVB Viewer session starts with quick browser work and moves to desktop when scan cleanup or scale requires it.',
+            description: 'A typical EVB Viewer session starts with quick browser work and moves to desktop for larger jobs.',
             load: {
                 title: 'Start in the browser',
                 body: 'Open a local PDF, DjVu file, or image immediately when installation would slow the task down.',
@@ -326,8 +325,8 @@ export default {
                 body: 'Search, comment, highlight, compare, and reorganize pages without leaving the workspace.',
             },
             edit: {
-                title: 'Move to desktop for cleanup or scale',
-                body: 'Install the desktop app for scan cleanup, native OS integration, and larger merge/export jobs.',
+                title: 'Use desktop for larger jobs',
+                body: 'Install the desktop app for native OS integration and larger merge/export jobs.',
             },
             export: {
                 title: 'Export the result',
@@ -371,7 +370,7 @@ export default {
         hero: {
             title: 'Guides for the browser and desktop apps',
             subtitle:
-                'Start with the web app for quick local PDF, DjVu, and image work, including OCR, then move to the desktop app for scan cleanup, native OS integration, or larger merge/export jobs.',
+                'Start with the web app for quick local PDF, DjVu, and image work, including OCR, then move to the desktop app for native OS integration or larger merge/export jobs.',
         },
         guideCardAction: 'Jump to section',
         browserQuickstart: {
@@ -380,7 +379,7 @@ export default {
             li1: 'Open a PDF, DjVu file, or supported image directly in the browser workspace.',
             li2: 'Use search, notes, highlights, page reordering, crop, OCR, and export without installing the desktop app. Keep very large merge batches for desktop.',
             li3: 'Browser workflows are best for lighter files, quick review loops, and capped merge batches.',
-            li4: 'OCR in the browser reads the same languages as the desktop app; move to the desktop app for scan cleanup.',
+            li4: 'OCR in the browser reads the same languages as the desktop app. You can clean scans in the browser before running OCR.',
         },
         chromeExtension: {
             heading: 'Chrome extension',
