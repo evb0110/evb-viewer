@@ -1,6 +1,7 @@
 import { SavePublicationError } from '@document-store/documentDirectory';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IDocumentsFileIoCapability, TOpenFileResult } from '@contracts/electronApiDocuments';
+import { requirePageIndex } from '@contracts/pageNumbers';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { requirePdfDateString } from '@contracts/pdfDateString';
 import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
@@ -547,6 +548,49 @@ describe('usePdfFile façade', () => {
         expect(result).toMatchObject({ success: true, adoption: expect.any(Promise) });
         expect(file.admittedIntents.at(-1)).toBe('adopt');
         expect(file.pdfSrc.value).toEqual({ kind: 'path', path, size, revision: 'rewritten-revision' });
+    });
+
+    it('returns validated text box bindings when the copy picker cancels after committing the append', async () => {
+        const file = createFacade();
+        await file.openFile(pdfResult('cancel-text-box'));
+        const path = file.workingCopyPath.value;
+        const identityBindings = [{ annotationId: 'fresh', pdfRef: '50 0 R' }];
+        mocks.nativeApply.mockResolvedValueOnce({ ...stagedMutation(PDF_BYTES.byteLength), identityBindings });
+        mocks.nativeCommit.mockImplementationOnce(async () => {
+            mocks.getRevision.mockResolvedValue({
+                version: 1,
+                documentRef: path,
+                authority: 'browser-document-store',
+                contentRevision: 2,
+                mintedAt: 2,
+                token: 'saved-revision',
+            });
+            file.documentRevisionInfo.value = await mocks.getRevision(path);
+            throw new DOMException('Save a copy cancelled', 'AbortError');
+        });
+        const result = await file.trySavePdfNativeMutations(
+            {
+                textBoxes: [
+                    {
+                        stableKey: 'fresh',
+                        pageIndex: requirePageIndex(0),
+                        text: 'Saved once',
+                        rect: [1, 2, 30, 40],
+                        rotation: 0,
+                        fontSize: 12,
+                        color: [0, 0, 0],
+                    },
+                ],
+            },
+            {
+                saveMode: 'incremental',
+                modifiedAt: requirePdfDateString('D:20261008000000Z'),
+                expectedWorkingPath: path,
+            },
+        );
+        expect(result).toMatchObject({ success: false, abortReason: 'cancelled', materializedIdentityBindings: identityBindings });
+        expect(result?.failure).toBeUndefined();
+        expect(file.documentRevisionToken.value).toBe('saved-revision');
     });
 
     it('treats dismissal of a copy picker on ordinary Save as cancellation, not a write failure', async () => {

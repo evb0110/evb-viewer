@@ -47,6 +47,13 @@ describe('Android managed PDF publication', () => {
         vi.unstubAllGlobals();
         localStorage.clear();
     });
+    it('cancels the provider stream when the library cannot even be listed', async () => {
+        const cancel = vi.fn();
+        const source = new ReadableStream<Uint8Array>({ cancel });
+        vi.spyOn(durable.port, 'list').mockRejectedValueOnce(new Error('storage unavailable'));
+        await expect(importManagedPdf('Book.pdf', source)).rejects.toThrow('storage unavailable');
+        expect(cancel).toHaveBeenCalledTimes(1);
+    });
     it('keeps one source through repeated saves, release, MRU clearing and collection, without a native picker', async () => {
         const source = await importManagedPdf('Book.pdf', stream());
         const twin = await importManagedPdf('Book.pdf', stream());

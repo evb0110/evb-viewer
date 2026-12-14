@@ -65,15 +65,15 @@ export async function listManagedPdfs(): Promise<IManagedPdf[]> {
 }
 
 export async function importManagedPdf(name: string, stream: ReadableStream<Uint8Array>): Promise<IManagedPdf> {
-    return runBrowserLock('evb:library:import', async () => {
-        const existing = new Set((await listManagedPdfs()).map((item) => item.name.toLowerCase()));
-        const stem = name.replace(/\.pdf$/iu, '');
-        for (let i = 2; existing.has(name.toLowerCase()); i++) {
-            name = stem + ' (' + i + ').pdf';
-        }
-        const ref = createBrowserDocumentRef(name, 'managed-' + crypto.randomUUID());
-        try {
-            return await withLibraryPdf(ref, async () => {
+    try {
+        return await runBrowserLock('evb:library:import', async () => {
+            const existing = new Set((await listManagedPdfs()).map((item) => item.name.toLowerCase()));
+            const stem = name.replace(/\.pdf$/iu, '');
+            for (let i = 2; existing.has(name.toLowerCase()); i++) {
+                name = stem + ' (' + i + ').pdf';
+            }
+            const ref = createBrowserDocumentRef(name, 'managed-' + crypto.randomUUID());
+            return withLibraryPdf(ref, async () => {
                 await store.createStoredDocument(name, stream, {
                     ref,
                     kind: 'source',
@@ -85,11 +85,13 @@ export async function importManagedPdf(name: string, stream: ReadableStream<Uint
                 await store.release(ref);
                 return { ref, name, size };
             });
-        } catch (error) {
-            await stream.cancel().catch(() => undefined);
-            throw error;
-        }
-    });
+        });
+    } catch (error) {
+        // fetchSource has already opened a provider stream, even when
+        // acquiring the lock or listing existing names fails before reading.
+        await stream.cancel().catch(() => undefined);
+        throw error;
+    }
 }
 
 export async function readCommittedWitness(port: IStorePort, destination: string) {
