@@ -34,11 +34,15 @@ export function createPdfViewportGeometryFromLayout(
         width: number;
         height: number;
         paddingInline?: number;
+        paddingBlockStart?: number;
     },
     revision: number,
     physicalScrollOrigin = 0,
 ): IPdfViewportGeometry {
     const paddingInline = Math.max(0, viewport.paddingInline ?? 0);
+    // The compact shell pads the scroller above the page track. Mounted
+    // anchors already include it; use the same origin and extent on relayout.
+    const paddingBlockStart = Math.max(0, viewport.paddingBlockStart ?? 0);
     let cachedContentWidth: number | undefined;
     const getContentWidth = () => (cachedContentWidth ??= getLayoutContentWidth(metrics, viewport.width, paddingInline));
     const getPageRect = (index: number): IPdfViewportRect => {
@@ -57,7 +61,7 @@ export function createPdfViewportGeometryFromLayout(
         const pageIndex = requirePageIndex(index, metrics.base.totalPages);
         return {
             left,
-            top: getLayoutPageTop(metrics, pageIndex) ?? 0,
+            top: paddingBlockStart + (getLayoutPageTop(metrics, pageIndex) ?? 0),
             width: getLayoutPageWidth(metrics, pageIndex),
             height: getLayoutPageHeight(metrics, pageIndex),
         };
@@ -104,10 +108,11 @@ export function createPdfViewportGeometryFromLayout(
         get contentWidth() {
             return getContentWidth();
         },
-        contentHeight: Math.max(viewport.height, getLayoutContentHeight(metrics)),
+        contentHeight: Math.max(viewport.height, paddingBlockStart + getLayoutContentHeight(metrics)),
         physicalScrollOrigin: Math.max(0, physicalScrollOrigin),
         physicalScrollHeight:
-            getLayoutPhysicalScrollSegment(metrics, Math.max(0, physicalScrollOrigin))?.height ?? getLayoutContentHeight(metrics),
+            paddingBlockStart +
+            (getLayoutPhysicalScrollSegment(metrics, Math.max(0, physicalScrollOrigin))?.height ?? getLayoutContentHeight(metrics)),
         pageRects,
         rows,
     };
