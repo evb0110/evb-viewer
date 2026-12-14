@@ -12,7 +12,7 @@ node landing/recorder/scans/cleanup-story.mjs computer-en computer-ru phone-en p
 node landing/recorder/guides/render.mjs .devkit/scans-v2/clean-scans/{computer-en,computer-ru,phone-en,phone-ru}/story.json
 ```
 
-The computer and phone films come from separate browser sessions at 1056 × 762 and 360 × 640 CSS pixels (2× captures). Phone uses Chrome touch emulation, not native Android. The swipe frames record touch events in the actual menu. The wide variants show just the optional direct toolbar shortcut as a still alongside the instructions; they are never spliced into a film.
+The computer and phone films come from separate browser sessions at 1056 × 762 and 360 × 640 CSS pixels (4× captures). Phone uses Chrome touch emulation, not native Android. The swipe frames record touch events in the actual menu. The 2× wide variants show just the optional direct toolbar shortcut as a still alongside the instructions; they are never spliced into a film.
 
 Review the captures under .devkit/scans-v2/clean-scans in each language. Waits are condensed. Check that the preview has loaded, page counts have settled and the result message is visible. The script checks that the new copy has four pages and a different name and hash, verifies the source hash hasn't changed and reopens each PDF in a fresh browser context. Compare input/first.png and input/last.png against their result counterparts for missing edge text before approving a new render.
 
@@ -27,7 +27,7 @@ node landing/recorder/scans/lessons.mjs crop-pages searchable-pdf review-to-docx
 node landing/recorder/guides/render.mjs .devkit/scans-v2/{crop-pages/{computer,phone}-en,searchable-pdf/computer-en,review-to-docx/computer-en}/story.json
 ```
 
-These films show the English web interface, with localized written instructions and English action labels supplied by the player. The capture uses real mouse and touch input. Timings are editorial: the scripts preserve intermediate frames for drags and scrolling but shorten waits for processing.
+All full-window frames, including the exported preview, are captured at 4× device density. The focus boxes are measured in CSS pixels. These films show the English web interface, with localized written instructions and English action labels supplied by the player. The capture uses real mouse and touch input. Timings are editorial: the scripts preserve intermediate frames for drags and scrolling but shorten waits for processing.
 
 Review the following before accepting new output:
 

@@ -12,7 +12,7 @@ try {
             locale: 'en',
             colorScheme: 'light',
             viewport: { width: 1152, height: 860 },
-            deviceScaleFactor: 2,
+            deviceScaleFactor: 4,
         });
         page.setDefaultTimeout(15000);
         await page.addInitScript(() => {

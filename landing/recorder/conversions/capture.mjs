@@ -14,7 +14,7 @@ assert.equal(diagnostic.status, 3);
 assert.match(diagnostic.stderr, /xref not found/);
 const browser = await chromium.launch({ channel: 'chromium' });
 const commands = process.argv.slice(2);
-const opts = { viewport: { width: 1320, height: 900 }, deviceScaleFactor: 1.5, colorScheme: 'light', locale: 'en' };
+const opts = { viewport: { width: 1320, height: 900 }, deviceScaleFactor: 4, colorScheme: 'light', locale: 'en' };
 async function openStart() {
     const page = await browser.newPage(opts);
     page.setDefaultTimeout(15000);

@@ -11,44 +11,54 @@ await record('extract-pages', view, lang, async ({ page, dir, phone, sidebar, op
     const rail = (n) => page.locator('[data-thumbnail-page="' + n + '"]:visible').first();
     const check = (n) => rail(n).locator('.pdf-thumbnail-selection-toggle');
     const thumb = (n) => rail(n).locator('img,canvas').first();
+    // The full row includes the page number below the PDF image.
+    const rowDetail = async (n) => {
+        const [, top] = await bounds(rail(n));
+        const [, y, , height] = await bounds(rail(n).locator('[data-document-thumbnail-label]'));
+        return [0, top, phone ? 332 : 272, y + height - top];
+    };
     const count = page.locator('.page-selection-bar-label:visible').first();
     step('sidebar');
     await shot(1.6);
     await target(sidebar, 2, [0, 0, 272, 96]);
     await act(sidebar);
     await thumb(2).waitFor();
-    await shot(1.4, { detail: [0, 64, 273, 112] }, 600);
-    if (!phone) {
+    await shot(phone ? 1 : 1.4, { detail: [0, 64, 273, 112] }, 600);
+    if (phone) {
+        // Make room for the selection bar before showing the third thumbnail.
+        await swipe(122, 560, 108, 4);
+    } else {
         step('checkbox');
         const box = await bounds(thumb(2));
         const pointer = center(box);
         await page.mouse.move(...pointer);
-        const top = Math.max(0, box[1] - 8);
-        await shot(1.4, { pointer, click: false, detail: [0, top, 272, 132] });
+        const detail = await rowDetail(2);
+        await shot(1.4, { pointer, click: false, detail });
         const focus = await bounds(check(2));
-        await shot(3.6, { focus, pointer, from: pointer, click: false, detail: [0, top, 272, 132] });
+        await shot(3.6, { focus, pointer, from: pointer, click: false, detail });
     }
     step('select-pages');
     const select = async (n) => {
-        const box = await bounds(thumb(n));
-        await target(check(n), 1.8, [0, box[1] - 8, Math.min(288, box[2] + 62), 135]);
+        await thumb(n).waitFor();
+        const detail = await rowDetail(n);
+        await target(check(n), 1.8, detail);
         await act(check(n));
         const focus = await bounds(check(n));
         if (!phone) {
             await page.mouse.move(focus[0] + 65, focus[1] + 29);
         }
-        await shot(1.1, { detail: [0, box[1] - 8, Math.min(288, box[2] + 62), 135] });
+        await shot(1.1, { detail });
     };
     await select(2);
     await select(3);
     if (phone) {
-        await swipe(122, 655, 552);
+        await swipe(122, 655, 459);
     } else {
         await wheel(148, 485, 425);
     }
     await select(5);
     const countBox = await bounds(count);
-    const actions = phone ? [0, countBox[1] - 16, 332, 82] : [0, countBox[1] - 16, 274, 104];
+    const actions = phone ? [0, countBox[1] - 16, 332, 82] : [0, countBox[1] - 12, 274, 75];
     const label = await count.innerText();
     assert.match(label, /3/);
     await shot(1.3, { detail: actions });

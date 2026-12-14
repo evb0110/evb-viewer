@@ -126,7 +126,7 @@ async function split({ page, dir, open, shot, target, step, wheel }) {
     assert(before[1] - after[1] > 320);
     step('close-pane');
     const close = page.locator('.tab-close').last();
-    await target(close, 3, [521, 0, 267, 110]);
+    await target(close, 3, [521, 0, 267, 95]);
     await close.click();
     await shot(3.2, {}, 720);
     assert.equal((await offsets()).length, 1);
@@ -181,7 +181,7 @@ async function search(ctx) {
     const hit = button('Match 1 02 BAY');
     await target(hit, 2.7);
     await hit.click();
-    await shot(3.8, { detail: [307, 373, 246, 125] }, 650);
+    await shot(3.8, { detail: [307, 373, 246, 102] }, 650);
     console.log('Exact', await matches(), await page.locator('.page-controls-display').first().innerText());
 }
 async function jump(ctx, n) {
@@ -250,7 +250,7 @@ async function bookmarks(ctx) {
     console.log('Reopened', number);
 }
 async function resume(ctx) {
-    const { page, dir, button, open, shot, target, step } = ctx;
+    const { page, dir, button, open, shot, target, step, detail } = ctx;
     const dismiss = page.getByRole('button', { name: /^Dismiss install/i });
     if (await dismiss.isVisible()) {
         await dismiss.click();
@@ -258,7 +258,7 @@ async function resume(ctx) {
     step('settings');
     await shot(1.8);
     const settings = page.locator('.rail-item', { hasText: 'Settings' });
-    await target(settings, 2.3);
+    await target(settings, 2.3, detail(await bounds(settings), 268, 80));
     await settings.click();
     const remember = page.getByRole('switch', { name: 'Reopen documents where I left off' });
     await remember.waitFor();
@@ -273,7 +273,7 @@ async function resume(ctx) {
     assert.equal(await remember.getAttribute('aria-checked'), 'true');
     step('open');
     const recent = page.locator('.rail-item', { hasText: 'Recent Files' });
-    await target(recent, 2.5);
+    await target(recent, 2.5, detail(await bounds(recent), 268, 80));
     await recent.click();
     await target(button('Open File'), 2.5);
     await open(await sample(dir, false));

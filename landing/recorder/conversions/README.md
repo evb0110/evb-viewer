@@ -12,7 +12,7 @@ VIEWER_ORIGIN can select a local build instead of the public web viewer.
     uv run --script landing/recorder/conversions/film.py images djvu repair
     node landing/recorder/guides/render.mjs .devkit/conversions/{images-to-pdf,djvu-to-pdf,repair-pdf}.json
 
-Each workflow uses a fresh English browser context (1320 × 900, 1.5×) without
+Each workflow uses a fresh English browser context (1320 × 900 CSS pixels, 4×) without
 OS file pickers. The recorder inspects the download and opens it in a second
 fresh context. It checks both pages of the TIFF before the PNG, both pages
 of a converted DjVu, and all six pages of a repaired PDF against the original
@@ -30,9 +30,12 @@ binary inside the app bundle. Use a Retina display.
     uv run --script landing/recorder/conversions/film.py native
     node landing/recorder/guides/render.mjs .devkit/conversions/copy-region.json
 
-An isolated hidden copy opens the synthetic PDF and performs a single drag.
+An isolated hidden copy opens the synthetic PDF.
 The recorder keeps the toolbar, document and confirmation in view. Only the
-status bar containing the local path is excluded (900 × 635 at 2×).
+status bar containing the local path is excluded. Electron paints each 900 × 635
+CSS pixel shot at 4×. Because a display density change invalidates a pending
+selection, the recorder repeats the same drag at the physical 2× Retina
+density for the actual copy, then records the confirmation at 4×.
 The PNG passed to the clipboard API is checked against the selected area
 without writing to the system clipboard. The film ends at the app’s Copied
 confirmation, not a paste into another app.

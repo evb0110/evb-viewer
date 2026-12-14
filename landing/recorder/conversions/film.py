@@ -27,11 +27,11 @@ def step(name, *shots):
 
 
 def write(slug, steps, mac=False):
-    width, height, scale = (900, 635, 2) if mac else (1320, 900, 1.5)
+    width, height = (900, 635) if mac else (1320, 900)
     for group in steps:
         for shot in group['shots']:
             with Image.open(work / shot['file']) as frame:
-                assert frame.size == (width * scale, height * scale), shot
+                assert frame.size == (width * 4, height * 4), shot
             for key in ('focus', 'detail'):
                 if key in shot:
                     x, y, w, h = shot[key]
@@ -102,7 +102,8 @@ def browser(key):
 
 
 def screenshot():
-    expected = Image.open(work / 'native-start.png').convert('RGB').crop((818, 366, 1464, 1038))
+    # Compare the same selected rectangle at the actual Retina clipboard density.
+    expected = Image.open(work / 'native-start.png').convert('RGB').crop((1636, 732, 2928, 2076)).resize((646, 672))
     actual = Image.open(work / 'native-result.png').convert('RGB')
     delta = ImageStat.Stat(ImageChops.difference(expected, actual)).mean
     print('PNG', actual.size, delta)

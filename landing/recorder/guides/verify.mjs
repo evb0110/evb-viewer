@@ -20,6 +20,20 @@ if (requested.length === 0) {
 let movies = 0;
 let total = 0;
 
+function checkDetails(path, cues) {
+    const file = path + '.details.webp';
+    const bytes = readFileSync(file);
+    assert.equal(bytes.toString('ascii', 8, 16), 'WEBPVP8L', file + ': not lossless WebP');
+    const width = Math.max(...cues.map((c) => c.w));
+    let height = 0;
+    for (const crop of cues) {
+        assert.equal(crop.top, height, file + ': out-of-sequence detail');
+        height += crop.h;
+    }
+    const dimensions = execFileSync('magick', ['identify', '-format', '%wx%h', file], { encoding: 'utf8' });
+    assert.equal(dimensions, width + 'x' + height, file + ': wrong strip dimensions');
+}
+
 function checkFilm(path, view) {
     const bytes = readFileSync(path + '.mp4');
     const moov = bytes.indexOf('moov');
@@ -64,9 +78,10 @@ for (const slug of slugs) {
         assert.ok(tutorialLayouts.includes(layout), slug + ': unknown layout ' + layout);
         assert.equal(Boolean(view.ru), Boolean(view.ruDetails), slug + ': separate Russian detail data required');
         for (const suffix of view.ru ? ['', '-ru'] : ['']) {
-            const stem = 'v2-' + layout + suffix;
+            const stem = 'v3-' + layout + suffix;
             checkFilm(join(dir, stem), view);
-            expected.push(stem + '.mp4', stem + '.webp');
+            checkDetails(join(dir, stem), suffix ? view.ruDetails : view.details);
+            expected.push(stem + '.mp4', stem + '.webp', stem + '.details.webp');
         }
     }
     if (slug === 'clean-scans') {

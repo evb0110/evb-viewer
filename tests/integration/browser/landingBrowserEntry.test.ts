@@ -457,11 +457,11 @@ it('keeps Russian tutorial links shareable and playback opt-in on phones', async
         await page.getByRole('slider').waitFor();
         const video = page.locator('video');
         expect(await video.evaluate((element: HTMLVideoElement) => element.paused && !element.autoplay)).toBe(true);
-        expect(await video.getAttribute('src')).toBe('/films/extract-pages/v2-computer-ru.mp4');
+        expect(await video.getAttribute('src')).toBe('/films/extract-pages/v3-computer-ru.mp4');
         expect(await page.locator('main ol li').count()).toBeGreaterThan(3);
         await page.getByRole('link', { name: 'Телефон', exact: true }).tap();
         await page.waitForURL(origin + lesson + '?view=phone');
-        await page.locator('video[src$="v2-phone-ru.mp4"]').waitFor();
+        await page.locator('video[src$="v3-phone-ru.mp4"]').waitFor();
         for (const size of ['200%', '']) {
             await page.evaluate((fontSize) => {
                 document.documentElement.style.fontSize = fontSize;
@@ -474,7 +474,7 @@ it('keeps Russian tutorial links shareable and playback opt-in on phones', async
         expect(shared.pathname).toBe(lesson);
         expect(shared.searchParams.get('view')).toBe('phone');
         expect(await page.getByText('Ссылка скопирована').count()).toBe(0);
-        const media = await context.request.head(origin + '/films/extract-pages/v2-phone-ru.mp4');
+        const media = await context.request.head(origin + '/films/extract-pages/v3-phone-ru.mp4');
         expect(media.headers()['content-type']).toContain('video/mp4');
         await tutorials.tap();
         await page.waitForURL(origin + '/ru/tutorials');
@@ -493,7 +493,7 @@ it('renders both named guides and opt-in native videos before enhancement', asyn
             const guide = main.locator('#guide-' + view);
             await main.locator('a[href="#guide-' + view + '"]').click();
             expect(await guide.locator('ol li').count()).toBeGreaterThan(3);
-            expect(await guide.locator('video[controls][preload=none]').getAttribute('src')).toBe('/films/clean-scans/v2-' + view + '.mp4');
+            expect(await guide.locator('video[controls][preload=none]').getAttribute('src')).toBe('/films/clean-scans/v3-' + view + '.mp4');
             expect(await guide.locator('video[autoplay],track[default]').count()).toBe(0);
             expect(await guide.locator('video').evaluate((el) => el.clientWidth)).toBeGreaterThan(250);
         }
@@ -510,7 +510,7 @@ it('retains the selected interface across rotation and navigation, without loadi
         const p = await context.newPage();
         const requests: string[] = [];
         p.on('request', (r) => {
-            if (r.url().endsWith('.mp4')) {
+            if (r.url().endsWith('.mp4') || r.url().endsWith('.details.webp')) {
                 requests.push(r.url());
             }
         });
@@ -520,7 +520,7 @@ it('retains the selected interface across rotation and navigation, without loadi
         await main.getByRole('slider').waitFor();
         await main.getByRole('link', { name: 'Phone', exact: true }).tap();
         await p.waitForURL(lesson + '?view=phone');
-        const film = main.locator('video[src$="v2-phone.mp4"]');
+        const film = main.locator('video[src$="v3-phone.mp4"]');
         await film.waitFor();
         expect(await main.locator('video').count()).toBe(1);
         expect(await main.locator('video[autoplay],track[default]').count()).toBe(0);
@@ -536,9 +536,60 @@ it('retains the selected interface across rotation and navigation, without loadi
         await main.getByText(/isn’t available in that layout/).waitFor();
         expect(await main.locator('video').count()).toBe(0);
         await main.getByRole('link', { name: 'Computer', exact: true }).click();
-        await main.locator('video[src$="v2-computer.mp4"]').waitFor();
+        await main.locator('video[src$="v3-computer.mp4"]').waitFor();
         await p.goBack();
         await main.getByText(/isn’t available in that layout/).waitFor();
+    } finally {
+        await context.close();
+    }
+});
+
+it('shows the original high-density page control rather than enlarging a decoded video crop', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 2 });
+    try {
+        const page = await context.newPage();
+        // Nitro's local static server ignores byte ranges. Serve the real response
+        // bytes using the range protocol the production CDN supports for seeks.
+        await page.route('**/films/extract-pages/v3-computer.mp4', async (route) => {
+            const response = await route.fetch();
+            const range = /^bytes=(\d+)-$/.exec(route.request().headers().range ?? '');
+            if (!range || response.status() !== 200) {
+                await route.fulfill({ response });
+                return;
+            }
+            const body = await response.body();
+            const offset = Number(range[1]);
+            await route.fulfill({
+                status: 206,
+                contentType: 'video/mp4',
+                headers: { 'accept-ranges': 'bytes', 'content-range': `bytes ${offset}-${body.length - 1}/${body.length}` },
+                body: body.subarray(offset),
+            });
+        });
+        await page.goto(origin + '/tutorials/extract-pages');
+        const slider = page.getByRole('slider');
+        await slider.waitFor();
+        const canDecode = await page.locator('video').evaluate((v: HTMLVideoElement) => v.canPlayType('video/mp4; codecs="avc1.640020"'));
+        await slider.fill('14');
+        if (!canDecode) {
+            await page.getByText(/Video unavailable/).waitFor();
+            expect(await page.locator('main ol li').count()).toBe(6);
+            return;
+        }
+        const closeUp = page.locator('.lens figure[aria-hidden=false] canvas');
+        await closeUp.waitFor();
+        const detail = await closeUp.evaluate((canvas: HTMLCanvasElement) => {
+            const box = canvas.getBoundingClientRect();
+            const rendered = Math.min(box.width / canvas.width, box.height / canvas.height) * window.devicePixelRatio;
+            return { rendered, width: canvas.width, height: canvas.height };
+        });
+        // The visible control + tooltip + page number span 272×143 CSS px in the captured app.
+        expect(detail.width).toBeGreaterThanOrEqual(1088);
+        expect(detail.height).toBeGreaterThanOrEqual(572);
+        expect(detail.rendered).toBeLessThanOrEqual(1);
+        expect(detail.rendered).toBeGreaterThan(0.5);
+        await slider.fill('16');
+        await closeUp.waitFor({ state: 'hidden' });
     } finally {
         await context.close();
     }

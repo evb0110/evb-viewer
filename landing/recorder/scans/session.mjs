@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 
+export const filmScale = 4;
 export const fixture = 'landing/recorder/documents/noldeke-1880-raw-scan.pdf';
 export const hash = async (name) =>
     createHash('sha256')
@@ -13,7 +14,14 @@ export const label = (p, name) => p.getByText(name, { exact: true }).last();
 export async function openScan(browser, mode, locale, src = fixture) {
     const phone = mode === 'phone';
     const viewport = phone ? { width: 360, height: 640 } : { width: mode === 'wide' ? 1440 : 1056, height: 762 };
-    const p = await browser.newPage({ viewport, deviceScaleFactor: 2, locale, hasTouch: phone, isMobile: phone, colorScheme: 'light' });
+    const p = await browser.newPage({
+        viewport,
+        deviceScaleFactor: mode === 'wide' ? 2 : filmScale,
+        locale,
+        hasTouch: phone,
+        isMobile: phone,
+        colorScheme: 'light',
+    });
     const action = async (target) => (phone ? target.tap() : target.click());
     p.setDefaultTimeout(18000);
     await p.addInitScript(() => {
