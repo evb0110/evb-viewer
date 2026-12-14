@@ -18,7 +18,9 @@ async function capture(touch, mixed) {
         p.drawCircle({ x: 410 + i * 16, y: 196 + i * 6, size: 70, color: rgb(1, 0.74, 0.32) });
         for (let j = 0; j < 3; j++) {
             let d = 'M 0 0 ';
-            for (let x = 0; x <= 600; x += 5) d += 'L ' + x + ' ' + (-100 - 32 * Math.sin(i + j + x / 65) + j * 30) + ' ';
+            for (let x = 0; x <= 600; x += 5) {
+                d += 'L ' + x + ' ' + (-100 - 32 * Math.sin(i + j + x / 65) + j * 30) + ' ';
+            }
             p.drawSvgPath(d + 'L 600 0 Z', { color: paper, opacity: 0.33 });
         }
         p.drawText(String(i + 1).padStart(2, '0'), { x: 30, y: 145, size: 119, color: paper, font });
@@ -62,19 +64,29 @@ async function capture(touch, mixed) {
     await (await dialog).setFiles(fixture);
     await page.getByText('BAYVIEW', { exact: true }).first().waitFor({ state: 'attached' });
     const dismiss = page.getByRole('button', { name: /^Dismiss install/i });
-    if (await dismiss.isVisible()) await dismiss.click();
+    if (await dismiss.isVisible()) {
+        await dismiss.click();
+    }
     await shot('open', 650);
     const zoomMenu = async () => {
-        if (touch) await button('More tools').tap();
-        else await page.locator('.zoom-controls-display:visible').first().click();
+        if (touch) {
+            await button('More tools').tap();
+        } else {
+            await page.locator('.zoom-controls-display:visible').first().click();
+        }
     };
     const change = async (what) => {
         const target = touch ? item(what) : button(what);
-        if (touch) await target.tap();
-        else await target.click();
+        if (touch) {
+            await target.tap();
+        } else {
+            await target.click();
+        }
         await page.mouse.move(0, 600);
         await page.waitForTimeout(350);
-        if (await page.locator('.zoom-dropdown:visible').count()) await page.keyboard.press('Escape');
+        if (await page.locator('.zoom-dropdown:visible').count()) {
+            await page.keyboard.press('Escape');
+        }
     };
     console.log(stem, 'before', await rects());
     const before = await rects();
@@ -96,7 +108,9 @@ async function capture(touch, mixed) {
     }
     const after = await rects();
     if (mixed) {
-        if (before[0][2] <= before[1][2] * 1.9 || after[0][2] !== after[1][2]) throw new Error('Unequal widths');
+        if (before[0][2] <= before[1][2] * 1.9 || after[0][2] !== after[1][2]) {
+            throw new Error('Unequal widths');
+        }
     } else if (after[1][1] !== after[2][1] || after[0][1] >= after[1][1]) {
         throw new Error('Missing cover and spread');
     }
@@ -118,8 +132,9 @@ async function capture(touch, mixed) {
             await page.mouse.wheel(0, 656);
             await shot('different', 700);
             const afterScroll = await offsets();
-            if (afterScroll.length !== 2 || beforeScroll[0] !== afterScroll[0] || beforeScroll[1] - afterScroll[1] < 300)
+            if (afterScroll.length !== 2 || beforeScroll[0] !== afterScroll[0] || beforeScroll[1] - afterScroll[1] < 300) {
                 throw Error('Independent reading positions failed');
+            }
             await page.locator('.tab-close').last().click();
             await shot('joined');
         }
@@ -136,7 +151,9 @@ async function capture(touch, mixed) {
         await act(button('Search'));
         await button('Match 1 01 BAYVIEW').waitFor({ state: 'hidden' });
         await shot('whole', 650);
-        if ((await page.getByRole('button', { name: /^Match 1 / }).count()) !== 3) throw Error('Expected three exact hits');
+        if ((await page.getByRole('button', { name: /^Match 1 / }).count()) !== 3) {
+            throw Error('Expected three exact hits');
+        }
         await act(button('Match 1 02 BAY'));
         await shot('jump');
         if (touch) {
@@ -171,15 +188,20 @@ async function capture(touch, mixed) {
             if (
                 first.lookup(PDFName.of('Title')).decodeText() !== 'Lagoon' ||
                 first.lookup(PDFName.of('Dest')).get(0) !== saved.getPage(1).ref
-            )
+            ) {
                 throw Error('Bookmark did not point to page 2');
+            }
             console.log('Checked saved Lagoon bookmark on page 2');
         }
     }
     await page.close();
 }
 try {
-    for (const mixed of [true, false]) for (const touch of [false, true]) await capture(touch, mixed);
+    for (const mixed of [true, false]) {
+        for (const touch of [false, true]) {
+            await capture(touch, mixed);
+        }
+    }
 } finally {
     await browser.close();
 }

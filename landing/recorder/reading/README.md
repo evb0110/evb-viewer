@@ -28,3 +28,9 @@ The bookmark demonstration uses page 2. The script opens the downloaded
 copy and checks the saved outline's name and exact page reference. The
 compact browser test checks the editing controls and menu; it does not
 exercise native file pickers.
+
+Run `node landing/recorder/reading/resume.mjs` after capture.mjs and before
+film.py for the resume-reading guide. The test uses a clean browser context,
+enables the reading preference, jumps to page 4, closes the tab, reloads and
+reopens the synthetic PDF from Recent Files. It checks the returned page
+rather than relying on a saved setting alone.

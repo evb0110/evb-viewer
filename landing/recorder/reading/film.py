@@ -147,6 +147,28 @@ def board(slug, t):
         if t > 11:
             y = round(207 - 137*(1-ease((t-11)/.65)))
             d.polygon([(925,y),(966,y-2),(971,y+111),(947,y+92),(930,y+113)],fill="#ffc36a")
+    elif slug == "resume-reading":
+        if t < 3:
+            shot("resume-start",(15,110,312,267),602,346,mark=(37,253,288,306,2.85))
+        elif t < 6:
+            shot("resume-settings",(301,436,603,316),696,369,mark=(570,619,862,668,5.85))
+        elif t < 8.5:
+            shot("resume-on",(544,499,360,221),652,369)
+        elif t < 11.5:
+            shot("resume-open",(302,0,384,285),645,348,mark=(419,4,566,49,11.35))
+        elif t < 14:
+            shot("resume-jump",(302,0,384,285),645,348,mark=(427,5,563,49,13.85))
+        elif t < 17:
+            shot("resume-four",(0,0,577,473),671,359,mark=(60,53,102,94,16.85))
+        elif t < 20:
+            shot("resume-recent",(302,201,360,264),642,354,mark=(329,311,602,374,19.85))
+        else:
+            shot("resume-back",(0,0,577,473),671,359)
+        q = ease((t-13.7)/.70)
+        if q < 1:
+            paper(1,883+397*q,319,353)
+        if q > 0:
+            paper(4,883+397*(1-q),319,353)
     return frame
 
 
@@ -163,6 +185,6 @@ def render(slug, duration, poster):
             raise RuntimeError(slug)
 
 
-films = {"equalize-widths":(20,6), "facing-pages":(20,6), "split-view":(18,10), "find-text":(20,9), "bookmarks":(22,10)}
+films = {"equalize-widths":(20,6), "facing-pages":(20,6), "split-view":(18,10), "find-text":(20,9), "bookmarks":(22,10), "resume-reading":(23,4)}
 for key in sys.argv[1:] or films:
     render(key,*films[key])
