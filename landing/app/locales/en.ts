@@ -79,7 +79,7 @@ export default {
     },
     home: {
         seo: {
-            title: 'EVB Viewer web app and desktop downloads',
+            title: 'EVB Viewer: open in your browser or download the app',
             androidDescription:
                 'Use EVB Viewer on the web or download it for Android, macOS, Windows or Linux. Open scans, run OCR and save searchable PDFs.',
             ogTitle: 'EVB Viewer for web and desktop document work',
@@ -87,8 +87,8 @@ export default {
                 'Turn raw scans and DjVu files into searchable, annotatable PDFs with offline cleanup, OCR, annotation, and export on macOS, Windows, and Linux. Free and MIT licensed.',
         },
         hero: {
-            lede: 'EVB Viewer cleans up raw scans and DjVu files, recognizes their text, and saves searchable, annotatable PDFs. It works offline on macOS, Windows, and Linux, and it is free and MIT licensed.',
-            title: 'Turn raw scans into searchable PDFs',
+            lede: 'EVB Viewer straightens scanned pages, removes specks and recognizes text in scans and DjVu files. Search the PDF, highlight passages and add notes. Free, with no account required.',
+            title: 'Turn scans into searchable PDFs',
             iosWebApp: 'On iPhone or iPad, use the web app.',
             downloadFor: 'Download for {platform}',
             downloadForArch: 'Download for {platform} ({arch})',
@@ -102,23 +102,22 @@ export default {
             published: 'Published {date}',
         },
         film: {
-            ariaLabel: 'Recording of EVB Viewer: a raw scan from 1880 is cleaned up, recognized in German, and searched for “Edessa”.',
+            ariaLabel: 'EVB Viewer demo: after recognizing the German text in an 1880 book, the search finds two mentions of “Edessa”.',
             play: 'Play recording',
             pause: 'Pause recording',
             position: 'Recording position',
-            caption: 'A public-domain scan from 1880, first in 3D and then in EVB Viewer.',
+            caption: 'Watch us clean up a scan of a book from 1880, recognize the German text and search for “Edessa”.',
         },
         installers: {
-            heading: 'Desktop downloads',
-            description:
-                'Desktop builds add scan cleanup, native OS integration, and heavier workflows such as large merges. The recommended installer is based on your current device, but every build stays selectable.',
+            heading: 'Download EVB Viewer',
+            description: 'Choose your operating system to see the available installers.',
             loading: 'Loading latest release links...',
-            error: 'Could not load release artifacts right now.',
+            error: 'Could not load the list of installers.',
             retry: 'Retry',
             selectLabel: 'Select installer',
             details: '{name} · {size}',
             downloadSelected: 'Download selected installer',
-            noArtifacts: 'No installer artifacts found in the latest release.',
+            noArtifacts: 'No installers are available for this release yet.',
             recommended: 'Recommended',
             mirror: 'Mirror',
             store: {
@@ -175,8 +174,8 @@ export default {
                     text: 'Deskew, despeckle, binarize, crop, and split two-page spreads with a native engine, and compare every page before and after.',
                 },
                 ocr: {
-                    title: 'OCR in 30 languages',
-                    text: 'Tesseract with the tessdata_best models adds a searchable text layer. English and Russian are included; other languages download once when you choose them.',
+                    title: 'Text recognition',
+                    text: 'Search and copy text from scanned pages with OCR in over 30 languages.',
                 },
                 search: {
                     title: 'Search and navigate',
@@ -192,7 +191,7 @@ export default {
                 },
                 export: {
                     title: 'Export',
-                    text: 'Save the result as a PDF, or export pages to PNG, JPG, TIFF, or DOCX.',
+                    text: 'Save a PDF, export pages as PNG, JPEG or TIFF images, or save recognized text as a DOCX file.',
                 },
             },
         },
@@ -226,11 +225,11 @@ export default {
                 },
                 files: {
                     question: 'Are my documents uploaded anywhere?',
-                    answer: 'No. The desktop app cleans up, recognizes, annotates, and exports documents on your computer and works offline. The browser app and Chrome extension process the files you open locally in your browser.',
+                    answer: 'Reading, scan cleanup, text recognition and export happen on your device. If you enable the optional AI assistant, it may share document content with your chosen provider.',
                 },
                 languages: {
                     question: 'Which languages can OCR read?',
-                    answer: 'About 30, including English, German, French, Russian, Greek, Hebrew, Arabic, and Syriac. English and Russian come with the app; other models download once, the first time you choose them. The browser app reads the same languages.',
+                    answer: 'Over 30, including English, German, French, Russian, Greek, Hebrew, Arabic and Syriac. The desktop app includes English and Russian. Other languages download on first use. In the browser, all languages download on demand.',
                 },
                 formats: {
                     question: 'Which files does it open?',
@@ -246,21 +245,19 @@ export default {
                 },
                 assistant: {
                     question: 'Does it use AI?',
-                    answer: 'EVB Assistant is optional and off by default. If enabled, it uses your own Codex or Claude account and can expose a local MCP server, while scan cleanup, OCR, search, and export never use it.',
+                    answer: 'The desktop app includes an optional AI assistant, turned off by default. You don’t need it to clean up scans, recognize text, search or export documents.',
                 },
             },
         },
         entryPoints: {
-            heading: 'Choose the right entry point',
-            description:
-                'Start in the web app for quick local files, add the Chrome extension to open PDF and DjVu links right inside Chrome, or install the desktop app for native OS integration and heavier workflows.',
+            heading: 'Which version should I use?',
+            description: 'Open a file in your browser, use the Chrome extension for links or install the desktop app to work offline.',
             web: {
                 title: 'Web app',
-                description:
-                    'Best for opening local PDFs, DjVu files, and common images immediately, then reviewing, marking up, and exporting without installing anything.',
-                point1: 'PDF, DjVu, and image workflows',
-                point2: 'No install or updater friction',
-                point3: 'Great for quick review, markup, page edits, OCR, and export',
+                description: 'Open a document on your device and start reading or editing it right away.',
+                point1: 'Open PDFs, DjVu files and images.',
+                point2: 'Nothing to install or update manually.',
+                point3: 'Add notes, organize pages and recognize text.',
                 action: 'Open web app',
             },
             chromeExtension: {
@@ -273,17 +270,16 @@ export default {
             },
             desktop: {
                 title: 'Desktop app',
-                description:
-                    'Best for scan cleanup, native OS integration, larger merge jobs, and workflows that need more than browser memory limits.',
+                description: 'Work offline or open documents that exceed your browser’s memory limits.',
                 point1: 'Scan cleanup before OCR',
-                point2: 'Larger merge and export jobs',
-                point3: 'Native desktop dialogs and OS integration',
+                point2: 'Combine large files and export pages.',
+                point3: 'Open separate windows and move tabs between them.',
                 action: 'Browse desktop builds',
             },
         },
         explore: {
-            heading: 'Explore the product in context',
-            description: 'Use the detailed pages for browser-vs-desktop feature guidance and a practical user guide.',
+            heading: 'Getting started',
+            description: 'Choose a topic to jump to the instructions.',
             featuresPage: 'Open full features page',
             docsPage: 'Open full documentation',
         },
@@ -292,34 +288,32 @@ export default {
         seo: {
             title: 'EVB Viewer features for browser and desktop',
             ogTitle: 'EVB Viewer feature overview',
-            ogDescription:
-                'See what EVB Viewer covers in the browser today and what the desktop app adds for scan cleanup, native OS integration, and larger jobs.',
+            ogDescription: 'Learn how to clean up scans, recognize text, add notes and export documents in the browser or desktop app.',
         },
         hero: {
             badge: 'Native scan cleanup and OCR',
-            title: 'Clean raw scans, then search and annotate the PDF',
+            title: 'Make a scanned book searchable',
             subtitle:
-                'EVB Viewer works offline on macOS, Windows, and Linux. Its native Rust engine deskews, despeckles, binarizes, crops, and splits two-page spreads. Tesseract OCR with tessdata-best models supports 30 languages. It is for archivists, librarians, historians, philologists, and people maintaining personal scan libraries.',
+                'Split two-page spreads, straighten the text and trim the margins. Run text recognition to find passages and highlight them in your PDF.',
         },
         capabilities: {
-            heading: 'Core workspace capabilities',
-            description:
-                'Read, review, annotate, reorganize, and export documents in one workspace, then choose the runtime that fits the job.',
+            heading: 'What you can do with your files',
+            description: 'Read, annotate and organize your documents, then save the pages or text you need.',
         },
         cards: {
             pdfDjvu: {
-                title: 'PDF, images, and DjVu where it fits',
+                title: 'PDFs, images and DjVu files',
                 description:
-                    'Browser workflows open local PDFs, DjVu files, and common images. The desktop app avoids browser memory caps on heavier jobs.',
+                    'Open files from your device in the browser. For files that exceed your browser’s memory limits, use the desktop app.',
             },
             ocr: {
-                title: 'OCR with searchable output',
+                title: 'Search scanned pages',
                 description:
-                    'OCR runs locally in the browser and in desktop builds and keeps the searchable result inside the edited document. Both read the same 30 or so languages.',
+                    'Recognize the text and save a PDF you can search next time you open it. The browser and desktop apps support the same languages.',
             },
             annotations: {
-                title: 'Deep annotation tools',
-                description: 'Highlight, underline, strike out, draw, place notes, and keep review work inside the file.',
+                title: 'Highlights and notes',
+                description: 'Highlight, underline or strike out text, draw on the page and save your notes in the PDF.',
             },
             pages: {
                 title: 'Page operations',
@@ -327,42 +321,42 @@ export default {
                     'Delete, extract, reorder, rotate, crop, and capture pages. Browser merges are capped for memory; desktop is better for large batches.',
             },
             workspace: {
-                title: 'Workspace management',
-                description: 'Use tabs, split layouts, bookmarks, search, and focused side panels instead of bouncing between tools.',
+                title: 'Side-by-side reading',
+                description: 'Compare two documents side by side and jump to a passage with bookmarks or search.',
             },
             exports: {
-                title: 'Multiple export targets',
-                description: 'Export to PDF, PNG, JPG, TIFF, and DOCX from the same workspace that handled review and edits.',
+                title: 'Export pages and text',
+                description: 'Save pages as PNG, JPEG or TIFF images. Review the recognized text and export it to DOCX.',
             },
         },
         workflow: {
-            heading: 'How the product fits real work',
-            description: 'A typical EVB Viewer session starts with quick browser work and moves to desktop for larger jobs.',
+            heading: 'Prepare a book for reading',
+            description: 'Turn a set of two-page scans into a searchable PDF with one page per sheet.',
             load: {
-                title: 'Start in the browser',
-                body: 'Open a local PDF, DjVu file, or image immediately when installation would slow the task down.',
+                title: 'Open your scans',
+                body: 'Choose a PDF, a DjVu file or a set of images. You can combine several files into one PDF.',
             },
             review: {
-                title: 'Review and annotate',
-                body: 'Search, comment, highlight, compare, and reorganize pages without leaving the workspace.',
+                title: 'Split the spreads',
+                body: 'In Scan Cleanup, check the page boundaries and compare the preview with the original scans.',
             },
             edit: {
-                title: 'Use desktop for larger jobs',
-                body: 'Install the desktop app for native OS integration and larger merge/export jobs.',
+                title: 'Recognize the text',
+                body: 'Choose the book’s language and the pages to recognize. Try searching for a word you see on the page.',
             },
             export: {
-                title: 'Export the result',
-                body: 'Save the outcome in the format the workflow needs instead of rebuilding the document somewhere else.',
+                title: 'Save your PDF',
+                body: 'Save the book under a new name to keep the original intact.',
             },
         },
         platforms: {
-            heading: 'Availability matrix',
-            description: 'EVB Viewer spans the web app, a Chrome extension, and three desktop operating systems.',
-            colOs: 'Surface',
-            colArch: 'Availability',
-            colInstallers: 'How it is delivered',
+            heading: 'Supported platforms',
+            description: 'Check the requirements for your device and choose a version.',
+            colOs: 'Platform',
+            colArch: 'Requirements',
+            colInstallers: 'Installation',
             web: 'Web app',
-            webArch: 'Modern desktop browser',
+            webArch: 'Modern browser on a computer or phone',
             webInstallers: 'No install',
             chrome: 'Chrome',
             chromeExtension: 'Chrome extension',
@@ -384,23 +378,22 @@ export default {
     },
     docs: {
         seo: {
-            title: 'EVB Viewer docs for browser and desktop workflows',
+            title: 'EVB Viewer user guide',
             ogTitle: 'EVB Viewer user guide',
-            ogDescription:
-                'Start with the browser app for local files and OCR, then install the desktop app when you need scan cleanup, native OS integration, or larger merge/export jobs.',
+            ogDescription: 'Learn to open and combine documents, clean up scans, recognize text and save searchable PDFs.',
         },
         hero: {
-            title: 'Guides for the browser and desktop apps',
+            title: 'How to use EVB Viewer',
             subtitle:
-                'Start with the web app for quick local PDF, DjVu, and image work, including OCR, then move to the desktop app for native OS integration or larger merge/export jobs.',
+                'Find installation instructions, keyboard shortcuts and help with organizing pages, recognizing text and exporting files.',
         },
         guideCardAction: 'Jump to section',
         browserQuickstart: {
             heading: 'Browser quick start',
-            intro: 'Use the web app when the job starts with a local PDF, DjVu file, or common image and you want to move immediately.',
-            li1: 'Open a PDF, DjVu file, or supported image directly in the browser workspace.',
-            li2: 'Use search, notes, highlights, page reordering, crop, OCR, and export without installing the desktop app. Keep very large merge batches for desktop.',
-            li3: 'Browser workflows are best for lighter files, quick review loops, and capped merge batches.',
+            intro: 'Open PDFs, DjVu files and images from your device without installing anything.',
+            li1: 'Choose “Use in browser” and open a file from your device.',
+            li2: 'Search, highlight text, add notes, reorder pages or trim the margins.',
+            li3: 'If the browser runs out of memory when combining many files, try the desktop app.',
             li4: 'OCR in the browser reads the same languages as the desktop app. You can clean scans in the browser before running OCR.',
         },
         chromeExtension: {
@@ -420,7 +413,7 @@ export default {
             chromeExtension: 'Chrome extension',
             repository: 'Repository',
             workspaceOverview: 'Workspace overview',
-            unsignedInstallation: 'Installing unsigned builds',
+            unsignedInstallation: 'Installation',
             openAndCombine: 'Open and combine files',
             tabsAndSplits: 'Tabs and split editor',
             windowManagement: 'Window management',
@@ -434,7 +427,7 @@ export default {
         },
         workspace: {
             heading: 'Workspace overview',
-            intro: 'EVB Viewer is a document workspace that spans browser and desktop. The browser opens local PDFs, DjVu files, and images and runs OCR; desktop adds scan cleanup, native OS integration, and more headroom for large jobs.',
+            intro: 'Clean up scans, recognize text and annotate PDFs in the browser or the desktop app. Here’s where to find the tools on a computer.',
             li1: 'Top: tab bar for opening, reordering, splitting, and moving tabs.',
             li2: 'Under tabs: toolbar for save, export, OCR, zoom, selection/hand mode, and settings.',
             li3: 'Center: document viewer with single page or facing layouts.',
@@ -442,8 +435,8 @@ export default {
             li5: 'Bottom status bar: file path, file size, zoom, save state, and "show in folder".',
         },
         unsigned: {
-            heading: 'Installing desktop builds',
-            intro: 'Use desktop builds for scan cleanup, native OS integration, and heavier workflows such as large merges. Download installers from the EVB Viewer download section or official releases.',
+            heading: 'Install EVB Viewer',
+            intro: 'Download the installer for your device from the EVB Viewer homepage or the official GitHub releases.',
             li1: 'Always install files published under {repo} releases.',
             li2: 'If your OS shows a warning, use the per-platform override steps below.',
             macosHeading: 'macOS (DMG):',
@@ -466,25 +459,32 @@ export default {
             linuxLi2: 'CLI option: {command}.',
             linuxLi3: 'After install, launch EVB Viewer from your desktop app launcher.',
         },
+        commands: {
+            openFile: 'File → Open File...',
+            openRecent: 'Open Recent',
+            convertToPdf: 'Convert to PDF...',
+            exportDocx: 'Export DOCX...',
+            exportImages: 'Export Images',
+            exportMultiPageTiff: 'Export Multi-page TIFF',
+            captureRegion: 'Screenshot',
+        },
         openCombine: {
             heading: 'Open and combine files',
-            intro: 'Use {menuPath} to open supported files. Browser workflows cover PDFs, DjVu files, and common images; desktop is better for scan cleanup and larger merge jobs.',
+            intro: 'Choose {menuPath} and select one or more files.',
             li1: 'Supported file types include PDF, DjVu, PNG, JPG/JPEG, TIFF, BMP, WEBP, and GIF.',
             li2: 'You can select multiple PDFs, DjVu files, or images at once. Browser merge is memory-capped; use desktop for larger batches.',
             li3: 'Generated file naming follows the first selected file, for example {example}.',
             li4: 'If a document is already open, combined output opens in a new tab so current work stays intact.',
             li5: '{openRecent} keeps history and includes a command to clear recent files.',
-            convertIntro:
-                '{menuPath} has two behaviors: in DjVu mode it opens DjVu conversion options; otherwise it opens file selection and creates a PDF from selected sources.',
+            convertIntro: 'Open a DjVu file. Click {menuPath} above the first page and choose your conversion settings.',
         },
         tabsSplits: {
             heading: 'Tabs and split editor',
-            intro: 'Tabs support drag reordering, middle-click close, unsaved indicators, and contextual actions.',
-            li1: 'Right-click a tab to open context commands for split, focus, move/copy tab, and window transfer.',
-            li2: '{menuPath} splits right, left, up, or down.',
-            li3: 'Split panes include a draggable divider so you can rebalance layout space.',
-            li4: '{command} switches active pane without moving files.',
-            li5: '{moveTab} moves the tab; {copyTab} duplicates the view state.',
+            intro: 'Drag tabs to reorder them. Middle-click a tab to close it.',
+            li1: 'Right-click the PDF tab → Split Right. Both panes show the same file.',
+            li2: 'Scroll inside the right pane. The left side keeps your place.',
+            li3: 'Drag the divider to resize the panes.',
+            li4: 'Close the right tab with ×. The original tab stays open.',
         },
         windowMgmt: {
             heading: 'Window management',
@@ -531,7 +531,7 @@ export default {
         },
         ocrExport: {
             heading: 'OCR and exports',
-            intro: 'Exports are available across the product. OCR runs locally in the browser and in desktop builds in the same languages; scan cleanup is available in the Chrome extension and desktop builds.',
+            intro: 'Clean up scans, recognize text and save searchable PDFs in the web app, Chrome extension or desktop app.',
             li1: 'OCR pop-up supports all pages, current page, or custom range modes.',
             li2: 'Language selection is grouped by script families for faster setup.',
             li3: 'You can cancel running OCR and monitor progress page-by-page.',
@@ -547,15 +547,15 @@ export default {
             actionCol: 'Action',
             shortcutCol: 'Shortcut',
             menuFile: 'File',
-            menuFileActions: 'Open File, Open Recent, Save, Save As, Export DOCX/Images/TIFF, Convert to PDF, New Tab, Close Tab',
-            menuActions: 'Actions',
+            menuFileActions: 'Open File, Open Recent, Save, Save As, Export DOCX/Images/TIFF, New Tab, Close Tab',
+            menuActions: 'Edit',
             menuActionsActions: 'Undo, Redo, Copy',
             menuPages: 'Pages',
             menuPagesActions: 'Delete selected pages, extract selected pages, rotate, insert pages',
             menuView: 'View',
-            menuViewActions: 'Zoom controls, fit modes, page layout modes, split/focus/move/copy editor panes',
+            menuViewActions: 'Adjust zoom, change the page layout, or open a new pane to the right or below',
             menuWindow: 'Window',
-            menuWindowActions: 'Move active tab to new window, move active tab to another window, merge this window into',
+            menuWindowActions: 'Move a tab to a new or existing window, or merge windows',
             menuHelp: 'Help',
             menuHelpActions: 'About EVB Viewer',
             shortcutOpenFile: 'Open file',
@@ -571,7 +571,7 @@ export default {
             shortcutActualSize: 'Actual size',
             shortcutFitWidth: 'Fit width',
             shortcutFitHeight: 'Fit height',
-            shortcutSplitEditor: 'Split editor right',
+            shortcutSplitEditor: 'New Pane Right',
             shortcutFind: 'Find in document',
             shortcutCycleTabs: 'Cycle tabs',
             contextMenuNote: 'Most editing and layout controls are available both from menus and from tab/page context menus.',

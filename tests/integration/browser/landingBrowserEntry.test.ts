@@ -348,6 +348,23 @@ it('keeps a localized preview without fetching the movie for reduced-motion visi
     }
 });
 
+it('keeps the guide and its navigation inside a narrow viewport even with wide shortcut tables', async () => {
+    const context = await browser.newContext({ viewport: { width: 320, height: 800 }, isMobile: true, hasTouch: true });
+    try {
+        const page = await context.newPage();
+        for (const path of ['/docs', '/ru/docs']) {
+            await page.goto(origin + path);
+            await page.evaluate(() => document.fonts.ready);
+            for (const selector of ['.docs-bookmark-column', '.docs-main', '#ocr-export']) {
+                const right = await page.locator(selector).evaluate((element) => element.getBoundingClientRect().right);
+                expect(right, path + selector).toBeLessThanOrEqual(320);
+            }
+        }
+    } finally {
+        await context.close();
+    }
+});
+
 it('does not advertise Android on prerendered pages for a cohort without an APK', async () => {
     const context = await browser.newContext();
     try {

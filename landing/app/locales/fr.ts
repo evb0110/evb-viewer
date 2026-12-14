@@ -103,17 +103,17 @@ export default {
             published: 'Publié le {date}',
         },
         film: {
-            ariaLabel:
-                "Enregistrement d'EVB Viewer : un scan brut de 1880 est nettoyé, reconnu en allemand, puis on y recherche « Edessa ».",
+            ariaLabel: 'Après reconnaissance du texte allemand du livre de 1880, EVB Viewer trouve deux occurrences d’« Edessa ».',
             play: "Lire l'enregistrement",
             pause: "Mettre l'enregistrement en pause",
             position: "Position dans l'enregistrement",
-            caption: 'Un ouvrage de 1880 du domaine public, en 3D puis dans EVB Viewer.',
+            caption:
+                'Nous nettoyons les pages numérisées d’un livre de 1880, lançons la reconnaissance du texte allemand et recherchons « Edessa ».',
         },
         installers: {
-            heading: 'Téléchargements bureau',
+            heading: 'Téléchargements',
             description:
-                'Les builds bureau ajoutent le nettoyage des numérisations, l’intégration native au système d’exploitation et les flux plus lourds comme les grandes fusions. L’installateur recommandé dépend de votre appareil actuel, mais chaque build reste sélectionnable.',
+                'Choisissez la version adaptée à votre appareil. Vous pouvez aussi nettoyer les pages numérisées et reconnaître le texte dans le navigateur.',
             loading: 'Chargement des liens de la dernière version...',
             error: 'Impossible de charger les artefacts de version pour le moment.',
             retry: 'Réessayer',
@@ -177,8 +177,8 @@ export default {
                     text: 'Redressement, suppression des taches, binarisation, recadrage et séparation des doubles pages par un moteur natif, avec une comparaison avant/après pour chaque page.',
                 },
                 ocr: {
-                    title: 'OCR en 30 langues',
-                    text: "Tesseract avec les modèles tessdata_best ajoute une couche de texte recherchable. L'anglais et le russe sont inclus ; les autres langues se téléchargent une fois, quand vous les choisissez.",
+                    title: 'Reconnaissance de texte dans plus de 30 langues',
+                    text: 'La reconnaissance optique de caractères (OCR) permet de rechercher et de copier du texte dans les pages numérisées.',
                 },
                 search: {
                     title: 'Recherche et navigation',
@@ -194,7 +194,7 @@ export default {
                 },
                 export: {
                     title: 'Export',
-                    text: 'Enregistrez le résultat en PDF ou exportez les pages en PNG, JPG, TIFF ou DOCX.',
+                    text: 'Enregistrez le document au format PDF, les pages en PNG, JPG ou TIFF et le texte en DOCX.',
                 },
             },
         },
@@ -228,11 +228,11 @@ export default {
                 },
                 files: {
                     question: 'Mes documents sont-ils envoyés quelque part ?',
-                    answer: "Non. L'application de bureau nettoie, reconnaît, annote et exporte les documents sur votre ordinateur et fonctionne hors ligne. L'application web et l'extension Chrome traitent localement dans votre navigateur les fichiers que vous ouvrez.",
+                    answer: 'EVB Viewer traite les fichiers sur votre appareil. Si vous utilisez l’assistant IA, celui-ci peut transmettre des extraits du document au fournisseur que vous avez choisi.',
                 },
                 languages: {
                     question: "Quelles langues l'OCR reconnaît-il ?",
-                    answer: "Une trentaine, dont l'anglais, l'allemand, le français, le russe, le grec, l'hébreu, l'arabe et le syriaque. L'anglais et le russe sont fournis avec l'application ; les autres modèles se téléchargent une fois, au premier choix. L’application web lit les mêmes langues.",
+                    answer: 'Plus de 30, dont le français, l’anglais, l’allemand, le russe, le grec, l’hébreu, l’arabe et le syriaque. L’application de bureau inclut les modèles anglais et russe et télécharge les autres à la demande. Dans le navigateur, chaque modèle est téléchargé à la première utilisation.',
                 },
                 formats: {
                     question: 'Quels fichiers ouvre-t-il ?',
@@ -253,16 +253,16 @@ export default {
             },
         },
         entryPoints: {
-            heading: 'Choisir le bon point d’entrée',
+            heading: 'Quelle version choisir ?',
             description:
                 'Commencez dans l’application web pour les fichiers locaux rapides, ajoutez l’extension Chrome pour ouvrir les liens PDF et DjVu directement dans Chrome, ou installez l’application de bureau pour l’intégration native au système et les tâches plus lourdes.',
             web: {
                 title: 'Application web',
                 description:
                     'Idéale pour ouvrir immédiatement des PDF locaux, des fichiers DjVu et des images courantes, puis relire, annoter et exporter sans rien installer.',
-                point1: 'Flux de travail PDF, DjVu et images',
-                point2: 'Aucune friction d’installation ou de mise à jour',
-                point3: 'Parfait pour la relecture rapide, les annotations, les éditions de pages, l’OCR et l’export',
+                point1: 'Ouverture de PDF, de fichiers DjVu et d’images',
+                point2: 'Rien à installer ni à mettre à jour',
+                point3: 'Nettoyage des scans, reconnaissance de texte et modification des pages',
                 action: 'Ouvrir l’application web',
             },
             chromeExtension: {
@@ -277,7 +277,7 @@ export default {
             desktop: {
                 title: 'Application de bureau',
                 description:
-                    'Idéale pour le nettoyage des numérisations, l’intégration native au système, les gros travaux de fusion et les flux qui dépassent les limites mémoire du navigateur.',
+                    'Privilégiez l’application de bureau pour les fichiers volumineux, par exemple pour réunir de nombreux documents dans un seul PDF.',
                 point1: 'Nettoyage des numérisations avant l’OCR',
                 point2: 'Gros travaux de fusion et d’export',
                 point3: 'Dialogues de bureau natifs et intégration au système',
@@ -297,13 +297,13 @@ export default {
             title: 'Fonctionnalités EVB Viewer pour navigateur et bureau',
             ogTitle: 'Aperçu des fonctionnalités d’EVB Viewer',
             ogDescription:
-                'Découvrez ce que couvre EVB Viewer dans le navigateur aujourd’hui et ce que l’application de bureau ajoute pour le nettoyage des numérisations, l’intégration native au système et les travaux plus lourds.',
+                'Nettoyez vos scans, reconnaissez le texte et modifiez vos PDF. Comparez les fonctions du navigateur et de l’application de bureau.',
         },
         hero: {
             badge: 'Nettoyage natif des scans et OCR',
             title: 'Nettoyez les scans bruts, puis recherchez et annotez le PDF',
             subtitle:
-                "EVB Viewer fonctionne hors ligne sur macOS, Windows et Linux. Son moteur natif en Rust redresse les pages, supprime les petites taches, binarise, recadre et sépare les doubles pages. L'OCR Tesseract avec les modèles tessdata-best prend en charge 30 langues. Ce processus s'adresse aux archivistes, bibliothécaires, historiens, philologues et personnes qui entretiennent des bibliothèques personnelles de scans.",
+                'Redressez les pages, éliminez les taches et séparez les doubles pages. La reconnaissance de texte fonctionne dans plus de 30 langues, dans le navigateur comme dans l’application de bureau.',
         },
         capabilities: {
             heading: 'Capacités principales de l’espace de travail',
@@ -317,9 +317,9 @@ export default {
                     'Les flux du navigateur ouvrent des PDF locaux, des fichiers DjVu et des images courantes. L’application de bureau évite les limites mémoire du navigateur pour les travaux plus lourds.',
             },
             ocr: {
-                title: 'OCR avec sortie recherchable',
+                title: 'Rechercher dans un document numérisé',
                 description:
-                    'L’OCR s’exécute localement dans le navigateur et dans les builds bureau, et conserve le résultat recherchable dans le document édité. Les deux lisent la même trentaine de langues.',
+                    'Le texte est reconnu sur votre appareil. Enregistrez le PDF pour pouvoir y rechercher des mots à sa prochaine ouverture.',
             },
             annotations: {
                 title: 'Outils d’annotation avancés',
@@ -363,13 +363,13 @@ export default {
             },
         },
         platforms: {
-            heading: 'Matrice de disponibilité',
-            description: 'EVB Viewer couvre l’application web, une extension Chrome et trois systèmes d’exploitation de bureau.',
-            colOs: 'Surface',
-            colArch: 'Disponibilité',
-            colInstallers: 'Mode de distribution',
+            heading: 'Plateformes compatibles',
+            description: 'Vérifiez quelle version convient à votre appareil et comment l’installer.',
+            colOs: 'Plateforme',
+            colArch: 'Configuration requise',
+            colInstallers: 'Installation',
             web: 'Application web',
-            webArch: 'Navigateur de bureau moderne',
+            webArch: 'Navigateur récent sur ordinateur, téléphone ou tablette',
             webInstallers: 'Aucune installation',
             chrome: 'Chrome',
             chromeExtension: 'Extension Chrome',
@@ -394,7 +394,7 @@ export default {
             title: 'Documentation EVB Viewer pour les flux navigateur et bureau',
             ogTitle: 'Guide utilisateur EVB Viewer',
             ogDescription:
-                'Commencez avec l’application navigateur pour les fichiers locaux et l’OCR, puis installez l’application de bureau quand vous avez besoin du nettoyage des numérisations, de l’intégration native au système ou de gros travaux de fusion/export.',
+                'Découvrez comment ouvrir un fichier, nettoyer les pages numérisées et reconnaître le texte dans le navigateur ou l’application de bureau.',
         },
         hero: {
             title: 'Guides pour les applications navigateur et bureau',
@@ -427,7 +427,7 @@ export default {
             chromeExtension: 'Extension Chrome',
             repository: 'Dépôt',
             workspaceOverview: 'Aperçu de l’espace de travail',
-            unsignedInstallation: 'Installer des builds non signés',
+            unsignedInstallation: 'Installation',
             openAndCombine: 'Ouvrir et combiner des fichiers',
             tabsAndSplits: 'Onglets et éditeur fractionné',
             windowManagement: 'Gestion des fenêtres',
@@ -441,7 +441,7 @@ export default {
         },
         workspace: {
             heading: 'Aperçu de l’espace de travail',
-            intro: 'EVB Viewer est un espace de travail documentaire qui couvre le navigateur et le bureau. Le navigateur ouvre des PDF, des fichiers DjVu et des images locaux et fait l’OCR ; le bureau ajoute le nettoyage des numérisations, l’intégration native au système et plus de marge pour les gros travaux.',
+            intro: 'Dans le navigateur comme dans l’application de bureau, vous pouvez ouvrir des fichiers PDF et DjVu ou des images, nettoyer les pages numérisées et reconnaître le texte.',
             li1: 'En haut : barre d’onglets pour ouvrir, réordonner, fractionner et déplacer les onglets.',
             li2: 'Sous les onglets : barre d’outils pour enregistrer, exporter, OCR, zoomer, mode sélection/main et réglages.',
             li3: 'Au centre : visionneuse de documents avec mise en page page unique ou pages en vis-à-vis.',
@@ -450,7 +450,7 @@ export default {
         },
         unsigned: {
             heading: 'Installer les builds bureau',
-            intro: 'Utilisez les builds bureau pour le nettoyage des numérisations, l’intégration native au système et les flux plus lourds comme les grandes fusions. Téléchargez les installateurs depuis la section de téléchargement d’EVB Viewer ou les versions officielles.',
+            intro: 'Téléchargez la version adaptée à votre ordinateur depuis le site d’EVB Viewer ou la page officielle des versions sur GitHub.',
             li1: 'Installez toujours les fichiers publiés dans les versions de {repo}.',
             li2: 'Si votre système affiche un avertissement, utilisez les étapes de contournement propres à la plateforme ci-dessous.',
             macosHeading: 'macOS (DMG) :',
@@ -475,6 +475,15 @@ export default {
             linuxLi2: 'Option CLI : {command}.',
             linuxLi3: 'Après installation, lancez EVB Viewer depuis le lanceur d’applications de votre bureau.',
         },
+        commands: {
+            openFile: 'Fichier → Ouvrir un fichier...',
+            openRecent: 'Ouvrir un fichier récent',
+            convertToPdf: 'Convertir en PDF...',
+            exportDocx: 'Exporter DOCX...',
+            exportImages: 'Exporter des images',
+            exportMultiPageTiff: 'Exporter en TIFF multipage',
+            captureRegion: 'Capturer une zone',
+        },
         openCombine: {
             heading: 'Ouvrir et combiner des fichiers',
             intro: 'Utilisez {menuPath} pour ouvrir les fichiers pris en charge. Les flux navigateur couvrent les PDF, fichiers DjVu et images courantes ; le bureau est plus adapté au nettoyage des numérisations et aux grandes fusions.',
@@ -484,16 +493,15 @@ export default {
             li4: 'Si un document est déjà ouvert, la sortie combinée s’ouvre dans un nouvel onglet afin que le travail en cours reste intact.',
             li5: '{openRecent} conserve l’historique et inclut une commande pour effacer les fichiers récents.',
             convertIntro:
-                '{menuPath} a deux comportements : en mode DjVu il ouvre les options de conversion DjVu ; sinon il ouvre la sélection de fichiers et crée un PDF depuis les sources sélectionnées.',
+                'Ouvrez un fichier DjVu. Cliquez sur {menuPath} au-dessus de la première page et choisissez les options de conversion.',
         },
         tabsSplits: {
             heading: 'Onglets et éditeur fractionné',
             intro: 'Les onglets prennent en charge le réordonnancement par glisser-déposer, la fermeture au clic milieu, les indicateurs non enregistrés et les actions contextuelles.',
-            li1: 'Faites un clic droit sur un onglet pour ouvrir les commandes contextuelles de fractionnement, focus, déplacement/copie d’onglet et transfert de fenêtre.',
-            li2: '{menuPath} fractionne vers la droite, la gauche, le haut ou le bas.',
+            li1: 'Faites un clic droit sur l’onglet du PDF → Diviser à droite. Les deux volets affichent le même fichier.',
+            li2: 'Faites défiler le volet de droite. Le volet de gauche ne bouge pas.',
             li3: 'Les volets fractionnés incluent un séparateur déplaçable pour rééquilibrer l’espace de mise en page.',
-            li4: '{command} change le volet actif sans déplacer les fichiers.',
-            li5: '{moveTab} déplace l’onglet ; {copyTab} duplique l’état de la vue.',
+            li4: 'Fermez l’onglet de droite avec ×. L’onglet d’origine reste ouvert.',
         },
         windowMgmt: {
             heading: 'Gestion des fenêtres',
@@ -540,7 +548,7 @@ export default {
         },
         ocrExport: {
             heading: 'OCR et exports',
-            intro: 'Les exports sont disponibles dans tout le produit. L’OCR s’exécute localement dans le navigateur et dans les builds bureau dans les mêmes langues ; le nettoyage des numérisations est disponible dans l’extension Chrome et dans les builds bureau.',
+            intro: 'Nettoyez d’abord les pages numérisées, puis lancez la reconnaissance de texte. Les deux fonctions sont disponibles dans le navigateur, l’extension Chrome et l’application de bureau.',
             li1: 'La fenêtre OCR prend en charge les modes toutes les pages, page courante ou plage personnalisée.',
             li2: 'La sélection de langue est regroupée par familles d’écriture pour une configuration plus rapide.',
             li3: 'Vous pouvez annuler un OCR en cours et suivre la progression page par page.',
@@ -557,17 +565,15 @@ export default {
             shortcutCol: 'Raccourci',
             menuFile: 'Fichier',
             menuFileActions:
-                'Ouvrir un fichier, Ouvrir récent, Enregistrer, Enregistrer sous, Exporter DOCX/Images/TIFF, Convertir en PDF, Nouvel onglet, Fermer l’onglet',
-            menuActions: 'Actions',
+                'Ouvrir un fichier, Ouvrir récent, Enregistrer, Enregistrer sous, Exporter DOCX/Images/TIFF, Nouvel onglet, Fermer l’onglet',
+            menuActions: 'Édition',
             menuActionsActions: 'Annuler, Rétablir, Copier',
             menuPages: 'Pages',
             menuPagesActions: 'Supprimer les pages sélectionnées, extraire les pages sélectionnées, pivoter, insérer des pages',
             menuView: 'Affichage',
-            menuViewActions:
-                'Contrôles de zoom, modes d’ajustement, modes de mise en page, fractionner/focaliser/déplacer/copier les volets de l’éditeur',
+            menuViewActions: 'Régler le zoom, modifier la disposition des pages ou ouvrir un panneau à droite ou en dessous',
             menuWindow: 'Fenêtre',
-            menuWindowActions:
-                'Déplacer l’onglet actif vers une nouvelle fenêtre, déplacer l’onglet actif vers une autre fenêtre, fusionner cette fenêtre dans',
+            menuWindowActions: 'Déplacer un onglet vers une nouvelle fenêtre ou une fenêtre existante, ou fusionner des fenêtres',
             menuHelp: 'Aide',
             menuHelpActions: 'À propos d’EVB Viewer',
             shortcutOpenFile: 'Ouvrir un fichier',
@@ -583,7 +589,7 @@ export default {
             shortcutActualSize: 'Taille réelle',
             shortcutFitWidth: 'Ajuster à la largeur',
             shortcutFitHeight: 'Ajuster à la hauteur',
-            shortcutSplitEditor: 'Fractionner l’éditeur à droite',
+            shortcutSplitEditor: 'Nouveau panneau à droite',
             shortcutFind: 'Rechercher dans le document',
             shortcutCycleTabs: 'Parcourir les onglets',
             contextMenuNote:
