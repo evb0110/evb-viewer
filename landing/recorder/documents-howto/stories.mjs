@@ -5,7 +5,7 @@ const root = '.devkit/films/' + slug + '/';
 const targets = JSON.parse(await readFile(root + 'targets.json', 'utf8'));
 const side = [0, 0, 263, 104];
 const tabs = [0, 86, 274, 100];
-const firstThumb = [0, 136, 272, 134];
+const firstThumb = [0, 140, 274, 154];
 const selectedBar = [0, 603, 275, 71];
 
 function still(name, seconds, detail) {
@@ -39,8 +39,8 @@ function grab(name, detail, seconds = 1.9) {
 function save(detail) {
     return step(
         'save-copy',
-        action('save', 2.4, [76, 0, 250, 98]),
-        action('save-as', 2.8, [177, 56, 246, 87], { pointer: [312, 123] }),
+        action('save', 2.4, [0, 0, 274, 56], { pointer: center('save') }),
+        action('save-as', 2.8, [152, 48, 246, 103], { pointer: [295, 123] }),
         still('saved', 1.2),
         still('reopened', 2.6, detail),
     );
@@ -48,9 +48,9 @@ function save(detail) {
 function annotations() {
     return step('annotations', still('open', 1.4), action('sidebar', 2.6, side), action('annotations', 2.6, tabs));
 }
-const word = [367, 118, 262, 120];
+const word = [367, 118, 262, 106];
 const label = [536, 165, 260, 127];
-const second = [0, 300, 270, 131];
+const second = [0, 300, 274, 154];
 const tools = [0, 132, 274, 123];
 const build = {
     'organize-pages': () => [
@@ -59,7 +59,7 @@ const build = {
             'move',
             grab('from', second, 2.6),
             ...motion('reorder'),
-            still('reorder8', 1.25, [0, 502, 270, 130]),
+            still('reorder8', 1.25, [0, 460, 274, 174]),
             still('ordered', 2.5, second),
         ),
         step(
@@ -76,13 +76,13 @@ const build = {
             'choose-files',
             still('open', 1.4),
             action('start', 2.8, [20, 134, 281, 133]),
-            action('choose', 3.3, [516, 326, 285, 133], { pointer: [724, 403] }),
+            action('choose', 3.3, [502, 300, 315, 133], { pointer: [724, 403] }),
         ),
         step(
             'order',
-            still('move', 2.1, [322, 264, 286, 133]),
+            still('move', 2.1, [322, 271, 286, 133]),
             action('move', 2.9, [738, 256, 284, 135]),
-            still('order', 2.5, [322, 264, 286, 133]),
+            still('order', 2.5, [322, 271, 286, 133]),
         ),
         step('combine', action('merge', 3.4, [815, 620, 240, 89], { pointer: [997, 670] }), still('merged', 2.4, [0, 0, 273, 100])),
         save(firstThumb),
@@ -98,22 +98,22 @@ const build = {
         save(second),
     ],
     'number-pages': () => [
-        step('numbering', ...sidebar(), action('numbers', 2.7, [0, 664, 273, 82])),
+        step('numbering', ...sidebar(), action('numbers', 2.7, [0, 672, 273, 63])),
         step(
             'prefix',
-            still('form', 1.9, [0, 335, 271, 119]),
+            still('form', 1.9, [0, 344, 271, 122]),
             action('prefix', 2.4, [0, 551, 271, 130]),
             still('filled', 2.2, [0, 551, 271, 130]),
         ),
-        step('apply', action('apply', 2.85, [0, 615, 271, 124]), still('applied', 3.7, [0, 201, 272, 103])),
-        save([0, 197, 272, 117]),
+        step('apply', action('apply', 2.85, [0, 611, 273, 131]), still('applied', 3.7, firstThumb)),
+        save(firstThumb),
     ],
     'annotate-pdf': () => [
         annotations(),
         step(
             'highlight',
             action('highlight', 2.6, tools),
-            grab('word', word),
+            { ...still('word', 1.9, word), pointer: center('word') },
             ...motion('highlight-word', word),
             still('marked', 1.9, word),
         ),
@@ -138,7 +138,7 @@ const build = {
         step(
             'arrow',
             action('arrow', 2.7, [0, 172, 274, 96]),
-            grab('tail', label),
+            { ...still('tail', 1.9, label), pointer: center('tail') },
             ...motion('arrow-line', label),
             still('marked', 2.3, label),
         ),
@@ -149,18 +149,18 @@ const build = {
         step('choose-image', action('insert', 3.1, [554, 321, 272, 112], { pointer: [772, 384] }), still('position', 1.85)),
         step(
             'position',
-            grab('position', [467, 264, 287, 123]),
-            ...motion('resize', [467, 264, 287, 123]),
-            grab('smaller', [430, 162, 269, 135]),
+            grab('position', [461, 184, 269, 188]),
+            ...motion('resize', [461, 184, 269, 188]),
+            grab('smaller', [454, 184, 262, 139]),
             ...motion('move'),
-            action('place-image', 2.65, [465, 293, 276, 114], { pointer: [705, 383] }),
+            action('place-image', 2.65, [518, 242, 276, 145]),
             still('applied-image', 1.8, [467, 223, 276, 135]),
         ),
         save([467, 223, 276, 135]),
     ],
     'print-pages': () => [
         step('print', still('thumbs', 1.8), action('print', 3.9, [76, 0, 267, 94])),
-        step('range', action('range', 2.8, [268, 224, 268, 101]), still('typed', 2.6, [268, 224, 268, 101])),
+        step('range', action('range', 2.8, [268, 224, 268, 108]), still('typed', 2.6, [268, 224, 268, 108])),
         step('facing', action('facing', 2.8, [269, 345, 347, 130], { pointer: [462, 414] }), still('spread', 3.4, [269, 386, 347, 126])),
         step('preview', action('proceed', 3.7, [535, 570, 270, 115], { pointer: [773, 652] }), still('paper', 4.1)),
     ],
@@ -170,8 +170,8 @@ const build = {
         step('export-pages', still('selected', 1.7, selectedBar), action('export', 3.9, selectedBar)),
         step(
             'export-images',
-            still('dialog', 2.8, [285, 300, 285, 124]),
-            action('export-modal', 3, [480, 485, 289, 82], { pointer: [742, 550] }),
+            still('dialog', 2.8, [285, 297, 285, 112]),
+            action('export-modal', 3, [480, 485, 289, 91], { pointer: [742, 550] }),
         ),
         step('download', still('format', 3.1, [649, 650, 287, 109]), still('picture', 3.2)),
     ],

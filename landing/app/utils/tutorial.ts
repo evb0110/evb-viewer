@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 import { LOCALE_CODES, type TLocale } from '~/i18n/locales';
+import { detailScale } from '~~/shared/tutorialGesture';
 import { tutorialLayouts, type TTutorialLayout, type TTutorialSlug } from '~~/shared/tutorials';
 
 const name = v.pipe(v.string(), v.nonEmpty());
@@ -14,7 +15,18 @@ const translation = v.object({
     steps: textSteps,
     phoneSteps: v.optional(textSteps),
 });
-const detail = v.object({ start: offset, end: positive, x: offset, y: offset, w: positive, h: positive });
+const point = v.strictTuple([offset, offset]);
+const gesture = v.object({ from: point, to: point, drag: v.boolean(), click: v.boolean() });
+const detail = v.object({
+    start: offset,
+    end: positive,
+    top: offset,
+    x: offset,
+    y: offset,
+    w: positive,
+    h: positive,
+    gesture: v.optional(gesture),
+});
 const movie = v.object({
     width: positive,
     height: positive,
@@ -45,7 +57,8 @@ export function formatLessonTime(t: number) {
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-function checkFilm(film: TMovie, context: string) {
+function checkFilm(film: TMovie, context: string, view: TTutorialLayout) {
+    const factor = detailScale / (view === 'phone' ? 2 : 1);
     const { width, height, steps, duration } = film;
     if (
         steps[0]?.start !== 0 ||
@@ -57,8 +70,13 @@ function checkFilm(film: TMovie, context: string) {
     for (const cues of [film.details, film.ruDetails ?? []]) {
         if (
             cues.some(
-                ({ start, end, x, y, w, h }, i) =>
-                    start >= end || end > duration + 0.001 || start < (cues[i - 1]?.end ?? 0) || x + w > width || y + h > height,
+                ({ start, end, top, x, y, w, h }, i) =>
+                    start >= end ||
+                    end > duration + 0.001 ||
+                    start < (cues[i - 1]?.end ?? 0) ||
+                    top !== (cues[i - 1]?.top ?? 0) + (cues[i - 1]?.h ?? 0) ||
+                    x + w > width * factor ||
+                    y + h > height * factor,
             )
         ) {
             throw new Error(`${context}: invalid detail region or timing`);
@@ -89,7 +107,7 @@ export function readTutorial(slug: TTutorialSlug, rawCopy: unknown, rawMedia: un
             continue;
         }
         if (film) {
-            checkFilm(film, context);
+            checkFilm(film, context, view);
         }
         const key = view === 'phone' ? 'phoneSteps' : 'steps';
         const source = english[key];
@@ -122,7 +140,7 @@ export function readTutorial(slug: TTutorialSlug, rawCopy: unknown, rawMedia: un
                 film: film
                     ? {
                           ...film,
-                          src: `/films/${slug}/v2-${view}${russian ? '-ru' : ''}`,
+                          src: `/films/${slug}/v3-${view}${russian ? '-ru' : ''}`,
                           english: showOriginal,
                           details: russian && film.ruDetails ? film.ruDetails : film.details,
                       }

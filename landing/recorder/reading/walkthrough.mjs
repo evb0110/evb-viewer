@@ -21,7 +21,7 @@ export async function record(slug, view, lang, task) {
         const page = await browser.newPage({
             locale: lang,
             viewport,
-            deviceScaleFactor: 1.5,
+            deviceScaleFactor: 4,
             isMobile: phone,
             hasTouch: phone,
             colorScheme: 'light',

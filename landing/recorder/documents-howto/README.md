@@ -37,7 +37,7 @@ uv run --script "$STUDIO/scripts/render.py" landing/recorder/extract-pages/sheet
 
 ## Verify
 
-The script records the entire 1056 × 762 CSS pixel viewport at 1.5× density.
+The script records the entire 1056 × 762 CSS pixel viewport at 4× density (4224 × 3048 pixels).
 It captures intermediate states during real drags and allows toolbar tooltips
 to appear. Coordinates in the story are CSS pixels; focus is an action target,
 and detail is a simultaneous magnification, never a replacement for the workspace.

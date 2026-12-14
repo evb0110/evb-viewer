@@ -1,6 +1,7 @@
 // Offline guide compositor: preserve the real workspace. Only paint its focus
 // keyline and the input gesture. No UI text, decoration or moving camera.
 #include <png.h>
+#include <webp/encode.h>
 extern "C" {
 #include <libswscale/swscale.h>
 }
@@ -18,9 +19,7 @@ extern "C" {
 using Pixels = std::vector<unsigned char>;
 using Color = std::array<int, 3>;
 constexpr Color ink{20, 36, 55}, rust{163, 61, 0}, white{255, 255, 255};
-constexpr double fps = 24;
 double ramp(double t) { return std::clamp(t, 0., 1.); }
-double smooth(double t) { t = ramp(t); return t * t * (3 - 2 * t); }
 
 struct Point { double x, y; };
 struct Box { double x, y, w, h; };
@@ -31,7 +30,7 @@ struct Canvas {
     Pixels pixels;
     Canvas(int w, int h, double factor) : width(w), height(h), scale(factor), pixels(w * h * 3 + 64) {}
 
-    // Scale once per distinct PNG, never once per repeated video frame.
+    // Do not manufacture resolution from smaller, already rasterized captures.
     void open(const std::string& path) {
         png_image image{};
         image.version = PNG_IMAGE_VERSION;
@@ -43,16 +42,17 @@ struct Canvas {
         const png_color bg{255, 255, 255};
         if (!png_image_finish_read(&image, &bg, source.data(), 0, nullptr))
             throw std::runtime_error("Cannot decode " + path);
-        if (std::abs(1.0 * w * height / width - h) > 3)
-            throw std::runtime_error("Viewport and frame aspect ratios disagree: " + path);
-        if (w == width && h == height) {
-            pixels.swap(source);
-            return;
-        }
+        if (w != width || h != height)
+            throw std::runtime_error("Source must match the native high-DPI viewport: " + path);
+        pixels.swap(source);
+    }
+
+    void downsample(const Canvas& full) {
+        const int w = full.width, h = full.height;
         auto* ctx = sws_getContext(w, h, AV_PIX_FMT_RGB24, width, height, AV_PIX_FMT_RGB24,
                                    SWS_LANCZOS | SWS_ACCURATE_RND, nullptr, nullptr, nullptr);
         if (!ctx) throw std::runtime_error("Could not prepare image scaler");
-        const unsigned char* input[] = {source.data(), nullptr, nullptr, nullptr};
+        const unsigned char* input[] = {full.pixels.data(), nullptr, nullptr, nullptr};
         unsigned char* output[] = {pixels.data(), nullptr, nullptr, nullptr};
         const int from[] = {3 * w, 0, 0, 0}, to[] = {3 * width, 0, 0, 0};
         const int lines = sws_scale(ctx, input, from, 0, h, output, to);
@@ -126,41 +126,82 @@ struct Canvas {
     }
 };
 
+// Each row comes from the same PNG as the corresponding workspace shot, before
+// video downsampling and chroma subsampling. Only the gesture moves during a shot.
+struct DetailStrip {
+    int width, height, row = 0;
+    Pixels pixels;
+    DetailStrip(int w, int h) : width(w), height(h), pixels(size_t(w) * h * 3, 255) {}
+
+    void append(const Canvas& raw, Box focus, int x, int y, int w, int h) {
+        if (x < 0 || y < 0 || x + w > raw.width || y + h > raw.height || w > width || row + h > height)
+            throw std::runtime_error("Invalid high-density detail crop");
+        Canvas detail(w, h, raw.scale);
+        for (int i = 0; i < h; ++i) {
+            auto* src = raw.pixels.data() + ((y + i) * raw.width + x) * 3;
+            std::copy_n(src, w * 3, detail.pixels.data() + i * w * 3);
+        }
+        if (focus.w > 0)
+            detail.outline({focus.x - x / raw.scale, focus.y - y / raw.scale, focus.w, focus.h});
+        for (int i = 0; i < h; ++i)
+            std::copy_n(detail.pixels.data() + i * w * 3, w * 3, pixels.data() + (row + i) * width * 3);
+        row += h;
+    }
+
+    void save(const char* path) const {
+        if (row != height) throw std::runtime_error("Incomplete detail strip");
+        unsigned char* data = nullptr;
+        const size_t size = WebPEncodeLosslessRGB(pixels.data(), width, height, width * 3, &data);
+        if (!size) throw std::runtime_error("WebP encoding failed");
+        std::ofstream out(path, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(data), size);
+        WebPFree(data);
+        if (!out) throw std::runtime_error("Could not write detail strip");
+    }
+};
+
 int main(int argc, char** argv) try {
-    if (argc != 6) throw std::runtime_error("Expected width height scale phone timeline");
+    if (argc != 7) throw std::runtime_error("Expected width height scale phone timeline strip");
     Canvas base(std::stoi(argv[1]), std::stoi(argv[2]), std::stod(argv[3]));
     Canvas screen = base;
-    bool touch = std::stoi(argv[4]) != 0;
+    const bool touch = std::stoi(argv[4]) != 0;
     std::ifstream timeline(argv[5]);
-    if (!timeline) throw std::runtime_error("Missing input timeline");
-    std::string current, line, path;
-    while (std::getline(timeline, line)) {
-        int count, visible, click, drag;
-        Box focus;
-        Point start, end;
-        std::istringstream fields(line);
-        if (!(fields >> count >> visible >> click >> drag >> focus.x >> focus.y >> focus.w >> focus.h
-                     >> start.x >> start.y >> end.x >> end.y) || fields.get() != '\t' || !std::getline(fields, path))
+    int nativeWidth, nativeHeight, density, stripWidth, stripHeight;
+    if (!(timeline >> nativeWidth >> nativeHeight >> density >> stripWidth >> stripHeight))
+        throw std::runtime_error("Missing input timeline");
+    Canvas raw(nativeWidth, nativeHeight, density);
+    DetailStrip strip(stripWidth, stripHeight);
+    std::string current, path;
+    int count, visible, x, y, w, h;
+    Box focus;
+    while (timeline >> count >> visible >> focus.x >> focus.y >> focus.w >> focus.h >> x >> y >> w >> h) {
+        if (timeline.get() != '\t' || !std::getline(timeline, path))
             throw std::runtime_error("Invalid frame description");
-        if (current != path) { base.open(path); current = path; }
+        if (current != path) {
+            raw.open(path);
+            base.downsample(raw);
+            current = path;
+        }
+        if (w > 0) strip.append(raw, focus, x, y, w, h);
+        Point last{}, tip{};
+        double radius = 0, opacity = 0, previous = 0;
         for (int i = 0; i < count; ++i) {
-            double travel = drag ? double(i + 1) / count : smooth((i + .5) / std::min(count * .55, fps * .6));
-            double pulse = ramp(1 - (count - 1 - i) / (fps * .30));
-            if (i == 0 || (visible && (drag || travel < 1 || i <= fps * .6 + 1 || (click && pulse > 0)))) {
+            if (visible && !(timeline >> tip.x >> tip.y >> radius >> opacity))
+                throw std::runtime_error("Missing input gesture");
+            if (i == 0 || tip.x != last.x || tip.y != last.y || radius != previous) {
                 screen.pixels = base.pixels;
                 if (focus.w > 0) screen.outline(focus);
-                if (visible) {
-                    Point tip{start.x + (end.x - start.x) * travel, start.y + (end.y - start.y) * travel};
-                    if (touch && drag) screen.contact(tip, 9, .88);
-                    if (click && pulse > 0) screen.contact(tip, 5 + pulse * 12, 1 - .75 * pulse);
-                    if (!touch) screen.pointer(tip);
-                }
+                if (radius > 0) screen.contact(tip, radius, opacity);
+                if (visible && !touch) screen.pointer(tip);
+                last = tip;
+                previous = radius;
             }
             size_t size = size_t(screen.width) * screen.height * 3;
             if (std::fwrite(screen.pixels.data(), 1, size, stdout) != size)
                 throw std::runtime_error("Encoder closed its input");
         }
     }
+    strip.save(argv[6]);
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "Guide compositor: " << e.what() << '\n';

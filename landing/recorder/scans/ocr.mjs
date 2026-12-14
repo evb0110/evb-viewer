@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { writeFile } from 'node:fs/promises';
-import { button, fixture, hash, label, openScan, session } from './session.mjs';
+import { button, filmScale, fixture, hash, label, openScan, session } from './session.mjs';
 
 const folder = (slug) => '.devkit/scans-v2/' + slug + '/computer-en';
 const dir = folder('searchable-pdf');
@@ -179,7 +179,7 @@ async function preview(browser) {
     const file = dest + '/corrected.html';
     const profile = pathToFileURL(resolve(dest, 'lo-profile'));
     execFileSync('soffice', ['-env:UserInstallation=' + profile, '--headless', '--convert-to', 'html', '--outdir', dest, doc]);
-    const p = await browser.newPage({ viewport: { width: 1056, height: 762 }, deviceScaleFactor: 2 });
+    const p = await browser.newPage({ viewport: { width: 1056, height: 762 }, deviceScaleFactor: filmScale });
     try {
         await p.goto(pathToFileURL(resolve(file)).href);
         await p.evaluate(() => document.fonts.ready);

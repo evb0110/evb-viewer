@@ -50,6 +50,8 @@ try {
     if (viewport !== '900:668:2') {
         throw new Error('Expected the calibrated 900 × 668 window at 2×');
     }
+    const paintScale = (deviceScaleFactor: number) => page.setViewport({ width: 900, height: 668, deviceScaleFactor });
+    await paintScale(4);
     const shot = async (name: string, wait = 430) => {
         await delay(wait);
         await page.screenshot({
@@ -60,45 +62,57 @@ try {
     };
     console.log('viewport', await page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio]));
     await shot('start');
-    const more = await page.waitForSelector('button[aria-label="More tools"]', { visible: true, timeout: 6000 });
-    if (!more) {
-        throw new Error('Missing more control');
-    }
-    await more.hover();
-    await shot('more');
-    await more.click();
-    const capture = await page.waitForSelector('::-p-text(Screenshot)', { visible: true, timeout: 6000 });
-    if (!capture) {
-        throw new Error('Missing capture control');
-    }
-    console.log('tool', await capture.boundingBox());
-    await capture.hover();
-    await shot('tool');
-    await capture.click();
-    await page.waitForSelector('.snip-overlay.is-active', { visible: true });
-    const area = await page.$eval('.page_container[data-page="1"]', (n) => n.getBoundingClientRect().toJSON());
-    console.log('bounds', area);
-    const x = area.x + area.width * 0.45;
-    const y = area.y + area.height * 0.15;
-    await page.mouse.move(x, y);
-    await shot('aim');
-    await page.mouse.down();
-    for (let i = 1; i <= 12; i++) {
-        await page.mouse.move(x + (area.width * 0.39 * i) / 12, y + (area.height * 0.74 * i) / 12, { steps: 2 });
-        await shot('drag' + i, 45);
-    }
-    await page.mouse.up();
-    const confirm = await page.waitForSelector('::-p-aria([name="Capture and copy"][role="button"])', { visible: true, timeout: 6000 });
-    if (!confirm) {
-        throw new Error('Missing confirm control');
-    }
-    console.log('confirm', await confirm.boundingBox());
-    await confirm.hover();
+    const select = async (record?: typeof shot) => {
+        const more = await page.waitForSelector('button[aria-label="More tools"]', { visible: true, timeout: 6000 });
+        if (!more) {
+            throw new Error('Missing more control');
+        }
+        await more.hover();
+        await record?.('more');
+        await more.click();
+        const capture = await page.waitForSelector('::-p-text(Screenshot)', { visible: true, timeout: 6000 });
+        if (!capture) {
+            throw new Error('Missing capture control');
+        }
+        console.log('tool', await capture.boundingBox());
+        await capture.hover();
+        await record?.('tool');
+        await capture.click();
+        await page.waitForSelector('.snip-overlay.is-active', { visible: true });
+        const area = await page.$eval('.page_container[data-page="1"]', (n) => n.getBoundingClientRect().toJSON());
+        console.log('bounds', area);
+        const x = area.x + area.width * 0.45;
+        const y = area.y + area.height * 0.15;
+        await page.mouse.move(x, y);
+        await record?.('aim');
+        await page.mouse.down();
+        for (let i = 1; i <= 12; i++) {
+            await page.mouse.move(x + (area.width * 0.39 * i) / 12, y + (area.height * 0.74 * i) / 12, { steps: 2 });
+            await record?.('drag' + i, 45);
+        }
+        await page.mouse.up();
+        const confirm = await page.waitForSelector('::-p-aria([name="Capture and copy"][role="button"])', { visible: true, timeout: 6000 });
+        if (!confirm) {
+            throw new Error('Missing confirm control');
+        }
+        console.log('confirm', await confirm.boundingBox());
+        await confirm.hover();
+        return confirm;
+    };
+    // A density change invalidates a pending region selection. Record the
+    // gesture at 4×, then repeat it at native scale to verify its real result.
+    await select(shot);
     await shot('accept');
+    await page.keyboard.press('Escape');
+    await paintScale(2);
+    await page.waitForSelector('.snip-overlay.is-active', { hidden: true });
+    await waitForViewerInteractive(page, 25000);
+    const confirm = await select();
     await confirm.click();
     await page.waitForFunction((state) => state.bytes.length > 0, { timeout: 12000 }, captured);
 
     await page.waitForSelector('::-p-text(Copied)', { visible: true, timeout: 1400 });
+    await paintScale(4);
     await shot('copied', 120);
     const png = Buffer.from(await captured.evaluate((state) => state.bytes));
     await writeFile('.devkit/conversions/native-result.png', png);

@@ -45,13 +45,13 @@ async function subset(name, idx, turn = false) {
     return dest;
 }
 const browser = await chromium.launch();
-const page = await browser.newPage({
+const captureOptions = {
     viewport,
-    deviceScaleFactor: 1.5,
+    deviceScaleFactor: 4,
     colorScheme: 'light',
     locale: 'en',
-});
-page.setDefaultTimeout(5500);
+};
+const page = await browser.newPage(captureOptions);
 const btn = (name) => page.getByRole('button', { name, exact: true }).first();
 const log = async () =>
     console.log(
@@ -128,7 +128,7 @@ async function save() {
 }
 async function reopen() {
     const pageScope = ['combine-pdfs', 'organize-pages', 'number-pages', 'insert-pages'].includes(task);
-    const reopened = await browser.newPage({ viewport, deviceScaleFactor: 1.5, colorScheme: 'light', locale: 'en' });
+    const reopened = await browser.newPage(captureOptions);
     await reopened.addInitScript(() => Reflect.set(window, 'showOpenFilePicker', undefined));
     await reopened.goto(process.env.VIEWER_ORIGIN || 'https://web.evb-viewer.com/', { waitUntil: 'domcontentloaded' });
     await reopened.waitForFunction(() => Reflect.get(window, '__appReady') === true);

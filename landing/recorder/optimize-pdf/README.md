@@ -13,7 +13,7 @@ unavailable, Save Copy triggers a download. The script compares byte counts,
 checks page counts with pdfinfo and reopens the download. Smaller size is
 a check for this fixture, not a promise for arbitrary input.
 
-The full 1152 × 860 desktop window stays visible. Check the live detail
+The full 1152 × 860 CSS pixel desktop window stays visible at 4× capture density. Check the live detail
 against the actual size labels, the same line of fine print in both 100%
 previews and the saved-copy confirmation. Match localized written steps to
 the generated manifest, not separate timed text tracks.

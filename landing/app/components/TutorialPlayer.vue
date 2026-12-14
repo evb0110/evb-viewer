@@ -29,7 +29,7 @@
         @loadedmetadata="onMetadata"
         @timeupdate="sync"
         @seeked="sync"
-        @play="playing = true"
+        @play="onPlay"
         @pause="playing = false"
         @ended="playing = false"
         @error="emit('error')"
@@ -77,10 +77,21 @@
         :aria-hidden="!showDetail"
       >
         <figcaption>{{ t('tutorials.enlarged') }}</figcaption>
-        <canvas
-          ref="detail"
-          aria-hidden="true"
+        <img
+          v-if="requested"
+          ref="strip"
+          :src="film.src + '.details.webp'"
+          alt=""
+          hidden
+          @load="sync"
         />
+        <div class="detail-frame">
+          <canvas
+            ref="detail"
+            aria-hidden="true"
+            :style="{ maxWidth: nativeWidth / pixelRatio + 'px' }"
+          />
+        </div>
       </figure>
     </div>
     <div
@@ -173,7 +184,9 @@
   </dialog>
 </template>
 <script setup lang="ts">
-import { useMounted, useElementSize } from '@vueuse/core';
+import { useMounted, useElementSize, useDevicePixelRatio } from '@vueuse/core';
+import { drawDetail } from '~/utils/tutorialDetail';
+import { tutorialFps } from '~~/shared/tutorialGesture';
 import { formatLessonTime, type ITutorialStep, type TTutorialFilm } from '~/utils/tutorial';
 
 const props = defineProps<{
@@ -188,6 +201,10 @@ const { t } = useTypedI18n();
 const mounted = useMounted();
 const video = useTemplateRef('video');
 const detail = useTemplateRef('detail');
+const strip = useTemplateRef('strip');
+const requested = ref(false);
+const nativeWidth = ref(0);
+const { pixelRatio } = useDevicePixelRatio();
 // Reuse the magnifier space between highlights, but never crop a long translation
 // or push the controls around when a new chapter begins.
 const { height: hintHeight } = useElementSize(useTemplateRef('hint'));
@@ -239,14 +256,15 @@ function seek(t: number, bringIntoView = false) {
   if (!el) {
     return;
   }
+  requested.value = true;
   el.pause();
   stopAt = undefined;
   showDetail.value = false;
   update(t);
   if (el.readyState === 0) {
-    const requested = pending !== undefined;
+    const loading = pending !== undefined;
     pending = t;
-    if (!requested) {
+    if (!loading) {
       el.preload = 'auto';
       el.load();
     }
@@ -276,6 +294,11 @@ function onMetadata() {
   }
 }
 
+function onPlay() {
+  requested.value = true;
+  playing.value = true;
+}
+
 function play() {
   void video.value?.play().catch((error: unknown) => {
     if (error instanceof DOMException && error.name === 'NotSupportedError') {
@@ -300,29 +323,22 @@ function replay() {
   play();
 }
 
-// Draw the exact frame on screen into the magnifier. The highlight already belongs
-// to the master film; there is no second video clock or detached still to drift.
+// Choose the exact source shot for this video frame. On a slow connection the
+// written hint stays in place; never enlarge a compressed video thumbnail.
 function paint(t: number) {
   const el = video.value;
   const canvas = detail.value;
-  const crop = props.film.details.find((c) => c.start <= t && t < c.end);
-  showDetail.value = false;
-  if (!crop || !el || el.readyState < 2 || !canvas || el.seeking) {
+  const sheet = strip.value;
+  const frameNumber = Math.floor(t * tutorialFps + 0.0001);
+  const crop = props.film.details.find(
+    (c) => Math.round(c.start * tutorialFps) <= frameNumber && frameNumber < Math.round(c.end * tutorialFps),
+  );
+  if (!crop || !el || el.readyState < 2 || !canvas || el.seeking || !sheet?.complete || !sheet.naturalWidth) {
+    showDetail.value = false;
     return;
   }
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    return;
-  }
-  const { x, y, w, h } = crop;
-  if (canvas.width !== w) {
-    canvas.width = w;
-  }
-  if (canvas.height !== h) {
-    canvas.height = h;
-  }
-  ctx.drawImage(el, x, y, w, h, 0, 0, w, h);
-  showDetail.value = true;
+  nativeWidth.value = crop.w;
+  showDetail.value = drawDetail(canvas, sheet, props.film, crop, frameNumber, props.phone);
 }
 
 function sync() {
@@ -489,12 +505,17 @@ figure {
   margin: 0;
 }
 
-canvas {
-  display: block;
-  width: 100%;
+.detail-frame {
+  position: relative;
   aspect-ratio: var(--detail-ratio);
-  height: auto;
   max-height: 12rem;
+}
+
+canvas {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
   object-position: left center;
 }
@@ -675,10 +696,15 @@ select {
     border-top: 1px solid var(--landing-border);
   }
 
-  canvas {
+  .detail-frame {
     max-height: clamp(7rem, 21svh, 11rem);
-    object-position: center;
     background: white;
+  }
+
+  canvas {
+    inset-inline: 0;
+    margin-inline: auto;
+    object-position: center;
   }
 }
 
@@ -747,7 +773,7 @@ select {
     padding: 0.15rem 0.4rem;
   }
 
-  canvas {
+  .detail-frame {
     max-height: clamp(5.75rem, 30svh, 8rem);
   }
 

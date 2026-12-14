@@ -16,9 +16,10 @@ not native Android recordings. No browser profile or personal documents are
 needed. The default origin is the public web viewer; set `VIEWER_ORIGIN` for a
 local instance or `CHROME_CHANNEL` to select another Playwright Chromium channel.
 
-Each capture opens a fresh profile and generates a six-page PDF. The recording
-uses English controls. The nine localized guides in `landing/app/tutorials`
-have matching chapter IDs and separate phone instructions where applicable.
+Each capture opens a fresh profile and generates a six-page PDF. It records
+English controls at 4× pixel density without changing the CSS viewport.
+The nine localized guides in `landing/app/tutorials` have matching chapter IDs
+and separate phone instructions where applicable.
 Check the full shot, the action detail at narrow playback widths and the last
 frame before replacing the published assets.
 

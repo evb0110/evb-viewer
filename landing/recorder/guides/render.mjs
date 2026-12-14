@@ -7,9 +7,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { dirname, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { format, resolveConfig } from 'prettier';
 import * as v from 'valibot';
 
-const fps = 24;
+import { detailScale, gestureAt, tutorialFps as fps } from '../../shared/tutorialGesture.ts';
 const coordinate = v.pipe(v.number(), v.finite(), v.minValue(0));
 const size = v.pipe(v.number(), v.finite(), v.minValue(1), v.maxValue(8192));
 const id = v.pipe(v.string(), v.regex(/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/));
@@ -47,7 +48,9 @@ function compile(work) {
     const key = createHash('sha256').update(readFileSync(source)).digest('hex').slice(0, 16);
     const executable = resolve('.devkit/guide-render', 'focus-' + key);
     if (!existsSync(executable)) {
-        const flags = execFileSync('pkg-config', ['--cflags', '--libs', 'libpng', 'libswscale', 'libavutil'], { encoding: 'utf8' });
+        const flags = execFileSync('pkg-config', ['--cflags', '--libs', 'libpng', 'libswscale', 'libavutil', 'libwebp'], {
+            encoding: 'utf8',
+        });
         const temp = join(work, 'focus');
         execFileSync('c++', ['-std=c++17', '-O3', source, '-o', temp, ...flags.trim().split(/\s+/)], { stdio: 'inherit' });
         renameSync(temp, executable);
@@ -55,13 +58,32 @@ function compile(work) {
     return executable;
 }
 
+// Preserve all of the author's chosen landmarks. Add only enough surrounding
+// pixels for the resting pointer to fit, including its white stroke.
+function detailWindow(scene, story, tip) {
+    if (!scene.detail) {
+        return [0, 0, 0, 0];
+    }
+    const [x, y, w, h] = scene.detail;
+    if (story.view === 'phone' || (!scene.focus && !scene.pointer)) {
+        return scene.detail;
+    }
+    const [tx, ty] = tip;
+    const left = Math.max(0, Math.min(x, Math.floor(tx - (tx > story.width - 18 ? 17 : 2))));
+    const top = Math.max(0, Math.min(y, Math.floor(ty - (ty > story.height - 24 ? 22 : 2))));
+    const right = Math.min(story.width, Math.max(x + w, Math.ceil(tx + (tx > story.width - 18 ? 2 : 17))));
+    const bottom = Math.min(story.height, Math.max(y + h, Math.ceil(ty + (ty > story.height - 24 ? 2 : 22))));
+    return [left, top, right - left, bottom - top];
+}
+
 function timeline(story, dir) {
     const details = [];
     const steps = [];
     const lines = [];
     const mobile = story.view === 'phone';
-    const first = readFileSync(resolve(dir, story.steps[0].shots[0].file));
-    const scale = mobile && first.readUInt32BE(16) >= story.width * 2 ? 2 : 1;
+    const scale = mobile ? 2 : 1;
+    let stripWidth = 0;
+    let stripHeight = 0;
     const width = Math.ceil((story.width * scale) / 2) * 2;
     const height = Math.ceil((story.height * scale) / 2) * 2;
     let frames = 0;
@@ -95,27 +117,38 @@ function timeline(story, dir) {
             const end = scene.pointer ?? [x + w - Math.min(10, w * 0.26), y + h - Math.min(6, h * 0.22)];
             const start = scene.from ?? previous ?? [Math.min(story.width - 9, end[0] + 32), Math.min(story.height - 9, end[1] + 48)];
             const click = visible && (scene.click ?? (!scene.drag && Boolean(scene.focus)));
-            lines.push(
-                [next - frames, Number(visible), Number(click), Number(Boolean(scene.drag)), x, y, w, h, ...start, ...end].join(' ') +
-                    '\t' +
-                    path,
-            );
+            const [dx, dy, dw, dh] = detailWindow(scene, story, end).map((n) => Math.round(n * detailScale));
+            const gesture = visible ? { from: start, to: end, click, drag: Boolean(scene.drag) } : undefined;
+            const count = next - frames;
+            lines.push([count, Number(visible), x, y, w, h, dx, dy, dw, dh].join(' ') + '\t' + path);
+            if (gesture) {
+                for (let i = 0; i < count; ++i) {
+                    const frame = gestureAt(gesture, i, count, mobile);
+                    lines.push([frame.x, frame.y, frame.radius, frame.opacity].join(' '));
+                }
+            }
             if (scene.detail) {
-                const [dx, dy, dw, dh] = scene.detail.map((n) => Math.round(n * scale));
                 details.push({
                     start: time(frames),
                     end: time(next),
+                    top: stripHeight,
                     x: dx,
                     y: dy,
-                    w: Math.min(width - dx, dw),
-                    h: Math.min(height - dy, dh),
+                    w: dw,
+                    h: dh,
+                    gesture,
                 });
+                stripWidth = Math.max(stripWidth, dw);
+                stripHeight += dh;
             }
             frames = next;
             previous = visible ? end : undefined;
         }
     }
-    return { lines, frames, scale, width, height, steps, details, duration: time(frames) };
+    if (!stripWidth || !stripHeight || Math.max(stripWidth, stripHeight) > 16383) {
+        throw new Error('Expected a non-empty detail strip within WebP limits');
+    }
+    return { lines, frames, scale, width, height, steps, details, stripWidth, stripHeight, duration: time(frames) };
 }
 
 function variantFor(take, other, lang) {
@@ -144,12 +177,17 @@ async function complete(child, name) {
 
 async function encode(story, take, work) {
     const recipe = join(work, 'shots.tsv');
-    writeFileSync(recipe, take.lines.join('\n') + '\n');
+    const header = [story.width * detailScale, story.height * detailScale, detailScale, take.stripWidth, take.stripHeight];
+    writeFileSync(recipe, [header.join(' '), ...take.lines].join('\n') + '\n');
     const { width, height, scale } = take;
     const output = join(work, 'lesson.mp4');
-    const studio = spawn(compile(work), [String(width), String(height), String(scale), story.view === 'phone' ? '1' : '0', recipe], {
-        stdio: ['ignore', 'pipe', 'inherit'],
-    });
+    const studio = spawn(
+        compile(work),
+        [String(width), String(height), String(scale), story.view === 'phone' ? '1' : '0', recipe, join(work, 'details.webp')],
+        {
+            stdio: ['ignore', 'pipe', 'inherit'],
+        },
+    );
     const encoder = spawn(
         'ffmpeg',
         [
@@ -209,7 +247,7 @@ async function render(input) {
     const take = timeline(story, dirname(input));
     const outDir = join('landing/public/films', story.slug);
     const info = join('landing/app/tutorial-media', story.slug + '.json');
-    const base = join(outDir, 'v2-' + story.view + (story.lang === 'ru' ? '-ru' : ''));
+    const base = join(outDir, 'v3-' + story.view + (story.lang === 'ru' ? '-ru' : ''));
     const scratch = resolve('.devkit/guide-render');
     mkdirSync(scratch, { recursive: true });
     const work = mkdtempSync(join(scratch, 'record-'));
@@ -217,12 +255,20 @@ async function render(input) {
         await encode(story, take, work);
         const manifest = existsSync(info) ? JSON.parse(readFileSync(info, 'utf8')) : {};
         manifest[story.view] = variantFor(take, manifest[story.view], story.lang);
+        const metadata = await format(JSON.stringify(manifest, null, 2), { ...(await resolveConfig(info)), filepath: info });
         mkdirSync(outDir, { recursive: true });
         mkdirSync(dirname(info), { recursive: true });
         renameSync(join(work, 'lesson.mp4'), base + '.mp4');
         renameSync(join(work, 'poster.webp'), base + '.webp');
-        writeFileSync(info, JSON.stringify(manifest, null, 2) + '\n');
-        console.log(base, take.duration + 's', take.steps.length + ' steps', statSync(base + '.mp4').size + ' bytes');
+        renameSync(join(work, 'details.webp'), base + '.details.webp');
+        writeFileSync(info, metadata);
+        console.log(
+            base,
+            take.duration + 's',
+            take.steps.length + ' steps',
+            statSync(base + '.mp4').size + ' video bytes',
+            statSync(base + '.details.webp').size + ' detail bytes',
+        );
     } finally {
         rmSync(work, { recursive: true, force: true });
     }
