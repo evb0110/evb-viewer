@@ -158,6 +158,8 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
         anchor: IPdfSemanticAnchor;
         left: number;
         top: number;
+        width: number;
+        height: number;
     } | null = null;
     function isNavigationTicketCurrent(ticket: IDocumentNavigationTicket) {
         return navigationRuntime?.openSurface.isNavigationCurrent(ticket) ?? false;
@@ -233,6 +235,8 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
             {
                 ...readViewportSize(container),
                 paddingInline: options.scaledMargin.value,
+                paddingBlockStart:
+                    Number.parseFloat(container.ownerDocument.defaultView?.getComputedStyle(container).paddingTop ?? '') || 0,
             },
             geometryRevision,
             options.getPhysicalScrollOrigin(),
@@ -711,8 +715,8 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
     /**
      * Captures the document point under a viewport point before a layout
      * change, to be placed at the same fraction of the viewport afterwards.
-     * The anchor the last relayout placed is reused while the viewport has not
-     * moved since, so a burst of zoom steps cannot drift.
+     * Reuse the last placement while the pointer is over the same document
+     * point so a burst of zoom steps cannot accumulate scroll rounding.
      */
     function captureRelayoutAnchor(point?: { x: number; y: number }): IPdfSemanticAnchor | null {
         const container = options.viewerContainer.value;
@@ -732,6 +736,19 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
             Math.abs(held.anchor.viewportYFraction - viewportYFraction) < 0.001
         ) {
             return held.anchor;
+        }
+        // The chassis has already panned by the opposite of the fingers'
+        // motion. A matching pan keeps the same PDF point, but changes
+        // where to place it. Allow half a pixel for scroll position rounding.
+        if (
+            held &&
+            point &&
+            held.width === container.clientWidth &&
+            held.height === container.clientHeight &&
+            Math.abs(container.scrollLeft - held.left + x - held.width * held.anchor.viewportXFraction) <= 0.5 &&
+            Math.abs(container.scrollTop - held.top + y - held.height * held.anchor.viewportYFraction) <= 0.5
+        ) {
+            return { ...held.anchor, viewportXFraction, viewportYFraction };
         }
         const anchor = captureCurrentSemanticAnchor({
             x,
@@ -914,6 +931,8 @@ export const usePdfSinglePageNavigationController = (options: IUsePdfSinglePageN
                 anchor,
                 left: container.scrollLeft,
                 top: container.scrollTop,
+                width: container.clientWidth,
+                height: container.clientHeight,
             };
             // A pointer anchor keeps its point under the pointer; the
             // committed reading point is the viewport centre (R3).
