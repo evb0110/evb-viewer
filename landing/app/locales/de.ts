@@ -27,6 +27,26 @@ export default {
             linkLabel: 'Mehr über Sentry für Open Source erfahren',
         },
     },
+    tutorials: {
+        title: 'Anleitungen',
+        overview: 'Kurze Videos und Schritt-für-Schritt-Anleitungen für EVB Viewer.',
+        copy: 'Link kopieren',
+        copied: 'Link kopiert',
+        manualCopy: 'Kopieren Sie diesen Link manuell:',
+        extractPages: {
+            title: 'PDF-Seiten auswählen und extrahieren',
+            description: 'Speichern Sie nur die gewünschten Seiten als eigene PDF-Datei. Im Video sind es die Seiten 2, 3 und 5.',
+            open: 'Den Tab „Seiten“ öffnen',
+            openText:
+                'Öffnen Sie die PDF-Datei und wählen Sie „Seiten“ in der Seitenleiste. Auf dem Smartphone finden Sie die Taste für die Seitenleiste neben dem Menü.',
+            select: 'Seiten markieren',
+            selectText:
+                'Bewegen Sie den Mauszeiger über die Miniaturansicht und setzen Sie oben links ein Häkchen. Auf dem Smartphone ist das Kästchen sofort sichtbar. Ein Klick auf das Vorschaubild selbst führt nur zur Seite.',
+            extract: 'In neue PDF extrahieren',
+            extractText:
+                'Wählen Sie unten in der Seitenleiste das Blattsymbol mit dem Pfeil nach unten. Speichern Sie die Datei auf Nachfrage unter einem neuen Namen oder sehen Sie im Downloadordner nach.',
+        },
+    },
     home: {
         seo: {
             title: 'EVB Viewer Web-App und Desktop-Downloads',

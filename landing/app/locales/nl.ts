@@ -27,6 +27,25 @@ export default {
             linkLabel: 'Meer over Sentry voor open source',
         },
     },
+    tutorials: {
+        title: 'Handleidingen',
+        overview: 'Korte video’s en stapsgewijze uitleg voor EVB Viewer.',
+        copy: 'Link kopiëren',
+        copied: 'Link gekopieerd',
+        manualCopy: 'Kopieer deze link handmatig:',
+        extractPages: {
+            title: 'Pdf-pagina’s selecteren en extraheren',
+            description: 'Bewaar alleen de gewenste pagina’s in een apart pdf-bestand. In de video kiezen we pagina 2, 3 en 5.',
+            open: 'Open het tabblad Pagina’s',
+            openText: 'Open het pdf-bestand en kies Pagina’s in de zijbalk. Op een telefoon staat de knop voor de zijbalk naast het menu.',
+            select: 'Vink de pagina’s aan',
+            selectText:
+                'Beweeg de muis over de miniatuur en vink het vakje linksboven aan. Op een telefoon is het vakje meteen zichtbaar. Als je op de miniatuur zelf tikt, ga je alleen naar de pagina.',
+            extract: 'Extraheren naar nieuwe PDF',
+            extractText:
+                'Kies onderaan de zijbalk het blad met de pijl omlaag. Sla het bestand op onder een nieuwe naam als daarom wordt gevraagd. Kijk anders in je downloads.',
+        },
+    },
     home: {
         seo: {
             title: 'EVB Viewer web-app en desktopdownloads',

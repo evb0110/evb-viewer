@@ -27,6 +27,25 @@ export default {
             linkLabel: 'Saiba mais sobre a Sentry para código aberto',
         },
     },
+    tutorials: {
+        title: 'Tutoriais',
+        overview: 'Vídeos curtos e instruções passo a passo para o EVB Viewer.',
+        copy: 'Copiar ligação',
+        copied: 'Ligação copiada',
+        manualCopy: 'Copie esta ligação manualmente:',
+        extractPages: {
+            title: 'Selecionar e extrair páginas de um PDF',
+            description: 'Guarde apenas as páginas que pretende num PDF à parte. No vídeo, escolhemos as páginas 2, 3 e 5.',
+            open: 'Abrir o separador Páginas',
+            openText: 'Abra o PDF e escolha Páginas no painel lateral. No telemóvel, toque no botão do painel lateral junto ao menu.',
+            select: 'Marcar as páginas',
+            selectText:
+                'Passe o rato sobre a miniatura e marque a caixa no canto superior esquerdo. No telemóvel, a caixa já está visível. Tocar na miniatura apenas abre essa página.',
+            extract: 'Extrair para Novo PDF',
+            extractText:
+                'No fundo do painel, escolha o ícone da folha com a seta para baixo. Se lhe for pedido, guarde o ficheiro com um novo nome. Caso contrário, procure-o nas transferências.',
+        },
+    },
     home: {
         seo: {
             title: 'Aplicação web EVB Viewer e transferências desktop',

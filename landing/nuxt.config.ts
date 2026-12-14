@@ -125,44 +125,17 @@ export default defineNuxtConfig({
     },
 
     routeRules: {
-        '/': { headers: landingHomePageHeaders },
-        '/features': {
-            prerender: true,
-            headers: withLandingSecurityHeaders(),
-        },
-        '/docs': {
-            prerender: true,
-            headers: withLandingSecurityHeaders(),
-        },
-        '/privacy': {
-            prerender: true,
-            headers: withLandingSecurityHeaders(),
-        },
         ...Object.fromEntries(
-            LOCALE_CODES.filter((code) => code !== DEFAULT_LOCALE).flatMap((code) => [
-                [`/${code}`, { headers: landingHomePageHeaders }],
-                [
-                    `/${code}/features`,
-                    {
-                        prerender: true,
-                        headers: withLandingSecurityHeaders(),
-                    },
-                ],
-                [
-                    `/${code}/docs`,
-                    {
-                        prerender: true,
-                        headers: withLandingSecurityHeaders(),
-                    },
-                ],
-                [
-                    `/${code}/privacy`,
-                    {
-                        prerender: true,
-                        headers: withLandingSecurityHeaders(),
-                    },
-                ],
-            ]),
+            LOCALE_CODES.flatMap((code) => {
+                const prefix = code === DEFAULT_LOCALE ? '' : `/${code}`;
+                return [
+                    [prefix || '/', { headers: landingHomePageHeaders }],
+                    ...['/features', '/docs', '/privacy', '/tutorials', '/tutorials/extract-pages'].map((route) => [
+                        `${prefix}${route}`,
+                        { prerender: true, headers: withLandingSecurityHeaders() },
+                    ]),
+                ];
+            }),
         ),
         '/robots.txt': {
             prerender: true,
@@ -208,7 +181,12 @@ export default defineNuxtConfig({
         clientBundle: {
             icons: [
                 'ph:archive',
+                'ph:arrow-left',
                 'ph:arrow-right',
+                'ph:check-square',
+                'ph:file-arrow-down',
+                'ph:link',
+                'ph:sidebar-simple',
                 'ph:books',
                 'ph:broom',
                 'ph:download',
