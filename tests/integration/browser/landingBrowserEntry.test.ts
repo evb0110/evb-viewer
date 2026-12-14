@@ -371,9 +371,21 @@ it('finds a captioned tutorial by its translated steps and serves a direct link'
     const context = await browser.newContext({ viewport: { width: 320, height: 800 }, isMobile: true, hasTouch: true });
     try {
         const page = await context.newPage();
-        await page.goto(origin + '/fr/tutorials');
         const main = page.getByRole('main');
         const search = main.getByRole('searchbox');
+        const hydration = Promise.withResolvers<void>();
+        await page.route('**/_nuxt/*.js*', async (route) => {
+            await hydration.promise;
+            await route.continue();
+        });
+        try {
+            await page.goto(origin + '/fr/tutorials', { waitUntil: 'commit' });
+            await search.waitFor();
+            expect(await search.isDisabled()).toBe(true);
+            expect(await main.locator('a[href="/fr/tutorials/optimize-pdf"]').isVisible()).toBe(true);
+        } finally {
+            hydration.resolve();
+        }
         const cards = main.getByRole('heading', { level: 3 });
         const total = await cards.count();
         expect(total).toBeGreaterThan(1);

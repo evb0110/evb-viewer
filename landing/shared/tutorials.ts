@@ -1,4 +1,5 @@
 import type { TLocale } from '../../packages/i18n-core/localeCodes';
+import addTextArrow from '../app/tutorials/add-text-arrow.json';
 import annotatePdf from '../app/tutorials/annotate-pdf.json';
 import bookmarks from '../app/tutorials/bookmarks.json';
 import cleanScans from '../app/tutorials/clean-scans.json';
@@ -8,6 +9,7 @@ import equalizeWidths from '../app/tutorials/equalize-widths.json';
 import exportPages from '../app/tutorials/export-pages.json';
 import facingPages from '../app/tutorials/facing-pages.json';
 import findText from '../app/tutorials/find-text.json';
+import insertImage from '../app/tutorials/insert-image.json';
 import insertPages from '../app/tutorials/insert-pages.json';
 import numberPages from '../app/tutorials/number-pages.json';
 import optimizePdf from '../app/tutorials/optimize-pdf.json';
@@ -51,6 +53,8 @@ export const captionedTutorials: readonly ITutorial[] = [
     { slug: 'split-view', group: 'reading', translations: splitView },
     { slug: 'find-text', group: 'reading', translations: findText },
     { slug: 'annotate-pdf', group: 'share', translations: annotatePdf },
+    { slug: 'add-text-arrow', group: 'share', translations: addTextArrow },
+    { slug: 'insert-image', group: 'share', translations: insertImage },
     { slug: 'optimize-pdf', group: 'share', translations: optimizePdf },
     { slug: 'export-pages', group: 'share', translations: exportPages },
 ];

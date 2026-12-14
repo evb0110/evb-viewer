@@ -14,6 +14,7 @@
       <input
         v-model="query"
         type="search"
+        :disabled="!mounted"
         :aria-label="t('tutorials.search')"
         :placeholder="t('tutorials.search')"
       />
@@ -82,11 +83,13 @@
 </template>
 
 <script setup lang="ts">
+import { useMounted } from '@vueuse/core';
 import { tutorialGroups } from '~~/shared/tutorials';
 
 const { t } = useTypedI18n();
 const localePath = useLocalePath();
 const tutorials = useTutorials();
+const mounted = useMounted();
 const query = ref('');
 
 function searchable(text: string) {
