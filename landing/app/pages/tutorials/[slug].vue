@@ -230,17 +230,20 @@ function selectLink(event: Event) {
 main {
   overflow-wrap: anywhere;
 }
+
 .page-title {
   font-size: clamp(1.875rem, 4vw, 2.75rem);
   font-weight: 660;
   max-width: none;
   line-height: 1.12;
 }
+
 .page-subtitle {
   color: var(--landing-ink-soft);
   max-width: 74ch;
   font-size: 1.125rem;
 }
+
 .options,
 nav,
 nav a,
@@ -248,15 +251,18 @@ nav a,
   display: flex;
   align-items: center;
 }
+
 .options {
   margin-block: 1.25rem;
   flex-wrap: wrap;
   gap: 0.5rem 1rem;
   color: var(--landing-ink-soft);
 }
+
 .options strong {
   color: var(--landing-ink);
 }
+
 nav {
   flex-wrap: wrap;
   max-width: 100%;
@@ -265,6 +271,7 @@ nav {
   padding: 0.2rem;
   border-radius: 0.75rem;
 }
+
 nav a,
 .share {
   gap: 0.45rem;
@@ -275,42 +282,61 @@ nav a,
   color: var(--landing-accent);
   cursor: pointer;
 }
+
 nav a[aria-current='true'] {
   background: var(--landing-accent);
   color: var(--landing-on-accent);
 }
+
 nav a[aria-current='true']::before {
   content: '✓';
 }
+
 .share {
   margin-inline-start: auto;
   padding-inline: 0.25rem;
 }
+
 a:focus-visible,
 button:focus-visible,
 input:focus-visible {
   outline: 3px solid var(--landing-accent);
   outline-offset: 3px;
 }
+
 section {
+  container-type: inline-size;
   scroll-margin-top: 1rem;
 }
+
+.section-actions :deep(a) {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.section-actions :deep(a span) {
+  white-space: normal;
+}
+
 h2 {
   font-size: 1.4rem;
   font-weight: 650;
   margin-bottom: 1rem;
 }
+
 .notice,
 .warning {
   color: var(--landing-ink-soft);
   margin-block: 1rem;
 }
+
 .manual-copy {
   display: grid;
   gap: 0.25rem;
   font-weight: 550;
   margin-bottom: 1rem;
 }
+
 .manual-copy input {
   width: 100%;
   min-width: 0;
@@ -319,33 +345,40 @@ h2 {
   background: var(--landing-surface);
   border: 1px solid var(--landing-border-strong);
 }
+
 aside {
   margin-top: 2rem;
   padding-top: 1.5rem;
   border-top: 1px solid var(--landing-border-strong);
 }
+
 aside a {
   color: var(--landing-accent);
   font-weight: 620;
   text-underline-offset: 0.2em;
   text-decoration: underline;
 }
+
 @media (width<=30rem) {
   .options {
     gap: 0.25rem 0.75rem;
   }
+
   nav {
     width: 100%;
   }
+
   nav a {
-    flex: 1;
+    flex: 1 1 7rem;
     justify-content: center;
     padding-inline: 0.45rem;
   }
+
   .options span,
   .share {
     font-size: 0.93rem;
   }
+
   .page-subtitle {
     font-size: 1rem;
   }

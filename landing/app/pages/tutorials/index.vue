@@ -235,9 +235,11 @@ h2 {
   font-weight: 600;
   margin-top: 0.65rem;
 }
+
 .lesson:not(:has(.preview)) {
   grid-template-columns: minmax(0, 1fr);
 }
+
 .lesson:hover,
 .lesson:focus-visible {
   border-color: var(--landing-accent);

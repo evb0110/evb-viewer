@@ -22,7 +22,7 @@
         :width="film.width"
         :height="film.height"
         :aria-label="title"
-        :aria-describedby="descriptionId"
+        :aria-describedby="mounted ? descriptionId : undefined"
         preload="none"
         playsinline
         :controls="!mounted"
@@ -38,6 +38,7 @@
     </div>
     <div
       v-if="mounted"
+      :id="descriptionId"
       class="cue"
     >
       <p class="counter">{{ t('tutorials.progress', { current: index + 1, count: steps.length }) }}</p>
@@ -58,23 +59,30 @@
         </div>
       </div>
     </div>
-    <p
-      :id="descriptionId"
-      class="sr-only"
-      >{{ current?.title }} {{ current?.text }}</p
-    >
-
-    <figure
+    <div
       v-if="mounted && film.details.length"
-      :class="{ reserve: !showDetail }"
-      :aria-hidden="!showDetail"
+      ref="slotBox"
+      class="lens"
+      :style="{ '--detail-ratio': lensRatio }"
     >
-      <figcaption>{{ t('tutorials.enlarged') }}</figcaption>
-      <canvas
-        ref="detail"
+      <p
+        ref="hint"
         aria-hidden="true"
-      />
-    </figure>
+        class="hint"
+        :class="{ reserve: showDetail || hintHeight > slotHeight }"
+        >{{ current?.text }}</p
+      >
+      <figure
+        :class="{ reserve: !showDetail }"
+        :aria-hidden="!showDetail"
+      >
+        <figcaption>{{ t('tutorials.enlarged') }}</figcaption>
+        <canvas
+          ref="detail"
+          aria-hidden="true"
+        />
+      </figure>
+    </div>
     <div
       v-if="mounted"
       class="controls"
@@ -165,7 +173,7 @@
   </dialog>
 </template>
 <script setup lang="ts">
-import { useMounted } from '@vueuse/core';
+import { useMounted, useElementSize } from '@vueuse/core';
 import { formatLessonTime, type ITutorialStep, type TTutorialFilm } from '~/utils/tutorial';
 
 const props = defineProps<{
@@ -180,6 +188,12 @@ const { t } = useTypedI18n();
 const mounted = useMounted();
 const video = useTemplateRef('video');
 const detail = useTemplateRef('detail');
+// Reuse the magnifier space between highlights, but never crop a long translation
+// or push the controls around when a new chapter begins.
+const { height: hintHeight } = useElementSize(useTemplateRef('hint'));
+const { height: slotHeight } = useElementSize(useTemplateRef('slotBox'));
+// Reserve the tallest detail once, so changing the highlight doesn't move Play.
+const lensRatio = computed(() => Math.min(...props.film.details.map(({ w, h }) => w / h)));
 const stage = useTemplateRef('stage');
 const descriptionId = useId();
 const rates = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -230,9 +244,12 @@ function seek(t: number, bringIntoView = false) {
   showDetail.value = false;
   update(t);
   if (el.readyState === 0) {
+    const requested = pending !== undefined;
     pending = t;
-    el.preload = 'auto';
-    el.load();
+    if (!requested) {
+      el.preload = 'auto';
+      el.load();
+    }
   } else {
     el.currentTime = t;
   }
@@ -330,6 +347,10 @@ function watchFrames() {
   frame = el.requestVideoFrameCallback((_, data) => {
     if (!el.seeking) {
       paint(data.mediaTime);
+      const next = props.steps[props.index + 1];
+      if (next && data.mediaTime >= next.start && stopAt === undefined) {
+        update(data.mediaTime);
+      }
     }
     if (stopAt !== undefined && data.mediaTime >= stopAt) {
       sync();
@@ -367,6 +388,7 @@ onBeforeUnmount(() => {
   border: 0;
   text-align: start;
 }
+
 .stage[open] {
   display: grid;
   align-items: start;
@@ -374,6 +396,7 @@ onBeforeUnmount(() => {
   grid-template-areas: 'picture cue' 'picture lens' 'picture nav' 'picture .' 'controls .';
   column-gap: clamp(1rem, 3vw, 2rem);
 }
+
 .stage:modal {
   position: fixed;
   inset: 0;
@@ -384,10 +407,12 @@ onBeforeUnmount(() => {
   padding: clamp(0.5rem, 2vw, 2rem);
   overflow: auto;
 }
+
 .picture {
   grid-area: picture;
   min-width: 0;
 }
+
 video {
   display: block;
   object-fit: contain;
@@ -397,61 +422,83 @@ video {
   background: var(--landing-surface);
   border-radius: 0.7rem 0.7rem 0 0;
 }
+
 .cue {
   grid-area: cue;
   padding: 0.75rem 0;
 }
+
 .counter,
 figcaption {
   font-size: 0.91rem;
   color: var(--landing-accent);
   font-weight: 620;
 }
+
 .stack {
   display: grid;
   margin-top: 0.55rem;
 }
+
 .stack > div {
   grid-area: 1/1;
 }
+
 .step-target {
   position: absolute;
   top: 0;
   left: 0;
   scroll-margin-top: 0.5rem;
 }
+
 .aside-text {
   font-size: 1.125rem;
   line-height: 1.45;
   color: var(--landing-ink-soft);
   margin-top: 0.625rem;
 }
+
 .reserve {
   visibility: hidden;
 }
+
 h2 {
   font-weight: 650;
   line-height: 1.2;
   font-size: clamp(1.45rem, 2.2vw, 1.85rem);
   text-wrap: pretty;
 }
+
 .original {
   font-size: 1rem;
   line-height: 1.4;
   margin-top: 0.5rem;
   color: var(--landing-ink-soft);
 }
-figure {
+
+.lens {
   grid-area: lens;
+  position: relative;
+}
+
+.hint {
+  display: none;
+}
+
+figure {
   margin: 0;
 }
+
 canvas {
   display: block;
   width: 100%;
-  height: clamp(8rem, 15vw, 12rem);
+  aspect-ratio: var(--detail-ratio);
+  height: auto;
+  max-height: 12rem;
   object-fit: contain;
   object-position: left center;
 }
+
 .controls,
 .navigation {
   display: flex;
@@ -459,8 +506,10 @@ canvas {
   color: var(--landing-ink);
   min-width: 0;
 }
+
 .controls {
   grid-area: controls;
+  flex-wrap: wrap;
   gap: 0.55rem;
   min-height: 3.2rem;
   padding: 0.2rem 0.4rem;
@@ -468,6 +517,7 @@ canvas {
   box-shadow: 0 1px 0 var(--landing-border-strong);
   border-radius: 0 0 0.7rem 0.7rem;
 }
+
 button,
 select,
 input {
@@ -477,6 +527,7 @@ input {
   accent-color: var(--landing-accent);
   color: inherit;
 }
+
 button {
   display: flex;
   align-items: center;
@@ -485,27 +536,33 @@ button {
   font-weight: 580;
   border-radius: 0.4rem;
 }
+
 button :deep(.iconify) {
   font-size: 1.2rem;
   flex-shrink: 0;
 }
+
 button:hover:not(:disabled) {
   background: var(--landing-accent-tint);
 }
+
 button:disabled {
   opacity: 0.4;
   cursor: default;
 }
+
 button:focus-visible,
 select:focus-visible,
 input:focus-visible {
   outline: 3px solid var(--landing-accent);
   outline-offset: -2px;
 }
+
 input {
   flex: 1;
   width: 0;
 }
+
 select {
   font-size: 0.9rem;
   text-align: center;
@@ -513,10 +570,12 @@ select {
   width: 3.5rem;
   font-weight: 650;
 }
+
 .clock {
   font: 500 0.875rem var(--font-mono);
   white-space: nowrap;
 }
+
 .navigation {
   grid-area: nav;
   margin-block: 0.75rem;
@@ -524,25 +583,42 @@ select {
   gap: 0.4rem;
   color: var(--landing-accent);
 }
+
 .navigation button {
   border: 1px solid var(--landing-border-strong);
   background: var(--landing-surface);
 }
+
 .navigation button:nth-child(2) {
   padding: 0.35rem 0.7rem;
   flex: 1;
 }
+
 .stage.portrait[open] {
   grid-template-columns: minmax(0, 26rem) minmax(18rem, 27rem);
   justify-content: center;
 }
+
 .portrait video {
   max-height: clamp(20rem, 100svh - 9rem, 44rem);
 }
+
 @media (width<56rem) {
+  .hint {
+    display: block;
+    position: absolute;
+    inset-inline: 0.8rem;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 1rem;
+    line-height: 1.4;
+    color: var(--landing-ink-soft);
+  }
+
   .aside-text {
     display: none;
   }
+
   .stage[open] {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: 'cue' 'picture' 'lens' 'controls' 'nav';
@@ -550,79 +626,87 @@ select {
     border-radius: 0.8rem;
     box-shadow: 0 0 0 1px var(--landing-border);
   }
+
   .stage.portrait[open] {
     grid-template-areas: 'picture cue' 'lens lens' 'controls controls' 'nav nav';
     grid-template-columns: minmax(0, 44%) minmax(0, 1fr);
     column-gap: 0;
   }
+
   .portrait video {
     max-height: clamp(11rem, 100svh - 16rem, 24rem);
-    border-radius: 0.7rem 0 0 0;
+    border-radius: 0.7rem 0 0;
   }
+
   video {
     border-radius: 0;
     max-height: clamp(10rem, 100svh - 18rem, 27rem);
   }
+
   .cue {
     padding: 0.7rem 0.8rem;
   }
+
   h2 {
     font-size: 1.125rem;
     line-height: 1.4;
   }
+
   .portrait h2 {
     font-size: 1.05rem;
   }
+
   .stack {
     margin-top: 0.25rem;
   }
+
   .controls {
     gap: 0.2rem;
     padding: 0;
     min-height: 2.75rem;
   }
+
   .navigation {
     margin: 0.4rem 0.55rem 0.55rem;
   }
+
   figcaption {
     padding: 0.25rem 0.75rem;
     border-top: 1px solid var(--landing-border);
   }
+
   canvas {
-    height: clamp(7rem, 35vw, 10rem);
+    max-height: clamp(7rem, 21svh, 11rem);
     object-position: center;
     background: white;
   }
 }
+
 @media (width<27rem) {
   .clock {
     font-size: 0.72rem;
   }
+
   .controls {
     gap: 0;
   }
+
   h2,
   .portrait h2 {
     font-size: 1rem;
     line-height: 1.375;
   }
+
   select {
     width: 2.95rem;
     font-size: 0.8rem;
   }
+
   .navigation button:nth-child(2) {
     padding: 0.25rem 0.35rem;
   }
 }
-@media (width<18rem) {
-  .controls {
-    flex-wrap: wrap;
-  }
-  .stage.portrait[open] {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: 'cue' 'picture' 'lens' 'controls' 'nav';
-  }
-}
+
 @media (orientation: landscape) and (width >= 34rem) and (height <= 32rem) {
   .stage[open],
   .stage.portrait[open] {
@@ -630,54 +714,113 @@ select {
     grid-template-areas: 'picture cue' 'picture lens' 'controls nav';
     column-gap: 0.45rem;
   }
+
   .cue {
     padding: 0.25rem 0.4rem;
   }
+
   .counter,
   figcaption {
     font-size: 0.85rem;
   }
+
   h2,
   .portrait h2 {
     font-size: 1rem;
     line-height: 1.375;
   }
+
   .stack {
     margin-top: 0.15rem;
   }
+
   .original {
     margin-top: 0.15rem;
     line-height: 1.35;
   }
+
   .picture {
     align-self: center;
   }
+
   figcaption {
     padding: 0.15rem 0.4rem;
   }
+
   canvas {
-    height: clamp(5.75rem, 30svh, 8rem);
+    max-height: clamp(5.75rem, 30svh, 8rem);
   }
+
   video,
   .portrait video {
     max-height: calc(100svh - 4.5rem);
   }
+
   .controls {
     gap: 0.1rem;
   }
+
   .clock {
     font-size: 0.72rem;
   }
+
   .navigation {
     margin: 0 0.35rem 0 0;
     gap: 0.2rem;
     align-self: center;
   }
+
   .navigation button:nth-child(2) {
     padding: 0.2rem;
     font-size: 0.93rem;
   }
 }
+
+@media (width < 34rem) and (height < 32rem) {
+  .stage:not(.portrait) .cue {
+    padding: 0.3rem 0.6rem;
+  }
+
+  .stage:not(.portrait) .original {
+    margin-top: 0.15rem;
+  }
+
+  .stage:not(.portrait) .picture video {
+    max-height: clamp(7.25rem, 100svh - 20.5rem, 13rem);
+  }
+}
+
+@container (width < 15rem) {
+  .stage[open],
+  .stage.portrait[open] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'cue' 'picture' 'lens' 'controls' 'nav';
+  }
+
+  .navigation {
+    flex-wrap: wrap;
+    margin-inline: 0;
+  }
+
+  .navigation button:nth-child(2) {
+    flex-basis: 100%;
+    flex-wrap: wrap;
+  }
+
+  .controls {
+    justify-content: space-around;
+  }
+
+  .clock {
+    white-space: normal;
+    text-align: center;
+  }
+
+  input {
+    flex-basis: 100%;
+  }
+}
+
 @media (forced-colors: active) {
   button,
   select {

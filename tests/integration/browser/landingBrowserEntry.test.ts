@@ -456,7 +456,12 @@ it('keeps Russian tutorial links shareable and playback opt-in on phones', async
         await page.getByRole('link', { name: 'Телефон', exact: true }).tap();
         await page.waitForURL(origin + lesson + '?view=phone');
         await page.locator('video[src$="v2-phone-ru.mp4"]').waitFor();
-        expect(await page.locator('main').evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+        for (const size of ['200%', '']) {
+            await page.evaluate((fontSize) => {
+                document.documentElement.style.fontSize = fontSize;
+            }, size);
+            expect(await page.locator('main').evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+        }
         await page.getByRole('button', { name: 'Скопировать ссылку' }).tap();
         const link = page.getByRole('textbox', { name: 'Скопируйте ссылку вручную:' });
         const shared = new URL(await link.inputValue());
