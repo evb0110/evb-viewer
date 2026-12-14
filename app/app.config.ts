@@ -112,11 +112,10 @@ export default defineAppConfig({
                 },
             },
         },
-        // Card and flat table choices share the neutral selection palette drawn
-        // in main.css (`.app-choice` / `.app-choice--table`) instead of an
-        // accent wash.
+        // With no radio dot, the selected surface itself conveys the state.
         radioGroup: {
             variants: {
+                indicator: { hidden: { item: 'app-choice--segment' } },
                 variant: {
                     card: { item: 'app-choice' },
                     table: {

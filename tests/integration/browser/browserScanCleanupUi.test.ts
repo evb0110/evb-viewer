@@ -33,6 +33,7 @@ import {
     scanCleanupUiTimeoutMs,
     sha256,
     installProbe,
+    expectSegmentContrast,
     openWorkspace,
     showWorkspace,
     waitForPixels,
@@ -392,7 +393,14 @@ async function exercisePlacementPopover(page: Page) {
 
 // Cleaned output pages are always composed on white paper in the saved PDF, so
 // their margin canvas stays white even after switching the app to dark theme.
+async function checkScanSegments(page: Page) {
+    for (const name of ['Rotation', 'Reading order', 'Preview comparison']) {
+        await expectSegmentContrast(page.getByRole('radiogroup', { name, exact: true }));
+    }
+}
+
 async function exerciseDarkThemeCleanedPaper(page: Page) {
+    await checkScanSegments(page);
     const sourceTabId = (await page.locator('.tab.is-active[data-tab-id]').getAttribute('data-tab-id'))!;
     await page
         .getByRole('button', {
@@ -416,11 +424,13 @@ async function exerciseDarkThemeCleanedPaper(page: Page) {
     });
     await themeGroup.locator('label').filter({ hasText: 'Dark' }).click();
     await expect.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark'))).toBe(true);
+    await expectSegmentContrast(themeGroup);
     await page.locator(`.tab[data-tab-id="${settingsTabId}"] .tab-close`).click();
     await expect.poll(() => page.locator('.tab.is-active[data-tab-id]').getAttribute('data-tab-id')).toBe(sourceTabId);
     await page.locator('.scan-cleanup-surface').waitFor({ state: 'visible' });
     await page.waitForFunction(isScanCleanupFacingPreviewReady, FACING_FIXTURE_INDEX, { timeout: 30_000 });
 
+    await checkScanSegments(page);
     const appearance = await page.evaluate(() => {
         const toRgba = (color: string) => {
             const canvas = document.createElement('canvas');

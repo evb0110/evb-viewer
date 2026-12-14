@@ -1538,7 +1538,7 @@ function handleSaveCopy() {
 }
 
 .optimize-compare-action.is-current .optimize-preset-result-tag {
-    color: var(--ui-text-toned);
+    color: inherit;
 }
 
 @container (max-width: 24rem) {
