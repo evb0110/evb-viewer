@@ -355,6 +355,7 @@ it('keeps the guide and its navigation inside a narrow viewport even with wide s
         for (const path of ['/docs', '/ru/docs']) {
             await page.goto(origin + path);
             await page.evaluate(() => document.fonts.ready);
+            expect((await page.title()).match(/EVB Viewer/g)).toHaveLength(1);
             for (const selector of ['.docs-bookmark-column', '.docs-main', '#ocr-export']) {
                 const right = await page.locator(selector).evaluate((element) => element.getBoundingClientRect().right);
                 expect(right, path + selector).toBeLessThanOrEqual(320);
