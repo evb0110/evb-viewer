@@ -29,7 +29,6 @@ against the corresponding source via Poppler. Check the final encoded frames
 at all five captions: the crops are calibrated to 1320 × 900, zoom 100%,
 device scale 1.5. The bottom quarter is reserved for captions and controls.
 
-
 ## Copy part of a page (desktop app)
 
 After the same preparation, on macOS with a Retina display, set
