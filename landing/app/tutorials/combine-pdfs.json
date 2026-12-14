@@ -1,0 +1,200 @@
+{
+  "en": {
+    "title": "Combine files into one PDF",
+    "description": "Put separate PDFs or photos in the order you want before saving one document.",
+    "steps": [
+      {
+        "title": "Choose the files",
+        "text": "On the start screen, select Combine Files → Choose Files. Select both PDFs."
+      },
+      {
+        "title": "Put A before B",
+        "text": "Use the arrows next to a filename. Here, move B down one place."
+      },
+      {
+        "title": "Review the new PDF",
+        "text": "Press the blue button at the bottom. The combined PDF opens but isn’t saved yet."
+      },
+      {
+        "title": "Keep the original",
+        "text": "Use the arrow beside Save → Save As. On a phone, look under More tools. Use a new name."
+      }
+    ]
+  },
+  "ru": {
+    "title": "Как объединить файлы в один PDF",
+    "description": "Расположите PDF или фотографии в нужном порядке и сохраните одним документом.",
+    "steps": [
+      {
+        "title": "Добавьте файлы",
+        "text": "На начальном экране нажмите «Объединить файлы» → «Выбрать файлы». Выберите оба PDF."
+      },
+      {
+        "title": "Поменяйте порядок",
+        "text": "Используйте стрелки рядом с именем файла. Здесь опускаем B на одну строку."
+      },
+      {
+        "title": "Проверьте результат",
+        "text": "Нажмите синюю кнопку внизу. Новый PDF откроется, но его ещё нужно сохранить."
+      },
+      {
+        "title": "Сохраните копию",
+        "text": "Стрелка у кнопки сохранения → Сохранить как. На телефоне откройте «Ещё». Задайте новое имя."
+      }
+    ]
+  },
+  "fr": {
+    "title": "Réunir des fichiers en un seul PDF",
+    "description": "Classez vos PDF ou vos photos avant de les enregistrer dans un seul document.",
+    "steps": [
+      {
+        "title": "Choisir les fichiers",
+        "text": "À l’accueil, cliquez sur Combiner des fichiers → Choisir des fichiers. Sélectionnez les deux PDF."
+      },
+      {
+        "title": "Placer A avant B",
+        "text": "Utilisez les flèches à côté du nom. Ici, faites descendre B d’un rang."
+      },
+      {
+        "title": "Vérifier le PDF",
+        "text": "Cliquez sur le bouton bleu en bas. Le PDF s’ouvre, mais il reste à l’enregistrer."
+      },
+      {
+        "title": "Garder l’original",
+        "text": "Flèche près d’Enregistrer → Enregistrer sous. Sur mobile, ouvrez Plus d’outils. Changez le nom."
+      }
+    ]
+  },
+  "de": {
+    "title": "Dateien zu einer PDF zusammenführen",
+    "description": "Bringe PDFs oder Fotos in die gewünschte Reihenfolge und speichere sie als ein Dokument.",
+    "steps": [
+      {
+        "title": "Dateien auswählen",
+        "text": "Wähle auf der Startseite Dateien zusammenführen → Dateien auswählen. Wähle beide PDFs."
+      },
+      {
+        "title": "A vor B setzen",
+        "text": "Nutze die Pfeile neben dem Dateinamen. Verschiebe hier B um eine Zeile nach unten."
+      },
+      {
+        "title": "Ergebnis prüfen",
+        "text": "Klicke unten auf die blaue Schaltfläche. Die neue PDF öffnet sich und ist noch nicht gespeichert."
+      },
+      {
+        "title": "Original behalten",
+        "text": "Pfeil neben Speichern → Speichern unter. Am Handy unter Weitere Werkzeuge. Neuen Namen wählen."
+      }
+    ]
+  },
+  "es": {
+    "title": "Combinar archivos en un PDF",
+    "description": "Ordena varios PDF o fotos y guárdalos en un solo documento.",
+    "steps": [
+      {
+        "title": "Elige los archivos",
+        "text": "En Inicio, pulsa Combinar archivos → Elegir archivos. Selecciona los dos PDF."
+      },
+      {
+        "title": "Coloca A antes de B",
+        "text": "Usa las flechas junto al nombre del archivo. Aquí bajamos B un puesto."
+      },
+      {
+        "title": "Comprueba el PDF",
+        "text": "Pulsa el botón azul de abajo. El nuevo PDF se abre, pero aún no está guardado."
+      },
+      {
+        "title": "Conserva el original",
+        "text": "Flecha junto a Guardar → Guardar como. En el móvil, abre Más herramientas. Usa otro nombre."
+      }
+    ]
+  },
+  "it": {
+    "title": "Unire file in un PDF",
+    "description": "Disponi PDF o foto nell’ordine desiderato e salvali in un unico documento.",
+    "steps": [
+      {
+        "title": "Scegli i file",
+        "text": "Nella schermata iniziale, seleziona Unisci file → Scegli file. Seleziona i due PDF."
+      },
+      {
+        "title": "Metti A prima di B",
+        "text": "Usa le frecce accanto al nome del file. Qui spostiamo B in basso di una posizione."
+      },
+      {
+        "title": "Controlla il PDF",
+        "text": "Premi il pulsante blu in basso. Il nuovo PDF si apre, ma non è ancora salvato."
+      },
+      {
+        "title": "Conserva l’originale",
+        "text": "Freccia accanto a Salva → Salva con nome. Sul telefono, cerca in Altri strumenti. Cambia nome."
+      }
+    ]
+  },
+  "pt": {
+    "title": "Combinar ficheiros num PDF",
+    "description": "Ordene os PDF ou fotografias e guarde tudo num único documento.",
+    "steps": [
+      {
+        "title": "Escolher os ficheiros",
+        "text": "No início, selecione Combinar ficheiros → Escolher ficheiros. Selecione os dois PDF."
+      },
+      {
+        "title": "Colocar A antes de B",
+        "text": "Use as setas junto ao nome do ficheiro. Aqui, desça B uma posição."
+      },
+      {
+        "title": "Verificar o PDF",
+        "text": "Prima o botão azul em baixo. O novo PDF abre, mas ainda não está guardado."
+      },
+      {
+        "title": "Manter o original",
+        "text": "Seta junto a Guardar → Guardar Como. No telemóvel, veja Mais ferramentas. Use outro nome."
+      }
+    ]
+  },
+  "pt-BR": {
+    "title": "Combinar arquivos em um PDF",
+    "description": "Organize PDFs ou fotos na ordem desejada e salve tudo em um único documento.",
+    "steps": [
+      {
+        "title": "Escolha os arquivos",
+        "text": "Na tela inicial, toque em Combinar arquivos → Escolher Arquivos. Selecione os dois PDFs."
+      },
+      {
+        "title": "Coloque A antes de B",
+        "text": "Use as setas ao lado do nome do arquivo. Aqui, mova B uma posição para baixo."
+      },
+      {
+        "title": "Confira o PDF",
+        "text": "Toque no botão azul na parte inferior. O novo PDF se abre, mas ainda não foi salvo."
+      },
+      {
+        "title": "Mantenha o original",
+        "text": "Seta ao lado de Salvar → Salvar Como. No celular, abra Mais ferramentas. Use outro nome."
+      }
+    ]
+  },
+  "nl": {
+    "title": "Bestanden samenvoegen tot één pdf",
+    "description": "Zet pdf’s of foto’s in de juiste volgorde en sla ze op als één document.",
+    "steps": [
+      {
+        "title": "Bestanden kiezen",
+        "text": "Kies op het startscherm Bestanden samenvoegen → Bestanden kiezen. Selecteer beide pdf’s."
+      },
+      {
+        "title": "A voor B zetten",
+        "text": "Gebruik de pijlen naast de bestandsnaam. Verplaats B hier één plaats omlaag."
+      },
+      {
+        "title": "Pdf controleren",
+        "text": "Klik onderaan op de blauwe knop. De nieuwe pdf opent, maar is nog niet opgeslagen."
+      },
+      {
+        "title": "Origineel behouden",
+        "text": "Pijl naast Opslaan → Opslaan als. Op de telefoon onder Meer gereedschap. Kies een andere naam."
+      }
+    ]
+  }
+}
