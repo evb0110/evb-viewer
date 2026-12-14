@@ -229,6 +229,7 @@ async function runClassifierForRangeAsync(
     head: string,
     options: {
         event?: string;
+        ref?: string;
         includeWorktree?: boolean;
         outputFile?: string;
         provedRustJson?: string;
@@ -247,7 +248,7 @@ async function runClassifierForRangeAsync(
     const { stdout } = await execFileAsync(process.execPath, arguments_, {
         cwd: root,
         encoding: 'utf8',
-        env: { ...process.env, GITHUB_OUTPUT: options.outputFile },
+        env: { ...process.env, GITHUB_OUTPUT: options.outputFile, GITHUB_REF: options.ref },
     });
     return JSON.parse(stdout) as IChangedAreaSelection & { files: string[] | null };
 }
@@ -266,6 +267,7 @@ function runClassifierForRange(
     head: string,
     options: {
         event?: string;
+        ref?: string;
         includeWorktree?: boolean;
         outputFile?: string;
         provedRustJson?: string;
@@ -284,7 +286,7 @@ function runClassifierForRange(
     const result = spawnSync(process.execPath, arguments_, {
         cwd: root,
         encoding: 'utf8',
-        env: { ...process.env, GITHUB_OUTPUT: options.outputFile },
+        env: { ...process.env, GITHUB_OUTPUT: options.outputFile, GITHUB_REF: options.ref },
     });
     expect(result.status, result.stderr).toBe(0);
     return JSON.parse(result.stdout) as IChangedAreaSelection & { files: string[] | null };
@@ -2139,6 +2141,12 @@ describe('changed-area classifier', () => {
 
             expect(await runClassifierForRangeAsync(root, head, head, { event: 'push' })).toMatchObject({
                 selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe'],
+                verifiedTree: true,
+                rust_crates: [],
+                rust_catastrophe: true,
+            });
+            expect(await runClassifierForRangeAsync(root, head, head, { event: 'push', ref: 'refs/heads/main' })).toMatchObject({
+                selected: ['publication_policy', 'build_wasm', 'rust', 'scan_cleanup_catastrophe', 'android_build', 'android_e2e'],
                 verifiedTree: true,
                 rust_crates: [],
                 rust_catastrophe: true,
