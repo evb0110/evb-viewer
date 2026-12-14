@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw
 WORK = Path(".devkit/scans")
 FPS = 24
 SIZE = (1280, 960)
-POSTERS = {"searchable-pdf": 8, "clean-scans": 4, "crop-pages": 3, "review-to-docx": 5}
+POSTERS = {"searchable-pdf": 8, "crop-pages": 3, "review-to-docx": 5}
 
 
 def stage(shot):
@@ -53,7 +53,6 @@ def stage(shot):
         "crop-pages1.png": 108,
         "crop-pages4.png": 40,
         "crop-pages6.png": 111,
-        "clean-scans1.png": 108,
     }
     if shot["point"]:
         tx, ty = shot["point"]
@@ -141,7 +140,7 @@ def film(slug):
                 if not raw or (point and (f < 22 or f == 40)):
                     u = min(1, f / 21)
                     img = (
-                        cursor(scene, point, u * u * (3 - 2 * u), slug in ("clean-scans", "crop-pages"))
+                        cursor(scene, point, u * u * (3 - 2 * u), slug == "crop-pages")
                         if point and f < 40
                         else scene
                     )

@@ -123,26 +123,6 @@ async function review(p) {
     }
     await snap(4, [1054, 632, 486, 348]);
 }
-async function compact() {
-    const p = await open(true);
-    const snap = recorder(p, 'clean-scans');
-    await snap(1, [0, 0, 390, 280], button(p, 'More tools'), true);
-    const clean = text(p, 'Scan cleanup');
-    await clean.scrollIntoViewIfNeeded();
-    const box = await clean.boundingBox();
-    await snap(1, [0, Math.min(564, Math.round(box.y) - 140), 390, 280], clean, true);
-    await p.getByText('4 source pages → 4 output pages', { exact: true }).first().waitFor({ timeout: 60000 });
-    await p.waitForTimeout(2100);
-    await snap(2, [0, 0, 390, 280], text(p, 'Original'), true);
-    await snap(2, [0, 0, 390, 280], text(p, 'Cleaned'), true);
-    await snap(2, [0, 0, 390, 280]);
-    await snap(3, [0, 564, 390, 280], button(p, 'Clean up'), true);
-    await button(p, 'Save as…').waitFor({ timeout: 90000 });
-    const download = p.waitForEvent('download');
-    await snap(4, [0, 564, 390, 280], button(p, 'Save as…'), true);
-    await (await download).saveAs(root + '/cleaned.pdf');
-    await p.close();
-}
 async function crop() {
     const p = await open(true);
     const snap = recorder(p, 'crop-pages');
@@ -174,7 +154,7 @@ async function crop() {
     await p.close();
 }
 try {
-    const tasks = { ocr, compact, crop };
+    const tasks = { ocr, crop };
     for (const name of process.argv.slice(2)) {
         await tasks[name]();
     }

@@ -4,20 +4,86 @@
     "description": "Compare a cleaner copy with the original before saving. Cleanup rebuilds pages as images; run OCR afterwards if you need searchable text.",
     "steps": [
       {
-        "title": "Open Scan cleanup",
-        "text": "Open the scanned PDF. On a phone, tap More tools (…) and scroll to Scan cleanup. On a wide toolbar, look for the scissors."
+        "id": "more-tools",
+        "title": "Open More tools (…)",
+        "text": "Open the scanned PDF. Click the three dots at the top right."
       },
       {
-        "title": "Compare Original and Cleaned",
-        "text": "Switch between the previews. Check that page numbers and lines at the edges still fit inside the blue outline."
+        "id": "scan-cleanup",
+        "title": "Choose Scan cleanup",
+        "text": "Click the scissors labeled Scan cleanup. On a wide toolbar you can click the scissors directly."
       },
       {
-        "title": "Choose Clean up",
-        "text": "Check the output page count. If the preview looks right, choose Clean up and wait for the new PDF to open."
+        "id": "original",
+        "title": "Check Original",
+        "text": "Wait for the preview and page count. Click Original above the preview. Note the page number and the last line of text."
       },
       {
-        "title": "Save a separate copy",
-        "text": "Choose Save as… in the completion message. Give the cleaned PDF a different name so you can keep the original."
+        "id": "cleaned",
+        "title": "Compare with Cleaned",
+        "text": "Click Cleaned above the same page. Wait for the cleaned page to appear. Check that the blue frame includes the number and the last line."
+      },
+      {
+        "id": "page-count",
+        "title": "Check the page count",
+        "text": "The count at the top should show four output pages for the four pages in this example. Stop if any pages are missing."
+      },
+      {
+        "id": "clean-up",
+        "title": "Click Clean up at the top right",
+        "text": "If the preview looks right, click Clean up. Wait for the cleaned PDF to open in a new tab."
+      },
+      {
+        "id": "save-copy",
+        "title": "Choose Save as…",
+        "text": "Click Save as… in the completion message at the bottom right. Use a different filename if asked, or check Downloads."
+      },
+      {
+        "id": "check-copy",
+        "title": "Reopen the saved copy",
+        "text": "Open the new file, not the original. Check the filename, four pages and the text at the edges of the first and last pages."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Tap More tools (…)",
+        "text": "Open the scanned PDF and tap the three dots at the top right. The menu starts with File."
+      },
+      {
+        "id": "scan-cleanup",
+        "title": "Swipe up to Scan cleanup",
+        "text": "Swipe up inside the menu until you see Scan cleanup. Tap it to open the preview."
+      },
+      {
+        "id": "original",
+        "title": "Tap Original",
+        "text": "Wait for the preview and page count. Above the preview, tap Original. Note the page number and the last line of text."
+      },
+      {
+        "id": "cleaned",
+        "title": "Tap Cleaned",
+        "text": "Tap Cleaned above the same page. Wait for the cleaned page to appear. Check that the blue frame includes the number and the last line."
+      },
+      {
+        "id": "page-count",
+        "title": "Check the page count",
+        "text": "The count at the top should show four output pages for the four pages in this example. Stop if any pages are missing."
+      },
+      {
+        "id": "clean-up",
+        "title": "Tap Clean up at the bottom",
+        "text": "Use Clean up in the bottom bar, not Done. Wait for the new PDF to open."
+      },
+      {
+        "id": "save-copy",
+        "title": "Tap Save as…",
+        "text": "In the completion message at the bottom, tap Save as… and keep a separate copy. Check Downloads if no location was requested."
+      },
+      {
+        "id": "check-copy",
+        "title": "Reopen the saved copy",
+        "text": "Open the new file, not the original. Check the filename, four pages and the text at the edges of the first and last pages."
       }
     ]
   },
@@ -26,20 +92,86 @@
     "description": "Сравните результат с оригиналом до сохранения. После очистки страницы становятся изображениями. Для поиска по тексту запустите OCR заново.",
     "steps": [
       {
+        "id": "more-tools",
+        "title": "Откройте «Ещё» (…)",
+        "text": "Откройте скан в PDF и нажмите на три точки вверху справа."
+      },
+      {
+        "id": "scan-cleanup",
         "title": "Выберите «Очистка скана»",
-        "text": "Откройте PDF. На телефоне нажмите «Ещё» (…) и прокрутите до пункта «Очистка скана». На широкой панели ищите ножницы."
+        "text": "Нажмите «Очистка скана» рядом с ножницами. На широкой панели можно сразу нажать на ножницы."
       },
       {
-        "title": "Сравните «Оригинал» и «Результат»",
-        "text": "Переключайтесь между видами. Проверьте, что номера страниц и крайние строки попадают в синюю рамку."
+        "id": "original",
+        "title": "Проверьте «Оригинал»",
+        "text": "Дождитесь предпросмотра и подсчёта страниц. Над страницей нажмите «Оригинал». Обратите внимание на номер страницы и последнюю строку."
       },
       {
-        "title": "Нажмите «Очистить»",
-        "text": "Проверьте итоговое число страниц. Если всё в порядке, нажмите «Очистить» и дождитесь открытия нового PDF."
+        "id": "cleaned",
+        "title": "Нажмите «Результат»",
+        "text": "Нажмите «Результат» над той же страницей. Дождитесь обновления страницы. Проверьте, что номер и последняя строка попали в синюю рамку."
       },
       {
-        "title": "Сохраните отдельную копию",
-        "text": "В сообщении о завершении нажмите «Сохранить как…». Укажите другое имя, чтобы оставить оригинал."
+        "id": "page-count",
+        "title": "Проверьте число страниц",
+        "text": "Сверху указано, сколько страниц получится. В примере должны остаться все четыре. Если какой-то страницы нет, не запускайте очистку."
+      },
+      {
+        "id": "clean-up",
+        "title": "Вверху справа нажмите «Очистить»",
+        "text": "Если всё в порядке, нажмите «Очистить». Дождитесь открытия нового PDF в отдельной вкладке."
+      },
+      {
+        "id": "save-copy",
+        "title": "Выберите «Сохранить как…»",
+        "text": "В сообщении внизу справа нажмите «Сохранить как…». Если появится запрос, задайте другое имя. Иначе проверьте папку «Загрузки»."
+      },
+      {
+        "id": "check-copy",
+        "title": "Откройте сохранённую копию",
+        "text": "Откройте новый файл, а не оригинал. Проверьте имя, число страниц и текст по краям на первой и последней страницах."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Нажмите «Ещё» (…)",
+        "text": "Откройте скан в PDF и нажмите на три точки вверху справа. Меню начинается с раздела «Файл»."
+      },
+      {
+        "id": "scan-cleanup",
+        "title": "Найдите «Очистка скана»",
+        "text": "Проведите пальцем вверх по меню до пункта «Очистка скана». Нажмите на него, чтобы увидеть результат."
+      },
+      {
+        "id": "original",
+        "title": "Нажмите «Оригинал»",
+        "text": "Дождитесь предпросмотра и подсчёта страниц. Над страницей нажмите «Оригинал». Обратите внимание на номер страницы и последнюю строку."
+      },
+      {
+        "id": "cleaned",
+        "title": "Нажмите «Результат»",
+        "text": "Нажмите «Результат» над той же страницей. Дождитесь обновления страницы. Проверьте, что номер и последняя строка попали в синюю рамку."
+      },
+      {
+        "id": "page-count",
+        "title": "Проверьте число страниц",
+        "text": "Сверху указано, сколько страниц получится. В примере должны остаться все четыре. Если какой-то страницы нет, не запускайте очистку."
+      },
+      {
+        "id": "clean-up",
+        "title": "Внизу нажмите «Очистить»",
+        "text": "На нижней панели нажмите «Очистить», а не «Готово». Дождитесь открытия нового PDF."
+      },
+      {
+        "id": "save-copy",
+        "title": "Нажмите «Сохранить как…»",
+        "text": "В сообщении внизу нажмите «Сохранить как…» и сохраните отдельную копию. Если запроса не было, проверьте папку «Загрузки»."
+      },
+      {
+        "id": "check-copy",
+        "title": "Откройте сохранённую копию",
+        "text": "Откройте новый файл, а не оригинал. Проверьте имя, число страниц и текст по краям на первой и последней страницах."
       }
     ]
   },
@@ -48,20 +180,86 @@
     "description": "Comparez le résultat à l’original avant d’enregistrer. Le nettoyage recrée les pages sous forme d’images. Pour rechercher des mots, relancez ensuite l’OCR.",
     "steps": [
       {
-        "title": "Ouvrez Nettoyage des scans",
-        "text": "Ouvrez le PDF. Sur téléphone, touchez Plus d’outils (…) et faites défiler jusqu’à Nettoyage des scans. Sur la barre étendue, cherchez les ciseaux."
+        "id": "more-tools",
+        "title": "Ouvrez Plus d’outils (…)",
+        "text": "Ouvrez le PDF numérisé. Cliquez sur les trois points en haut à droite."
       },
       {
-        "title": "Comparez Original et Nettoyé",
-        "text": "Passez d’un aperçu à l’autre. Vérifiez que les numéros de page et les lignes proches des bords restent dans le cadre bleu."
+        "id": "scan-cleanup",
+        "title": "Choisissez Nettoyage des scans",
+        "text": "Cliquez sur Nettoyage des scans à côté des ciseaux. Sur une barre plus large, cliquez directement sur les ciseaux."
       },
       {
-        "title": "Choisissez Nettoyer",
-        "text": "Vérifiez le nombre de pages prévu. Si l’aperçu vous convient, choisissez Nettoyer et attendez l’ouverture du nouveau PDF."
+        "id": "original",
+        "title": "Affichez Original",
+        "text": "Attendez que l’aperçu et le nombre de pages s’affichent. Choisissez Original au-dessus de l’aperçu. Repérez le numéro de page et la dernière ligne."
       },
       {
-        "title": "Enregistrez une copie",
-        "text": "Dans le message de fin, choisissez Enregistrer sous… Donnez un autre nom au PDF pour garder l’original."
+        "id": "cleaned",
+        "title": "Comparez avec Nettoyé",
+        "text": "Choisissez Nettoyé sur la même page. Attendez que l’aperçu se mette à jour. Vérifiez que le numéro et la dernière ligne sont dans le cadre bleu."
+      },
+      {
+        "id": "page-count",
+        "title": "Vérifiez le nombre de pages",
+        "text": "En haut, le résultat doit compter quatre pages dans cet exemple. N’allez pas plus loin s’il en manque."
+      },
+      {
+        "id": "clean-up",
+        "title": "Cliquez sur Nettoyer en haut à droite",
+        "text": "Si l’aperçu convient, cliquez sur Nettoyer et attendez que le nouveau PDF s’ouvre dans un autre onglet."
+      },
+      {
+        "id": "save-copy",
+        "title": "Choisissez Enregistrer sous…",
+        "text": "Dans le message en bas à droite, cliquez sur Enregistrer sous… Changez le nom si on vous le demande. Sinon, consultez vos téléchargements."
+      },
+      {
+        "id": "check-copy",
+        "title": "Rouvrez la copie",
+        "text": "Ouvrez le nouveau fichier. Vérifiez le nom, les quatre pages et le texte près des bords sur la première et la dernière page."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Touchez Plus d’outils (…)",
+        "text": "Ouvrez le PDF numérisé. Touchez les trois points en haut à droite."
+      },
+      {
+        "id": "scan-cleanup",
+        "title": "Faites défiler le menu",
+        "text": "Balayez le menu vers le haut jusqu’à Nettoyage des scans. Touchez cette option."
+      },
+      {
+        "id": "original",
+        "title": "Affichez Original",
+        "text": "Attendez que l’aperçu et le nombre de pages s’affichent. Choisissez Original au-dessus de l’aperçu. Repérez le numéro de page et la dernière ligne."
+      },
+      {
+        "id": "cleaned",
+        "title": "Comparez avec Nettoyé",
+        "text": "Choisissez Nettoyé sur la même page. Attendez que l’aperçu se mette à jour. Vérifiez que le numéro et la dernière ligne sont dans le cadre bleu."
+      },
+      {
+        "id": "page-count",
+        "title": "Vérifiez le nombre de pages",
+        "text": "En haut, le résultat doit compter quatre pages dans cet exemple. N’allez pas plus loin s’il en manque."
+      },
+      {
+        "id": "clean-up",
+        "title": "Touchez Nettoyer en bas",
+        "text": "Touchez Nettoyer dans la barre du bas, et non Terminé. Attendez que le nouveau PDF s’ouvre."
+      },
+      {
+        "id": "save-copy",
+        "title": "Touchez Enregistrer sous…",
+        "text": "Dans le message en bas, touchez Enregistrer sous… Gardez une copie distincte. Si rien ne s’affiche, consultez vos téléchargements."
+      },
+      {
+        "id": "check-copy",
+        "title": "Rouvrez la copie",
+        "text": "Ouvrez le nouveau fichier. Vérifiez le nom, les quatre pages et le texte près des bords sur la première et la dernière page."
       }
     ]
   },
@@ -70,20 +268,86 @@
     "description": "Vergleichen Sie das Ergebnis vor dem Speichern mit dem Original. Die Seiten werden als Bilder neu erstellt. Für durchsuchbaren Text führen Sie danach OCR aus.",
     "steps": [
       {
-        "title": "Scanbereinigung öffnen",
-        "text": "Öffnen Sie das PDF. Tippen Sie am Handy auf Weitere Werkzeuge (…) und scrollen Sie zu Scanbereinigung. In der breiten Symbolleiste finden Sie das Scherensymbol."
+        "id": "more-tools",
+        "title": "Weitere Werkzeuge (…) öffnen",
+        "text": "Öffnen Sie den Scan als PDF. Klicken Sie oben rechts auf die drei Punkte."
       },
       {
-        "title": "Original und Gereinigt vergleichen",
-        "text": "Wechseln Sie zwischen den Ansichten. Prüfen Sie, ob Seitenzahlen und Randzeilen im blauen Rahmen liegen."
+        "id": "scan-cleanup",
+        "title": "Scanbereinigung wählen",
+        "text": "Klicken Sie auf Scanbereinigung neben der Schere. In einer breiten Symbolleiste können Sie die Schere direkt anklicken."
       },
       {
-        "title": "Bereinigen wählen",
-        "text": "Prüfen Sie die Zahl der Ausgabeseiten. Wenn die Vorschau stimmt, wählen Sie Bereinigen und warten Sie, bis das neue PDF geöffnet wird."
+        "id": "original",
+        "title": "Original ansehen",
+        "text": "Warten Sie, bis Vorschau und Seitenanzahl angezeigt werden. Wählen Sie über der Vorschau Original. Achten Sie auf die Seitenzahl und die letzte Textzeile."
       },
       {
-        "title": "Eine Kopie speichern",
-        "text": "Wählen Sie in der Abschlussmeldung Speichern unter… und vergeben Sie einen anderen Namen, um das Original zu behalten."
+        "id": "cleaned",
+        "title": "Mit Gereinigt vergleichen",
+        "text": "Wählen Sie auf derselben Seite Gereinigt. Warten Sie, bis die Vorschau aktualisiert ist. Liegen Seitenzahl und letzte Zeile im blauen Rahmen?"
+      },
+      {
+        "id": "page-count",
+        "title": "Seitenzahl prüfen",
+        "text": "Oben sollten im Beispiel vier Ausgabeseiten stehen. Fahren Sie nicht fort, wenn Seiten fehlen."
+      },
+      {
+        "id": "clean-up",
+        "title": "Oben rechts auf Bereinigen klicken",
+        "text": "Stimmt die Vorschau? Klicken Sie auf Bereinigen und warten Sie, bis das neue PDF in einem eigenen Tab erscheint."
+      },
+      {
+        "id": "save-copy",
+        "title": "Speichern unter… wählen",
+        "text": "Klicken Sie in der Meldung unten rechts auf Speichern unter… Wählen Sie einen neuen Namen oder sehen Sie im Downloadordner nach."
+      },
+      {
+        "id": "check-copy",
+        "title": "Kopie wieder öffnen",
+        "text": "Öffnen Sie die neue Datei. Prüfen Sie den Dateinamen, die vier Seiten und den Text an den Rändern der ersten und letzten Seite."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Weitere Werkzeuge (…) antippen",
+        "text": "Öffnen Sie den Scan als PDF und tippen Sie oben rechts auf die drei Punkte."
+      },
+      {
+        "id": "scan-cleanup",
+        "title": "Zur Scanbereinigung scrollen",
+        "text": "Wischen Sie im Menü nach oben, bis Scanbereinigung erscheint. Tippen Sie darauf."
+      },
+      {
+        "id": "original",
+        "title": "Original ansehen",
+        "text": "Warten Sie, bis Vorschau und Seitenanzahl angezeigt werden. Wählen Sie über der Vorschau Original. Achten Sie auf die Seitenzahl und die letzte Textzeile."
+      },
+      {
+        "id": "cleaned",
+        "title": "Mit Gereinigt vergleichen",
+        "text": "Wählen Sie auf derselben Seite Gereinigt. Warten Sie, bis die Vorschau aktualisiert ist. Liegen Seitenzahl und letzte Zeile im blauen Rahmen?"
+      },
+      {
+        "id": "page-count",
+        "title": "Seitenzahl prüfen",
+        "text": "Oben sollten im Beispiel vier Ausgabeseiten stehen. Fahren Sie nicht fort, wenn Seiten fehlen."
+      },
+      {
+        "id": "clean-up",
+        "title": "Unten auf Bereinigen tippen",
+        "text": "Tippen Sie unten auf Bereinigen, nicht auf Fertig. Warten Sie, bis sich das neue PDF öffnet."
+      },
+      {
+        "id": "save-copy",
+        "title": "Speichern unter… antippen",
+        "text": "Tippen Sie in der Meldung unten auf Speichern unter… Sichern Sie eine eigene Kopie oder sehen Sie im Downloadordner nach."
+      },
+      {
+        "id": "check-copy",
+        "title": "Kopie wieder öffnen",
+        "text": "Öffnen Sie die neue Datei. Prüfen Sie den Dateinamen, die vier Seiten und den Text an den Rändern der ersten und letzten Seite."
       }
     ]
   },
@@ -92,20 +356,86 @@
     "description": "Compara el resultado con el original antes de guardar. La limpieza reconstruye las páginas como imágenes. Para buscar texto, vuelve a ejecutar el OCR.",
     "steps": [
       {
-        "title": "Abre Limpieza de escaneos",
-        "text": "Abre el PDF. En el móvil, toca Más herramientas (…) y desplázate hasta Limpieza de escaneos. En la barra ampliada, busca las tijeras."
+        "id": "more-tools",
+        "title": "Abre Más herramientas (…)",
+        "text": "Abre el PDF escaneado. Haz clic en los tres puntos de arriba a la derecha."
       },
       {
-        "title": "Compara Original y Limpia",
-        "text": "Alterna entre las vistas. Comprueba que los números de página y las líneas de los bordes quedan dentro del marco azul."
+        "id": "scan-cleanup",
+        "title": "Elige Limpieza de escaneos",
+        "text": "Haz clic en Limpieza de escaneos junto a las tijeras. Si la barra es ancha, puedes pulsar las tijeras directamente."
       },
       {
-        "title": "Elige Limpiar",
-        "text": "Revisa el número de páginas de salida. Si la vista previa es correcta, pulsa Limpiar y espera a que se abra el nuevo PDF."
+        "id": "original",
+        "title": "Mira el Original",
+        "text": "Espera a que aparezcan la vista previa y el número de páginas. Elige Original encima de la vista previa. Fíjate en el número de página y en la última línea."
       },
       {
-        "title": "Guarda una copia aparte",
-        "text": "En el aviso final, elige Guardar como… y usa un nombre distinto para conservar el original."
+        "id": "cleaned",
+        "title": "Compara con Limpia",
+        "text": "Elige Limpia en la misma página. Espera a que se actualice la página. Comprueba que el número y la última línea estén dentro del marco azul."
+      },
+      {
+        "id": "page-count",
+        "title": "Comprueba el total de páginas",
+        "text": "En la parte superior deben figurar cuatro páginas de salida en este ejemplo. No sigas si falta alguna."
+      },
+      {
+        "id": "clean-up",
+        "title": "Pulsa Limpiar arriba a la derecha",
+        "text": "Si la vista previa es correcta, pulsa Limpiar. Espera a que el nuevo PDF se abra en otra pestaña."
+      },
+      {
+        "id": "save-copy",
+        "title": "Elige Guardar como…",
+        "text": "Haz clic en Guardar como… en el aviso inferior derecho. Si se te pide, cambia el nombre. Si no, mira en Descargas."
+      },
+      {
+        "id": "check-copy",
+        "title": "Vuelve a abrir la copia",
+        "text": "Abre el archivo nuevo. Comprueba el nombre, las cuatro páginas y el texto de los bordes en la primera y la última página."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Toca Más herramientas (…)",
+        "text": "Abre el PDF escaneado. Toca los tres puntos de arriba a la derecha."
+      },
+      {
+        "id": "scan-cleanup",
+        "title": "Busca Limpieza de escaneos",
+        "text": "Desliza el dedo hacia arriba dentro del menú hasta ver Limpieza de escaneos y toca esa opción."
+      },
+      {
+        "id": "original",
+        "title": "Mira el Original",
+        "text": "Espera a que aparezcan la vista previa y el número de páginas. Elige Original encima de la vista previa. Fíjate en el número de página y en la última línea."
+      },
+      {
+        "id": "cleaned",
+        "title": "Compara con Limpia",
+        "text": "Elige Limpia en la misma página. Espera a que se actualice la página. Comprueba que el número y la última línea estén dentro del marco azul."
+      },
+      {
+        "id": "page-count",
+        "title": "Comprueba el total de páginas",
+        "text": "En la parte superior deben figurar cuatro páginas de salida en este ejemplo. No sigas si falta alguna."
+      },
+      {
+        "id": "clean-up",
+        "title": "Toca Limpiar abajo",
+        "text": "En la barra inferior toca Limpiar, no Listo. Espera a que se abra el nuevo PDF."
+      },
+      {
+        "id": "save-copy",
+        "title": "Toca Guardar como…",
+        "text": "En el aviso de abajo toca Guardar como… y guarda una copia aparte. Si no se te pide una ubicación, mira en Descargas."
+      },
+      {
+        "id": "check-copy",
+        "title": "Vuelve a abrir la copia",
+        "text": "Abre el archivo nuevo. Comprueba el nombre, las cuatro páginas y el texto de los bordes en la primera y la última página."
       }
     ]
   },
@@ -114,20 +444,86 @@
     "description": "Confronta il risultato con l’originale prima di salvare. La pulizia ricrea le pagine come immagini. Per cercare parole, esegui di nuovo l’OCR.",
     "steps": [
       {
-        "title": "Apri Pulizia delle scansioni",
-        "text": "Apri il PDF. Sul telefono tocca Altri strumenti (…) e scorri fino a Pulizia delle scansioni. Sulla barra estesa cerca le forbici."
+        "id": "more-tools",
+        "title": "Apri Altri strumenti (…)",
+        "text": "Apri il PDF scansionato e fai clic sui tre puntini in alto a destra."
       },
       {
-        "title": "Confronta Originale e Pulito",
-        "text": "Passa da un’anteprima all’altra. Verifica che i numeri di pagina e le righe ai margini rimangano nel riquadro blu."
+        "id": "scan-cleanup",
+        "title": "Scegli Pulizia delle scansioni",
+        "text": "Fai clic su Pulizia delle scansioni accanto alle forbici. Sulla barra estesa puoi fare clic direttamente sulle forbici."
       },
       {
-        "title": "Scegli Pulisci",
-        "text": "Controlla il numero di pagine in uscita. Se l’anteprima va bene, premi Pulisci e attendi che si apra il nuovo PDF."
+        "id": "original",
+        "title": "Controlla l’Originale",
+        "text": "Attendi che appaiano l’anteprima e il numero di pagine. Scegli Originale sopra l’anteprima. Osserva il numero della pagina e l’ultima riga."
       },
       {
-        "title": "Salva una copia separata",
-        "text": "Nel messaggio finale scegli Salva con nome… e usa un nome diverso per conservare l’originale."
+        "id": "cleaned",
+        "title": "Confronta con Pulito",
+        "text": "Scegli Pulito sulla stessa pagina. Attendi che la pagina si aggiorni. Controlla che il numero e l’ultima riga siano nel riquadro blu."
+      },
+      {
+        "id": "page-count",
+        "title": "Controlla il numero di pagine",
+        "text": "In alto devono risultare quattro pagine in questo esempio. Non procedere se ne manca una."
+      },
+      {
+        "id": "clean-up",
+        "title": "Premi Pulisci in alto a destra",
+        "text": "Se l’anteprima va bene, premi Pulisci. Attendi che il nuovo PDF si apra in un’altra scheda."
+      },
+      {
+        "id": "save-copy",
+        "title": "Scegli Salva con nome…",
+        "text": "Fai clic su Salva con nome… nel messaggio in basso a destra. Se richiesto, cambia il nome. Altrimenti controlla la cartella Download."
+      },
+      {
+        "id": "check-copy",
+        "title": "Riapri la copia",
+        "text": "Apri il nuovo file. Controlla il nome, le quattro pagine e il testo ai margini della prima e dell’ultima pagina."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Tocca Altri strumenti (…)",
+        "text": "Apri il PDF scansionato e tocca i tre puntini in alto a destra."
+      },
+      {
+        "id": "scan-cleanup",
+        "title": "Cerca Pulizia delle scansioni",
+        "text": "Scorri verso l’alto nel menu fino a Pulizia delle scansioni e tocca la voce."
+      },
+      {
+        "id": "original",
+        "title": "Controlla l’Originale",
+        "text": "Attendi che appaiano l’anteprima e il numero di pagine. Scegli Originale sopra l’anteprima. Osserva il numero della pagina e l’ultima riga."
+      },
+      {
+        "id": "cleaned",
+        "title": "Confronta con Pulito",
+        "text": "Scegli Pulito sulla stessa pagina. Attendi che la pagina si aggiorni. Controlla che il numero e l’ultima riga siano nel riquadro blu."
+      },
+      {
+        "id": "page-count",
+        "title": "Controlla il numero di pagine",
+        "text": "In alto devono risultare quattro pagine in questo esempio. Non procedere se ne manca una."
+      },
+      {
+        "id": "clean-up",
+        "title": "Tocca Pulisci in basso",
+        "text": "Nella barra in basso tocca Pulisci, non Fine. Attendi che si apra il nuovo PDF."
+      },
+      {
+        "id": "save-copy",
+        "title": "Tocca Salva con nome…",
+        "text": "Nel messaggio in basso tocca Salva con nome… e salva una copia separata. Se non viene richiesta una posizione, controlla i download."
+      },
+      {
+        "id": "check-copy",
+        "title": "Riapri la copia",
+        "text": "Apri il nuovo file. Controlla il nome, le quattro pagine e il testo ai margini della prima e dell’ultima pagina."
       }
     ]
   },
@@ -136,20 +532,86 @@
     "description": "Compare o resultado com o original antes de guardar. A limpeza recria as páginas como imagens. Para pesquisar texto, volte a executar o OCR no fim.",
     "steps": [
       {
-        "title": "Abra Limpeza de digitalizações",
-        "text": "Abra o PDF. No telemóvel, toque em Mais ferramentas (…) e procure Limpeza de digitalizações. Na barra expandida, procure a tesoura."
+        "id": "more-tools",
+        "title": "Abra Mais ferramentas (…)",
+        "text": "Abra o PDF digitalizado e clique nos três pontos no canto superior direito."
       },
       {
-        "title": "Compare Original e Limpo",
-        "text": "Alterne entre as pré-visualizações. Confirme que os números das páginas e as linhas nas margens ficam dentro da moldura azul."
+        "id": "scan-cleanup",
+        "title": "Escolha Limpeza de digitalizações",
+        "text": "Clique em Limpeza de digitalizações junto à tesoura. Numa barra larga, pode clicar diretamente na tesoura."
       },
       {
-        "title": "Escolha Limpar",
-        "text": "Confira o número de páginas de saída. Se a pré-visualização estiver bem, toque em Limpar e aguarde que o novo PDF abra."
+        "id": "original",
+        "title": "Veja o Original",
+        "text": "Aguarde que a pré-visualização e o número de páginas apareçam. Escolha Original acima da pré-visualização. Repare no número da página e na última linha."
       },
       {
-        "title": "Guarde uma cópia separada",
-        "text": "Na mensagem final, escolha Guardar como… e dê outro nome ao PDF para manter o original."
+        "id": "cleaned",
+        "title": "Compare com Limpo",
+        "text": "Escolha Limpo na mesma página. Aguarde que a pré-visualização seja atualizada. Verifique se o número e a última linha ficam dentro da moldura azul."
+      },
+      {
+        "id": "page-count",
+        "title": "Confira o número de páginas",
+        "text": "No topo, o resultado deve indicar quatro páginas neste exemplo. Não prossiga se faltar alguma."
+      },
+      {
+        "id": "clean-up",
+        "title": "Clique em Limpar no canto superior direito",
+        "text": "Se a pré-visualização estiver correta, clique em Limpar. Aguarde que o novo PDF abra noutro separador."
+      },
+      {
+        "id": "save-copy",
+        "title": "Escolha Guardar como…",
+        "text": "Na mensagem em baixo à direita, clique em Guardar como… Dê outro nome se lhe for pedido. Caso contrário, consulte as transferências."
+      },
+      {
+        "id": "check-copy",
+        "title": "Volte a abrir a cópia",
+        "text": "Abra o novo ficheiro. Confira o nome, as quatro páginas e o texto nas margens da primeira e da última página."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Toque em Mais ferramentas (…)",
+        "text": "Abra o PDF digitalizado e toque nos três pontos no canto superior direito."
+      },
+      {
+        "id": "scan-cleanup",
+        "title": "Procure Limpeza de digitalizações",
+        "text": "Deslize o dedo para cima no menu até ver Limpeza de digitalizações e toque nessa opção."
+      },
+      {
+        "id": "original",
+        "title": "Veja o Original",
+        "text": "Aguarde que a pré-visualização e o número de páginas apareçam. Escolha Original acima da pré-visualização. Repare no número da página e na última linha."
+      },
+      {
+        "id": "cleaned",
+        "title": "Compare com Limpo",
+        "text": "Escolha Limpo na mesma página. Aguarde que a pré-visualização seja atualizada. Verifique se o número e a última linha ficam dentro da moldura azul."
+      },
+      {
+        "id": "page-count",
+        "title": "Confira o número de páginas",
+        "text": "No topo, o resultado deve indicar quatro páginas neste exemplo. Não prossiga se faltar alguma."
+      },
+      {
+        "id": "clean-up",
+        "title": "Toque em Limpar na barra inferior",
+        "text": "Na barra inferior, toque em Limpar, não em Concluído. Aguarde que o novo PDF abra."
+      },
+      {
+        "id": "save-copy",
+        "title": "Toque em Guardar como…",
+        "text": "Na mensagem em baixo, toque em Guardar como… e guarde uma cópia separada. Se não lhe pedirem a localização, consulte as transferências."
+      },
+      {
+        "id": "check-copy",
+        "title": "Volte a abrir a cópia",
+        "text": "Abra o novo ficheiro. Confira o nome, as quatro páginas e o texto nas margens da primeira e da última página."
       }
     ]
   },
@@ -158,20 +620,86 @@
     "description": "Compare o resultado com o original antes de salvar. A limpeza recria as páginas como imagens. Para buscar texto, execute o OCR de novo no final.",
     "steps": [
       {
-        "title": "Abra Limpeza de digitalização",
-        "text": "Abra o PDF. No celular, toque em Mais ferramentas (…) e role até Limpeza de digitalização. Na barra expandida, procure a tesoura."
+        "id": "more-tools",
+        "title": "Abra Mais ferramentas (…)",
+        "text": "Abra o PDF digitalizado e clique nos três pontos no canto superior direito."
       },
       {
-        "title": "Compare Original e Limpo",
-        "text": "Alterne entre as prévias. Confira se a numeração das páginas e as linhas das bordas ficam dentro do contorno azul."
+        "id": "scan-cleanup",
+        "title": "Escolha Limpeza de digitalização",
+        "text": "Clique em Limpeza de digitalização ao lado da tesoura. Na barra expandida, clique diretamente na tesoura."
       },
       {
-        "title": "Escolha Limpar",
-        "text": "Confira o número de páginas de saída. Se a prévia estiver boa, toque em Limpar e aguarde a abertura do novo PDF."
+        "id": "original",
+        "title": "Veja o Original",
+        "text": "Aguarde até ver a prévia e o número de páginas. Escolha Original acima da prévia. Observe o número da página e a última linha."
       },
       {
-        "title": "Salve uma cópia separada",
-        "text": "Na mensagem final, escolha Salvar como… e use outro nome para manter o original."
+        "id": "cleaned",
+        "title": "Compare com Limpo",
+        "text": "Escolha Limpo na mesma página. Espere a página ser atualizada. Confira se o número e a última linha estão dentro do contorno azul."
+      },
+      {
+        "id": "page-count",
+        "title": "Confira o total de páginas",
+        "text": "No topo, o resultado deve mostrar quatro páginas neste exemplo. Não prossiga se faltar alguma."
+      },
+      {
+        "id": "clean-up",
+        "title": "Clique em Limpar no canto superior direito",
+        "text": "Se a prévia estiver correta, clique em Limpar. Aguarde o novo PDF abrir em outra aba."
+      },
+      {
+        "id": "save-copy",
+        "title": "Escolha Salvar como…",
+        "text": "Na mensagem no canto inferior direito, clique em Salvar como… Se for solicitado um nome, escolha um diferente. Caso contrário, confira os downloads."
+      },
+      {
+        "id": "check-copy",
+        "title": "Reabra a cópia",
+        "text": "Abra o novo arquivo. Confira o nome, as quatro páginas e o texto nas bordas da primeira e da última página."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Toque em Mais ferramentas (…)",
+        "text": "Abra o PDF digitalizado e toque nos três pontos no canto superior direito."
+      },
+      {
+        "id": "scan-cleanup",
+        "title": "Procure Limpeza de digitalização",
+        "text": "Deslize o dedo para cima no menu até ver Limpeza de digitalização e toque nessa opção."
+      },
+      {
+        "id": "original",
+        "title": "Veja o Original",
+        "text": "Aguarde até ver a prévia e o número de páginas. Escolha Original acima da prévia. Observe o número da página e a última linha."
+      },
+      {
+        "id": "cleaned",
+        "title": "Compare com Limpo",
+        "text": "Escolha Limpo na mesma página. Espere a página ser atualizada. Confira se o número e a última linha estão dentro do contorno azul."
+      },
+      {
+        "id": "page-count",
+        "title": "Confira o total de páginas",
+        "text": "No topo, o resultado deve mostrar quatro páginas neste exemplo. Não prossiga se faltar alguma."
+      },
+      {
+        "id": "clean-up",
+        "title": "Toque em Limpar na barra inferior",
+        "text": "Na barra inferior, toque em Limpar, não em Concluído. Aguarde o novo PDF abrir."
+      },
+      {
+        "id": "save-copy",
+        "title": "Toque em Salvar como…",
+        "text": "Na mensagem embaixo, toque em Salvar como… e salve uma cópia separada. Se não for solicitado um local, confira os downloads."
+      },
+      {
+        "id": "check-copy",
+        "title": "Reabra a cópia",
+        "text": "Abra o novo arquivo. Confira o nome, as quatro páginas e o texto nas bordas da primeira e da última página."
       }
     ]
   },
@@ -180,20 +708,86 @@
     "description": "Vergelijk het resultaat met het origineel voordat je opslaat. De pagina’s worden opnieuw opgebouwd als afbeeldingen. Voer daarna OCR uit voor doorzoekbare tekst.",
     "steps": [
       {
-        "title": "Open Scanopschoning",
-        "text": "Open de pdf. Tik op je telefoon op Meer gereedschap (…) en scrol naar Scanopschoning. Zoek op de brede werkbalk naar de schaar."
+        "id": "more-tools",
+        "title": "Open Meer gereedschap (…)",
+        "text": "Open de gescande pdf. Klik rechtsboven op de drie puntjes."
       },
       {
-        "title": "Vergelijk Origineel en Opgeschoond",
-        "text": "Wissel tussen de voorbeelden. Kijk of de paginanummers en de buitenste regels binnen het blauwe kader vallen."
+        "id": "scan-cleanup",
+        "title": "Kies Scanopschoning",
+        "text": "Klik op Scanopschoning naast de schaar. Op een brede werkbalk kun je meteen op de schaar klikken."
       },
       {
-        "title": "Kies Opschonen",
-        "text": "Controleer hoeveel pagina’s het resultaat telt. Klopt het voorbeeld? Kies Opschonen en wacht tot de nieuwe pdf opent."
+        "id": "original",
+        "title": "Bekijk Origineel",
+        "text": "Wacht tot het voorbeeld en het aantal pagina’s verschijnen. Kies Origineel boven het voorbeeld. Let op het paginanummer en de laatste regel."
       },
       {
-        "title": "Sla een aparte kopie op",
-        "text": "Kies Opslaan als… in de melding en geef de pdf een andere naam om het origineel te bewaren."
+        "id": "cleaned",
+        "title": "Vergelijk met Opgeschoond",
+        "text": "Kies Opgeschoond op dezelfde pagina. Wacht tot het voorbeeld is bijgewerkt. Kijk of het nummer en de laatste regel binnen het blauwe kader vallen."
+      },
+      {
+        "id": "page-count",
+        "title": "Controleer het aantal pagina’s",
+        "text": "Bovenaan hoort in dit voorbeeld te staan dat het resultaat vier pagina’s telt. Ga niet verder als er een ontbreekt."
+      },
+      {
+        "id": "clean-up",
+        "title": "Klik rechtsboven op Opschonen",
+        "text": "Klopt het voorbeeld? Klik op Opschonen en wacht tot de nieuwe pdf in een eigen tabblad opent."
+      },
+      {
+        "id": "save-copy",
+        "title": "Kies Opslaan als…",
+        "text": "Klik in de melding rechtsonder op Opslaan als… Geef een andere naam op als daarom wordt gevraagd. Kijk anders in Downloads."
+      },
+      {
+        "id": "check-copy",
+        "title": "Open de kopie opnieuw",
+        "text": "Open het nieuwe bestand. Controleer de naam, de vier pagina’s en de tekst langs de randen van de eerste en laatste pagina."
+      }
+    ],
+    "phoneSteps": [
+      {
+        "id": "more-tools",
+        "title": "Tik op Meer gereedschap (…)",
+        "text": "Open de gescande pdf en tik rechtsboven op de drie puntjes."
+      },
+      {
+        "id": "scan-cleanup",
+        "title": "Scrol naar Scanopschoning",
+        "text": "Veeg in het menu omhoog tot je Scanopschoning ziet en tik erop."
+      },
+      {
+        "id": "original",
+        "title": "Bekijk Origineel",
+        "text": "Wacht tot het voorbeeld en het aantal pagina’s verschijnen. Kies Origineel boven het voorbeeld. Let op het paginanummer en de laatste regel."
+      },
+      {
+        "id": "cleaned",
+        "title": "Vergelijk met Opgeschoond",
+        "text": "Kies Opgeschoond op dezelfde pagina. Wacht tot het voorbeeld is bijgewerkt. Kijk of het nummer en de laatste regel binnen het blauwe kader vallen."
+      },
+      {
+        "id": "page-count",
+        "title": "Controleer het aantal pagina’s",
+        "text": "Bovenaan hoort in dit voorbeeld te staan dat het resultaat vier pagina’s telt. Ga niet verder als er een ontbreekt."
+      },
+      {
+        "id": "clean-up",
+        "title": "Tik onderaan op Opschonen",
+        "text": "Tik onderaan op Opschonen, niet op Klaar. Wacht tot de nieuwe pdf opent."
+      },
+      {
+        "id": "save-copy",
+        "title": "Tik op Opslaan als…",
+        "text": "Tik in de melding onderaan op Opslaan als… en bewaar een aparte kopie. Kijk in Downloads als je geen locatie hoeft te kiezen."
+      },
+      {
+        "id": "check-copy",
+        "title": "Open de kopie opnieuw",
+        "text": "Open het nieuwe bestand. Controleer de naam, de vier pagina’s en de tekst langs de randen van de eerste en laatste pagina."
       }
     ]
   }
