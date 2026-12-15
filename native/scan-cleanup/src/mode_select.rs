@@ -303,17 +303,11 @@ pub(crate) fn protect_bilevel_text_fidelity(
         recommendation.diagnostics.relative_midtone_fraction
             / recommendation.diagnostics.ink_fraction.max(1e-9)
     });
-    // The stencil shortcut may only bypass the fidelity veto when the
-    // SOURCE geometry can actually carry a stencil. Capable on either
-    // signal: adequately sampled glyphs (ordinary book print measures
-    // soft-edge ratios up to ~1.3 at analysis scale and still binarizes)
-    // OR measured crispness (a title page's small imprint type at ratio
-    // ~0.3). An undersampled soft scan fails both (x-height ~8 px at
-    // 82 dpi AND ratio ~0.9) and keeps the veto's protection.
-    let stencil_capable_source =
-        source_x_height_px >= MIN_BILEVEL_SOURCE_X_HEIGHT_PX || soft_edge_to_ink_ratio <= 0.35;
+    // Tall letters can still have thin, antialiased strokes. Let the
+    // sampling check below decide whether both dimensions suffice. Only
+    // measured crispness can justify a stencil on an undersampled page.
     let crisp_stencil =
-        stencil_capable_source && is_bimodal_stencil_page(&recommendation.diagnostics);
+        soft_edge_to_ink_ratio <= 0.35 && is_bimodal_stencil_page(&recommendation.diagnostics);
     let undersampled_soft_text = !crisp_stencil
         && should_veto_bilevel_fidelity(
             calibration.valid,
