@@ -26,8 +26,7 @@ interface IVisiblePageState {
     textSpanCount: number;
     noteCount: number;
     linkOverlayCount: number;
-    shapeOverlayCount: number;
-    visibleShapeCount: number;
+    shapeCount: number;
     annotationEditorNodeCount: number;
     skeletonDisplay: string | null;
     rectTop: number;
@@ -136,9 +135,8 @@ async function collectVisiblePageState(session: IElectronE2ESession) {
                     textSpanCount: container.querySelectorAll('.text-layer span, .textLayer span').length,
                     noteCount: container.querySelectorAll('.pdf-annotation-editor-note').length,
                     linkOverlayCount: container.querySelectorAll('.annotation-layer .linkAnnotation a').length,
-                    shapeOverlayCount: container.querySelectorAll('.pdf-shape-overlay').length,
-                    visibleShapeCount: container.querySelectorAll('.pdf-shape-overlay > g:not(.is-drawing)').length,
-                    annotationEditorNodeCount: container.querySelectorAll('.annotationEditorLayer *, .annotation-editor-layer *').length,
+                    shapeCount: container.querySelectorAll('.pdf-annotation-editor-layer [data-annotation-kind="shape"]').length,
+                    annotationEditorNodeCount: container.querySelectorAll('.pdf-annotation-editor-layer *').length,
                     skeletonDisplay: skeleton?.style.display ?? null,
                     rectTop: rect.top,
                     rectHeight: rect.height,

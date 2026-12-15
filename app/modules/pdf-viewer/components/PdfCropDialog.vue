@@ -14,77 +14,68 @@
 
         <template #body>
             <div class="@container flex flex-col gap-4">
-                <div
-                    v-if="loading"
-                    class="flex min-h-56 items-center justify-center rounded-lg border border-default bg-elevated/40 px-4 text-center text-sm text-muted"
-                >
-                    {{ t('common.loading') }}
-                </div>
-
-                <template v-else>
-                    <div class="flex flex-col gap-4 @min-[20rem]:flex-row">
-                        <div class="crop-preview-container">
+                <div class="flex flex-col gap-4 @min-[20rem]:flex-row">
+                    <div class="crop-preview-container">
+                        <div
+                            class="crop-preview-page"
+                            :style="previewPageStyle"
+                        >
                             <div
-                                class="crop-preview-page"
-                                :style="previewPageStyle"
-                            >
-                                <div
-                                    v-if="previewCurrentStyle"
-                                    class="crop-preview-current"
-                                    :style="previewCurrentStyle"
-                                />
-                                <div
-                                    class="crop-preview-area"
-                                    :style="previewAreaStyle"
-                                />
-                            </div>
-                        </div>
-
-                        <div class="flex min-w-0 flex-1 flex-col gap-2">
-                            <p class="m-0 mb-0.5 text-xs text-muted">
-                                {{ t('crop.margins') }}
-                            </p>
-
-                            <UFormField
-                                v-for="field in marginFields"
-                                :key="field.side"
-                                :label="field.label"
-                                orientation="horizontal"
-                                :ui="marginFieldUi"
-                            >
-                                <UInputNumber
-                                    :model-value="field.modelValue"
-                                    :step="currentStep"
-                                    :min="0"
-                                    :format-options="displayNumberFormatOptions"
-                                    :increment="false"
-                                    :decrement="false"
-                                    class="w-full"
-                                    @update:model-value="updateMargin(field.side, $event)"
-                                />
-                            </UFormField>
+                                v-if="previewCurrentStyle"
+                                class="crop-preview-current"
+                                :style="previewCurrentStyle"
+                            />
+                            <div
+                                class="crop-preview-area"
+                                :style="previewAreaStyle"
+                            />
                         </div>
                     </div>
 
-                    <URadioGroup
-                        :model-value="unit"
-                        :legend="t('crop.units')"
-                        :aria-label="t('crop.units')"
-                        :items="unitOptions"
-                        orientation="horizontal"
-                        :ui="horizontalRadioGroupUi"
-                        @update:model-value="handleUnitUpdate"
-                    />
+                    <div class="flex min-w-0 flex-1 flex-col gap-2">
+                        <p class="m-0 mb-0.5 text-xs text-muted">
+                            {{ t('crop.margins') }}
+                        </p>
 
-                    <PdfPageScopeRadioGroup
-                        v-model:scope="scope"
-                        v-model:range-input="rangeInput"
-                        :legend="t('crop.applyTo')"
-                        :items="scopeOptions"
-                        :range-label="t('crop.scopeRange')"
-                        :placeholder="t('crop.rangePlaceholder')"
-                    />
-                </template>
+                        <UFormField
+                            v-for="field in marginFields"
+                            :key="field.side"
+                            :label="field.label"
+                            orientation="horizontal"
+                            :ui="marginFieldUi"
+                        >
+                            <UInputNumber
+                                :model-value="field.modelValue"
+                                :step="currentStep"
+                                :min="0"
+                                :format-options="displayNumberFormatOptions"
+                                :increment="false"
+                                :decrement="false"
+                                class="w-full"
+                                @update:model-value="updateMargin(field.side, $event)"
+                            />
+                        </UFormField>
+                    </div>
+                </div>
+
+                <URadioGroup
+                    :model-value="unit"
+                    :legend="t('crop.units')"
+                    :aria-label="t('crop.units')"
+                    :items="unitOptions"
+                    orientation="horizontal"
+                    :ui="horizontalRadioGroupUi"
+                    @update:model-value="handleUnitUpdate"
+                />
+
+                <PdfPageScopeRadioGroup
+                    v-model:scope="scope"
+                    v-model:range-input="rangeInput"
+                    :legend="t('crop.applyTo')"
+                    :items="scopeOptions"
+                    :range-label="t('crop.scopeRange')"
+                    :placeholder="t('crop.rangePlaceholder')"
+                />
             </div>
         </template>
 
@@ -94,7 +85,7 @@
                 color="neutral"
                 variant="outline"
                 :label="t('crop.removeCrop')"
-                :disabled="loading || pageSelectionCount(cropSelection) === 0"
+                :disabled="pageSelectionCount(cropSelection) === 0"
                 @click="handleRemoveCrop"
             />
             <div :class="isCompactViewport ? 'w-full' : 'ms-auto flex min-w-0 flex-wrap justify-end gap-2'">
@@ -113,7 +104,7 @@
                             : undefined
                     "
                     :label="t('crop.apply')"
-                    :disabled="loading || !isValid"
+                    :disabled="!isValid"
                     @click="handleApply"
                 />
             </div>
@@ -156,13 +147,11 @@ useBackDismissal(
 const {
     currentPage,
     initialMargins,
-    loading = false,
     geometry,
     selectedPages,
     selectedPageSelection = undefined,
     totalPages,
 } = defineProps<{
-    loading?: boolean | undefined;
     totalPages: number;
     currentPage: number;
     selectedPages: number[];
@@ -428,23 +417,16 @@ function handleRemoveCrop() {
 }
 
 watch(
-    () => [open.value, loading, initialMargins.top, initialMargins.bottom, initialMargins.left, initialMargins.right] as const,
-    ([isOpen, isLoading, top, bottom, left, right], previous) => {
-        if (!previous || isOpen !== previous[0]) {
-            if (!isOpen) {
-                marginsDirty = false;
-                return;
-            }
+    () => [open.value, initialMargins.top, initialMargins.bottom, initialMargins.left, initialMargins.right] as const,
+    ([isOpen], previous) => {
+        if (!isOpen) {
+            marginsDirty = false;
+            return;
+        }
+        if (!previous?.[0]) {
             syncMarginsFromProps();
             resetScopeForOpen('current');
-            return;
-        }
-        if (!isOpen || isLoading) {
-            return;
-        }
-        const loadingCompleted = previous[1];
-        const marginsChanged = top !== previous[2] || bottom !== previous[3] || left !== previous[4] || right !== previous[5];
-        if (loadingCompleted || (marginsChanged && !marginsDirty)) {
+        } else if (!marginsDirty) {
             syncMarginsFromProps();
         }
     },

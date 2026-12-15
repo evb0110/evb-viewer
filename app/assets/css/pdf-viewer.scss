@@ -716,11 +716,6 @@
         overflow-x: hidden;
         overscroll-behavior-x: none;
     }
-
-    &.pdfViewer--hidden {
-        opacity: 0;
-        pointer-events: none;
-    }
 }
 
 /*
@@ -843,9 +838,6 @@
     .pdf-annotation-editor-layer *,
     .page_container,
     .page_container canvas,
-    .pdf-comment-marker-layer-vue,
-    .pdf-shape-overlay,
-    .pdf-shape-overlay *,
     .annotationLayer,
     .annotationLayer *,
     .canvasWrapper {
@@ -856,37 +848,6 @@
         /* stylelint-enable declaration-no-important */
     }
     /* stylelint-enable no-descending-specificity */
-}
-
-.pdfViewer.is-placing-comment {
-    /* stylelint-disable declaration-no-important -- css-important-allow: Comment placement locks the cursor over page layers. */
-    cursor: crosshair !important;
-    /* stylelint-enable declaration-no-important */
-    user-select: none;
-
-    *,
-    .text-layer,
-    .text-layer *,
-    .textLayer,
-    .textLayer *,
-    .annotation-layer,
-    .annotation-layer *,
-    .pdf-annotation-editor-layer,
-    .pdf-annotation-editor-layer *,
-    .page_container,
-    .page_container canvas,
-    .pdf-comment-marker-layer-vue,
-    .pdf-comment-marker-layer-vue *,
-    .pdf-shape-overlay,
-    .pdf-shape-overlay *,
-    .annotationLayer,
-    .annotationLayer *,
-    .canvasWrapper {
-        /* stylelint-disable declaration-no-important -- css-important-allow: Comment placement locks the cursor over page layers. */
-        cursor: crosshair !important;
-        user-select: none !important;
-        /* stylelint-enable declaration-no-important */
-    }
 }
 
 /*

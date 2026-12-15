@@ -14,8 +14,3 @@ $ease-standard: var(--app-transition-standard);
 
     transition: $declarations;
 }
-
-// Semantic transition mixins
-@mixin reveal-transition {
-    @include transition-properties($ease-quick, opacity, transform);
-}

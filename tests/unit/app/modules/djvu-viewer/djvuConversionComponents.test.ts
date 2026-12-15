@@ -182,7 +182,7 @@ describe('DjvuBanner', () => {
 });
 
 describe('DjvuConvertDialog', () => {
-    it.each([true, false])('shares metadata tracks and reserves the loading slots (bookmarks: %s)', async (hasBookmarks) => {
+    it.each([true, false])('keeps progress with the metadata and Convert label-only (bookmarks: %s)', async (hasBookmarks) => {
         const info = Promise.withResolvers<IDjvuInfo>();
         const pageSizes = Promise.withResolvers<IDjvuPageSize[]>();
         setBrowserPlatformApi(
@@ -200,7 +200,6 @@ describe('DjvuConvertDialog', () => {
         const metadata = host.querySelector('dl')!;
         const convert = Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.trim() === 'common.convert')!;
         const option = host.querySelector('.convert-option')!;
-        const leading = convert.querySelector('[aria-hidden="true"]')!;
         expect(
             Array.from(metadata.querySelectorAll('.convert-info-row'), (row) => Array.from(row.children, (cell) => cell.tagName)),
         ).toEqual([
@@ -216,7 +215,9 @@ describe('DjvuConvertDialog', () => {
         expect(option.classList.contains('invisible')).toBe(true);
         expect(option.querySelector('input')?.disabled).toBe(true);
         expect(convert.disabled).toBe(true);
-        expect(leading.firstElementChild).not.toBeNull();
+        expect(convert.getAttribute('aria-busy')).toBe('true');
+        expect(convert.childElementCount).toBe(0);
+        expect(metadata.querySelector('.animate-spin')).not.toBeNull();
 
         info.resolve({ pageCount: 18, sourceDpi: 300, hasBookmarks, hasText: false, metadata: {} });
         await info.promise;
@@ -228,14 +229,17 @@ describe('DjvuConvertDialog', () => {
         ]);
         expect(option.classList.contains('invisible')).toBe(!hasBookmarks);
         expect(convert.disabled).toBe(true);
+        expect(convert.getAttribute('aria-busy')).toBe('true');
+        expect(metadata.querySelector('.animate-spin')).not.toBeNull();
 
         pageSizes.resolve([]);
         await vi.waitFor(() => expect(convert.disabled).toBe(false));
         expect(host.querySelector('.convert-option')).toBe(option);
         expect(option.classList.contains('invisible')).toBe(!hasBookmarks);
         expect(option.querySelector('input')?.disabled).toBe(!hasBookmarks);
-        expect(convert.querySelector('[aria-hidden="true"]')).toBe(leading);
-        expect(leading.firstElementChild).toBeNull();
+        expect(convert.getAttribute('aria-busy')).toBe('false');
+        expect(convert.childElementCount).toBe(0);
+        expect(metadata.querySelector('.animate-spin')).toBeNull();
     });
 
     it('surfaces getInfo failures, keeps Convert disabled until retry succeeds, and preserves bookmarks after retry', async () => {
@@ -261,6 +265,8 @@ describe('DjvuConvertDialog', () => {
         await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('20000ms'));
         const convert = Array.from(host.querySelectorAll('button')).find((button) => button.textContent?.trim() === 'common.convert')!;
         expect(convert.disabled).toBe(true);
+        expect(convert.getAttribute('aria-busy')).toBe('false');
+        expect(host.querySelector('dl .animate-spin')).toBeNull();
         convert.click();
         expect(onConvert).not.toHaveBeenCalled();
 

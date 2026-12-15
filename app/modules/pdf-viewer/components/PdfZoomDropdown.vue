@@ -6,7 +6,6 @@
                 :tooltip="t('zoom.zoomOut')"
                 :shortcut="shortcutLabels.zoomOut"
                 :disabled="disabled || normalizedEffectiveZoom <= ZOOM.MIN"
-                grouped
                 variant="segmented"
                 @click="stepZoom(-1)"
             />
@@ -14,7 +13,7 @@
 
         <div class="zoom-controls-item zoom-controls-item--display">
             <button
-                v-if="disabled"
+                v-if="disabled || !hasZoom"
                 class="zoom-controls-display"
                 :class="{ 'is-loading': !hasZoom }"
                 :aria-busy="!hasZoom ? 'true' : undefined"
@@ -38,21 +37,8 @@
                 mode="click"
                 :content="{ collisionPadding: 8 }"
             >
-                <button
-                    class="zoom-controls-display"
-                    :class="{ 'is-loading': !hasZoom }"
-                    :aria-busy="!hasZoom ? 'true' : undefined"
-                >
-                    <span
-                        v-if="!hasZoom"
-                        class="zoom-controls-skeleton"
-                        aria-hidden="true"
-                    />
-                    <span
-                        v-else
-                        class="zoom-controls-display-value"
-                        >{{ zoomDisplay }}</span
-                    >
+                <button class="zoom-controls-display">
+                    <span class="zoom-controls-display-value">{{ zoomDisplay }}</span>
                 </button>
 
                 <template #content>
@@ -187,7 +173,6 @@
                 :tooltip="t('zoom.zoomIn')"
                 :shortcut="shortcutLabels.zoomIn"
                 :disabled="disabled || normalizedEffectiveZoom >= ZOOM.MAX"
-                grouped
                 variant="segmented"
                 @click="stepZoom(1)"
             />
@@ -303,12 +288,7 @@ function formatZoomValue(value: number) {
 }
 
 // A busy document keeps showing its zoom while the control is disabled.
-const zoomDisplay = computed(() => {
-    if (!hasZoom) {
-        return '';
-    }
-    return `${Math.round(normalizedEffectiveZoom.value * 100)}%`;
-});
+const zoomDisplay = computed(() => `${formatZoomValue(normalizedEffectiveZoom.value)}%`);
 
 const zoomPresets = ZOOM.PRESETS;
 

@@ -29,10 +29,8 @@
 
         <template #body>
             <div
-                ref="ocrBodyRef"
                 class="ocr-body flex min-h-0 flex-1 flex-col gap-4"
                 :class="{ 'is-configuring': isConfiguring }"
-                :style="searchFrameStyle"
             >
                 <!-- Configuration stays editable after an OCR error so errors remain recoverable -->
                 <template v-if="isConfiguring">
@@ -277,7 +275,8 @@
                                 </span>
                             </div>
                             <AppSearchInput
-                                v-if="showLanguageSearch"
+                                v-if="showLanguageSearch || languageInventoryState === 'loading'"
+                                :disabled="!showLanguageSearch"
                                 v-model="languageSearchQueryModel"
                                 icon="i-ph-magnifying-glass"
                                 :placeholder="isCompactViewport ? t('sidebar.search') : t('ocr.languagePicker.searchPlaceholder')"
@@ -550,18 +549,24 @@
                 />
                 <UButton
                     color="primary"
-                    class="ocr-run-button"
+                    class="ocr-start ocr-run-button"
                     :class="{ 'has-download': hasSelectedLanguageDownload }"
-                    :ui="{ leadingIcon: 'ocr-run-icon' }"
-                    icon="i-ph-play"
-                    :label="
-                        hasSelectedLanguageDownload
-                            ? t('ocr.languagePicker.downloadAndStart')
-                            : t('ocr.languagePicker.startWithoutDownload')
-                    "
+                    :data-download-label="t('ocr.languagePicker.downloadAndStart')"
                     :disabled="!canRunOcr"
                     @click="handleRunOcr"
-                />
+                >
+                    <span class="ocr-start-content">
+                        <UIcon
+                            name="i-ph-play"
+                            class="ocr-start-icon"
+                        />
+                        <span>{{
+                            hasSelectedLanguageDownload
+                                ? t('ocr.languagePicker.downloadAndStart')
+                                : t('ocr.languagePicker.startWithoutDownload')
+                        }}</span>
+                    </span>
+                </UButton>
             </template>
         </template>
     </UModal>
@@ -578,7 +583,7 @@ import { OCR_PAGE_SEGMENTATION_AUTOMATIC_VALUE } from '@app/modules/ocr-panel/ru
 import type { TOcrLanguageModelDisplayState, TOcrPopupPresenter } from '@app/modules/ocr-panel/runtime/useOcrPopupPresenter';
 import type { TOcrPageRange } from '@app/utils/ocr/ocrTypes';
 import AppSearchInput from '@app/components/AppSearchInput.vue';
-import { useMediaQuery, useWindowSize } from '@vueuse/core';
+import { useMediaQuery } from '@vueuse/core';
 import { useCompactViewport } from '@app/composables/useCompactViewport';
 import { I18nT } from 'vue-i18n';
 import { useBackDismissal } from '@app/composables/androidBackStack';
@@ -672,7 +677,6 @@ const {
     progressStatusText,
     applyingStatusText,
     languageSearchQueryModel,
-    languageSearchFrame,
     languagePickerItems,
     languagePickerGroups,
     languageInventoryState,
@@ -721,24 +725,6 @@ const ocrModalUi = computed(() => ({
     close: 'ocr-dialog-close',
     footer: 'ocr-dialog-footer',
 }));
-
-// Keep the dialog body height while filtering languages so the list does not shrink under the pointer.
-const ocrBodyRef = useTemplateRef<HTMLElement>('ocrBodyRef');
-const { height: windowHeight } = useWindowSize();
-watch(
-    () => languageSearchQueryModel.value.trim() !== '',
-    (isSearching) => {
-        const bodyHeight = ocrBodyRef.value?.offsetHeight;
-        languageSearchFrame.value = isSearching && bodyHeight ? { bodyHeight, windowHeight: windowHeight.value } : null;
-    },
-);
-const searchFrameStyle = computed(() => {
-    const frame = languageSearchFrame.value;
-    if (isCompactViewport.value || !isConfiguring.value || frame === null) {
-        return undefined;
-    }
-    return { minHeight: `${frame.bodyHeight - Math.max(0, frame.windowHeight - windowHeight.value)}px` };
-});
 
 const languagePage = ref(false);
 const recognitionOpen = ref(false);
@@ -903,10 +889,8 @@ function getLanguageModelStateIcon(state: string) {
 </script>
 
 <style lang="scss" scoped>
-/* The dialog takes its content's height up to the window. Progress and
-   results get a status-sized frame; the settings get the wide one, at least
-   as tall as the settings column, and the language list fills the rest of
-   the window before it scrolls. */
+/* Configure owns a bounded frame from the first paint. The language list
+   loads and filters inside it; progress and results still size to content. */
 :global(.ocr-dialog-content) {
     container: ocr-dialog / inline-size;
     width: calc(100vw - var(--app-ocr-dialog-gutter-x));
@@ -916,7 +900,8 @@ function getLanguageModelStateIcon(state: string) {
 
 :global(.ocr-dialog-content.is-configuring) {
     max-width: var(--app-ocr-dialog-max-width);
-    min-height: min(var(--app-ocr-dialog-min-height), calc(100dvh - var(--app-ocr-dialog-gutter-y)));
+    min-height: var(--app-ocr-dialog-height);
+    max-height: var(--app-ocr-dialog-height);
     top: var(--app-ocr-dialog-top);
     translate: -50% 0;
 }
@@ -943,6 +928,41 @@ function getLanguageModelStateIcon(state: string) {
     min-block-size: calc(var(--app-control-height-sm) + 2 * var(--app-space-12xl));
     justify-content: flex-end;
     gap: var(--app-space-3xl);
+}
+
+/* Size for both localized actions before model availability is known.
+   Otherwise the enabled download button can replace Cancel under the pointer. */
+.ocr-start {
+    display: inline-grid;
+    grid-template-columns: minmax(0, max-content);
+    justify-items: center;
+    max-inline-size: 100%;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.ocr-start::before,
+.ocr-start-content {
+    grid-area: 1 / 1;
+}
+
+.ocr-start::before {
+    content: attr(data-download-label);
+    visibility: hidden;
+    padding-inline-start: calc(var(--app-icon-size-lg) + var(--app-space-xl));
+}
+
+.ocr-start-content {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--app-space-xl);
+    min-inline-size: 0;
+}
+
+.ocr-start-icon {
+    flex: none;
+    inline-size: var(--app-icon-size-lg);
+    block-size: var(--app-icon-size-lg);
 }
 
 .ocr-setting-legend,
@@ -1519,7 +1539,7 @@ function getLanguageModelStateIcon(state: string) {
     justify-content: center;
 }
 
-:global(.ocr-dialog-content.is-compact .ocr-run-button.has-download .ocr-run-icon) {
+:global(.ocr-dialog-content.is-compact .ocr-run-button.has-download .ocr-start-icon) {
     display: none;
 }
 
@@ -1532,6 +1552,7 @@ function getLanguageModelStateIcon(state: string) {
 
 :global(.ocr-dialog-content.is-compact.is-configuring) {
     min-height: 0;
+    max-height: none;
     max-width: none;
     top: 0;
     translate: none;

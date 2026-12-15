@@ -201,10 +201,7 @@
 
 <script setup lang="ts">
 import { useBackDismissal } from '@app/composables/androidBackStack';
-import '@app/assets/css/pdf-comment-markers.scss';
-import '@app/assets/css/pdf-comment-ui.scss';
 import '@app/assets/css/pdf-search-highlights.scss';
-import '@app/assets/css/pdf-animations.scss';
 import '@app/assets/css/pdf-debug-overlays.scss';
 import { useElementSize } from '@vueuse/core';
 import { useResizablePanelWidth } from '@app/composables/useResizablePanelWidth';
@@ -374,14 +371,8 @@ const isDocumentSidebarActive = computed(
 // content instead of an empty strip; the opening slide reveals it the same way.
 const isSidebarPresented = computed(() => showSidebar.value || isSlidingSidebar.value);
 // The sidebar panels keep their width through the slide. Only a pointer drag or
-// a host-level layout change can reflow them.
-const isSourceSidebarResizing = computed(
-    () =>
-        isPointerResizingSidebar.value ||
-        isExternalWorkspaceLayoutResizingRef.value ||
-        isTabTransitionBusy ||
-        ((isRenderActive ?? isActive) && !isActive),
-);
+// a host-level layout change pauses thumbnail rasterization while geometry updates live.
+const isSourceSidebarResizing = computed(() => isPointerResizingSidebar.value || isExternalWorkspaceLayoutResizingRef.value);
 const { handleInitialVisualReady: emitFirstPageRendered, handleSave: handleSaveWithAutomationEvent } =
     createDocumentWorkspaceAutomationHandlers({
         getContext: () => ({
@@ -598,7 +589,6 @@ const readerToolbar: IReaderToolbarBinding = {
         save: () => runToolbarAction(handleSaveWithAutomationEvent),
         'save-as': () => runToolbarAction(handleSaveAs),
         print: () => print.handlePrint(),
-        'print-current-page': () => print.handlePrintCurrentPage(),
         'export-docx': () => runToolbarAction(handleExportDocx),
         'ocr-export-docx': () => handleExportDocx(),
         undo: () => runToolbarAction(history.handleUndo),

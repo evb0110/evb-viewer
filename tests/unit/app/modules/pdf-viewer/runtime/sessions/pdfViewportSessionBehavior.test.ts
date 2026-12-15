@@ -333,7 +333,6 @@ function createViewportFixture(
                     reconcileCommittedVisual: () => rendering?.reconcileCommittedVisual(),
                     selectionMarkupStyle: computed(() => null),
                     classState: {
-                        isAnySaving: computed(() => false),
                         isDragging: ref(false),
                         isViewerPanDragModeActive: computed(() => false),
                         isSelectionMarkupToolActive: computed(() => false),

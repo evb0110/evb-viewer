@@ -63,18 +63,35 @@ export function resolveThumbnailItemChromeHeightFromStyles({ labelHeight, thumbn
     return Math.max(0, verticalInset + rowGap + Math.max(0, labelHeight));
 }
 
+export interface IThumbnailHorizontalInsets {
+    readonly containerHorizontalInset: number;
+    readonly thumbnailHorizontalInset: number;
+}
+
+export function resolveThumbnailHorizontalInsetsFromStyles(
+    containerStyle: IThumbnailStyleLike,
+    thumbnailStyle: IThumbnailStyleLike | null,
+): IThumbnailHorizontalInsets {
+    return {
+        containerHorizontalInset: resolveHorizontalInset(containerStyle, 'padding-left', 'padding-right'),
+        thumbnailHorizontalInset: thumbnailStyle
+            ? resolveHorizontalInset(thumbnailStyle, 'padding-left', 'padding-right', 'border-left-width', 'border-right-width')
+            : 0,
+    };
+}
+
 export function resolveThumbnailRenderWidthFromStyles({
     containerClientWidth,
     containerStyle,
     minWidth,
     thumbnailStyle,
 }: IResolveThumbnailRenderWidthOptions) {
-    const containerContentWidth = containerClientWidth - resolveHorizontalInset(containerStyle, 'padding-left', 'padding-right');
-    const thumbnailInset = thumbnailStyle
-        ? resolveHorizontalInset(thumbnailStyle, 'padding-left', 'padding-right', 'border-left-width', 'border-right-width')
-        : 0;
+    const { containerHorizontalInset, thumbnailHorizontalInset } = resolveThumbnailHorizontalInsetsFromStyles(
+        containerStyle,
+        thumbnailStyle,
+    );
 
-    return Math.max(minWidth, Math.floor(containerContentWidth - thumbnailInset));
+    return Math.max(minWidth, Math.floor(containerClientWidth - containerHorizontalInset - thumbnailHorizontalInset));
 }
 
 export function resolveThumbnailRasterWidth(cssWidth: number, bucketSize = DEFAULT_THUMBNAIL_RASTER_WIDTH_BUCKET) {

@@ -10,6 +10,8 @@
         @scroll.passive="handleScroll"
         @wheel="handleWheel"
         @pointerdown="handlePointerDown"
+        @touchstart.passive="handleTouchStart"
+        @keydown="handleKeyDown"
     >
         <div
             class="document-thumbnail-list__content"
@@ -139,13 +141,14 @@ function setScrollRoot(element: HTMLElement | null) {
 const {
     activeScrollSegmentIndex = ref(0),
     contentHeight,
+    handleKeyDown = () => {},
     handlePointerDown,
     handleScroll,
+    handleTouchStart = () => {},
     handleWheel,
     slotPatternStyle,
     userScrollSuppressed,
     outputScale,
-    rasterWidth,
     renderErrors,
     retryRender,
     revealPage,
@@ -177,13 +180,9 @@ defineExpose({
     scrollToRequestedOffset,
 });
 
-// A resize never stretches an old, smaller raster. Capped source images are
-// contained at their native density, while the slot stays unchanged.
-function surfaceState(pageNumber: number) {
-    const state = states.get(pageNumber);
-    return state && state.requestWidthPx >= (unref(rasterWidth) ?? 0) ? state : undefined;
-}
-
+// Keep any committed raster visible while a wider replacement renders so
+// widening never flashes placeholders; cap only genuinely provider-capped
+// small source images at their native density.
 const mountedRows = computed(() => {
     const items = resolvedVirtualItems.value;
     if (!items.length) {
@@ -191,19 +190,31 @@ const mountedRows = computed(() => {
     }
     const hasSelection = selectedPages !== undefined;
     const stopPage = itemTag === 'div' ? tabStopPage.value : 0;
-    const minRasterWidth = unref(rasterWidth) ?? 0;
     const scale = unref(outputScale) ?? 1;
     return items.map((item) => {
         const { pageNumber } = item;
-        const rawState = states.get(pageNumber);
-        const qualifiedState = rawState && rawState.requestWidthPx >= minRasterWidth ? rawState : undefined;
-        const surface = qualifiedState?.surface;
+        const committedState = states.get(pageNumber);
+        const surface = committedState?.surface;
         // A committed surface wins over a render error everywhere in the row: the
         // failure semantics belong to a row that has nothing to show, so a page still
         // holding an older thumbnail keeps its plain name and no failure marker.
         const showsRenderError = renderErrors.has(pageNumber) && !surface;
         const selected = hasSelection ? selectedPages!.has(pageNumber) : undefined;
         const displayPage = labelPage(pageNumber);
+        let surfaceStyle: Record<string, string> | undefined;
+        if (committedState && committedState.widthPx > 0 && committedState.heightPx > 0) {
+            const slotRatio = Number(item.aspectRatio);
+            const surfaceRatio = committedState.widthPx / committedState.heightPx;
+            const widthBound = !Number.isFinite(slotRatio) || slotRatio <= 0 || surfaceRatio >= slotRatio;
+            const isProviderCapped = committedState.widthPx < committedState.requestWidthPx - 1;
+            surfaceStyle = {
+                aspectRatio: `${String(committedState.widthPx)} / ${String(committedState.heightPx)}`,
+                width: widthBound ? '100%' : 'auto',
+                height: widthBound ? 'auto' : '100%',
+                maxWidth: isProviderCapped ? `min(100%, ${String(committedState.widthPx / scale)}px)` : '100%',
+                maxHeight: isProviderCapped ? `min(100%, ${String(committedState.heightPx / scale)}px)` : '100%',
+            };
+        }
         return {
             pageNumber,
             aspectRatio: item.aspectRatio,
@@ -221,15 +232,10 @@ const mountedRows = computed(() => {
                 : t('documentSourceSidebar.goToPage', { page: displayPage }),
             showsRenderError,
             renderErrorAttr: showsRenderError ? '' : undefined,
-            requestWidthAttr: rawState?.widthPx ?? '',
+            requestWidthAttr: committedState?.widthPx ?? '',
             imageSrc: typeof surface === 'string' ? surface : undefined,
             hasCanvasSurface: Boolean(surface && typeof surface !== 'string'),
-            surfaceStyle: qualifiedState
-                ? {
-                      maxWidth: `min(100%, ${String(qualifiedState.widthPx / scale)}px)`,
-                      maxHeight: `min(100%, ${String(qualifiedState.heightPx / scale)}px)`,
-                  }
-                : undefined,
+            surfaceStyle,
         };
     });
 });
@@ -239,7 +245,7 @@ function setCanvasHost(pageNumber: number, value: Element | ComponentPublicInsta
     if (!host) {
         return;
     }
-    const surface = surfaceState(pageNumber)?.surface;
+    const surface = states.get(pageNumber)?.surface;
     if (surface && typeof surface !== 'string' && host.firstChild !== surface) {
         host.replaceChildren(surface);
     }
@@ -275,23 +281,26 @@ function handleItemClick(pageNumber: number, event: MouseEvent) {
 }
 
 .document-thumbnail-list__canvas-host {
-    display: grid;
-    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-    width: 100%;
-    height: 100%;
-    place-items: center;
+    display: block;
+    max-width: 100%;
+    max-height: 100%;
 }
 
 /* The page itself carries the edge, so any page shape keeps a tight outline
    inside the fixed slot. box-shadow stays untransitioned: animating
    it repaints every frame. */
-.document-thumbnail-list__image,
+.document-thumbnail-list__image {
+    display: block;
+    max-width: 100%;
+    max-height: 100%;
+    border-radius: var(--app-document-page-radius);
+    box-shadow: var(--document-thumbnail-page-shadow, var(--app-document-page-shadow));
+}
+
 .document-thumbnail-list__canvas-host > :deep(canvas) {
     display: block;
-    width: auto;
-    max-width: 100%;
-    height: auto;
-    max-height: 100%;
+    width: 100%;
+    height: 100%;
     border-radius: var(--app-document-page-radius);
     box-shadow: var(--document-thumbnail-page-shadow, var(--app-document-page-shadow));
 }

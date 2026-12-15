@@ -57,7 +57,6 @@ interface IUsePdfViewportViewModelOptions {
     selectionMarkupStyle: ComputedRef<Record<string, string> | null>;
     viewportWritePort: IPdfViewportWritePort;
     classState: {
-        isAnySaving: ComputedRef<boolean>;
         isDragging: Ref<boolean>;
         isViewerPanDragModeActive: ComputedRef<boolean>;
         isSelectionMarkupToolActive: ComputedRef<boolean>;
@@ -376,7 +375,6 @@ export const usePdfViewportViewModel = (options: IUsePdfViewportViewModelOptions
     const isHorizontalScrollLocked = computed(() => fitWidthHorizontalScrollLocked.value || isActiveSpreadHorizontalScrollLocked.value);
 
     const viewerClass = computed(() => ({
-        'pdfViewer--saving': options.classState.isAnySaving.value,
         'is-dragging': options.classState.isDragging.value,
         'drag-mode': options.classState.isViewerPanDragModeActive.value,
         'is-selection-markup-tool': options.classState.isSelectionMarkupToolActive.value,

@@ -16,10 +16,6 @@ interface IUsePdfViewerMouseInteractionsOptions {
 }
 
 const COMMENT_TARGET_SELECTOR = [
-    '.pdf-inline-comment-anchor-marker',
-    '.pdf-inline-comment-marker',
-    '.pdf-annotation-has-note-target',
-    '.pdf-annotation-has-comment',
     '.pdf-annotation-editor-layer [data-annotation-id]',
     '.annotationLayer .popupTriggerArea',
     '.annotation-layer .popupTriggerArea',
@@ -71,17 +67,7 @@ export const usePdfViewerMouseInteractions = (options: IUsePdfViewerMouseInterac
         handleDragMove(event);
     }
 
-    function handleViewerMouseUp(event: MouseEvent) {
-        const snipActive = isSnipActive();
-        if (!snipActive) {
-            stopDrag();
-        }
-        if (snipActive || isImagePlacementTarget(event.target)) {
-            return;
-        }
-    }
-
-    function handleViewerMouseLeave() {
+    function finishViewerDrag() {
         if (isSnipActive()) {
             return;
         }
@@ -131,8 +117,8 @@ export const usePdfViewerMouseInteractions = (options: IUsePdfViewerMouseInterac
     return {
         handleViewerMouseDown,
         handleViewerMouseMove,
-        handleViewerMouseUp,
-        handleViewerMouseLeave,
+        handleViewerMouseUp: finishViewerDrag,
+        handleViewerMouseLeave: finishViewerDrag,
         handleSelectStart,
         handleViewerClick,
         handleViewerDblClick,

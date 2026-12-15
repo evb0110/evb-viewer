@@ -148,9 +148,22 @@
                             >
                                 <FileTypeIcon :kind="row.fileKind" />
                             </span>
-                            <span class="recent-file-name">
-                                <span class="recent-file-name-prefix">{{ row.namePrefix }}</span>
-                                <span class="recent-file-name-suffix">{{ row.nameSuffix }}</span>
+                            <span class="recent-file-details">
+                                <span class="recent-file-name">
+                                    <span class="recent-file-name-prefix">{{ row.namePrefix }}</span>
+                                    <span class="recent-file-name-suffix">{{ row.nameSuffix }}</span>
+                                </span>
+                                <span
+                                    v-if="row.file.unavailable"
+                                    class="recent-unavailable"
+                                >
+                                    <UIcon
+                                        name="i-ph-warning"
+                                        class="recent-unavailable-icon"
+                                        aria-hidden="true"
+                                    />
+                                    {{ t('emptyState.fileUnavailable') }}
+                                </span>
                             </span>
                         </button>
                     </AppTooltip>
@@ -164,8 +177,8 @@
                         v-if="row.canReveal"
                         type="button"
                         class="recent-location recent-location--reveal"
-                        :aria-label="t('status.showInFolder')"
-                        :title="t('status.showInFolder')"
+                        :aria-label="`${t('status.showInFolder')}: ${row.source}`"
+                        :title="row.source"
                         @click.stop="revealRecent(row.file)"
                     >
                         <UIcon
@@ -173,7 +186,9 @@
                             class="recent-location-icon"
                             aria-hidden="true"
                         />
-                        <span class="recent-location-path">{{ row.parentFolder }}</span>
+                        <span class="recent-location-path recent-location-path--folder">
+                            <bdi dir="ltr">{{ row.parentFolder }}</bdi>
+                        </span>
                     </button>
                     <span
                         v-else
@@ -822,6 +837,13 @@ html[data-recent-count='0'] .recent-table[aria-busy='true'] ~ .recent-footer {
     @include app.truncate-single-line;
 }
 
+/* Clip the beginning, not the folder that distinguishes two locations.
+   The isolated path inside keeps its own reading order. */
+.recent-location-path--folder {
+    direction: rtl;
+    text-align: left;
+}
+
 .recent-col--time {
     text-align: end;
 
@@ -848,6 +870,26 @@ html[data-recent-count='0'] .recent-table[aria-busy='true'] ~ .recent-footer {
     width: var(--app-document-icon-width);
     height: var(--app-document-icon-height);
     flex: 0 0 auto;
+}
+
+.recent-file-details {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.recent-unavailable {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--app-space-xs);
+    color: var(--ui-text);
+    font-size: var(--app-text-size-meta);
+    line-height: var(--app-line-height-text);
+}
+
+.recent-unavailable-icon {
+    flex: none;
+    color: var(--ui-warning);
 }
 
 .recent-file-name {
@@ -1079,7 +1121,8 @@ html.app-low-graphics .recent-skeleton-line::after {
         justify-content: flex-start;
     }
 
-    .recent-row--data .recent-file-name {
+    /* The time has its own grid row on phones, so the name needs no space reserved below it. */
+    .recent-row--data .recent-file-details {
         line-height: var(--app-line-height-body);
     }
 

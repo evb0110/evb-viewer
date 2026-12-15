@@ -112,7 +112,6 @@ describe('usePdfViewportViewModel', () => {
                 scaleContainerStyle: computed(() => ({})),
                 selectionMarkupStyle: computed(() => null),
                 classState: {
-                    isAnySaving: computed(() => false),
                     isDragging: ref(false),
                     isViewerPanDragModeActive: computed(() => false),
                     isSelectionMarkupToolActive: computed(() => false),
@@ -190,7 +189,6 @@ describe('usePdfViewportViewModel', () => {
                 scaleContainerStyle: computed(() => ({})),
                 selectionMarkupStyle: computed(() => null),
                 classState: {
-                    isAnySaving: computed(() => false),
                     isDragging: ref(false),
                     isViewerPanDragModeActive: computed(() => false),
                     isSelectionMarkupToolActive: computed(() => false),
@@ -259,7 +257,6 @@ describe('usePdfViewportViewModel', () => {
                 scaleContainerStyle: computed(() => ({})),
                 selectionMarkupStyle: computed(() => null),
                 classState: {
-                    isAnySaving: computed(() => false),
                     isDragging: ref(false),
                     isViewerPanDragModeActive: computed(() => false),
                     isSelectionMarkupToolActive: computed(() => false),
@@ -344,7 +341,6 @@ describe('usePdfViewportViewModel', () => {
                 scaleContainerStyle: computed(() => ({})),
                 selectionMarkupStyle: computed(() => null),
                 classState: {
-                    isAnySaving: computed(() => false),
                     isDragging: ref(false),
                     isViewerPanDragModeActive: computed(() => false),
                     isSelectionMarkupToolActive: computed(() => false),
@@ -411,7 +407,6 @@ describe('usePdfViewportViewModel', () => {
                 scaleContainerStyle: computed(() => ({})),
                 selectionMarkupStyle: computed(() => null),
                 classState: {
-                    isAnySaving: computed(() => false),
                     isDragging: ref(false),
                     isViewerPanDragModeActive: computed(() => false),
                     isSelectionMarkupToolActive: computed(() => false),
@@ -477,7 +472,6 @@ describe('usePdfViewportViewModel', () => {
                 scaleContainerStyle: computed(() => ({})),
                 selectionMarkupStyle: computed(() => null),
                 classState: {
-                    isAnySaving: computed(() => false),
                     isDragging: ref(false),
                     isViewerPanDragModeActive: computed(() => false),
                     isSelectionMarkupToolActive: computed(() => false),

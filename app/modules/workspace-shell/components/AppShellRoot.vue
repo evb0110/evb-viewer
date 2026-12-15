@@ -131,7 +131,6 @@
                     :is-fullscreen="isFullscreen"
                     :fullscreen-supported="fullscreenSupported"
                     v-on="readerToolbarListeners"
-                    @open-file="handleFallbackToolbarOpenFile"
                     @open-settings="openSettingsPage"
                     @toggle-fullscreen="handleToggleFullscreen"
                 />

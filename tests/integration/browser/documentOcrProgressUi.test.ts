@@ -74,6 +74,63 @@ async function openOcrEngineFixture(page: Page) {
 }
 
 describe('browser OCR progress', () => {
+    it('keeps the OCR frame and Cancel target fixed while the first language inventory resolves', async () => {
+        const tall = { width: 1440, height: 1000 };
+        const short = { width: 1280, height: 640 };
+        const page = await lifecycle.browser.newPage({ viewport: tall, reducedMotion: 'reduce' });
+        try {
+            await openPdfFromChooser(page, 'tests/fixtures/electron/scans/reckendorf-1895-scan-2-pages.pdf');
+            await settleActiveOpen(page);
+            // Only hold the model-cache inventory, not the UI or its animations.
+            await page.evaluate(() => {
+                const gate = Promise.withResolvers<void>();
+                const open = caches.open.bind(caches);
+                caches.open = async (name) => {
+                    if (name === 'evb-ocr-models-v1') {
+                        await gate.promise;
+                    }
+                    return open(name);
+                };
+                window.addEventListener('release-inventory', () => gate.resolve(), { once: true });
+            });
+
+            await page.getByRole('button', { name: 'OCR', exact: true }).click();
+            const dialog = page.getByRole('dialog', { name: 'Run OCR' });
+            const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+            const start = dialog.getByRole('button', { name: /^(Download and start OCR|Start OCR)$/u });
+            const frame = async () => ({
+                dialog: await dialog.boundingBox(),
+                cancel: await cancel.boundingBox(),
+                start: await start.boundingBox(),
+            });
+            await dialog.getByText(LOCALE_MESSAGES.en.ocr.languagePicker.inventoryLoading).waitFor();
+            await dialog.evaluate(async (el) => {
+                await document.fonts.ready;
+                await Promise.all(el.getAnimations().map((animation) => animation.finished));
+            });
+            expect(await start.isDisabled()).toBe(true);
+            const before = await frame();
+            await page.setViewportSize(short);
+            await cancel.focus();
+            const beforeShort = await frame();
+
+            await page.evaluate(() => window.dispatchEvent(new Event('release-inventory')));
+            await dialog.getByRole('button', { name: 'Download and start OCR', exact: true }).waitFor();
+            expect(await start.isEnabled()).toBe(true);
+            expect(await cancel.evaluate((button) => document.activeElement === button)).toBe(true);
+            expect.soft(await frame()).toEqual(beforeShort);
+            await page.setViewportSize(tall);
+            expect.soft(await frame()).toEqual(before);
+            await dialog.getByRole('textbox', { name: LOCALE_MESSAGES.en.ocr.languagePicker.searchPlaceholder }).fill('zzzzzz');
+            await dialog.getByText(LOCALE_MESSAGES.en.ocr.languagePicker.noResults).waitFor();
+            expect(await frame()).toEqual(before);
+            await cancel.click();
+            await dialog.waitFor({ state: 'hidden' });
+        } finally {
+            await page.context().close();
+        }
+    });
+
     it('fits the French page options and language search on a phone and labels the download group in French', async () => {
         const page = await lifecycle.browser.newPage({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } });
         try {

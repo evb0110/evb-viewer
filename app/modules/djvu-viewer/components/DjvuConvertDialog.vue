@@ -20,7 +20,15 @@
                     </div>
                     <div class="convert-info-row">
                         <dt class="convert-info-label">{{ t('djvu.convertDialog.pages') }}</dt>
-                        <dd class="convert-info-value">{{ pageCountLabel }}</dd>
+                        <dd class="convert-info-value">
+                            <span class="inline-flex items-center gap-1">
+                                <span>{{ pageCountLabel }}</span>
+                                <AppSpinner
+                                    v-if="infoLoading"
+                                    size="xs"
+                                />
+                            </span>
+                        </dd>
                     </div>
                     <div class="convert-info-row">
                         <dt class="convert-info-label">{{ t('djvu.convertDialog.sourceResolution') }}</dt>
@@ -181,23 +189,10 @@
                         ? 'w-full min-h-[var(--app-compact-touch-target)] justify-center whitespace-normal text-center'
                         : undefined
                 "
-                :loading="infoLoading"
                 :aria-busy="infoLoading"
                 :disabled="infoLoading || info === null"
                 @click="handleConvert"
-            >
-                <template #leading>
-                    <span
-                        class="size-5 shrink-0 convert-loading-slot"
-                        aria-hidden="true"
-                    >
-                        <AppSpinner
-                            v-if="infoLoading"
-                            tone="inherit"
-                        />
-                    </span>
-                </template>
-            </UButton>
+            />
         </template>
     </UModal>
 </template>
@@ -548,13 +543,6 @@ function handleConvert() {
 </script>
 
 <style lang="scss" scoped>
-/* Mobile metadata already shows loading; keep the short action label centered. */
-.convert-loading-slot {
-    @include app.compact-browser {
-        display: none;
-    }
-}
-
 .convert-info {
     display: grid;
     grid-template-columns: fit-content(50%) minmax(0, 1fr);

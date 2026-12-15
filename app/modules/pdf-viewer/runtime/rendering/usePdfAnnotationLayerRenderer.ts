@@ -208,12 +208,7 @@ function bindNativeLinkInteractions(anchor: HTMLAnchorElement, onExternalActivat
             }
             pointerDragged = true;
             const viewer = anchor.closest<HTMLElement>('.pdfViewer');
-            if (
-                viewer &&
-                viewer.classList.contains('is-text-selection-mode') &&
-                !viewer.classList.contains('drag-mode') &&
-                !viewer.classList.contains('is-placing-comment')
-            ) {
+            if (viewer && viewer.classList.contains('is-text-selection-mode') && !viewer.classList.contains('drag-mode')) {
                 selectionViewer = viewer;
                 selectionViewer.classList.add('is-link-drag-selecting');
             }

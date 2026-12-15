@@ -16,7 +16,6 @@ interface IUseWorkspaceCropOptions {
 
 export const useWorkspaceCrop = (options: IUseWorkspaceCropOptions) => {
     const cropDialogOpen = ref(false);
-    const cropDialogLoading = ref(false);
     const cropDialogMargins = shallowRef<ICropMargins>({
         top: 0,
         bottom: 0,
@@ -56,7 +55,6 @@ export const useWorkspaceCrop = (options: IUseWorkspaceCropOptions) => {
 
         cropDialogPageNumber.value = result.pageNumber;
         cropDialogOpen.value = false;
-        cropDialogLoading.value = true;
 
         let geometry: IPageGeometry | null = null;
         try {
@@ -67,16 +65,10 @@ export const useWorkspaceCrop = (options: IUseWorkspaceCropOptions) => {
                 path: workingCopyPath,
                 error: getErrorMessage(error),
             });
-            if (requestToken === cropRequestToken) {
-                cropDialogLoading.value = false;
-            }
             return;
         }
 
         if (!isCurrentCropRequest(requestToken, viewer, workingCopyPath)) {
-            if (requestToken === cropRequestToken) {
-                cropDialogLoading.value = false;
-            }
             return;
         }
 
@@ -103,13 +95,9 @@ export const useWorkspaceCrop = (options: IUseWorkspaceCropOptions) => {
         };
         await nextTick();
         if (!isCurrentCropRequest(requestToken, viewer, workingCopyPath)) {
-            if (requestToken === cropRequestToken) {
-                cropDialogLoading.value = false;
-            }
             return;
         }
         cropDialogOpen.value = true;
-        cropDialogLoading.value = false;
     }
 
     function handleCropDialogOpenChange(isOpen: boolean) {
@@ -119,12 +107,10 @@ export const useWorkspaceCrop = (options: IUseWorkspaceCropOptions) => {
         }
         cropDialogOpen.value = false;
         cropRequestToken += 1;
-        cropDialogLoading.value = false;
     }
 
     return {
         cropDialogOpen,
-        cropDialogLoading,
         cropDialogMargins,
         cropDialogGeometry,
         cropDialogPageNumber,
